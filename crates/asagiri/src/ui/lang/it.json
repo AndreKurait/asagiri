@@ -1658,5 +1658,8 @@
   "— the log stream ended —": "— il flusso del log è terminato —",
   "‹ Back": "‹ Indietro",
   "★ Star on GitHub": "★ Stella su GitHub",
-  "✓ Installed": "✓ Installato"
+  "✓ Installed": "✓ Installato",
+  "Waiting to come back": "In attesa del ritorno",
+  "Stop waiting": "Smetti di attendere",
+  "Asagiri attaches it again when it's back. Stop waiting to leave it on this computer.": "Asagiri lo ricollega quando torna. Smetti di attendere per lasciarlo su questo computer."
 }
