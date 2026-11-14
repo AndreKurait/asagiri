@@ -142,6 +142,13 @@ fn send(method: &str, path: &str, body: Option<&Value>, extra: &str) -> io::Resu
     Ok(Response { status, body })
 }
 
+/// Asagiri's own version from a `/version` answer: `AsagiriVersion`, or `Version`
+/// from an engine older than that field (it reported Asagiri's version there;
+/// it is now the Docker Engine version clients gate on).
+pub fn asagiri_version(version: &Value) -> Option<&str> {
+    version["AsagiriVersion"].as_str().or_else(|| version["Version"].as_str())
+}
+
 pub fn get(path: &str) -> io::Result<Value> {
     let r = request("GET", path, None)?;
     if !r.ok() {
