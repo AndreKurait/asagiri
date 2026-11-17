@@ -89,6 +89,8 @@ done
 t socket-mount-reaches-asagiri "Asagiri" $D run --rm -v "$SOCK:/var/run/docker.sock" docker:cli docker version --format '{{.Server.Platform.Name}}'
 t info-os "Asagiri" $D info --format '{{.OperatingSystem}}'
 t info-cgroup "2" $D info --format '{{.CgroupVersion}}'
+# Compose's `up` and `logs -f` read the daemon's time before they attach (#346).
+t info-system-time "$(date -u +%Y-%m-%dT)" $D info --format '{{.SystemTime}}'
 
 section "images"
 t pull-alpine "alpine:latest" $D pull alpine:latest
