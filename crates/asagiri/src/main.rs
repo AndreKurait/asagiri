@@ -91,7 +91,7 @@ usage: asagiri COMMAND          docker's commands, on Asagiri: asagiri run, ps, 
        asagiri k8s start [--use] | stop | status | delete | set [--lan on|off] [--tls-san NAME,…] [--port N]
        asagiri usb [list] | attach DEVICE | detach DEVICE   USB devices for containers, beta (Mac: pass through to the VM)
        asagiri machine create NAME [--distro D] | list | shell NAME | stop | delete NAME
-       asagiri import [orbstack | desktop-linux] [--list]
+       asagiri import [orbstack | desktop-linux] [--list | [--force] [image|volume|container NAME]]
        asagiri bench [--runs N] [--image IMAGE] [--network none|bridge]
        asagiri boot [--console] [--pings N]
        asagiri raw run [--rm] [-e KEY=VALUE]... IMAGE [COMMAND...]   (its own guest, no daemon)
