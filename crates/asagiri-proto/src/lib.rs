@@ -447,6 +447,11 @@ pub mod net_opts {
     /// only the name the guest keeps it by: neither it nor the bridge gets
     /// one, and DNS has no A record for it.
     pub const NO_IPV4: &str = "noipv4";
+    /// `dnsbridge=asagiri3`, one per network: a user network the container
+    /// joins once it runs (`NetAttach`). Its embedded DNS answers that
+    /// network's names from the start, as Docker's does with every network
+    /// joined before the program runs.
+    pub const DNS_BRIDGE: &str = "dnsbridge";
 
     /// The values given for `key`, in order.
     pub fn values<'a>(opts: super::StrList<'a>, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
