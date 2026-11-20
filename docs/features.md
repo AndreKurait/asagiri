@@ -40,7 +40,10 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   `dev.asagiri.domain=api.myapp` label picks a container's own names; HTTPS too
   (`https://<name>.asagiri.local`), with Asagiri's own certificate authority in
   `~/.asagiri/tls`, whose name constraints allow only `*.asagiri.local` and
-  `*.asagiri.localhost` (Settings → Domains → HTTPS asks macOS to trust it)
+  `*.asagiri.localhost` (Settings → Domains → HTTPS asks macOS to trust it).
+  The routers' ports from the terminal: `asagiri domains` shows them,
+  `asagiri domains set --http 8080 --https 8443` moves them with no restart,
+  `asagiri domains reset` puts back 80 and 443
 - **Storage**: named and anonymous volumes, bind mounts of Mac paths
   (virtiofs), `--tmpfs`, `--mount`, `volume` commands
 - **Images**: `pull` (with `docker login` credentials), `push`, `tag`,

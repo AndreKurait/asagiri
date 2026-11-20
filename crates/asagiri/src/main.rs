@@ -37,6 +37,9 @@ mod daemon;
 mod diag;
 #[cfg(any(unix, windows))]
 mod docker;
+// `asagiri domains`: the container-domain routers' ports (Windows: in WSL).
+#[cfg(unix)]
+mod domains_cli;
 mod flavor;
 mod images;
 #[cfg(unix)]
@@ -83,6 +86,7 @@ usage: asagiri COMMAND          docker's commands, on Asagiri: asagiri run, ps, 
        asagiri ui [--start] [--view containers|images|volumes|networks]
        asagiri setup [--use] [--no-agent] | asagiri setup --uninstall
        asagiri build-with [docker|asagiri]   which builder docker build uses
+       asagiri domains [set [--http N] [--https N] | reset]   the *.asagiri.local routers' ports
        asagiri update [--check]      update Asagiri (with a container: docker's update)
        asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]
        asagiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)
@@ -149,6 +153,8 @@ fn main() -> ExitCode {
         Some(a) if share::is_shorthand(a) => share::run(&args),
         #[cfg(unix)]
         Some("build-with") => buildwith::cli(&args[1..]),
+        #[cfg(unix)]
+        Some("domains") => domains_cli::run(&args[1..]),
         #[cfg(unix)]
         Some("k8s") => k8s::run(&args[1..]),
         #[cfg(unix)]

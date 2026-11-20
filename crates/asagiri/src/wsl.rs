@@ -1,4 +1,4 @@
-//! `asagiri k8s`, `asagiri machine` and `asagiri diag` on Windows: the engine's own
+//! `asagiri k8s`, `asagiri machine`, `asagiri diag`, `asagiri usb` and `asagiri domains` on Windows: the engine's own
 //! commands, run by the Linux `asagiri` in the WSL distro Asagiri's engine lives
 //! in, as the engine runs (root, with its HOME), so it finds the daemon's
 //! socket. Arguments go through as they are: Windows paths are not
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The commands passed to the engine in WSL.
-pub const COMMANDS: &[&str] = &["k8s", "machine", "diag", "usb"];
+pub const COMMANDS: &[&str] = &["k8s", "machine", "diag", "usb", "domains"];
 
 /// In Asagiri Linux, asagiri-start wakes the engine if it isn't up; in a distro
 /// of the user's own, systemd or wsl.conf runs it.
