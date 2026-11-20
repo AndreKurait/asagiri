@@ -28,12 +28,14 @@ FEATURE=${DOCKER_CONTEXT#asagiri}; FEATURE=${FEATURE#-}
 SOCK=$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}' 2>/dev/null); SOCK=${SOCK#unix://}
 [ -S "$SOCK" ] || { echo "e2e: no engine socket for context $DOCKER_CONTEXT ($SOCK)"; exit 1; }
 export ASAGIRI_SOCKET=$SOCK
-# The `asagiri` CLI: $ASAGIRI, else a source build next to these tests, else the
-# binary of the engine under test (the process holding its socket), as on a
-# Mac that only has the app. Absolute: machine-cwd runs it from another folder.
+# The `asagiri` CLI: $ASAGIRI, else the binary of the engine under test (the
+# process holding its socket), else a source build next to these tests.
+# The engine's own first: a target/release/asagiri left from an older build
+# is not what is being tested (it failed machine-stop-again, fixed since).
+# Absolute: machine-cwd runs it from another folder.
 if [ -z "${ASAGIRI:-}" ]; then
-  ASAGIRI=$(cd "$(dirname "$0")/.." && pwd)/target/release/asagiri
-  [ -x "$ASAGIRI" ] || ASAGIRI=$(lsof -a -d txt -Fn -p "$(lsof -t "$SOCK" 2>/dev/null | head -1)" 2>/dev/null | sed -n 's/^n//p' | head -1)
+  ASAGIRI=$(for p in $(lsof -t "$SOCK" 2>/dev/null); do lsof -a -d txt -Fn -p "$p" 2>/dev/null; done | sed -n 's/^n//p' | grep '/asagiri$' | head -1)
+  [ -x "$ASAGIRI" ] || ASAGIRI=$(cd "$(dirname "$0")/.." && pwd)/target/release/asagiri
 fi
 # ASAGIRI_TEST_CLI=asagiri: every check goes through Asagiri's own commands (`asagiri
 # run`, `asagiri build`, `asagiri compose`...) and not through `docker`. They are
