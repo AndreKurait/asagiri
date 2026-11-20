@@ -28,6 +28,27 @@ FEATURE=${DOCKER_CONTEXT#asagiri}; FEATURE=${FEATURE#-}
 SOCK=$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}' 2>/dev/null); SOCK=${SOCK#unix://}
 [ -S "$SOCK" ] || { echo "e2e: no engine socket for context $DOCKER_CONTEXT ($SOCK)"; exit 1; }
 export ASAGIRI_SOCKET=$SOCK
+# The `asagiri` CLI: $ASAGIRI, else a source build next to these tests, else the
+# binary of the engine under test (the process holding its socket), as on a
+# Mac that only has the app. Absolute: machine-cwd runs it from another folder.
+if [ -z "${ASAGIRI:-}" ]; then
+  ASAGIRI=$(cd "$(dirname "$0")/.." && pwd)/target/release/asagiri
+  [ -x "$ASAGIRI" ] || ASAGIRI=$(lsof -a -d txt -Fn -p "$(lsof -t "$SOCK" 2>/dev/null | head -1)" 2>/dev/null | sed -n 's/^n//p' | head -1)
+fi
+# ASAGIRI_TEST_CLI=asagiri: every check goes through Asagiri's own commands (`asagiri
+# run`, `asagiri build`, `asagiri compose`...) and not through `docker`. They are
+# what people are told to use, so they must pass everything `docker` does.
+# One word with no spaces, as $D is used unquoted. `docker import` is
+# `asagiri image import` there: `asagiri import` brings things over from other tools.
+if [ "${ASAGIRI_TEST_CLI:-docker}" = asagiri ]; then
+  [ -x "$ASAGIRI" ] || { echo "e2e: ASAGIRI_TEST_CLI=asagiri, but no asagiri binary found (set ASAGIRI)"; exit 1; }
+  ASAGIRI_AS_D=$(mktemp -d)/asagiri
+  printf '#!/bin/sh\n[ "$1" = import ] && { shift; set -- image import "$@"; }\nexec %s "$@"\n' "$(printf %q "$ASAGIRI")" > "$ASAGIRI_AS_D"
+  chmod +x "$ASAGIRI_AS_D"
+  D=$ASAGIRI_AS_D
+  trap 'rm -rf "$(dirname "$ASAGIRI_AS_D")"' EXIT
+  echo "e2e: commands go through $ASAGIRI"
+fi
 if [ -z "$FEATURE" ]; then KF="$HOME/Asagiri"; else KF="$HOME/Asagiri $(printf %s "${FEATURE:0:1}" | tr a-z A-Z)${FEATURE:1}"; fi
 KFQ=$(printf %q "$KF")
 
@@ -390,6 +411,8 @@ $D run -d --name web nginx:alpine >/dev/null
 t ps-running "web" $D ps --format '{{.Names}} {{.Status}}'
 t ps-up "Up" $D ps --format '{{.Status}}'
 t inspect-running "true" $D inspect -f '{{.State.Running}}' web
+# nginx prints its start-up lines a moment after run -d returns.
+nginx_up web
 t logs "Configuration complete" $D logs web
 t exec "nginx version" $D exec web nginx -v
 code exec-exit 3 $D exec web sh -c 'exit 3'
@@ -1407,13 +1430,7 @@ $D rm -f dns >/dev/null
 code udp-port-free-after 0 bash -c "python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((\"0.0.0.0\", 15354))'"
 
 section "Linux machines"
-# The `asagiri` CLI: $ASAGIRI, else a source build next to these tests, else the
-# binary of the engine under test (the process holding its socket), as on a
-# Mac that only has the app. Absolute: machine-cwd runs it from another folder.
-if [ -z "${ASAGIRI:-}" ]; then
-  ASAGIRI=$(cd "$(dirname "$0")/.." && pwd)/target/release/asagiri
-  [ -x "$ASAGIRI" ] || ASAGIRI=$(lsof -a -d txt -Fn -p "$(lsof -t "$SOCK" 2>/dev/null | head -1)" 2>/dev/null | sed -n 's/^n//p' | head -1)
-fi
+# The `asagiri` CLI is $ASAGIRI, found at the top.
 MACHINE_TESTS="machine-create machine-list machine-user machine-mac-files machine-cwd machine-hostname machine-sudo machine-stop machine-stop-again machine-start machine-start-again machine-delete machine-bad-name"
 # The binary as one shell word, for commands passed to bash -c (app paths have spaces).
 KQ=$(printf %q "$ASAGIRI")

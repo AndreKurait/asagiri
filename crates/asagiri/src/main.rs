@@ -83,7 +83,7 @@ usage: asagiri COMMAND          docker's commands, on Asagiri: asagiri run, ps, 
        asagiri ui [--start] [--view containers|images|volumes|networks]
        asagiri setup [--use] [--no-agent] | asagiri setup --uninstall
        asagiri build-with [docker|asagiri]   which builder docker build uses
-       asagiri update [--check]
+       asagiri update [--check]      update Asagiri (with a container: docker's update)
        asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]
        asagiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)
        asagiri PORT [NAME]           share a local port on the internet (same as asagiri share PORT)
@@ -158,7 +158,7 @@ fn main() -> ExitCode {
         #[cfg(target_os = "macos")]
         Some("import") => import::run(&args[1..]),
         #[cfg(target_os = "macos")]
-        Some("update") => update::run(&args[1..]),
+        Some("update") if !docker::is_container_update(&args[1..]) => update::run(&args[1..]),
         #[cfg(unix)]
         Some("diag") => diag::run(&args[1..]),
         // Opening Asagiri.app: set up on first launch, then the window.
