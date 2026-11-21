@@ -1260,7 +1260,14 @@ needs buildx t build-dns "Address" bash -c "cd $BD && printf 'FROM $FA\nRUN nslo
 # A step has no process or core-size limit either, as on Docker Engine.
 needs buildx t build-ulimits "Max core file size unlimited unlimited bytes Max processes unlimited unlimited processes" bash -c "cd $BD && printf 'FROM $FA\nRUN %s\n' \"$LIMS\" > Dockerfile.lim && BUILDX_BUILDER=$BX perl -e 'alarm 300; exec @ARGV' $D build --no-cache --progress plain -f Dockerfile.lim . 2>&1"
 t build-fails "exit code: 3" bash -c "cd $BD && printf 'FROM $FA\nRUN exit 3\n' > Dockerfile.bad && BUILDX_BUILDER=$BX $D build -f Dockerfile.bad . 2>&1"
-$D rmi asagiri-test/built asagiri-test/net >/dev/null 2>&1; rm -rf "$BD"
+# An image of 65 layers (alpine and 64 RUN lines) starts (#253): the
+# overlay's options naming each layer by digest no longer fit in one page.
+{ echo "FROM $FA"; for i in $(seq 1 64); do echo "RUN echo $i > /layer-$i"; done; } > "$BD/Dockerfile.layers"
+if [ -n "$NO_BUILDX" ]; then (cd "$BD" && perl -e 'alarm 600; exec @ARGV' $D build -f Dockerfile.layers -t asagiri-test/layers65 . >/dev/null 2>&1)
+else (cd "$BD" && BUILDX_BUILDER=$BX perl -e 'alarm 600; exec @ARGV' $D build -f Dockerfile.layers -t asagiri-test/layers65 . >/dev/null 2>&1); fi
+t build-65-layers-run "64" $D run --rm asagiri-test/layers65 cat /layer-64
+t build-65-layers-lowest "alpine" $D run --rm asagiri-test/layers65 cat /etc/os-release
+$D rmi asagiri-test/built asagiri-test/net asagiri-test/layers65 >/dev/null 2>&1; rm -rf "$BD"
 
 section "registry: login, push, pull"
 REG=$(mktemp -d); export DOCKER_CONFIG_SAVED=${DOCKER_CONFIG:-}
