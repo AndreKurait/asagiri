@@ -97,6 +97,9 @@ for c in version cmd keepalive close follow follow-created timestamps; do
   t "testcontainers-$c" "ok $c" "for i in \$(seq 60); do command -v python3 >/dev/null && break; sleep 1; done; python3 /testcontainers-api.py /root/.asagiri/run/docker.sock $c"
 done
 t socket-mount-reaches-asagiri "Asagiri" "docker run --rm -v /root/.asagiri/run/docker.sock:/var/run/docker.sock docker:cli docker version --format '{{.Server.Platform.Name}}'"
+# A container given the engine's socket uses Docker's API, not Asagiri's own
+# settings: the same CLI that changes them here is refused from inside one.
+t socket-mount-settings-refused "not from a container" "docker run --rm -v /opt/asagiri/asagiri:/asagiri:ro -v /root/.asagiri/run/docker.sock:/var/run/docker.sock -e ASAGIRI_SOCKET=/var/run/docker.sock alpine /asagiri registry insecure add 10.9.9.9:5000 2>&1"
 t stats "web" "docker stats --no-stream --format '{{.Name}}'"
 t network-dns "PONG" "docker network create lhn >/dev/null 2>&1; docker run -d --name db --network lhn redis:7-alpine >/dev/null; sleep 1; docker run --rm --network lhn redis:7-alpine redis-cli -h db ping"
 t bind-host-path "3." "docker run --rm -v /etc:/h:ro alpine cat /h/alpine-release"
@@ -303,6 +306,67 @@ $D restart -t 20 "$N" >/dev/null; up
 t ij-layers-kept-next-start "layers $IJ_LAYERS" "docker run --rm alpine:3.21 true; echo layers \$(ls /var/lib/asagiri/layers | wc -l)"
 t ij-cleanup "done" "rm -f $ST/images.json.corrupt-*; echo done"
 t ij-warning-gone "[]" "docker info --format '{{json .Warnings}}'"
+# Docker's insecure-registries and registry-mirrors, in Asagiri's own
+# ~/.asagiri/daemon.json (#329, #611, #118). The registries serve one image
+# store, pushed to over plain HTTP on loopback: asagiri-trusted.test:5055 is
+# the plain-HTTP registry at a name that isn't loopback, :5056 the same
+# store behind a password, asagiri-other.test:5444 TLS with a self-signed
+# certificate. Unlisted, each is refused (and no password goes to it);
+# listed with `asagiri registry insecure add`, pull, push, login and build
+# work, for those hosts only. A hand edit of daemon.json applies without a
+# restart. A Docker Hub image only a plain-HTTP mirror has pulls through the
+# mirror.
+$D exec "$N" sh -c 'grep -q asagiri-trusted.test /etc/hosts || echo "$(hostname -i | cut -d" " -f1) asagiri-trusted.test asagiri-other.test" >> /etc/hosts'
+REGS="apk add -q openssl >/dev/null 2>&1; mkdir -p /tls; [ -f /tls/other.pem ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj /CN=asagiri-other.test -addext subjectAltName=DNS:asagiri-other.test -keyout /tls/other.key -out /tls/other.pem 2>/dev/null; chmod 644 /tls/other.key
+docker rm -f asagiri-reg-http asagiri-reg-other >/dev/null 2>&1
+docker run -d --name asagiri-reg-http -p 5055:5000 -v asagiri-regdata:/var/lib/registry registry:2 >/dev/null
+docker run -d --name asagiri-reg-other -p 5444:5000 -v asagiri-regdata:/var/lib/registry -v /tls:/tls:ro -e REGISTRY_HTTP_TLS_CERTIFICATE=/tls/other.pem -e REGISTRY_HTTP_TLS_KEY=/tls/other.key registry:2 >/dev/null
+for i in \$(seq 60); do curl -s -o /dev/null localhost:5055/v2/ && break; sleep 0.25; done"
+t registry-setup "pushed" "$REGS; docker tag alpine:3.21 localhost:5055/team/alp:1 && docker push -q localhost:5055/team/alp:1 >/dev/null && docker rmi localhost:5055/team/alp:1 >/dev/null && echo pushed"
+RIP=$($D exec "$N" sh -c 'hostname -i | cut -d" " -f1')
+REGAUTH="apk add -q apache2-utils >/dev/null 2>&1; mkdir -p /regauth && htpasswd -Bbn asagiriuser asagiripass > /regauth/htpasswd
+docker rm -f asagiri-reg-auth asagiri-reg-spare asagiri-reg-80 >/dev/null 2>&1; docker run -d --name asagiri-reg-spare -p 5057:5000 -v asagiri-regdata:/var/lib/registry registry:2 >/dev/null; docker run -d --name asagiri-reg-auth -p 5056:5000 -v asagiri-regdata:/var/lib/registry -v /regauth:/auth:ro -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=asagiri -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2 >/dev/null
+for i in \$(seq 60); do curl -s -o /dev/null localhost:5056/v2/ && curl -s -o /dev/null localhost:5057/v2/ && break; sleep 0.25; done"
+PULLED="&& echo pulled || echo refused"
+t insecure-setup "ok" "$REGAUTH; rm -f /root/.asagiri/daemon.json; docker tag alpine:3.21 localhost:5055/library/asagiri-mirror-only:1 && docker push -q localhost:5055/library/asagiri-mirror-only:1 >/dev/null && docker rmi localhost:5055/library/asagiri-mirror-only:1 >/dev/null && echo ok"
+t insecure-http-unlisted-refused "refused" "docker pull asagiri-trusted.test:5055/team/alp:1 >/dev/null 2>&1 $PULLED"
+t insecure-tls-unlisted-refused "refused" "docker pull asagiri-other.test:5444/team/alp:1 >/dev/null 2>&1 $PULLED"
+t insecure-login-unlisted-refused "refused" "echo asagiripass | docker login asagiri-trusted.test:5056 -u asagiriuser --password-stdin >/dev/null 2>&1 && echo signed in || echo refused"
+t insecure-cli-add "asagiri-other.test:5444" "/opt/asagiri/asagiri registry insecure add asagiri-trusted.test:5055 asagiri-trusted.test:5056 asagiri-other.test:5444 $RIP:5055 2>&1"
+t insecure-cli-refuses-everything "internet" "/opt/asagiri/asagiri registry insecure add 0.0.0.0/0 2>&1"
+t insecure-daemon-json "asagiri-trusted.test:5056" "cat /root/.asagiri/daemon.json"
+t insecure-http-pull "Downloaded newer image" "docker pull asagiri-trusted.test:5055/team/alp:1 2>&1"
+t insecure-http-push "pushed" "docker tag alpine:3.21 asagiri-trusted.test:5055/team/pushed:1 && docker push asagiri-trusted.test:5055/team/pushed:1 >/dev/null 2>&1 && curl -s localhost:5055/v2/team/pushed/tags/list | grep -q '\"1\"' && echo pushed"
+t insecure-selfsigned-pull "Downloaded newer image" "docker pull asagiri-other.test:5444/team/alp:1 2>&1"
+t insecure-http-login "Login Succeeded" "echo asagiripass | docker login asagiri-trusted.test:5056 -u asagiriuser --password-stdin 2>&1"
+t insecure-http-auth-pull "Downloaded newer image" "docker pull asagiri-trusted.test:5056/team/alp:1 2>&1"
+# :5057 answers (a plain-HTTP registry holding the same image) but only
+# :5055 and :5056 of the host are listed: only a refusal by port can stop it.
+t insecure-other-port-listening "200" "curl -s -o /dev/null -w '%{http_code}' asagiri-trusted.test:5057/v2/"
+t insecure-other-port-still-refused "refused" "docker pull asagiri-trusted.test:5057/team/alp:1 >/dev/null 2>&1 $PULLED"
+t insecure-docker-info "asagiri-trusted.test:5055" "docker info 2>/dev/null | sed -n '/Insecure Registries/,/^ [A-Z]/p'"
+# The builder is a container: it reaches the registry container on the
+# bridge at its own address (a published port on the engine's address is not
+# reachable from a container in every host's network).
+t insecure-build "erucesni-tliub" "gw=\$(docker inspect asagiri-reg-http --format '{{.NetworkSettings.IPAddress}}'):5000; /opt/asagiri/asagiri registry insecure add \$gw >/dev/null 2>&1; mkdir -p /bins && printf \"FROM \$gw/team/alp:1\\nRUN echo built-insecure | rev\\n\" > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build --no-cache /bins >/tmp/b.log 2>&1; grep -m1 -o erucesni-tliub /tmp/b.log || grep -i -m3 'error\|fail' /tmp/b.log"
+# The same from a registry on self-signed HTTPS, cold: unchecked HTTPS,
+# not plain HTTP to its TLS port.
+t insecure-selfsigned-build "dengis-fles" "gw=\$(docker inspect asagiri-reg-other --format '{{.NetworkSettings.IPAddress}}'):5000; /opt/asagiri/asagiri registry insecure add \$gw >/dev/null 2>&1; printf \"FROM \$gw/team/alp:1\\nRUN echo self-signed | rev\\n\" > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build --no-cache /bins >/tmp/b.log 2>&1; grep -m1 -o dengis-fles /tmp/b.log || grep -i -m3 'error\|fail' /tmp/b.log"
+t insecure-cli-remove "asagiri-trusted.test:5056" "/opt/asagiri/asagiri registry insecure remove asagiri-trusted.test:5055 asagiri-other.test:5444 2>&1"
+t insecure-removed-refused "refused" "docker rmi asagiri-other.test:5444/team/alp:1 >/dev/null 2>&1; docker pull asagiri-other.test:5444/team/alp:1 >/dev/null 2>&1 $PULLED"
+t insecure-hand-edit "Downloaded newer image" "printf '{\"insecure-registries\": [\"asagiri-other.test:5444\", \"$RIP:5055\"], \"debug\": true}\\n' > /root/.asagiri/daemon.json; docker pull asagiri-other.test:5444/team/alp:1 2>&1"
+t insecure-hand-edit-keeps-keys "kept" "/opt/asagiri/asagiri registry mirror add http://$RIP:5055 >/dev/null 2>&1; f=/root/.asagiri/daemon.json; grep -q '\"debug\": true' \$f && grep -q 'http://$RIP:5055' \$f && grep -q asagiri-other.test:5444 \$f && echo kept"
+t mirror-http-pull "Downloaded newer image" "docker pull asagiri-mirror-only:1 2>&1"
+t mirror-docker-info "http://$RIP:5055/" "docker info 2>/dev/null | sed -n '/Registry Mirrors/,/^ [A-Z]/p'"
+t mirror-build "rorrim-tliub" "gw=\$(docker inspect asagiri-reg-http --format '{{.NetworkSettings.IPAddress}}'):5000; /opt/asagiri/asagiri registry mirror remove http://$RIP:5055 >/dev/null 2>&1; /opt/asagiri/asagiri registry insecure add \$gw >/dev/null 2>&1; /opt/asagiri/asagiri registry mirror add http://\$gw >/dev/null 2>&1; docker rmi asagiri-mirror-only:1 >/dev/null 2>&1; printf 'FROM asagiri-mirror-only:1\\nRUN echo built-mirror | rev\\n' > /bins/Dockerfile && DOCKER_BUILDKIT=0 docker build --no-cache /bins >/tmp/b.log 2>&1; grep -m1 -o rorrim-tliub /tmp/b.log || grep -i -m3 'error\|fail' /tmp/b.log"
+# Docker Hub is reached over verified HTTPS whatever the list covers: a
+# name server (here /etc/hosts) that puts its name inside a listed network,
+# in front of a plain-HTTP registry on port 80, must not turn the pull into
+# one over HTTP.
+t hub-downgrade-refused "refused" "docker run -d --name asagiri-reg-80 -p 80:5000 -v asagiri-regdata:/var/lib/registry registry:2 >/dev/null; for i in \$(seq 60); do curl -s -o /dev/null $RIP:80/v2/ && break; sleep 0.25; done
+printf '{\"insecure-registries\": [\"$RIP/32\"]}\n' > /root/.asagiri/daemon.json; echo '$RIP registry-1.docker.io' >> /etc/hosts
+docker pull team/alp:1 >/dev/null 2>&1 $PULLED; grep -v registry-1.docker.io /etc/hosts > /tmp/hosts.new; cat /tmp/hosts.new > /etc/hosts"
+t insecure-cleanup "done" "rm -f /root/.asagiri/daemon.json; docker rm -f asagiri-reg-auth asagiri-reg-spare asagiri-reg-80 asagiri-reg-http asagiri-reg-other >/dev/null 2>&1; echo done"
 # Docker on the same host (#247): its firewall makes iptables' FORWARD
 # policy drop, and a forwarded packet must pass every chain on the hook, so
 # Asagiri's own table accepting it was not enough and containers had no

@@ -56,6 +56,8 @@ mod kubeconfig;
 #[cfg(unix)]
 mod machine;
 #[cfg(unix)]
+mod registry_cli;
+#[cfg(unix)]
 mod run;
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -88,6 +90,7 @@ usage: asagiri COMMAND          docker's commands, on Asagiri: asagiri run, ps, 
        asagiri setup [--use] [--no-agent] | asagiri setup --uninstall
        asagiri build-with [docker|asagiri]   which builder docker build uses
        asagiri domains [set [--http N] [--https N] | reset]   the *.asagiri.local routers' ports
+       asagiri registry [insecure|mirror] [list | add X... | remove X...]   daemon.json's insecure registries and Docker Hub mirrors
        asagiri update [--check]      update Asagiri (with a container: docker's update)
        asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]
        asagiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)
@@ -162,6 +165,8 @@ fn main() -> ExitCode {
         Some("build-with") => buildwith::cli(&args[1..]),
         #[cfg(unix)]
         Some("domains") => domains_cli::run(&args[1..]),
+        #[cfg(unix)]
+        Some("registry") => registry_cli::run(&args[1..]),
         #[cfg(unix)]
         Some("k8s") => k8s::run(&args[1..]),
         #[cfg(unix)]
