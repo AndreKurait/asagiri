@@ -513,6 +513,7 @@ fn info(engine: &Engine) -> Value {
         "RegistryConfig": super::daemon_json::info(),
         "AsagiriAgentMemory": engine.agent_rss().unwrap_or(0),
         "AsagiriVmAwake": engine.is_awake(),
+        "AsagiriVmUplink": engine.uplink_info(),
         "AsagiriStopped": engine.is_stopped(),
         "AsagiriMemoryCeiling": engine.memory().0,
         "AsagiriMemoryTarget": engine.memory().1,
