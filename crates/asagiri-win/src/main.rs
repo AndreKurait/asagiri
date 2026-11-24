@@ -97,10 +97,17 @@ mod daemon {
 #[cfg(windows)]
 mod wslconfig;
 // Asagiri Dev's names (the window on Windows is always Asagiri) and Share, the
-// Mac's own files: crates/asagiri/src/flavor.rs and share.rs.
+// Mac's own files: crates/asagiri/src/flavor.rs and share.rs. Share's roots
+// come from crates/asagiri-image/src/roots.rs, mounted here directly as
+// crate::roots — the name share.rs reaches it by in asagiri, whose main.rs
+// aliases asagiri_image::roots — so the same file compiles unchanged.
 #[cfg(windows)]
 #[path = "../../asagiri/src/flavor.rs"]
 mod flavor;
+#[cfg(windows)]
+#[path = "../../asagiri-image/src/roots.rs"]
+#[allow(dead_code)]
+mod roots;
 #[cfg(windows)]
 #[path = "../../asagiri/src/share.rs"]
 #[allow(dead_code)]
