@@ -101,7 +101,7 @@ const USAGE_LINES: &[&str] = &[
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     "       asagiri ui [--start] [--view containers|images|volumes|networks|builds]",
     #[cfg(target_os = "macos")]
-    "       asagiri setup [--use] [--no-agent] | asagiri setup --uninstall",
+    "       asagiri setup [--use] [--no-agent] [--no-profiles] | asagiri setup --uninstall",
     #[cfg(unix)]
     "       asagiri build-with [docker|asagiri]   which builder docker build uses",
     "       asagiri domains [set [--http N] [--https N] | reset]   the *.asagiri.local routers' ports",
@@ -496,6 +496,10 @@ mod tests {
             for mac_cmd in ["setup", "update", "import", "bench", "boot"] {
                 assert!(cmds.contains(&mac_cmd), "macOS help missing `{mac_cmd}`:\n{help}");
             }
+            assert!(
+                help.contains("asagiri setup [--use] [--no-agent] [--no-profiles] | asagiri setup --uninstall"),
+                "macOS help missing `asagiri setup` flags:\n{help}"
+            );
             assert!(help.contains("asagiri update [--check]"), "macOS help missing `asagiri update [--check]`:\n{help}");
             assert!(!cmds.contains(&"bridge"), "macOS help must not list Linux-only `bridge`:\n{help}");
         }

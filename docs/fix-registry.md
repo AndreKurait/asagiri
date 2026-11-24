@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #556 macOS: edit shell profiles only once on initial setup, skip profiles that already reference `.asagiri/bin`, and support `asagiri setup --no-profiles` (unreleased)
+- Fixes: #556 macOS: shell profile lines come back on every launch, with no way to opt out
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/setup.rs`
+
 ### #303 TLS: trust the system certificate store across macOS, Linux and Windows, respecting distrusted roots and `ASAGIRI_TLS_ROOTS=webpki` (unreleased)
 - Fixes: #303 Trust system certificate store (corporate / private CA roots) for image pulls, logins, updates, tool downloads and Share
 - Caused: none known
