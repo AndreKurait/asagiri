@@ -560,6 +560,7 @@ fn info(engine: &Engine) -> Value {
         "AsagiriOomKills": engine.memory_trouble().1,
         "AsagiriCpuPercent": engine.cpu_percent(),
         "AsagiriStorageReadOnly": engine.storage_readonly(),
+        "AsagiriStorageZfs": engine.storage_zfs(),
         "Warnings": engine.records_damage().into_iter().chain(engine.image_damage()).chain(engine.host_warnings()).collect::<Vec<_>>(),
     })
 }
