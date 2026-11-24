@@ -275,6 +275,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         ("POST", "/asagiri/storage/check") => return reply(w, super::storage::check_request(req, engine), 200),
         ("POST", "/asagiri/storage") => return reply(w, super::storage::start(req, engine), 202),
         ("POST", "/asagiri/storage/reset") => return reply(w, super::storage::start_reset(engine), 202),
+        ("POST", "/asagiri/storage/reclaim") => return reply(w, super::storage::reclaim(engine), 200),
         ("DELETE", "/asagiri/storage/old") => return reply(w, super::storage::remove_old(engine), 200),
         ("GET", "/asagiri/builder") => return reply(w, Ok(super::builder::settings_report(engine)), 200),
         ("POST", "/asagiri/builder") => return reply(w, super::builder::set_settings(req).map(|()| super::builder::settings_report(engine)), 200),
