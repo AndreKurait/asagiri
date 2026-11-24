@@ -1854,5 +1854,7 @@
   "Disk image size": "Levykuvan koko",
   "ASAGIRI_CPUS, ASAGIRI_MEMORY_MIB or ASAGIRI_DISK_GB is set for the daemon, and it takes precedence over these.": "Daemonille on asetettu ASAGIRI_CPUS, ASAGIRI_MEMORY_MIB tai ASAGIRI_DISK_GB, ja ne menevät näiden edelle.",
   "Running now with {cpus}, up to {mem}, and a {disk} disk.": "Käynnissä nyt: {cpus}, muistia enintään {mem}, levy {disk}.",
-  "The most the VM disk may grow to. Space is used on {os} only as data is written; it never shrinks. Applies on restart.": "Enimmäiskoko, johon virtuaalikoneen levy voi kasvaa. Tilaa kuluu järjestelmästä {os} vain dataa kirjoitettaessa, eikä levy koskaan pienene. Tulee voimaan uudelleenkäynnistyksessä."
+  "The most the VM disk may grow to. Space is used on {os} only as data is written; it never shrinks. Applies on restart.": "Enimmäiskoko, johon virtuaalikoneen levy voi kasvaa. Tilaa kuluu järjestelmästä {os} vain dataa kirjoitettaessa, eikä levy koskaan pienene. Tulee voimaan uudelleenkäynnistyksessä.",
+  "No other WSL distros installed.": "Muita WSL-jakeluita ei ole asennettu.",
+  "WSL integration": "WSL-integraatio"
 }
