@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #290 Linux: use GTK clipboard for Kubernetes Settings Copy buttons (unreleased)
+- Fixes: no issue
+- Caused: none known
+- Caused by: -
+- Check: none
+
 ### #272 UI: Persian wording, consistent terms and half-spaces (unreleased)
 - Fixes: no issue
 - Caused: none known
