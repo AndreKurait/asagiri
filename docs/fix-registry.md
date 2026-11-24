@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #764 Linux: discard published ports for `--network host` containers at runtime so container listeners don't fail with `EADDRINUSE` (unreleased)
+- Fixes: #764 Linux: `ports` are applied with `network_mode: host`, so the container's listener fails with EADDRINUSE
+- Caused: none known
+- Caused by: -
+- Check: `hostnet-ports-discarded`
+
 ### #836 CLI & Daemon: discover WSL 2 integration sockets, fail fast on non-root Linux daemon, grant invoking sudo user access, and distinguish socket permission errors (unreleased)
 - Fixes: #836 Asagiri isn't running. Open Asagiri, or start it with `asagiri daemon`
 - Caused: none known
