@@ -24,7 +24,7 @@ const SCRIPT: &str = r#"export HOME=/var/lib/asagiri-daemon; [ -x /usr/local/bin
 /// Generates the engine's diagnostics report inside WSL into a temporary file
 /// and streams the report text back to `asagiri.exe` on Windows so `asagiri.exe` can
 /// write the output file directly on the Windows filesystem.
-const REPORT_SCRIPT: &str = r#"export HOME=/var/lib/asagiri-daemon; [ -x /usr/local/bin/asagiri-start ] && /usr/local/bin/asagiri-start >/dev/null 2>&1; tmp="$(mktemp /tmp/asagiri-report.XXXXXX)" || exit $?; trap 'rm -f "$tmp"' EXIT; if [ "$1" = "--send" ]; then /usr/local/bin/asagiri diag report --out "$tmp" --send | grep -v '^saved the report to ' >&2 || exit $?; else /usr/local/bin/asagiri diag report --out "$tmp" >/dev/null || exit $?; fi; cat "$tmp""#;
+const REPORT_SCRIPT: &str = r#"export HOME=/var/lib/asagiri-daemon; [ -x /usr/local/bin/asagiri-start ] && /usr/local/bin/asagiri-start >/dev/null 2>&1; tmp="$(mktemp /tmp/asagiri-report.XXXXXX 2>/dev/null || mktemp /run/asagiri-report.XXXXXX)" || exit $?; trap 'rm -f "$tmp"' EXIT; if [ "$1" = "--send" ]; then /usr/local/bin/asagiri diag report --out "$tmp" --send | grep -v '^saved the report to ' >&2 || exit $?; else /usr/local/bin/asagiri diag report --out "$tmp" >/dev/null || exit $?; fi; cat "$tmp""#;
 
 /// Parses `asagiri diag report` arguments (`[--out PATH | -o PATH | --out=PATH] [--send]`).
 /// Returns `None` if unrecognized flags are present so WSL's `asagiri diag report`
