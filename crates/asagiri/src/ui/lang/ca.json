@@ -1859,5 +1859,9 @@
   "WSL integration": "Integració amb WSL",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Tanca: s’allibera la memòria que fa servir la finestra. Tarda un moment a tornar-se a obrir, i els terminals oberts es tanquen.",
   "Closing the window": "En tancar la finestra",
-  "Hide: the window stays ready and opens again at once.": "Amaga: la finestra es manté a punt i es torna a obrir a l’instant."
+  "Hide: the window stays ready and opens again at once.": "Amaga: la finestra es manté a punt i es torna a obrir a l’instant.",
+  "Start Asagiri at sign-in": "Inicia Asagiri en iniciar la sessió",
+  "Start Asagiri in the background when you sign in.": "Inicia Asagiri en segon pla quan inicies la sessió.",
+  "Stop the engine when Asagiri quits": "Atura el motor en sortir de Asagiri",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "En sortir de Asagiri s'aturen els contenidors en execució i el motor. En obrir Asagiri es torna a iniciar."
 }

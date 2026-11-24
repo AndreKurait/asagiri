@@ -1859,5 +1859,9 @@
   "WSL integration": "ئاوێتەکردنی WSL",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "داخستن: ئەو بیرگەیەی پەنجەرەکە بەکاری دەهێنێت ئازاد دەکرێت. کردنەوەی دووبارەی کەمێک کات دەبات، و تێرمیناڵە کراوەکان کۆتاییان دێت.",
   "Closing the window": "داخستنی پەنجەرە",
-  "Hide: the window stays ready and opens again at once.": "شاردنەوە: پەنجەرەکە ئامادە دەمێنێتەوە و دەستبەجێ دەکرێتەوە."
+  "Hide: the window stays ready and opens again at once.": "شاردنەوە: پەنجەرەکە ئامادە دەمێنێتەوە و دەستبەجێ دەکرێتەوە.",
+  "Start Asagiri at sign-in": "لە کاتی چوونەژوورەوە Asagiri دەست پێبکە",
+  "Start Asagiri in the background when you sign in.": "کاتێک دەچیتە ژوورەوە Asagiri لە پاشبنەمادا دەست پێبکە.",
+  "Stop the engine when Asagiri quits": "کاتێک لە Asagiri دەردەچیت بزوێنەر ڕابگرە",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "دەرچوون لە Asagiri کۆنتەینەرە کاراکان و بزوێنەر ڕادەگرێت. کردنەوەی Asagiri دووبارە دەستی پێدەکاتەوە."
 }

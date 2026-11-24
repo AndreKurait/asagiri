@@ -1859,5 +1859,9 @@
   "WSL integration": "Integración con WSL",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Cerrar: se libera la memoria que usa la ventana. Tarda un momento en volver a abrirse y los terminales abiertos se cierran.",
   "Closing the window": "Al cerrar la ventana",
-  "Hide: the window stays ready and opens again at once.": "Ocultar: la ventana sigue lista y se abre de nuevo al instante."
+  "Hide: the window stays ready and opens again at once.": "Ocultar: la ventana sigue lista y se abre de nuevo al instante.",
+  "Start Asagiri at sign-in": "Iniciar Asagiri al iniciar sesión",
+  "Start Asagiri in the background when you sign in.": "Inicia Asagiri en segundo plano cuando inicias sesión.",
+  "Stop the engine when Asagiri quits": "Detener el motor al salir de Asagiri",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "Salir de Asagiri detiene los contenedores en marcha y el motor. Abrir Asagiri lo vuelve a iniciar."
 }

@@ -1859,5 +1859,9 @@
   "WSL integration": "Интеграция с WSL",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Затваряне: паметта, която прозорецът използва, се освобождава. Отварянето му отново отнема миг, а отворените терминали се затварят.",
   "Closing the window": "Затваряне на прозореца",
-  "Hide: the window stays ready and opens again at once.": "Скриване: прозорецът остава готов и се отваря отново веднага."
+  "Hide: the window stays ready and opens again at once.": "Скриване: прозорецът остава готов и се отваря отново веднага.",
+  "Start Asagiri at sign-in": "Стартиране на Asagiri при влизане",
+  "Start Asagiri in the background when you sign in.": "Стартиране на Asagiri във фонов режим, когато влезете.",
+  "Stop the engine when Asagiri quits": "Спиране на двигателя при излизане от Asagiri",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "Излизането от Asagiri спира работещите контейнери и двигателя. Отварянето на Asagiri го стартира отново."
 }

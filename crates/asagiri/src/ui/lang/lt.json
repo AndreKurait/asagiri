@@ -1859,5 +1859,9 @@
   "WSL integration": "WSL integracija",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Uždaryti: lango naudojama atmintis atlaisvinama. Vėl atsidaryti užtrunka akimirką, o atviri terminalai užbaigiami.",
   "Closing the window": "Uždarant langą",
-  "Hide: the window stays ready and opens again at once.": "Slėpti: langas lieka paruoštas ir iškart atsidaro vėl."
+  "Hide: the window stays ready and opens again at once.": "Slėpti: langas lieka paruoštas ir iškart atsidaro vėl.",
+  "Start Asagiri at sign-in": "Paleisti Asagiri prisijungus",
+  "Start Asagiri in the background when you sign in.": "Paleisti Asagiri fone, kai prisijungiate.",
+  "Stop the engine when Asagiri quits": "Sustabdyti variklį išėjus iš Asagiri",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "Išėjus iš Asagiri sustabdomi veikiantys konteineriai ir variklis. Atidarius Asagiri jis paleidžiamas vėl."
 }

@@ -1859,5 +1859,9 @@
   "WSL integration": "WSL-integraatio",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Sulje: ikkunan käyttämä muisti vapautetaan. Uudelleen avautuminen kestää hetken, ja avoimet päätteet suljetaan.",
   "Closing the window": "Ikkunan sulkeminen",
-  "Hide: the window stays ready and opens again at once.": "Piilota: ikkuna pysyy valmiina ja avautuu heti uudelleen."
+  "Hide: the window stays ready and opens again at once.": "Piilota: ikkuna pysyy valmiina ja avautuu heti uudelleen.",
+  "Start Asagiri at sign-in": "Käynnistä Asagiri sisäänkirjautuessa",
+  "Start Asagiri in the background when you sign in.": "Käynnistä Asagiri taustalla, kun kirjaudut sisään.",
+  "Stop the engine when Asagiri quits": "Pysäytä moottori, kun Asagiri lopetetaan",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "Asagirin lopettaminen pysäyttää käynnissä olevat kontit ja moottorin. Asagirin avaaminen käynnistää sen uudelleen."
 }

@@ -1859,5 +1859,9 @@
   "WSL integration": "WSL-integrering",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Lukk: minnet vinduet bruker, frigjøres. Det tar et øyeblikk å åpne det igjen, og åpne terminaler avsluttes.",
   "Closing the window": "Når vinduet lukkes",
-  "Hide: the window stays ready and opens again at once.": "Skjul: vinduet holdes klart og åpnes igjen med en gang."
+  "Hide: the window stays ready and opens again at once.": "Skjul: vinduet holdes klart og åpnes igjen med en gang.",
+  "Start Asagiri at sign-in": "Start Asagiri ved pålogging",
+  "Start Asagiri in the background when you sign in.": "Start Asagiri i bakgrunnen når du logger inn.",
+  "Stop the engine when Asagiri quits": "Stopp motoren når Asagiri avsluttes",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "Å avslutte Asagiri stopper kjørende containere og motoren. Å åpne Asagiri starter den igjen."
 }

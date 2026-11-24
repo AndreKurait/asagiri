@@ -1859,5 +1859,9 @@
   "WSL integration": "Integrasi WSL",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Tutup: memori yang dipakai jendela dibebaskan. Perlu sesaat untuk membukanya lagi, dan terminal yang terbuka ditutup.",
   "Closing the window": "Saat menutup jendela",
-  "Hide: the window stays ready and opens again at once.": "Sembunyikan: jendela tetap siap dan langsung terbuka lagi."
+  "Hide: the window stays ready and opens again at once.": "Sembunyikan: jendela tetap siap dan langsung terbuka lagi.",
+  "Start Asagiri at sign-in": "Mulai Asagiri saat masuk",
+  "Start Asagiri in the background when you sign in.": "Mulai Asagiri di latar belakang saat Anda masuk.",
+  "Stop the engine when Asagiri quits": "Hentikan engine saat keluar dari Asagiri",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "Keluar dari Asagiri menghentikan kontainer yang berjalan dan engine. Membuka Asagiri akan memulainya lagi."
 }

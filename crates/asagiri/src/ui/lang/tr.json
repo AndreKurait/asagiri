@@ -1859,5 +1859,9 @@
   "WSL integration": "WSL entegrasyonu",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Kapat: pencerenin kullandığı bellek boşaltılır. Yeniden açılması biraz sürer ve açık terminaller kapanır.",
   "Closing the window": "Pencere kapatılınca",
-  "Hide: the window stays ready and opens again at once.": "Gizle: pencere hazır bekler ve hemen yeniden açılır."
+  "Hide: the window stays ready and opens again at once.": "Gizle: pencere hazır bekler ve hemen yeniden açılır.",
+  "Start Asagiri at sign-in": "Oturum açıldığında Asagiri'yi başlat",
+  "Start Asagiri in the background when you sign in.": "Oturum açtığınızda Asagiri'yi arka planda başlatır.",
+  "Stop the engine when Asagiri quits": "Asagiri'den çıkıldığında motoru durdur",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "Asagiri'den çıkmak çalışan kapsayıcıları ve motoru durdurur. Asagiri'yi açmak onu yeniden başlatır."
 }

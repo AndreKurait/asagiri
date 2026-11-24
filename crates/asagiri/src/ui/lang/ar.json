@@ -1859,5 +1859,9 @@
   "WSL integration": "تكامل WSL",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "إغلاق: تُحرَّر الذاكرة التي تستخدمها النافذة. تستغرق لحظة لتُفتح مجددًا، وتُنهى الطرفيات المفتوحة.",
   "Closing the window": "عند إغلاق النافذة",
-  "Hide: the window stays ready and opens again at once.": "إخفاء: تبقى النافذة جاهزة وتُفتح مجددًا على الفور."
+  "Hide: the window stays ready and opens again at once.": "إخفاء: تبقى النافذة جاهزة وتُفتح مجددًا على الفور.",
+  "Start Asagiri at sign-in": "بدء Asagiri عند تسجيل الدخول",
+  "Start Asagiri in the background when you sign in.": "بدء Asagiri في الخلفية عند تسجيل دخولك.",
+  "Stop the engine when Asagiri quits": "إيقاف المحرّك عند إنهاء Asagiri",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "إنهاء Asagiri يوقف الحاويات التي تعمل والمحرّك. فتح Asagiri يبدؤه من جديد."
 }

@@ -1859,5 +1859,9 @@
   "WSL integration": "የWSL ውህደት",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "ዝጋ፦ መስኮቱ የሚጠቀመው ማህደረ ትውስታ ይለቀቃል። እንደገና ለመክፈት ትንሽ ጊዜ ይወስዳል፣ የተከፈቱ ተርሚናሎችም ይዘጋሉ።",
   "Closing the window": "መስኮቱን ሲዘጉ",
-  "Hide: the window stays ready and opens again at once.": "ደብቅ፦ መስኮቱ ዝግጁ ሆኖ ይቆያል፣ ወዲያውኑም እንደገና ይከፈታል።"
+  "Hide: the window stays ready and opens again at once.": "ደብቅ፦ መስኮቱ ዝግጁ ሆኖ ይቆያል፣ ወዲያውኑም እንደገና ይከፈታል።",
+  "Start Asagiri at sign-in": "ሲገቡ Asagiriን ጀምር",
+  "Start Asagiri in the background when you sign in.": "ሲገቡ Asagiriን ከበስተጀርባ ጀምር።",
+  "Stop the engine when Asagiri quits": "ከAsagiri ሲወጡ ሞተሩን አቁም",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "ከAsagiri መውጣት የሚሠሩ ኮንቴይነሮችን እና ሞተሩን ያቆማል። Asagiriን መክፈት እንደገና ያስጀምረዋል።"
 }

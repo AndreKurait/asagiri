@@ -1859,5 +1859,9 @@
   "WSL integration": "WSL-integráció",
   "Close: the memory the window uses is freed. It takes a moment to open again, and open terminals end.": "Bezárás: az ablak által használt memória felszabadul. Újbóli megnyitása egy pillanatig tart, a nyitott terminálok pedig bezárulnak.",
   "Closing the window": "Az ablak bezárásakor",
-  "Hide: the window stays ready and opens again at once.": "Elrejtés: az ablak készenlétben marad, és azonnal újra megnyílik."
+  "Hide: the window stays ready and opens again at once.": "Elrejtés: az ablak készenlétben marad, és azonnal újra megnyílik.",
+  "Start Asagiri at sign-in": "A Asagiri indítása bejelentkezéskor",
+  "Start Asagiri in the background when you sign in.": "A Asagiri indítása a háttérben bejelentkezéskor.",
+  "Stop the engine when Asagiri quits": "A motor leállítása a Asagiriből való kilépéskor",
+  "Quitting Asagiri stops running containers and the engine. Opening Asagiri starts it again.": "A Asagiriből való kilépés leállítja a futó konténereket és a motort. A Asagiri megnyitása újra elindítja."
 }
