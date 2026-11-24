@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #514 Windows: cancel in-flight terminal opens on close or replacement (unreleased)
+- Fixes: no issue
+- Caused: none known
+- Caused by: -
+- Check: none
+
 ### #652 Tests: asagiri-win's tests pass on Windows (unreleased)
 - Fixes: no issue
 - Caused: none known
