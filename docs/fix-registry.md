@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #840 CLI: `asagiri update --help` prints usage without checking for updates (unreleased)
+- Fixes: no issue
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/update.rs`
+
 ### #743 CLI: `asagiri --help` lists only commands compiled for this OS (unreleased)
 - Fixes: #743 Linux: `asagiri --help` lists macOS-only commands (`setup`, `update`, `import`, `bench`, `boot`) that immediately fail
 - Caused: none known
