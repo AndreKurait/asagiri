@@ -53,6 +53,7 @@ host_test() { # name full(0|1)
   # access list, without it signing in again. Checked as that user with no
   # groups at all, as a session started before the change would be.
   check "polkit action for the password prompt" "test -f /usr/share/polkit-1/actions/dev.asagiri.host-access.policy"
+  check "NetworkManager leaves Asagiri's interfaces alone" "grep -Fqx '[device-asagiri]' /usr/lib/NetworkManager/conf.d/asagiri.conf && grep -Fqx 'match-device=interface-name:asagiri*,interface-name:kv?????????????,interface-name:kx??????????*' /usr/lib/NetworkManager/conf.d/asagiri.conf && grep -Fqx 'managed=0' /usr/lib/NetworkManager/conf.d/asagiri.conf && ! grep -Fqx '[keyfile]' /usr/lib/NetworkManager/conf.d/asagiri.conf"
   userdel asagiri-acl-test >/dev/null 2>&1; useradd --system --no-create-home asagiri-acl-test
   userdel asagiri-acl-other >/dev/null 2>&1; useradd --system --no-create-home asagiri-acl-other
   check "asagiri host-access starts the engine and adds the account to the asagiri group" "/usr/bin/asagiri host-access asagiri-acl-test && systemctl is-enabled -q asagiri && systemctl is-active -q asagiri && id -nG asagiri-acl-test | grep -qw asagiri"
@@ -113,7 +114,7 @@ host_test() { # name full(0|1)
     echo "  [skip] docker run (pass a static docker CLI dir as the 2nd argument)"
   fi
   check "$remove" "$remove"
-  check "service stopped, binaries gone, data kept" "! systemctl is-active asagiri && test ! -e /usr/bin/asagiri && test -d /var/lib/asagiri"
+  check "service stopped, binaries gone, data kept" "! systemctl is-active asagiri && test ! -e /usr/bin/asagiri && test ! -e /usr/lib/NetworkManager/conf.d/asagiri.conf && test -d /var/lib/asagiri"
   [ "$sock_free" = 1 ] && check "/var/run/docker.sock link gone with the service" "test ! -L /var/run/docker.sock"
   [ "$full" = 1 ] && check "docker alternative withdrawn" "test ! -e /usr/bin/docker || ! readlink -f /usr/bin/docker | grep -q libexec/asagiri"
 }

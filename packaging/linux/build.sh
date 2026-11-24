@@ -60,6 +60,8 @@ stage_engine() { # root unitdir
   install -m 644 "$here/asagiri.service" "$1/$2/asagiri.service"
   # The password prompt for `asagiri host-access` (the window's setup checklist).
   install -D -m 644 "$here/dev.asagiri.host-access.policy" "$1/usr/share/polkit-1/actions/dev.asagiri.host-access.policy"
+  # NetworkManager leaves Asagiri's bridges and veths alone.
+  install -D -m 644 "$here/asagiri-nm.conf" "$1/usr/lib/NetworkManager/conf.d/asagiri.conf"
 }
 stage_cli() { # root
   # The plugins stay in Asagiri's own directory: /usr/lib/docker/cli-plugins
@@ -161,7 +163,7 @@ EOF
 build_rpm() { # name full(0|1)
   local top=$work/rpm-$1
   mkdir -p "$top"/{SOURCES,BUILD,RPMS,SRPMS,SPECS}
-  cp "$bindir/asagiri" "$bindir/asagiri-init" "$here/asagiri.service" "$here/dev.asagiri.host-access.policy" "$root/LICENSE" "$root/NOTICE" "$top/SOURCES/"
+  cp "$bindir/asagiri" "$bindir/asagiri-init" "$here/asagiri.service" "$here/dev.asagiri.host-access.policy" "$here/asagiri-nm.conf" "$root/LICENSE" "$root/NOTICE" "$top/SOURCES/"
   local with=()
   if [ "$2" = 1 ]; then
     cp "$clidir/docker" "$top/SOURCES/docker"
