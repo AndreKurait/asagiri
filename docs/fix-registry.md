@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #744 CLI: `asagiri domains` says when the daemon is not running (unreleased)
+- Fixes: #744 asagiri domains prints "No such file or directory (os error 2)" with no engine
+- Caused: none known
+- Caused by: -
+- Check: none
+
 ### #290 Linux: use GTK clipboard for Kubernetes Settings Copy buttons (unreleased)
 - Fixes: no issue
 - Caused: none known
