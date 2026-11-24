@@ -45,6 +45,9 @@ mod relay;
 #[path = "../../asagiri/src/hostrelay.rs"]
 mod hostrelay;
 #[cfg(windows)]
+#[path = "../../asagiri/src/dockerctx.rs"]
+mod dockerctx;
+#[cfg(windows)]
 mod win;
 // The window's USB view, through usbipd-win.
 #[cfg(windows)]
