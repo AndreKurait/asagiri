@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #127 Linux: standalone root daemon serves 0660 `/run/asagiri/docker.sock` for containerized SDK clients (unreleased)
+- Fixes: #127 Linux daemon: Docker-compatible socket access for containerized SDK clients
+- Caused: none known
+- Caused by: -
+- Check: `socket-container-uid-group`
+
 ### #749 Linux: `asagiri update --check` checks the release feed instead of falling through to `docker update` (unreleased)
 - Fixes: #749 Linux: `asagiri update --check` falls through to `docker update`
 
