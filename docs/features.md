@@ -123,8 +123,9 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   container has its own page with details, live logs (find, level filter),
   a command line (and "Open in Terminal" for a full shell) and its files
   (preview, Save to Downloads, Show in Finder); Settings for fonts, text
-  size, the VM's CPUs and memory (`~/.asagiri/vm.json`, used from the VM's
-  next start; `ASAGIRI_CPUS` and `ASAGIRI_MEMORY_MIB` override it) and local names
+  size, the VM's CPUs, memory and disk image size (`~/.asagiri/vm.json`, used from
+  the VM's next start; `ASAGIRI_CPUS`, `ASAGIRI_MEMORY_MIB` and `ASAGIRI_DISK_GB`
+  override it; the disk grows online on boot and never shrinks) and local names
 - **Menu bar**: Asagiri stays in the menu bar when its window closes, with the
   VM's state, running containers (click one to open it) and Start/Stop
 - **Kubernetes**: `asagiri k8s start` — a single-node k3s cluster in one

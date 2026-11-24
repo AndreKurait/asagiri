@@ -68,6 +68,20 @@ that boot their own guest are `asagiri raw run|pull|images|rmi`.
 
 `asagiri` keeps its data in `~/Library/Application Support/Asagiri` (override with
 `ASAGIRI_DATA_DIR`). It does not touch `/usr/local/bin/docker`.
+
+On macOS the VM starts with a sparse 64 GiB data disk. Change its size in
+Settings → Resources (saved as `"disk_gb"` in `~/.asagiri/vm.json`), or set
+`ASAGIRI_DISK_GB` for the daemon to override it on the next VM start, for example
+`ASAGIRI_DISK_GB=128 ./target/release/asagiri daemon`. The backing file grows before
+the VM opens it, and the guest grows ext4 online before starting containers. No
+Homebrew tools are needed. Existing images and volumes are kept; lowering or
+removing the setting never shrinks an existing disk. The extra capacity uses
+space on the Mac only as it is written. Linux and WSL use their host's storage
+instead of this disk image.
+
+`python3 tests/disk-grow.py` checks growth and data preservation across
+restarts in a disposable VM, after building the host and guest above.
+
 `/var/run/docker.sock` changes only when you ask: `asagiri setup --docker-socket`
 (or the password prompt for `*.asagiri.local` names) links it to Asagiri's socket
 when no other engine has it, after macOS asks for an administrator password,
