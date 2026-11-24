@@ -126,8 +126,10 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   size, the VM's CPUs, memory and disk image size (`~/.asagiri/vm.json`, used from
   the VM's next start; `ASAGIRI_CPUS`, `ASAGIRI_MEMORY_MIB` and `ASAGIRI_DISK_GB`
   override it; the disk grows online on boot and never shrinks) and local names
-- **Menu bar**: Asagiri stays in the menu bar when its window closes, with the
-  VM's state, running containers (click one to open it) and Start/Stop
+- **Menu bar**: Asagiri stays in the menu bar (or the tray on Windows and Linux)
+  when its window closes, with the VM's state, running containers (click one
+  to open it) and Start/Stop; Settings → Appearance → Closing the window can
+  either keep the window hidden or free its page's memory until opened again
 - **Kubernetes**: `asagiri k8s start` — a single-node k3s cluster in one
   container, ready in ~20 s, as the `asagiri` kubectl context
 - **Linux machines**: `asagiri machine create dev --distro ubuntu` and
