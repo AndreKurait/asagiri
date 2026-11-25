@@ -575,14 +575,18 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     let ours = bin_dir()?;
     std::fs::create_dir_all(&ours)?;
     // `asagiri` itself, for `asagiri k8s`, `asagiri machine`, `asagiri import`…
+    let app_asagiri = contents.join("MacOS/asagiri");
     let asagiri = ours.join("asagiri");
     let _ = std::fs::remove_file(&asagiri);
-    std::os::unix::fs::symlink(contents.join("MacOS/asagiri"), &asagiri)?;
+    std::os::unix::fs::symlink(&app_asagiri, &asagiri)?;
+    let brew_linked = !dev() && homebrew_links_this_app(&app_asagiri);
     // Asagiri Dev's commands are run by path: ~/.asagiri-dev/bin/asagiri.
-    if !dev() {
+    // When Homebrew's cask `binary` stanza already links `asagiri` on PATH to
+    // this app (#733), leave shell profiles and Homebrew's symlink untouched.
+    if !dev() && !brew_linked {
         let h = home()?;
         shell_path_once(&h, &zdotdir(&h))?;
-        system_link(&asagiri);
+        system_link(&asagiri, &app_asagiri);
     }
     let mut bin = contents.join("Resources/bin");
     if !bin.join("docker").is_file() {
@@ -610,7 +614,7 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     }
     cfg["cliPluginsExtraDirs"] = dirs.into();
     write_json(&path, &cfg)?;
-    if home().is_ok_and(|h| no_profiles_file(&h).exists()) {
+    if brew_linked || home().is_ok_and(|h| no_profiles_file(&h).exists()) {
         println!("docker and asagiri commands: {}", ours.display());
     } else {
         println!("docker and asagiri commands: {} (on PATH in new terminal windows)", ours.display());
@@ -618,17 +622,57 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Candidate Homebrew `bin/asagiri` symlink paths on Apple silicon, Intel Macs,
+/// and custom `$HOMEBREW_PREFIX` installations (#733).
+fn homebrew_asagiri_candidates(homebrew_prefix: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let mut out = vec![PathBuf::from("/opt/homebrew/bin/asagiri"), PathBuf::from(SYSTEM_LINK)];
+    if let Some(prefix) = homebrew_prefix.filter(|p| !p.is_empty()) {
+        let cand = PathBuf::from(prefix).join("bin/asagiri");
+        if !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
+/// True when any candidate symlink points directly to `app_asagiri` (rather than
+/// going through `~/.asagiri/bin/asagiri`, which `system_link` makes on Intel Macs).
+fn homebrew_links_app_in(candidates: &[PathBuf], app_asagiri: &Path) -> bool {
+    let Ok(ours) = std::fs::canonicalize(app_asagiri) else { return false };
+    let state_bin = format!("/{}/bin/", crate::flavor::STATE.get());
+    candidates.iter().any(|cand| {
+        let Ok(raw) = std::fs::read_link(cand) else { return false };
+        let raw_str = raw.to_string_lossy();
+        if raw_str.contains("/.asagiri/bin/") || raw_str.contains(&state_bin) {
+            return false;
+        }
+        std::fs::canonicalize(cand).is_ok_and(|real| real == ours)
+    })
+}
+
+fn homebrew_links_this_app(app_asagiri: &Path) -> bool {
+    homebrew_links_app_in(&homebrew_asagiri_candidates(std::env::var_os("HOMEBREW_PREFIX").as_deref()), app_asagiri)
+}
+
 /// `/usr/local/bin/asagiri`, when the user can write there (Homebrew on Intel
 /// Macs makes it theirs). That directory is on every shell's PATH already,
 /// so `asagiri` works even in a terminal opened before Asagiri was. A `asagiri`
-/// there that isn't Asagiri's is left alone.
+/// there that isn't Asagiri's (or that Homebrew's cask already linked directly to
+/// this app) is left alone.
 const SYSTEM_LINK: &str = "/usr/local/bin/asagiri";
 
-fn system_link(asagiri: &Path) {
-    let link = Path::new(SYSTEM_LINK);
+fn system_link(asagiri: &Path, app_asagiri: &Path) {
+    system_link_at(Path::new(SYSTEM_LINK), asagiri, app_asagiri);
+}
+
+fn system_link_at(link: &Path, asagiri: &Path, app_asagiri: &Path) {
     // Missing, or a link an older Asagiri left (to a Asagiri.app or ~/.asagiri/bin
-    // that moved, or to nothing): made again to this one. Anything else there
-    // isn't Asagiri's to replace; stale::stale_asagiri() names it.
+    // that moved, or to nothing): made again to this one. If Homebrew's cask
+    // already linked `/usr/local/bin/asagiri` directly to `app_asagiri`, keep
+    // Homebrew's link so `brew uninstall` owns it (#733).
+    if homebrew_links_app_in(&[link.to_path_buf()], app_asagiri) {
+        return;
+    }
     let replace = match std::fs::read_link(link) {
         Ok(target) => target != asagiri && (asagiri_link(&target) || !link.exists()),
         Err(_) => link.symlink_metadata().is_err(),
@@ -1478,6 +1522,53 @@ mod tests {
         assert!(saved.contains("<string>/Applications/Asagiri.app/Contents/MacOS/asagiri</string><string>daemon</string>"));
         super::set_start_at_login_at(&plist_path, exe, &log, true).unwrap();
         assert_eq!(super::plist_run_at_load(&std::fs::read_to_string(&plist_path).unwrap()), Some(true));
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // #733: when Homebrew's cask `binary` stanza links `$(brew --prefix)/bin/asagiri`
+    // directly to `Asagiri.app/Contents/MacOS/asagiri`, setup recognizes it, skips
+    // shell profile edits, and preserves Homebrew's `/usr/local/bin/asagiri` link,
+    // while Asagiri's own `~/.asagiri/bin/asagiri` indirect link is not mistaken for Homebrew's.
+    #[test]
+    fn homebrew_cask_binary_link_is_detected_and_preserved() {
+        let d = scratch("homebrew-link");
+        let app_asagiri = d.join("Applications/Asagiri.app/Contents/MacOS/asagiri");
+        let other_app = d.join("Downloads/Asagiri.app/Contents/MacOS/asagiri");
+        let our_bin_asagiri = d.join(".asagiri/bin/asagiri");
+        let opt_brew_asagiri = d.join("opt/homebrew/bin/asagiri");
+        let usr_local_asagiri = d.join("usr/local/bin/asagiri");
+        for p in [&app_asagiri, &other_app, &our_bin_asagiri, &opt_brew_asagiri, &usr_local_asagiri] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&app_asagiri, "#!/bin/sh\n").unwrap();
+        std::fs::write(&other_app, "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(&app_asagiri, &our_bin_asagiri).unwrap();
+
+        // No Homebrew link yet.
+        assert!(!super::homebrew_links_app_in(&[opt_brew_asagiri.clone(), usr_local_asagiri.clone()], &app_asagiri));
+
+        // Asagiri's own `system_link` (`/usr/local/bin/asagiri -> ~/.asagiri/bin/asagiri`) is NOT a Homebrew cask link.
+        super::system_link_at(&usr_local_asagiri, &our_bin_asagiri, &app_asagiri);
+        assert_eq!(std::fs::read_link(&usr_local_asagiri).unwrap(), our_bin_asagiri);
+        assert!(!super::homebrew_links_app_in(&[opt_brew_asagiri.clone(), usr_local_asagiri.clone()], &app_asagiri));
+
+        // Homebrew cask link on Apple silicon (`/opt/homebrew/bin/asagiri -> .../Asagiri.app/Contents/MacOS/asagiri`).
+        std::os::unix::fs::symlink(&app_asagiri, &opt_brew_asagiri).unwrap();
+        assert!(super::homebrew_links_app_in(&[opt_brew_asagiri.clone()], &app_asagiri));
+        assert!(!super::homebrew_links_app_in(&[opt_brew_asagiri.clone()], &other_app));
+
+        // Homebrew cask link on Intel (`/usr/local/bin/asagiri -> .../Asagiri.app/Contents/MacOS/asagiri`) is preserved by `system_link_at`.
+        std::fs::remove_file(&usr_local_asagiri).unwrap();
+        std::os::unix::fs::symlink(&app_asagiri, &usr_local_asagiri).unwrap();
+        assert!(super::homebrew_links_app_in(&[usr_local_asagiri.clone()], &app_asagiri));
+        super::system_link_at(&usr_local_asagiri, &our_bin_asagiri, &app_asagiri);
+        assert_eq!(std::fs::read_link(&usr_local_asagiri).unwrap(), app_asagiri, "Homebrew's direct cask link stays untouched");
+
+        // Custom `$HOMEBREW_PREFIX` adds `<prefix>/bin/asagiri` without duplicating standard prefixes.
+        let cands = super::homebrew_asagiri_candidates(Some(std::ffi::OsStr::new("/custom/brew")));
+        assert!(cands.contains(&std::path::PathBuf::from("/custom/brew/bin/asagiri")));
+        assert_eq!(super::homebrew_asagiri_candidates(Some(std::ffi::OsStr::new("/opt/homebrew"))).len(), 2);
 
         let _ = std::fs::remove_dir_all(&d);
     }
