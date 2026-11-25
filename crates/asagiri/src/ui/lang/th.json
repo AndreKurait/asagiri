@@ -2033,5 +2033,7 @@
   "Could not update shell profiles: {error}": "อัปเดตโปรไฟล์เชลล์ไม่ได้: {error}",
   "Uninstalling Asagiri…": "กำลังถอนการติดตั้ง Asagiri…",
   "Could not uninstall Asagiri: {error}": "ถอนการติดตั้ง Asagiri ไม่ได้: {error}",
-  "Uninstall Asagiri using your system package manager": "ถอนการติดตั้ง Asagiri ด้วยตัวจัดการแพ็กเกจของระบบ"
+  "Uninstall Asagiri using your system package manager": "ถอนการติดตั้ง Asagiri ด้วยตัวจัดการแพ็กเกจของระบบ",
+  "Swap": "สวอป",
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "พื้นที่ดิสก์ที่ VM ใช้ได้เมื่อหน่วยความจำหมด เพื่อให้คอนเทนเนอร์ทำงานช้าลงแทนที่จะถูกหยุด มีผลเมื่อเริ่มใหม่"
 }

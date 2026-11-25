@@ -2033,5 +2033,7 @@
   "Could not update shell profiles: {error}": "تعذر تحديث ملفات تعريف الصدفة: {error}",
   "Uninstalling Asagiri…": "جارٍ إزالة تثبيت Asagiri…",
   "Could not uninstall Asagiri: {error}": "تعذرت إزالة تثبيت Asagiri: {error}",
-  "Uninstall Asagiri using your system package manager": "أزِل تثبيت Asagiri باستخدام مدير الحزم في نظامك"
+  "Uninstall Asagiri using your system package manager": "أزِل تثبيت Asagiri باستخدام مدير الحزم في نظامك",
+  "Swap": "التبديل (Swap)",
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "مساحة على القرص يمكن للجهاز الافتراضي استخدامها عند نفاد ذاكرته، فتتباطأ الحاويات بدلًا من إيقافها. يُطبَّق عند إعادة التشغيل."
 }

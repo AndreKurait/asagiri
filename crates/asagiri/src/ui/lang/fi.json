@@ -2033,5 +2033,7 @@
   "Could not update shell profiles: {error}": "Komentotulkin profiileja ei voitu päivittää: {error}",
   "Uninstalling Asagiri…": "Poistetaan Asagirin asennusta…",
   "Could not uninstall Asagiri: {error}": "Asagirin asennusta ei voitu poistaa: {error}",
-  "Uninstall Asagiri using your system package manager": "Poista Asagirin asennus järjestelmän paketinhallinnalla"
+  "Uninstall Asagiri using your system package manager": "Poista Asagirin asennus järjestelmän paketinhallinnalla",
+  "Swap": "Swap",
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "Levytilaa, jota VM voi käyttää, kun sen muisti loppuu, jolloin kontit hidastuvat pysäyttämisen sijaan. Tulee voimaan uudelleenkäynnistyksessä."
 }

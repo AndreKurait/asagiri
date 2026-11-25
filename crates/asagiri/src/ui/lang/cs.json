@@ -2033,5 +2033,7 @@
   "Could not update shell profiles: {error}": "Profily shellu se nepodařilo aktualizovat: {error}",
   "Uninstalling Asagiri…": "Odinstalovávání Asagiri…",
   "Could not uninstall Asagiri: {error}": "Asagiri se nepodařilo odinstalovat: {error}",
-  "Uninstall Asagiri using your system package manager": "Odinstalujte Asagiri pomocí správce balíčků vašeho systému"
+  "Uninstall Asagiri using your system package manager": "Odinstalujte Asagiri pomocí správce balíčků vašeho systému",
+  "Swap": "Swap",
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "Místo na disku, které VM může použít, když jí dojde paměť, takže se kontejnery zpomalí, místo aby byly zastaveny. Projeví se po restartu."
 }

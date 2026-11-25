@@ -2033,5 +2033,7 @@
   "Could not update shell profiles: {error}": "Kunne ikke oppdatere skallprofiler: {error}",
   "Uninstalling Asagiri…": "Avinstallerer Asagiri…",
   "Could not uninstall Asagiri: {error}": "Kunne ikke avinstallere Asagiri: {error}",
-  "Uninstall Asagiri using your system package manager": "Avinstaller Asagiri med systemets pakkebehandler"
+  "Uninstall Asagiri using your system package manager": "Avinstaller Asagiri med systemets pakkebehandler",
+  "Swap": "Swap",
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "Diskplass VM-en kan bruke når minnet går tomt, slik at containere går tregere i stedet for å bli stoppet. Brukes ved omstart."
 }

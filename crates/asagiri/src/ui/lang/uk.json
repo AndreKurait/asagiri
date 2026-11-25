@@ -2033,5 +2033,7 @@
   "Could not update shell profiles: {error}": "Не вдалося оновити профілі оболонки: {error}",
   "Uninstalling Asagiri…": "Видалення Asagiri…",
   "Could not uninstall Asagiri: {error}": "Не вдалося видалити Asagiri: {error}",
-  "Uninstall Asagiri using your system package manager": "Видаліть Asagiri за допомогою системного менеджера пакунків"
+  "Uninstall Asagiri using your system package manager": "Видаліть Asagiri за допомогою системного менеджера пакунків",
+  "Swap": "Підкачка (swap)",
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "Місце на диску, яке VM може використовувати, коли закінчується пам'ять: контейнери сповільнюються, а не зупиняються. Застосовується після перезапуску."
 }

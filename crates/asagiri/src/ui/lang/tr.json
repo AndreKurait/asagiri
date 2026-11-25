@@ -2033,5 +2033,7 @@
   "Could not update shell profiles: {error}": "Kabuk profilleri güncellenemedi: {error}",
   "Uninstalling Asagiri…": "Asagiri kaldırılıyor…",
   "Could not uninstall Asagiri: {error}": "Asagiri kaldırılamadı: {error}",
-  "Uninstall Asagiri using your system package manager": "Asagiri'yi sistem paket yöneticinizi kullanarak kaldırın"
+  "Uninstall Asagiri using your system package manager": "Asagiri'yi sistem paket yöneticinizi kullanarak kaldırın",
+  "Swap": "Takas (swap)",
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "VM'nin belleği tükendiğinde kullanabileceği disk alanı; böylece kapsayıcılar durdurulmak yerine yavaşlar. Yeniden başlatınca uygulanır."
 }

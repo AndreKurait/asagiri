@@ -2033,5 +2033,7 @@
   "Could not update shell profiles: {error}": "Không thể cập nhật hồ sơ shell: {error}",
   "Uninstalling Asagiri…": "Đang gỡ cài đặt Asagiri…",
   "Could not uninstall Asagiri: {error}": "Không thể gỡ cài đặt Asagiri: {error}",
-  "Uninstall Asagiri using your system package manager": "Hãy gỡ cài đặt Asagiri bằng trình quản lý gói của hệ thống"
+  "Uninstall Asagiri using your system package manager": "Hãy gỡ cài đặt Asagiri bằng trình quản lý gói của hệ thống",
+  "Swap": "Swap",
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "Dung lượng đĩa mà VM có thể dùng khi hết bộ nhớ, để container chạy chậm lại thay vì bị dừng. Áp dụng khi khởi động lại."
 }
