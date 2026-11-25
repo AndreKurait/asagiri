@@ -1,5 +1,6 @@
 //! `asagiri k8s`, `asagiri machine`, `asagiri diag`, `asagiri usb`, `asagiri domains`,
-//! `asagiri registry` and `asagiri scan` on Windows: the engine's own
+//! `asagiri registry`, `asagiri scan` and `asagiri storage` on Windows (and the
+//! engine's half of `asagiri doctor`, doctor.rs): the engine's own
 //! commands, run by the Linux `asagiri` in the WSL distro Asagiri's engine lives
 //! in, as the engine runs (root, with its HOME), so it finds the daemon's
 //! socket and store. `asagiri diag report [--out PATH]` writes the report file
@@ -335,7 +336,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
 }
 
 /// The distro setup put the engine in (crates/asagiri-win/src/setup.rs).
-fn distro() -> Option<String> {
+pub(crate) fn distro() -> Option<String> {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Asagiri");
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("setup.json")).ok()?).ok()?;
     v["distro"].as_str().map(str::to_owned)
