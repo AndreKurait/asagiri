@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #938 Windows (WSL 2): bundle `zoneinfo`, self-heal `/etc/localtime`, and prevent bind mounts from creating timezone directories (unreleased)
+- Fixes: #938 Windows: `/etc/localtime` is a directory in Asagiri WSL, breaking common bind mounts
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/daemon/localtime.rs`, `crates/asagiri-init/src/linux/localtime.rs`, `scripts/asagiri-linux.sh`
+
 ### #935 Machines: use local images before pulling and mount `--systemd` `/tmp` and `/run` with `exec` (unreleased)
 - Fixes: #935 `asagiri machine create`: `--systemd` machines get a `noexec` `/tmp`, and `--image` always pulls instead of using a local image
 - Caused: none known
