@@ -2035,5 +2035,6 @@
   "Could not uninstall Asagiri: {error}": "Asagiri-ді өшіру мүмкін болмады: {error}",
   "Uninstall Asagiri using your system package manager": "Asagiri-ді жүйенің пакет менеджері арқылы өшіріңіз",
   "Swap": "Своп",
-  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "VM жадысы таусылғанда пайдалана алатын диск кеңістігі: контейнерлер тоқтатылмай, баяулайды. Қайта іске қосқанда қолданылады."
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "VM жадысы таусылғанда пайдалана алатын диск кеңістігі: контейнерлер тоқтатылмай, баяулайды. Қайта іске қосқанда қолданылады.",
+  "Community": "Қауымдастық"
 }

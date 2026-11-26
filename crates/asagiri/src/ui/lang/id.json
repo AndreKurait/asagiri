@@ -2035,5 +2035,6 @@
   "Could not uninstall Asagiri: {error}": "Tidak bisa menghapus instalasi Asagiri: {error}",
   "Uninstall Asagiri using your system package manager": "Hapus instalasi Asagiri menggunakan manajer paket sistem Anda",
   "Swap": "Swap",
-  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "Ruang disk yang boleh dipakai VM saat memorinya habis, sehingga kontainer melambat alih-alih dihentikan. Berlaku saat dimulai ulang."
+  "Disk space the VM may use when its memory runs out, so containers slow down instead of being stopped. Applies on restart.": "Ruang disk yang boleh dipakai VM saat memorinya habis, sehingga kontainer melambat alih-alih dihentikan. Berlaku saat dimulai ulang.",
+  "Community": "Komunitas"
 }
