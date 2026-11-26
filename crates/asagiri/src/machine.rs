@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::client;
 
-const LABEL: &str = "dev.asagiri.machine";
+pub(crate) const LABEL: &str = "dev.asagiri.machine";
 
 /// `asagiri machine create NAME --distro ubuntu` picks one of these.
 const DISTROS: [(&str, &str); 7] = [

@@ -138,7 +138,9 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
 - **Kubernetes**: `asagiri k8s start` — a single-node k3s cluster in one
   container, ready in ~20 s, as the `asagiri` kubectl context
 - **Linux machines**: `asagiri machine create dev --distro ubuntu` and
-  `asagiri machine shell dev` — your user, sudo, and `/Users` at the same path
+  `asagiri machine shell dev` — your user, sudo, and `/Users` at the same path;
+  `docker container prune` and `docker system prune` leave a stopped machine
+  alone (`asagiri machine delete` removes it)
 - **The app**: `cargo xtask app` builds `Asagiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `asagiri setup` (docker context,
   LaunchAgent, build builder) and the window; `asagiri update` installs new
