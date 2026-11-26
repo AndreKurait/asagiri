@@ -43,6 +43,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: -
 - Check: `tests/ui/volumes-size.js`, `crates/asagiri/src/daemon/ops.rs`
 
+### #982, #984 CLI & Windows: exit 0 without side effects on `--help` / `-h` and `--version` / `-V` / `-v`, enable Windows `asagiri import` / `setup` / `build-with`, self-heal `~/.docker/config.json`, and allow `runkiri.com` / `canestack.com` About links (unreleased)
+- Fixes: #982 `--help` / `-h` executes commands instead of printing usage, #984 Windows 0.2.2: `asagiri import` missing from Windows CLI, uninstalling Docker Desktop wipes `~/.docker/config.json`, and `asagiri setup` / `asagiri build-with` / `asagiri --version` fail
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/main.rs`, `crates/asagiri/src/setup_win.rs`, `crates/asagiri/src/dockerctx.rs`, `crates/asagiri-win/src/engine.rs`
+
 ### #932 Networking: return `NODATA` for external `AAAA` queries on IPv4-only networks and relay enterprise macOS VPN tunnels through the host (unreleased)
 - Fixes: #932 Containers and the Kubernetes node fail to reach Docker Hub with IPv6 `Network unreachable` and `TLS handshake timeout` under macOS VPN / packet-tunnel extensions
 - Caused: none known
