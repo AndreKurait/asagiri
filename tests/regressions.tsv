@@ -372,3 +372,7 @@ crates/asagiri-init/src/linux/net.rs	#443	a second Asagiri engine starting in a 
 machine-prune-keeps	#975	docker container prune and docker system prune deleted a stopped asagiri machine and everything in its writable layer
 crates/asagiri/src/daemon/vmlink.rs	#948	VmLink::call waited without a timeout and Writer::write blocked indefinitely holding the writer mutex when the guest wedged, deadlocking hundreds of asagiri-api threads
 crates/asagiri-init/src/linux/container.rs	#948	finish_stdio called recv_fd with no timeout on single-threaded asagiri-init and exec did not reap a killed child when TTY setup failed
+crates/asagiri/src/daemon/engine.rs	#989	asagiri-k8s caused mac_bind_sources to watch all of /Users and /Volumes via FSEvents, spawned kubectl every 3s for LoadBalancer polling, and lacked timer coalescing for k3s's 100ms watch_progress tickers
+crates/asagiri-init/src/linux/hostopts.rs	#989	asagiri-init hostopts lacked timerslack_ns support to coalesce k3s background pollers across execve
+crates/asagiri/src/engine_cli.rs	#983	asagiri CLI had no `asagiri engine start | stop | restart | status [--json]` commands to stop, restart, or inspect the engine without waking a sleeping VM
+crates/asagiri-win/src/refuse.rs	#983	Windows pipe gate did not handle `POST /asagiri/stop` idempotently while stopped or synchronize `asagiri-win` on external CLI stops

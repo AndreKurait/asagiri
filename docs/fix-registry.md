@@ -13,6 +13,24 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #983 CLI: add `asagiri engine start | stop | restart | status [--json]` across macOS, Linux, and Windows (unreleased)
+- Fixes: #983 Add CLI commands to start, stop and inspect the Asagiri engine
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/engine_cli.rs`, `crates/asagiri-win/src/refuse.rs`
+
+### #989 macOS & Kubernetes: stop watching `/Users` and `/Volumes` on `asagiri-k8s`, coalesce `k3s` timers with `10 ms` `timerslack_ns`, and watch LoadBalancer services instead of polling `kubectl` every 3 s (unreleased)
+- Fixes: #989 macOS: idle VM burns a full host core while the Kubernetes cluster is running
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/daemon/engine.rs`, `crates/asagiri-init/src/linux/hostopts.rs`, `crates/asagiri-init/src/linux/container.rs`
+
+### Start: evict stale `VmLink::layers` entries and re-send layers when `run` reports `"is not unpacked"` (unreleased)
+- Fixes: `start-restores-layer` (`docker start` failed with `layer sha256:… is not unpacked` when an unpacked layer directory disappeared on the guest's disk without a VM restart)
+- Caused: none known
+- Caused by: #776
+- Check: `start-restores-layer`, `crates/asagiri/src/daemon/engine.rs`
+
 ### #602 macOS: spawn daemon directly when LaunchAgent `kickstart` exits 0 without starting engine (unreleased)
 - Fixes: #602 Clicking Start on macOS does nothing when `launchctl kickstart` exits 0 without starting `asagiri daemon`
 - Caused: none known
