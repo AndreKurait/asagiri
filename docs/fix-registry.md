@@ -13,15 +13,21 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #269, #984 Windows & WSL: avoid clobbering `%USERPROFILE%\.docker\contexts` through Docker Desktop's WSL symlink, self-heal `unix://` `asagiri` context on Windows, and ignore empty `ASAGIRI_UPDATE_URL` (unreleased)
+- Fixes: #269 (enabling WSL integration when `~/.docker/contexts` in WSL was symlinked to `/mnt/c/Users/<user>/.docker/contexts` overwrote Windows's `npipe:////./pipe/asagiri` `asagiri` context with a Linux `unix://` socket), #984 (`ASAGIRI_UPDATE_URL=""` from `setx` caused `asagiri update --check` to fail with `http: empty string` instead of using the default feed)
+- Caused: none known
+- Caused by: #1002
+- Check: `crates/asagiri-win/src/wslsync.rs`, `crates/asagiri/src/dockerctx.rs`, `crates/asagiri/src/update.rs`
+
 ### #984 Windows CLI: support `asagiri update --check` against the Windows release feed (unreleased)
 - Fixes: #984 (`asagiri.exe update --check` fell through to `docker update --check` with `unknown flag: --check` on Windows)
 - Caused: none known
 - Caused by: -
 - Check: `crates/asagiri/src/update.rs`, `crates/asagiri/src/main.rs`
 
-### #190, #269, #399, #744 Release gate fixes: virtiofs deleted-file revalidation across `docker run --rm`, offline `asagiri domains set/reset`, netns lock takeover after stuck container start, transient `429` manifest retries, WSL `statvfs` `f_bfree` usage, and WSL `asagiri` context hash (unreleased)
+### #1002 Release gate fixes: virtiofs deleted-file revalidation across `docker run --rm`, offline `asagiri domains set/reset`, netns lock takeover after stuck container start, transient `429` manifest retries, WSL `statvfs` `f_bfree` usage, and WSL `asagiri` context hash (unreleased)
 - Fixes: #399 (back-to-back `docker run --rm -v` sees 1 s `ENOENT` recreating a host-deleted file), #744 (`asagiri domains set` and `asagiri domains reset` failed when the daemon was stopped), #190 (`statvfs_usage` used `f_bavail` instead of `f_bfree`, counting ~55 GB of ext4 reserved blocks on WSL's sparse `ext4.vhdx` as used), #269 (`wslsync.rs` hardcoded the wrong SHA-256 for Docker context `asagiri`), `agent-dies-beside-stuck-start` (`claim_host_netns` failed when a dead agent's frozen child still held `@asagiri-engine-netns`), `pulls-of-different-images-at-once-leave-a-sound-index` (`Client::manifest` did not retry HTTP `429` / transient registry errors)
-- Caused: none known
+- Caused: Enabling WSL integration in a distro where Docker Desktop had symlinked `~/.docker/contexts` to `/mnt/c/Users/<user>/.docker/contexts` overwrote Windows's `npipe:////./pipe/asagiri` `asagiri` context with `unix:///mnt/wsl/asagiri/sockets/<distro>/docker.sock` (found during 0.2.3 release-gate restore on Windows)
 - Caused by: #825, #846, #852, #970
 - Check: `agent-dies-beside-stuck-start`, `pulls-of-different-images-at-once-leave-a-sound-index`, `crates/asagiri/src/domains_cli.rs`, `crates/asagiri-image/src/registry.rs`, `crates/asagiri-win/src/wslsync.rs`
 
