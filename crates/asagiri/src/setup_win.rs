@@ -17,7 +17,7 @@ use crate::dockerctx::{
 const USAGE: &str = "usage: asagiri setup [--use]";
 
 fn npipe_host(pipe: &str) -> String {
-    format!("npipe:{}", pipe.replace('\\', "/"))
+    format!("npipe:////{}", pipe.replace('\\', "/").trim_start_matches('/'))
 }
 
 /// Best-effort background self-heal of `%USERPROFILE%\.docker\config.json` and
@@ -185,6 +185,10 @@ mod tests {
 
     #[test]
     fn repairs_wiped_docker_config_and_dangling_desktop_linux_context() {
+        assert_eq!(npipe_host(r"\\.\pipe\asagiri"), "npipe:////./pipe/asagiri");
+        assert_eq!(npipe_host("//./pipe/asagiri"), "npipe:////./pipe/asagiri");
+        assert_eq!(npipe_host(r"\\.\pipe\asagiri-dev"), "npipe:////./pipe/asagiri-dev");
+
         let root = scratch("repair");
         let docker = root.join(".docker");
         let plugins = root.join("Asagiri/bin/cli-plugins");
