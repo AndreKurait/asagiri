@@ -10,7 +10,7 @@ build_base=mirror.gcr.io/library/alpine@sha256:bc21487101ae47172509130ee1092cc27
 # when it fails, and exits 1 when any failed.
 set -u
 suite=${2:-all}
-case "$suite" in all|core|clients) ;; *) echo "unknown live suite: $suite" >&2; exit 2 ;; esac
+case "$suite" in all|core|clients|kind) ;; *) echo "unknown live suite: $suite" >&2; exit 2 ;; esac
 bin=$(cd "$1" && pwd) || exit 2
 src=$(cd "$(dirname "$0")/../.." && pwd)
 timed() {
@@ -27,8 +27,12 @@ sock=/run/asagiri/docker.sock
 dock() { docker exec "$name" docker -H "unix://$sock" "$@"; }
 
 failed=0
-compose_evidence=$(python3 "$src/scripts/ci/compose-health-client.py" "${bin}-health-compose") || exit 2
-if [ "$suite" != clients ]; then
+if [ "$suite" = kind ]; then
+  compose_evidence=$bin
+else
+  compose_evidence=$(python3 "$src/scripts/ci/compose-health-client.py" "${bin}-health-compose") || exit 2
+fi
+if [ "$suite" != clients ] && [ "$suite" != kind ]; then
   timed reference/ci-engine-import python3 "$src/tests/ci-engine-import.py" || exit 1
   # Run the same archive cases on the runner's Docker engine for comparison.
   timed reference/layer-hardlinks python3 "$src/tests/layer-hardlinks.py" /var/run/docker.sock --reference-docker || exit 1
@@ -78,10 +82,12 @@ docker run -d --privileged --name "$name" -e ASAGIRI_SOCKET="$sock" \
   -v "$compose_evidence:/opt/compose-client:ro" \
   -v "$bin:/opt/asagiri:ro" -v "$src:/src:ro" -v /var/lib/asagiri -v /test-store \
   "${ASAGIRI_CI_LIVE_IMAGE:-docker:28.0.4-cli}" sh -c \
-  'apk add -q --no-cache python3 py3-pip bash curl strace openssl util-linux &&
-   python3 -m venv /tmp/asagiri-mcp-sdk &&
-   /tmp/asagiri-mcp-sdk/bin/pip install -q --require-hashes -r /src/tests/mcp-sdk-requirements.txt &&
-   exec /opt/asagiri/asagiri daemon' >/dev/null || exit 2
+  'apk add -q --no-cache python3 py3-pip bash curl strace openssl util-linux || exit 2
+   if [ "$1" != kind ]; then
+     python3 -m venv /tmp/asagiri-mcp-sdk &&
+     /tmp/asagiri-mcp-sdk/bin/pip install -q --require-hashes -r /src/tests/mcp-sdk-requirements.txt || exit 2
+   fi
+   exec /opt/asagiri/asagiri daemon' sh "$suite" >/dev/null || exit 2
 trap 'docker rm -fv "$name" >/dev/null 2>&1' EXIT INT TERM
 
 i=0
@@ -97,7 +103,7 @@ run() { # run <script> [image] [options]
   [ "$test_script" != mcp-sdk ] || interpreter=/tmp/asagiri-mcp-sdk/bin/python
   out=$(timed "live/$test_script${*:+ $*}" docker exec "$name" "$interpreter" "/src/tests/$test_script.py" "$sock" "$@" 2>&1); rc=$?
   case "$test_script" in
-    host-pid|failed-start-veth|cleanup-responsive|remove-cleanup-retry|remove-responsive|volume-remove-responsive|volume-owner|volume-labels|shared-root|run-options|start-exec-image-user|tmpfs-inspect|network-dns-order|daemon-time|image-order|image-digest-export|image-remove|top-arguments|api-compatibility|healthchecks|compose-health)
+    kind-cluster|host-pid|failed-start-veth|cleanup-responsive|remove-cleanup-retry|remove-responsive|volume-remove-responsive|volume-owner|volume-labels|shared-root|run-options|start-exec-image-user|tmpfs-inspect|network-dns-order|daemon-time|image-order|image-digest-export|image-remove|top-arguments|api-compatibility|healthchecks|compose-health)
       echo "[$rc] $test_script${*:+ $*}: structured result"
       printf '%s\n' "$out"
       ;;
@@ -115,6 +121,12 @@ keep_health_result() {
     echo "[1] missing health/Compose evidence: $2"
   fi
 }
+
+if [ "$suite" = kind ]; then
+  run kind-cluster alpine:3.21
+  [ "$failed" -eq 0 ] || { docker logs "$name" >&2; exit 1; }
+  exit 0
+fi
 
 run api-version --cold
 for img in busybox:stable alpine:3.21; do

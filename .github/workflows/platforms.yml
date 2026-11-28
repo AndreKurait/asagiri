@@ -545,6 +545,8 @@ jobs:
           key: linux-musl-v2-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'scripts/ci/images.json', 'scripts/ci/build-linux.sh') }}
       - name: Test and build the ARM portable inputs
         run: sh scripts/ci/build-linux.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/cargo-target" "$RUNNER_TEMP/cargo-registry" tests
+      - name: Verify native ARM Kubernetes DNS and pod OOM isolation
+        run: sh scripts/ci/live-tests.sh "$RUNNER_TEMP/bin" kind
       - name: Restore GNU compiler dependencies and pinned AppImage downloads
         id: appimage_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

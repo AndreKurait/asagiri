@@ -5,7 +5,7 @@ import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import subprocess
 import sys
@@ -113,18 +113,39 @@ def check(path, _image):
                       "resources": {"limits": {"memory": "32Mi"}}}]}}
             kubectl("run", pod, "--restart=Never", "--image=" + pod_image, "--overrides=" + json.dumps(limits))
             kubectl("wait", "--for=condition=Ready", "pod/" + pod, "--timeout=90s", timeout=100)
+            running_pod = json.loads(kubectl("get", "pod", pod, "-o", "json"))
+            container_id = running_pod["status"]["containerStatuses"][0]["containerID"].removeprefix("containerd://")
+            node_exec = [*docker, "exec", node]
+            runtime = json.loads(command([*node_exec, "crictl", "--runtime-endpoint",
+                                          "unix:///run/containerd/containerd.sock", "inspect", container_id]))
+            pid = int(runtime["info"]["pid"])
+            assert pid > 1, pid
+            membership = command([*node_exec, "cat", f"/proc/{pid}/cgroup"])
+            container_cgroup, = (line.removeprefix("0::") for line in membership.splitlines()
+                                 if line.startswith("0::/"))
+            pod_cgroup = PurePosixPath(container_cgroup).parent
+            assert running_pod["metadata"]["uid"] in pod_cgroup.name.replace("_", "-"), pod_cgroup
+            events_path = str(PurePosixPath("/sys/fs/cgroup") / pod_cgroup.relative_to("/") / "memory.events")
+            # Count the pod's descendants even if containerd has already removed
+            # the container cgroup. The CRI reason can be Error when the task
+            # exit reaches containerd before its OOM notification.
+            before = dict(line.split() for line in command([*node_exec, "cat", events_path]).splitlines())
             kubectl("exec", pod, "--", "touch", "/tmp/start-proof")
-            kubectl("wait", "--for=jsonpath={.status.containerStatuses[0].state.terminated.reason}=OOMKilled",
-                    "pod/" + pod, "--timeout=90s", timeout=100)
+            kubectl("wait", "--for=jsonpath={.status.phase}=Failed", "pod/" + pod,
+                    "--timeout=90s", timeout=100)
+            after = dict(line.split() for line in command([*node_exec, "cat", events_path]).splitlines())
+            oom_kills = int(after["oom_kill"]) - int(before["oom_kill"])
+            terminal_pod = json.loads(kubectl("get", "pod", pod, "-o", "json"))
+            terminated = terminal_pod["status"]["containerStatuses"][0]["state"]["terminated"]
+            assert oom_kills > 0 and terminated["exitCode"] == 137, (before, after, terminated)
             kubectl("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=30s")
-            # Preserve the final status while kubectl can still reach the node.
-            print(kubectl("get", "pod", pod, "-o", "json"), flush=True)
             command([*docker, "stop", "--time", "5", node])
             stopped = json.loads(command([*docker, "inspect", node]))[0]["State"]
             assert stopped["Status"] == "exited" and stopped["OOMKilled"] is False, stopped
             print(json.dumps({"probe": "kind-cluster", "kind": VERSION, "nodeImage": NODE,
                               "kindNetworkSubnets": subnets, "nodesReady": len(nodes["items"]), "nodeResolver": resolver.splitlines(),
-                              "podOOMKilled": True, "stoppedNodeOOMKilled": stopped["OOMKilled"],
+                              "podOOMKilled": True, "podOOMKillCount": oom_kills, "podTerminationReason": terminated["reason"],
+                              "stoppedNodeOOMKilled": stopped["OOMKilled"],
                               "nodeContainerdPull": "passed", "nodeAndPodExternalDNS": "passed",
                               "nodeBareContainerAliasDNS": "passed",
                               "podAbsoluteContainerAliasDNS": "passed"}), flush=True)
