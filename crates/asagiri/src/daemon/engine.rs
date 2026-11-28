@@ -4303,19 +4303,22 @@ impl Engine {
         Ok(f(st.containers.get(&id).expect("resolved")))
     }
 
-    /// A start reserves Running before the guest returns its PID. Inspect,
-    /// like stop and remove, waits for that lifecycle operation to finish.
-    /// The caller has already resolved a public name or prefix to this ID.
-    /// Container and health state come from the same post-wait state guard.
+    /// Wait for a running container's initial PID to arrive before exposing
+    /// it. An admitted process can inspect itself from its shutdown hook while
+    /// stop holds the lifecycle lock. Take its state and health under one lock.
     pub fn inspect<T>(&self, id: &str, f: impl FnOnce(&Container, Option<&super::health::Health>) -> T) -> Result<T, Error> {
-        let lifecycle = {
-            let st = self.lock();
-            st.containers.get(id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?.lifecycle.clone()
-        };
-        let _inspecting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        // A name, including this full ID, may have been reused while we waited.
         let st = self.lock();
-        let c = st.containers.get(id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
+        let missing = || Error::NotFound(format!("No such container: {id}"));
+        let c = st.containers.get(id).ok_or_else(missing)?;
+        if c.status != Status::Running || c.in_guest {
+            return Ok(f(c, st.health.get(id).map(|h| &h.health)));
+        }
+        let lifecycle = c.lifecycle.clone();
+        drop(st);
+        let _starting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let st = self.lock();
+        // Recheck the full ID without resolving it as a name after the wait.
+        let c = st.containers.get(id).ok_or_else(missing)?;
         Ok(f(c, st.health.get(id).map(|h| &h.health)))
     }
 
@@ -6013,14 +6016,17 @@ mod inspect_start_tests {
             let result = client.read_to_string(&mut response).map(|_| response);
             tx.send(result).unwrap();
         });
-        // Inspect clones this private lifecycle Arc before waiting. Observe
-        // that point so the exit cannot precede its old pre-wait health read.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while Arc::strong_count(&lifecycle) == lifecycle_refs {
-            assert!(std::time::Instant::now() < deadline, "inspect did not reach the lifecycle wait");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let early = rx.recv_timeout(Duration::from_millis(100));
+        let early = if healthy {
+            // A stopping process may need this very response in order to exit.
+            Ok(rx.recv_timeout(Duration::from_secs(5)).expect("inspect blocked on stop"))
+        } else {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while Arc::strong_count(&lifecycle) == lifecycle_refs {
+                assert!(std::time::Instant::now() < deadline, "inspect did not reach the lifecycle wait");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            rx.recv_timeout(Duration::from_millis(100))
+        };
         let waited = matches!(early, Err(mpsc::RecvTimeoutError::Timeout));
         match completion {
             Completion::Started => {
@@ -6050,7 +6056,7 @@ mod inspect_start_tests {
         };
         reader.join().unwrap();
         worker.join().unwrap().unwrap();
-        assert!(waited, "inspect published the pending start: {response}");
+        assert_eq!(waited, !healthy, "unexpected inspect timing: {response}");
         let expected = if matches!(completion, Completion::Removed) { "HTTP/1.1 404" } else { "HTTP/1.1 200" };
         assert!(response.starts_with(expected), "{response}");
         assert_eq!(engine.boot_attempts.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -6092,14 +6098,14 @@ mod inspect_start_tests {
     }
 
     #[test]
-    fn inspect_captures_health_after_waiting_for_exit() {
+    fn inspect_returns_running_state_and_health_during_stop() {
         let response = inspect_during_start(Completion::HealthyExited);
         let state = &response["State"];
-        assert_eq!(state["Status"], "exited");
-        assert_eq!(state["Running"], false);
-        assert_eq!(state["Pid"], 0);
+        assert_eq!(state["Status"], "running");
+        assert_eq!(state["Running"], true);
+        assert_eq!(state["Pid"], 1234);
         assert_eq!(state["ExitCode"], 0);
-        assert_eq!(state["Health"]["Status"], "unhealthy");
+        assert_eq!(state["Health"]["Status"], "healthy");
         assert_eq!(state["Health"]["FailingStreak"], 0);
     }
 
