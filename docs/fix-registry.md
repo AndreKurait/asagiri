@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #984 Windows: format `npipe:////` context URLs with four slashes in `asagiri-win` and `asagiri import` and self-heal two-slash `npipe://./pipe/` contexts (unreleased)
+- Fixes: #984 (`asagiri-win/src/engine.rs` and `import.rs` formatted `\\.\pipe\asagiri` as `npipe://./pipe/asagiri` with two slashes instead of `npipe:////./pipe/asagiri`, and `repair_windows_config` did not upgrade existing two-slash `npipe://./pipe/asagiri` context endpoints on `asagiri update <container>` or startup)
+- Caused: none known
+- Caused by: #988
+- Check: `crates/asagiri-win/src/engine.rs`, `crates/asagiri/src/dockerctx.rs`, `crates/asagiri/src/setup_win.rs`
+
 ### #381, #382, #420, #984 macOS, Networking & Windows/WSL: preserve virtiofs `chown` across host fsnotify events, attach secondary networks before PID 1 execs, format `npipe:////` context URLs with four slashes, and preserve WSL virtual/cgroup binds and local bind volumes (unreleased)
 - Fixes: #382 (`asagiri_inject.c` called `__d_drop` on `C`/`M`/`A` host fsnotify events, evicting `struct fuse_inode` and losing in-memory `chown_uid`/`chown_gid` on macOS bind mounts when `FSEvents` echoed container writes), #381 (`start_on_vm` spawned the container process before attaching `spec.extra_networks`, causing fast `docker compose run` commands on secondary external networks to run before `eth1` and its IPv4 default route were attached), #984 (`setup_win::npipe_host` formatted `\\.\pipe\asagiri` with two slashes `npipe://./pipe/asagiri` instead of four `npipe:////./pipe/asagiri`), #420 / #358 (WSL distro bind translation rewrote `/run/host-services/ssh-auth.sock` and `/sys` paths into `/mnt/wsl/asagiri/roots/<distro>/...` and `POST /volumes/create` did not resolve local `o=bind` volume `device` paths relative to the calling WSL distro or Windows drive)
 - Caused: none known
