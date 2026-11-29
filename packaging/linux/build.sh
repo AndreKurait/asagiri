@@ -2,7 +2,8 @@
 # Asagiri's Linux packages from the static (musl) binaries:
 #   packaging/linux/build.sh <bindir> <outdir> [arch] [cli-dir] [window]
 #     bindir   holds asagiri and asagiri-init (cargo xtask linux: target/linux/release,
-#              or scripts/windows-engine.sh: target/linux-x86_64-musl)
+#              or scripts/windows-engine.sh: target/linux-x86_64-musl), and
+#              asagiri-forge from fetch-forge.sh (else /usr/bin/asagiri-forge links to asagiri)
 #     outdir   gets the packages
 #     arch     x86_64 (default) or aarch64
 #     cli-dir  docker, docker-compose, docker-buildx from fetch-cli.sh; with it
@@ -71,6 +72,9 @@ stage_engine() { # root unitdir
   if [ -x "$bindir/asagiri-forge" ]; then
     install -m 755 "$bindir/asagiri-forge" "$1/usr/bin/"
   else
+    # A local build without fetch-forge.sh: asagiri answers as asagiri-forge itself.
+    # The release build always fetches the pinned one (scripts/ci/linux-build.sh).
+    echo "no $bindir/asagiri-forge (run fetch-forge.sh): linking asagiri-forge to asagiri" >&2
     ln -sf asagiri "$1/usr/bin/asagiri-forge"
   fi
   ln -sf asagiri-forge "$1/usr/bin/kfg"
