@@ -29,4 +29,15 @@ t("the build finishing is asked about at once, ask or no ask", () => {
   asagiri.on({ type: "builds", builds: [{ ...running, status: "Completed", completed: new Date().toISOString() }] });
   eq(asks(), 4, "asks");
 });
+t("lowercase running status also polls one ask at a time", () => {
+  const lower = { builder: "asagiri", id: "b2", name: "worker", status: "running", started: at, completed: null, steps: 4, done: 1, cached: 0 };
+  const asksB2 = () => sent.filter((s) => s.type === "build" && s.id === "b2").length;
+  asagiri.on({ type: "builds", builds: [lower] });
+  eq(asksB2(), 1, "initial ask");
+  asagiri.on({ type: "builds", builds: [lower] });
+  eq(asksB2(), 1, "coalesced while in flight");
+  asagiri.on({ type: "build", builder: "asagiri", id: "b2", name: "worker", status: "running", started: at, steps: [], warnings: [] });
+  asagiri.on({ type: "builds", builds: [lower] });
+  eq(asksB2(), 2, "next tick asks again");
+});
 report(R);
