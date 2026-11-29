@@ -110,6 +110,29 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   Asagiri container (buildx's docker-container driver), stopped when idle;
   `--platform` for one platform at a time; on Apple silicon, amd64 build
   steps run through Rosetta too
+  - **Forge, Asagiri's own build engine** (`asagiri build`): builds the image
+    inside Asagiri's engine, reading the folder in place, with no BuildKit.
+    Forge is a library of its own,
+    [asagiri-forge](https://github.com/libracoder/kiri-forge). A build it can't
+    do yet goes to BuildKit, with a line saying why. It is **off by
+    default**: `asagiri build` uses BuildKit, as before. Three ways to turn it
+    on: `asagiri builder use forge` (or Settings → Builds → "Build with
+    Forge"), which stays on; `ASAGIRI_NATIVE_BUILD=1` in a terminal; or
+    `asagiri build --builder forge` for one build (`asagiri`, its name before,
+    is still taken in both places). The first one given wins:
+    `--builder`, then `ASAGIRI_NATIVE_BUILD`, then the setting, so
+    `--builder buildkit` or `ASAGIRI_NATIVE_BUILD=0` picks BuildKit even when
+    it is on. `asagiri builder` shows which one builds. Plain `docker build`
+    is unchanged: `asagiri build-with docker|asagiri` only chooses which engine's
+    BuildKit `docker build` runs on (another engine's, or Asagiri's), and
+    never turns on Forge. Its limits, each an error that names
+    it: a Dockerfile is read and planned first in a separate process with
+    no network, no file access and at most 1 GiB of memory and 5 minutes;
+    up to 10,000 stages, 100,000 instructions, 512 image lookups, 16 rounds
+    of ONBUILD triggers and 256 MiB of expanded text per build; at most 8
+    stages build at once, and as many builds at once as the engine has
+    CPUs (2 to 8; `ASAGIRI_NATIVE_BUILDS` changes it), the rest waiting in
+    line
 - **Vulnerability scanning**: `asagiri scan <image>` (or an image's Security
   tab in the window) finds known CVEs in an image with Grype, on Mac,
   Windows and Linux — also what every build's page shows. Nothing leaves
@@ -269,3 +292,10 @@ To trust a private certificate authority at a Asagiri Share edge only, set `ASAG
   CIFS client, so a local-driver volume with `driver_opts: {type: cifs}`
   fails the same way NFS-backed volumes did before NFS support landed.
   SMB support is a separate change.
+
+- **`asagiri build` from a git address is built by BuildKit, not by
+  Forge.** A build whose context is a git address (`asagiri build
+  https://…/project.git`) or whose Dockerfile has `ADD <git address>` goes
+  to BuildKit for now, with a line saying why. Everything else is built
+  by Forge as before. Forge will fetch git addresses itself in a later
+  release.

@@ -21,6 +21,8 @@ pkg=target/deb/asagiri_${version}_${arch}
 rm -rf "$pkg"
 install -d "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/lib/asagiri" "$pkg/usr/lib/systemd/system" "$pkg/usr/share/applications"
 install -m 755 target/release/asagiri target/release/asagiri-init "$pkg/usr/bin/"
+ln -sf asagiri "$pkg/usr/bin/asagiri-forge"
+ln -sf asagiri-forge "$pkg/usr/bin/kfg"
 install -m 755 target/window/release/asagiri "$pkg/usr/lib/asagiri/asagiri-window"
 sed 's|^ExecStart=/usr/local/bin/asagiri daemon|ExecStart=/usr/bin/asagiri daemon|' contrib/linux/asagiri.service >"$pkg/usr/lib/systemd/system/asagiri.service"
 install -m 644 contrib/linux/asagiri.desktop "$pkg/usr/share/applications/asagiri.desktop"

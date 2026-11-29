@@ -796,6 +796,9 @@ fn install_linux(kind: &str) -> io::Result<()> {
         // The engine binaries install.sh copies are checked too.
         verified("asagiri")?;
         verified("asagiri-init")?;
+        if bundle().join("asagiri-forge").is_file() {
+            verified("asagiri-forge")?;
+        }
         let install = to_wsl(&distro, &verified("install.sh")?)?;
         wsl_ok(quiet("wsl.exe").args(["-d", &distro, "-u", "root", "--", "sh", &install]))?;
         task(1, "done", "");
@@ -979,6 +982,8 @@ fn tools() -> io::Result<()> {
         let _ = crate::dockerctx::set_current(&dir.join("config.json"), before_ctx.as_deref().unwrap_or("default"));
         task(4, "done", &tr("skipped"));
     }
+    let bin_dir = dir().join("bin");
+    let _ = crate::dockerctx::ensure_windows_forge_exe(&bin_dir, &bin_dir.join("asagiri.exe"));
     // From here on Asagiri runs from %LOCALAPPDATA%\Asagiri, not the download folder.
     if let Ok(exe) = std::env::current_exe() {
         let installed = dir().join("asagiri-win.exe");

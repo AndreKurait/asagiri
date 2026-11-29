@@ -26,6 +26,7 @@
             doCheck = false;
 
             postInstall = ''
+              ln -sf asagiri "$out/bin/asagiri-forge"
               install -Dm644 packaging/linux/dev.asagiri.host-access.policy \
                 "$out/share/polkit-1/actions/dev.asagiri.host-access.policy"
             '';

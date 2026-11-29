@@ -2439,6 +2439,8 @@ t search "alpine" $D search alpine --limit 3
 t search-official "[OK]" $D search --filter is-official=true alpine --limit 3
 
 section "amd64 images (Rosetta)"
+# The binary as one shell word, for commands passed to bash -c (app paths have spaces).
+KQ=$(printf %q "$ASAGIRI")
 # The amd64 alpine and node, fetched from ASAGIRI_TEST_REGISTRY and tagged with
 # their plain names, as a --platform run would pull them from Docker Hub.
 asagiri_fetch alpine:latest linux/amd64
@@ -2472,6 +2474,21 @@ only mac t rosetta-no-auxv-29 "no type 29" $D run --rm alpine sh -c 'od -An -v -
 # (0x6ffffef5). python:3.13-alpine is the native image here, so on Apple
 # silicon this reads the arm64 vDSO that Rosetta itself is handed.
 only mac t rosetta-vdso-dt-hash "DT_HASH+DT_GNU_HASH" $D run --rm python:3.13-alpine python -c 'import ctypes, itertools, struct; libc = ctypes.CDLL(None); libc.getauxval.restype = ctypes.c_ulong; b, rd = libc.getauxval(33), ctypes.string_at; phoff, = struct.unpack_from("<Q", rd(b, 64), 32); phent, phnum = struct.unpack_from("<HH", rd(b, 64), 54); ph = [struct.unpack_from("<IIQQQQQQ", rd(b + phoff + i * phent, 56)) for i in range(phnum)]; bias = b - min(p[3] for p in ph if p[0] == 1); dyn = next(p for p in ph if p[0] == 2); tags = set(itertools.takewhile(bool, (t for t, _ in struct.iter_unpack("<qq", rd(bias + dyn[3], dyn[6]))))); print("DT_HASH+DT_GNU_HASH" if {4, 0x6ffffef5} <= tags else sorted(tags))'
+# Rosetta's runtime makes $HOME/.cache/rosetta in every step it translates;
+# an amd64 machine never has it, so an amd64 build's layers must not either
+# (root and a USER with its own home). docker run containers keep it, as on
+# Docker Desktop. Only Asagiri's own builder leaves it out: plain `docker build`
+# is BuildKit (the fallback), which is never changed, so its layers do carry
+# the folder and it is not checked here. A build that fell back to BuildKit
+# fails the check. The image's layers are read (docker save), never a
+# container of it: an amd64 container runs under Rosetta, which makes
+# $HOME/.cache/rosetta before anything in it can look (rosetta-layers.py).
+RL=$(printf %q "$(cd "$(dirname "$0")" && pwd)/rosetta-layers.py")
+if [ -x "$ASAGIRI" ]; then
+only mac t rosetta-cache-build "BUILD-CLEAN" bash -c "d=\$(mktemp -d) && e=\$(mktemp) && printf 'FROM alpine\nRUN echo hi > /hi\nRUN adduser -D app\nUSER app\nRUN echo x > /tmp/x\n' > \"\$d/Dockerfile\" && $KQ build -q --builder asagiri --platform linux/amd64 -t asagiri-test/rosetta-build \"\$d\" >/dev/null 2>\"\$e\" && n=\$($D image inspect -f '{{len .RootFS.Layers}}' alpine) && r=\$($D save asagiri-test/rosetta-build | python3 $RL \"\$n\") && { [ \"\$r\" = BUILD-CLEAN ] && ! grep -q 'falling back' \"\$e\" && echo BUILD-CLEAN || echo \"\${r/BUILD-CLEAN/layers clean}; \$(cat \"\$e\")\"; }; rm -rf \"\$d\" \"\$e\"; $D rmi asagiri-test/rosetta-build >/dev/null 2>&1"
+else
+  only mac skip_setup rosetta-cache-build "no asagiri CLI found: set ASAGIRI=/path/to/asagiri"
+fi
 # Back to the engine's own architecture for the rest (an Intel Mac's is amd64).
 ARCH=$($D version -f '{{.Server.Arch}}' 2>/dev/null)
 # A set-up line, not part of the check: with ASAGIRI_TEST_ONLY the checks after
@@ -2479,6 +2496,20 @@ ARCH=$($D version -f '{{.Server.Arch}}' 2>/dev/null)
 asagiri_fetch alpine:latest "linux/$ARCH"; asagiri_fetch node:22-alpine "linux/$ARCH"
 t native-again "$([ "$ARCH" = amd64 ] && echo x86_64 || echo aarch64)" $D run --rm alpine uname -m
 $D rmi "$AMD64_ONLY" >/dev/null 2>&1
+# arm64 on Apple silicon gets nothing of Rosetta: no folder, no process.
+# The diff is not asked to be empty: Asagiri on a Mac shows C /etc and
+# A /etc/resolv.conf for any container (it did before Rosetta's clean-up too).
+only mac t native-no-rosetta "NATIVE-CLEAN" bash -c "$D rm -f e2e-nat >/dev/null 2>&1; ok=0; $D run --name e2e-nat alpine true && d=\$($D diff e2e-nat) && ok=1; r=\$(printf '%s\n' \"\$d\" | grep -E '/\\.cache(/|\$)|rosetta'); p=\$($D run --rm --pid host alpine ps -o comm | grep -ci rosetta); $D rm -f e2e-nat >/dev/null; [ \$ok = 1 ] && [ -z \"\$r\" ] && [ \"\$p\" = 0 ] && echo NATIVE-CLEAN || echo \"diff: \$d; rosetta processes: \$p\""
+# A native build, by Asagiri's own builder and by plain docker build (on Asagiri's
+# BuildKit builder, which loads its image, as the docker build checks above):
+# no Rosetta process, and nothing in /root. An arm64 container may be looked
+# into by running it: Rosetta is not in it.
+if [ -x "$ASAGIRI" ]; then
+only mac t native-build-no-rosetta "NATIVE-BUILD-CLEAN" bash -c "d=\$(mktemp -d) && e=\$(mktemp) && printf 'FROM alpine\nRUN echo hi > /hi\n' > \"\$d/Dockerfile\" && $KQ build -q --builder asagiri -t asagiri-test/native-build \"\$d\" >/dev/null 2>\"\$e\" && b=\$($D run --rm asagiri-test/native-build ls -A /root) && p=\$($D run --rm --pid host alpine ps -o comm | grep -ci rosetta); f=\$(grep 'falling back' \"\$e\"); rm -rf \"\$d\" \"\$e\"; $D rmi asagiri-test/native-build >/dev/null 2>&1; [ -z \"\$b\" ] && [ \"\$p\" = 0 ] && [ -z \"\$f\" ] && echo NATIVE-BUILD-CLEAN || echo \"root: \$b; rosetta processes: \$p; \$f\""
+else
+  only mac skip_setup native-build-no-rosetta "no asagiri CLI found: set ASAGIRI=/path/to/asagiri"
+fi
+only mac t native-docker-build-no-rosetta "NATIVE-BUILD-CLEAN" bash -c "d=\$(mktemp -d) && printf 'FROM alpine\nRUN echo hi > /hi\n' > \"\$d/Dockerfile\" && BUILDX_BUILDER=$BX $D build -q -t asagiri-test/native-docker-build \"\$d\" >/dev/null && b=\$($D run --rm asagiri-test/native-docker-build ls -A /root) && p=\$($D run --rm --pid host alpine ps -o comm | grep -ci rosetta); rm -rf \"\$d\"; $D rmi asagiri-test/native-docker-build >/dev/null 2>&1; [ -z \"\$b\" ] && [ \"\$p\" = 0 ] && echo NATIVE-BUILD-CLEAN || echo \"root: \$b; rosetta processes: \$p\""
 
 section "security: seccomp, capabilities, read-only"
 # Docker's two defaults in a container's own network: any port and ping
@@ -2610,7 +2641,7 @@ $D rm -f ownns >/dev/null; $D network rm ownnsnet >/dev/null
 code udp-port-free-after 0 bash -c "python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((\"0.0.0.0\", 15354))'"
 
 section "Linux machines"
-# The `asagiri` CLI is $ASAGIRI, found at the top.
+# The `asagiri` CLI is $ASAGIRI, found at the top ($KQ: as one shell word).
 MACHINE_TESTS="machine-create machine-list machine-user machine-mac-files machine-cwd machine-hostname machine-sudo machine-stop machine-prune-keeps machine-stop-again machine-start machine-start-again machine-delete machine-bad-name"
 # The binary as one shell word, for commands passed to bash -c (app paths have spaces).
 KQ=$(printf %q "$ASAGIRI")

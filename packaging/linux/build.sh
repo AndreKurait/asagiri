@@ -68,6 +68,12 @@ trap 'rm -rf "$work"' EXIT
 stage_engine() { # root unitdir
   mkdir -p "$1/usr/bin" "$1/$2"
   install -m 755 "$bindir/asagiri" "$bindir/asagiri-init" "$1/usr/bin/"
+  if [ -x "$bindir/asagiri-forge" ]; then
+    install -m 755 "$bindir/asagiri-forge" "$1/usr/bin/"
+  else
+    ln -sf asagiri "$1/usr/bin/asagiri-forge"
+  fi
+  ln -sf asagiri-forge "$1/usr/bin/kfg"
   install -m 644 "$here/asagiri.service" "$1/$2/asagiri.service"
   # The password prompt for `asagiri host-access` (the window's setup checklist).
   install -D -m 644 "$here/dev.asagiri.host-access.policy" "$1/usr/share/polkit-1/actions/dev.asagiri.host-access.policy"
@@ -178,10 +184,14 @@ build_rpm() { # name full(0|1)
   mkdir -p "$top"/{SOURCES,BUILD,RPMS,SRPMS,SPECS}
   cp "$bindir/asagiri" "$bindir/asagiri-init" "$here/asagiri.service" "$here/dev.asagiri.host-access.policy" "$here/asagiri-nm.conf" "$root/LICENSE" "$root/NOTICE" "$top/SOURCES/"
   local with=()
+  if [ -x "$bindir/asagiri-forge" ]; then
+    cp "$bindir/asagiri-forge" "$top/SOURCES/asagiri-forge"
+    with+=(--define "with_forge 1")
+  fi
   if [ "$2" = 1 ]; then
     cp "$clidir/docker" "$top/SOURCES/docker"
     cp "$clidir/docker-compose" "$clidir/docker-buildx" "$here/docker-wrapper" "$top/SOURCES/"
-    with=(--define "with_cli 1")
+    with+=(--define "with_cli 1")
     if [ -n "$window" ]; then
       cp "$window" "$top/SOURCES/asagiri-window"
       cp "$root/contrib/linux/asagiri.desktop" "$root/brand/icon/asagiri-app-icon.svg" "$top/SOURCES/"

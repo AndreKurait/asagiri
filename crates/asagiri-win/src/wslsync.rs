@@ -25,10 +25,13 @@ pub fn sync_script(from: &Path, root: &str, asagiri_linux: bool) -> String {
     let mut s = format!(
         "d=/tmp/asagiri-sync.$$; trap 'rm -f $d.*' EXIT; c=0; \
          fail() {{ echo \"$1\" >&2; exit 1; }}; \
-         put() {{ cmp -s \"$1\" \"$2\" && return 0; cp -f \"$1\" \"$2.new.$$\" && chmod \"$3\" \"$2.new.$$\" && mv -f \"$2.new.$$\" \"$2\" && c=1 || {{ rm -f \"$2.new.$$\"; fail \"could not put $2 into WSL\"; }}; }}; \
-         put \"$(wslpath -a {})\" {bin}/asagiri 755; put \"$(wslpath -a {})\" {bin}/asagiri-init 755; ",
+         put() {{ [ ! -L \"$2\" ] && cmp -s \"$1\" \"$2\" && return 0; cp -f \"$1\" \"$2.new.$$\" && chmod \"$3\" \"$2.new.$$\" && mv -f \"$2.new.$$\" \"$2\" && c=1 || {{ rm -f \"$2.new.$$\"; fail \"could not put $2 into WSL\"; }}; }}; \
+         put \"$(wslpath -a {})\" {bin}/asagiri 755; put \"$(wslpath -a {})\" {bin}/asagiri-init 755; \
+         f_forge=\"$(wslpath -a {})\"; if [ -f \"$f_forge\" ]; then put \"$f_forge\" {bin}/asagiri-forge 755; elif [ ! -e {bin}/asagiri-forge ] && [ ! -L {bin}/asagiri-forge ]; then ln -s asagiri {bin}/asagiri-forge && c=1; fi; \
+         if [ ! -e {bin}/kfg ] && [ ! -L {bin}/kfg ]; then ln -s asagiri-forge {bin}/kfg && c=1; fi; ",
         win("asagiri"),
-        win("asagiri-init")
+        win("asagiri-init"),
+        win("asagiri-forge")
     );
     if asagiri_linux {
         // As base64, decoded there: the newlines, quotes and `$` of a
@@ -459,19 +462,26 @@ mod tests {
         assert_eq!(read("etc/wsl.conf"), format!("[boot]\nsystemd = false\n\n{want}\n[user]\ndefault = root\n[automount]\noptions = metadata\n"));
         let mode = |p: &str| std::fs::metadata(root.join(p)).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode("usr/local/bin/asagiri"), mode("usr/local/bin/asagiri-start"), mode("etc/wsl.conf")), (0o755, 0o755, 0o644));
-        // No temp file left behind.
+        // No temp file left behind, and multicall asagiri-forge symlink created when not bundled.
         let left: Vec<_> = std::fs::read_dir(root.join("usr/local/bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left.len(), 3, "{left:?}");
+        assert_eq!(left.len(), 5, "{left:?}");
+        assert_eq!(std::fs::read_link(root.join("usr/local/bin/asagiri-forge")).unwrap(), std::path::Path::new("asagiri"));
+        assert_eq!(std::fs::read_link(root.join("usr/local/bin/kfg")).unwrap(), std::path::Path::new("asagiri-forge"));
         // Everything is this version's now: nothing copied.
         let out = run();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "");
-        // Ubuntu's: the binaries only.
+        // Ubuntu's: the binaries only, including bundled asagiri-forge when present.
         std::fs::write(from.join("asagiri"), "newer asagiri").unwrap();
+        std::fs::write(from.join("asagiri-forge"), "bundled forge").unwrap();
         std::fs::write(root.join("usr/local/bin/asagiri-start"), "keep").unwrap();
         let out = Command::new("sh").args(["-c", &sync_script(&from, &root.to_string_lossy(), false)]).env("PATH", &path).output().unwrap();
         assert!(out.status.success());
-        assert_eq!((read("usr/local/bin/asagiri").as_str(), read("usr/local/bin/asagiri-start").as_str()), ("newer asagiri", "keep"));
+        assert_eq!(
+            (read("usr/local/bin/asagiri").as_str(), read("usr/local/bin/asagiri-forge").as_str(), read("usr/local/bin/asagiri-start").as_str()),
+            ("newer asagiri", "bundled forge", "keep")
+        );
+        assert_eq!(mode("usr/local/bin/asagiri-forge"), 0o755);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

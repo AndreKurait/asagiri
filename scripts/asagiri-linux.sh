@@ -33,6 +33,12 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 tar --no-same-owner -xzf "$cache/$ALPINE" -C "$root"
 install -m 755 "$bin/asagiri" "$bin/asagiri-init" "$repo/contrib/wsl/asagiri-linux/asagiri-start" "$root/usr/local/bin/"
+if [ -s "$bin/asagiri-forge" ]; then
+  install -m 755 "$bin/asagiri-forge" "$root/usr/local/bin/"
+else
+  ln -sf asagiri "$root/usr/local/bin/asagiri-forge"
+fi
+ln -sf asagiri-forge "$root/usr/local/bin/kfg"
 install -m 644 "$repo/contrib/wsl/asagiri-linux/wsl.conf" "$root/etc/wsl.conf"
 # Bundle zoneinfo and /etc/localtime so WSL 2's Windows-to-Linux timezone sync
 # finds /usr/share/zoneinfo and common `-v /etc/localtime:...` bind mounts

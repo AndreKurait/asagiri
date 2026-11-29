@@ -20,6 +20,9 @@ Source3:        LICENSE
 Source4:        NOTICE
 Source18:       dev.asagiri.host-access.policy
 Source20:       asagiri-nm.conf
+%if 0%{?with_forge}
+Source21:       asagiri-forge
+%endif
 %if 0%{?with_cli}
 Source5:        docker
 Source6:        docker-compose
@@ -83,6 +86,12 @@ Engine only: point any docker CLI at it with
 %install
 install -D -m 755 %{SOURCE0} %{buildroot}%{_bindir}/asagiri
 install -D -m 755 %{SOURCE1} %{buildroot}%{_bindir}/asagiri-init
+%if 0%{?with_forge}
+install -D -m 755 %{SOURCE21} %{buildroot}%{_bindir}/asagiri-forge
+%else
+ln -sf asagiri %{buildroot}%{_bindir}/asagiri-forge
+%endif
+ln -sf asagiri-forge %{buildroot}%{_bindir}/kfg
 install -D -m 644 %{SOURCE2} %{buildroot}%{_unitdir}/asagiri.service
 install -D -m 644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 644 %{SOURCE4} %{buildroot}%{_licensedir}/%{name}/NOTICE
@@ -251,6 +260,8 @@ exit 0
 %license %{_licensedir}/%{name}/NOTICE
 %{_bindir}/asagiri
 %{_bindir}/asagiri-init
+%{_bindir}/asagiri-forge
+%{_bindir}/kfg
 %{_unitdir}/asagiri.service
 %{_datadir}/polkit-1/actions/dev.asagiri.host-access.policy
 %{_prefix}/lib/NetworkManager/conf.d/asagiri.conf

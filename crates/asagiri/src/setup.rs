@@ -591,6 +591,43 @@ pub fn use_context(name: &str) -> io::Result<()> {
     crate::dockerctx::switch(&dir, &context_dir(name)?, name, CONTEXT.get(), crate::flavor::APP.get(), &host)
 }
 
+fn is_asagiri_forge_target(target: &Path, state_dir: Option<&Path>) -> bool {
+    let s = target.to_string_lossy();
+    s.ends_with("/MacOS/asagiri")
+        || s.contains("Asagiri.app")
+        || s.contains("Asagiri Dev.app")
+        || state_dir.is_some_and(|st| target.starts_with(st))
+}
+
+const FORGE_CLI_NAMES: &[&str] = &["asagiri-forge", "kfg"];
+
+fn ensure_forge_cli_link_one(ours: &Path, name: &str, app_asagiri: &Path, state_dir: Option<&Path>) {
+    let forge_link = ours.join(name);
+    if let Ok(meta) = std::fs::symlink_metadata(&forge_link) {
+        if !meta.file_type().is_symlink() {
+            return;
+        }
+        if let Ok(existing) = std::fs::read_link(&forge_link)
+            && !is_asagiri_forge_target(&existing, state_dir)
+        {
+            return;
+        }
+    }
+    let tmp = ours.join(format!(".{name}.lnk-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    if std::os::unix::fs::symlink(app_asagiri, &tmp).is_ok()
+        && std::fs::rename(&tmp, &forge_link).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn ensure_forge_cli_link(ours: &Path, app_asagiri: &Path, state_dir: Option<&Path>) {
+    for &name in FORGE_CLI_NAMES {
+        ensure_forge_cli_link_one(ours, name, app_asagiri, state_dir);
+    }
+}
+
 /// Links `asagiri` and the app's `docker` into `~/.asagiri/bin`, puts that
 /// directory on PATH, and adds docker's plugins (Compose, buildx) to the
 /// CLI's plugin search path. An existing `docker` on PATH is left alone.
@@ -605,6 +642,8 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     let asagiri = ours.join("asagiri");
     let _ = std::fs::remove_file(&asagiri);
     std::os::unix::fs::symlink(&app_asagiri, &asagiri)?;
+    let state = home().ok().map(|h| h.join(crate::flavor::STATE.get()));
+    ensure_forge_cli_link(&ours, &app_asagiri, state.as_deref());
     let brew_linked = !dev() && homebrew_links_this_app(&app_asagiri);
     // Asagiri Dev's commands are run by path: ~/.asagiri-dev/bin/asagiri.
     // When Homebrew's cask `binary` stanza already links `asagiri` on PATH to
@@ -1195,6 +1234,17 @@ fn uninstall() -> io::Result<()> {
     }
     let _ = std::fs::remove_file(bin_dir()?.join("docker"));
     let _ = std::fs::remove_file(bin_dir()?.join("asagiri"));
+    let state = home().ok().map(|h| h.join(crate::flavor::STATE.get()));
+    for &name in FORGE_CLI_NAMES {
+        let forge_link = bin_dir()?.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&forge_link)
+            && meta.file_type().is_symlink()
+            && let Ok(target) = std::fs::read_link(&forge_link)
+            && is_asagiri_forge_target(&target, state.as_deref())
+        {
+            let _ = std::fs::remove_file(&forge_link);
+        }
+    }
     // The cluster's kubectl context (`asagiri k8s`); the cluster stays in Asagiri's data.
     crate::k8s::forget();
     // Every flavor has a helper of its own.
@@ -1626,5 +1676,40 @@ mod tests {
         assert!(!res_cmd.contains("/tmp/") && !res_cmd.contains("asagiri-resolver-"), "{res_cmd}");
         assert!(res_cmd.contains("'/etc/resolver/asagiri.local.new'") && res_cmd.contains("mv -f '/etc/resolver/asagiri.local.new' '/etc/resolver/asagiri.local'"), "{res_cmd}");
         assert!(super::apple_script_source(&res_cmd, "prompt").is_ok());
+    }
+
+    #[test]
+    fn ensure_forge_cli_link_installs_multicall_and_preserves_external() {
+        let d = scratch("forge-cli-link");
+        let ours = d.join("bin");
+        let state = d.join(".asagiri");
+        let app_asagiri = d.join("Applications/Asagiri.app/Contents/MacOS/asagiri");
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::create_dir_all(app_asagiri.parent().unwrap()).unwrap();
+        std::fs::write(&app_asagiri, "").unwrap();
+
+        super::ensure_forge_cli_link(&ours, &app_asagiri, Some(&state));
+        assert_eq!(std::fs::read_link(ours.join("asagiri-forge")).unwrap(), app_asagiri);
+        assert_eq!(std::fs::read_link(ours.join("kfg")).unwrap(), app_asagiri);
+
+        // Older ~/.asagiri/forge/bin/asagiri-forge symlink is refreshed to multicall app_asagiri.
+        let link = ours.join("asagiri-forge");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(state.join("forge/bin/asagiri-forge"), &link).unwrap();
+        super::ensure_forge_cli_link(&ours, &app_asagiri, Some(&state));
+        assert_eq!(std::fs::read_link(&link).unwrap(), app_asagiri);
+
+        // External standalone binary symlink (e.g. Homebrew) is preserved.
+        let ext = std::path::PathBuf::from("/opt/homebrew/bin/asagiri-forge");
+        let ext_kfg = std::path::PathBuf::from("/opt/homebrew/bin/kfg");
+        let kfg_link = ours.join("kfg");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_file(&kfg_link).unwrap();
+        std::os::unix::fs::symlink(&ext, &link).unwrap();
+        std::os::unix::fs::symlink(&ext_kfg, &kfg_link).unwrap();
+        super::ensure_forge_cli_link(&ours, &app_asagiri, Some(&state));
+        assert_eq!(std::fs::read_link(&link).unwrap(), ext);
+        assert_eq!(std::fs::read_link(&kfg_link).unwrap(), ext_kfg);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

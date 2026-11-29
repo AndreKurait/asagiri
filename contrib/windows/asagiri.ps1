@@ -170,7 +170,7 @@ if ($Uninstall) {
   # asagiri or docker command still running from Asagiri's folder (`asagiri share`, a
   # docker compose up) goes too, before the engine in WSL stops (below).
   Step "Asagiri commands still running stopped" {
-    Get-Process asagiri, docker, docker-compose, docker-buildx -ErrorAction SilentlyContinue |
+    Get-Process asagiri, asagiri-forge, kfg, docker, docker-compose, docker-buildx -ErrorAction SilentlyContinue |
       Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } |
       Stop-Process -Force
   }
@@ -219,7 +219,7 @@ if ($Uninstall) {
     }
   } else {
     Step "engine removed from $Distro (systemd unit and /usr/local/bin/asagiri*)" {
-      wsl.exe -d $Distro -u root sh -c "systemctl disable --now asagiri 2>/dev/null; rm -f /etc/systemd/system/asagiri.service /usr/local/bin/asagiri /usr/local/bin/asagiri-init"
+      wsl.exe -d $Distro -u root sh -c "systemctl disable --now asagiri 2>/dev/null; rm -f /etc/systemd/system/asagiri.service /usr/local/bin/asagiri /usr/local/bin/asagiri-init /usr/local/bin/asagiri-forge /usr/local/bin/kfg"
       if ($LASTEXITCODE -ne 0) { throw "wsl exited $LASTEXITCODE" }
     }
     Write-Host "Its images, containers and volumes stay in /var/lib/asagiri and /var/lib/asagiri-daemon in $Distro."
@@ -255,6 +255,8 @@ if ($LASTEXITCODE -ne 0) { throw "install.sh failed in $Distro" }
 New-Item -ItemType Directory -Force $dir, $plugins | Out-Null
 Copy-Item (Join-Path $Bundle "asagiri-win.exe") $exe -Force
 Copy-Item (Join-Path $Bundle "bin\docker.exe"), (Join-Path $Bundle "bin\asagiri.exe") $bin -Force
+Copy-Item (Join-Path $bin "asagiri.exe") (Join-Path $bin "asagiri-forge.exe") -Force
+Copy-Item (Join-Path $bin "asagiri.exe") (Join-Path $bin "kfg.exe") -Force
 Copy-Item (Join-Path $Bundle "bin\cli-plugins\*.exe") $plugins -Force
 Set-AsagiriPath $true
 Set-AsagiriPlugins $true
