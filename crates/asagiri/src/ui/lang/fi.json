@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "Tämän tiedoston nimi käyttää muuttujaa {vars}. Asagiri käyttää kansion nimeä, {name}, jotta salaisuus ei koskaan päädy nimeen.",
   "Asagiri doesn't know that action": "Asagiri ei tunne tätä toimintoa",
   "Asagiri can't find this project's compose file.": "Asagiri ei löydä tämän projektin compose-tiedostoa.",
+  "Made without a compose file.": "Luotu ilman compose-tiedostoa.",
+  "Logs, Start, Stop and Remove work.": "Lokit, Käynnistä, Pysäytä ja Poista toimivat.",
   "ports": "portit",
   "Newest container created {time}": "Uusin säilö luotu {time}",
   "Compose file": "Compose-tiedosto",

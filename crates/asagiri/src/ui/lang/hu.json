@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "A fájl neve ezt használja: {vars}. A Asagiri a mappa nevét, {name}, használja, így soha nem tesz titkot egy névbe.",
   "Asagiri doesn't know that action": "A Asagiri nem ismeri ezt a műveletet",
   "Asagiri can't find this project's compose file.": "A Asagiri nem találja a projekt compose fájlját.",
+  "Made without a compose file.": "Compose fájl nélkül készült.",
+  "Logs, Start, Stop and Remove work.": "A naplók, az Indítás, a Leállítás és az Eltávolítás működik.",
   "ports": "portok",
   "Newest container created {time}": "A legújabb konténer létrehozva: {time}",
   "Compose file": "Compose fájl",

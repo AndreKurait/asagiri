@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "ناوی ئەم فایلە {vars} بەکاردێنێت. Asagiri ناوی بوخچەکە، {name}، بەکاردێنێت، بۆ ئەوەی هەرگیز نهێنییەک نەخاتە ناو ناوێکەوە.",
   "Asagiri doesn't know that action": "Asagiri ئەو کردارە ناناسێت",
   "Asagiri can't find this project's compose file.": "Asagiri ناتوانێت فایلی compose ی ئەم پرۆژەیە بدۆزێتەوە.",
+  "Made without a compose file.": "بێ فایلی compose دروست کراوە.",
+  "Logs, Start, Stop and Remove work.": "لۆگەکان، دەستپێکردن، ڕاگرتن و لابردن کار دەکەن.",
   "ports": "پۆرتەکان",
   "Newest container created {time}": "نوێترین کۆنتەینەر دروستکرا {time}",
   "Compose file": "فایلی Compose",

@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "Navnet på denne filen bruker {vars}. Asagiri bruker mappens navn, {name}, så den aldri legger en hemmelighet i et navn.",
   "Asagiri doesn't know that action": "Asagiri kjenner ikke den handlingen",
   "Asagiri can't find this project's compose file.": "Asagiri finner ikke compose-filen til dette prosjektet.",
+  "Made without a compose file.": "Laget uten compose-fil.",
+  "Logs, Start, Stop and Remove work.": "Logger, Start, Stopp og Fjern virker.",
   "ports": "porter",
   "Newest container created {time}": "Nyeste container opprettet {time}",
   "Compose file": "Compose-fil",

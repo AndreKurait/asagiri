@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "El nombre de este archivo usa {vars}. Asagiri usa el nombre de la carpeta, {name}, para no poner nunca un secreto en un nombre.",
   "Asagiri doesn't know that action": "Asagiri no conoce esa acción",
   "Asagiri can't find this project's compose file.": "Asagiri no encuentra el archivo compose de este proyecto.",
+  "Made without a compose file.": "Creado sin archivo compose.",
+  "Logs, Start, Stop and Remove work.": "Logs, Iniciar, Detener y Quitar funcionan.",
   "ports": "puertos",
   "Newest container created {time}": "Contenedor más reciente creado {time}",
   "Compose file": "Archivo Compose",

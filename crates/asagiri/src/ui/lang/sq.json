@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "Emri i këtij skedari përdor {vars}. Asagiri përdor emrin e dosjes, {name}, që të mos vërë kurrë një sekret në një emër.",
   "Asagiri doesn't know that action": "Asagiri nuk e njeh këtë veprim",
   "Asagiri can't find this project's compose file.": "Asagiri nuk e gjen skedarin compose të këtij projekti.",
+  "Made without a compose file.": "Krijuar pa skedar compose.",
+  "Logs, Start, Stop and Remove work.": "Regjistrat, Nis, Ndalo dhe Hiq funksionojnë.",
   "ports": "portat",
   "Newest container created {time}": "Kontejneri më i ri u krijua {time}",
   "Compose file": "Skedari Compose",

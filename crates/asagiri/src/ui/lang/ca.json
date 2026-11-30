@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "El nom d’aquest fitxer usa {vars}. Asagiri usa el nom de la carpeta, {name}, perquè mai no posa un secret en un nom.",
   "Asagiri doesn't know that action": "El Asagiri no coneix aquesta acció",
   "Asagiri can't find this project's compose file.": "Asagiri no troba el fitxer compose d'aquest projecte.",
+  "Made without a compose file.": "Creat sense fitxer compose.",
+  "Logs, Start, Stop and Remove work.": "Els registres, Inicia, Atura i Elimina funcionen.",
   "ports": "ports",
   "Newest container created {time}": "El contenidor més recent es va crear {time}",
   "Compose file": "Fitxer Compose",

@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "Šio failo pavadinime naudojamas {vars}. Asagiri naudoja aplanko pavadinimą, {name}, kad niekada neįdėtų paslapties į pavadinimą.",
   "Asagiri doesn't know that action": "Asagiri nežino šio veiksmo",
   "Asagiri can't find this project's compose file.": "Asagiri neranda šio projekto compose failo.",
+  "Made without a compose file.": "Sukurta be compose failo.",
+  "Logs, Start, Stop and Remove work.": "Žurnalai, Paleisti, Stabdyti ir Pašalinti veikia.",
   "ports": "prievadai",
   "Newest container created {time}": "Naujausias konteineris sukurtas {time}",
   "Compose file": "Compose failas",

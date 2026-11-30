@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "Numele acestui fișier folosește {vars}. Asagiri folosește numele dosarului, {name}, ca să nu pună niciodată un secret într-un nume.",
   "Asagiri doesn't know that action": "Asagiri nu cunoaște această acțiune",
   "Asagiri can't find this project's compose file.": "Asagiri nu găsește fișierul compose al acestui proiect.",
+  "Made without a compose file.": "Creat fără fișier compose.",
+  "Logs, Start, Stop and Remove work.": "Jurnalele, Pornește, Oprește și Elimină funcționează.",
   "ports": "porturi",
   "Newest container created {time}": "Cel mai nou container a fost creat {time}",
   "Compose file": "Fișier Compose",

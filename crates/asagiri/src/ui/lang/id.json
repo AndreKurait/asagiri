@@ -1800,6 +1800,8 @@
   "This file's name uses {vars}. Asagiri uses the folder's name, {name}, so it never puts a secret in a name.": "Nama file ini memakai {vars}. Asagiri memakai nama folder, {name}, agar tidak pernah menaruh rahasia dalam nama.",
   "Asagiri doesn't know that action": "Asagiri tidak mengenal tindakan itu",
   "Asagiri can't find this project's compose file.": "Asagiri tidak menemukan file compose proyek ini.",
+  "Made without a compose file.": "Dibuat tanpa file compose.",
+  "Logs, Start, Stop and Remove work.": "Log, Mulai, Hentikan, dan Hapus berfungsi.",
   "ports": "port",
   "Newest container created {time}": "Kontainer terbaru dibuat {time}",
   "Compose file": "File Compose",
