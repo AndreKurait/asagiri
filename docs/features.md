@@ -178,7 +178,11 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   alone (`asagiri machine delete` removes it)
 - **The app**: `cargo xtask app` builds `Asagiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `asagiri setup` (docker context,
-  LaunchAgent, build builder) and the window; `asagiri update` installs new
+  LaunchAgent, build builder, and linking Compose and buildx into
+  `~/.docker/cli-plugins` only when no plugin of that name is already
+  installed, leaving other engines' plugins untouched and removing any earlier
+  Asagiri entry from `cliPluginsExtraDirs`; `asagiri setup --uninstall` removes
+  Asagiri's plugin links) and the window; `asagiri update` installs new
   releases after checking their SHA-256 and signature
 - **Linux hosts**: the same `asagiri` with no VM — the agent runs on the host's
   kernel (`cargo xtask linux`, `contrib/linux/asagiri.service`); arm64 and
