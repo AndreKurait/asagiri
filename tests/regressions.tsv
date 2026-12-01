@@ -399,6 +399,11 @@ volume-driver-allowlist	#1013	local volume options accepted arbitrary filesystem
 crates/asagiri-init/src/linux/volmount.rs	#1013	host and VM local volume mount validation lacked strict filesystem type, device, and mount-option allowlists
 dns-and-domainname-control-chars-refused	#1013	Domainname, Dns, DnsSearch, DnsOptions, --link aliases, and build extrahosts accepted control characters or non-IP nameserver strings
 crates/asagiri/src/daemon/proxy.rs	#1013	GET /asagiri/proxy exposed cleartext proxy credentials to non-Host callers
+crates/asagiri/src/daemon/hostetc.rs	#1034	generated /etc files were written in place instead of atomically via create_new + rename, exposing truncated reads during concurrent container starts and following symlinks at the target or temporary path
+crates/asagiri/src/forge_mgr.rs	#1086	Forge release checks and archive downloads (along with tools, Grype scanner, and update HTTP clients) ignored Asagiri's configured proxy and WSL loopback proxy relay
+crates/asagiri/src/asagiribuild.rs	#1065	asagiri build BuildKit fallback failed when docker buildx version did not find buildx directly even though docker-buildx existed in cliPluginsExtraDirs, system plugin directories, or Asagiri's own bundled cli-plugins folder
+host-internal-server-close	#1077	host.docker.internal, outbound egress, and SSH agent vsock relays hung waiting for guest EOF when the host side closed first on macOS Virtualization.framework, stalling EOF-delimited or keep-alive clients and leaking descriptors and threads until EMFILE
+crates/asagiri-vmm/src/apple.rs	#1077	VsockStream::drop did not call VZVirtioSocketConnection::close on the VM queue, leaving accepted guest vsock streams open inside Virtualization.framework when closed from the host
 internal-dns-refused	#1013	embedded DNS forwarded external queries from --internal networks and gateway DNS listeners did not isolate bridges via SO_BINDTODEVICE
 internal-netadmin-blocked	#1013	--internal bridges were not isolated across nftables prerouting, forward, input, and postrouting chains
 isolated-host-unreached	#1001	com.docker.network.bridge.gateway_mode_ipv4=isolated and inhibit_ipv4=true did not leave the host off an internal network's bridge
