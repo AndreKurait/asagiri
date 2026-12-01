@@ -1365,6 +1365,8 @@ $D rm -f -v hcm hcm2 >/dev/null 2>&1; $D volume rm thcm thcmro >/dev/null 2>&1
 # The macOS guest kernel builds in the NFSv3/v4 client (#494) and dm-crypt/LUKS
 # device-mapper (#755) in guest/kernel/asagiri.config.
 only mac t guest-kernel-nfs-dmcrypt "nfs dm" $D run --rm --privileged alpine sh -c 'grep -qw nfs /proc/filesystems && grep -qw device-mapper /proc/devices && test -c /dev/mapper/control && echo "nfs dm"'
+# dm-crypt's loop-AES LMK IV generator uses the kernel md5 shash (#1074).
+only mac t guest-kernel-loopaes-md5 "md5" $D run --rm --privileged alpine sh -c 'grep -qw md5 /proc/crypto && echo md5'
 t anon-from-image "volume:/var/lib/postgresql/data" bash -c "$D run -d --name pgv -e POSTGRES_PASSWORD=x postgres:17-alpine >/dev/null; $D inspect -f '{{range .Mounts}}{{.Type}}:{{.Destination}}{{end}}' pgv"
 # Waits for the entrypoint's "init process complete" and then a working query,
 # not for pg_isready: on first start Postgres runs a temporary server to
@@ -1883,6 +1885,26 @@ only mac t guest-kernel-ext2-vfat "fs=ext2,ext3,ext4,vfat ext2=hello-ext2 vfat=h
   umount /mnt/vf && losetup -d \"\$l2\"
   echo \"fs=\$fs ext2=\$e2 vfat=\$vf\"
 '"
+# A block device mounts while it is open for writing, and opens for writing
+# while mounted, as on distro kernels. mount -o loop from util-linux 2.39
+# (Ubuntu 24.04, Debian 13) holds the loop device open read-write while it
+# mounts it, so it failed with EBUSY (#1056); the fd is held by hand here, as
+# newer util-linux no longer does.
+only mac t guest-kernel-write-mounted "mount-held=ok write=hello-loop rw-open=ok" bash -c "$D run --rm --privileged alpine sh -c '
+  set -e
+  apk add -q --no-cache e2fsprogs util-linux
+  truncate -s 8M /tmp/w.img
+  mkfs.ext4 -q -F /tmp/w.img
+  mkdir -p /mnt/w
+  l=\$(losetup -f --show /tmp/w.img)
+  held=\$( (exec 3<>\"\$l\"; mount \"\$l\" /mnt/w 2>/dev/null) && echo ok || echo busy)
+  mountpoint -q /mnt/w || mount \"\$l\" /mnt/w
+  echo hello-loop > /mnt/w/ok
+  w=\$(cat /mnt/w/ok)
+  rw=\$( (exec 3<>\"\$l\") 2>/dev/null && echo ok || echo busy)
+  umount /mnt/w && losetup -d \"\$l\"
+  echo \"mount-held=\$held write=\$w rw-open=\$rw\"
+'"
 # Images of 59 to 125 layers start, with their top and lowest layers in the
 # container (#253: from 60 the overlay's options did not fit in a page). The
 # 125-layer one is also the next check's.
@@ -1927,6 +1949,77 @@ t layer-special-files "character special file 1:3 1000000000 block special file 
 # An image with no layers at all starts, and fails as Docker's does, on the
 # missing command (#685); no buildx needed.
 t load-no-layers-run "stat /nothing: no such file" bash -c "$LI nolayers $LT:none --no-base --arch $LA | $D load -q >/dev/null && $D image inspect -f 'layers={{len .RootFS.Layers}}' $LT:none && $D run --rm $LT:none 2>&1 | tr A-Z a-z"
+# Legacy uppercase RootFS configs without rootfs.type and Spring Boot zero-byte
+# layer placeholders referencing local diff_ids load cleanly (#1064), while a
+# placeholder for an absent diff_id is refused.
+t load-legacy-rootfs-and-layer-reuse "empty=layers:0 run=reused-ok missing=refused" bash -c "
+  base_diff=\$($D image inspect -f '{{index .RootFS.Layers 0}}' alpine)
+  python3 -c '
+import hashlib, io, json, sys, tarfile
+mode, tag, arch, base_diff = sys.argv[1:5]
+def add(tf, name, data):
+    ti = tarfile.TarInfo(name); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode=\"w\") as tf:
+    if mode == \"empty\":
+        cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {}, \"RootFS\": {\"diff_ids\": []}}).encode()
+        add(tf, \"config.json\", cfg)
+        add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": []}]).encode())
+    elif mode == \"reuse\":
+        lb = io.BytesIO()
+        with tarfile.open(fileobj=lb, mode=\"w\") as lt:
+            add(lt, \"app.txt\", b\"reused-ok\\n\")
+        app = lb.getvalue()
+        app_diff = \"sha256:\" + hashlib.sha256(app).hexdigest()
+        cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {\"Cmd\": [\"/bin/cat\", \"/app.txt\"]}, \"RootFS\": {\"diff_ids\": [base_diff, app_diff]}}).encode()
+        add(tf, \"config.json\", cfg)
+        add(tf, \"base.tar\", b\"\")
+        add(tf, \"app.tar\", app)
+        add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": [\"base.tar\", \"app.tar\"]}]).encode())
+    else:
+        cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {}, \"RootFS\": {\"diff_ids\": [\"sha256:\" + \"1\" * 64]}}).encode()
+        add(tf, \"config.json\", cfg)
+        add(tf, \"missing.tar\", b\"\")
+        add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": [\"missing.tar\"]}]).encode())
+sys.stdout.buffer.write(out.getvalue())
+' empty $LT:leg-empty $LA \"\$base_diff\" | $D load -q >/dev/null
+  e=\$($D image inspect -f '{{.RootFS.Type}}:{{len .RootFS.Layers}}' $LT:leg-empty)
+  python3 -c '
+import hashlib, io, json, sys, tarfile
+tag, arch, base_diff = sys.argv[1:4]
+def add(tf, name, data):
+    ti = tarfile.TarInfo(name); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+lb = io.BytesIO()
+with tarfile.open(fileobj=lb, mode=\"w\") as lt:
+    add(lt, \"app.txt\", b\"reused-ok\\n\")
+app = lb.getvalue()
+app_diff = \"sha256:\" + hashlib.sha256(app).hexdigest()
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode=\"w\") as tf:
+    cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {\"Cmd\": [\"/bin/cat\", \"/app.txt\"]}, \"RootFS\": {\"diff_ids\": [base_diff, app_diff]}}).encode()
+    add(tf, \"config.json\", cfg)
+    add(tf, \"base.tar\", b\"\")
+    add(tf, \"app.tar\", app)
+    add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": [\"base.tar\", \"app.tar\"]}]).encode())
+sys.stdout.buffer.write(out.getvalue())
+' $LT:leg-reuse $LA \"\$base_diff\" | $D load -q >/dev/null
+  r=\$($D run --rm $LT:leg-reuse)
+  if python3 -c '
+import io, json, sys, tarfile
+tag, arch = sys.argv[1:3]
+def add(tf, name, data):
+    ti = tarfile.TarInfo(name); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode=\"w\") as tf:
+    cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {}, \"RootFS\": {\"diff_ids\": [\"sha256:\" + \"1\" * 64]}}).encode()
+    add(tf, \"config.json\", cfg)
+    add(tf, \"missing.tar\", b\"\")
+    add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": [\"missing.tar\"]}]).encode())
+sys.stdout.buffer.write(out.getvalue())
+' $LT:leg-miss $LA | $D load -q >/dev/null 2>&1; then m=loaded; else m=refused; fi
+  $D rmi $LT:leg-empty $LT:leg-reuse >/dev/null 2>&1
+  echo \"empty=\$e run=\$r missing=\$m\"
+"
 # A docker rmi once a save of the image has sent its first byte, while the
 # rest waits for a slow reader: the save finishes whole and loads back (#661:
 # the removal deleted a layer the save was still sending).
@@ -2762,7 +2855,7 @@ code udp-port-free-after 0 bash -c "python3 -c 'import socket; s=socket.socket(s
 
 section "Linux machines"
 # The `asagiri` CLI is $ASAGIRI, found at the top ($KQ: as one shell word).
-MACHINE_TESTS="machine-create machine-list machine-user machine-mac-files machine-cwd machine-hostname machine-sudo machine-stop machine-prune-keeps machine-stop-again machine-start machine-start-again machine-delete machine-bad-name"
+MACHINE_TESTS="machine-create machine-list machine-user machine-mac-files machine-cwd machine-hostname machine-sudo machine-stop machine-prune-keeps machine-stop-again machine-start machine-start-again machine-delete machine-loop-partitions machine-bad-name"
 # The binary as one shell word, for commands passed to bash -c (app paths have spaces).
 KQ=$(printf %q "$ASAGIRI")
 if [ -x "$ASAGIRI" ]; then
@@ -2792,6 +2885,40 @@ t machine-start "Up" bash -c "$KQ machine start e2e-m && $KQ machine list"
 code machine-start-again 0 "$ASAGIRI" machine start e2e-m
 t machine-delete "deleted" "$ASAGIRI" machine delete e2e-m
 $D rmi "$MACHINE_IMG" >/dev/null 2>&1
+# Privileged machines keep /dev/loopNpM partition nodes synced with the kernel
+# across losetup -P and losetup -d (#977), while regular privileged containers
+# keep #28's static /dev snapshot.
+t machine-loop-partitions "parts=ok other=isolated detach=gone" bash -c "
+  $KQ machine rm e2e-loop >/dev/null 2>&1 || true
+  $D rm -f e2e-priv-noloop >/dev/null 2>&1 || true
+  $D run -d --name e2e-priv-noloop --privileged alpine sleep 300 >/dev/null
+  curl -sf --unix-socket $(printf %q "$SOCK") -H 'Content-Type: application/json' \
+    -d '{\"Image\":\"alpine\",\"Cmd\":[\"sleep\",\"300\"],\"Labels\":{\"dev.asagiri.machine\":\"e2e-loop\"},\"HostConfig\":{\"Privileged\":true}}' \
+    'http://d/v1.47/containers/create?name=machine-e2e-loop' >/dev/null
+  curl -sf --unix-socket $(printf %q "$SOCK") -X POST 'http://d/v1.47/containers/machine-e2e-loop/start' >/dev/null
+  l=\$($D exec machine-e2e-loop sh -c '
+    set -e
+    apk add -q --no-cache util-linux sfdisk
+    truncate -s 16M /tmp/p.img
+    printf \"label: dos\n2048,8192,83\n10240,8192,83\n\" | sfdisk -q /tmp/p.img
+    losetup -f --show -P /tmp/p.img
+  ')
+  parts=missing
+  for _ in \$(seq 50); do
+    if $D exec machine-e2e-loop sh -c \"[ -b '\${l}p1' ] && [ -b '\${l}p2' ]\"; then parts=ok; break; fi
+    sleep 0.1
+  done
+  other=\$($D exec e2e-priv-noloop sh -c \"[ -e '\${l}p1' ] && echo leaked || echo isolated\")
+  $D exec machine-e2e-loop losetup -d \"\$l\"
+  detach=kept
+  for _ in \$(seq 50); do
+    if $D exec machine-e2e-loop sh -c \"[ ! -e '\${l}p1' ] && [ ! -e '\${l}p2' ]\"; then detach=gone; break; fi
+    sleep 0.1
+  done
+  $KQ machine rm e2e-loop >/dev/null 2>&1
+  $D rm -f e2e-priv-noloop >/dev/null 2>&1
+  echo \"parts=\$parts other=\$other detach=\$detach\"
+"
 code machine-bad-name 1 "$ASAGIRI" machine create 'bad_name!'
 else
   for n in $MACHINE_TESTS; do skip_setup "$n" "no asagiri CLI found: set ASAGIRI=/path/to/asagiri"; done
