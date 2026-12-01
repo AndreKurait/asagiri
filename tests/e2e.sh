@@ -489,6 +489,20 @@ $D create --name cgns-p --cgroupns private alpine true >/dev/null
 $D create --name cgns-h --cgroupns host alpine true >/dev/null
 t cgroupns-mode-inspect "private private host" bash -c "$D inspect -f '{{.HostConfig.CgroupnsMode}}' cgns-d cgns-p cgns-h | paste -sd' ' -"
 $D rm -f cgns-d cgns-p cgns-h >/dev/null 2>&1
+# `--ipc` and `--uts`: default IpcMode is "private" and UTSMode is "", while
+# explicit modes ("private", "shareable", "host", "none", "container:<id>",
+# and `--uts host`) are kept in inspect and applied to the container (#1066).
+$D rm -f ipc-d ipc-p ipc-s ipc-h ipc-n ipc-j uts-h >/dev/null 2>&1
+$D create --name ipc-d alpine true >/dev/null
+$D create --name ipc-p --ipc private alpine true >/dev/null
+$D run -d --name ipc-s --ipc shareable alpine sleep 60 >/dev/null
+$D create --name ipc-h --ipc host alpine true >/dev/null
+$D create --name ipc-n --ipc none alpine true >/dev/null
+$D create --name ipc-j --ipc container:ipc-s alpine true >/dev/null
+$D create --name uts-h --uts host alpine true >/dev/null
+t ipc-mode-inspect "private: private: shareable: host: none: container:$($D inspect -f '{{.Id}}' ipc-s): private:host" bash -c "$D inspect -f '{{.HostConfig.IpcMode}}:{{.HostConfig.UTSMode}}' ipc-d ipc-p ipc-s ipc-h ipc-n ipc-j uts-h | paste -sd' ' -"
+t ipc-mode-shareable "shared no-shm" bash -c "$D exec ipc-s sh -c 'echo shared > /dev/shm/asagiri-ipc' && got=\$($D run --rm --ipc container:ipc-s alpine cat /dev/shm/asagiri-ipc) && noshm=\$($D run --rm --ipc none alpine sh -c 'test -e /dev/shm && echo has-shm || echo no-shm') && echo \"\$got \$noshm\""
+$D rm -f ipc-d ipc-p ipc-s ipc-h ipc-n ipc-j uts-h >/dev/null 2>&1
 t cgroupns-mode-invalid "invalid cgroup namespace mode: bogus" curl -s --unix-socket "$SOCK" -H 'Content-Type: application/json' -d '{"Image":"alpine","Cmd":["true"],"HostConfig":{"CgroupnsMode":"bogus"}}' http://d/v1.47/containers/create
 t cgroupns-private-default "0::/" $D run --rm alpine cat /proc/1/cgroup
 t cgroupns-host-view "host-ok" bash -c "a=\$($D run --rm --cgroupns host alpine sh -c 'printf \"%s %s\" \"\$(readlink /proc/1/ns/cgroup)\" \"\$(cat /proc/1/cgroup)\"'); b=\$($D run --rm --cgroupns host alpine readlink /proc/1/ns/cgroup); p=\$($D run --rm --cgroupns private alpine readlink /proc/1/ns/cgroup); ns=\${a%% *}; cg=\${a#* }; [ -n \"\$ns\" ] && [ \"\$ns\" = \"\$b\" ] && [ \"\$ns\" != \"\$p\" ] && [ \"\$cg\" != '0::/' ] && case \"\$cg\" in 0::/*) echo host-ok ;; *) echo \"bad:\$a\" ;; esac || echo \"ns=\$a b=\$b p=\$p\""
@@ -1415,6 +1429,7 @@ t health-start-interval "healthy" $D inspect -f '{{.State.Health.Status}}' hc-st
 t health-filter-unhealthy "hc-bad" $D ps --filter health=unhealthy --format '{{.Names}}'
 t health-filter-healthy "hc-ok" $D ps --filter health=healthy --format '{{.Names}}'
 $D rm -f hc-ok hc-bad hc-slow hc-start >/dev/null
+t health-start-interval-capped "healthy" bash -c "t0=\$(perl -MTime::HiRes=time -e 'printf \"%.3f\", time'); $D run -d --name hc-cap --health-cmd true --health-interval 2s --health-start-period 2s alpine sleep 120 >/dev/null && for _ in \$(seq 38); do [ \"\$($D inspect -f '{{.State.Health.Status}}' hc-cap)\" = healthy ] && break; sleep 0.1; done; st=\$($D inspect -f '{{.State.Health.Status}}' hc-cap); $D rm -f hc-cap >/dev/null 2>&1; perl -MTime::HiRes=time -e 'exit((time - \$ARGV[0]) < 4.0 ? 0 : 1)' \"\$t0\" && echo \"\$st\" || echo \"too-slow:\$st\""
 HC=$(mktemp -d); mkdir -p "$HC/app" "$HC/shared"
 # FROM a registry-qualified alpine: BuildKit asks the registry for a FROM
 # image's metadata even when the engine has it, and plain alpine is Docker Hub.
@@ -1706,6 +1721,7 @@ t tag-same-id "same" bash -c "[ \"\$($D images -q alpine:latest)\" = \"\$($D ima
 t save "manifest.json" bash -c "$D save -o $IMD/a.tar asagiri-test/alp:v1 && tar -tf $IMD/a.tar"
 t rmi-tag-only "Untagged" $D rmi asagiri-test/alp:v1
 t alpine-still-there "alpine" $D images --format '{{.Repository}}'
+t image-index-docker-io "Untagged: asagiri-test/idx-hub:v1" bash -c "[ \"\$($D image inspect -f '{{.Id}}' index.docker.io/library/alpine:latest)\" = \"\$($D image inspect -f '{{.Id}}' alpine:latest)\" ] && $D tag index.docker.io/library/alpine:latest index.docker.io/asagiri-test/idx-hub:v1 && [ \"\$($D image inspect -f '{{index .RepoTags 0}}' index.docker.io/asagiri-test/idx-hub:v1)\" = 'asagiri-test/idx-hub:v1' ] && $D rmi index.docker.io/asagiri-test/idx-hub:v1"
 t load "Loaded image: asagiri-test/alp:v1" $D load -i "$IMD/a.tar"
 t load-runs "3." $D run --rm asagiri-test/alp:v1 cat /etc/alpine-release
 t load-stdin "Loaded image" bash -c "$D rmi asagiri-test/alp:v1 >/dev/null; $D load < $IMD/a.tar"
@@ -2389,6 +2405,13 @@ t leave-first-running-disconnect "ok" bash -c "p1=\$($D inspect -f '{{.NetworkSe
 t leave-first-running-reconnect "ok" bash -c "p1=\$($D inspect -f '{{.NetworkSettings.Networks.lfn1.IPAddress}}' lfn-p1); $D rm -f lfn-web >/dev/null 2>&1; [ -n \"\$p1\" ] && $D run -d --name lfn-web --network lfn1 --network-alias oldalias -p 18789:80 nginx:alpine >/dev/null && for _ in \$(seq 30); do curl -sf -m 1 http://localhost:18789 >/dev/null && break; sleep 0.2; done && $D network disconnect lfn1 lfn-web && $D network connect --alias newalias lfn1 lfn-web && for _ in \$(seq 30); do curl -sf -m 1 http://localhost:18789 >/dev/null && break; sleep 0.2; done && $D exec lfn-web ping -c 1 -W 2 \"\$p1\" >/dev/null && $D exec lfn-p1 nslookup newalias >/dev/null && ! $D exec lfn-p1 nslookup oldalias >/dev/null 2>&1 && curl -sf -m 3 http://localhost:18789 | grep -q 'Welcome to nginx' && echo ok; $D rm -f lfn-web >/dev/null 2>&1"
 t leave-first-running-promote "ok" bash -c "p1=\$($D inspect -f '{{.NetworkSettings.Networks.lfn1.IPAddress}}' lfn-p1); p2=\$($D inspect -f '{{.NetworkSettings.Networks.lfn2.IPAddress}}' lfn-p2); gw2=\$($D network inspect -f '{{(index .IPAM.Config 0).Gateway}}' lfn2); $D rm -f lfn-web >/dev/null 2>&1; [ -n \"\$p1\" ] && [ -n \"\$p2\" ] && [ -n \"\$gw2\" ] && $D run -d --name lfn-web --network lfn1 -p 18789:80 nginx:alpine >/dev/null && $D network connect lfn2 lfn-web && for _ in \$(seq 30); do curl -sf -m 1 http://localhost:18789 >/dev/null && break; sleep 0.2; done && $D network disconnect lfn1 lfn-web && for _ in \$(seq 30); do curl -sf -m 1 http://localhost:18789 >/dev/null && break; sleep 0.2; done && ! $D exec lfn-web ping -c 1 -W 1 \"\$p1\" >/dev/null 2>&1 && $D exec lfn-web ping -c 1 -W 2 \"\$p2\" >/dev/null && $D exec lfn-web ip -4 route show default | grep -q \"default via \$gw2 dev eth1\" && [ \"\$($D inspect -f '{{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}} {{end}}' lfn-web)\" = 'lfn2 ' ] && curl -sf -m 3 http://localhost:18789 | grep -q 'Welcome to nginx' && echo ok; $D rm -f lfn-web >/dev/null 2>&1"
 $D rm -f lfn-p1 lfn-p2 >/dev/null; $D network rm lfn1 lfn2 >/dev/null
+# A `--network none` container can be disconnected from `none` and then joined
+# to a bridge or user network before or after starting (#1084).
+$D rm -f dn-c dn-peer >/dev/null 2>&1; $D network rm dnnet >/dev/null 2>&1
+$D network create dnnet >/dev/null
+$D run -d --name dn-peer --network dnnet alpine sleep 300 >/dev/null
+t disconnect-none-join "ok" bash -c "peer_ip=\$($D inspect -f '{{.NetworkSettings.Networks.dnnet.IPAddress}}' dn-peer); $D create --name dn-c --network none alpine sleep 300 >/dev/null && [ \"\$($D inspect -f '{{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}}{{end}}' dn-c)\" = 'none' ] && ! $D network connect dnnet dn-c >/dev/null 2>&1 && $D network disconnect none dn-c && [ \"\$($D inspect -f '{{json .NetworkSettings.Networks}}' dn-c)\" = '{}' ] && ! $D network disconnect none dn-c >/dev/null 2>&1 && $D network connect --alias dnalias dnnet dn-c && $D start dn-c >/dev/null && $D exec dn-c ping -c 1 -W 2 \"\$peer_ip\" >/dev/null && $D exec dn-peer nslookup dnalias >/dev/null && echo ok; $D rm -f dn-c >/dev/null 2>&1"
+$D rm -f dn-peer >/dev/null 2>&1; $D network rm dnnet >/dev/null 2>&1
 
 section "events, prune, system df, search"
 t events "start" bash -c "($D events --filter container=evt --format '{{.Action}}' & p=\$!; sleep 0.5; $D run --name evt alpine true >/dev/null; sleep 0.5; kill \$p) 2>/dev/null"
@@ -2408,6 +2431,7 @@ t image-ls-untagged-row "<none>:<none>" bash -c "$OWN_UNTAGGED && $D image ls -a
 t image-ls-dangling "<none>:<none>" bash -c "$OWN_UNTAGGED && $D image ls --filter dangling=true --filter label=asagiri-e2e-own=1 --format '{{.Repository}}:{{.Tag}}'"
 t image-ls-dangling-false "NOT-LISTED" bash -c "$OWN_UNTAGGED && ($D image ls -q --no-trunc --filter dangling=false | grep -q \$i && echo LISTED || echo NOT-LISTED)"
 t image-ls-until "UNTIL-OK" bash -c "$OWN_UNTAGGED && out=\$($D image ls -q --filter until=1h --filter label=asagiri-e2e-own=1) && [ -z \"\$out\" ] && echo UNTIL-OK"
+t image-ls-reference-glob "ok" bash -c "$D tag alpine:latest asagiri-ref-org/asagiri-ref-app:v1.2 && $D tag alpine:latest reg.asagiri.example:5000/asagiri-ref-team/asagiri-ref-app:v1 && [ \"\$($D images --filter reference='asagiri-ref-org/*' --format '{{.Repository}}:{{.Tag}}')\" = 'asagiri-ref-org/asagiri-ref-app:v1.2' ] && [ \"\$($D images --filter reference='*/*/asagiri-ref-app:v?' --format '{{.Repository}}:{{.Tag}}')\" = 'reg.asagiri.example:5000/asagiri-ref-team/asagiri-ref-app:v1' ] && [ \"\$($D images --filter reference='asagiri-ref-[no]rg/*:v1.[0-9]' --format '{{.Repository}}:{{.Tag}}')\" = 'asagiri-ref-org/asagiri-ref-app:v1.2' ] && $D images --filter reference='docker.io/library/alpine:latest' --format '{{.Repository}}:{{.Tag}}' | grep -qx 'alpine:latest' && echo ok; $D rmi asagiri-ref-org/asagiri-ref-app:v1.2 reg.asagiri.example:5000/asagiri-ref-team/asagiri-ref-app:v1 >/dev/null 2>&1"
 # Prunes with label filters. An engine that ignores them (Asagiri before this
 # check) would remove every untagged image, so these first make sure the
 # engine lists the suite's own image as dangling, and prune nothing if not.

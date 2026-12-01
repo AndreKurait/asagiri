@@ -694,11 +694,12 @@ pub struct Spec {
     /// `--mac-address` on `network_mode`; empty for the kernel's choice.
     #[serde(default)]
     pub mac_address: String,
-    /// `network_mode` is `none` because the container left every network it
-    /// had (`docker network disconnect`), not because it was made with
-    /// `--network none`: it starts with no network as such a one does, but
-    /// unlike it can be connected again, and the network it is connected to
-    /// then becomes its first. Records from before it read false.
+    /// `network_mode` is `none` because the container has no attached network
+    /// (`docker network disconnect` from its last network or from `none`
+    /// itself), not because it is currently attached to the `none` network:
+    /// it starts with only loopback as `--network none` does, inspect shows
+    /// `{}` under `NetworkSettings.Networks`, and it can be connected to a
+    /// network, which then becomes its first. Records from before it read false.
     #[serde(default)]
     pub left_all_networks: bool,
     /// `--dns`, `--dns-search`, `--dns-option`.
@@ -4644,6 +4645,16 @@ impl Engine {
             }
             None => None,
         };
+        // `--ipc container:<id>`: that container's IPC namespace and /dev/shm;
+        // it has to be running and shareable, as with Docker.
+        let ipc_joined = match spec.host_opts["IpcMode"].as_str().and_then(|m| m.strip_prefix("container:")).map(|t| self.ipc_container(&id, t)) {
+            Some(Ok(target)) => Some(target),
+            Some(Err(e)) => {
+                self.fail_start(&id, &spec, &e);
+                return Err(e);
+            }
+            None => None,
+        };
         let mut flags = 0;
         if spec.pid_mode == "host" {
             flags |= run_flags::PID_HOST;
@@ -4825,6 +4836,10 @@ impl Engine {
                 return Err(e);
             }
         };
+        if let Some(target) = ipc_joined {
+            host_opts.retain(|l| !l.starts_with("ipc\tcontainer\t"));
+            host_opts.push(format!("ipc\tcontainer\t{target}"));
+        }
         let container_name = self.lock().containers.get(&id).map(|c| c.name.clone()).unwrap_or_default();
         if let Some(opt) = k8s_timer_slack_opt(&container_name, &spec) {
             host_opts.push(opt);
@@ -5175,6 +5190,23 @@ impl Engine {
         }
         if st.containers.get(&target).is_none_or(|c| c.status != Status::Running) {
             return Err(Error::Conflict(format!("cannot join PID of a non running container: {target}")));
+        }
+        Ok(target)
+    }
+
+    /// For `--ipc container:<target>`: the target's id. It has to be running
+    /// and created with `IpcMode: "shareable"`, as with Docker.
+    fn ipc_container(&self, id: &str, target: &str) -> Result<String, Error> {
+        let st = self.lock();
+        let target = resolve(&st, target)?;
+        if target == id {
+            return Err(Error::BadRequest("cannot join own IPC".into()));
+        }
+        let Some(c) = st.containers.get(&target).filter(|c| c.status == Status::Running) else {
+            return Err(Error::Conflict(format!("cannot join IPC of a non running container: {target}")));
+        };
+        if c.spec.host_opts["IpcMode"].as_str() != Some("shareable") {
+            return Err(Error::BadRequest(format!("container {target}: non-shareable IPC (hint: use IpcMode:shareable for the donor container)")));
         }
         Ok(target)
     }
@@ -6103,8 +6135,11 @@ impl Engine {
         let sync = self.names_sync(&id);
         let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         let net = self.lock_networks().find(network).cloned().ok_or_else(|| Error::NotFound(format!("network {network} not found")))?;
-        if net.driver != "bridge" {
+        if !matches!(net.driver.as_str(), "bridge" | "null") {
             return Err(Error::BadRequest(format!("only bridge networks can be connected, not {}", net.driver)));
+        }
+        if net.driver == "null" && (!ipv4_address.is_empty() || !ipv6_address.is_empty() || !mac_address.is_empty()) {
+            return Err(Error::BadRequest("user specified IP or MAC address is not supported on none network".into()));
         }
         if let Some(ip) = super::network::parse_ip(&ipv4_address) {
             net.check_static(ip).map_err(Error::BadRequest)?;
@@ -6125,6 +6160,16 @@ impl Engine {
             }
             if !was_left_all && c.spec.network_mode.starts_with("container:") {
                 return Err(Error::BadRequest("container sharing network namespace with another container or host cannot be connected to any other network".into()));
+            }
+            if net.driver == "null" {
+                if !was_left_all {
+                    return Err(Error::BadRequest("container cannot be connected to multiple networks with one of the networks in private (none) mode".into()));
+                }
+                c.spec.join_first_network(ExtraNetwork { name: net.name.clone(), ..Default::default() });
+                drop(st);
+                self.save();
+                self.emit_network("connect", &net, &id);
+                return Ok(());
             }
             if c.status != Status::Running {
                 if was_left_all {
@@ -6221,11 +6266,11 @@ impl Engine {
         let work = {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| gone(&id))?;
-            if c.spec.first_network_is(&net.name) && matches!(net.name.as_str(), "host" | "none") {
-                if c.spec.left_all_networks {
-                    return Err(Error::NotFound(format!("container {} is not connected to network {}", &id[..12], net.name)));
-                }
-                return Err(Error::BadRequest(format!("container cannot be disconnected from {} network", net.name)));
+            if c.spec.left_all_networks {
+                return Err(Error::NotFound(format!("container {} is not connected to network {}", &id[..12], net.name)));
+            }
+            if c.spec.first_network_is(&net.name) && net.name == "host" {
+                return Err(Error::BadRequest("container cannot be disconnected from host network".into()));
             }
             if c.spec.first_network_is(&net.name) {
                 let ip = c.ip.take();
@@ -10621,14 +10666,89 @@ mod leave_first_network_tests {
         done(engine, dir);
     }
 
-    /// `--network none` stays as it was: no disconnect from none, no connect.
+    /// `--network none` refuses connecting another network while still on
+    /// `none`, allows `docker network disconnect none` (removing `none` so it
+    /// can join `bridge`, a custom network, or `none` again), and `--network
+    /// host` still refuses both disconnect and connect (#1084).
     #[test]
-    fn a_none_container_is_unchanged() {
+    fn a_none_container_can_disconnect_from_none_and_join_a_network() {
         let (engine, id, dir) = engine("none", &[("probe-net", false)]);
-        engine.lock().containers.get_mut(&id).unwrap().spec.network_mode = "none".into();
-        assert!(matches!(engine.disconnect("none", &id), Err(Error::BadRequest(_))));
+        // While on bridge, connecting `none` is refused.
+        assert!(matches!(engine.connect("none", &id, Vec::new(), String::new(), String::new(), String::new()), Err(Error::BadRequest(_))));
+        // `--network host` still cannot be disconnected or connected.
+        engine.lock().containers.get_mut(&id).unwrap().spec.network_mode = "host".into();
+        assert!(matches!(engine.disconnect("host", &id), Err(Error::BadRequest(_))));
         assert!(matches!(engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new()), Err(Error::BadRequest(_))));
-        assert_eq!(spec(&engine, &id).network_mode, "none");
+
+        // `--network none`: cannot connect while on `none`, can disconnect `none`.
+        engine.lock().containers.get_mut(&id).unwrap().spec.network_mode = "none".into();
+        assert!(matches!(engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new()), Err(Error::BadRequest(_))));
+        assert!(matches!(engine.connect("bridge", &id, Vec::new(), String::new(), String::new(), String::new()), Err(Error::BadRequest(_))));
+        assert!(matches!(engine.connect("none", &id, Vec::new(), String::new(), String::new(), String::new()), Err(Error::Conflict(_))));
+
+        engine.disconnect("none", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "none");
+        assert!(s.left_all_networks);
+        // Disconnecting `none` a second time fails with NotFound.
+        assert!(matches!(engine.disconnect("none", &id), Err(Error::NotFound(_))));
+
+        // With 0 networks attached, `connect none` re-attaches `none` (and blocks other connects again),
+        // unless a static IP/MAC is requested on `none`.
+        assert!(matches!(engine.connect("none", &id, Vec::new(), "10.98.0.5".into(), String::new(), String::new()), Err(Error::BadRequest(_))));
+        engine.connect("none", &id, Vec::new(), String::new(), String::new(), String::new()).unwrap();
+        assert!(!spec(&engine, &id).left_all_networks);
+        assert!(matches!(engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new()), Err(Error::BadRequest(_))));
+
+        // Disconnect `none` again (including when running) and connect a custom network + bridge.
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        engine.disconnect("none", &id).unwrap();
+        assert!(spec(&engine, &id).left_all_networks);
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Created;
+        connect(&engine, "probe-net", &id, &["app"], "10.98.0.9");
+        let s = spec(&engine, &id);
+        assert_eq!((s.network_mode.as_str(), s.ipv4_address.as_str(), s.aliases.as_slice()), ("probe-net", "10.98.0.9", &["app".to_owned()][..]));
+        assert!(!s.left_all_networks && s.extra_networks.is_empty());
+        connect(&engine, "bridge", &id, &[], "");
+        assert_eq!(spec(&engine, &id).extra_networks.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["bridge"]);
+        done(engine, dir);
+    }
+
+    #[test]
+    fn ipc_container_requires_a_running_shareable_donor() {
+        let (engine, donor, dir) = engine("ipc-donor", &[]);
+        let image = asagiri_image::Image {
+            mirror: None,
+            name: "test:1".into(),
+            digest: "sha256:0123".into(),
+            index_digest: None,
+            config_digest: "sha256:0123".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let child_spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:1", "image_id": "sha256:0123", "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        }))
+        .unwrap();
+        let child = engine.create(Some("ipc-child".into()), child_spec, &image).unwrap();
+
+        // Joining own IPC is refused.
+        assert!(matches!(engine.ipc_container(&child, &child), Err(Error::BadRequest(m)) if m == "cannot join own IPC"));
+        // Stopped donor is a 409 Conflict.
+        assert!(matches!(engine.ipc_container(&child, &donor), Err(Error::Conflict(m)) if m.starts_with("cannot join IPC of a non running container:")));
+        // Running private donor is refused with Docker's shareable hint.
+        engine.lock().containers.get_mut(&donor).unwrap().status = Status::Running;
+        assert!(matches!(engine.ipc_container(&child, &donor), Err(Error::BadRequest(m)) if m.contains("non-shareable IPC")));
+        // Running shareable donor resolves to its full ID by name or short ID.
+        engine.lock().containers.get_mut(&donor).unwrap().spec.host_opts = serde_json::json!({"IpcMode": "shareable"});
+        assert_eq!(engine.ipc_container(&child, "probe").unwrap(), donor);
+        assert_eq!(engine.ipc_container(&child, &donor[..12]).unwrap(), donor);
         done(engine, dir);
     }
 
