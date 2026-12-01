@@ -1000,6 +1000,10 @@ t port-exposed-stopped '{}' bash -c "$D stop -t 1 pubx >/dev/null; $D inspect -f
 t inspect-exposed-udp '{"132/sctp":{},"53/tcp":{},"53/udp":{},"5353/udp":{}} {"132/sctp":null,"53/tcp":null,"53/udp":null,"5353/udp":null}' bash -c "$D create --name pubudp-base alpine true >/dev/null && $D commit -c 'EXPOSE 53/udp 132/sctp' pubudp-base asagiri-exp-udp:1 >/dev/null && $D run -d --name pubudp --expose 53 --expose 5353/udp asagiri-exp-udp:1 sleep 60 >/dev/null && out=\$($D inspect -f '{{json .Config.ExposedPorts}} {{json .NetworkSettings.Ports}}' pubudp); $D rm -f pubudp pubudp-base >/dev/null 2>&1; $D rmi asagiri-exp-udp:1 >/dev/null 2>&1; echo \"\$out\""
 $D rm -f pub pub2 puball pub6 pubx >/dev/null
 code port-closed-after-stop 7 curl -s -m 2 http://localhost:18180
+# Spawning asagiri-forge worker while a container publishes a host port must not
+# inherit that listening socket (#1089): recreating the container on the same
+# host port binds cleanly and serves traffic.
+t publish-recreate-after-forge-build "Welcome to nginx" bash -c "fdir=\$([ $(printf %q "$SOCK") = /run/asagiri/docker.sock ] && echo /var/lib/asagiri/build || echo $(printf %q "$(dirname "$(dirname "$SOCK")")/build")); $D rm -f pub-forge >/dev/null 2>&1; $D run -d --name pub-forge -p 127.0.0.1:18185:80 nginx:alpine >/dev/null && for _ in \$(seq 50); do curl -s -m 1 -o /dev/null http://127.0.0.1:18185 && break; sleep 0.2; done && d=\$(mktemp -d) && printf 'FROM %s\nRUN true\n' $(printf %q "$ASAGIRI_REG/alpine:latest") > \"\$d/Dockerfile\" && { if [ -x $(printf %q "$ASAGIRI") ]; then pkill -f \"\$fdir/[f]orge.sock\" >/dev/null 2>&1 || true; $(printf %q "$ASAGIRI") build -q --builder forge -t asagiri-test/forge-fd \"\$d\" >/dev/null 2>&1; else false; fi || { if [ -n \"\${NO_BUILDX:-}\" ]; then $D build -q -t asagiri-test/forge-fd \"\$d\" >/dev/null 2>&1; else BUILDX_BUILDER=$BX $D build -q -t asagiri-test/forge-fd \"\$d\" >/dev/null 2>&1; fi; } || true; } && rm -rf \"\$d\" && $D rmi asagiri-test/forge-fd >/dev/null 2>&1; $D rm -f pub-forge >/dev/null && $D run -d --name pub-forge -p 127.0.0.1:18185:80 nginx:alpine >/dev/null && for _ in \$(seq 50); do curl -s -m 2 http://127.0.0.1:18185 | grep -q 'Welcome to nginx' && { echo 'Welcome to nginx'; break; }; sleep 0.2; done; $D rm -f pub-forge >/dev/null 2>&1"
 
 section "host.docker.internal"
 # In the VM, host.docker.internal is relayed to the Mac's 127.0.0.1. On a
@@ -1946,6 +1950,13 @@ $D rmi $LT:retype2 >/dev/null 2>&1
 li special $LT:special
 t layer-special-files "character special file 1:3 1000000000 block special file 7:0 1000000000 fifo 0:0 1000000000 regular file 0:0 0 directory 0:0 0 symbolic link 0:0 0" \
   $D run --rm $LT:special sh -c 'stat -c "%F %t:%T %Y" /spec/null /spec/blk /spec/fifo /spec/zero /zdir /zlink | tr "\n" " "'
+# PAX SCHILY.xattr.* records are length-prefixed, so binary values containing
+# 0x0a (such as POSIX ACLs for gid 10 or multiline user.* xattrs) unpack
+# without failing on "malformed pax extension" or losing uid/gid (#1068).
+li paxxattr $LT:paxxattr
+t pax-xattr-newline "dir=directory file=3000000:3000001:ok evil=gone" \
+  $D run --rm $LT:paxxattr sh -c 'printf "dir=%s file=%s:%s:%s evil=%s\n" "$(stat -c %F /var/log/journal)" "$(stat -c %u /pax-file)" "$(stat -c %g /pax-file)" "$(cat /pax-file)" "$([ -e /evil ] && echo there || echo gone)"'
+$D rmi $LT:paxxattr >/dev/null 2>&1
 # An image with no layers at all starts, and fails as Docker's does, on the
 # missing command (#685); no buildx needed.
 t load-no-layers-run "stat /nothing: no such file" bash -c "$LI nolayers $LT:none --no-base --arch $LA | $D load -q >/dev/null && $D image inspect -f 'layers={{len .RootFS.Layers}}' $LT:none && $D run --rm $LT:none 2>&1 | tr A-Z a-z"
@@ -2061,6 +2072,9 @@ t build-runs "from context" $D run --rm asagiri-test/built
 t build-arg "hello" $D run --rm asagiri-test/built
 needs buildx t build-cached "CACHED" bash -c "cd $BD && BUILDX_BUILDER=$BX $D build --progress plain --build-arg MSG=hello -t asagiri-test/built . 2>&1"
 t build-network "curl" bash -c "cd $BD && printf 'FROM $FA\nRUN apk add --no-cache curl\n' > Dockerfile.net && BUILDX_BUILDER=$BX perl -e 'alarm 300; exec @ARGV' $D build -f Dockerfile.net -t asagiri-test/net . >/dev/null 2>&1 && $D run --rm asagiri-test/net curl --version"
+# An image built with ENTRYPOINT [""] has no entrypoint and runs its CMD, as on
+# Docker: the builder writes [""] into the image as is (#1091).
+t entrypoint-image-empty "hi" bash -c "cd $BD && printf 'FROM $FA\nENTRYPOINT [\"\"]\nCMD [\"echo\",\"hi\"]\n' > Dockerfile.noentry && if [ -n \"${NO_BUILDX:-}\" ]; then perl -e 'alarm 300; exec @ARGV' $D build -f Dockerfile.noentry -t asagiri-test/noentry . >/dev/null 2>&1; else BUILDX_BUILDER=$BX perl -e 'alarm 300; exec @ARGV' $D build -f Dockerfile.noentry -t asagiri-test/noentry . >/dev/null 2>&1; fi && $D run --rm asagiri-test/noentry; $D rmi asagiri-test/noentry >/dev/null 2>&1"
 # Build steps keep Asagiri's resolver (and with it the Mac's): no 8.8.8.8. On a
 # Linux host, the default bridge's, the host's resolvers (DEFAULT_NS).
 needs buildx t build-resolvconf "nameserver $DEFAULT_NS" bash -c "cd $BD && printf 'FROM $FA\nRUN cat /etc/resolv.conf\n' > Dockerfile.dns && BUILDX_BUILDER=$BX perl -e 'alarm 300; exec @ARGV' $D build --no-cache --progress plain -f Dockerfile.dns . 2>&1"
