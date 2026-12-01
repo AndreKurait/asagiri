@@ -1,11 +1,15 @@
 Asagiri is an independent Docker-compatible engine derived from Kiri.
 
-## Changes since stable 0.1.16
+## Changes since stable 0.1.17
+
+- On Linux, the `ASAGIRI_CONTAINER_SOCKET_GROUP` daemon setting gives a designated group access to the Docker API socket mounted into containers. Non-root clients such as Floci can use it with the matching supplementary GID. The daemon restores the group and mode on restart.
+
+## Earlier releases
+
+The 0.1.17 changes include:
 
 - Containers can be inspected during graceful shutdown. A process that inspects its own container while handling a stop signal can finish cleanup without waiting for the stop deadline (#532).
 - The ARM64 Kubernetes CI gate verifies that a memory-limited workload was OOM-killed using the pod cgroup counters (#531).
-
-## Earlier releases
 
 The 0.1.16 changes include:
 

@@ -92,6 +92,8 @@ jobs:
           python3 tests/ci-hyperfine.py
           sh scripts/ci/build-linux.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/cargo-target" "$RUNNER_TEMP/cargo-registry" tests
           ls -l "$RUNNER_TEMP/bin"
+      - name: Verify Linux Docker socket group access and restart
+        run: ASAGIRI_BIN_DIR="$RUNNER_TEMP/bin" bash tests/socket-access.sh
       - name: Verify atomic cgroup delegation and startup accounting
         run: python3 scripts/ci/cgroup-startup.py "$RUNNER_TEMP/bin-cgroup-startup" --output "$RUNNER_TEMP/cgroup-startup"
       - name: Preserve cgroup startup regression and source evidence

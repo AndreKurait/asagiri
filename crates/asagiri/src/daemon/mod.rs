@@ -199,8 +199,15 @@ pub fn run(_args: &[String]) -> io::Result<()> {
             }
             std::fs::remove_file(&path)?;
         }
-        let listener = bind_api_socket(&path, access_group.as_deref(), service)?;
-        (listener, socket_gate(&path, access_group.as_deref())?)
+        if let Some(group) = std::env::var_os("ASAGIRI_CONTAINER_SOCKET_GROUP") {
+            // Container identities need not have accounts on the host. This
+            // explicit grant uses Unix credentials and leaves the host API's
+            // account-based access policy unchanged.
+            (bind_api_socket(&path, Some(&group), service)?, None)
+        } else {
+            let listener = bind_api_socket(&path, access_group.as_deref(), service)?;
+            (listener, socket_gate(&path, access_group.as_deref())?)
+        }
     };
     registry_config::initialize()?;
     asagiri_image::set_registry_settings_source(registry_config::image_settings);

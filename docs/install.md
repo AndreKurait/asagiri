@@ -103,6 +103,22 @@ context has been chosen. For an explicit context in that account's shell:
 docker context create asagiri --docker host=unix:///run/asagiri/docker.sock
 ```
 
+### Docker socket access for a non-root Linux container
+
+Set `ASAGIRI_CONTAINER_SOCKET_GROUP` on the Linux daemon to the name of a
+dedicated group on the host, for example `asagiri-clients`. When using systemd,
+set `Environment=ASAGIRI_CONTAINER_SOCKET_GROUP=asagiri-clients` in a service
+override, then restart Asagiri. The daemon recreates its container API socket
+with mode `0660` and the selected group each time it starts, including when
+`ASAGIRI_SOCKET` points to a custom path. Only grant this group to trusted
+workloads, since access to the engine can grant control of the host.
+
+Bind the daemon socket into the container at `/var/run/docker.sock` and use
+`--group-add` with the group's numeric GID on the Linux host (`group_add` in
+Compose). Asagiri routes the bind to the container API socket, so the container
+user does not need an account on the host. Recreate an existing workload to
+apply `group_add`. The host API retains its own access settings.
+
 ## Choose a release channel
 
 To follow tested main builds even after stable releases exist:
