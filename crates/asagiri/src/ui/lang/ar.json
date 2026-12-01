@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "تبقى الحاويات العاملة دون مساس",
   "Not yet installed": "غير مثبّت بعد",
   "What's new in Asagiri Forge {version}": "ما الجديد في Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "يتحدّث في مكانه — لا حاجة لإعادة تشغيل الحاويات أو Asagiri."
+  "Updates in place — no container or Asagiri restart needed.": "يتحدّث في مكانه — لا حاجة لإعادة تشغيل الحاويات أو Asagiri.",
+  "Newest first": "الأحدث أولًا",
+  "Oldest first": "الأقدم أولًا"
 }

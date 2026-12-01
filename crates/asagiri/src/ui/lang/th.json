@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "คอนเทนเนอร์ที่ทำงานอยู่จะไม่ถูกกระทบ",
   "Not yet installed": "ยังไม่ได้ติดตั้ง",
   "What's new in Asagiri Forge {version}": "มีอะไรใหม่ใน Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "อัปเดตในที่เดิม — ไม่ต้องรีสตาร์ทคอนเทนเนอร์หรือ Asagiri"
+  "Updates in place — no container or Asagiri restart needed.": "อัปเดตในที่เดิม — ไม่ต้องรีสตาร์ทคอนเทนเนอร์หรือ Asagiri",
+  "Newest first": "ใหม่สุดก่อน",
+  "Oldest first": "เก่าสุดก่อน"
 }

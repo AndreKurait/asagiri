@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "Работещите контейнери не се прекъсват",
   "Not yet installed": "Все още не е инсталиран",
   "What's new in Asagiri Forge {version}": "Какво ново в Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "Обновява се на място — не е нужен рестарт на контейнери или Asagiri."
+  "Updates in place — no container or Asagiri restart needed.": "Обновява се на място — не е нужен рестарт на контейнери или Asagiri.",
+  "Newest first": "Най-новите първи",
+  "Oldest first": "Най-старите първи"
 }

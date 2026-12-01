@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "執行中的容器不受影響",
   "Not yet installed": "尚未安裝",
   "What's new in Asagiri Forge {version}": "Asagiri Forge {version} 新功能",
-  "Updates in place — no container or Asagiri restart needed.": "原地即時更新 — 無需重新啟動容器或 Asagiri。"
+  "Updates in place — no container or Asagiri restart needed.": "原地即時更新 — 無需重新啟動容器或 Asagiri。",
+  "Newest first": "最新的在前",
+  "Oldest first": "最舊的在前"
 }

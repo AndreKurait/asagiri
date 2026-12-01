@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "ຄອນເທນເນີທີ່ກຳລັງແລ່ນບໍ່ຖືກກະທົບ",
   "Not yet installed": "ຍັງບໍ່ໄດ້ຕິດຕັ້ງ",
   "What's new in Asagiri Forge {version}": "ມີຫຍັງໃໝ່ໃນ Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "ອັບເດດຢູ່ກັບທີ່ — ບໍ່ຈຳເປັນຕ້ອງເລີ່ມຄອນເທນເນີ ຫຼື Asagiri ໃໝ່."
+  "Updates in place — no container or Asagiri restart needed.": "ອັບເດດຢູ່ກັບທີ່ — ບໍ່ຈຳເປັນຕ້ອງເລີ່ມຄອນເທນເນີ ຫຼື Asagiri ໃໝ່.",
+  "Newest first": "ໃໝ່ສຸດກ່ອນ",
+  "Oldest first": "ເກົ່າສຸດກ່ອນ"
 }

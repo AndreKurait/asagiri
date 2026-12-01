@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "Kontejnerët aktivë nuk preken",
   "Not yet installed": "Ende i painstaluar",
   "What's new in Asagiri Forge {version}": "Çfarë ka të re në Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "Përditësohet në vend — nuk ka nevojë të rinisen kontejnerët apo Asagiri."
+  "Updates in place — no container or Asagiri restart needed.": "Përditësohet në vend — nuk ka nevojë të rinisen kontejnerët apo Asagiri.",
+  "Newest first": "Më të rejat në krye",
+  "Oldest first": "Më të vjetrat në krye"
 }

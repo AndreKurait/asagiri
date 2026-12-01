@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "Kjørende containere forblir urørt",
   "Not yet installed": "Ikke installert ennå",
   "What's new in Asagiri Forge {version}": "Nytt i Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "Oppdaterer på stedet — verken containere eller Asagiri må startes på nytt."
+  "Updates in place — no container or Asagiri restart needed.": "Oppdaterer på stedet — verken containere eller Asagiri må startes på nytt.",
+  "Newest first": "Nyeste først",
+  "Oldest first": "Eldste først"
 }

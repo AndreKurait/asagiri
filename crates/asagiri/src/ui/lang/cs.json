@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "Spuštěné kontejnery zůstanou nedotčené",
   "Not yet installed": "Zatím nenainstalováno",
   "What's new in Asagiri Forge {version}": "Novinky v Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "Aktualizuje se na místě — není třeba restartovat kontejnery ani Asagiri."
+  "Updates in place — no container or Asagiri restart needed.": "Aktualizuje se na místě — není třeba restartovat kontejnery ani Asagiri.",
+  "Newest first": "Od nejnovějších",
+  "Oldest first": "Od nejstarších"
 }

@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "Działające kontenery pozostają nienaruszone",
   "Not yet installed": "Jeszcze nie zainstalowano",
   "What's new in Asagiri Forge {version}": "Nowości w Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "Aktualizacja w locie — bez restartu kontenerów ani Asagiri."
+  "Updates in place — no container or Asagiri restart needed.": "Aktualizacja w locie — bez restartu kontenerów ani Asagiri.",
+  "Newest first": "Od najnowszych",
+  "Oldest first": "Od najstarszych"
 }

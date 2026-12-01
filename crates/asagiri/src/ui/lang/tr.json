@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "Çalışan konteynerlere dokunulmaz",
   "Not yet installed": "Henüz yüklenmedi",
   "What's new in Asagiri Forge {version}": "Asagiri Forge {version} sürümündeki yenilikler",
-  "Updates in place — no container or Asagiri restart needed.": "Yerinde güncellenir — konteynerleri veya Asagiri'yi yeniden başlatmak gerekmez."
+  "Updates in place — no container or Asagiri restart needed.": "Yerinde güncellenir — konteynerleri veya Asagiri'yi yeniden başlatmak gerekmez.",
+  "Newest first": "En yenisi önce",
+  "Oldest first": "En eskisi önce"
 }

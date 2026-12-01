@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "کانتینرهای در حال اجرا دست‌نخورده می‌مانند",
   "Not yet installed": "هنوز نصب نشده است",
   "What's new in Asagiri Forge {version}": "تازه‌های Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "در جا به‌روزرسانی می‌شود — نیازی به راه‌اندازی مجدد کانتینرها یا Asagiri نیست."
+  "Updates in place — no container or Asagiri restart needed.": "در جا به‌روزرسانی می‌شود — نیازی به راه‌اندازی مجدد کانتینرها یا Asagiri نیست.",
+  "Newest first": "جدیدترین اول",
+  "Oldest first": "قدیمی‌ترین اول"
 }

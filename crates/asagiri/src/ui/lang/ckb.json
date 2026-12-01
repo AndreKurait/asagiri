@@ -2059,5 +2059,7 @@
   "Running containers stay untouched": "کۆنتەینەرە چالاکەکان دەستکاری ناکرێن",
   "Not yet installed": "هێشتا دانەمەزراوە",
   "What's new in Asagiri Forge {version}": "چی نوێیە لە Asagiri Forge {version}",
-  "Updates in place — no container or Asagiri restart needed.": "لە شوێنی خۆی نوێ دەبێتەوە — پێویست بە دەستپێکردنەوەی کۆنتەینەر یان Asagiri ناکات."
+  "Updates in place — no container or Asagiri restart needed.": "لە شوێنی خۆی نوێ دەبێتەوە — پێویست بە دەستپێکردنەوەی کۆنتەینەر یان Asagiri ناکات.",
+  "Newest first": "نوێترین سەرەتا",
+  "Oldest first": "کۆنترین سەرەتا"
 }

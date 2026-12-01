@@ -303,3 +303,15 @@ To trust a private certificate authority at a Asagiri Share edge only, set `ASAG
   to BuildKit for now, with a line saying why. Everything else is built
   by Forge as before. Forge will fetch git addresses itself in a later
   release.
+
+- **Linux: a stale user fontconfig cache (`~/.cache/fontconfig`) can stall
+  WebKit2GTK on first window launch.** On some Ubuntu-based desktops, stale
+  `~/.cache/fontconfig/*.cache-*` files cause WebKit2GTK's `WebKitWebProcess`
+  to spin in user space before first paint. If the local window page has not
+  loaded after 5 seconds while `~/.cache/fontconfig` is populated, `asagiri ui`
+  logs a warning to `~/.asagiri/logs/ui.log`, records a bypass stamp, and
+  restarts the window with an isolated cache in `~/.asagiri/cache/ui` without
+  deleting your files (`asagiri doctor` notes the active bypass). Run
+  `fc-cache -rf` (or move `~/.cache/fontconfig` aside) to rebuild your user
+  fontconfig cache for all desktop apps; Asagiri retires the bypass automatically
+  once the cache changes.
