@@ -3,6 +3,7 @@ Asagiri is an independent Docker-compatible engine derived from Kiri.
 ## Changes since stable 0.1.17
 
 - On Linux, the `ASAGIRI_CONTAINER_SOCKET_GROUP` daemon setting gives a designated group access to the Docker API socket mounted into containers. Non-root clients such as Floci can use it with the matching supplementary GID. The daemon restores the group and mode on restart.
+- Cancelling a local engine request reports cancellation when a blocked socket read or write wakes up.
 
 ## Earlier releases
 

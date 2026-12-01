@@ -205,6 +205,9 @@ impl Read for Connection {
             let result = self.stream.read(buf);
             #[cfg(windows)]
             let result = self.stream.read_client(buf, Some(POLL));
+            // A shutdown can wake a blocked read with EOF or a transport
+            // error. Report cancellation before parsing that as a response.
+            self.control.check()?;
             match result {
                 Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                 result => return result,
@@ -221,6 +224,7 @@ impl Write for Connection {
             let result = self.stream.write(buf);
             #[cfg(windows)]
             let result = self.stream.write_client_within(buf, self.control.remaining());
+            self.control.check()?;
             match result {
                 Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                 result => return result,
@@ -349,18 +353,47 @@ mod tests {
         use std::os::unix::net::UnixListener;
         let path = std::env::temp_dir().join(format!("asagiri-mcp-cancel-{}.sock", std::process::id()));
         let listener = UnixListener::bind(&path).unwrap();
-        let control = Control::new(Duration::from_secs(5));
+        listener.set_nonblocking(true).unwrap();
+        let setup = Duration::from_secs(5);
+        let control = Control::new(Duration::from_secs(30));
         let cancel = control.clone();
         let (sent, received) = std::sync::mpsc::channel();
         let client = Client::at(path.clone());
-        let worker = std::thread::spawn(move || sent.send(client.request("GET", "/info", control, 1024, false).is_err()).unwrap());
-        let (mut peer, _) = listener.accept().unwrap();
-        let mut buffer = [0; 1024];
-        assert!(peer.read(&mut buffer).unwrap() > 0);
+        let worker = std::thread::spawn(move || {
+            let _ = sent.send(client.request("GET", "/info", control, 1024, false));
+        });
+        let request = (|| -> io::Result<BufReader<UnixStream>> {
+            let deadline = Instant::now() + setup;
+            let peer = loop {
+                match listener.accept() {
+                    Ok((peer, _)) => break peer,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline { return Err(io::ErrorKind::TimedOut.into()); }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            peer.set_nonblocking(false)?;
+            peer.set_read_timeout(Some(setup))?;
+            let mut peer = BufReader::new(peer);
+            let mut request = String::new();
+            peer.read_line(&mut request)?;
+            if request != "GET /info HTTP/1.1\r\n" { return Err(io::Error::other("invalid test request line")); }
+            Ok(peer)
+        })();
+        // Keep the peer open and silent until the worker reports the result.
         cancel.cancel();
-        assert!(received.recv_timeout(Duration::from_secs(1)).unwrap());
-        worker.join().unwrap();
+        let result = received.recv_timeout(Duration::from_secs(10));
+        let before_deadline = !cancel.expired();
+        let joined = worker.join();
         std::fs::remove_file(path).unwrap();
+        let mut peer = request.expect("client did not reach the silent engine");
+        joined.unwrap();
+        assert!(before_deadline, "request deadline elapsed before cancellation was observed");
+        assert_eq!(result.expect("the cancelled request did not return").unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        let mut buffer = Vec::new();
+        peer.read_to_end(&mut buffer).expect("cancellation did not close the client connection");
     }
 
     #[cfg(target_os = "linux")]
