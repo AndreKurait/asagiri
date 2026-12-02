@@ -237,6 +237,7 @@ fn bundled_candidates() -> Vec<PathBuf> {
         "/var/lib/asagiri/forge/bin/asagiri-forge",
         "/usr/libexec/asagiri/asagiri-forge",
         "/usr/lib/asagiri/asagiri-forge",
+        "/run/current-system/sw/bin/asagiri-forge",
         "/usr/local/bin/asagiri-forge",
         "/usr/bin/asagiri-forge",
     ] {

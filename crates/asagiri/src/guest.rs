@@ -409,13 +409,55 @@ fn linux_agent_data() -> io::Result<Option<PathBuf>> {
     Ok((root != default).then(|| root.join("agent")))
 }
 
+/// Resolves the Linux guest agent (`asagiri-init`): `ASAGIRI_AGENT` override first,
+/// then `asagiri-init` beside the canonicalized `asagiri` executable (e.g. inside
+/// `/nix/store/.../bin`), then beside the raw executable path, then NixOS and
+/// standard FHS system locations.
+#[cfg(any(target_os = "linux", test))]
+fn resolve_agent_binary(
+    asagiri_agent: Option<&std::ffi::OsStr>,
+    current_exe: Option<&std::path::Path>,
+    system_candidates: &[&std::path::Path],
+) -> PathBuf {
+    if let Some(p) = asagiri_agent.filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let canon = current_exe.and_then(|e| e.canonicalize().ok());
+    let mut exe_candidates = Vec::new();
+    for exe in [canon.as_deref(), current_exe].into_iter().flatten() {
+        if let Some(dir) = exe.parent() {
+            exe_candidates.push(dir.join("asagiri-init"));
+            exe_candidates.push(dir.join("../libexec/asagiri/asagiri-init"));
+        }
+    }
+    for cand in &exe_candidates {
+        if cand.is_file() {
+            return cand.clone();
+        }
+    }
+    for sys in system_candidates {
+        if sys.is_file() {
+            return (*sys).to_path_buf();
+        }
+    }
+    exe_candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("asagiri-init"))
+}
+
 /// The agent on a Linux host: `ASAGIRI_AGENT`, else `asagiri-init` beside `asagiri`.
 #[cfg(target_os = "linux")]
 fn agent_binary() -> PathBuf {
-    if let Some(p) = std::env::var_os("ASAGIRI_AGENT") {
-        return PathBuf::from(p);
-    }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("asagiri-init"))).unwrap_or_else(|| PathBuf::from("asagiri-init"))
+    resolve_agent_binary(
+        std::env::var_os("ASAGIRI_AGENT").as_deref(),
+        std::env::current_exe().ok().as_deref(),
+        &[
+            std::path::Path::new("/run/current-system/sw/bin/asagiri-init"),
+            std::path::Path::new("/usr/local/bin/asagiri-init"),
+            std::path::Path::new("/usr/bin/asagiri-init"),
+        ],
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -559,5 +601,45 @@ mod tests {
     fn an_unwritable_console_log_does_not_stop_the_boot() {
         let opts = super::BootOptions { console_log: Some("/dev/null/guest-console.log".into()), ..Default::default() };
         assert!(super::console_output(&opts).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_binary_prefers_canonical_sibling_asagiri_init_before_nixos_and_fhs_paths() {
+        let root = std::env::temp_dir().join(format!("asagiri-agent-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store_bin = root.join("nix/store/abc-asagiri-0.3.0/bin");
+        let profile_bin = root.join("profile/bin");
+        let nixos_sw = root.join("run/current-system/sw/bin/asagiri-init");
+        let usr_bin = root.join("usr/bin/asagiri-init");
+        std::fs::create_dir_all(&store_bin).unwrap();
+        std::fs::create_dir_all(&profile_bin).unwrap();
+        std::fs::create_dir_all(nixos_sw.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(usr_bin.parent().unwrap()).unwrap();
+
+        let store_asagiri = store_bin.join("asagiri");
+        let store_init = store_bin.join("asagiri-init");
+        std::fs::write(&store_asagiri, "#!/bin/sh\n").unwrap();
+        std::fs::write(&store_init, "#!/bin/sh\n").unwrap();
+        std::fs::write(&nixos_sw, "#!/bin/sh\n").unwrap();
+        std::fs::write(&usr_bin, "#!/bin/sh\n").unwrap();
+        let linked_asagiri = profile_bin.join("asagiri");
+        std::os::unix::fs::symlink(&store_asagiri, &linked_asagiri).unwrap();
+
+        // 1. Canonicalized sibling (`.../nix/store/.../bin/asagiri-init`) wins over `/run/current-system` and `/usr/bin`.
+        let got = super::resolve_agent_binary(None, Some(&linked_asagiri), &[&nixos_sw, &usr_bin]);
+        assert_eq!(got, store_init.canonicalize().unwrap());
+
+        // 2. Explicit `ASAGIRI_AGENT` wins over everything.
+        assert_eq!(
+            super::resolve_agent_binary(Some(std::ffi::OsStr::new("/custom/asagiri-init")), Some(&linked_asagiri), &[&nixos_sw, &usr_bin]),
+            PathBuf::from("/custom/asagiri-init"),
+        );
+
+        // 3. When no sibling exists, `/run/current-system/sw/bin/asagiri-init` wins before `/usr/bin/asagiri-init`.
+        std::fs::remove_file(&store_init).unwrap();
+        assert_eq!(super::resolve_agent_binary(None, Some(&linked_asagiri), &[&nixos_sw, &usr_bin]), nixos_sw);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

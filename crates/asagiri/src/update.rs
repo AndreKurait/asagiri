@@ -19,7 +19,7 @@
 use std::io::{self, Write};
 #[cfg(target_os = "macos")]
 use std::io::Read;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::Command;
@@ -146,10 +146,147 @@ fn latest_from(url: &str) -> io::Result<Release> {
     release
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub const HOMEBREW_UPDATE_MESSAGE: &str = "Asagiri was installed with Homebrew; update it with brew upgrade asagiri";
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HomebrewFormulaLayout {
+    pub prefix: PathBuf,
+    pub opt_bundle: PathBuf,
+    pub opt_equivalent: PathBuf,
+    pub from_cellar: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_asagiri_formula_name(s: &str) -> bool {
+    s == "asagiri" || s.starts_with("asagiri@")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Parses a Homebrew formula `Asagiri.app` path under either
+/// `<prefix>/Cellar/asagiri/<version>/libexec/Asagiri.app[/...]` or
+/// `<prefix>/opt/asagiri/libexec/Asagiri.app[/...]`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn homebrew_formula_layout(path: &Path) -> Option<HomebrewFormulaLayout> {
+    use std::path::Component::Normal;
+    let norm = lexical_normalize(path);
+    let comps: Vec<_> = norm.components().collect();
+    for i in 0..comps.len() {
+        if comps[i] == Normal(std::ffi::OsStr::new("Cellar"))
+            && let Some(Normal(formula)) = comps.get(i + 1).copied()
+            && let Some(formula_s) = formula.to_str()
+            && is_asagiri_formula_name(formula_s)
+            && let Some(Normal(ver)) = comps.get(i + 2).copied()
+            && !ver.is_empty()
+            && comps.get(i + 3) == Some(&Normal(std::ffi::OsStr::new("libexec")))
+            && let Some(Normal(bundle)) = comps.get(i + 4).copied()
+            && bundle.to_str().is_some_and(|b| b.eq_ignore_ascii_case("Asagiri.app"))
+        {
+            let prefix: PathBuf = comps[..i].iter().map(|c| c.as_os_str()).collect();
+            if prefix.as_os_str().is_empty() {
+                continue;
+            }
+            let opt_bundle = prefix.join("opt").join(formula).join("libexec").join(bundle);
+            let tail: PathBuf = comps[i + 5..].iter().map(|c| c.as_os_str()).collect();
+            let opt_equivalent = if tail.as_os_str().is_empty() {
+                opt_bundle.clone()
+            } else {
+                opt_bundle.join(tail)
+            };
+            return Some(HomebrewFormulaLayout {
+                prefix,
+                opt_bundle,
+                opt_equivalent,
+                from_cellar: true,
+            });
+        }
+        if comps[i] == Normal(std::ffi::OsStr::new("opt"))
+            && let Some(Normal(formula)) = comps.get(i + 1).copied()
+            && let Some(formula_s) = formula.to_str()
+            && is_asagiri_formula_name(formula_s)
+            && comps.get(i + 2) == Some(&Normal(std::ffi::OsStr::new("libexec")))
+            && let Some(Normal(bundle)) = comps.get(i + 3).copied()
+            && bundle.to_str().is_some_and(|b| b.eq_ignore_ascii_case("Asagiri.app"))
+        {
+            let prefix: PathBuf = comps[..i].iter().map(|c| c.as_os_str()).collect();
+            if prefix.as_os_str().is_empty() {
+                continue;
+            }
+            let opt_bundle = prefix.join("opt").join(formula).join("libexec").join(bundle);
+            return Some(HomebrewFormulaLayout {
+                prefix,
+                opt_bundle,
+                opt_equivalent: norm,
+                from_cellar: false,
+            });
+        }
+    }
+    None
+}
+
+/// Whether `app_path` (a `Asagiri.app` bundle or a path inside one) belongs to a
+/// Homebrew formula installation (`Cellar/asagiri/<version>/libexec/Asagiri.app` or
+/// `opt/asagiri/libexec/Asagiri.app`). Homebrew cask installs live in `/Applications`
+/// and return `false`.
+#[cfg(any(target_os = "macos", test))]
+pub fn is_homebrew_formula_bundle(app_path: &Path) -> bool {
+    if homebrew_formula_layout(app_path).is_some() {
+        return true;
+    }
+    std::fs::canonicalize(app_path)
+        .ok()
+        .is_some_and(|canon| homebrew_formula_layout(&canon).is_some())
+}
+
+/// Rewrites a versioned Homebrew Cellar bundle path
+/// (`<prefix>/Cellar/asagiri/<version>/libexec/Asagiri.app/...`) to its stable
+/// `<prefix>/opt/asagiri/libexec/Asagiri.app/...` counterpart whenever that `opt`
+/// bundle exists on disk, so `brew upgrade asagiri` never leaves stale Cellar
+/// version directories in persisted user configuration.
+#[cfg(any(target_os = "macos", test))]
+pub fn normalize_homebrew_cellar_path(path: &Path) -> PathBuf {
+    if let Some(layout) = homebrew_formula_layout(path)
+        && layout.from_cellar
+        && layout.opt_bundle.exists()
+    {
+        return layout.opt_equivalent;
+    }
+    path.to_path_buf()
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn ensure_self_updatable(app_path: &Path) -> io::Result<()> {
+    if is_homebrew_formula_bundle(app_path) {
+        return Err(io::Error::other(HOMEBREW_UPDATE_MESSAGE));
+    }
+    Ok(())
+}
+
+/// Whether the running macOS binary comes from a Homebrew formula bundle.
+#[cfg(target_os = "macos")]
+pub fn managed_by_homebrew_formula() -> bool {
+    app().is_ok_and(|a| is_homebrew_formula_bundle(&a))
+}
+
 /// The running Asagiri.app.
 #[cfg(target_os = "macos")]
 pub fn app() -> io::Result<PathBuf> {
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = std::env::current_exe().map(|e| e.canonicalize().unwrap_or(e))?;
     let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf);
     app.ok_or_else(|| io::Error::other("Asagiri updates replace Asagiri.app; this binary is not running from one"))
 }
@@ -192,6 +329,7 @@ pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), c
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "an update download or install is already in progress"));
     };
     let app = app()?;
+    ensure_self_updatable(&app)?;
     if !newer(&release.version, env!("CARGO_PKG_VERSION")) {
         return Err(io::Error::other(format!("Asagiri {} is not newer than this {}", release.version, env!("CARGO_PKG_VERSION"))));
     }
@@ -258,7 +396,11 @@ fn fetch_and_check(release: &Release, app: &Path, dir: &Path, progress: &mut dyn
 /// The staged update's version, when there is one newer than this build.
 #[cfg(target_os = "macos")]
 pub fn staged() -> Option<String> {
-    let dir = stage_dir(&app().ok()?).ok()?;
+    let app = app().ok()?;
+    if is_homebrew_formula_bundle(&app) {
+        return None;
+    }
+    let dir = stage_dir(&app).ok()?;
     let version = std::fs::read_to_string(dir.join("version")).ok()?.trim().to_owned();
     (dir.join("Asagiri.app").is_dir() && newer(&version, env!("CARGO_PKG_VERSION"))).then_some(version)
 }
@@ -271,6 +413,7 @@ pub fn install_staged() -> io::Result<String> {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "an update download or install is already in progress"));
     };
     let app = app()?;
+    ensure_self_updatable(&app)?;
     let dir = stage_dir(&app)?;
     let Some(version) = staged() else {
         return Err(io::Error::other("no update is staged"));
@@ -448,7 +591,8 @@ fn spawn_daemon() -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_file)?;
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let exe = std::env::current_exe().map(|e| normalize_homebrew_cellar_path(&e.canonicalize().unwrap_or(e)))?;
+    let mut cmd = Command::new(exe);
     cmd.arg("daemon").stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // SAFETY: setsid is async-signal-safe and runs in the child before exec.
     unsafe {
@@ -682,9 +826,14 @@ impl ForgeUpdater for LiveForgeUpdater {
 }
 
 pub fn run(args: &[String]) -> io::Result<()> {
-    run_with_hooks(
+    #[cfg(target_os = "macos")]
+    let homebrew_formula = managed_by_homebrew_formula();
+    #[cfg(not(target_os = "macos"))]
+    let homebrew_formula = false;
+    run_with_all_hooks(
         args,
         crate::flavor::dev(),
+        homebrew_formula,
         env!("CARGO_PKG_VERSION"),
         &mut io::stdout(),
         latest,
@@ -697,6 +846,18 @@ fn run_with_lookup(args: &[String], dev: bool, current: &str, out: &mut dyn Writ
     run_with_hooks(args, dev, current, out, lookup, None)
 }
 
+#[cfg(test)]
+fn run_with_hooks(
+    args: &[String],
+    dev: bool,
+    current: &str,
+    out: &mut dyn Write,
+    lookup: impl FnOnce() -> io::Result<Release>,
+    forge: Option<&dyn ForgeUpdater>,
+) -> io::Result<()> {
+    run_with_all_hooks(args, dev, false, current, out, lookup, forge)
+}
+
 fn format_forge_available(status: &ForgeStatus) -> Option<String> {
     let latest = status.latest.as_deref()?;
     Some(match status.current.as_deref() {
@@ -705,9 +866,10 @@ fn format_forge_available(status: &ForgeStatus) -> Option<String> {
     })
 }
 
-fn run_with_hooks(
+fn run_with_all_hooks(
     args: &[String],
     dev: bool,
+    homebrew_formula: bool,
     current: &str,
     out: &mut dyn Write,
     lookup: impl FnOnce() -> io::Result<Release>,
@@ -727,7 +889,7 @@ fn run_with_hooks(
         return Err(io::Error::other(format!("{} doesn't update itself: rebuild it with `cargo xtask app-dev`", crate::flavor::APP)));
     }
     let release = lookup()?;
-    run_release(flags, &release, current, out, forge)
+    run_release(flags, homebrew_formula, &release, current, out, forge)
 }
 
 fn report_forge_status(out: &mut dyn Write, status: &ForgeStatus) -> io::Result<()> {
@@ -743,11 +905,14 @@ fn report_forge_status(out: &mut dyn Write, status: &ForgeStatus) -> io::Result<
 
 fn run_release(
     flags: CliFlags,
+    homebrew_formula: bool,
     release: &Release,
     current: &str,
     out: &mut dyn Write,
     forge: Option<&dyn ForgeUpdater>,
 ) -> io::Result<()> {
+    #[cfg(not(any(target_os = "macos", test)))]
+    let _ = homebrew_formula;
     if !newer(&release.version, current) {
         writeln!(out, "Asagiri {current} is up to date")?;
         if let Some(f) = forge
@@ -761,6 +926,20 @@ fn run_release(
         return Ok(());
     }
     writeln!(out, "Asagiri {} is available (this is {current}){}", release.version, if release.notes.is_empty() { String::new() } else { format!(": {}", release.notes) })?;
+    #[cfg(any(target_os = "macos", test))]
+    if homebrew_formula {
+        if !flags.check {
+            return Err(io::Error::other(HOMEBREW_UPDATE_MESSAGE));
+        }
+        writeln!(out, "{HOMEBREW_UPDATE_MESSAGE}")?;
+        if let Some(f) = forge
+            && let Ok(Some(status)) = f.check()
+            && status.update_available
+        {
+            report_forge_status(out, &status)?;
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     writeln!(out, "download the new .deb or .rpm from https://runkiri.com/releases/ and install it as before")?;
     #[cfg(windows)]
@@ -1182,5 +1361,88 @@ mod tests {
         assert!(!flag.load(Ordering::Acquire));
         let second = super::try_enter_single_flight(&flag).expect("subsequent caller acquires guard after drop");
         drop(second);
+    }
+
+    #[test]
+    fn homebrew_formula_bundle_detection_normalization_and_self_update_guard() {
+        use std::path::Path;
+        use super::{
+            HOMEBREW_UPDATE_MESSAGE, ensure_self_updatable, is_homebrew_formula_bundle,
+            normalize_homebrew_cellar_path, run_with_all_hooks,
+        };
+
+        for formula_path in [
+            "/opt/homebrew/Cellar/asagiri/0.3.0/libexec/Asagiri.app",
+            "/opt/homebrew/Cellar/asagiri/0.3.0/libexec/Asagiri.app/Contents/MacOS/asagiri",
+            "/usr/local/Cellar/asagiri/0.3.0/libexec/Asagiri.app/Contents/Resources/bin/docker",
+            "/opt/homebrew/opt/asagiri/libexec/Asagiri.app",
+            "/opt/homebrew/opt/asagiri/libexec/Asagiri.app/Contents/Info.plist",
+        ] {
+            let p = Path::new(formula_path);
+            assert!(is_homebrew_formula_bundle(p), "expected Homebrew formula bundle: {formula_path}");
+            let err = ensure_self_updatable(p).unwrap_err();
+            assert_eq!(err.to_string(), HOMEBREW_UPDATE_MESSAGE);
+        }
+
+        for non_formula in [
+            "/Applications/Asagiri.app",
+            "/Applications/Asagiri.app/Contents/MacOS/asagiri",
+            "/opt/homebrew/Caskroom/asagiri/0.3.0/Asagiri.app",
+            "/Applications/Asagiri Dev.app",
+            "/usr/bin/asagiri",
+        ] {
+            let p = Path::new(non_formula);
+            assert!(!is_homebrew_formula_bundle(p), "must not treat {non_formula} as Homebrew formula bundle");
+            ensure_self_updatable(p).unwrap();
+        }
+
+        // Filesystem Cellar -> opt normalization when opt/asagiri/libexec/Asagiri.app exists.
+        let root = std::env::temp_dir().join(format!("asagiri-brew-norm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cellar_v1 = root.join("Cellar/asagiri/0.3.0");
+        let app_v1 = cellar_v1.join("libexec/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        std::fs::create_dir_all(&app_v1).unwrap();
+        std::fs::create_dir_all(root.join("opt")).unwrap();
+
+        // Without opt/asagiri present yet, path stays on Cellar so it never points at a missing opt link.
+        let cellar_contents = cellar_v1.join("libexec/Asagiri.app/Contents");
+        assert_eq!(normalize_homebrew_cellar_path(&cellar_contents), cellar_contents);
+
+        // Once opt/asagiri points at Cellar/asagiri/0.3.0, persisted paths normalize to opt/asagiri.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&cellar_v1, root.join("opt/asagiri")).unwrap();
+            assert_eq!(
+                normalize_homebrew_cellar_path(&cellar_contents),
+                root.join("opt/asagiri/libexec/Asagiri.app/Contents"),
+            );
+            assert_eq!(
+                normalize_homebrew_cellar_path(&app_v1.join("docker-compose")),
+                root.join("opt/asagiri/libexec/Asagiri.app/Contents/Resources/bin/cli-plugins/docker-compose"),
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        // CLI update guard: `--check` advises `brew upgrade asagiri` and succeeds;
+        // `asagiri update` refuses to overwrite Homebrew's Cellar with the exact message.
+        let rel = || {
+            Ok(Release {
+                version: "0.3.1".into(),
+                url: "https://example.invalid/Asagiri-0.3.1-arm64.tar.gz".into(),
+                sha256: "0".repeat(64),
+                notes: String::new(),
+                notes_url: String::new(),
+                announce: None,
+            })
+        };
+        let mut check_out = Vec::new();
+        run_with_all_hooks(&["--check".into()], false, true, "0.3.0", &mut check_out, rel, None).unwrap();
+        let check_txt = String::from_utf8(check_out).unwrap();
+        assert!(check_txt.contains("Asagiri 0.3.1 is available"), "{check_txt}");
+        assert!(check_txt.contains(HOMEBREW_UPDATE_MESSAGE), "{check_txt}");
+
+        let mut apply_out = Vec::new();
+        let err = run_with_all_hooks(&[], false, true, "0.3.0", &mut apply_out, rel, None).unwrap_err();
+        assert_eq!(err.to_string(), HOMEBREW_UPDATE_MESSAGE);
     }
 }

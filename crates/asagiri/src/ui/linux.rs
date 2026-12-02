@@ -229,8 +229,25 @@ pub mod onboarding {
     use std::process::{Command, Stdio};
 
     const SOCKET: &str = crate::client::SERVICE_SOCKET;
-    /// The package's command; pkexec wants a full path.
-    const ASAGIRI: &str = "/usr/bin/asagiri";
+
+    /// The package's `asagiri` command; pkexec wants a full path.
+    fn asagiri_bin() -> std::path::PathBuf {
+        if let Some(exe) = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+            && let Some(dir) = exe.parent()
+        {
+            let sib = dir.join("asagiri");
+            if sib.is_file() {
+                return sib;
+            }
+        }
+        for cand in ["/run/current-system/sw/bin/asagiri", "/usr/bin/asagiri"] {
+            let p = Path::new(cand);
+            if p.is_file() {
+                return p.to_path_buf();
+            }
+        }
+        std::path::PathBuf::from("/usr/bin/asagiri")
+    }
 
     /// Each check's state for the page: "ok", "no" (fix it), "bad" (broken:
     /// fix it), "off" (can't tell until an earlier one passes) or "restart"
@@ -323,7 +340,7 @@ pub mod onboarding {
         if which("pkexec").is_none() {
             return Err(io::Error::other(format!("this system has no pkexec to ask for your password: in a terminal, run  sudo asagiri host-access {}{user}", flags.iter().map(|f| format!("{f} ")).collect::<String>())));
         }
-        let out = Command::new("pkexec").arg(ASAGIRI).arg("host-access").args(flags).arg(&user).stdin(Stdio::null()).output()?;
+        let out = Command::new("pkexec").arg(asagiri_bin()).arg("host-access").args(flags).arg(&user).stdin(Stdio::null()).output()?;
         match out.status.code() {
             Some(0) | Some(10) => Ok(()),
             // pkexec: 126 the dialog was dismissed or the password refused, 127 not allowed.

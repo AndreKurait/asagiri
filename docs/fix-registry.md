@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1134 Packaging: harden macOS Homebrew formula support and complete NixOS flake (unreleased)
+- Fixes: no issue (macOS Homebrew formula installs via `$(brew --prefix)/bin/asagiri` persisted versioned `Cellar/asagiri/<version>` paths across `asagiri setup`, wrote a duplicate `dev.asagiri.daemon.plist` alongside `homebrew.mxcl.asagiri.plist`, and allowed self-update into `Cellar`; Linux/NixOS lacked `asagiri` vs `asagiri-lite` flake split, `overlays.default`, `services.asagiri.{enableDockerCli,users,socketGroup}`, NixOS `systemd.services.asagiri.path`, and `/run/current-system/sw` tool/plugin lookups)
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/update.rs::homebrew_formula_bundle_detection_normalization_and_self_update_guard`, `crates/asagiri/src/setup.rs::homebrew_formula_bundle_normalizes_to_opt_across_upgrades_and_coexists_with_brew_services`, `crates/asagiri/src/guest.rs::agent_binary_prefers_canonical_sibling_asagiri_init_before_nixos_and_fhs_paths`, `crates/asagiri/tests/nix_flake.rs::flake_nix_exports_packages_overlay_module_options_and_matches_asagiri_service`
+
 ### #1132 macOS, guest & client: serialise `daemon.lock`, macOS read-only storage diagnostics, netlink `ENOBUFS` recovery, and idempotent stop (unreleased)
 - Fixes: #768 follow-up (when Mac SSD low free space caused sparse `vm/data.img` block allocation to fail and remounted `/var/lib/asagiri` read-only inside the VM, macOS showed Linux `dmesg`/`fsck` instructions instead of Mac low-disk and `asagiri engine restart` guidance), #590 follow-up (`Response::error()` returned `""` on empty error bodies and UI container `stop` surfaced `404` on an already auto-removed `--rm` container), plus macOS split-brain second daemon startup race (`daemon.lock`, 30 s LaunchAgent wait, and single-flight update guards) and guest `Netlink` `ENOBUFS` (`os error 105`) under `k3s` and multi-bridge dumps
 - Caused: none known
