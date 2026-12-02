@@ -43,6 +43,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: -
 - Check: `crates/asagiri-proto/src/lib.rs::fmt_err_chain_preserves_nested_os_errors_without_duplicates`, `crates/asagiri-init/src/linux/layers.rs::layer_unpack_surfaces_enospc_os_cause_and_cleans_staging`, `crates/asagiri/src/daemon/rofs.rs::nospace_guidance_preserves_os_error_and_ignores_container_tmpfs`
 
+### #1154 Linux: allow Asagiri's build image mirror through `INPUT` drop firewalls and track settled bridge gateways (unreleased)
+- Fixes: #1069 (`asagiri compose up --build` and BuildKit builds on Linux hosts with `ufw` or `INPUT` `DROP`/`REJECT` rules stalled 30 s per mirror dial, taking ~121 s on metadata fetches and ~30-63 s per layer wave because `INPUT` allowed only UDP/TCP 53 from `asagiri+` while dropping Asagiri's host image mirror TCP port `47391`, and `mirror::upload_endpoint` did not bind or mark stale a bridge gateway settled after startup)
+- Caused: none known
+- Caused by: #705
+- Check: `fwdrop-ufw-build-mirror`, `crates/asagiri-init/src/linux/firewall.rs::input_drop_allows_dns_and_ipv4_build_mirror_port_and_tracks_port_changes`, `crates/asagiri-init/src/linux/firewall.rs::wsl_nft_docker_user_and_input_drop_forwarding_without_iptables_binary`, `crates/asagiri/src/daemon/mirror.rs::upload_endpoint_follows_settled_bridge_gateway_and_serves_current_engine`
+
 ### #1132 macOS, guest & client: serialise `daemon.lock`, macOS read-only storage diagnostics, netlink `ENOBUFS` recovery, and idempotent stop (unreleased)
 - Fixes: #768 follow-up (when Mac SSD low free space caused sparse `vm/data.img` block allocation to fail and remounted `/var/lib/asagiri` read-only inside the VM, macOS showed Linux `dmesg`/`fsck` instructions instead of Mac low-disk and `asagiri engine restart` guidance), #590 follow-up (`Response::error()` returned `""` on empty error bodies and UI container `stop` surfaced `404` on an already auto-removed `--rm` container), plus macOS split-brain second daemon startup race (`daemon.lock`, 30 s LaunchAgent wait, and single-flight update guards) and guest `Netlink` `ENOBUFS` (`os error 105`) under `k3s` and multi-bridge dumps
 - Caused: none known
