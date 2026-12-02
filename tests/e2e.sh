@@ -2784,6 +2784,35 @@ t seccomp-unconfined-warns "io_uring and vsock sockets stay blocked" $D run --rm
 t seccomp-unconfined-colon-warns "io_uring and vsock sockets stay blocked" $D run --rm --security-opt seccomp:unconfined alpine true
 t seccomp-unconfined-api-warnings "io_uring and vsock sockets stay blocked" bash -c "out=\$(curl -s --unix-socket $SQ -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"],\"HostConfig\":{\"SecurityOpt\":[\"seccomp=unconfined\"]}}' http://d/containers/create); id=\$(printf '%s' \"\$out\" | sed -n 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\1/p'); [ -n \"\$id\" ] && $D rm -f \"\$id\" >/dev/null 2>&1; printf '%s\n' \"\$out\""
 t seccomp-default-no-warning "[]" bash -c "out=\$(curl -s --unix-socket $SQ -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"]}' http://d/containers/create); id=\$(printf '%s' \"\$out\" | sed -n 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\1/p'); [ -n \"\$id\" ] && $D rm -f \"\$id\" >/dev/null 2>&1; printf '%s\n' \"\$out\" | sed -n 's/.*\"Warnings\":\(\[[^]]*\]\).*/\1/p'"
+# Asagiri's bundled macOS kernel must let containers install a Landlock ruleset
+# with the default seccomp profile and without capabilities (#1114).
+only mac t landlock-default "landlock-ok" $D run --rm --network none --cap-drop ALL \
+  --security-opt no-new-privileges --user 1000:1000 python:3.13-alpine python -c '
+import ctypes, os
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+
+def checked(result):
+    if result < 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    return result
+
+abi = checked(libc.syscall(444, ctypes.c_void_p(), 0, 1))
+read_file = ctypes.c_uint64(1 << 2)
+ruleset = checked(libc.syscall(444, ctypes.byref(read_file), ctypes.sizeof(read_file), 0))
+path = "/etc/alpine-release"
+os.close(os.open(path, os.O_RDONLY))
+checked(libc.syscall(446, ruleset, 0))
+os.close(ruleset)
+try:
+    os.close(os.open(path, os.O_RDONLY))
+except PermissionError:
+    print(f"landlock-ok (ABI {abi})")
+else:
+    raise RuntimeError("Landlock did not deny file access")
+'
 t seccomp-unconfined-io-uring-blocked "-1 1" $D run --rm --security-opt seccomp=unconfined python:3.13-alpine python -c 'import ctypes; libc = ctypes.CDLL(None, use_errno=True); r = libc.syscall(425, 1, ctypes.create_string_buffer(120)); print(r, ctypes.get_errno())'
 t seccomp-privileged-boundary "Seccomp:	2" $D run --rm --privileged alpine grep Seccomp: /proc/self/status
 t vsock-unconfined "Address family not supported" $D run --rm --security-opt seccomp=unconfined python:3.13-alpine python -c 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'

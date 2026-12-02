@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1117 Enable Landlock in the macOS guest kernel (unreleased)
+- Fixes: #1114 (`guest/kernel/asagiri.config` omitted `CONFIG_SECURITY_LANDLOCK=y`, so unprivileged containers received `ENOSYS` when installing Landlock filesystem restrictions)
+- Caused: none known
+- Caused by: -
+- Check: `landlock-default`
+
 ### #1116 Open a container's local address from its More menu (unreleased)
 - Fixes: #1111 (the menu closed without sending the address to the host)
 - Caused: none known
