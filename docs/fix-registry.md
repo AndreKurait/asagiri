@@ -67,6 +67,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: #948
 - Check: `volume-rm-many-files-exec`, `crates/asagiri-init/src/linux/rmtree.rs::async_trash_stages_atomically_closes_fds_reaps_0000_and_stops_cleanly`, `crates/asagiri/src/daemon/vmlink.rs::long_call_stretches_concurrent_fast_exec_and_stats_deadlines`
 
+### #1138 Windows setup: keep other engines' CLI plugins instead of overriding them through `cliPluginsExtraDirs` (unreleased)
+- Fixes: #1138 (`repair_windows_config`, `setup-tools.ps1`, and `asagiri.ps1` appended Asagiri's `cli-plugins` directory to `cliPluginsExtraDirs` in `%USERPROFILE%\.docker\config.json` and re-added it on startup, putting Asagiri's `docker-compose.exe` and `docker-buildx.exe` ahead of Docker Desktop's `C:\Program Files\Docker\cli-plugins` for every context including `desktop-linux`)
+- Caused: none known
+- Caused by: #984
+- Check: `crates/asagiri/src/dockerctx.rs::windows_cli_plugins_coexist_with_docker_desktop_and_preserve_manual_edits`, `crates/asagiri/src/setup_win.rs::repairs_wiped_docker_config_and_dangling_desktop_linux_context`
+
 ### #1124 Mount only the requested subpath for volume-subpath mounts (unreleased)
 - Fixes: #1123 (`VolumeOptions.Subpath` / `volume-subpath` was ignored and mounted the entire volume root, causing containers and Compose `volume: subpath:` services to expose the whole volume and hit directory loops when mounting a volume alongside its subfolder)
 - Caused: none known
@@ -267,7 +273,7 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ### #982, #984 CLI & Windows: exit 0 without side effects on `--help` / `-h` and `--version` / `-V` / `-v`, enable Windows `asagiri import` / `setup` / `build-with`, self-heal `~/.docker/config.json`, and allow `runkiri.com` / `canestack.com` About links (unreleased)
 - Fixes: #982 `--help` / `-h` executes commands instead of printing usage, #984 Windows 0.2.2: `asagiri import` missing from Windows CLI, uninstalling Docker Desktop wipes `~/.docker/config.json`, and `asagiri setup` / `asagiri build-with` / `asagiri --version` fail
-- Caused: none known
+- Caused: #1138 (`repair_windows_config` re-appended Asagiri's `cli-plugins` folder to `cliPluginsExtraDirs` in `~/.docker/config.json` even beside Docker Desktop, overriding Docker Desktop's Compose and buildx across contexts; reported in #1138)
 - Caused by: -
 - Check: `crates/asagiri/src/main.rs`, `crates/asagiri/src/setup_win.rs`, `crates/asagiri/src/dockerctx.rs`, `crates/asagiri-win/src/engine.rs`
 
