@@ -19,6 +19,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: -
 - Check: `crates/asagiri-win/src/diag.rs::report_uses_the_shell_desktop`, `crates/asagiri-win/src/diag.rs::save_report_writes_into_redirected_unicode_desktop`, `crates/asagiri/src/wsl.rs::windows_cli_report_prefers_shell_desktop_over_profile_guess`, `crates/asagiri-win/src/win.rs::explorer_resolves_to_the_installed_shell`
 
+### #1142 Windows: direct WSL storage reclaim to Settings -> Storage -> Compact disk (unreleased)
+- Fixes: #1139 (`asagiri storage reclaim` reported native Linux success on WSL without shrinking the Windows disk)
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/daemon/storage.rs::wsl_reclaim_requires_windows_ui_while_native_linux_succeeds`, `crates/asagiri/src/daemon/storage.rs::http_api_and_cli_reclaim_surface_409_guidance_on_wsl_and_200_on_native_linux`
+
 ### #1134 Packaging: harden macOS Homebrew formula support and complete NixOS flake (unreleased)
 - Fixes: no issue (macOS Homebrew formula installs via `$(brew --prefix)/bin/asagiri` persisted versioned `Cellar/asagiri/<version>` paths across `asagiri setup`, wrote a duplicate `dev.asagiri.daemon.plist` alongside `homebrew.mxcl.asagiri.plist`, and allowed self-update into `Cellar`; Linux/NixOS lacked `asagiri` vs `asagiri-lite` flake split, `overlays.default`, `services.asagiri.{enableDockerCli,users,socketGroup}`, NixOS `systemd.services.asagiri.path`, and `/run/current-system/sw` tool/plugin lookups)
 - Caused: none known
