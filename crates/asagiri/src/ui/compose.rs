@@ -1002,8 +1002,9 @@ pub fn environment(out: &str) -> Vec<(String, String)> {
             secret_name(k) && first.starts_with("-----BEGIN ") && first.ends_with("-----") && !v.lines().skip(1).any(|l| l.starts_with("-----END "))
         });
         let after = |k: &str| vars.last().is_none_or(|(p, _)| p.as_str() < k);
+        let padding = |v: &str| !v.is_empty() && v.chars().all(|c| c == '=');
         match l.split_once('=') {
-            Some((k, v)) if name(k) && !v.chars().all(|c| c == '=') && after(k) && !open => vars.push((k.to_owned(), v.to_owned())),
+            Some((k, v)) if name(k) && !padding(v) && after(k) && !open => vars.push((k.to_owned(), v.to_owned())),
             _ => {
                 if let Some((_, v)) = vars.last_mut() {
                     v.push('\n');
@@ -7158,6 +7159,9 @@ mod tests {
         // A plain value that says `-----BEGIN ` takes nothing after it.
         let v = environment("NOTE=-----BEGIN here\nWEB_PASSWORD=web1\n");
         assert_eq!(v, [("NOTE".to_owned(), "-----BEGIN here".to_owned()), ("WEB_PASSWORD".to_owned(), "web1".to_owned())]);
+        // An empty variable (`HOME=` on Windows) stays its own entry rather than gluing onto the variable before it.
+        let v = environment("GOOGLE_CREDENTIALS=./creds.json\nHOME=\nNUM_TOKEN=8080\n");
+        assert_eq!(v, [("GOOGLE_CREDENTIALS".to_owned(), "./creds.json".to_owned()), ("HOME".to_owned(), String::new()), ("NUM_TOKEN".to_owned(), "8080".to_owned())]);
     }
 
     #[test]
@@ -8615,6 +8619,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_real_check_that_takes_too_long_says_so() {
         // `config --quiet` (the real values' check) hangs; every other run is Compose's own.
@@ -8873,6 +8878,7 @@ mod tests {
     }
 
     /// A docker CLI that counts its runs in `ASAGIRI_T_COUNT`'s file.
+    #[cfg(unix)]
     fn counted() -> io::Result<Command> {
         let docker = client::docker_cli().expect("a docker CLI");
         let log = std::env::temp_dir().join(format!("asagiri-compose-count-{}", std::process::id()));
@@ -8898,6 +8904,7 @@ mod tests {
     }
 
     /// Every docker CLI run `counted` made.
+    #[cfg(unix)]
     fn count_all() -> usize {
         let log = std::env::temp_dir().join(format!("asagiri-compose-count-{}", std::process::id()));
         std::fs::read_to_string(log).unwrap_or_default().lines().count()
@@ -9040,6 +9047,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn twenty_by_name_projects_cost_no_compose_run_on_an_unchanged_poll() {
         let _one = LOOSE_TEST.lock().unwrap_or_else(|e| e.into_inner());

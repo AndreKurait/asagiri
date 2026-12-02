@@ -88,6 +88,11 @@ def main():
             "CFBundleIdentifier": "dev.asagiri.app." + feature,
             "CFBundleExecutable": "asagiri",
         }))
+        subprocess.run(
+            ["codesign", "--force", "--sign", "-", "--entitlements",
+             str(repo / "crates/asagiri/asagiri.entitlements"), str(contents.parent)],
+            check=True, capture_output=True, text=True,
+        )
         socket = work / "docker.sock"
         env.update(ASAGIRI_SOCKET=str(socket), ASAGIRI_DATA_DIR=str(work / "data"),
                    ASAGIRI_GUEST_DIR=str(args.guest_dir.resolve()), ASAGIRI_NO_FINDER="1",
