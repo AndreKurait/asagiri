@@ -37,6 +37,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: #590, #602, #768
 - Check: `crates/asagiri/src/daemon/mod.rs::exclusive_daemon_lock_prevents_second_daemon_from_stealing_socket`, `crates/asagiri/src/update.rs::start_engine_waits_for_slow_launch_agent_and_held_daemon_lock`, `crates/asagiri/src/update.rs::single_flight_guard_blocks_overlapping_update_and_releases_on_drop`, `crates/asagiri/src/daemon/rofs.rs::macos_readonly_message_distinguishes_host_low_disk_and_ignores_container_ro_rootfs`, `crates/asagiri-init/src/linux/netlink.rs::netlink_open_enlarges_rcvbuf_enables_cap_ack_and_retries_enobufs_dump`, `crates/asagiri/src/client.rs::response_error_falls_back_to_http_status_when_message_or_body_is_empty`, `crates/asagiri/src/ui/mod.rs::stop_treats_404_as_done_while_other_actions_keep_404_error`
 
+### #1083 Mac VM: deflate `AsagiriMemoryTarget` to live usage plus headroom after startup spikes (unreleased)
+- Fixes: #1083 (on macOS VMs running multi-service Compose stacks, `AsagiriMemoryTarget` stayed pinned at the memory ceiling indefinitely because unfaulted virtual `Committed_AS` added up to 4 GiB on top of `U_live + H(C)` and `ws_peak` grew above `ceiling - H(C)` during startup bursts)
+- Caused: none known
+- Caused by: #918
+- Check: `crates/asagiri/src/daemon/engine.rs::compose_stack_12gib_deflates_to_used_plus_headroom_and_regrows_on_spike`, `crates/asagiri/src/daemon/engine.rs::sparse_committed_as_is_clamped_and_does_not_pin_ram`
+
 ### #1131 Windows & WSL: bring `install.sh` `asagiri.service` to Linux package parity, support WSL integration in an existing user engine distro, and fix `start-stall-exec` `start_gate` race (unreleased)
 - Fixes: #1125 (`contrib/wsl/install.sh` wrote a minimal `asagiri.service` lacking `ASAGIRI_SOCKET`, `ASAGIRI_SOCKET_GROUP`, `RuntimeDirectory`, `/run/docker.sock` link hooks, and `LimitNPROC`/`LimitCORE`/`TasksMax=infinity`, printed `/var/lib/asagiri-daemon/.asagiri/run/docker.sock` instead of `/run/asagiri/docker.sock`, had no opt-in Linux `docker`/Compose/`buildx` installer, and `parse_wsl_distros` hid an existing user WSL distro chosen to run the engine from Settings -> Resources -> WSL integration), #311 (`exec_create` with `--user` blocked on a shut `start_gate` during volume fill so a concurrent `docker pause` froze the container before `exec_start` and failed the TCP upgrade with `409`)
 - Caused: none known
