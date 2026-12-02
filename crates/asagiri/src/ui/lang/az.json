@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Asagiri Forge {version} versiyasında yeniliklər",
   "Updates in place — no container or Asagiri restart needed.": "Yerində yenilənir — konteyneri və ya Asagiri-ni yenidən başlatmaq lazım deyil.",
   "Newest first": "Ən yenisi əvvəl",
-  "Oldest first": "Ən köhnəsi əvvəl"
+  "Oldest first": "Ən köhnəsi əvvəl",
+  "This distro runs the engine.": "Bu distributiv mühərriki işlədir."
 }

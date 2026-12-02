@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Çfarë ka të re në Asagiri Forge {version}",
   "Updates in place — no container or Asagiri restart needed.": "Përditësohet në vend — nuk ka nevojë të rinisen kontejnerët apo Asagiri.",
   "Newest first": "Më të rejat në krye",
-  "Oldest first": "Më të vjetrat në krye"
+  "Oldest first": "Më të vjetrat në krye",
+  "This distro runs the engine.": "Kjo shpërndarje ekzekuton motorin."
 }

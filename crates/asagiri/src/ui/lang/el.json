@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Τι νέο υπάρχει στο Asagiri Forge {version}",
   "Updates in place — no container or Asagiri restart needed.": "Ενημερώνεται επιτόπου — δεν απαιτείται επανεκκίνηση κοντέινερ ή Asagiri.",
   "Newest first": "Νεότερα πρώτα",
-  "Oldest first": "Παλαιότερα πρώτα"
+  "Oldest first": "Παλαιότερα πρώτα",
+  "This distro runs the engine.": "Αυτή η διανομή εκτελεί τη μηχανή."
 }

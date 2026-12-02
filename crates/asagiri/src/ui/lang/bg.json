@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Какво ново в Asagiri Forge {version}",
   "Updates in place — no container or Asagiri restart needed.": "Обновява се на място — не е нужен рестарт на контейнери или Asagiri.",
   "Newest first": "Най-новите първи",
-  "Oldest first": "Най-старите първи"
+  "Oldest first": "Най-старите първи",
+  "This distro runs the engine.": "Тази дистрибуция изпълнява двигателя."
 }

@@ -341,7 +341,7 @@ fn extra_bundled_plugin_dirs() -> Vec<std::path::PathBuf> {
         out.push(d.join("cli-plugins"));
     }
     #[cfg(target_os = "linux")]
-    for p in ["/usr/libexec/asagiri/cli-plugins", "/usr/lib/asagiri/cli-plugins"] {
+    for p in ["/usr/local/lib/asagiri/cli/cli-plugins", "/usr/libexec/asagiri/cli-plugins", "/usr/lib/asagiri/cli-plugins"] {
         out.push(std::path::PathBuf::from(p));
     }
     out

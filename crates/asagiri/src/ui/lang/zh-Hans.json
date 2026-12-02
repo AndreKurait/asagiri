@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Asagiri Forge {version} 新功能",
   "Updates in place — no container or Asagiri restart needed.": "原地热更新 — 无需重启容器或 Asagiri。",
   "Newest first": "最新的在前",
-  "Oldest first": "最旧的在前"
+  "Oldest first": "最旧的在前",
+  "This distro runs the engine.": "此发行版运行引擎。"
 }

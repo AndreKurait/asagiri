@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Asagiri Forge {version} нұсқасында не жаңалық",
   "Updates in place — no container or Asagiri restart needed.": "Орнында жаңартылады — контейнерлерді де, Asagiri-ді де қайта іске қосу қажет емес.",
   "Newest first": "Ең жаңасы алдымен",
-  "Oldest first": "Ең ескісі алдымен"
+  "Oldest first": "Ең ескісі алдымен",
+  "This distro runs the engine.": "Бұл дистрибутив қозғалтқышты іске қосады."
 }

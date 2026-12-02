@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "ມີຫຍັງໃໝ່ໃນ Asagiri Forge {version}",
   "Updates in place — no container or Asagiri restart needed.": "ອັບເດດຢູ່ກັບທີ່ — ບໍ່ຈຳເປັນຕ້ອງເລີ່ມຄອນເທນເນີ ຫຼື Asagiri ໃໝ່.",
   "Newest first": "ໃໝ່ສຸດກ່ອນ",
-  "Oldest first": "ເກົ່າສຸດກ່ອນ"
+  "Oldest first": "ເກົ່າສຸດກ່ອນ",
+  "This distro runs the engine.": "WSL distro ນີ້ແລ່ນເອນຈິນ."
 }

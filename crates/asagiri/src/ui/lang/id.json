@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Yang baru di Asagiri Forge {version}",
   "Updates in place — no container or Asagiri restart needed.": "Pembaruan langsung di tempat — tidak perlu me-restart kontainer atau Asagiri.",
   "Newest first": "Terbaru dulu",
-  "Oldest first": "Terlama dulu"
+  "Oldest first": "Terlama dulu",
+  "This distro runs the engine.": "Distro ini menjalankan engine."
 }

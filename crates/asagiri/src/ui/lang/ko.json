@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Asagiri Forge {version}의 새로운 기능",
   "Updates in place — no container or Asagiri restart needed.": "즉시 업데이트 — 컨테이너나 Asagiri를 재시작할 필요가 없습니다.",
   "Newest first": "최신순",
-  "Oldest first": "오래된순"
+  "Oldest first": "오래된순",
+  "This distro runs the engine.": "이 배포판에서 엔진이 실행됩니다."
 }

@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Asagiri Forge {version} मा नयाँ के छ",
   "Updates in place — no container or Asagiri restart needed.": "त्यहीँ अपडेट हुन्छ — कन्टेनर वा Asagiri रिस्टार्ट गर्नुपर्दैन।",
   "Newest first": "नयाँ पहिले",
-  "Oldest first": "पुरानो पहिले"
+  "Oldest first": "पुरानो पहिले",
+  "This distro runs the engine.": "यस डिस्ट्रोले इन्जिन चलाउँछ।"
 }

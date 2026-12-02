@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "Asagiri Forge {version} տարբերակի նորույթները",
   "Updates in place — no container or Asagiri restart needed.": "Թարմացվում է տեղում — կոնտեյներների կամ Asagiri-ի վերագործարկում պետք չէ։",
   "Newest first": "Նորերը՝ սկզբում",
-  "Oldest first": "Հները՝ սկզբում"
+  "Oldest first": "Հները՝ սկզբում",
+  "This distro runs the engine.": "Այս բաշխումն աշխատեցնում է շարժիչը։"
 }

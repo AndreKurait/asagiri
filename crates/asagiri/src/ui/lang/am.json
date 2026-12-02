@@ -2061,5 +2061,6 @@
   "What's new in Asagiri Forge {version}": "በAsagiri Forge {version} ውስጥ ምን አዲስ ነገር አለ",
   "Updates in place — no container or Asagiri restart needed.": "በቦታው ይዘምናል — ኮንቴይነር ወይም Asagiri ዳግም ማስጀመር አያስፈልግም።",
   "Newest first": "አዲሱ መጀመሪያ",
-  "Oldest first": "የቆየው መጀመሪያ"
+  "Oldest first": "የቆየው መጀመሪያ",
+  "This distro runs the engine.": "ይህ ስርጭት ሞተሩን ያስኬዳል።"
 }
