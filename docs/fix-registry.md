@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1119 Save and reveal a diagnostics report on the Windows Desktop (unreleased)
+- Fixes: #1050 (diagnostics report saving in `asagiri-win` and `asagiri diag report` guessed `%USERPROFILE%\Desktop` instead of resolving `FOLDERID_Desktop`, and `win::resolve` looked for `explorer.exe` under `System32` instead of the Windows directory)
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri-win/src/diag.rs::report_uses_the_shell_desktop`, `crates/asagiri-win/src/diag.rs::save_report_writes_into_redirected_unicode_desktop`, `crates/asagiri/src/wsl.rs::windows_cli_report_prefers_shell_desktop_over_profile_guess`, `crates/asagiri-win/src/win.rs::explorer_resolves_to_the_installed_shell`
+
 ### #1134 Packaging: harden macOS Homebrew formula support and complete NixOS flake (unreleased)
 - Fixes: no issue (macOS Homebrew formula installs via `$(brew --prefix)/bin/asagiri` persisted versioned `Cellar/asagiri/<version>` paths across `asagiri setup`, wrote a duplicate `dev.asagiri.daemon.plist` alongside `homebrew.mxcl.asagiri.plist`, and allowed self-update into `Cellar`; Linux/NixOS lacked `asagiri` vs `asagiri-lite` flake split, `overlays.default`, `services.asagiri.{enableDockerCli,users,socketGroup}`, NixOS `systemd.services.asagiri.path`, and `/run/current-system/sw` tool/plugin lookups)
 - Caused: none known
