@@ -657,10 +657,7 @@ mod imp {
     }
 
     pub fn start_move(path: Option<String>, fresh: bool) {
-        std::thread::Builder::new()
-            .name("asagiri-storage-move".into())
-            .spawn(move || run_move(path, fresh))
-            .ok();
+        crate::win::spawn_logged("asagiri-storage-move", move || run_move(path, fresh));
     }
 
     fn run_move(path: Option<String>, fresh: bool) {
@@ -860,7 +857,7 @@ mod imp {
     }
 
     pub fn retry() {
-        std::thread::spawn(|| {
+        crate::win::spawn_logged("asagiri-storage-retry", || {
             if let Some(missing) = unavailable() {
                 emit(notice("error", &unavailable_message(&missing)));
                 emit_report();
@@ -890,7 +887,7 @@ mod imp {
     }
 
     pub fn remove_old() {
-        std::thread::spawn(|| {
+        crate::win::spawn_logged("asagiri-storage-rmold", || {
             if GATE.is_active() {
                 emit(notice("error", &tr("Asagiri's data is moving already")));
                 return;
@@ -962,9 +959,7 @@ mod imp {
     /// mode or offline VHDX compact, restarting the engine and previously
     /// running containers if offline compaction was needed.
     pub fn reclaim() {
-        std::thread::Builder::new()
-            .name("asagiri-storage-reclaim".into())
-            .spawn(|| {
+        crate::win::spawn_logged("asagiri-storage-reclaim", || {
                 if GATE.is_active() {
                     emit(json!({"type": "storagereclaimed", "error": tr("Asagiri's data is moving already")}).to_string());
                     return;
@@ -1069,8 +1064,7 @@ mod imp {
                 }
                 emit_report();
                 send(Cmd::Refresh);
-            })
-            .ok();
+            });
     }
 }
 
