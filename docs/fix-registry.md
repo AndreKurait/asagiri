@@ -91,6 +91,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: -
 - Check: `publish-recreate-after-forge-build`, `entrypoint-image-empty`, `pax-xattr-newline`, `crates/asagiri/src/fdclean.rs`, `crates/asagiri/src/forge_mgr.rs`, `crates/asagiri-init/src/linux/tarnum.rs`, `crates/asagiri/src/daemon/dns.rs`
 
+### #1095 Harden close-on-exec handling for published port sockets and wake pipes (unreleased)
+- Fixes: #1089 (published-port TCP/UDP/`lo0` sockets and wake pipes via Linux `pipe2(O_CLOEXEC)` must carry `FD_CLOEXEC` at creation so daemon child processes such as `asagiri-forge worker` never hold a container's host port or listener pipe open)
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/daemon/ports.rs::a_published_port_is_not_held_by_a_child_started_while_it_was_published`
+
 ### #1078 Linux: recover from stalled user fontconfig cache in `asagiri ui` and report in `asagiri doctor` (unreleased)
 - Fixes: #1078 Linux: blank window caused by a stale user fontconfig cache (`WebKitWebProcess` spins at 100% CPU) - not fixed by #791
 - Caused: none known
