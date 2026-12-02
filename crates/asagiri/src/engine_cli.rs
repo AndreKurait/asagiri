@@ -425,6 +425,21 @@ fn start_silent() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn is_recoverable_stop_pipe_error(err: &io::Error) -> bool {
+    if matches!(err.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe) {
+        return true;
+    }
+    let msg = err.to_string();
+    if msg.contains("moving its data") || msg.contains("setup isn't finished") {
+        return false;
+    }
+    msg.contains("WSL")
+        || msg.contains("bridge")
+        || msg.contains("did not start")
+        || msg.contains("closed the connection")
+}
+
 #[cfg(windows)]
 fn stop_silent() -> io::Result<bool> {
     let was_marked_stopped = std::env::var_os("LOCALAPPDATA")
@@ -437,7 +452,7 @@ fn stop_silent() -> io::Result<bool> {
                 crate::wsl::write_stopped_marker();
                 return Ok(!was_marked_stopped);
             }
-            Err(e) if !matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe) => {
+            Err(e) if !is_recoverable_stop_pipe_error(&e) => {
                 return Err(e);
             }
             Err(_) => {}
@@ -729,5 +744,32 @@ mod tests {
         assert_eq!(got.api_version.as_deref(), Some("1.47"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recoverable_stop_pipe_errors_fall_through_while_moving_and_unsetup_abort() {
+        for recoverable in [
+            io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"),
+            io::Error::new(io::ErrorKind::UnexpectedEof, "eof"),
+            io::Error::other("Asagiri's WSL bridge failed: the bridge could not duplicate its socket (No file descriptors available (os error 24)). Run `asagiri engine restart`, or restart Asagiri"),
+            io::Error::other("Asagiri's engine did not start: WSL is not answering. Run `asagiri start`, or open Asagiri and press Start"),
+            io::Error::other("Asagiri's engine closed the connection without answering"),
+        ] {
+            assert!(
+                is_recoverable_stop_pipe_error(&recoverable),
+                "expected {recoverable:?} to fall through to WSL stop"
+            );
+        }
+
+        for fatal in [
+            io::Error::other("Asagiri is moving its data to another folder: try again when Settings -> Storage says it's done"),
+            io::Error::other("Asagiri's setup isn't finished: open Asagiri to finish it"),
+            io::Error::new(io::ErrorKind::PermissionDenied, "access denied"),
+        ] {
+            assert!(
+                !is_recoverable_stop_pipe_error(&fatal),
+                "expected {fatal:?} to abort stop_silent without terminating WSL"
+            );
+        }
     }
 }
