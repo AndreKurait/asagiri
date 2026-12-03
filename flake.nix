@@ -192,7 +192,7 @@
               ];
               serviceConfig = {
                 ExecStart = "${cfg.package}/bin/asagiri daemon";
-                ExecStartPost = "-${pkgs.runtimeShell} -c '[ \"$(readlink /run/docker.sock)\" = /run/asagiri/docker.sock ] || [ -e /run/docker.sock ] || [ -L /run/docker.sock ] || ln -s /run/asagiri/docker.sock /run/docker.sock'";
+                ExecStartPost = "-${pkgs.runtimeShell} -c '[ -e /etc/asagiri/no-docker-sock ] || [ \"$(readlink /run/docker.sock)\" = /run/asagiri/docker.sock ] || [ -e /run/docker.sock ] || [ -L /run/docker.sock ] || ln -s /run/asagiri/docker.sock /run/docker.sock'";
                 ExecStopPost = "-${pkgs.runtimeShell} -c '[ \"$(readlink /run/docker.sock)\" != /run/asagiri/docker.sock ] || rm -f /run/docker.sock'";
                 Environment = [
                   "ASAGIRI_SOCKET=/run/asagiri/docker.sock"

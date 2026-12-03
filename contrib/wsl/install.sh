@@ -77,7 +77,7 @@ LimitCORE=infinity
 TasksMax=infinity
 KillMode=mixed
 Restart=on-failure
-ExecStartPost=-/bin/sh -c '[ "$$(readlink /run/docker.sock)" = /run/asagiri/docker.sock ] || [ -e /run/docker.sock ] || [ -L /run/docker.sock ] || ln -s /run/asagiri/docker.sock /run/docker.sock'
+ExecStartPost=-/bin/sh -c '[ -e /etc/asagiri/no-docker-sock ] || [ "$$(readlink /run/docker.sock)" = /run/asagiri/docker.sock ] || [ -e /run/docker.sock ] || [ -L /run/docker.sock ] || ln -s /run/asagiri/docker.sock /run/docker.sock'
 ExecStopPost=-/bin/sh -c '[ "$$(readlink /run/docker.sock)" != /run/asagiri/docker.sock ] || rm -f /run/docker.sock'
 RuntimeDirectory=asagiri
 RuntimeDirectoryMode=0755
