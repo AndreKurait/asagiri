@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1190 Linux: enforce SELinux `container_t` + MCS confinement, `:z` / `:Z` bind relabelling, and `--security-opt label=...` (unreleased)
+- Fixes: no issue (Linux hosts with SELinux active and `container-selinux` installed previously ran containers unconfined as `unconfined_service_t`, ignored `:z` and `:Z` bind-mount relabelling and `--security-opt label=...`, omitted `name=selinux` from `docker info` `SecurityOptions` and `ProcessLabel`/`MountLabel` from `docker inspect`, and did not recommend `container-selinux` in RPM packaging)
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/daemon/selinux.rs::label_security_opts_validate_and_prevent_context_injection`, `crates/asagiri/src/daemon/selinux.rs::start_classifies_absent_no_policy_no_permission_and_loaded`, `crates/asagiri/src/daemon/api.rs::selinux_binds_relabel_modes_inspect_labels_and_security_opt_validation`, `crates/asagiri-init/src/linux/selinux.rs::relabel_tree_labels_nested_files_and_never_follows_symlinks_outside`
+
 ### #260 Packaging & CLI: recommend GTK 3 and WebKitGTK 4.1 in Linux `.rpm` and `.deb` packages and report missing window libraries in `asagiri ui` (unreleased)
 - Fixes: #260 (the full `asagiri` `.rpm` and `.deb` declared hard `Requires:` / `Depends:` on GTK 3 and WebKitGTK 4.1 instead of `Recommends:`, preventing `dnf install` on RHEL, Rocky Linux and AlmaLinux without EPEL and forcing GUI libraries onto headless `--no-install-recommends` servers, while `asagiri ui` failed with raw `ld.so` output when those libraries were absent; related to #532)
 - Caused: none known
