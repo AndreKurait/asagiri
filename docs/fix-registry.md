@@ -31,6 +31,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: #1109, #1119, #1149
 - Check: `crates/asagiri/src/daemon/ports.rs::wifi_ip_change_replaces_stale_host_ips_without_spawning_ipconfig_on_wildcard_ports`, `crates/asagiri-win/src/ports.rs::before_container_op_syncs_immediately_without_two_second_skip`, `crates/asagiri-win/src/serve.rs::retire_if_ignores_trailing_exhaustion_from_replaced_bridge_and_delivers_eof_under_full_ctl_queue`, `crates/asagiri-win/src/diag.rs::save_report_falls_back_when_shell_desktop_is_missing_or_unmounted`
 
+### #1163 WSL & Linux: autoload `kvm_intel` or `kvm_amd` when `/dev/kvm` is missing (unreleased)
+- Fixes: no issue (WSL 2 ships x86 KVM as loadable `kvm_intel`/`kvm_amd` modules without `udev` in `asagiri-linux` or non-udev distros, leaving `/dev/kvm` absent for nested virtualisation and `--device /dev/kvm` containers until manually probed)
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri-init/src/linux/hostopts.rs::kvm_module_for_cpuinfo_and_asagiri_start_autoload`
+
 ### #1174 Builder: wake paced `/grpc` writes on peer stream termination and client disconnect without poisoning sibling streams (unreleased)
 - Fixes: no issue (when a multi-frame `SolveRequest` filled `buildkitd`'s `65,535` HTTP/2 window, `write_server_data_paced` deadlocked on `RST_STREAM`, early `HEADERS+END_STREAM` / `DATA+END_STREAM`, or `GOAWAY`, wrote `DATA` frames onto already-reset streams when a sibling `WINDOW_UPDATE` woke the condvar so `buildkitd` aborted all parallel Compose builds with `GOAWAY(STREAM_CLOSED)`, and stayed parked in `Condvar::wait` after client `Ctrl-C` disconnect)
 - Caused: none known

@@ -190,6 +190,27 @@ fn gather_error(path: &str, e: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("error gathering device information while adding custom device {path:?}: {e}"))
 }
 
+/// Returns `"kvm_intel"` or `"kvm_amd"` when `/proc/cpuinfo` `flags` advertises
+/// `vmx` or `svm`, so `--device /dev/kvm` on WSL 2 or a Linux host without
+/// `udev` autoloads the CPU's KVM module when `/dev/kvm` is not yet created (#1163).
+fn kvm_module_for_cpuinfo(cpuinfo: &str) -> Option<&'static str> {
+    for line in cpuinfo.lines() {
+        let Some((key, val)) = line.split_once(':') else { continue };
+        if key.trim() != "flags" {
+            continue;
+        }
+        for flag in val.split_ascii_whitespace() {
+            if flag == "vmx" {
+                return Some("kvm_intel");
+            }
+            if flag == "svm" {
+                return Some("kvm_amd");
+            }
+        }
+    }
+    None
+}
+
 /// The nodes `--device` asks for and the rules that let the container use
 /// them. A directory adds every device below it, as Docker does.
 pub fn resolve_devices(opts: &HostOpts) -> io::Result<(Vec<Node>, Vec<Rule>)> {
@@ -197,6 +218,13 @@ pub fn resolve_devices(opts: &HostOpts) -> io::Result<(Vec<Node>, Vec<Rule>)> {
     let mut rules = opts.rules.clone();
     for d in &opts.devices {
         let access = devices::access_bits(&d.perms).unwrap_or(devices::MKNOD | devices::READ | devices::WRITE);
+        if d.host == "/dev/kvm"
+            && fs::metadata(&d.host).is_err()
+            && let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo")
+            && let Some(module) = kvm_module_for_cpuinfo(&cpuinfo)
+        {
+            let _ = super::firewall::try_modprobe(module);
+        }
         let meta = fs::metadata(&d.host).map_err(|e| gather_error(&d.host, errno_text(&e)))?;
         let mut found = Vec::new();
         if meta.is_dir() {
@@ -581,5 +609,31 @@ mod tests {
         let s = Sysctl { ns: Ns::Net, path: "net/ipv4/ip_unprivileged_port_start".into(), value: "77".into() };
         let e = apply_sysctls(me, None, &[s]).unwrap_err();
         assert_eq!(e.to_string(), "sysctl \"net.ipv4.ip_unprivileged_port_start\" not allowed in host net namespace");
+    }
+
+    #[test]
+    fn kvm_module_for_cpuinfo_and_asagiri_start_autoload() {
+        assert_eq!(
+            kvm_module_for_cpuinfo("processor\t: 0\nflags\t\t: fpu vme de vmx sse2\n"),
+            Some("kvm_intel")
+        );
+        assert_eq!(
+            kvm_module_for_cpuinfo("processor\t: 0\nflags\t\t: fpu svm npt lbrv\n"),
+            Some("kvm_amd")
+        );
+        assert_eq!(
+            kvm_module_for_cpuinfo("processor\t: 0\nflags\t\t: fpu svm_lock vmx_disabled\n"),
+            None
+        );
+        assert_eq!(
+            kvm_module_for_cpuinfo("Features\t: fp asimd evtstrm aes pmull\n"),
+            None
+        );
+        let script = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contrib/wsl/asagiri-linux/asagiri-start"),
+        )
+        .unwrap();
+        assert!(script.contains("modprobe -q kvm_intel 9>&- 2>/dev/null || true"));
+        assert!(script.contains("modprobe -q kvm_amd 9>&- 2>/dev/null || true"));
     }
 }
