@@ -25,6 +25,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: -
 - Check: `crates/asagiri-image/src/registry.rs::a_pull_challenge_on_head_does_not_drop_the_push_scope`
 
+### #1182 Windows: launch `asagiri-win.exe --background` and wait for `\\.\pipe\asagiri` on `asagiri engine start` (unreleased)
+- Fixes: #1182 (`asagiri engine start` and `asagiri start` on Windows ran a one-shot `wsl.exe ... asagiri engine start` and exited 0 when `asagiri-win.exe` was not running, leaving `\\.\pipe\asagiri` absent and allowing WSL to auto-terminate the engine distro seconds later)
+- Caused: none known
+- Caused by: #983
+- Check: `crates/asagiri/src/wsl.rs::windows_engine_start_locates_asagiri_win_and_classifies_wake_errors`
+
 ### #1082 Builder: raise `/grpc` concurrent `Solve` stream cap and pace rewritten `SolveRequest` HTTP/2 flow control (unreleased)
 - Fixes: #1082 (`docker compose build` with 17 or more services on the built-in builder failed with `Unavailable: the connection is draining` because `POST /grpc` capped concurrent `Control/Solve` streams at 16 and terminated the HTTP/2 connection with `GOAWAY`, and sent rewritten multi-frame `SolveRequest` `DATA` frames without pacing against `buildkitd`'s HTTP/2 receive windows or absorbing pre-credited `WINDOW_UPDATE` increments)
 - Caused: #1174 (`write_server_data_paced` waited indefinitely in `Condvar::wait` when `buildkitd` ended a stream early via `RST_STREAM`, `HEADERS+END_STREAM`, `DATA+END_STREAM`, or `GOAWAY`, resurrected a `65,535` stream window and wrote `DATA` onto already-reset streams when a sibling stream received `WINDOW_UPDATE`, triggering connection-level `GOAWAY(STREAM_CLOSED)`, and hung on client disconnect while flow-control windows were zero)
@@ -321,7 +327,7 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ### #983 CLI: add `asagiri engine start | stop | restart | status [--json]` across macOS, Linux, and Windows (unreleased)
 - Fixes: #983 Add CLI commands to start, stop and inspect the Asagiri engine
-- Caused: none known
+- Caused: #1182 (`asagiri engine start` on Windows exited 0 after running `wsl.exe` without launching `asagiri-win.exe --background` or verifying `\\.\pipe\asagiri`)
 - Caused by: -
 - Check: `crates/asagiri/src/engine_cli.rs`, `crates/asagiri-win/src/refuse.rs`
 
