@@ -37,6 +37,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 - Caused by: -
 - Check: `crates/asagiri/src/daemon/storage.rs::wsl_reclaim_requires_windows_ui_while_native_linux_succeeds`, `crates/asagiri/src/daemon/storage.rs::http_api_and_cli_reclaim_surface_409_guidance_on_wsl_and_200_on_native_linux`
 
+### #1178 Daemon: validate CPU limits, apply guest cgroup updates before saving state, and reject `--uts host` hostname conflicts (unreleased)
+- Fixes: no issue (follow-up to #1120 and #1092: `limits_from` accepted out-of-range `CpuPeriod`, `CpuQuota`, and sub-`0.01` `NanoCpus` values while conflating `NanoCpus` with `CpuQuota`/`CpuPeriod` in `inspect` and accepting conflicting options; `Engine::update` overwrote `spec.limits` and wrote `containers.json` before applying live guest cgroup updates; `POST /containers/create` accepted explicit `Hostname`/`Domainname` alongside `UTSMode: "host"` instead of returning Docker's `400` conflict error, and `asagiri import` forwarded Docker's synthetic `Config.Hostname` on `UTSMode: "host"` containers)
+- Caused: none known
+- Caused by: #1092, #1120
+- Check: `crates/asagiri/src/daemon/api.rs::cpu_limits_validate_bounds_reject_conflicts_and_match_docker_inspect`, `crates/asagiri/src/daemon/engine.rs::failed_guest_update_preserves_container_limits_and_persisted_state`, `crates/asagiri/src/daemon/api.rs::uts_host_rejects_hostname_and_domainname_while_allowing_empty`, `crates/asagiri/src/import.rs::builds_the_create_body`
+
 ### #1134 Packaging: harden macOS Homebrew formula support and complete NixOS flake (unreleased)
 - Fixes: no issue (macOS Homebrew formula installs via `$(brew --prefix)/bin/asagiri` persisted versioned `Cellar/asagiri/<version>` paths across `asagiri setup`, wrote a duplicate `dev.asagiri.daemon.plist` alongside `homebrew.mxcl.asagiri.plist`, and allowed self-update into `Cellar`; Linux/NixOS lacked `asagiri` vs `asagiri-lite` flake split, `overlays.default`, `services.asagiri.{enableDockerCli,users,socketGroup}`, NixOS `systemd.services.asagiri.path`, and `/run/current-system/sw` tool/plugin lookups)
 - Caused: none known
