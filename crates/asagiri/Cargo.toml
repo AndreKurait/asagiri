@@ -5,6 +5,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "asagiri"
+
+[[bin]]
+name = "asagiri"
+path = "src/main.rs"
+
+[[bin]]
+name = "asagiri-docker-socket"
+path = "src/bin/asagiri_docker_socket.rs"
 
 [dependencies]
 asagiri-image = { path = "../asagiri-image" }

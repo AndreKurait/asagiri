@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1168 macOS: attribute `/Library/LaunchDaemons/dev.asagiri.docker-socket.plist` to Asagiri via a signed root-owned helper and migrate legacy `/bin/sh` plists (unreleased)
+- Fixes: #1168 (`/Library/LaunchDaemons/dev.asagiri.docker-socket.plist` invoked `/bin/sh -c` without `AssociatedBundleIdentifiers`, so `backgroundtaskmanagementd` displayed it as `sh` under `Unknown Developer` in Login Items & Extensions, `docker_socket_script` skipped migrating legacy plists when `/var/run/docker.sock` already pointed to Asagiri, and `asagiri setup --uninstall` did not clean up `/Library/PrivilegedHelperTools/dev.asagiri.docker-socket`)
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/setup.rs::docker_socket_plist_helper_migration_and_uninstall_preserve_security_and_attribution`, `crates/asagiri/src/bin/asagiri_docker_socket.rs::creates_symlink_only_when_path_is_absent_and_preserves_other_engines`
+
 ### #1190 Linux: enforce SELinux `container_t` + MCS confinement, `:z` / `:Z` bind relabelling, and `--security-opt label=...` (unreleased)
 - Fixes: no issue (Linux hosts with SELinux active and `container-selinux` installed previously ran containers unconfined as `unconfined_service_t`, ignored `:z` and `:Z` bind-mount relabelling and `--security-opt label=...`, omitted `name=selinux` from `docker info` `SecurityOptions` and `ProcessLabel`/`MountLabel` from `docker inspect`, and did not recommend `container-selinux` in RPM packaging)
 - Caused: none known
