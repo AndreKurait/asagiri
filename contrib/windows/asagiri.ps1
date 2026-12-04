@@ -345,6 +345,14 @@ if ($LASTEXITCODE -ne 0) { throw "install.sh failed in $Distro" }
 
 New-Item -ItemType Directory -Force $dir, $plugins | Out-Null
 Copy-Item (Join-Path $Bundle "asagiri-win.exe") $exe -Force
+if ([IO.Path]::GetFullPath($Bundle).TrimEnd('\') -ne [IO.Path]::GetFullPath($dir).TrimEnd('\')) {
+  foreach ($helper in @("asagiri.ps1", "setup-tools.ps1", "asagiri-admin.ps1")) {
+    $helperSrc = Join-Path $Bundle $helper
+    if (Test-Path -LiteralPath $helperSrc -PathType Leaf) {
+      Copy-Item -LiteralPath $helperSrc -Destination (Join-Path $dir $helper) -Force
+    }
+  }
+}
 Copy-Item (Join-Path $Bundle "bin\docker.exe"), (Join-Path $Bundle "bin\asagiri.exe") $bin -Force
 Copy-Item (Join-Path $bin "asagiri.exe") (Join-Path $bin "asagiri-forge.exe") -Force
 Copy-Item (Join-Path $bin "asagiri.exe") (Join-Path $bin "kfg.exe") -Force

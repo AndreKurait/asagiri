@@ -19,6 +19,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=ASAGIRI_UPDATE_PUBLIC_KEY");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     println!("cargo:rerun-if-changed=../../contrib/windows/asagiri.ps1");
+    println!("cargo:rerun-if-changed=../../contrib/windows/asagiri-admin.ps1");
     println!("cargo:rerun-if-changed=../../brand/icon/windows/asagiri.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
