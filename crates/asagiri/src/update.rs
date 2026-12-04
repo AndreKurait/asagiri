@@ -121,7 +121,7 @@ fn agent_for(url: &str) -> ureq::Agent {
     }
     #[cfg(not(unix))]
     let _ = url;
-    cfg.build().into()
+    asagiri_image::agent_from_config(cfg.build())
 }
 
 fn feed_url(env_override: Option<&str>) -> &str {
