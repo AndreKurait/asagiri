@@ -568,7 +568,8 @@ fn info(engine: &Engine) -> Value {
     let running = states.iter().filter(|s| **s == Status::Running).count();
     let images = engine.store.images().map(|v| v.len()).unwrap_or(0);
     let (mem_total, _) = engine.guest_memory().unwrap_or((0, 0));
-    json!({
+    let mem_status = engine.memory_status();
+    let mut v = json!({
         "ID": "asagiri",
         "Name": "asagiri",
         "Containers": states.len(),
@@ -617,7 +618,12 @@ fn info(engine: &Engine) -> Value {
         "AsagiriStorageReadOnly": engine.storage_readonly(),
         "AsagiriStorageZfs": engine.storage_zfs(),
         "Warnings": engine.records_damage().into_iter().chain(engine.image_damage()).chain(engine.host_warnings()).collect::<Vec<_>>(),
-    })
+    });
+    v["AsagiriMemoryAvailable"] = json!(engine.memory_available_bytes());
+    v["AsagiriMemoryBalloon"] = json!(mem_status.balloon_bytes);
+    v["AsagiriMemoryCommitted"] = json!(mem_status.committed_bytes);
+    v["AsagiriMemoryReason"] = json!(mem_status.reason.map(|r| r.as_str()));
+    v
 }
 
 pub(super) fn filters(req: &Request, known: &[&str]) -> Result<Filters, Error> {
