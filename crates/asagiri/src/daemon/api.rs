@@ -310,6 +310,10 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         }
         ("GET", "/asagiri/build-path") => return super::nativebuild::get_path(req, engine, w),
         ("POST", "/asagiri/build-path") => return reply(w, super::nativebuild::post_path(req), 204),
+        ("GET", "/asagiri/builds") => return reply(w, super::nativebuild::list_builds(), 200),
+        ("GET", p) if p.strip_prefix("/asagiri/builds/").and_then(|r| r.strip_suffix("/layers")).is_some_and(super::nativebuild::valid_build_id) => return reply(w, super::nativebuild::build_layers(engine, p.strip_prefix("/asagiri/builds/").and_then(|r| r.strip_suffix("/layers")).unwrap_or_default()), 200),
+        ("GET", p) if p.strip_prefix("/asagiri/builds/").is_some_and(super::nativebuild::valid_build_id) => return reply(w, super::nativebuild::build_detail(p.strip_prefix("/asagiri/builds/").unwrap_or_default()), 200),
+        ("DELETE", p) if p.strip_prefix("/asagiri/builds/").is_some_and(super::nativebuild::valid_build_id) => return reply(w, super::nativebuild::remove_build(p.strip_prefix("/asagiri/builds/").unwrap_or_default()), 204),
         ("POST", "/build/cancel") => return reply(w, super::builder::cancel(req, engine), 200),
         ("POST", "/build/prune") => return reply(w, super::builder::prune(req, engine), 200),
         ("POST", "/grpc") => return super::grpc::grpc(req, engine, w, r),
