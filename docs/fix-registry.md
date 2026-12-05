@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1234 Windows: stop `asagiri engine start` leaking pipe handles and self-heal `setup.json` NULs (unreleased)
+- Fixes: #1182 follow-up and #1130 follow-up (`start_windows_engine` spawned `asagiri-win.exe --background` via `std::process::Command::spawn()`, which passes `bInheritHandles = TRUE` without `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, leaking inheritable caller stdout/stderr pipes and redirected handles so PowerShell `2>&1`, `cmd.exe | findstr`, and process-capture callers hung until `asagiri-win.exe` exited; additionally `wsl::distro()` read `setup.json` without stripping embedded UTF-16 NUL bytes and BOMs while `setup::saved_from()` stripped NULs in memory without proactively healing legacy NUL-contaminated `setup.json` files on disk)
+- Caused: none known
+- Caused by: #1182
+- Check: `crates/asagiri/src/wsl.rs::windows_detached_spawn_does_not_inherit_caller_pipes`, `crates/asagiri/src/wsl.rs::distro_from_setup_json_strips_utf16_nuls_and_bom`, `crates/asagiri-win/src/setup.rs::clean_distro_name_strips_utf16_nuls_and_heals_setup_json`
+
 ### #1233 Linux & tests: fix window feature build, add CI check, and deflake ext4 layer check (unreleased)
 - Fixes: no issue (`main()` in `crates/asagiri/src/main.rs` moved `raw_args` into `args` before `fontconfig::reexec_if_bypassed(&raw_args)` borrowed it under `#[cfg(all(target_os = "linux", feature = "window"))]`, breaking `cargo build -p asagiri --features window` on Linux; adds a `Linux window build check` step in `.github/workflows/tests.yml`; also fixes `daemon::buildports::tests::what_a_view_keeps_of_a_pulled_layer_goes_with_it_and_is_checked` where an in-place same-size write within Linux ext4's ~4 ms mtime tick preserved `(size, mtime_ns, ctime_ns, ino)` so `Store::layer_tar` skipped re-hashing)
 - Caused: none known
@@ -117,7 +123,7 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ### #1182 Windows: launch `asagiri-win.exe --background` and wait for `\\.\pipe\asagiri` on `asagiri engine start` (unreleased)
 - Fixes: #1182 (`asagiri engine start` and `asagiri start` on Windows ran a one-shot `wsl.exe ... asagiri engine start` and exited 0 when `asagiri-win.exe` was not running, leaving `\\.\pipe\asagiri` absent and allowing WSL to auto-terminate the engine distro seconds later)
-- Caused: none known
+- Caused: #1234 (`start_windows_engine` spawned `asagiri-win.exe --background` with `bInheritHandles = TRUE`, leaking caller stdout/stderr pipe handles so piped/captured callers hung until `asagiri-win.exe` exited)
 - Caused by: #983
 - Check: `crates/asagiri/src/wsl.rs::windows_engine_start_locates_asagiri_win_and_classifies_wake_errors`
 
