@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1205 Windows: send control HTTP requests in one pipe message and reassemble split request lines while stopped (unreleased)
+- Fixes: #1205 (`post_over_stream` and `get_json_over_stream` used `write!`, which emits multiple writes for formatted strings; on Windows message-mode named pipes each write arrives as a separate message, so `asagiri-win`'s single `read_within` while stopped only saw `"POST "` and refused `asagiri start` / `POST /asagiri/wake` with HTTP 503; both clients now send one `write_all` message and `asagiri-win` accumulates pipe messages up to `\r\n` before inspecting stopped-gate control requests)
+- Caused: none known
+- Caused by: -
+- Check: `crates/asagiri/src/wsl.rs::windows_control_post_fits_in_one_pipe_message`, `crates/asagiri/src/wsl.rs::windows_control_get_fits_in_one_pipe_message`, `crates/asagiri-win/src/serve.rs::stopped_pipe_accepts_split_wake_and_stop_messages`
+
 ### #1192 Images: reject repository names like `my..app` that Docker refuses (unreleased)
 - Fixes: no issue (`Reference::parse` accepted any combination of `.`, `_` and `-` between alphanumeric runs in a repository path component, allowing names such as `my..app`, `a._b`, `a___b` and `a-.b` that Docker's `distribution/reference` `pathComponent` grammar rejects as `invalid reference format`)
 - Caused: none known
