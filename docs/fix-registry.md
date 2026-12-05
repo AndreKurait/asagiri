@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1233 Linux & tests: fix window feature build, add CI check, and deflake ext4 layer check (unreleased)
+- Fixes: no issue (`main()` in `crates/asagiri/src/main.rs` moved `raw_args` into `args` before `fontconfig::reexec_if_bypassed(&raw_args)` borrowed it under `#[cfg(all(target_os = "linux", feature = "window"))]`, breaking `cargo build -p asagiri --features window` on Linux; adds a `Linux window build check` step in `.github/workflows/tests.yml`; also fixes `daemon::buildports::tests::what_a_view_keeps_of_a_pulled_layer_goes_with_it_and_is_checked` where an in-place same-size write within Linux ext4's ~4 ms mtime tick preserved `(size, mtime_ns, ctime_ns, ino)` so `Store::layer_tar` skipped re-hashing)
+- Caused: none known
+- Caused by: #1078 (added `fontconfig::reexec_if_bypassed(&raw_args)` in #1099 after #1039 moved `raw_args`)
+- Check: `crates/asagiri/src/daemon/buildports.rs::what_a_view_keeps_of_a_pulled_layer_goes_with_it_and_is_checked`
+
 ### #1210 Mac VM: add structured balloon diagnostics, status telemetry, and 6 GiB 15-container regression coverage (unreleased)
 - Fixes: #1210 (on v0.3.0 before #1148 landed, a 6 GiB macOS VM with 15 idle containers and large sparse `Committed_AS` stayed pinned at the ceiling while nothing in `daemon.log`, `asagiri engine status`, `/info`, or `asagiri diag report` explained what target or reason the balloon controller held; adds change-driven and rate-limited `balloon target` daemon logs, `BalloonReason` classification covering `psi_stall`, `demand_growth`, `cooldown`, `ws_decay`, `deflation_lag`, `reclaim`, `live_usage`, `active_floor`, `idle_floor`, `memory_min`, `ceiling`, `memory_kill`, and `disabled`, exposes `AsagiriMemoryBalloon`, `AsagiriMemoryAvailable`, `AsagiriMemoryCommitted`, and `AsagiriMemoryReason` in `/info`, `asagiri engine status`, and `asagiri diag report`, and adds regression coverage for the 6 GiB 15-container workload alongside #988/#1083 OOM protection)
 - Caused: none known
@@ -327,7 +333,7 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ### #1078 Linux: recover from stalled user fontconfig cache in `asagiri ui` and report in `asagiri doctor` (unreleased)
 - Fixes: #1078 Linux: blank window caused by a stale user fontconfig cache (`WebKitWebProcess` spins at 100% CPU) - not fixed by #791
-- Caused: none known
+- Caused: #1233 (`fontconfig::reexec_if_bypassed(&raw_args)` in `crates/asagiri/src/main.rs` failed to compile on Linux under `--features window` because `raw_args` had been moved earlier in `main()`, found during 0.3.1 Linux verification)
 - Caused by: -
 - Check: `crates/asagiri/src/fontconfig.rs`, `crates/asagiri/src/doctor.rs`
 
