@@ -830,7 +830,9 @@ tr[data-rowopen] .sel, .sel { cursor: text; -webkit-user-select: text; user-sele
 /* Fit detail Logs and Terminal cleanly to the remaining pane height (including when the bottom terminal drawer is open),
    so the container terminal's prompt never hides below an outer #content scrollbar after a long command output. */
 #content:has(> #dbody > :is(.term, .console)) { display: flex; flex-direction: column; }
-#content:has(> #dbody > :is(.term, .console)) > :not(#dbody) { flex-shrink: 0; }
+/* No :has() here: on an ancestor of the log, with more selector after it, every new log line restyled all 5,000 (#1211).
+   flex-shrink does nothing outside a flex #content, and Settings' .settings grows from a zero basis. */
+#content > :not(#dbody) { flex-shrink: 0; }
 #content > #dbody:has(> :is(.term, .console)) { flex: 1; min-height: 200px; display: flex; flex-direction: column; }
 #content > #dbody > .logbar { flex-shrink: 0; }
 #content > #dbody > :is(.term, .console) { flex: 1; height: auto; min-height: 160px; }

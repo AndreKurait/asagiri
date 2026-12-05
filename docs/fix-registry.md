@@ -13,6 +13,12 @@ A log of every merged bug fix in Asagiri, newest first, together with any later 
 
 ## Fixes
 
+### #1218 UI: a container's Logs tab no longer restyles every line for each new one (unreleased)
+- Fixes: #1211 (with 5,000 lines in a container's Logs tab, each batch of new lines froze the window ~230 ms on Windows: `#content:has(> #dbody > :is(.term, .console)) > :not(#dbody)` made every appended line restyle the whole log; the rule now drops its `:has()` condition, as `flex-shrink` only applies while `#content` is a flex column)
+- Caused: none known
+- Caused by: #1022 (added the `:has()` rule to fit the detail Logs and Terminal tabs to the pane)
+- Check: `tests/ui/logs-5000-lines.js`
+
 ### #1205 Windows: send control HTTP requests in one pipe message and reassemble split request lines while stopped (unreleased)
 - Fixes: #1205 (`post_over_stream` and `get_json_over_stream` used `write!`, which emits multiple writes for formatted strings; on Windows message-mode named pipes each write arrives as a separate message, so `asagiri-win`'s single `read_within` while stopped only saw `"POST "` and refused `asagiri start` / `POST /asagiri/wake` with HTTP 503; both clients now send one `write_all` message and `asagiri-win` accumulates pipe messages up to `\r\n` before inspecting stopped-gate control requests)
 - Caused: none known
