@@ -175,7 +175,7 @@ const USAGE_LINES: &[&str] = &[
     "       asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]",
     "       asagiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)",
     "       asagiri PORT [NAME]           share a local port on the internet (same as asagiri share PORT)",
-    "       asagiri share PORT|CONTAINER [--name N] | share login | logout | status",
+    "       asagiri share PORT|CONTAINER [--name N] [--auth USER:PASS|PASSCODE] | share login | logout | status",
     "       asagiri k8s start [--use] | stop | status | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
     "       asagiri usb [list] | attach DEVICE | detach DEVICE   USB devices for containers, beta (Mac: pass through to the VM)",
     "       asagiri machine create NAME [--distro D] | list | shell NAME | stop | delete NAME",
