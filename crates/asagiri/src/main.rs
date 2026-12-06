@@ -137,6 +137,8 @@ mod weburl;
 mod tools;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod update;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod version;
 
 const USAGE_LINES: &[&str] = &[
     "usage: asagiri COMMAND          docker's commands, on Asagiri: asagiri run, ps, exec,",
