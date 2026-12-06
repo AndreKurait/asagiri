@@ -27,6 +27,15 @@ fi
 if command -v dpkg >/dev/null; then fmt=deb; else fmt=rpm; fi
 # The package file for asagiri or asagiri-lite (asagiri-[0-9]* so asagiri doesn't match asagiri-lite).
 pkgfile() { if [ "$fmt" = deb ]; then ls "$out"/${1}_*.deb 2>/dev/null; else ls "$out"/${1}-[0-9]*.rpm 2>/dev/null; fi; }
+# Wait for /run/asagiri/docker.sock to exist and asagiri to accept /_ping (after socket permissions and ACLs are written).
+wait_engine() {
+  for _ in $(seq 60); do
+    [ -S /run/asagiri/docker.sock ] && curl -fs --max-time 2 --unix-socket /run/asagiri/docker.sock http://asagiri/_ping 2>/dev/null | grep -q OK && return 0
+    sleep 0.5
+  done
+  echo "timed out waiting for /run/asagiri/docker.sock to answer /_ping" >&2
+  return 1
+}
 
 host_test() { # name full(0|1)
   local name=$1 full=$2 deb cli= slot_free=1 install remove
@@ -57,12 +66,12 @@ host_test() { # name full(0|1)
   userdel asagiri-acl-test >/dev/null 2>&1; useradd --system --no-create-home asagiri-acl-test
   userdel asagiri-acl-other >/dev/null 2>&1; useradd --system --no-create-home asagiri-acl-other
   check "asagiri host-access starts the engine and adds the account to the asagiri group" "/usr/bin/asagiri host-access asagiri-acl-test && systemctl is-enabled -q asagiri && systemctl is-active -q asagiri && id -nG asagiri-acl-test | grep -qw asagiri"
-  for _ in $(seq 30); do [ -S /run/asagiri/docker.sock ] && break; sleep 1; done
+  wait_engine
   check "socket /run/asagiri/docker.sock, group asagiri, mode 660" "test -S /run/asagiri/docker.sock && stat -c '%G %a' /run/asagiri/docker.sock | grep -q '^asagiri 660'"
   check "an account without host-access is refused" "! setpriv --reuid=asagiri-acl-other --regid=asagiri-acl-other --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping"
   userdel asagiri-acl-other >/dev/null 2>&1
   check "and it gets in now, without signing in again" "setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
-  check "still in after the engine restarts" "systemctl restart asagiri && for i in \$(seq 30); do [ -S /run/asagiri/docker.sock ] && break; sleep 1; done; setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
+  check "still in after the engine restarts" "systemctl restart asagiri && wait_engine && setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
   userdel asagiri-acl-test >/dev/null 2>&1
   check "/run/asagiri is root 755 (RuntimeDirectory; the socket itself is 660 root:asagiri)" "stat -c '%U %a' /run/asagiri | grep -q '^root 755'"
   check "/var/lib/asagiri is 710, not world-readable" "test \"\$(stat -c %a /var/lib/asagiri)\" = 710"
