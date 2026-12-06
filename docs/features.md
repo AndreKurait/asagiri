@@ -183,7 +183,10 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   installed, leaving other engines' plugins untouched and removing any earlier
   Asagiri entry from `cliPluginsExtraDirs`; `asagiri setup --uninstall` removes
   Asagiri's plugin links) and the window; `asagiri update` installs new
-  releases after checking their SHA-256 and signature
+  releases after checking their SHA-256 and signature. After 14 days without
+  the window on screen (macOS and Windows), the automatic check downloads a
+  newer release by itself behind a whole-window "update first" screen and
+  asks before it restarts (Settings › About or `asagiri update --when-away off`)
 - **Linux hosts**: the same `asagiri` with no VM — the agent runs on the host's
   kernel (`cargo xtask linux`, `contrib/linux/asagiri.service`); arm64 and
   x86-64; `tests/linux-host.sh` checks it. Packaged as `.deb` and `.rpm`

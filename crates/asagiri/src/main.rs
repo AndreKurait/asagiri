@@ -171,6 +171,8 @@ const USAGE_LINES: &[&str] = &[
     "       asagiri update [--check] [--forge] [-y|--yes]   update Asagiri or Forge (with a container: docker's update)",
     #[cfg(any(target_os = "linux", windows))]
     "       asagiri update --check | --forge [-y|--yes]   check for a newer Asagiri or update Forge (with a container: docker's update)",
+    #[cfg(any(target_os = "macos", windows))]
+    "       asagiri update --when-away [on|off]   after 14 days unopened, Asagiri downloads the newest version as it opens (asks before restarting)",
     "       asagiri doctor [--json]       whether Asagiri works here, and what to run when a part doesn't",
     "       asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]",
     "       asagiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)",
@@ -829,6 +831,7 @@ mod tests {
                 "macOS help missing `asagiri setup` flags:\n{help}"
             );
             assert!(help.contains("asagiri update [--check]"), "macOS help missing `asagiri update [--check]`:\n{help}");
+            assert!(help.contains("asagiri update --when-away [on|off]"), "macOS help missing `asagiri update --when-away`:\n{help}");
             assert!(!cmds.contains(&"bridge"), "macOS help must not list Linux-only `bridge`:\n{help}");
         }
         #[cfg(target_os = "linux")]
@@ -837,6 +840,7 @@ mod tests {
             assert!(cmds.contains(&"update"), "Linux help missing `update`:\n{help}");
             assert!(help.contains("asagiri update --check"), "Linux help missing `asagiri update --check`:\n{help}");
             assert!(!help.contains("asagiri update [--check]"), "Linux help must not list macOS `asagiri update [--check]`:\n{help}");
+            assert!(!help.contains("--when-away"), "Linux's package manager updates Asagiri: no `--when-away`:\n{help}");
             for mac_cmd in ["setup", "vm", "import", "bench", "boot"] {
                 assert!(!cmds.contains(&mac_cmd), "Linux help must not list macOS-only `{mac_cmd}`:\n{help}");
             }
@@ -848,6 +852,7 @@ mod tests {
             }
             assert!(help.contains("asagiri update --check"), "Windows help missing `asagiri update --check`:\n{help}");
             assert!(!help.contains("asagiri update [--check]"), "Windows help must not list macOS `asagiri update [--check]`:\n{help}");
+            assert!(help.contains("asagiri update --when-away [on|off]"), "Windows help missing `asagiri update --when-away`:\n{help}");
             assert!(
                 help.contains("asagiri import [desktop-linux] [--images] [--volumes] [--containers]"),
                 "Windows help missing `asagiri import [desktop-linux] [--images] [--volumes] [--containers]`:\n{help}"
@@ -933,6 +938,8 @@ mod tests {
             vec!["update".to_owned(), "--check".to_owned()],
             vec!["update".to_owned(), "--help".to_owned()],
             vec!["update".to_owned(), "-h".to_owned()],
+            vec!["update".to_owned(), "--when-away".to_owned()],
+            vec!["update".to_owned(), "--when-away".to_owned(), "off".to_owned()],
         ] {
             assert!(matches!(Command::parse(&args), Some(Command::Update(_))), "expected Command::Update for {args:?}");
         }
