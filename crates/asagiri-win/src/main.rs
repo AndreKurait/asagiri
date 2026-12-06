@@ -105,6 +105,11 @@ mod wslconfig;
 #[cfg(any(windows, test))]
 #[path = "../../asagiri/src/weburl.rs"]
 mod weburl;
+// The window's ask for a GitHub star, shared with the Mac and Linux window.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../../asagiri/src/star.rs"]
+mod star;
 // Asagiri Dev's names (the window on Windows is always Asagiri) and Share, the
 // Mac's own files: crates/asagiri/src/flavor.rs and share.rs. Share's roots
 // come from crates/asagiri-image/src/roots.rs, mounted here directly as
