@@ -716,3 +716,7 @@ crates/asagiri-win/src/ports.rs::detects_port_affecting_http_requests	#1013	asag
 internal-port-unpublished	#1013	end-to-end --internal containers must keep -p ports unpublished until an open network connects and tear them down when it disconnects
 open-disconnect-to-internal-unpublishes	#1013	end-to-end disconnecting the open network from an open+internal container must tear down published ports instead of falling back to --internal
 tests/ui/container-menu-terminal.js	#1076	running containers overflow menu shows grouped Open in Terminal with tm-sep dividers across rows and detail header
+crates/asagiri/src/update.rs::tls_handshake_errors_name_host_while_non_tls_errors_pass_through	#1278	Asagiri update check failed with raw rustls errors (such as InvalidContentType) instead of a plain-language message naming the blocked host while keeping HTTP/non-TLS errors distinct
+crates/asagiri/src/forge_mgr.rs::fetch_latest_release_formats_blocked_tls_handshake_and_preserves_http_500	#1278	Forge update check failed with raw rustls errors instead of the plain-language blocked-host message
+crates/asagiri-win/src/update.rs::formats_curl_tls_errors_and_preserves_other_failures	#1278	Windows update check surfaced raw curl exit 35 and SSL/TLS handshake errors instead of the plain-language blocked-host message
+tests/ui/update-tls-dedup.js	#1278	Settings -> About and error toasts repeated the same update check failure across Asagiri, Forge, and duplicate toasts
