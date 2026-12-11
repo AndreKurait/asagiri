@@ -1,5 +1,5 @@
 #!/bin/sh
-# Asagiri's eight Linux packages from this checkout, on any Debian or Ubuntu
+# Asagiri's ten Linux packages from this checkout, on any Debian or Ubuntu
 # with Rust, python3-venv, rpm and dpkg-deb: the release build's Ubuntu, WSL's
 # Ubuntu on a Windows PC, or the container linux-packages.sh starts on a Mac.
 # - the static engine for x86-64 and arm64 (scripts/windows-engine.sh, zig
@@ -11,8 +11,9 @@
 #   packages bundle the same build engine as the Mac and Windows ones
 # - the window (asagiri --features window, against this machine's glibc, GTK
 #   and WebKitGTK) for this machine's own architecture, when
-#   libwebkit2gtk-4.1-dev is installed; it goes in the full asagiri package
-# - asagiri and asagiri-lite as .deb and .rpm for each (packaging/linux/build.sh)
+#   libwebkit2gtk-4.1-dev is installed; packaged separately as asagiri-ui
+# - asagiri and asagiri-lite as .deb and .rpm for each arch, plus asagiri-ui for the
+#   host arch (packaging/linux/build.sh)
 #
 #   scripts/ci/linux-build.sh
 #

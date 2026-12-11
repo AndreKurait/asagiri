@@ -715,6 +715,14 @@ fn missing_shared_libs(trace: &str) -> Vec<String> {
 }
 
 #[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
+fn missing_window_binary_message() -> &'static str {
+    "Asagiri's desktop window is not installed. Install the optional asagiri-ui package \
+     (sudo apt install asagiri-ui or sudo dnf install asagiri-ui, or re-run install.sh \
+     with ASAGIRI_UI=1; currently available for x86-64, or build packaging/arch/PKGBUILD on Arch), \
+     or use Asagiri from the terminal"
+}
+
+#[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
 fn missing_window_libs_message(missing: &[String]) -> String {
     format!(
         "Asagiri's window needs GTK 3 and WebKitGTK 4.1 (missing: {}). \
@@ -744,10 +752,7 @@ fn star_prompt(on: bool) -> std::io::Result<()> {
 fn window(args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     if !std::path::Path::new(WINDOW).exists() {
-        return Err(std::io::Error::other(
-            "this Asagiri has no window. It comes with the asagiri package for x86-64 (Debian, Ubuntu, Fedora); \
-             asagiri-lite and the ARM packages are the engine and CLI only",
-        ));
+        return Err(std::io::Error::other(missing_window_binary_message()));
     }
     if let Ok(out) = std::process::Command::new(WINDOW)
         .env("LD_TRACE_LOADED_OBJECTS", "1")
@@ -1214,5 +1219,14 @@ mod tests {
         ] {
             assert!(super::missing_shared_libs(junk).is_empty(), "unexpected match for {junk:?}");
         }
+    }
+
+    #[test]
+    fn missing_window_binary_guides_asagiri_ui_install() {
+        let msg = super::missing_window_binary_message();
+        assert!(msg.contains("asagiri-ui"), "{msg}");
+        assert!(msg.contains("apt install asagiri-ui"), "{msg}");
+        assert!(msg.contains("dnf install asagiri-ui"), "{msg}");
+        assert!(msg.contains("ASAGIRI_UI=1"), "{msg}");
     }
 }

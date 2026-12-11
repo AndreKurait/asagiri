@@ -82,6 +82,8 @@ host_test() { # name full(0|1)
     check "/var/run/docker.sock ($(readlink /var/run/docker.sock 2>/dev/null || echo a socket)) left to its owner" "test \"\$(readlink /var/run/docker.sock 2>/dev/null)\" != /run/asagiri/docker.sock"
   fi
   if [ "$full" = 1 ]; then
+    check "default asagiri install is headless (no /usr/lib/asagiri/asagiri-window)" "test ! -e /usr/lib/asagiri/asagiri-window"
+    check "asagiri ui guides users to asagiri-ui when absent" "! /usr/bin/asagiri ui >/dev/null 2>&1 && /usr/bin/asagiri ui 2>&1 | grep -q 'asagiri-ui'"
     if [ "$slot_free" = 1 ]; then
       check "/usr/bin/docker is Asagiri's (update-alternatives)" "readlink -f /usr/bin/docker | grep -q /usr/libexec/asagiri/docker"
       cli=docker
@@ -121,6 +123,22 @@ host_test() { # name full(0|1)
     check "published port answers" "$cli rm -f asagiri-pkg-web >/dev/null 2>&1; $cli run -d --name asagiri-pkg-web -p 127.0.0.1:18083:80 nginx:alpine >/dev/null && for i in \$(seq 40); do curl -fs 127.0.0.1:18083 >/dev/null 2>&1 && break; sleep 0.5; done; curl -fs 127.0.0.1:18083 | grep -q 'Welcome to nginx'; r=\$?; $cli rm -f asagiri-pkg-web >/dev/null 2>&1; [ \$r -eq 0 ]"
   else
     echo "  [skip] docker run (pass a static docker CLI dir as the 2nd argument)"
+  fi
+  if [ "$full" = 1 ]; then
+    local uipkg ui_install ui_remove
+    uipkg=$(pkgfile asagiri-ui)
+    if [ -n "$uipkg" ]; then
+      if [ "$fmt" = deb ]; then
+        ui_install="DEBIAN_FRONTEND=noninteractive apt-get install -y -qq '$uipkg'"
+        ui_remove="dpkg -r asagiri-ui"
+      else
+        ui_install="dnf install -y -q '$uipkg'"
+        ui_remove="rpm -e asagiri-ui"
+      fi
+      check "install optional asagiri-ui ($(basename "$uipkg"))" "$ui_install"
+      check "asagiri-ui installs window binary, desktop entry, icons, and metainfo" "test -x /usr/lib/asagiri/asagiri-window && test -f /usr/share/applications/asagiri.desktop && test -f /usr/share/icons/hicolor/scalable/apps/asagiri.svg && test -f /usr/share/metainfo/dev.asagiri.Asagiri.metainfo.xml"
+      check "remove asagiri-ui without stopping engine" "$ui_remove && test ! -e /usr/lib/asagiri/asagiri-window && systemctl is-active -q asagiri"
+    fi
   fi
   check "$remove" "$remove"
   check "service stopped, binaries gone, data kept" "! systemctl is-active asagiri && test ! -e /usr/bin/asagiri && test ! -e /usr/lib/NetworkManager/conf.d/asagiri.conf && test -d /var/lib/asagiri"

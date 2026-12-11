@@ -7,15 +7,15 @@
 #     outdir   gets the packages
 #     arch     x86_64 (default) or aarch64
 #     cli-dir  docker, docker-compose, docker-buildx from fetch-cli.sh; with it
-#              the full `asagiri` package is built too, else only `asagiri-lite`
+#              the headless `asagiri` package is built too, else only `asagiri-lite`
 #     window   asagiri built with --features window for this arch (glibc, GTK 3,
-#              WebKitGTK 4.1); with it the full package gets the window as
-#              /usr/lib/asagiri/asagiri-window, its launcher and icons, and recommends
-#              GTK and WebKitGTK. Without it, `asagiri ui` says there's none.
+#              WebKitGTK 4.1); with it `asagiri-ui` is built too (/usr/lib/asagiri/asagiri-window,
+#              launcher, icons, GTK/WebKitGTK deps). Without it, `asagiri ui` guides
+#              users to install `asagiri-ui` or use the terminal.
 # Packages:
 #   asagiri-lite  the engine: asagiri, asagiri-init, the systemd unit        (~2 MB)
-#   asagiri       the same plus the docker CLI, Compose and buildx      (~60 MB)
-#              and the window when one is given
+#   asagiri       headless engine plus the docker CLI, Compose, buildx (~60 MB)
+#   asagiri-ui    optional desktop window for asagiri / asagiri-lite         (when window given)
 # Needs dpkg-deb (any Debian/Ubuntu, also in WSL) and rpmbuild (apt install rpm).
 # Either tool missing: those packages are skipped with a note.
 set -euo pipefail
@@ -45,7 +45,6 @@ if [ -n "$clidir" ]; then
   done
 fi
 if [ -n "$window" ]; then
-  [ -n "$clidir" ] || { echo "the window goes in the full asagiri package: give a cli-dir too" >&2; exit 1; }
   [ -x "$window" ] || { echo "no $window" >&2; exit 1; }
   window=$(cd "$(dirname "$window")" && pwd)/$(basename "$window")
 fi
@@ -119,7 +118,6 @@ build_deb() { # name full(0|1)
   rm -rf "$pkg"
   stage_engine "$pkg" lib/systemd/system
   [ "$full" = 1 ] && stage_cli "$pkg"
-  [ "$full" = 1 ] && [ -n "$window" ] && stage_window "$pkg"
   mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/doc/$name"
   install -m 644 "$root/LICENSE" "$root/NOTICE" "$pkg/usr/share/doc/$name/"
   cat > "$pkg/usr/share/doc/$name/copyright" <<EOF
@@ -155,23 +153,18 @@ Maintainer: Asagiri <kiri@canestack.com>
 Homepage: https://runkiri.com
 Conflicts: $other
 Replaces: $other
-$([ "$full" = 1 ] || echo "Suggests: docker-cli | docker.io")
-$([ "$full" = 1 ] && [ -n "$window" ] && echo "Depends: libc6 (>= $(glibc_floor "$window" || ldd --version | sed -n '1s/.* //p'))")
-$(# apparmor: apparmor_parser, with which the engine loads its container
-  # profile on a host with AppArmor enabled (crates/asagiri/src/daemon/apparmor.rs).
-  # GTK 3 and WebKitGTK 4.1 sit in Recommends so desktop apt installs them by
-  # default while headless servers can pass --no-install-recommends.
-  r=apparmor; [ "$full" = 1 ] && [ -n "$window" ] && r="$r, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, pkexec | policykit-1"; echo "Recommends: $r")
+$([ "$full" = 1 ] && echo "Suggests: asagiri-ui" || echo "Suggests: docker-cli | docker.io, asagiri-ui")
+Recommends: apparmor
 Description: Tiny, fast container runtime (Docker API)$([ "$full" = 1 ] || echo ", engine only")
  Asagiri runs containers on this machine's kernel and speaks the Docker API on
  /run/asagiri/docker.sock for users in the asagiri group. No VM, no daemon other
  than asagiri itself. Members of the asagiri group can run containers as root on
  this machine; treat it like the docker group.
 $(if [ "$full" = 1 ]; then echo " .
- This package brings the docker CLI, Compose and buildx with it, as
- Asagiri.app does on the Mac: \`docker run\` works right after installing.
- A docker CLI from another package keeps precedence on PATH."; [ -n "$window" ] && echo " .
- Asagiri's window is in the app menu, or: asagiri ui"; else echo " .
+ This package is headless by default and brings the docker CLI, Compose and
+ buildx with it, as Asagiri.app does on the Mac: \`docker run\` works right after
+ installing. A docker CLI from another package keeps precedence on PATH. For
+ the desktop window (x86-64), install asagiri-ui."; else echo " .
  Engine only: point any docker CLI at it with
   docker context create asagiri --docker host=unix:///run/asagiri/docker.sock"; fi)
 EOF
@@ -179,6 +172,48 @@ EOF
   for s in postinst prerm postrm; do install -m 755 "$here/deb/$s" "$pkg/DEBIAN/$s"; done
   # Re-check the plugin links when another package changes Docker's plugin folders.
   [ "$full" = 1 ] && printf 'interest-noawait /usr/lib/docker/cli-plugins\ninterest-noawait /usr/libexec/docker/cli-plugins\ninterest-noawait /usr/local/lib/docker/cli-plugins\ninterest-noawait /usr/local/libexec/docker/cli-plugins\n' > "$pkg/DEBIAN/triggers"
+  local deb=$outdir/${name}_${version}_${deb_arch}.deb
+  dpkg-deb --build --root-owner-group "$pkg" "$deb" >/dev/null
+  echo "$deb"
+}
+
+build_deb_ui() {
+  local name=asagiri-ui pkg=$work/deb-asagiri-ui
+  rm -rf "$pkg"
+  stage_window "$pkg"
+  mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/doc/$name"
+  install -m 644 "$root/LICENSE" "$root/NOTICE" "$pkg/usr/share/doc/$name/"
+  cat > "$pkg/usr/share/doc/$name/copyright" <<EOF
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: asagiri
+Source: https://github.com/libracoder/kiri
+
+Files: *
+Copyright: 2026 Asagiri
+License: Apache-2.0
+ See LICENSE and NOTICE in this directory.
+EOF
+  local size floor
+  size=$(du -sk "$pkg/usr" | cut -f1)
+  floor=$(glibc_floor "$window" || ldd --version | sed -n '1s/.* //p')
+  cat > "$pkg/DEBIAN/control" <<EOF
+Package: $name
+Version: $version
+Section: admin
+Priority: optional
+Architecture: $deb_arch
+Installed-Size: $size
+Maintainer: Asagiri <kiri@canestack.com>
+Homepage: https://runkiri.com
+Depends: asagiri (= $version) | asagiri-lite (= $version), libc6 (>= $floor), libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
+Recommends: pkexec | policykit-1
+Breaks: asagiri (<< $version)
+Replaces: asagiri (<< $version)
+Description: Desktop window for Asagiri (Docker API container runtime)
+ Provides /usr/lib/asagiri/asagiri-window, the desktop launcher, icons, and
+ system tray integration for Asagiri (\`asagiri ui\`).
+EOF
+  install -m 755 "$here/deb/asagiri-ui.prerm" "$pkg/DEBIAN/prerm"
   local deb=$outdir/${name}_${version}_${deb_arch}.deb
   dpkg-deb --build --root-owner-group "$pkg" "$deb" >/dev/null
   echo "$deb"
@@ -198,13 +233,6 @@ build_rpm() { # name full(0|1)
     cp "$clidir/docker" "$top/SOURCES/docker"
     cp "$clidir/docker-compose" "$clidir/docker-buildx" "$here/docker-wrapper" "$top/SOURCES/"
     with+=(--define "with_cli 1")
-    if [ -n "$window" ]; then
-      cp "$window" "$top/SOURCES/asagiri-window"
-      cp "$root/contrib/linux/asagiri.desktop" "$root/brand/icon/asagiri-app-icon.svg" "$top/SOURCES/"
-      metainfo "$top/SOURCES/dev.asagiri.Asagiri.metainfo.xml"
-      for s in 16 32 64 128 256 512; do cp "$root/brand/icon/png/asagiri-app-icon-$s.png" "$top/SOURCES/"; done
-      with+=(--define "with_window 1")
-    fi
   fi
   # xz at level 6, as dpkg-deb packs the .deb: rpmbuild's default (zstd at
   # level 19 on new distros, gzip on old) left the rpm about a quarter bigger.
@@ -218,15 +246,33 @@ build_rpm() { # name full(0|1)
   echo "$outdir/$(basename "$rpm")"
 }
 
+build_rpm_ui() {
+  local top=$work/rpm-asagiri-ui
+  mkdir -p "$top"/{SOURCES,BUILD,RPMS,SRPMS,SPECS}
+  cp "$window" "$top/SOURCES/asagiri-window"
+  cp "$root/contrib/linux/asagiri.desktop" "$root/brand/icon/asagiri-app-icon.svg" "$root/LICENSE" "$root/NOTICE" "$top/SOURCES/"
+  metainfo "$top/SOURCES/dev.asagiri.Asagiri.metainfo.xml"
+  for s in 16 32 64 128 256 512; do cp "$root/brand/icon/png/asagiri-app-icon-$s.png" "$top/SOURCES/"; done
+  rpmbuild -bb --quiet --define "_topdir $top" --define "asagiri_version $version" --define "asagiri_arch $arch" \
+    --define "_binary_payload w6.xzdio" \
+    --define "_licensedir /usr/share/licenses" \
+    --target "$arch" "$here/rpm/asagiri-ui.spec"
+  local rpm; rpm=$(ls "$top"/RPMS/*/asagiri-ui-*.rpm)
+  cp "$rpm" "$outdir/"
+  echo "$outdir/$(basename "$rpm")"
+}
+
 if command -v dpkg-deb >/dev/null; then
   build_deb asagiri-lite 0
   [ -n "$clidir" ] && build_deb asagiri 1
+  [ -n "$window" ] && build_deb_ui
 else
   echo "dpkg-deb not found: no .deb" >&2
 fi
 if command -v rpmbuild >/dev/null; then
   build_rpm asagiri-lite 0
   [ -n "$clidir" ] && build_rpm asagiri 1
+  [ -n "$window" ] && build_rpm_ui
 else
   echo "rpmbuild not found: no .rpm (apt install rpm)" >&2
 fi

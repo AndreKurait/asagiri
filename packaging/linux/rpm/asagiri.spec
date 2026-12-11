@@ -1,8 +1,8 @@
-# Asagiri on a Linux host as an RPM: `asagiri` (engine + docker CLI, Compose,
+# Asagiri on a Linux host as an RPM: `asagiri` (headless engine + docker CLI, Compose,
 # buildx) or `asagiri-lite` (engine only), chosen by packaging/linux/build.sh
 # through asagiri_name and with_cli. Static (musl) binaries: no runtime
-# dependencies, no debuginfo. With with_window, `asagiri` also carries the
-# window (asagiri built against GTK 3 and WebKitGTK 4.1) and recommends those.
+# dependencies, no debuginfo. The optional desktop window ships separately in
+# `asagiri-ui` (packaging/linux/rpm/asagiri-ui.spec).
 %global debug_package %{nil}
 %global __strip /bin/true
 %global __brp_mangle_shebangs %{nil}
@@ -29,29 +29,11 @@ Source6:        docker-compose
 Source7:        docker-buildx
 Source8:        docker-wrapper
 Conflicts:      asagiri-lite
-%if 0%{?with_window}
-Source9:        asagiri-window
-Source10:       asagiri.desktop
-Source11:       asagiri-app-icon.svg
-Source12:       asagiri-app-icon-16.png
-Source13:       asagiri-app-icon-32.png
-Source14:       asagiri-app-icon-64.png
-Source15:       asagiri-app-icon-128.png
-Source16:       asagiri-app-icon-256.png
-Source17:       asagiri-app-icon-512.png
-Source19:       dev.asagiri.Asagiri.metainfo.xml
-# Weak dependencies: dnf installs Recommends automatically on Fedora and
-# openSUSE desktops, while RHEL, Rocky Linux and AlmaLinux (where webkit2gtk4.1
-# lives in EPEL) and headless servers install the static engine and Docker CLI
-# cleanly without EPEL.
-Recommends:     gtk3
-Recommends:     webkit2gtk4.1
-# The window's setup checklist asks for the password through pkexec.
-Recommends:     polkit
-%endif
 %else
 Conflicts:      asagiri
 %endif
+Provides:       asagiri-engine = %{version}-%{release}
+Suggests:       asagiri-ui
 BuildArch:      %{asagiri_arch}
 # Static binaries: nothing to find by scanning them.
 AutoReq:        no
@@ -74,12 +56,10 @@ Asagiri runs containers on this machine's kernel and speaks the Docker API on
 than asagiri itself. Members of the asagiri group can run containers as root on
 this machine; treat it like the docker group.
 %if 0%{?with_cli}
-This package brings the docker CLI, Compose and buildx with it, as Asagiri.app
-does on the Mac: `docker run` works right after installing. A docker CLI from
-another package keeps precedence on PATH.
-%if 0%{?with_window}
-Asagiri's window is in the app menu, or: asagiri ui
-%endif
+This package is headless by default and brings the docker CLI, Compose and
+buildx with it, as Asagiri.app does on the Mac: `docker run` works right after
+installing. A docker CLI from another package keeps precedence on PATH. For
+the optional desktop window (`asagiri ui`), install `asagiri-ui`.
 %else
 Engine only: point any docker CLI at it with
   docker context create asagiri --docker host=unix:///run/asagiri/docker.sock
@@ -108,15 +88,6 @@ install -D -m 755 %{SOURCE5} %{buildroot}/usr/libexec/asagiri/bin/docker
 install -D -m 755 %{SOURCE8} %{buildroot}/usr/libexec/asagiri/docker
 install -D -m 755 %{SOURCE6} %{buildroot}/usr/libexec/asagiri/cli-plugins/docker-compose
 install -D -m 755 %{SOURCE7} %{buildroot}/usr/libexec/asagiri/cli-plugins/docker-buildx
-%endif
-%if 0%{?with_window}
-install -D -m 755 %{SOURCE9} %{buildroot}/usr/lib/asagiri/asagiri-window
-install -D -m 644 %{SOURCE10} %{buildroot}%{_datadir}/applications/asagiri.desktop
-install -D -m 644 %{SOURCE19} %{buildroot}%{_datadir}/metainfo/dev.asagiri.Asagiri.metainfo.xml
-install -D -m 644 %{SOURCE11} %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/asagiri.svg
-for s in 16 32 64 128 256 512; do
-  install -D -m 644 %{_sourcedir}/asagiri-app-icon-$s.png %{buildroot}%{_datadir}/icons/hicolor/${s}x${s}/apps/asagiri.png
-done
 %endif
 
 %pre
@@ -279,13 +250,6 @@ exit 0
 %dir /usr/libexec/asagiri/cli-plugins
 /usr/libexec/asagiri/cli-plugins/docker-compose
 /usr/libexec/asagiri/cli-plugins/docker-buildx
-%endif
-%if 0%{?with_window}
-%dir /usr/lib/asagiri
-/usr/lib/asagiri/asagiri-window
-%{_datadir}/applications/asagiri.desktop
-%{_datadir}/icons/hicolor/*/apps/asagiri.*
-%{_datadir}/metainfo/dev.asagiri.Asagiri.metainfo.xml
 %endif
 
 %changelog
