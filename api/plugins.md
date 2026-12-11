@@ -298,5 +298,19 @@ The primary threat in a desktop plugin ecosystem is **silent credential or local
    - Outbound `http.fetch` is HTTPS-only, allowlisted to declared `sites` (dynamic `$url_setting` entries may not declare a manifest `default`), IP-pinned per redirect hop via a custom resolver (blocking loopback, cloud metadata `169.254.169.254`, NAT64/6to4, reserved ranges, and private LAN on static sites), and strips hop-by-hop/`Host`/`Proxy-*` headers.
    - Local container access (`container.http`, `container.tcp`, `containers.act`) is scoped strictly to non-internal user containers' published TCP ports — never `asagiri-*` containers, never other plugins, never arbitrary host ports.
    - Containers given the Docker socket are refused all `/asagiri/plugins/*` routes and cannot send `X-Asagiri-Anyway` or forge Asagiri's per-boot `asagiri.plugin.token` check-exemption nonce; WSL callers are refused all mutating `/asagiri/plugins/*` routes.
-6. **Blast-radius isolation.** Wasmtime enforces memory, table-element, single-memory, epoch-timeout, and per-job host-call caps; container plugins run with `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 --cpus=1` and bounded stdio/writer queues. Stalled plugins are killed on deadline so a misbehaving plugin can never hang `docker start`, `docker pull`, or Asagiri's UI.
+6. **Blast-radius isolation.** Wasmtime enforces memory, table-element, single-memory, epoch-timeout, and per-job host-call caps; container plugins run with `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 --cpus=1` and bounded stdio/writer queues (Share provider container plugins that declare `[adds] share` and `[needs] containers = "connect"|"manage"` receive scoped bridge networking + `host.asagiri.internal` and `--pids-limit=128`; image scanner plugins declaring `[needs] images = "scan"` receive a scoped persistent cache volume at `/var/cache/asagiri-plugin`). Stalled plugins are killed on deadline so a misbehaving plugin can never hang `docker start`, `docker pull`, or Asagiri's UI.
+
+## 8. Share providers, grouped settings, and image scanning
+
+Plugins never ship HTML, CSS, or JavaScript. Asagiri draws every Share picker, live tunnel pill, and Settings pane natively from declarative manifest metadata and JSON job replies:
+
+- **`[adds] share`**: each entry may declare `protocols = ["http"]` (values: `http`, `https`, `tcp`, `udp`) and `options = ["kind", ...]` (setting keys Asagiri draws inline in the Share picker).
+- **`[account]`**: `{ service = "Cloudflare", secret = "token", check = true }` renders a native account status card and a `Check` action that invokes `{ kind: "settings.check" }`.
+- **`[[groups]]` & conditional settings**: settings may declare `group = "<group_id>"`, `style = "segmented"` (for `type = "choice"`), and `when = { key = "value" }` so dependent fields appear only when they apply.
+- **Share jobs & host ops**:
+  - Jobs: `settings.check`, `share.preview`, `share.open`, `share.close`, `share.list`.
+  - Host ops: `tunnel.start` (returns `host_port`, `local_url`, `target_addr`, `target_url`, and `state`), `tunnel.stop`, and `share.changed` (`{ id, state: "starting"|"live"|"down", why }`).
+  - Stale share records are pruned automatically when the target container stops or is removed.
+- **Image scanning (`[needs] images = "scan"`)**: grants `image.scan` and mounts a plugin-scoped persistent cache volume (`asagiri-plugin-cache-<id>:/var/cache/asagiri-plugin`) for vulnerability databases such as Trivy's.
+- **Catalogue install (`asagiri plugin install <name>`)**: when the argument is a valid plugin ID rather than a local path, Asagiri fetches the signed official directory (`runkiri.com/plugins/index.json` + `.sig`), verifies the root Ed25519 signature, downloads the `.kpkg`, verifies its SHA-256 and publisher signature, and runs the standard permission prompt before installing.
 

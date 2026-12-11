@@ -13,7 +13,7 @@ use super::{bundle, load_manifest, manifest};
 const USAGE: &str = "\
 usage: asagiri plugin ls                      installed plugins, their state and places
        asagiri plugin search [QUERY]          search the signed Asagiri Plugin Directory
-       asagiri plugin install PATH [--yes]    installs a plugin folder or .kpkg bundle
+       asagiri plugin install PATH|NAME [--yes]  installs from a folder, .kpkg, or the directory
        asagiri plugin rm NAME
        asagiri plugin on NAME | off NAME
        asagiri plugin show NAME               the manifest's places and permission lines
@@ -127,17 +127,37 @@ fn cmd_install(args: &[String]) -> i32 {
         }
     }
     let Some(raw_path) = path_arg else {
-        eprintln!("usage: asagiri plugin install PATH [--yes]");
+        eprintln!("usage: asagiri plugin install PATH|NAME [--yes]");
         return 2;
     };
+    let mut temp_bundle: Option<PathBuf> = None;
     let abs = match fs::canonicalize(raw_path) {
         Ok(p) => p,
+        Err(_) if manifest::valid_id(raw_path) => {
+            println!("Fetching {raw_path} from official directory...");
+            match bundle::download_catalog_bundle(raw_path) {
+                Ok(p) => {
+                    temp_bundle = Some(p.clone());
+                    p
+                }
+                Err(e) => {
+                    eprintln!("asagiri: {e}");
+                    return 1;
+                }
+            }
+        }
         Err(e) => {
             eprintln!("asagiri: can't find {raw_path}: {e}");
             return 1;
         }
     };
+    let cleanup = |tmp: &Option<PathBuf>| {
+        if let Some(p) = tmp {
+            let _ = fs::remove_file(p);
+        }
+    };
     if let Err(e) = client::check_alive() {
+        cleanup(&temp_bundle);
         eprintln!("asagiri: {e}");
         return 1;
     }
@@ -145,10 +165,12 @@ fn cmd_install(args: &[String]) -> i32 {
     let prompt_resp = match client::request("POST", "/asagiri/plugins/prompt", Some(&body)) {
         Ok(r) if r.ok() => r.json(),
         Ok(r) => {
+            cleanup(&temp_bundle);
             eprintln!("asagiri: {}", r.error());
             return 1;
         }
         Err(e) => {
+            cleanup(&temp_bundle);
             eprintln!("asagiri: {e}");
             return 1;
         }
@@ -192,7 +214,7 @@ fn cmd_install(args: &[String]) -> i32 {
         return 1;
     };
     let install_body = json!({ "path": abs.to_string_lossy(), "sha256": digest });
-    match client::request("POST", "/asagiri/plugins/install", Some(&install_body)) {
+    let rc = match client::request("POST", "/asagiri/plugins/install", Some(&install_body)) {
         Ok(r) if r.ok() => {
             let v = r.json();
             println!("Installed {}.", v["plugin"]["id"].as_str().unwrap_or(""));
@@ -206,7 +228,9 @@ fn cmd_install(args: &[String]) -> i32 {
             eprintln!("asagiri: {e}");
             1
         }
-    }
+    };
+    cleanup(&temp_bundle);
+    rc
 }
 
 fn cmd_simple_id(args: &[String], method: &str, suffix: &str) -> i32 {
