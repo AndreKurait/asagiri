@@ -138,15 +138,90 @@ fn status_of(e: Error) -> (u16, String) {
 /// Docker's API has nothing that changes the engine's own settings.
 const CONTAINER_MAY: &[(&str, &str)] = &[("POST", "/asagiri/wake")];
 
+/// Returns `true` if `id` resolves to an active or labeled Asagiri plugin container.
+/// Checked by both the in-memory registry and the immutable host-only `asagiri.plugin` label
+/// so renaming a container can never bypass isolation.
+fn is_protected_plugin_container(engine: &Engine, id: &str) -> bool {
+    let clean = id.trim();
+    !clean.is_empty()
+        && engine
+            .with(clean, |c| {
+                crate::plugins::runtime::is_plugin_container(&c.name)
+                    || c.spec.labels.get("asagiri.plugin").is_some()
+            })
+            .unwrap_or(false)
+}
+
+/// Returns `true` if a non-host caller (`Caller::Container` or `Caller::Wsl`) is trying
+/// to inspect, mutate, rename, export, commit, attach networks to, or join namespaces of
+/// a Asagiri plugin container. Runs before `ops::route` so no route can bypass it.
+fn targets_protected_plugin_container(req: &Request, engine: &Engine, m: &str, p: &str) -> bool {
+    if let Some(rest) = p.strip_prefix("/containers/") {
+        let (id, _) = rest.split_once('/').unwrap_or((rest, ""));
+        if !matches!(id, "" | "json" | "create" | "prune") && is_protected_plugin_container(engine, id) {
+            return true;
+        }
+    }
+    if let Some(rest) = p.strip_prefix("/asagiri/containers/") {
+        let (id, _) = rest.split_once('/').unwrap_or((rest, ""));
+        if !id.is_empty() && is_protected_plugin_container(engine, id) {
+            return true;
+        }
+    }
+    if m == "POST" && p == "/commit" {
+        if let Some(id) = req.query("container") {
+            if is_protected_plugin_container(engine, id) {
+                return true;
+            }
+        }
+    }
+    if m == "POST" && p.starts_with("/networks/") && (p.ends_with("/connect") || p.ends_with("/disconnect")) {
+        if let Ok(v) = serde_json::from_slice::<Value>(&req.body) {
+            if let Some(id) = v["Container"].as_str() {
+                if is_protected_plugin_container(engine, id) {
+                    return true;
+                }
+            }
+        }
+    }
+    if m == "POST" && p == "/containers/create" {
+        if let Ok(v) = serde_json::from_slice::<Value>(&req.body) {
+            let hc = &v["HostConfig"];
+            for field in ["PidMode", "NetworkMode", "IpcMode", "UTSMode"] {
+                if let Some(target) = hc[field].as_str().and_then(|s| s.strip_prefix("container:")) {
+                    if is_protected_plugin_container(engine, target) {
+                        return true;
+                    }
+                }
+            }
+            if let Some(arr) = hc["VolumesFrom"].as_array() {
+                for item in arr.iter().filter_map(Value::as_str) {
+                    let target = item.split(':').next().unwrap_or(item);
+                    if is_protected_plugin_container(engine, target) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Whether a container's connection may make this request.
 fn container_may(method: &str, path: &str) -> bool {
+    if path == "/asagiri/plugins" || path.starts_with("/asagiri/plugins/") {
+        return false;
+    }
     let asagiri = path == "/asagiri" || path.starts_with("/asagiri/");
     !asagiri || matches!(method, "GET" | "HEAD") || CONTAINER_MAY.contains(&(method, path))
 }
 
 /// Whether an integrated WSL distro (`Caller::Wsl`) may make this request.
-/// Refuses host-level engine administration and store-migration endpoints.
+/// Refuses host-level engine administration, store-migration, and mutating plugin endpoints.
 fn wsl_may(method: &str, path: &str) -> bool {
+    if (path == "/asagiri/plugins" || path.starts_with("/asagiri/plugins/")) && !matches!(method, "GET" | "HEAD") {
+        return false;
+    }
     !matches!(
         (method, path),
         ("POST", "/asagiri/storage" | "/asagiri/storage/check" | "/asagiri/storage/reset" | "/asagiri/storage/retry")
@@ -189,8 +264,18 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         super::storage::refuse_while_moving(w)?;
         return Ok(Next::Close);
     }
+    // Enforce plugin container isolation before ops::route and all other routes so
+    // non-host callers can never rename, export, commit, attach networks to, exec into,
+    // or join namespaces of a Asagiri plugin container.
+    if !matches!(caller, Caller::Host) && targets_protected_plugin_container(req, engine, m, p) {
+        http::error(w, 403, "plugin containers cannot be accessed from containers or WSL")?;
+        return Ok(Next::KeepAlive);
+    }
     if let Some(done) = super::ops::route(req, engine, caller, w) {
         return done;
+    }
+    if let Some(done) = crate::plugins::api::route(req, engine, w) {
+        return done.map(|keep| if keep { Next::KeepAlive } else { Next::Close });
     }
     match (m, p) {
         ("GET" | "HEAD", "/_ping") => {
@@ -335,7 +420,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         ("POST", "/asagiri/win-ports") => return reply(w, sync_win_ports(req, engine), 200),
         ("GET", "/images/json") => return reply(w, images(req, engine), 200),
         ("POST", "/images/create") if req.query("fromSrc").is_some_and(|s| !s.is_empty()) => return image_import(req, engine, w, r),
-        ("POST", "/images/create") => return pull(req, engine, w),
+        ("POST", "/images/create") => return pull(req, engine, caller, w),
         ("POST", "/images/load") => return image_load(req, engine, w, r),
         ("GET", "/images/get") => {
             let names: Vec<String> = req.queries("names").map(str::to_owned).collect();
@@ -376,6 +461,12 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             }
         } else if let Some(name) = rest.strip_suffix("/tag") {
             if m == "POST" {
+                if !matches!(caller, Caller::Host)
+                    && req.query("repo").is_some_and(|r| r == "asagiri-plugin" || r.starts_with("asagiri-plugin/"))
+                {
+                    http::error(w, 403, "cannot tag images into reserved asagiri-plugin/ namespace")?;
+                    return Ok(Next::KeepAlive);
+                }
                 return reply(w, image_tag(req, engine, name).map(|()| Value::Null), 201);
             }
         } else if m == "DELETE" {
@@ -384,6 +475,16 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
     }
     if let Some(rest) = p.strip_prefix("/containers/") {
         let (id, action) = rest.split_once('/').unwrap_or((rest, ""));
+        // H2: non-host callers (containers with the Docker socket, WSL) can never inspect,
+        // exec, attach, logs, kill, archive, or remove Asagiri's active plugin containers.
+        if !matches!(caller, Caller::Host)
+            && engine
+                .with(id, |c| crate::plugins::runtime::is_plugin_container(&c.name))
+                .unwrap_or(false)
+        {
+            http::error(w, 403, "plugin containers cannot be accessed from containers or WSL")?;
+            return Ok(Next::KeepAlive);
+        }
         match (m, action) {
             ("GET", "json") => return reply(w, container_inspect(engine, id), 200),
             ("POST", "start") => {
@@ -397,6 +498,20 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
                     }
                     Err(e) => return reply(w, Err(e), 204),
                     _ => {}
+                }
+                let allow_anyway = req.header("x-asagiri-anyway").is_some() && matches!(caller, Caller::Host);
+                if !allow_anyway {
+                    if let Ok((img, is_plugin)) = engine.with(id, |c| {
+                        (c.spec.image.clone(), crate::plugins::runtime::is_plugin_container(&c.name))
+                    }) {
+                        if !is_plugin {
+                            let checks = engine.plugins.run_checks("before-run", &img);
+                            if let Some(b) = checks.iter().find(|c| c.answer == "block") {
+                                http::error(w, 403, &format!("{} blocked starting {}: {}", b.plugin_name, img, b.reason))?;
+                                return Ok(Next::KeepAlive);
+                            }
+                        }
+                    }
                 }
                 let started = super::builder::start(engine, id).unwrap_or_else(|| engine.start(id));
                 return reply(w, started.map(|()| Value::Null), 204);
@@ -414,6 +529,20 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
                 };
             }
             ("POST", "restart") => {
+                let allow_anyway = req.header("x-asagiri-anyway").is_some() && matches!(caller, Caller::Host);
+                if !allow_anyway {
+                    if let Ok((img, is_plugin)) = engine.with(id, |c| {
+                        (c.spec.image.clone(), crate::plugins::runtime::is_plugin_container(&c.name))
+                    }) {
+                        if !is_plugin {
+                            let checks = engine.plugins.run_checks("before-run", &img);
+                            if let Some(b) = checks.iter().find(|c| c.answer == "block") {
+                                http::error(w, 403, &format!("{} blocked restarting {}: {}", b.plugin_name, img, b.reason))?;
+                                return Ok(Next::KeepAlive);
+                            }
+                        }
+                    }
+                }
                 let t = stop_timeout(req, engine, id);
                 let r = engine.stop(id, t).and_then(|_| {
                     // Wait for the exit to be recorded before starting again.
@@ -777,16 +906,19 @@ fn is_image_reserved_label(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower == "dev.asagiri"
         || lower.starts_with("dev.asagiri.")
+        || lower == "asagiri.plugin"
+        || lower.starts_with("asagiri.plugin.")
         || lower == "com.docker.compose"
         || lower.starts_with("com.docker.compose.")
 }
 
 fn is_host_only_control_label(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
-    matches!(lower.as_str(), "dev.asagiri.k8s" | "dev.asagiri.machine" | "dev.asagiri.builder")
+    matches!(lower.as_str(), "dev.asagiri.k8s" | "dev.asagiri.machine" | "dev.asagiri.builder" | "asagiri.plugin")
         || lower.starts_with("dev.asagiri.k8s.")
         || lower.starts_with("dev.asagiri.machine.")
         || lower.starts_with("dev.asagiri.builder.")
+        || lower.starts_with("asagiri.plugin.")
 }
 
 fn sanitize_request_labels(body_labels: &Value, caller: &Caller) -> Value {
@@ -993,8 +1125,15 @@ fn image_tag(req: &Request, engine: &Engine, source: &str) -> Result<(), Error> 
         return Err(Error::BadRequest("repository name must have at least one component".into()));
     }
     let tag = req.query("tag").filter(|t| !t.is_empty()).unwrap_or("latest");
+    if tag.contains('@') || repo.contains('@') {
+        return Err(Error::BadRequest("image tag cannot contain '@'".into()));
+    }
     let full = format!("{repo}:{tag}");
-    let name = Reference::parse(&full).map(|r| r.short()).map_err(|e| Error::BadRequest(format!("invalid reference format: {e}")))?;
+    let parsed = Reference::parse(&full).map_err(|e| Error::BadRequest(format!("invalid reference format: {e}")))?;
+    let name = parsed.short();
+    if name.starts_with("sha256:") || name.contains('@') || name == "asagiri-plugin" || name.starts_with("asagiri-plugin/") {
+        return Err(Error::BadRequest(format!("cannot tag image into reserved reference `{name}`")));
+    }
     engine.store.put_image(i.tagged(name.clone()))?;
     engine.prune_layers();
     engine.emit_image("tag", &i.config_digest, &name);
@@ -1706,7 +1845,7 @@ fn push(req: &Request, engine: &Engine, name: &str, w: &mut UnixStream) -> io::R
 /// pull of the same image already under way is followed rather than
 /// started again, and one whose every client hangs up stops
 /// (super::pulls).
-fn pull(req: &Request, engine: &Engine, w: &mut UnixStream) -> io::Result<Next> {
+fn pull(req: &Request, engine: &Engine, caller: &Caller, w: &mut UnixStream) -> io::Result<Next> {
     let from = req.query("fromImage").unwrap_or_default();
     let tag = req.query("tag").unwrap_or_default();
     let name = match tag {
@@ -1721,6 +1860,14 @@ fn pull(req: &Request, engine: &Engine, w: &mut UnixStream) -> io::Result<Next> 
             return Ok(Next::KeepAlive);
         }
     };
+    let allow_anyway = req.header("x-asagiri-anyway").is_some() && matches!(caller, Caller::Host);
+    if !allow_anyway {
+        let checks = engine.plugins.run_checks("before-pull", &reference.short());
+        if let Some(b) = checks.iter().find(|c| c.answer == "block") {
+            http::error(w, 403, &format!("{} blocked pulling {}: {}", b.plugin_name, reference.short(), b.reason))?;
+            return Ok(Next::KeepAlive);
+        }
+    }
     http::begin_stream(w, 200, "application/json")?;
     let key = super::pulls::key(&reference.short(), req.query("platform").unwrap_or_default(), req.header("x-registry-auth").unwrap_or_default());
     let (follower, lead) = super::pulls::join(&key);
@@ -11716,5 +11863,33 @@ mod ps_port_filter_tests {
 
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn boundary1_and_5_caller_and_label_isolation_for_plugins() {
+        // Containers with the Docker socket can NEVER read or mutate /asagiri/plugins/*
+        for method in ["GET", "HEAD", "POST", "PUT", "DELETE"] {
+            for path in [
+                "/asagiri/plugins",
+                "/asagiri/plugins/install",
+                "/asagiri/plugins/prompt",
+                "/asagiri/plugins/acme/settings",
+                "/asagiri/plugins/acme/job",
+            ] {
+                assert!(!container_may(method, path), "container_may({method}, {path}) must be false");
+            }
+        }
+        // Integrated WSL distros may read GET/HEAD but never mutate /asagiri/plugins/*
+        assert!(wsl_may("GET", "/asagiri/plugins"));
+        for method in ["POST", "PUT", "DELETE"] {
+            for path in ["/asagiri/plugins/install", "/asagiri/plugins/acme/settings", "/asagiri/plugins/acme"] {
+                assert!(!wsl_may(method, path), "wsl_may({method}, {path}) must be false");
+            }
+        }
+        // Container images and untrusted callers cannot spoof asagiri.plugin* control labels
+        for label in ["asagiri.plugin", "asagiri.plugin.id", "asagiri.plugin.token"] {
+            assert!(is_image_reserved_label(label), "{label} must be image-reserved");
+            assert!(is_host_only_control_label(label), "{label} must be host-only control label");
+        }
     }
 }
