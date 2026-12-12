@@ -581,7 +581,8 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         Some(Command::Setup(rest)) => setup_win::run(rest),
         #[cfg(any(unix, windows))]
-        Some(Command::Share(rest)) => share::run(rest),
+        // A plugin's way to share (`asagiri share web --FLAG`), or Asagiri Share.
+        Some(Command::Share(rest)) => plugins::share_cli::run_if_plugin(rest).unwrap_or_else(|| share::run(rest).map(|()| plugins::share_cli::help(rest))),
         #[cfg(unix)]
         Some(Command::Start(rest)) => {
             if !rest.is_empty() {
