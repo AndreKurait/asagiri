@@ -457,6 +457,9 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     }
     // A Kubernetes node the engine restarted gets its kubectl context.
     crate::k8s::sync_at_start();
+    // Log the daemon's proxy.json path and active proxy (and any problems in it)
+    // so `systemctl restart asagiri` / `journalctl -u asagiri` shows what is in use.
+    proxy::log_startup();
     // Asagiri Dev leaves *.asagiri.local and ports 80 and 443 to the installed
     // Asagiri, unless given ports of its own (Settings → Domains, or
     // ASAGIRI_HTTP_PORT and ASAGIRI_HTTPS_PORT).
