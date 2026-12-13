@@ -577,7 +577,7 @@ fn resolve_agent_binary(
 
 /// The agent on a Linux host: `ASAGIRI_AGENT`, else `asagiri-init` beside `asagiri`.
 #[cfg(target_os = "linux")]
-fn agent_binary() -> PathBuf {
+pub(crate) fn agent_binary() -> PathBuf {
     resolve_agent_binary(
         std::env::var_os("ASAGIRI_AGENT").as_deref(),
         std::env::current_exe().ok().as_deref(),

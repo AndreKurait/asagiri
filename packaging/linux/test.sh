@@ -160,9 +160,40 @@ test_ui_package() {
   [ $code -ne 0 ] && sed 's/^/         /' "$tmp/rpm-ui-test.log" | tail -5
 }
 
+test_appimage() {
+  local appimage zsync appname clicheck=""
+  for appimage in "$out"/Asagiri-*.AppImage; do break; done
+  zsync="${appimage}.zsync"
+  appname=$(basename "$appimage")
+  echo "== AppImage ($appname)"
+  check ".zsync exists next to $appname" "test -x '$appimage' && test -s '$zsync'"
+  [ -n "${clidir:-}" ] && clicheck="test -x squashfs-root/usr/libexec/asagiri/bin/docker && test -x squashfs-root/usr/libexec/asagiri/docker && test -x squashfs-root/usr/libexec/asagiri/cli-plugins/docker-compose && test -x squashfs-root/usr/libexec/asagiri/cli-plugins/docker-buildx || exit 6"
+  $docker run --rm -v "$out:/pkg:ro" ubuntu:24.04 bash -c "
+    set -e
+    arch=\$(uname -m)
+    case '/pkg/$appname' in
+      *-\$arch.AppImage) ;;
+      *) echo APPIMAGE-SKIP; exit 0 ;;
+    esac
+    '/pkg/$appname' --appimage-updateinformation | grep -q '^gh-releases-zsync|libracoder|asagiri|latest|Asagiri-\*-'\"\$arch\"'\.AppImage\.zsync\$' || exit 2
+    APPIMAGE_EXTRACT_AND_RUN=1 '/pkg/$appname' --version | grep -qi asagiri || exit 3
+    mkdir -p /tmp/app && cd /tmp/app && '/pkg/$appname' --appimage-extract >/dev/null || exit 4
+    test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/asagiri && test -x squashfs-root/usr/bin/asagiri-init && test -x squashfs-root/usr/bin/asagiri-window || exit 5
+    test -L squashfs-root/usr/bin/asagiri-forge || test -x squashfs-root/usr/bin/asagiri-forge || exit 5
+    test -L squashfs-root/usr/bin/kfg && test -f squashfs-root/asagiri.desktop && test -f squashfs-root/asagiri.svg && test -L squashfs-root/.DirIcon || exit 5
+    test -f squashfs-root/usr/share/metainfo/dev.asagiri.Asagiri.metainfo.xml && test -f squashfs-root/usr/share/doc/asagiri/LICENSE && test -f squashfs-root/usr/share/doc/asagiri/NOTICE || exit 5
+    grep -q '^X-AppImage-UpdateInformation=gh-releases-zsync|libracoder|asagiri|latest|Asagiri-\*-'\"\$arch\"'\.AppImage\.zsync\$' squashfs-root/asagiri.desktop || exit 5
+    $clicheck
+    echo APPIMAGE-OK" >"$tmp/appimage-test.log" 2>&1
+  local code=$?
+  check "AppImage extracts, reports zsync info, runs --version (exit $code)" "test $code -eq 0 && grep -qE 'APPIMAGE-(OK|SKIP)' '$tmp/appimage-test.log'"
+  [ $code -ne 0 ] && sed 's/^/         /' "$tmp/appimage-test.log" | tail -10
+}
+
 test_package asagiri-lite 0
 ls "$out"/asagiri_*.deb >/dev/null 2>&1 && test_package asagiri 1
 ls "$out"/asagiri-ui_*.deb >/dev/null 2>&1 && test_ui_package
+ls "$out"/Asagiri-*.AppImage >/dev/null 2>&1 && test_appimage
 echo
 echo "== $fail failed"
 exit $fail
