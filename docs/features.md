@@ -20,9 +20,14 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   `--pids-limit`, `--shm-size`; Docker's default capabilities and a default
   seccomp filter; `--cap-add`/`--cap-drop`, `--privileged`, `--read-only`,
   `--security-opt seccomp=unconfined` or `seccomp=<profile.json>`, and
-  `no-new-privileges`. Even privileged and unconfined containers, and those
-  with their own profile, keep the host boundary: no vsock sockets (the way
-  to the Mac) and no io_uring
+  `no-new-privileges`. An explicit `seccomp=unconfined` request skips the
+  default container profile. Privileged containers and containers with a
+  custom profile also retain Asagiri's boundary filter, which blocks
+  `io_uring` and vsock sockets even in unconfined containers. On native
+  Linux, workloads use the host kernel and can also inherit restrictions
+  from the agent's launch environment, such as an enclosing seccomp filter.
+  The host kernel's `kernel.io_uring_disabled` setting is a separate
+  restriction. Container security options leave these restrictions in place.
 - **Networking**: a default bridge, user networks with DNS by name and
   alias, `network connect`/`disconnect`, `--network host|none`, `-p`/`-P`
   (TCP and UDP) on Linux and Mac interfaces (`-p 127.0.0.1:8080:80`
