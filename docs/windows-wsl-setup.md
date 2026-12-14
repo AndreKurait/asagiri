@@ -52,8 +52,13 @@ by the 3 GiB disk guard. Windows job 133110090370 then passed native compilation
 cases and release packaging. The Linux job found a collision between parallel
 archive tests' timestamp-based temporary paths; those paths now include an
 atomic sequence number. The complete platform run must pass before merge.
-Enabling features and completing a real Windows 10 reboot have not been
-exercised on this Mac.
+A [native Windows setup run](https://github.com/AndreKurait/asagiri/actions/runs/44949456030)
+started with both prerequisites enabled. The published setup helper exited
+successfully, and the run imported a WSL distribution and launched Asagiri.
+To verify recovery from the original failure in [issue #143](https://github.com/AndreKurait/asagiri/issues/143),
+start with Virtual Machine Platform enabled and the WSL optional component
+disabled. Run setup, reboot when prompted, and verify that both features are
+enabled and that WSL import and first launch succeed after reboot.
 
 ## PowerShell shows different images from the dashboard
 
