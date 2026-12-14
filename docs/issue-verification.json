@@ -2494,7 +2494,7 @@
         "guest/kernel/build.sh",
         "tests/native-window-regressions.md"
       ],
-      "remaining": "The report concerns macOS 14 Rosetta requiring the ARM vDSO DT_HASH table, distinct from the earlier auxiliary-vector fix. The proposed dual hash-table kernel change has not been implemented or tested on that OS/Rosetta version; current cross-architecture checks do not prove it.",
+      "remaining": "The ARM64 kernel recipe includes the dual-hash vDSO patch, and its build checks require both DT_HASH and DT_GNU_HASH. Rosetta startup on Apple silicon macOS 14.6 remains unverified; current cross-architecture checks do not establish that OS-specific result.",
       "issue": 344,
       "title": "macOS 14 (Apple silicon): every linux/amd64 container aborts with Rosetta \"Failed to find vdso DT_HASH\"",
       "body_sha256": "31c8d214b105b4713c46583655be0852e73104bf15dcefbb0eeb6793bf64c5a5",
