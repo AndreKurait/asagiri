@@ -68,7 +68,7 @@ Use a disposable Windows account or VM; do not alter a real user's setup.
 The `incomplete_setup_resumes_from_persisted_state` unit test checks these
 decisions without running WSL. Native WSL recovery remains a separate check.
 
-## Windows: restore the daemon without undoing Stop (#61, #93)
+## Windows: restore the daemon without undoing Stop (#61, #93, #188)
 
 Use a disposable Windows host and Asagiri distribution. These native checks
 remain unverified by the pure state and concurrency tests.
@@ -96,6 +96,17 @@ remain unverified by the pure state and concurrency tests.
    Confirm registration returns and the saved Docker/Asagiri build choice
    is preserved. Repeat while stopped: registration must wait for Start.
    Record any Buildx or daemon error instead of treating it as success.
+8. On a Windows desktop, enable launch at sign-in and verify the Asagiri
+   entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` includes
+   `--background`. Press Stop, confirm `AsagiriStopped: true` in `/info`, and
+   reboot and sign in. Before opening the dashboard, confirm the launcher ran
+   and the Docker API answers with `AsagiriStopped: true`. Confirm a container
+   cannot start, then open the dashboard and verify it still shows Stopped.
+   Press Start in the dashboard and confirm the same container can now run.
+9. Press Stop again and put the Windows host into sleep. After resuming,
+   confirm the Docker API answers, `AsagiriStopped` remains true, and a
+   container cannot start until Start. Record the Windows build, sleep mode,
+   Asagiri source revision, and observed results for both native scenarios.
 
 The `daemon_start` unit tests cover the process-availability/wake boundary,
 overlapping startup calls, a Stop during recovery, failed attempts, and a
@@ -159,3 +170,24 @@ tests establish two setup failure cases, not the cause on that machine.
    `asagiri` context before starting the UI. Confirm `docker context show`
    still names the second engine, plain `docker volume ls` includes its
    volume, and `docker --context asagiri volume ls` omits it.
+
+## Windows 10: setup window after switching apps (Kiri #424, Asagiri #206)
+
+On a disposable Windows 10 x64 desktop, install the Asagiri MSI and launch
+it from Start with a fresh profile. Click Install in setup, switch to another
+app with Alt+Tab, then switch back. Record the exact setup step and window
+bounds before and after the switch. Confirm the full setup page is visible,
+responds to input, and moves when dragged by its native title bar. If it
+fails, retain the Windows build, WebView2 version, MSI SHA-256, source
+revision, setup state, window bounds and screenshot, startup logs, and
+WebView2 navigation or renderer diagnostics available at the failure.
+
+The #206 comment records that [run 45241977232](https://github.com/AndreKurait/asagiri/actions/runs/45241977232)
+used the published dev.212 MSI on hosted Windows Server x64 (SHA-256
+`f3dc09608a49494288b9dc6dd787d460aa095d862eff0e6b5dbfac3ad494cbc0`).
+Alt+Tab preserved the visible WebView and bounds `(51,38)–(972,729)`,
+and dragging moved the intact window to `(105,72)–(1026,763)`.
+The workflow run succeeded at `c19ceb508c260feb87f004b73cd4f76a0a937410`.
+That workflow revision does not establish the published MSI's build source.
+The recorded results cover Windows Server x64. Windows 10 remains open.
+
