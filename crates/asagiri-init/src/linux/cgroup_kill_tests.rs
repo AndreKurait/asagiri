@@ -296,22 +296,18 @@ mod live {
     }
 
     #[test]
-    fn modern_kernel_kill_empties_nested_groups_and_preserves_an_outside_child() {
+    fn ordinary_kill_empties_nested_groups_and_preserves_an_outside_child() {
         let Some(mut f) = Cgroups::new() else { return };
         let group = f.group("target");
-        if !group.join("cgroup.kill").exists() {
-            assert!(std::env::var_os("ASAGIRI_REQUIRE_CGROUP_KILL_TEST").is_none(),
-                "required modern cgroup.kill control is missing");
-            f.finish();
-            return;
-        }
         let inner = f.group("target/inner");
         let deepest = f.group("target/inner/deepest");
         let outside = f.outside();
         let victims = [f.spawn(&group), f.spawn(&inner), f.spawn(&deepest)];
         kill(&group).unwrap();
         for index in victims { f.children[index].killed(); }
-        assert!(!Group::open(&group).unwrap().event("populated").unwrap());
+        let group = Group::open(&group).unwrap();
+        assert!(!group.event("populated").unwrap());
+        assert_eq!(group.read(c"cgroup.freeze").unwrap().trim(), "0");
         f.children[outside].alive();
         f.finish();
     }
