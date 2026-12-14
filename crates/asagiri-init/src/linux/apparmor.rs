@@ -65,6 +65,18 @@ fn open_proc_attr(rel: &str) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd as RawFd) })
 }
 
+/// Whether `profile` should switch immediately via `changeprofile` while the
+/// container init process is still root instead of deferring to `execve`.
+/// For Asagiri's built-in `asagiri-default` with a non-root user, switching before
+/// `setuid` avoids kernels with `kernel.apparmor_restrict_unprivileged_unconfined=1`
+/// (Ubuntu 24.04+/26.04) converting the deferred `exec` transition into the
+/// stacked label `asagiri-default//&unconfined` (#1410). Custom user profiles stay
+/// deferred (`exec`) so restrictive profiles that deny `setuid`/`setgid` still
+/// initialize cleanly.
+pub fn apply_immediately(profile: &str, uid: libc::uid_t) -> bool {
+    profile == "asagiri-default" && uid != 0
+}
+
 /// The request for `profile`: which attribute file, and what to write.
 /// `now`: switch at once (for the agent's own init, which never calls
 /// `execve`); otherwise at the next `execve`.
@@ -112,5 +124,13 @@ mod tests {
     fn a_start_switches_at_exec_and_the_init_at_once() {
         assert_eq!(request("asagiri-default", false), ("exec", "exec asagiri-default".to_owned()));
         assert_eq!(request("asagiri-default", true), ("current", "changeprofile asagiri-default".to_owned()));
+    }
+
+    #[test]
+    fn non_root_asagiri_default_switches_before_setuid_while_custom_profiles_stay_deferred() {
+        assert!(!apply_immediately("asagiri-default", 0));
+        assert!(apply_immediately("asagiri-default", 1000));
+        assert!(!apply_immediately("custom-profile", 0));
+        assert!(!apply_immediately("custom-profile", 1000));
     }
 }
