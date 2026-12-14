@@ -190,4 +190,3 @@ and dragging moved the intact window to `(105,72)–(1026,763)`.
 The workflow run succeeded at `c19ceb508c260feb87f004b73cd4f76a0a937410`.
 That workflow revision does not establish the published MSI's build source.
 The recorded results cover Windows Server x64. Windows 10 remains open.
-
