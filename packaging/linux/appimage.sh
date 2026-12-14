@@ -64,13 +64,19 @@ fi
 
 install -m 755 "$here/AppRun" "$app/AppRun"
 
-# The launcher runs `asagiri` (AppRun) and picks up the bundled SVG icon.
+# The launcher runs `asagiri` (AppRun) and picks up the bundled PNG and hicolor icons.
 update="gh-releases-zsync|libracoder|asagiri|latest|Asagiri-*-$arch.AppImage.zsync"
 sed -e 's|^Exec=.*|Exec=asagiri|' -e 's|^Icon=.*|Icon=asagiri|' "$root/contrib/linux/asagiri.desktop" > "$app/asagiri.desktop"
 printf 'X-AppImage-Name=Asagiri\nX-AppImage-Version=%s\nX-AppImage-Arch=%s\nX-AppImage-UpdateInformation=%s\n' "$version" "$arch" "$update" >> "$app/asagiri.desktop"
+install -D -m 644 "$app/asagiri.desktop" "$app/usr/share/applications/asagiri.desktop"
 
-install -m 644 "$root/brand/icon/asagiri-app-icon.svg" "$app/asagiri.svg"
-ln -sf asagiri.svg "$app/.DirIcon"
+# AppImage Type 2 expects a 256x256 PNG at .DirIcon; hicolor carries every size.
+install -m 644 "$root/brand/icon/png/asagiri-app-icon-256.png" "$app/asagiri.png"
+ln -sf asagiri.png "$app/.DirIcon"
+for s in 16 32 64 128 256 512; do
+  install -D -m 644 "$root/brand/icon/png/asagiri-app-icon-$s.png" "$app/usr/share/icons/hicolor/${s}x${s}/apps/asagiri.png"
+done
+install -D -m 644 "$root/brand/icon/asagiri-app-icon.svg" "$app/usr/share/icons/hicolor/scalable/apps/asagiri.svg"
 
 mkdir -p "$app/usr/share/metainfo" "$app/usr/share/doc/asagiri"
 sed -e "s/@VERSION@/$version/" -e "s/@DATE@/$(date -u +%Y-%m-%d)/" "$root/contrib/linux/dev.asagiri.Asagiri.metainfo.xml" > "$app/usr/share/metainfo/dev.asagiri.Asagiri.metainfo.xml"

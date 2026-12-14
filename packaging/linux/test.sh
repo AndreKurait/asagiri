@@ -180,7 +180,10 @@ test_appimage() {
     mkdir -p /tmp/app && cd /tmp/app && '/pkg/$appname' --appimage-extract >/dev/null || exit 4
     test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/asagiri && test -x squashfs-root/usr/bin/asagiri-init && test -x squashfs-root/usr/bin/asagiri-window || exit 5
     test -L squashfs-root/usr/bin/asagiri-forge || test -x squashfs-root/usr/bin/asagiri-forge || exit 5
-    test -L squashfs-root/usr/bin/kfg && test -f squashfs-root/asagiri.desktop && test -f squashfs-root/asagiri.svg && test -L squashfs-root/.DirIcon || exit 5
+    test -L squashfs-root/usr/bin/kfg && test -f squashfs-root/asagiri.desktop && test -f squashfs-root/usr/share/applications/asagiri.desktop || exit 5
+    test -f squashfs-root/asagiri.png && readlink squashfs-root/.DirIcon | grep -qx asagiri.png && test -f squashfs-root/.DirIcon || exit 5
+    for s in 16 32 64 128 256 512; do test -f squashfs-root/usr/share/icons/hicolor/\${s}x\${s}/apps/asagiri.png || exit 5; done
+    test -f squashfs-root/usr/share/icons/hicolor/scalable/apps/asagiri.svg || exit 5
     test -f squashfs-root/usr/share/metainfo/dev.asagiri.Asagiri.metainfo.xml && test -f squashfs-root/usr/share/doc/asagiri/LICENSE && test -f squashfs-root/usr/share/doc/asagiri/NOTICE || exit 5
     grep -q '^X-AppImage-UpdateInformation=gh-releases-zsync|libracoder|asagiri|latest|Asagiri-\*-'\"\$arch\"'\.AppImage\.zsync\$' squashfs-root/asagiri.desktop || exit 5
     $clicheck
