@@ -98,9 +98,10 @@ variants share the same tag. The tag identifies the selected image. Buildx
 The local mirror serves locally created names. For a tag pulled from a
 registry, BuildKit resolves that registry's current platform information;
 Asagiri's cached single-platform image is not substituted for the registry's
-complete manifest. Digest requests match the manifest bytes the mirror
-actually serves, which can differ from the original registry manifest.
-Keep this distinction in mind when diagnosing an offline `FROM` failure.
+complete manifest. For a digest-pinned `FROM`, the mirror can serve a
+cached registry manifest or index from its original bytes when the repository
+owns the digest and the bytes match it. Locally created images use the digest
+of the manifest Asagiri generates.
 
 ## Verification
 
