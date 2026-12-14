@@ -7,7 +7,8 @@
 
 use std::io;
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
@@ -27,21 +28,39 @@ use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 #[derive(Debug)]
 pub struct Pipe {
-    h: HANDLE,
+    state: Arc<PipeHandle>,
+    handoff: bool,
     /// The server's end (disconnected when dropped), not a client's.
     server: bool,
+}
+
+/// The watcher holds this separately from the worker's Pipe, so it can
+/// close the handle even if the worker is concurrently dropping its Pipe.
+#[derive(Debug)]
+pub(crate) struct PipeHandle {
+    handle: RwLock<Option<HANDLE>>,
+    submission: Mutex<()>,
+    aborted: AtomicBool,
 }
 
 // SAFETY: a pipe handle may be used from any thread; each overlapped call
 // below has its own OVERLAPPED and event, so a read and a write can run at
 // once.
-unsafe impl Send for Pipe {}
-unsafe impl Sync for Pipe {}
+unsafe impl Send for PipeHandle {}
+unsafe impl Sync for PipeHandle {}
 
 impl Pipe {
     /// A new instance of `name`. `first` fails if another process already
     /// serves it (another asagiri-win).
     pub fn create(name: &str, first: bool) -> io::Result<Pipe> {
+        Self::create_instance(name, first, false)
+    }
+
+    pub(crate) fn create_handoff(name: &str, first: bool) -> io::Result<Pipe> {
+        Self::create_instance(name, first, true)
+    }
+
+    fn create_instance(name: &str, first: bool, handoff: bool) -> io::Result<Pipe> {
         let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let open = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
         let mode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
@@ -69,7 +88,7 @@ impl Pipe {
             }
             return Err(e);
         }
-        Ok(Pipe { h, server: true })
+        Ok(Pipe::new(h, true, handoff))
     }
 
     /// A client connection to `name`, waiting while every instance is busy.
@@ -97,7 +116,7 @@ impl Pipe {
                 let mode = PIPE_READMODE_MESSAGE;
                 // SAFETY: our new handle and a valid mode.
                 unsafe { SetNamedPipeHandleState(h, &mode, ptr::null(), ptr::null()) };
-                return Ok(Pipe { h, server: false });
+                return Ok(Pipe::new(h, false, false));
             }
             // SAFETY: reads this thread's last error.
             if unsafe { GetLastError() } != ERROR_PIPE_BUSY {
@@ -113,23 +132,54 @@ impl Pipe {
         Err(io::Error::new(io::ErrorKind::TimedOut, format!("{name} stays busy")))
     }
 
+    fn new(h: HANDLE, server: bool, handoff: bool) -> Self {
+        let state = PipeHandle { handle: RwLock::new(Some(h)), submission: Mutex::new(()), aborted: AtomicBool::new(false) };
+        Self { state: Arc::new(state), server, handoff }
+    }
+
+    pub(crate) fn handoff_handle(&self) -> Arc<PipeHandle> {
+        assert!(self.handoff);
+        self.state.clone()
+    }
+
+    pub(crate) fn is_aborted(&self) -> bool {
+        self.state.aborted.load(Ordering::Acquire)
+    }
+
+    fn io(&self, timeout: Option<std::time::Duration>, call: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32) -> io::Result<u32> {
+        let handle = self.state.handle.read().unwrap();
+        let submission = self.state.submission.lock().unwrap();
+        let h = handle.filter(|_| !self.is_aborted()).ok_or_else(|| io::Error::from_raw_os_error(ERROR_OPERATION_ABORTED as i32))?;
+        overlapped_within(h, timeout, move |ov| {
+            let ok = call(h, ov) != 0;
+            let error = if ok { 0 } else { unsafe { GetLastError() } };
+            drop(submission);
+            (ok, error)
+        })
+    }
+
     /// Ends whatever read or write is waiting on this pipe, from any thread.
     pub fn cancel(&self) {
-        // SAFETY: our handle; cancelling nothing is harmless.
-        unsafe { CancelIoEx(self.h, ptr::null()) };
+        if let Some(h) = *self.state.handle.read().unwrap() {
+            unsafe { CancelIoEx(h, ptr::null()) };
+        }
     }
 
     /// Whether the client is still connected, without reading.
     pub fn alive(&self) -> bool {
+        let handle = self.state.handle.read().unwrap();
         let mut avail = 0u32;
-        // SAFETY: our handle; no buffer, only the count of bytes waiting.
-        unsafe { PeekNamedPipe(self.h, ptr::null_mut(), 0, ptr::null_mut(), &mut avail, ptr::null_mut()) != 0 }
+        handle.filter(|_| !self.is_aborted()).is_some_and(|h| {
+            unsafe { PeekNamedPipe(h, ptr::null_mut(), 0, ptr::null_mut(), &mut avail, ptr::null_mut()) != 0 }
+        })
     }
 
     /// Waits until the client has read everything written so far.
     pub fn flush(&self) {
-        // SAFETY: our handle.
-        unsafe { FlushFileBuffers(self.h) };
+        let handle = self.state.handle.read().unwrap();
+        if let Some(h) = handle.filter(|_| !self.is_aborted()) {
+            unsafe { FlushFileBuffers(h) };
+        }
     }
 
     /// Waits for a client.
@@ -139,7 +189,7 @@ impl Pipe {
 
     pub(crate) fn connect_within(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
         // SAFETY: the OVERLAPPED outlives the call, which overlapped() waits on.
-        match overlapped_within(self.h, timeout, |ov| unsafe { ConnectNamedPipe(self.h, ov) }) {
+        match self.io(timeout, |h, ov| unsafe { ConnectNamedPipe(h, ov) }) {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => Ok(()),
             r => r.map(drop),
         }
@@ -154,7 +204,7 @@ impl Pipe {
     pub fn read_within(&self, buf: &mut [u8], timeout: Option<std::time::Duration>) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
         // SAFETY: buf is valid for len bytes until overlapped() returns.
-        match overlapped_within(self.h, timeout, |ov| unsafe { ReadFile(self.h, buf.as_mut_ptr(), len, ptr::null_mut(), ov) }) {
+        match self.io(timeout, |h, ov| unsafe { ReadFile(h, buf.as_mut_ptr(), len, ptr::null_mut(), ov) }) {
             // The rest of a longer message comes with the next read.
             Err(e) if e.raw_os_error() == Some(ERROR_MORE_DATA as i32) => Ok(buf.len()),
             r => r.map(|n| n as usize),
@@ -167,7 +217,7 @@ impl Pipe {
         loop {
             let len = rest.len().min(u32::MAX as usize) as u32;
             // SAFETY: rest is valid for len bytes until overlapped() returns.
-            let n = overlapped(self.h, |ov| unsafe { WriteFile(self.h, rest.as_ptr(), len, ptr::null_mut(), ov) })? as usize;
+            let n = self.io(None, |h, ov| unsafe { WriteFile(h, rest.as_ptr(), len, ptr::null_mut(), ov) })? as usize;
             rest = &rest[n..];
             if rest.is_empty() {
                 return Ok(());
@@ -191,8 +241,8 @@ impl Pipe {
         let len = data.len().min(u32::MAX as usize) as u32;
         // SAFETY: data remains valid until overlapped_within completes or
         // cancels and joins the operation before returning.
-        overlapped_within(self.h, Some(timeout), |ov| unsafe {
-            WriteFile(self.h, data.as_ptr(), len, ptr::null_mut(), ov)
+        self.io(Some(timeout), |h, ov| unsafe {
+            WriteFile(h, data.as_ptr(), len, ptr::null_mut(), ov)
         }).map(|n| n as usize)
     }
 
@@ -221,26 +271,49 @@ impl io::Write for &Pipe {
 
 impl Drop for Pipe {
     fn drop(&mut self) {
-        // SAFETY: the handle is ours and closed once. Flushing first lets the
-        // client read what was written before the pipe goes.
-        unsafe {
-            if self.server {
-                FlushFileBuffers(self.h);
-                DisconnectNamedPipe(self.h);
+        if let Some(h) = self.state.handle.write().unwrap().take() {
+            // SAFETY: the handle is solely owned and closed once. Shared
+            // workers flush before drop so handoff can interrupt the flush.
+            unsafe {
+                if self.server {
+                    if !self.handoff {
+                        FlushFileBuffers(h);
+                    }
+                    DisconnectNamedPipe(h);
+                }
+                CloseHandle(h);
             }
-            CloseHandle(self.h);
         }
     }
 }
 
-/// Starts an overlapped call and waits for it, with an event of its own.
-fn overlapped(h: HANDLE, call: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<u32> {
-    overlapped_within(h, None, call)
+impl PipeHandle {
+    /// Disconnects a shared server and releases its name even if a bridge
+    /// worker still holds an Arc while waiting on WSL.
+    pub(crate) fn abort(&self) {
+        {
+            let handle = self.handle.read().unwrap();
+            let _submission = self.submission.lock().unwrap();
+            self.aborted.store(true, Ordering::Release);
+            if let Some(h) = *handle {
+                // SAFETY: the read guard keeps this server handle open.
+                // Disconnect also releases synchronous flushes with unread data.
+                unsafe {
+                    CancelIoEx(h, ptr::null());
+                    DisconnectNamedPipe(h);
+                }
+            }
+        }
+        // Existing overlapped calls join their completion before yielding
+        // their read guards. The submission gate rejects all new calls.
+        if let Some(h) = self.handle.write().unwrap().take() {
+            unsafe { CloseHandle(h) };
+        }
+    }
 }
 
-/// `overlapped`, cancelling the call when it has not completed within
-/// `timeout` (then TimedOut).
-fn overlapped_within(h: HANDLE, timeout: Option<std::time::Duration>, call: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<u32> {
+/// Starts an overlapped call and joins completion, cancelling it on timeout.
+fn overlapped_within(h: HANDLE, timeout: Option<std::time::Duration>, call: impl FnOnce(*mut OVERLAPPED) -> (bool, u32)) -> io::Result<u32> {
     // SAFETY: a manual-reset, unnamed event, closed below.
     let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
     if event == 0 {
@@ -251,7 +324,8 @@ fn overlapped_within(h: HANDLE, timeout: Option<std::time::Duration>, call: impl
     let result = unsafe {
         let mut ov: OVERLAPPED = std::mem::zeroed();
         ov.hEvent = event;
-        let started = call(&mut ov) != 0 || matches!(GetLastError(), ERROR_IO_PENDING | ERROR_MORE_DATA);
+        let (ok, error) = call(&mut ov);
+        let started = ok || matches!(error, ERROR_IO_PENDING | ERROR_MORE_DATA);
         let mut n = 0u32;
         let mut timed_out = false;
         if started && let Some(t) = timeout {
@@ -263,7 +337,7 @@ fn overlapped_within(h: HANDLE, timeout: Option<std::time::Duration>, call: impl
             }
         }
         if !started {
-            Err(io::Error::last_os_error())
+            Err(io::Error::from_raw_os_error(error as i32))
         } else if GetOverlappedResult(h, &ov, &mut n, 1) == 0 {
             let e = io::Error::last_os_error();
             if timed_out { Err(io::Error::new(io::ErrorKind::TimedOut, "Asagiri did not answer in time")) } else { Err(e) }
@@ -328,5 +402,32 @@ fn current_user_sid() -> Option<String> {
         let sid = String::from_utf16_lossy(std::slice::from_raw_parts(str_ptr, n));
         LocalFree(str_ptr.cast());
         Some(sid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pipe;
+    use std::io::ErrorKind;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn connected_instance_blocks_first_instance_claim_after_listener_closes() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!(r"\\.\pipe\asagiri-handoff-test-{}-{nonce}", std::process::id());
+        let connected = Pipe::create(&name, true).unwrap();
+        let _client = Pipe::open(&name).unwrap();
+        connected.connect_within(Some(Duration::from_secs(1))).unwrap();
+        let listener = Pipe::create(&name, false).unwrap();
+        drop(listener);
+
+        // Model the handle retained by a worker after the listener is gone.
+        let Err(error) = Pipe::create(&name, true) else {
+            panic!("a replacement claimed the pipe while the first server still held a client");
+        };
+        assert_eq!(error.kind(), ErrorKind::AddrInUse);
+
+        drop(connected);
+        let _replacement = Pipe::create(&name, true).expect("the last server handle released the name");
     }
 }

@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::pipe::Pipe;
+use crate::pipe::{Pipe, PipeHandle};
 use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
@@ -225,12 +225,17 @@ fn docker_engine(hub: &Arc<Hub>) {
         }
     };
     loop {
-        if let Some(other) = other_engine() {
-            say(format!("{DOCKER_ENGINE} left to {other}"));
-            thread::sleep(std::time::Duration::from_secs(5));
+        let unavailable = match other_engine() {
+            Ok(None) => None,
+            Ok(Some(other)) => Some(format!("{DOCKER_ENGINE} left to {other}")),
+            Err(e) => Some(format!("{DOCKER_ENGINE}: could not check for another engine: {e}")),
+        };
+        if let Some(reason) = unavailable {
+            say(reason);
+            thread::sleep(Duration::from_secs(5));
             continue;
         }
-        let first = match Pipe::create(DOCKER_ENGINE, true) {
+        let first = match Pipe::create_handoff(DOCKER_ENGINE, true) {
             Ok(p) => p,
             Err(e) => {
                 say(format!("{DOCKER_ENGINE} left to whatever serves it: {e}"));
@@ -239,83 +244,104 @@ fn docker_engine(hub: &Arc<Hub>) {
             }
         };
         say(format!("serving {DOCKER_ENGINE} as well (no other engine has it)"));
-        serve_while_free(hub, first);
+        serve_while_free(DOCKER_ENGINE, first, other_engine, |pipe| {
+            let hub = hub.clone();
+            thread::spawn(move || {
+                serve_shared(&hub, pipe.clone());
+                pipe.flush();
+            });
+        });
     }
 }
 
-/// Accepts clients on docker_engine until another engine starts. The
-/// clients connected then keep their connections until they close.
-fn serve_while_free(hub: &Arc<Hub>, first: Pipe) {
-    let stop = Arc::new(AtomicBool::new(false));
-    // The instance waiting for a client, for the watcher to cancel.
-    let waiting: Arc<Mutex<Option<Arc<Pipe>>>> = Arc::new(Mutex::new(None));
-    let (st, w) = (stop.clone(), waiting.clone());
-    let watcher = thread::spawn(move || {
-        while !st.load(Ordering::SeqCst) {
-            if let Some(other) = other_engine() {
-                log(&format!("{other} started: handing {DOCKER_ENGINE} back"));
-                st.store(true, Ordering::SeqCst);
-                if let Some(p) = w.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                    p.cancel();
+/// Accepts shared-pipe clients until another engine starts. Kiri PR #430
+/// established that both the listener and connected instances must close.
+fn serve_while_free(
+    name: &str,
+    first: Pipe,
+    mut other: impl FnMut() -> io::Result<Option<&'static str>> + Send,
+    serve: impl Fn(Arc<Pipe>),
+) {
+    let instances = Mutex::new(Some(Vec::<Arc<PipeHandle>>::new()));
+    thread::scope(|scope| {
+        let first = Arc::new(first);
+        instances.lock().unwrap().as_mut().unwrap().push(first.handoff_handle());
+        let instances = &instances;
+        scope.spawn(move || loop {
+            if let Ok(Some(other)) = other() {
+                log(&format!("{other} started: handing {name} back"));
+                // Serialize stop with listener creation and registration.
+                let tracked = instances.lock().unwrap().take().unwrap();
+                for pipe in tracked.into_iter().rev() {
+                    pipe.abort();
                 }
                 return;
             }
-            thread::sleep(std::time::Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(250));
+        });
+        let mut pipe = first;
+        loop {
+            let connected = pipe.connect();
+            if instances.lock().unwrap().is_none() {
+                return;
+            }
+            match connected {
+                Ok(()) if !pipe.is_aborted() => {
+                    let client = pipe.clone();
+                    // Dispatch without waiting on bridge work.
+                    serve(client);
+                }
+                Ok(()) => {}
+                Err(e) if !pipe.is_aborted() => log(&format!("{name} connect: {e}")),
+                Err(_) => {}
+            }
+            pipe = loop {
+                {
+                    let mut state = instances.lock().unwrap();
+                    let Some(tracked) = state.as_mut() else { return };
+                    // Keep the previous server open through creation. This
+                    // prevents joining an unrelated owner between instances.
+                    if let Ok(next) = Pipe::create_handoff(name, false) {
+                        let next = Arc::new(next);
+                        tracked.retain(|handle| Arc::strong_count(handle) > 1);
+                        tracked.push(next.handoff_handle());
+                        break next;
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            };
         }
     });
-    let mut pipe = Arc::new(first);
-    'serve: loop {
-        *waiting.lock().unwrap_or_else(PoisonError::into_inner) = Some(pipe.clone());
-        let connected = pipe.connect();
-        waiting.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if stop.load(Ordering::SeqCst) {
-            break;
-        }
-        match connected {
-            Ok(()) => {
-                let hub = hub.clone();
-                let p = pipe.clone();
-                thread::spawn(move || serve_shared(&hub, p));
-            }
-            Err(e) => log(&format!("{DOCKER_ENGINE} connect: {e}")),
-        }
-        // Every instance in use: wait for a client to go, as for Asagiri's pipe.
-        pipe = loop {
-            if stop.load(Ordering::SeqCst) {
-                break 'serve;
-            }
-            match Pipe::create(DOCKER_ENGINE, false) {
-                Ok(p) => break Arc::new(p),
-                Err(_) => thread::sleep(std::time::Duration::from_millis(100)),
-            }
-        };
-    }
-    let _ = watcher.join();
 }
 
 /// The first of OTHER_ENGINES that is running.
-fn other_engine() -> Option<&'static str> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+fn other_engine() -> io::Result<Option<&'static str>> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
     // SAFETY: a process snapshot read entry by entry into a zeroed,
     // correctly sized PROCESSENTRY32W, and closed once.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return None;
+            return Err(io::Error::last_os_error());
         }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = None;
         let mut more = Process32FirstW(snap, &mut e) != 0;
-        while more && found.is_none() {
+        let result = loop {
+            if !more {
+                let error = io::Error::last_os_error();
+                break if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(None) } else { Err(error) };
+            }
             let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
             let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-            found = OTHER_ENGINES.iter().copied().find(|o| o.eq_ignore_ascii_case(&name));
+            if let Some(engine) = OTHER_ENGINES.iter().copied().find(|o| o.eq_ignore_ascii_case(&name)) {
+                break Ok(Some(engine));
+            }
             more = Process32NextW(snap, &mut e) != 0;
-        }
+        };
         CloseHandle(snap);
-        found
+        result
     }
 }
 
@@ -822,6 +848,9 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
     let mut dying_since = began;
     let mut silent = 0;
     let (bridge, id, window, rx, queued) = loop {
+        if pipe.is_aborted() {
+            return;
+        }
         let bridge = match hub.bridge() {
             Ok(b) => b,
             Err(e) => {
@@ -878,6 +907,9 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
                 return;
             }
             continue;
+        }
+        if pipe.is_aborted() {
+            return;
         }
         let id = hub.next_id.fetch_add(1, Ordering::SeqCst);
         // The client's input waits for the bridge's credit (the daemon holds
@@ -962,7 +994,12 @@ fn gave_up(waited: Duration) -> bool {
 fn to_client(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, credit: Option<(u32, &Bridge, &Window)>, request: &Arrival, told: impl Fn(Option<&str>)) -> bool {
     let mut done = 0usize;
     let mut answered = false;
-    for reply in rx {
+    while !pipe.is_aborted() {
+        let reply = match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(reply) => reply,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match reply {
             Reply::Data(d) => {
                 if pipe.write(&d).is_err() {
@@ -1076,6 +1113,108 @@ pub fn log(msg: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_pipe_handoff_releases_idle_listener() {
+        use super::*;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!(r"\\.\pipe\asagiri-idle-handoff-{}-{nonce}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let (finished, done) = channel();
+        let served_name = name.clone();
+        thread::spawn(move || {
+            let mut scans = 0;
+            serve_while_free(&served_name, first, || {
+                scans += 1;
+                if scans == 1 {
+                    return Err(io::Error::other("fixture snapshot failed"));
+                }
+                Ok(Some("fixture engine"))
+            }, |_| panic!("the idle fixture has no clients"));
+            let _ = finished.send(());
+        });
+        done.recv_timeout(Duration::from_secs(5)).expect("idle listener did not release");
+        let _replacement = Pipe::create(&name, true).unwrap();
+    }
+
+    #[test]
+    fn shared_pipe_handoff_releases_listener_and_connected_instances() {
+        use super::*;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!(r"\\.\pipe\asagiri-handoff-{}-{nonce}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let (accepted, worker) = channel();
+        let (finished, done) = channel();
+        let served_name = name.clone();
+        thread::spawn(move || {
+            serve_while_free(&served_name, first, move || {
+                Ok(signal.load(Ordering::SeqCst).then_some("fixture engine"))
+            }, |pipe| { let _ = accepted.send(pipe); });
+            let _ = finished.send(());
+        });
+        let timeout = Duration::from_secs(5);
+        let client = Pipe::open(&name).unwrap();
+        let connected = worker.recv_timeout(timeout).unwrap();
+        // A second client proves that the listener was replaced while the
+        // first worker still owns its instance.
+        let _second_client = Pipe::open(&name).unwrap();
+        let second = worker.recv_timeout(timeout).unwrap();
+        connected.write(b"unread response").unwrap();
+        let (started, starting) = channel();
+        let (flushed, flush_done) = channel();
+        let flushing = connected.clone();
+        thread::spawn(move || {
+            started.send(()).unwrap();
+            flushing.flush();
+            let _ = flushed.send(());
+        });
+        starting.recv_timeout(timeout).unwrap();
+        assert!(matches!(flush_done.recv_timeout(Duration::from_millis(50)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        let (read_result, read_done) = channel();
+        let reading = second.clone();
+        thread::spawn(move || { let _ = read_result.send(reading.read(&mut [0; 1])); });
+        assert!(matches!(read_done.recv_timeout(Duration::from_millis(50)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        // Keep the client and both worker references alive through handoff.
+        stop.store(true, Ordering::SeqCst);
+        done.recv_timeout(timeout).expect("shared-pipe handoff stalled");
+        flush_done.recv_timeout(timeout).expect("unread response held up flush");
+        assert!(read_done.recv_timeout(timeout).unwrap().is_err());
+        assert!(connected.read(&mut [0; 1]).is_err());
+        assert!(connected.write(b"late reply").is_err());
+        assert!(!client.alive());
+
+        let (claims, results) = channel();
+        let race = Arc::new(std::sync::Barrier::new(2));
+        for _ in 0..2 {
+            let name = name.clone();
+            let claims = claims.clone();
+            let race = race.clone();
+            thread::spawn(move || {
+                race.wait();
+                let _ = claims.send(Pipe::create_handoff(&name, true));
+            });
+        }
+        let first_claim = results.recv_timeout(timeout).unwrap();
+        let second_claim = results.recv_timeout(timeout).unwrap();
+        let (owner, error) = match (first_claim, second_claim) {
+            (Ok(owner), Err(error)) | (Err(error), Ok(owner)) => (owner, error),
+            outcome => panic!("expected exactly one replacement owner, got {outcome:?}"),
+        };
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        assert_eq!(Pipe::create(&name, true).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        let replacement_client = Pipe::open(&name).unwrap();
+        owner.connect_within(Some(timeout)).unwrap();
+        replacement_client.write(b"owner").unwrap();
+        let mut received = [0; 5];
+        assert_eq!(owner.read_within(&mut received, Some(timeout)).unwrap(), received.len());
+        assert_eq!(&received, b"owner");
+    }
+
     /// The .NET client in upstream #225 reads the pipe in byte mode and
     /// waits for EOF after a 204. Exercise the real Windows pipe adapter,
     /// including its flush-before-empty-message behavior, without WSL.
