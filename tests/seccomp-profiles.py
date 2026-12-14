@@ -218,6 +218,22 @@ def check(path, image):
                 assert ("No space left" in said) if size in denied else not said, (op, hex(size), said)
         print("PASS rules conditional on syscall arguments", flush=True)
 
+        # Equality takes precedence over a range on the same argument.
+        # Use the same shell probe for both profile orders.
+        exact = {"names": ["ftruncate"], "action": "SCMP_ACT_ERRNO", "errnoRet": 13,
+                 "args": [{"index": 1, "op": "SCMP_CMP_EQ", "value": 10}]}
+        lower_bound = {"names": ["ftruncate"], "action": "SCMP_ACT_ERRNO", "errnoRet": 28,
+                       "args": [{"index": 1, "op": "SCMP_CMP_GE", "value": 5}]}
+        for rules in ((exact, lower_bound), (lower_bound, exact)):
+            status, output = run([profile(*rules)],
+                                 "touch /f; truncate -s 2 /f; echo small=$?; "
+                                 "truncate -s 7 /f 2>&1; echo range=$?; "
+                                 "truncate -s 10 /f 2>&1; echo exact=$?")
+            assert status == 0 and "small=0" in output.splitlines(), output
+            assert "No space left" in output.partition("range=1\n")[0] and "range=1\n" in output, output
+            assert "Permission denied" in output.partition("range=1\n")[2] and "exact=1\n" in output, output
+        print("PASS overlapping argument rules use Docker precedence in both orders", flush=True)
+
         conditional = profile(deny_chmod(includes={"caps": ["CAP_SYS_ADMIN"]}),
                               deny_chmod(includes={"minKernel": "99.0"}),
                               deny_chmod(includes={"arches": ["s390x"]}),
