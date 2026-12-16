@@ -172,6 +172,9 @@ fn run(init_start_ns: u64) -> io::Result<()> {
                         "asagiri-init must run as PID 1, with ASAGIRI_AGENT_DIR, or with --keeper <pod-id>",
                     ));
                 }
+                // Executing via `/proc/self/fd/<n>` sets `/proc/self/comm` to the fd
+                // number; restore `"asagiri-init"` so process tools see the agent name.
+                sys::set_proc_name(c"asagiri-init");
                 host_dirs(false)?
             }
         }
