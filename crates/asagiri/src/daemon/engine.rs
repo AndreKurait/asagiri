@@ -9361,6 +9361,8 @@ mod layer_gc_tests {
         st.containers.insert(
             id.into(),
             Container {
+                #[cfg(target_os = "macos")]
+                bind_start_event: 0,
                 lifecycle: Arc::new(Mutex::new(0)),
                 names_sync: Arc::default(),
                 start_gate: Arc::default(),
@@ -9373,6 +9375,7 @@ mod layer_gc_tests {
                 started: None,
                 finished: None,
                 exit_code: 0,
+                start_error: String::new(),
                 oom_killed: false,
                 vm_stopped: false,
                 stopped_by_user: false,
@@ -9383,6 +9386,7 @@ mod layer_gc_tests {
                 ip: None,
                 pid: 0,
                 forwards: None,
+                detached_ports: Vec::new(),
                 live: false,
                 early_input: Vec::new(),
                 early_close: false,
@@ -9392,6 +9396,7 @@ mod layer_gc_tests {
                 extra_ifs: Vec::new(),
                 ip6: None,
                 extra_ip6s: Vec::new(),
+                in_guest: false,
                 log: Arc::new(Mutex::new(super::super::logfile::Log::new(
                     super::super::logfile::dir(engine.store.root(), id),
                     &Default::default(),

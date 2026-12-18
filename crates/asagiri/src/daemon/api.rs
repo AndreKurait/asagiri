@@ -4576,9 +4576,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let engine = super::super::engine::boot_without_vm(&root);
-        engine.volume_ensure_with("v-keep", json!({"keep": "1"}), Default::default()).unwrap();
-        engine.volume_ensure_with("v-plain", json!({}), Default::default()).unwrap();
-        engine.volume_ensure_with("v-opts", json!({}), [("type".to_owned(), "tmpfs".to_owned()), ("device".to_owned(), "tmpfs".to_owned())].into()).unwrap();
+        engine.volume_ensure_with("v-keep", json!({"keep": "1"}), false, Default::default()).unwrap();
+        engine.volume_ensure_with("v-plain", json!({}), false, Default::default()).unwrap();
+        engine.volume_ensure_with("v-opts", json!({}), false, [("type".to_owned(), "tmpfs".to_owned()), ("device".to_owned(), "tmpfs".to_owned())].into()).unwrap();
         let vp = |f: &str| volume_prune(&Request::internal("POST", "/volumes/prune", &[("filters", f)], Vec::new()), &engine);
         let names = |v: Result<Value, Error>, key: &str| -> Vec<String> { serde_json::from_value(v.unwrap()[key].clone()).unwrap() };
         assert!(names(vp(r#"{"all":["true"],"label":["nope=1"]}"#), "VolumesDeleted").is_empty());
@@ -4892,6 +4892,7 @@ mod tests {
         let engine = Engine::boot(asagiri_image::Store::open(&root).unwrap()).unwrap();
         let image = asagiri_image::Image {
             local_tag: false,
+            mirror: None,
             name: "alpine:1".into(),
             digest: "sha256:0123".into(),
             index_digest: None,
@@ -5169,7 +5170,7 @@ mod tests {
                 name: format!("registry.example/image@sha256:{}", "b".repeat(64)),
                 digest: format!("sha256:{}", "b".repeat(64)),
                 config_digest: format!("sha256:{}", "a".repeat(64)),
-                index_digest: None, local_tag: false, layers: Vec::new(), size: 0,
+                index_digest: None, local_tag: false, mirror: None, layers: Vec::new(), size: 0,
                 platform: "linux/arm64".into(), created: String::new(), pulled_at: 0,
                 config: asagiri_image::RunConfig::default(),
             };
@@ -7654,7 +7655,7 @@ mod leave_first_network_tests {
         std::fs::create_dir_all(&root).unwrap();
         let engine = super::super::engine::boot_without_vm(&root);
         engine.lock_net().create("probe-net", Default::default()).unwrap();
-        let image = asagiri_image::Image { mirror: None,
+        let image = asagiri_image::Image { mirror: None, local_tag: false,
             name: "test:1".into(), digest: "sha256:0123".into(), index_digest: None, config_digest: "sha256:0123".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -7664,7 +7665,7 @@ mod leave_first_network_tests {
             "restart": {"name": "no", "max_retries": 0}
         })).unwrap();
         let id = engine.create(Some("probe".into()), spec, &image).unwrap();
-        engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new()).unwrap();
+        engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new(), 0).unwrap();
         engine.disconnect("bridge", &id).unwrap();
         let names = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         let networks: Vec<super::super::network::Network> = engine.lock_net().all().to_vec();
