@@ -425,6 +425,19 @@ fn intel_platform_refusal(image: &str, platforms: &[String], arm64_emulator: boo
     ))
 }
 
+/// A WASI/Wasm image (`--platform wasi/wasm`) pulls and inspects, but its
+/// entrypoint is a .wasm module the Linux guest cannot exec: refused at
+/// create, before the container exists, rather than failing at start with
+/// `exec format error`. Asagiri runs Linux containers only. `platform` is
+/// the stored "os/arch[/variant]"; `cfg` is the image config, whose `os` and
+/// `architecture` say the same when the platform was recorded otherwise.
+fn wasm_refusal(image: &str, platform: &str, cfg: &Value) -> Option<String> {
+    let mut parts = platform.split('/');
+    let (os, arch) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let wasm = os == "wasi" || arch == "wasm" || cfg["os"] == "wasi" || cfg["architecture"] == "wasm";
+    wasm.then(|| format!("{image} is a WASI/Wasm image ({platform}); Asagiri runs Linux containers only and does not run WebAssembly workloads"))
+}
+
 /// The kernel containers run on, as `uname -r` prints it. On Linux (native
 /// and WSL 2) the engine runs straight on the host kernel, so that is read;
 /// on macOS it is Asagiri's own guest kernel in the VM.
@@ -2437,6 +2450,9 @@ fn create_with_kind(req: &Request, engine: &Engine, engine_service: bool, wsl_di
     // Read and parse once: ports, volumes, health checks and stop signals all
     // use the same immutable config, including large image metadata.
     let image_cfg: Value = engine.store.read_config(&image.config_digest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    if let Some(why) = wasm_refusal(image_name, &image.platform, &image_cfg) {
+        return Err(Error::BadRequest(why));
+    }
     let (entrypoint, cmd) = command(strings(&body["Entrypoint"]), strings(&body["Cmd"]), &image.config.entrypoint, &image.config.cmd);
     // As in Docker: a create with nothing to run is refused here, not at start,
     // where `docker run --rm` would wait for a removal that never comes.
@@ -4697,6 +4713,19 @@ mod tests {
             at += len;
         }
         assert_eq!((got, at), (archive, wire.len()));
+    }
+
+    #[test]
+    fn wasi_wasm_images_are_refused_at_create() {
+        let why = wasm_refusal("wasmedge/example-wasi:latest", "wasi/wasm", &json!({})).unwrap();
+        assert_eq!(why, "wasmedge/example-wasi:latest is a WASI/Wasm image (wasi/wasm); Asagiri runs Linux containers only and does not run WebAssembly workloads");
+        assert!(wasm_refusal("w", "linux/wasm", &Value::Null).is_some());
+        assert!(wasm_refusal("w", "linux/arm64", &json!({"os": "wasi", "architecture": "wasm"})).is_some());
+        assert!(wasm_refusal("w", "linux/arm64", &json!({"os": "linux", "architecture": "wasm"})).is_some());
+        for platform in ["linux/arm64", "linux/arm64/v8", "linux/amd64", "linux/arm/v7", ""] {
+            assert_eq!(wasm_refusal("alpine", platform, &json!({"os": "linux", "architecture": "arm64"})), None, "{platform}");
+            assert_eq!(wasm_refusal("alpine", platform, &Value::Null), None, "{platform}");
+        }
     }
 
     #[test]
