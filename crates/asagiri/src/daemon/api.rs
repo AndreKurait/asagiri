@@ -319,6 +319,12 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             http::respond_with(w, 200, "text/plain; charset=utf-8", "Builder-Version: 2\r\n", if m == "HEAD" { b"" } else { b"OK" })?;
             return Ok(Next::KeepAlive);
         }
+        // Prometheus-style metrics for a scraper: counts read from the state
+        // the daemon already holds, never a round-trip to the guest.
+        ("GET", "/metrics") => {
+            http::respond_with(w, 200, "text/plain; version=0.0.4; charset=utf-8", "", &metrics(engine).into_bytes())?;
+            return Ok(Next::KeepAlive);
+        }
         ("GET", "/version") => return reply(w, Ok(version()), 200),
         ("POST", "/auth") => return reply(w, auth(req), 200),
         // Asagiri's own: the window's Start and Stop.
@@ -405,6 +411,15 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         ("POST", p) if p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/upper")).is_some_and(|id| !id.is_empty()) => {
             let id = p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/upper")).unwrap_or_default();
             return upper_put(req, engine, id, w, r);
+        }
+        // Asagiri's own: a checkpoint of a container's writable files as an
+        // image (its `upper` layer plus the image under it), named by the
+        // body's `image` or by a default `checkpoint:<shortid>-<time>`.
+        // Restoring is running the image: a checkpoint holds files, not
+        // the process table.
+        ("POST", p) if p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/checkpoint")).is_some_and(|id| !id.is_empty()) => {
+            let id = p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/checkpoint")).unwrap_or_default();
+            return reply(w, super::ops::checkpoint(req, engine, id), 201);
         }
         // An image's page for asagiri-win, whose window can't read the store
         // inside WSL: its layers and its Grype scans (crate::scan), as the
@@ -5888,6 +5903,37 @@ fn network_settings(c: &Container, nets: &[super::network::Network]) -> Value {
         networks.insert(x.name.clone(), json!({"IPAddress": ip, "IPPrefixLen": prefix, "IPAMConfig": ipam_config(&x.ipv4_address, &x.ipv6_address), "Aliases": x.aliases, "NetworkID": "", "MacAddress": x.mac_address, "GlobalIPv6Address": xip6, "GlobalIPv6PrefixLen": xprefix6, "IPv6Gateway": xgateway6}));
     }
     json!({"IPAddress": ip, "IPPrefixLen": prefix_of(&c.spec.network_mode, !ip.is_empty()), "MacAddress": c.spec.mac_address, "GlobalIPv6Address": ip6, "GlobalIPv6PrefixLen": prefix6, "IPv6Gateway": gateway6, "Ports": ports_map(c), "Networks": networks})
+}
+
+/// A Prometheus-style `/metrics` snapshot: the engine's counts without a
+/// round-trip to the guest, so a scraper can poll as often as it likes
+/// while a container is busy.
+fn metrics(engine: &Engine) -> String {
+    let mut states: std::collections::BTreeMap<&'static str, u64> = std::collections::BTreeMap::new();
+    engine.each(|c| {
+        *states.entry(state_word(c)).or_insert(0) += 1;
+        Some(())
+    });
+    let images = engine.store.images().unwrap_or_default();
+    let image_bytes: u64 = images.iter().map(|i| i.size).sum();
+    let total: u64 = states.values().sum();
+    let mut out = String::new();
+    out.push_str("# HELP asagiri_containers Containers by state.\n# TYPE asagiri_containers gauge\n");
+    for (word, count) in &states {
+        out.push_str(&format!(r#"asagiri_containers{{state="{word}"}} {count}"#));
+        out.push('\n');
+    }
+    out.push_str("# HELP asagiri_containers_total Containers known to the engine.\n# TYPE asagiri_containers_total gauge\n");
+    out.push_str(&format!("asagiri_containers_total {total}\n"));
+    out.push_str("# HELP asagiri_images Images in the store.\n# TYPE asagiri_images gauge\n");
+    out.push_str(&format!("asagiri_images {}\n", images.len()));
+    out.push_str("# HELP asagiri_image_bytes Bytes held by the images in the store.\n# TYPE asagiri_image_bytes gauge\n");
+    out.push_str(&format!("asagiri_image_bytes {image_bytes}\n"));
+    out.push_str("# HELP asagiri_volumes Named volumes.\n# TYPE asagiri_volumes gauge\n");
+    out.push_str(&format!("asagiri_volumes {}\n", engine.volume_list().len()));
+    out.push_str("# HELP asagiri_networks Networks, the built-in bridge, host and none included.\n# TYPE asagiri_networks gauge\n");
+    out.push_str(&format!("asagiri_networks {}\n", engine.lock_net().all().len()));
+    out
 }
 
 /// Docker's state word: `paused` is a running container that is frozen.
@@ -11983,6 +12029,89 @@ mod network_option_tests {
         assert_eq!(ins["Config"]["Hostname"], "customhost");
         assert_eq!(ins["Config"]["Domainname"], "example.com");
 
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `GET /metrics`: a Prometheus-style text snapshot whose counts match
+    /// the state the engine holds, without touching the guest.
+    #[test]
+    fn metrics_snapshots_the_engine_without_touching_the_guest() {
+        let dir = std::env::temp_dir().join(format!("asagiri-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = super::super::engine::boot_without_vm(&dir);
+        let cfg = json!({"created": "2026-11-16T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Cmd": ["true"]}});
+        let mut w = engine.store.ingest().unwrap();
+        io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        engine.store.put_image(asagiri_image::archive::from_config("demo:local".into(), &digest, &cfg, Vec::new())).unwrap();
+        let body = serde_json::to_vec(&json!({"Image": "demo:local"})).unwrap();
+        let created = super::create(&Request::internal("POST", "/containers/create", &[], body), &engine).unwrap();
+        assert!(created["Id"].as_str().unwrap_or_default().len() >= 32);
+        let m = super::metrics(&engine);
+        let nets = engine.lock_net().all().len();
+        let vols = engine.volume_list().len();
+        assert!(m.contains("asagiri_containers{state=\"created\"} 1"), "{m}");
+        assert!(!m.contains("state=\"running\""), "{m}");
+        assert!(m.contains("asagiri_containers_total 1\n"), "{m}");
+        assert!(m.contains("asagiri_images 1\n"), "{m}");
+        assert!(m.contains(&format!("asagiri_volumes {vols}\n")), "{m}");
+        assert!(m.contains(&format!("asagiri_networks {nets}\n")), "{m}");
+        assert!(m.contains("# TYPE asagiri_containers gauge\n"), "{m}");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `POST /asagiri/containers/<id>/checkpoint`: an unknown container is a
+    /// 404, a container the engine can't reach its VM for says so without
+    /// pretending, and the name rules stack without overwriting.
+    #[test]
+    fn a_checkpoint_becomes_a_named_or_stacking_image() {
+        use super::super::ops::checkpoint_name;
+        // A name given with no tag, a repo:port reference (its colon is not
+        // a tag's), a full reference, and the default that stacks.
+        assert_eq!(checkpoint_name(Some("snap:one"), "0123456789abcdef"), ("snap".to_owned(), Some("one".to_owned())));
+        assert_eq!(checkpoint_name(Some("plain"), "0123456789abcdef"), ("plain".to_owned(), None));
+        assert_eq!(checkpoint_name(Some("localhost:5000/repo"), "0123456789abcdef"), ("localhost:5000/repo".to_owned(), None));
+        let (repo, tag) = checkpoint_name(None, "0123456789abcdef");
+        assert_eq!(repo, "checkpoint");
+        assert!(tag.as_deref().is_some_and(|t| t.starts_with("0123456789ab-") && t.matches('-').count() == 1), "{tag:?}");
+
+        let dir = std::env::temp_dir().join(format!("asagiri-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = super::super::engine::boot_without_vm(&dir);
+        let cfg = json!({"created": "2026-11-16T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Cmd": ["true"]}});
+        let mut w = engine.store.ingest().unwrap();
+        io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        engine.store.put_image(asagiri_image::archive::from_config("demo:local".into(), &digest, &cfg, Vec::new())).unwrap();
+        let body = serde_json::to_vec(&json!({"Image": "demo:local"})).unwrap();
+        let created = super::create(&Request::internal("POST", "/containers/create", &[], body), &engine).unwrap();
+        let id = created["Id"].as_str().unwrap_or_default().to_owned();
+        let path = format!("/asagiri/containers/{id}/checkpoint");
+        match super::super::ops::checkpoint(&Request::internal("POST", &path, &[], serde_json::to_vec(&json!({"image": "snap:one"})).unwrap()), &engine, &id) {
+            Err(e) => {
+                let (status, msg) = super::status_of(e);
+                assert_eq!(status, 500, "{msg}");
+                assert!(msg.contains("Asagiri is stopped"), "{msg}");
+            }
+            other => panic!("checkpoint of a container with no VM up: {other:?}"),
+        }
+        // A digest or an invalid reference is refused before anything is
+        // copied out of the guest: a 400, not the stopped engine's 500.
+        for bad in [format!("snap@sha256:{}", "0".repeat(64)), "Not Valid:x".to_owned()] {
+            match super::super::ops::checkpoint(&Request::internal("POST", &path, &[], serde_json::to_vec(&json!({"image": bad})).unwrap()), &engine, &id) {
+                Err(e) => assert_eq!(super::status_of(e).0, 400, "{bad}"),
+                other => panic!("checkpoint named {bad}: {other:?}"),
+            }
+        }
+        match super::super::ops::checkpoint(&Request::internal("POST", "/asagiri/containers/nope/checkpoint", &[], Vec::new()), &engine, "nope") {
+            Err(e) => assert_eq!(super::status_of(e).0, 404),
+            other => panic!("checkpoint of a missing container: {other:?}"),
+        }
+        assert_eq!(engine.each(|c| Some(c.id.clone())).len(), 1, "the container is untouched");
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
     }
