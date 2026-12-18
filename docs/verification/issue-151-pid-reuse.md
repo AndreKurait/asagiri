@@ -31,7 +31,7 @@ skipped when the group has no `cgroup.kill`; both `cgroup.procs` cases still run
 | Check | Where | Result |
 | --- | --- | --- |
 | `cargo check --locked --target aarch64-unknown-linux-musl -p asagiri-init --all-targets` | macOS arm64 host, rustup 1.96.0 (the local toolchain with the musl target; CI pins 1.99.1) | Finished, exit 0 |
-| Linux unit tests of the combined close-out branch (the set CI's Native Linux ARM64 job runs) | Local aarch64 QEMU VM, run by the team lead | 930 passed, 0 failed; whether the root-only overmount case ran rather than skipped was not checked |
+| Linux unit tests of the combined close-out branch (the set CI's Native Linux ARM64 job runs) | Local aarch64 QEMU VM (Alpine kernel 6.18.68, tests run as root) | 936 passed, 0 failed; `overmounted_regular_and_fifo_controls_are_refused_without_signals_or_writes` ran and passed (this kernel has `cgroup.kill`) |
 | `cargo test -p asagiri-init` on Linux | Linux CI (`scripts/ci/build-linux.sh`, `ASAGIRI_REQUIRE_CGROUP_KILL_TEST=1`, a kernel with `cgroup.kill`) | Not run yet: first result is this pull request's Linux build job |
 
 Earlier evidence recorded in the issue (not re-run here): on published ARM64 v0.1.15, 20 `docker kill` cycles
