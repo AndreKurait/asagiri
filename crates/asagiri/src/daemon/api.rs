@@ -738,11 +738,9 @@ fn image_inspect_value(i: &asagiri_image::Image, stored: &Value) -> Value {
     let config = image_inspect_config(i, stored);
     // Docker's RootFS.Layers are the image config's uncompressed diff_ids,
     // not the manifest's compressed blob digests (scanners like Trivy match
-    // them against the tar layers from `docker save`).
-    let rootfs_layers: Vec<Value> = match stored["rootfs"]["diff_ids"].as_array() {
-        Some(ids) => ids.clone(),
-        None => i.layers.iter().map(|l| Value::String(l.digest.clone())).collect(),
-    };
+    // them against the tar layers from `docker save`). A config without
+    // them reports none: compressed digests are not DiffIDs.
+    let rootfs_layers: Vec<Value> = stored["rootfs"]["diff_ids"].as_array().cloned().unwrap_or_default();
     // An untagged image (kept under its ID) has no names, as in Docker.
     let untagged = i.name == i.config_digest;
     json!({
@@ -6666,18 +6664,13 @@ mod tests {
         );
         assert_eq!(inspected["Config"]["Healthcheck"]["Test"], json!(["CMD-SHELL", "true"]));
 
-        // When the config blob is absent, fall back to the manifest's layer digests.
+        // When the config blob is absent, Asagiri's inspect fails rather
+        // than report the manifest's compressed digests as DiffIDs (upstream
+        // falls back to them; image_inspection_reports_uncompressed_diff_ids_in_config_order).
         let mut fallback = test_image("demo:no-cfg");
         fallback.layers = layers;
         engine.store.put_image(fallback).unwrap();
-        let fallback_inspected = image_inspect(&engine, "demo:no-cfg").unwrap();
-        assert_eq!(
-            fallback_inspected["RootFS"]["Layers"],
-            json!([
-                "sha256:7a48b8f0c8f6814ce77ef58a6d6e23c948fd30a793ce9d03c2a8b136c1317a49",
-                "sha256:aa57db58390911503d469fd9510d6f16ab424c25a8322d669a030e44ef73d421"
-            ])
-        );
+        assert!(image_inspect(&engine, "demo:no-cfg").is_err());
 
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
