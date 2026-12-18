@@ -6165,9 +6165,10 @@ mod tests {
         };
         let config = json!({"os": "linux", "architecture": "amd64", "created": "2026-01-01T00:00:00Z", "config": {"Cmd": ["echo", "hi"]}});
         let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
-        let (layer, size) = put(b"\x1f\x8bnot really gzip");
-        let layers = vec![asagiri_image::Layer { digest: layer, size, media_type: "application/vnd.docker.image.rootfs.diff.tar.gzip".into() }];
-        let image = asagiri_image::archive::from_config("demo:gz".into(), &cfg, &config, layers);
+        // No layers: Asagiri prepares a loaded image's layers in the guest,
+        // which this engine has not booted (see engine.rs
+        // image_load_reports_layer_preparation_failure_without_success).
+        let image = asagiri_image::archive::from_config("demo:gz".into(), &cfg, &config, Vec::new());
         let mut plain = Vec::new();
         asagiri_image::archive::save(&engine.store, &[image], &mut plain).unwrap();
         drop(engine);
