@@ -7949,7 +7949,7 @@ function imageRow(i, lit, member = false) {
       <td class="muted col-created col-tight" title="${i.Created > 0 ? esc(ago(i.Created)) : ""}">${i.Created > 0 ? shortAgo(i.Created) : ""}</td>
       <td class="muted col-tight" title="${i.Pulled ? esc(ago(i.Pulled)) : ""}">${i.Pulled ? shortAgo(i.Pulled) : ""}</td>
       <td class="actions"><div class="acts-row">
-        ${runBtn(name, true)}
+        ${runBtn(name)}
         ${ibtn("pull", tr("Pull"), `data-pull="${esc(name)}" ${pulling(name) || untagged(i) ? "disabled" : ""}`)}
         ${ibtn("trash", tr("Remove"), `data-rmi="${esc(name)}"`, "danger")}
       </div></td></tr>`;
@@ -8029,7 +8029,7 @@ function renderImageDetail() {
       ${tile(i.icon)}
       <div class="who">${bare ? `<b title="${esc(i.Id)}">${idName}${copyBtn(i.Id, tr("image ID"))}</b>` : `<b title="${esc(d.name)}">${refHtml(d.name, true)}</b>`}<span class="muted">${bare ? tr("untagged") : `${rlm()}<span class="mono sel">${esc(short(i.Id))}</span>${copyBtn(i.Id, tr("image ID"))}`} · ${size(i.Size)}${made}${users.length ? ` · <span title="${esc(users.map(cname).join(", "))}">${tr("used by {names}", { names: `${users.slice(0, 2).map((u) => esc(cname(u))).join(", ")}${users.length > 2 ? ` ${tr("+{n} more", { n: users.length - 2 })}` : ""}` })}</span>` : ""}</span></div>
       <span class="spacer"></span>
-      <div class="acts-row">${runBtn(d.name, false)}${lbtn("pull", tr("Pull"), `data-pull="${esc(d.name)}" ${pulling(d.name) || bare ? "disabled" : ""}`)}${lbtn("trash", tr("Remove"), `data-rmi="${esc(d.name)}"`, "danger")}</div>
+      <div class="acts-row">${runBtn(d.name)}${lbtn("pull", tr("Pull"), `data-pull="${esc(d.name)}" ${pulling(d.name) || bare ? "disabled" : ""}`)}${lbtn("trash", tr("Remove"), `data-rmi="${esc(d.name)}"`, "danger")}</div>
     </div>
     <div class="bl-tabs" role="tablist">
       <button role="tab" data-imgtab="layers" aria-selected="${d.tab !== "security"}">${tr("Layers")}</button>
