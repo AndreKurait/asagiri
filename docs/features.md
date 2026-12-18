@@ -44,7 +44,8 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   driver), `--network host|none`, `-p`/`-P`
   (TCP and UDP) on Linux and Mac interfaces (`-p 127.0.0.1:8080:80`
   keeps a port local; Windows bindings are inside WSL, as described below), `--add-host`, `host.docker.internal`
-  (on a Mac it reaches the Mac's own 127.0.0.1 and ::1, see
+  (on a Mac it reaches the Mac's own 127.0.0.1 and ::1 over TCP, and over UDP
+  too with `ASAGIRI_HOST_UDP=on` in the daemon's environment, see
   [Mac loopback services](mac-host-loopback.md); for untrusted workloads such
   as CI jobs, `ASAGIRI_HOST_LOOPBACK=off` in the daemon's environment turns
   that off, and only Asagiri's build mirror stays reachable there),
