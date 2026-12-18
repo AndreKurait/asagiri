@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Run the release Defender scan against a stub Defender: clean, threat, failed scan, unavailable,
-the EICAR positive control, drive exclusions, and the pull-request probe that never fails."""
+"""Run the release Defender scan against a stub Defender: clean, threat, failed scan, a scan error
+behind exit 2, unavailable, the EICAR positive control, drive exclusions, and the pull-request probe
+that never fails."""
 import hashlib
 import json
 import os
@@ -15,9 +16,11 @@ SCRIPT = ROOT / "scripts/ci/windows-defender-scan.ps1"
 PWSH = shutil.which("pwsh")
 # The EICAR test file, in pieces so that no file in the repository holds it.
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-" + "ANTIVIRUS-TEST-FILE!$H+H*"
-# The stand-in MpCmdRun: exit 2 for a "threat" or the exact EICAR file, 1 for
-# an unreadable file, 0 without looking for a file under a remaining exclusion,
-# and refuse a scan that would remediate (move or delete) the file under test.
+# The stand-in MpCmdRun: exit 2 and the real runner's detection lines for a
+# "threat" or the exact EICAR file, exit 2 with only an error line for a scan
+# error (MpCmdRun's exit 2 covers both), 1 for an unreadable file, 0 without
+# looking for a file under a remaining exclusion, and refuse a scan that would
+# remediate (move or delete) the file under test.
 SCANNER = """#!/bin/sh
 case " $* " in *" -DisableRemediation "*) ;; *) echo "remediation not disabled"; exit 9 ;; esac
 while [ "$#" -gt 0 ]; do [ "$1" = -File ] && file=$2; shift; done
@@ -25,11 +28,20 @@ printf '%s\\n' "$file" >> "$STUB_SCANNED"
 while IFS= read -r excluded; do
   [ -n "$excluded" ] && case "$file" in "$excluded"*) exit 0 ;; esac
 done < "$STUB_EXCLUSIONS"
+detect() {
+  echo "Scan starting..."; echo "Scan finished."
+  echo "Scanning $file found 1 threats."; echo
+  echo "Threat                  : $1"; echo "    file                : $file"
+  exit 2
+}
+scan_error() { echo "Scan starting..."; echo "CmdTool: Failed with hr = 0x80508023"; exit 2; }
 if [ "$(cat "$file")" = "$STUB_EICAR" ]; then
   [ -n "${STUB_CONTROL_MISSED:-}" ] && exit 0
-  exit 2
+  [ -n "${STUB_CONTROL_ERROR:-}" ] && scan_error
+  detect Virus:DOS/EICAR_Test_File
 fi
-grep -q THREAT "$file" && exit 2
+grep -q THREAT "$file" && detect Trojan:Win32/Stub
+grep -q SCANERROR "$file" && scan_error
 grep -q BROKEN "$file" && exit 1
 exit 0
 """
@@ -116,6 +128,7 @@ class DefenderScanTests(unittest.TestCase):
         self.assertTrue(record["archive_scanning_disabled"])
         self.assertEqual((record["exclusions"], record["exclusions_removed"]), ([], []))
         self.assertEqual((record["control"]["defender_exit"], record["control"]["detected"]), (2, True))
+        self.assertEqual(record["control"]["threats"], ["Virus:DOS/EICAR_Test_File"])
         self.assertEqual({item["file"] for item in record["files"]},
                          {"packages/Asagiri-1.2.3-x86_64.msi", "packages/Asagiri-1.2.3-windows-x86_64.zip",
                           "packages/latest-windows-x86_64.json", "bundle/asagiri-win.exe",
@@ -130,11 +143,13 @@ class DefenderScanTests(unittest.TestCase):
         result = self.scan({"bundle/bin/asagiri.exe": "THREAT"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("::error::Microsoft Defender reported a threat in bundle/bin/asagiri.exe", result.stdout)
+        self.assertIn(": Trojan:Win32/Stub", result.stdout)
         self.assertNotIn("no threats", result.stdout)
         self.assertNotIn("could not scan", result.stdout)
         record = json.loads(self.record.read_text(encoding="utf-8-sig"))
         self.assertEqual([item["file"] for item in record["files"] if item["defender_exit"] == 2],
                          ["bundle/bin/asagiri.exe"])
+        self.assertEqual([item["threats"] for item in record["files"] if item["threats"]], [["Trojan:Win32/Stub"]])
         self.assertTrue((self.temporary / "bundle/bin/asagiri.exe").exists(), "the file must stay for inspection")
 
     def test_a_failed_scan_fails_the_build(self):
@@ -142,6 +157,29 @@ class DefenderScanTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("::error::Microsoft Defender could not scan packages/Asagiri-1.2.3-x86_64.msi (MpCmdRun exit 1)",
                       result.stdout)
+
+    def test_a_scan_error_behind_exit_2_fails_the_build_as_a_failed_scan(self):
+        result = self.scan({"packages/Asagiri-1.2.3-x86_64.msi": "SCANERROR"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error::Microsoft Defender could not scan packages/Asagiri-1.2.3-x86_64.msi "
+                      "(MpCmdRun exit 2, no threat in its output)", result.stdout)
+        self.assertIn("Defender scan failed: 0 threat(s), 1 failed scan(s) in 6 files", result.stdout + result.stderr)
+        self.assertNotIn("reported a threat", result.stdout)
+        self.assertNotIn("no threats", result.stdout)
+        record = json.loads(self.record.read_text(encoding="utf-8-sig"))
+        msi = next(item for item in record["files"] if item["file"] == "packages/Asagiri-1.2.3-x86_64.msi")
+        self.assertEqual((msi["defender_exit"], msi["threats"]), (2, []))
+
+    def test_a_control_scan_error_is_not_a_detection(self):
+        result = self.scan(env={"STUB_CONTROL_ERROR": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error::Microsoft Defender did not detect the EICAR control file "
+                      "(MpCmdRun exit 2 without an EICAR detection in its output;", result.stdout)
+        self.assertNotIn("no threats", result.stdout)
+        record = json.loads(self.record.read_text(encoding="utf-8-sig"))
+        self.assertEqual((record["control"]["defender_exit"], record["control"]["detected"]), (2, False))
+        self.assertEqual((record["control"]["threats"], record["files"]), ([], []))
+        self.assertEqual(len(self.scanned_paths()), 1, "no package may be scanned after a failed control")
 
     def test_unavailable_defender_fails_without_a_record(self):
         result = self.scan(env={"STUB_DISABLED": "1"})
@@ -212,14 +250,15 @@ class DefenderScanTests(unittest.TestCase):
         self.assertIn("| Warnings | none |", summary)
 
     def test_the_probe_turns_every_failure_into_a_warning_and_passes(self):
-        result = self.scan({"bin/asagiri-win.exe": "THREAT", "bin/broken": "BROKEN"}, probe=True,
+        result = self.scan({"bin/asagiri-win.exe": "THREAT", "bin/broken": "BROKEN", "bin/error": "SCANERROR"}, probe=True,
                            env={"STUB_DISABLED": "1", "STUB_CONTROL_MISSED": "1"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("::error::", result.stdout)
         for line in ("::warning::Microsoft Defender is unavailable (AMServiceEnabled=True, AntivirusEnabled=False)",
                      "::warning::Microsoft Defender did not detect the EICAR control file (MpCmdRun exit 0;",
                      "::warning::Microsoft Defender reported a threat in probe/asagiri-win.exe",
-                     "::warning::Microsoft Defender could not scan probe/broken (MpCmdRun exit 1)"):
+                     "::warning::Microsoft Defender could not scan probe/broken (MpCmdRun exit 1)",
+                     "::warning::Microsoft Defender could not scan probe/error (MpCmdRun exit 2, no threat in its output)"):
             self.assertIn(line, result.stdout)
         self.assertFalse(self.probe_record(result.stdout)["control"]["detected"])
         summary = self.summary.read_text(encoding="utf-8-sig")
