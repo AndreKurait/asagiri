@@ -314,6 +314,9 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
     if let Some(done) = crate::plugins::api::route(req, engine, w) {
         return done.map(|keep| if keep { Next::KeepAlive } else { Next::Close });
     }
+    if let Some(done) = super::swarm::route(req, engine, caller, w) {
+        return done;
+    }
     match (m, p) {
         ("GET" | "HEAD", "/_ping") => {
             http::respond_with(w, 200, "text/plain; charset=utf-8", "Builder-Version: 2\r\n", if m == "HEAD" { b"" } else { b"OK" })?;
@@ -731,7 +734,7 @@ fn parse_release(raw: &str) -> Option<String> {
 
 // SDKs gate Docker features on Version as well as ApiVersion. Keep the
 // compatibility version separate from Asagiri's own release numbering.
-const DOCKER_COMPAT_VERSION: &str = "27.5.1-asagiri";
+pub(super) const DOCKER_COMPAT_VERSION: &str = "27.5.1-asagiri";
 
 pub(super) fn version() -> Value {
     let v = env!("CARGO_PKG_VERSION");
@@ -831,6 +834,7 @@ fn info(engine: &Engine) -> Value {
         "AsagiriCpuPercent": engine.cpu_percent(),
         "AsagiriStorageReadOnly": engine.storage_readonly(),
         "AsagiriStorageZfs": engine.storage_zfs(),
+        "Swarm": engine.swarm.info(),
         "Warnings": warnings,
     });
     v["AsagiriMemoryAvailable"] = json!(engine.memory_available_bytes());
@@ -4841,7 +4845,7 @@ fn created_wsl_distro(caller: &Caller, engine_distro: Option<&str>, labels: &Val
     }
 }
 
-fn create_by(req: &Request, engine: &Engine, caller: &Caller) -> Result<Value, Error> {
+pub(super) fn create_by(req: &Request, engine: &Engine, caller: &Caller) -> Result<Value, Error> {
     let body_labels = serde_json::from_slice::<Value>(&req.body).ok().map(|b| b["Labels"].clone()).unwrap_or(Value::Null);
     let record_distro = created_wsl_distro(caller, super::binds::wsl().and_then(|w| w.distro.as_deref()), &body_labels);
     create_with_kind(req, engine, caller, false, record_distro)
@@ -6005,8 +6009,8 @@ fn network_json(engine: &Engine, n: &super::network::Network, with_members: bool
         "Name": n.name,
         "Id": n.id,
         "Created": time::rfc3339(std::time::UNIX_EPOCH + Duration::from_nanos(n.created_ns)),
-        "Scope": "local",
-        "Driver": n.driver,
+        "Scope": if engine.swarm.is_overlay(&n.name) { "swarm" } else { "local" },
+        "Driver": if engine.swarm.is_overlay(&n.name) { "overlay" } else { n.driver.as_str() },
         "EnableIPv4": !n.no_ipv4,
         "EnableIPv6": n.v6.is_some(),
         "IPAM": {"Driver": "default", "Options": if n.ipam_options.is_object() { n.ipam_options.clone() } else { Value::Null }, "Config": ipam},
@@ -6024,9 +6028,9 @@ fn network_matches(f: &Filters, dangling: Option<bool>, engine: &Engine, n: &sup
     let labels = if n.labels.is_object() { n.labels.clone() } else { json!({}) };
     f.stored_name(&n.name)
         && f.network_id(&n.id)
-        && f.any("driver", |v| v == n.driver)
+        && f.any("driver", |v| v == if engine.swarm.is_overlay(&n.name) { "overlay" } else { n.driver.as_str() })
         && f.labels(&labels)
-        && f.any("scope", |v| v == "local")
+        && f.any("scope", |v| v == if engine.swarm.is_overlay(&n.name) { "swarm" } else { "local" })
         && f.any("type", |v| (v == "custom" && !n.builtin()) || (v == "builtin" && n.builtin()))
         && dangling.is_none_or(|d| d == (!n.builtin() && engine.network_members(&n.name).is_empty()))
 }
@@ -6057,7 +6061,7 @@ fn network_inspect(engine: &Engine, key: &str) -> Result<Value, Error> {
     Ok(network_json(engine, &n, true))
 }
 
-fn network_create(req: &Request, engine: &Engine) -> Result<Value, Error> {
+pub(super) fn network_create(req: &Request, engine: &Engine) -> Result<Value, Error> {
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
     let name = body["Name"].as_str().unwrap_or_default();
     let driver = match body["Driver"].as_str().unwrap_or("bridge") {

@@ -81,6 +81,7 @@ mod registry_mirrors;
 mod registry_config;
 pub(crate) mod rofs;
 mod selinux;
+mod swarm;
 pub mod time;
 #[cfg(target_os = "macos")]
 mod usb;
