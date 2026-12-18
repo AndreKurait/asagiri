@@ -1779,7 +1779,10 @@ mod tests {
                 dns.on_timer();
             }
             let (n, second_peer) = second.recv_from(&mut bytes).unwrap();
-            assert_eq!(bytes[..n], sent);
+            // The same query, under a fresh ID (upstream's ask_next_own: a
+            // server can't tell what the one before it was sent).
+            assert_eq!(n, sent.len());
+            assert_eq!(bytes[2..n], sent[2..]);
             assert_ne!(first_peer.port(), second_peer.port());
             // A definitive NXDOMAIN from the second server should reach the client.
             bytes[2] |= 0x80;
