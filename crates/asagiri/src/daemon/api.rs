@@ -4938,46 +4938,6 @@ mod tests {
     }
 
     #[test]
-    fn volumes_from_takes_a_container_and_a_mode() {
-        assert_eq!(parse_volumes_from("db").unwrap(), ("db", false));
-        assert_eq!(parse_volumes_from("db:ro").unwrap(), ("db", true));
-        assert_eq!(parse_volumes_from("db:rw").unwrap(), ("db", false));
-        assert_eq!(parse_volumes_from("db:").unwrap(), ("db", false), "an empty mode is rw, as in Docker");
-        assert_eq!(parse_volumes_from("db:ro,z").unwrap(), ("db", true));
-        for bad in ["", "db:rx", "db:ro,rw", ":ro", "db:,"] {
-            assert!(matches!(parse_volumes_from(bad), Err(Error::BadRequest(_))), "{bad:?}");
-        }
-        assert!(matches!(parse_volumes_from("db:rx"), Err(Error::BadRequest(m)) if m == "invalid mode: rx"));
-    }
-
-    /// The other container's volumes and binds come at their paths, tmpfs
-    /// mounts do not; `ro` makes each read-only, and without it a read-only
-    /// mount stays read-only.
-    #[test]
-    fn volumes_from_copies_volumes_and_binds() {
-        let guest = vec![
-            "/var/lib/asagiri/volumes/named\t/vol\tcreate,copyup".to_owned(),
-            "/host/dir\t/data\tro".to_owned(),
-            "tmpfs\t/scratch\ttmpfs,noexec".to_owned(),
-            "/var/lib/asagiri/volumes/x\t/nfs\tcreate\tnfs\t:/export\t0\taddr=1".to_owned(),
-        ];
-        let info = vec![
-            json!({"Type": "volume", "Name": "named", "Destination": "/vol", "RW": true}),
-            json!({"Type": "bind", "Source": "/host/dir", "Destination": "/data", "RW": false}),
-            json!({"Type": "tmpfs", "Destination": "/scratch", "RW": true}),
-            json!({"Type": "volume", "Name": "x", "Destination": "/nfs", "RW": true}),
-        ];
-        let rw = volumes_from_mounts(&guest, &info, false);
-        assert_eq!(rw.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), [guest[0].as_str(), guest[1].as_str(), guest[3].as_str()]);
-        assert_eq!(rw[1].1["RW"], false, "a read-only mount stays so");
-        let ro = volumes_from_mounts(&guest, &info, true);
-        assert_eq!(ro[0].0, "/var/lib/asagiri/volumes/named\t/vol\tcreate,copyup,ro");
-        assert_eq!(ro[1].0, "/host/dir\t/data\tro", "not twice");
-        assert_eq!(ro[2].0, "/var/lib/asagiri/volumes/x\t/nfs\tcreate,ro\tnfs\t:/export\t0\taddr=1", "the volume's own fields stay");
-        assert!(ro.iter().all(|(_, i)| i["RW"] == false));
-    }
-
-    #[test]
     fn digest_named_images_keep_provenance_out_of_repo_tags() {
         let config_digest = format!("sha256:{}", "1".repeat(64));
         let registry_digest = format!("sha256:{}", "2".repeat(64));

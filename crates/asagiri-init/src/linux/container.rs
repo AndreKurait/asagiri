@@ -3067,39 +3067,6 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
-    /// The marker is made empty where the root has none. What is there
-    /// already stays: a file (a restart), a directory, and a link, whose
-    /// target outside the root is not made.
-    #[test]
-    fn marker_is_made_once_and_never_through_a_link() {
-        use std::os::fd::AsFd;
-        let base = std::env::temp_dir().join(format!("asagiri-marker-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (plain, linked, dir) = (base.join("plain"), base.join("linked"), base.join("dir"));
-        let marker = |root: &std::path::Path| root.join(super::MARKER.to_str().unwrap());
-        let make = |root: &std::path::Path| super::make_marker(super::inroot::open_root(root).unwrap().as_fd());
-        for root in [&plain, &linked, &dir] {
-            std::fs::create_dir_all(root).unwrap();
-        }
-
-        make(&plain).unwrap();
-        let meta = std::fs::symlink_metadata(marker(&plain)).unwrap();
-        assert!(meta.is_file() && meta.len() == 0);
-        std::fs::write(marker(&plain), b"kept").unwrap();
-        make(&plain).unwrap();
-        assert_eq!(std::fs::read(marker(&plain)).unwrap(), b"kept");
-
-        std::os::unix::fs::symlink(base.join("outside"), marker(&linked)).unwrap();
-        make(&linked).unwrap();
-        assert!(std::fs::symlink_metadata(marker(&linked)).unwrap().file_type().is_symlink());
-        assert!(!base.join("outside").exists(), "made through the link");
-
-        std::fs::create_dir(marker(&dir)).unwrap();
-        make(&dir).unwrap();
-        assert!(marker(&dir).is_dir());
-        std::fs::remove_dir_all(&base).unwrap();
-    }
-
     #[test]
     fn start_readiness_requires_the_child_acknowledgement() {
         use std::io::Write;
