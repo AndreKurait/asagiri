@@ -941,11 +941,18 @@ section "host.docker.internal"
 # Linux host it is the bridge's gateway, as Docker's host-gateway: it reaches
 # the host's services on 0.0.0.0 and, by design, not those on 127.0.0.1
 # alone (asagiri-init container.rs write_etc_files, net.rs host_uplink).
-if [ "$SYS" = mac ]; then HTTP_BIND=127.0.0.1; else HTTP_BIND=0.0.0.0; fi
+# The test server never listens on every address: on 127.0.0.1 (the Mac's
+# relay, and a host-network container on Linux) and, on Linux and WSL, on
+# the default bridge's gateway as well.
 HTTP_DIR=$(mktemp -d)
-python3 -m http.server 18999 --bind $HTTP_BIND --directory "$HTTP_DIR" >/dev/null 2>&1 &
+python3 -m http.server 18999 --bind 127.0.0.1 --directory "$HTTP_DIR" >/dev/null 2>&1 &
 HTTP_PID=$!
-[ "$SYS" = mac ] || { python3 -m http.server 18998 --bind 127.0.0.1 --directory "$HTTP_DIR" >/dev/null 2>&1 & HTTP_LO_PID=$!; }
+if [ "$SYS" != mac ]; then
+  python3 -m http.server 18999 --bind "$BRIDGE_GW" --directory "$HTTP_DIR" >/dev/null 2>&1 &
+  HTTP_GW_PID=$!
+  python3 -m http.server 18998 --bind 127.0.0.1 --directory "$HTTP_DIR" >/dev/null 2>&1 &
+  HTTP_LO_PID=$!
+fi
 sleep 0.7
 t host-internal "Directory listing" $D run --rm alpine wget -qO- http://host.docker.internal:18999/
 t host-gateway "Directory listing" $D run --rm --add-host mac:host-gateway alpine wget -qO- http://mac:18999/
@@ -953,9 +960,11 @@ t host-internal-hostnet "Directory listing" $D run --rm --network host alpine wg
 # A port published on 127.0.0.1 or on every address is in the host's own
 # network, as Docker binds it: a --network host container reaches it at
 # 127.0.0.1 (#732; a host-network BuildKit pushing to a local registry).
+# The suites never publish on every address, so hn-all (the second case,
+# Kiri-732's) publishes on 127.0.0.1 as well.
 $D rm -f hn-lo hn-all >/dev/null 2>&1
 $D run -d --name hn-lo -p 127.0.0.1:18093:80 nginx:alpine >/dev/null
-$D run -d --name hn-all -p 18094:80 nginx:alpine >/dev/null
+$D run -d --name hn-all -p 127.0.0.1:18094:80 nginx:alpine >/dev/null
 nginx_up hn-lo; nginx_up hn-all
 t hostnet-published-loopback "Welcome to nginx" $D run --rm --network host alpine wget -qO- -T 5 http://127.0.0.1:18093/
 t hostnet-published-every-address "Welcome to nginx" $D run --rm --network host alpine wget -qO- -T 5 http://127.0.0.1:18094/
@@ -968,7 +977,7 @@ $D rm -f hn-all >/dev/null 2>&1
 only mac t hostnet-dns-asagiri "198.19.248.254" $D run --rm --network host alpine nslookup -timeout=5 host.docker.internal
 only mac t hostnet-dns-names "Address" $D run --rm --network host alpine nslookup -timeout=5 example.com
 only linux,wsl t host-internal-not-loopback "Connection refused" $D run --rm alpine wget -qO- -T 3 http://host.docker.internal:18998/
-kill "$HTTP_PID" ${HTTP_LO_PID:+"$HTTP_LO_PID"}; rm -rf "$HTTP_DIR"
+kill "$HTTP_PID" ${HTTP_GW_PID:+"$HTTP_GW_PID"} ${HTTP_LO_PID:+"$HTTP_LO_PID"}; rm -rf "$HTTP_DIR"
 
 section "container domains"
 if [ -z "$FEATURE" ]; then
