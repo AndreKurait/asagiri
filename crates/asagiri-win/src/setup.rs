@@ -79,6 +79,9 @@ struct Saved {
     distro: Option<String>,
     /// Unix seconds of the WSL install that needs a restart.
     restart_after: Option<u64>,
+    /// Unix seconds of the elevated run that turned WSL's optional
+    /// components on, to tell a component still off after the restart.
+    components_on_at: Option<u64>,
     /// Why setup last stopped, kept so a restart of Asagiri doesn't lose it.
     last_error: Option<String>,
     /// Why the first-run image could not be pulled. A blocked Docker Hub
@@ -209,8 +212,11 @@ fn wsl_installed() -> bool {
 }
 
 fn wsl_component_missing() -> bool {
+    // Upstream Kiri reads it from `wsl -l -q`; either saying so is enough.
     quiet("wsl.exe").arg("--status").output()
         .is_ok_and(|output| crate::wsl_text::missing_component(&output.stdout, &output.stderr))
+        || crate::update::output_within(quiet("wsl.exe").args(["-l", "-q"]), crate::update::WSL_LIMIT)
+            .is_ok_and(|output| crate::wsl_text::missing_component(&output.stdout, &output.stderr))
 }
 
 fn probe_distros() -> io::Result<Vec<String>> {
@@ -265,9 +271,20 @@ fn setup_needed(s: &Saved, probe: impl FnOnce() -> io::Result<Vec<String>>) -> b
     }
 }
 
-/// The step to show now, from what is on this PC.
-fn current_step(s: &Saved) -> &'static str {
-    resume_step(s, wsl_installed(), restarted_since, wsl_component_missing, distros, crate::client::alive)
+/// The step to show now, from what is on this PC, and why it is the first
+/// step again when Windows restarted and WSL's component is still off.
+fn current_step(s: &Saved) -> (&'static str, Option<&'static str>) {
+    let missing = std::cell::Cell::new(false);
+    let step = resume_step(s, wsl_installed(), restarted_since, || { missing.set(wsl_component_missing()); missing.get() }, distros, crate::client::alive);
+    (step, components_still_off(s, missing.get(), restarted_since).then_some(COMPONENTS_STILL_OFF))
+}
+
+const COMPONENTS_STILL_OFF: &str = "Windows restarted, but its Windows Subsystem for Linux component is still off. Turn on Windows Subsystem for Linux and Virtual Machine Platform in Windows Features (optionalfeatures.exe), restart, then try again";
+
+/// Whether setup turned WSL's components on, Windows has restarted since,
+/// and the component still reads as off: installing again would not help.
+fn components_still_off(s: &Saved, missing: bool, restarted: impl FnOnce(u64) -> bool) -> bool {
+    missing && s.components_on_at.is_some_and(restarted)
 }
 
 fn resume_step(s: &Saved, wsl: bool, restarted: impl FnOnce(u64) -> bool, missing_component: impl FnOnce() -> bool, installed: impl FnOnce() -> Vec<String>, alive: impl FnOnce() -> bool) -> &'static str {
@@ -548,6 +565,9 @@ fn install_wsl() -> io::Result<()> {
     }
     task(2, "done", "");
     task(3, "done", "");
+    let mut s = saved();
+    s.components_on_at = Some(now_secs());
+    save(&s);
     if code == 3010 || !wsl_installed() {
         let mut s = saved();
         s.restart_after = Some(now_secs());
@@ -848,6 +868,7 @@ fn finish() {
     let mut s = saved();
     s.done = true;
     s.restart_after = None;
+    s.components_on_at = None;
     s.last_error = None;
     save(&s);
     crate::serve::set_setup_pending(false);
@@ -890,7 +911,7 @@ pub fn on_message(msg: &str) {
         "setup-ready" => {
             std::thread::spawn(|| {
                 let s = saved();
-                let step = current_step(&s);
+                let (step, still_off) = current_step(&s);
                 let mut fresh = fresh_state(step, &s);
                 if let Some(e) = &s.last_error {
                     crate::serve::log(&format!("setup: carrying on at {step}; last time it stopped with: {e}"));
@@ -899,6 +920,10 @@ pub fn on_message(msg: &str) {
                     if matches!(step, "choose" | "welcome") {
                         fresh.error = Some(e.clone());
                     }
+                }
+                if let Some(why) = still_off {
+                    crate::serve::log(&format!("setup: {why}"));
+                    fresh.error = Some(why.to_owned());
                 }
                 *STATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(fresh);
                 update(|_| {});
@@ -982,6 +1007,23 @@ mod tests {
         assert_eq!(resume_step(&restarting, true, |at| { assert_eq!(at, 123); false }, || panic!("restart is pending"), || panic!("restart is pending"), || panic!("restart is pending")), "restart");
         assert_eq!(resume_step(&restarting, true, |_| true, || true, || panic!("component still missing after restart"), || panic!("repair first")), "welcome");
         assert_eq!(resume_step(&restarting, true, |_| true, || false, || installed.clone(), || false), "engine");
+    }
+
+    /// Kiri-297: the component setup turned on still reads as off after the
+    /// restart. Setup says so rather than offering the same install again.
+    #[test]
+    fn a_component_still_off_after_the_restart_is_explained() {
+        use super::{components_still_off, Saved};
+        let saved: Saved = serde_json::from_str(r#"{"done":false,"distro":"asagiri","componentsOnAt":123}"#).unwrap();
+        assert_eq!(saved.components_on_at, Some(123));
+        assert!(components_still_off(&saved, true, |at| { assert_eq!(at, 123); true }));
+        assert!(!components_still_off(&saved, true, |_| false), "not restarted yet");
+        assert!(!components_still_off(&saved, false, |_| panic!("the component is on")));
+        let never = Saved { components_on_at: None, ..saved };
+        assert!(!components_still_off(&never, true, |_| panic!("setup never turned it on")));
+        // Older saved setups have no such field.
+        let old: Saved = serde_json::from_str(r#"{"done":false,"restartAfter":5}"#).unwrap();
+        assert_eq!(old.components_on_at, None);
     }
 
     #[test]
