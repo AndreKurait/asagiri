@@ -387,20 +387,40 @@ fn create_with(engine: &Engine, requested: Option<&Value>, say: &mut dyn FnMut(&
     Ok(id)
 }
 
+/// For a start of a container that is not Asagiri's builder: when it is the
+/// stopped BuildKit container of another buildx builder
+/// ([`other_builder_to_start`]), its amd64 emulator is hidden before buildkitd
+/// starts and picks its platforms, as [`write_config`] does for Asagiri's own.
+fn hide_other_builders_qemu(engine: &Engine, key: &str) {
+    let ours = container_name();
+    if let Ok(Some(id)) = engine.with(key, |c| other_builder_to_start(&c.name, c.status == Status::Running, &ours).then(|| c.id.clone()))
+        && asagiri_vmm::rosetta_installed()
+    {
+        hide_amd64_qemu(engine, &id);
+    }
+}
+
 /// `POST /containers/<builder>/start` from buildx (its docker-container
 /// driver starts the container itself): the config is written first, as
 /// for the daemon's own starts, so the mirror address and the cache limit
 /// are today's, not whatever the container was made with (an older Asagiri's
 /// mirror address, a bridge gateway that has since moved). A builder not made
 /// from [`PINNED_CONFIGS`] is replaced with one that is before it starts.
+/// A stopped BuildKit container from another buildx builder (`docker buildx
+/// create --driver docker-container`, Kamal's) gets its amd64 emulator hidden
+/// first, as Asagiri's own does ([`hide_other_builders_qemu`]).
 pub fn start(engine: &Engine, key: &str) -> Result<(), Error> {
     start_with_trust(engine, key, &TRUST_PENDING)
 }
 
 pub(super) fn start_with_trust(engine: &Engine, key: &str, pending: &std::sync::atomic::AtomicBool) -> Result<(), Error> {
-    let Some((id, status)) = find(engine) else { return engine.start(key) };
+    let Some((id, status)) = find(engine) else {
+        hide_other_builders_qemu(engine, key);
+        return engine.start(key);
+    };
     // Use the engine's aliases and name precedence, including short unique IDs.
     if engine.resolve(key)? != id {
+        hide_other_builders_qemu(engine, key);
         return engine.start(key);
     }
     // Before the lock: a pull must not hold the builder up for others.
@@ -666,12 +686,22 @@ const AMD64_QEMU: &str = "buildkit-qemu-x86_64";
 /// hands it to Rosetta, which works inside the step's container. Other
 /// platforms (arm/v7, riscv64…) keep their emulators. An empty file, not
 /// executable, takes the emulator's place, so builders made before this
-/// change get it too.
+/// change get it too, and so do the BuildKit containers of builders the
+/// user (or a tool) made with buildx ([`other_builder_to_start`]).
 fn hide_amd64_qemu(engine: &Engine, id: &str) {
     let archive = tar(&[(AMD64_QEMU, Some(&[]))]);
     if let Err(e) = copy_in(engine, id, "/usr/bin", &mut io::Cursor::new(archive)) {
         crate::diag::warn!("builder amd64 emulator not hidden", error = format!("{e:?}"));
     }
+}
+
+/// Whether a container about to start is the BuildKit daemon of a buildx
+/// builder other than Asagiri's own (buildx names it
+/// `buildx_buildkit_<builder><n>`), still stopped, so its amd64 emulator is
+/// hidden before buildkitd starts and picks its platforms. Asagiri's own
+/// builder gets that from [`write_config`].
+fn other_builder_to_start(name: &str, running: bool, ours: &str) -> bool {
+    !running && name != ours && name.starts_with("buildx_buildkit_")
 }
 
 /// `POST /containers/create` for the builder's name, from buildx when it
@@ -2051,6 +2081,22 @@ mod tests {
         assert_eq!(&archive[100..108], b"0000644\0");
         assert_eq!(archive[156], b'0');
         assert_eq!(&archive[124..136], b"00000000000\0");
+    }
+
+    /// A BuildKit container of a builder made with `docker buildx create`
+    /// (or by Kamal) gets its amd64 emulator hidden before it starts, like
+    /// Asagiri's own; Asagiri's own is left to `write_config`, a running one
+    /// is not written into, and other containers are not touched.
+    #[test]
+    fn other_buildx_builders_get_the_amd64_emulator_hidden_before_start() {
+        let ours = "buildx_buildkit_asagiri-build0";
+        assert!(other_builder_to_start("buildx_buildkit_repro0", false, ours));
+        assert!(other_builder_to_start("buildx_buildkit_kamal-local-docker-container0", false, ours));
+        assert!(!other_builder_to_start("buildx_buildkit_repro0", true, ours), "already running");
+        assert!(!other_builder_to_start(ours, false, ours), "Asagiri's own builder");
+        assert!(!other_builder_to_start("web", false, ours));
+        assert!(!other_builder_to_start("buildx_buildkit", false, ours));
+        assert!(!other_builder_to_start("my_buildx_buildkit_repro0", false, ours));
     }
 
     fn req(query: &[(&str, &str)]) -> Request {
