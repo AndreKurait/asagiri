@@ -264,13 +264,10 @@ impl Dns {
         }
     }
 
-    /// The address container `pid`'s 127.0.0.11 server keeps its `--dns`
-    /// servers under (`set_upstream`), if it has one.
-    pub fn owner_of(&self, pid: i32) -> Option<[u8; 4]> {
-        self.servers.iter().find_map(|s| s.container.filter(|(p, _)| *p == pid).map(|(_, owner)| owner))
-    }
-
     /// Whether the agent answers DNS at `ip` on a bridge (its gateway).
+    /// Asagiri's agent hands a late network's DNS to `LateDns`, so only the
+    /// tests ask this.
+    #[cfg(test)]
     pub fn serves_at(&self, ip: [u8; 4]) -> bool {
         self.servers.iter().filter(|s| s.container.is_none()).any(|s| local_addr(&s.sock) == Some(ip))
     }

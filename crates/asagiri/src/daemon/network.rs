@@ -1142,6 +1142,9 @@ impl HostNet {
     }
 
     /// Shares any address with `subnet`: a new subnet keeps clear of it.
+    /// The pick itself goes through `routes_of` and `pick`; only the tests
+    /// ask this.
+    #[cfg(test)]
     fn overlaps(&self, subnet: [u8; 4], prefix: u8) -> bool {
         let net = u32::from_be_bytes(subnet);
         (net & self.mask) == self.net || (self.net & mask4(prefix)) == net
