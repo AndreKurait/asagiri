@@ -2703,7 +2703,7 @@
       "checks": [
         "crates/asagiri/src/daemon/engine.rs"
       ],
-      "remaining": "Asagiri #84 / PR #85 stop startup on malformed or unreadable records before cleanup. The old production blocks deleted retained logs; patched blocks preserve them. Full Engine::boot CI must pass before closure.",
+      "remaining": "Since the Kiri v0.2.2 sync Asagiri takes Kiri PR #452's recovery: an unparsable containers.json no longer stops startup. The engine starts with the records it can salvage, keeps the damaged file as a containers.json.corrupt-* copy, and while such a copy exists deletes no container logs, files or volumes (prunes and unforced removals are refused); a file that cannot be read at all still stops startup. Combined-candidate CI remains pending.",
       "qualification_note_date": "2026-11-18",
       "upstream_url": "https://github.com/libracoder/kiri/issues/438",
       "body_sha256": "a4884ffbaf00c1142583fc913999d1a16bf73b0260b94ec0b2f651a23613778c",

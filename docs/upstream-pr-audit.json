@@ -5515,7 +5515,7 @@
       "reviewed_at": "2026-11-18T16:31:39.641845+00:00",
       "review_scope": "source-and-applicability-reviewed",
       "disposition": "independent-fail-safe-recovery",
-      "reason": "Reviewed container-index recovery and its wider policy. Asagiri #84 / PR #85 fail startup before cleanup. Preserve Asagiri's stricter image-index validation; partial metadata reconstruction remains a separate design.",
+      "reason": "Reviewed container-index recovery and its wider policy. Taken in the Kiri v0.2.2 sync: the engine starts with the salvaged records, keeps a containers.json.corrupt-* copy and deletes nothing while a copy exists, where Asagiri #84 / PR #85 failed startup before cleanup. Asagiri's stricter image-index validation is kept.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 84,
