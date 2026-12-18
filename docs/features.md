@@ -142,11 +142,24 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   around `target/asagiri-windows-x86_64`; `asagiri.ps1` in that folder installs
   the same without an MSI). Not TCP:
   WSL's localhost relay drops half-closes, and `docker run` loses its
-  output
+  output. Windows stays on WSL 2: a separate libkrun / Windows Hypervisor
+  Platform VM backend is not planned, as upstream Kiri also decided
+  ([Kiri #336](https://github.com/libracoder/kiri/issues/336),
+  [#155](https://github.com/AndreKurait/asagiri/issues/155))
 
 Kubernetes LoadBalancer services are published on `localhost` by default.
 On macOS, if the daemon reports permission denied for a port below 1024,
 choose an unused Service port above 1023 and keep the workload's `targetPort`.
+macOS lets only root bind `127.0.0.1` or `::1` below port 1024. The daemon
+logs that warning once per port until the reason changes. `docker run -p
+127.0.0.1:444:80` fails the same way, with a message that names the limit.
+Asagiri keeps the address you asked for and never widens a localhost
+binding to `0.0.0.0`. Upstream Kiri does that and filters peers in user
+space ([Kiri #904](https://github.com/libracoder/kiri/pull/904)), which
+leaves the port open on the LAN, so Asagiri does not adopt it. To use a low
+port anyway, publish it on all interfaces on purpose: `asagiri k8s set --lan
+on`, or `-p 0.0.0.0:444:80`
+([#227](https://github.com/AndreKurait/asagiri/issues/227)).
 The domain router settings (`ASAGIRI_HTTP_PORT` and `ASAGIRI_HTTPS_PORT`)
 control the router's own listeners. Kubernetes reads its host-facing ports
 from the Service's `spec.ports`. For example, with the router on 8080 and
@@ -216,6 +229,16 @@ published Mac release asset.
   platform separately with `--platform`. Multi-platform file exports require
   a docker-container builder. An OCI-only archive cannot be read by Asagiri's
   `docker load`; see [platforms and image loading](buildkit.md#platforms-and-image-loading).
+
+- **WASI/Wasm images do not run.** Asagiri runs Linux containers only.
+  A `wasi/wasm` image can be pulled and inspected, but creating a container
+  from it is refused with an error that says so. Running WebAssembly would
+  need a separate runtime with its own isolation, networking and resource
+  accounting, and is not planned; upstream Kiri declined it too
+  ([Kiri #478](https://github.com/libracoder/kiri/issues/478),
+  [#230](https://github.com/AndreKurait/asagiri/issues/230)). To run a Wasm
+  module, use a Linux image that bundles a Wasm runtime such as wasmtime or
+  WasmEdge.
 
 - **A build's `not found` error can require a network check.** The managed
   builder tries Asagiri's local image mirror before the registry. A mirror
