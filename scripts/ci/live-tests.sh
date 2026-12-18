@@ -248,21 +248,24 @@ done
 run vm-recovery alpine:3.21
 
 # Restart this disposable daemon process and its Linux host. A container
-# with an always policy must come back with its writable layer intact.
+# with an always policy must come back, started again under the same ID,
+# with its writable layer and its named volume intact (#99).
 # This covers Linux persistence; the macOS updater and launchd are separate.
 restart_engine() {
   engine_id=$(dock info --format '{{.ID}}') || return 1
+  restart_volume=asagiri-live-restart-$$
   # This script is evaluated by the container's shell.
   # shellcheck disable=SC2016
-  cid=$(dock run -d --restart always --network none alpine:3.21 sh -c \
+  cid=$(dock run -d --restart always --network none -v "$restart_volume:/proof" alpine:3.21 sh -c \
     'sid=$(cut -d" " -f6 /proc/$$/stat); [ "$sid" = "$$" ] || exit 42
      trap '"'"'trap "" TERM; kill -TERM 0; exit 0'"'"' TERM
      sleep 3600 & wait') || return 1
-  dock exec "$cid" sh -c 'echo persisted > /restart-proof' || return 1
+  dock exec "$cid" sh -c 'echo persisted > /restart-proof && echo in-volume > /proof/marker' || return 1
   i=0
   until dock exec "$cid" cat /restart-proof 2>/dev/null | grep -qx persisted; do
     i=$((i + 1)); [ "$i" -lt 50 ] || return 1; sleep 0.1
   done
+  started=$(dock inspect --format '{{.State.StartedAt}}' "$cid") || return 1
   docker exec "$name" python3 /src/tests/image-label-inheritance.py "$sock" --prepare-restart /tmp/image-label-restart.json || return 1
   docker exec "$name" python3 /src/tests/image-tag-retention.py "$sock" alpine:3.21 --prepare-restart /tmp/image-retention-restart.json || return 1
   docker exec "$name" python3 /src/tests/start-error.py "$sock" alpine:3.21 --prepare-restart /tmp/start-error-restart.json || return 1
@@ -284,14 +287,19 @@ restart_engine() {
   until dock exec "$cid" cat /restart-proof 2>/dev/null | grep -qx persisted; do
     i=$((i + 1)); [ "$i" -lt 100 ] || return 1; sleep 0.1
   done
+  dock exec "$cid" cat /proof/marker | grep -qx in-volume || return 1
+  [ "$(dock inspect --format '{{.State.Running}}' "$cid")" = true ] || return 1
+  restarted=$(dock inspect --format '{{.State.StartedAt}}' "$cid") || return 1
+  [ -n "$restarted" ] && [ "$restarted" != "$started" ] || return 1
   # #191: after a host/daemon restart, Compose stop can make a container
   # signal its entire process group. That group must exclude the daemon.
   dock stop "$cid" >/dev/null || return 1
   dock version >/dev/null || return 1
   dock rm -f "$cid" >/dev/null || return 1
+  dock volume rm "$restart_volume" >/dev/null || return 1
 }
 if restart_engine; then
-  echo "[0] daemon-restart: always policy and writable layer survive a new daemon process"
+  echo "[0] daemon-restart: always policy, writable layer and named volume survive a new daemon process"
 else
   failed=$((failed + 1)); echo "[1] daemon-restart: restart or persistence failed"
 fi
