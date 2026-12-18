@@ -822,7 +822,7 @@ mod disk_usage_tests {
         std::fs::write(root.join("containers.json.corrupt-1-0"), b"[{\"id\":").unwrap();
         let engine = super::super::engine::boot_without_vm(&root);
         let image = asagiri_image::Image {
-            name: "sha256:0123".into(), digest: "sha256:0123".into(), index_digest: None, config_digest: "sha256:0123".into(),
+            name: "sha256:0123".into(), digest: "sha256:0123".into(), index_digest: None, local_tag: false, config_digest: "sha256:0123".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
         engine.store.put_image(image).unwrap();
