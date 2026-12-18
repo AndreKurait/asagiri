@@ -3376,7 +3376,7 @@ code udp-port-free-after 0 bash -c "python3 -c 'import socket; s=socket.socket(s
 
 section "Linux machines"
 # The `asagiri` CLI is $ASAGIRI, found at the top ($KQ: as one shell word).
-MACHINE_TESTS="machine-create machine-list machine-user machine-mac-files machine-cwd machine-hostname machine-sudo machine-stop machine-prune-keeps machine-stop-again machine-start machine-start-again machine-delete machine-existing-user machine-loop-partitions loop-partscan-keeps-perms machine-bad-name"
+MACHINE_TESTS="machine-create machine-list machine-user machine-mac-files machine-cwd machine-hostname machine-sudo machine-stop machine-prune-keeps machine-stop-again machine-start machine-start-again machine-delete machine-existing-user machine-home-local machine-loop-partitions loop-partscan-keeps-perms machine-bad-name"
 # The binary as one shell word, for commands passed to bash -c (app paths have spaces).
 KQ=$(printf %q "$ASAGIRI")
 if [ -x "$ASAGIRI" ]; then
@@ -3417,6 +3417,20 @@ t machine-existing-user "dev /srv/dev /srv/dev sudo=dev" bash -c "
     $KQ machine create e2e-mu --image asagiri-test/machine-user:1 >/dev/null &&
     cd && echo \$($KQ machine shell e2e-mu -- sh -c 'echo \$(whoami) \$HOME \$(pwd)' < /dev/null) sudo=\$($D exec machine-e2e-mu cut -d' ' -f1 /etc/sudoers.d/asagiri)
   $KQ machine rm e2e-mu >/dev/null 2>&1; $D rm -f e2e-mu-seed >/dev/null 2>&1; $D rmi asagiri-test/machine-user:1 >/dev/null 2>&1"
+fi
+# `--home local`: the home is on the machine's own disk, so names that differ
+# only in case stay two files (the Mac home is case-insensitive), the homes
+# folder is still at its own path, and the home survives a restart (Kiri-976).
+# As root a machine's user is root, in /root.
+if [ "$(id -u)" = 0 ]; then skip machine-home-local "run as root: a machine's user is root, in /root"; else
+case $SYS in mac) LOCAL_HOME=/home ;; *) LOCAL_HOME=/var/home ;; esac
+t machine-home-local "$LOCAL_HOME/$(whoami) files=2 homes=ok kept=2" bash -c "
+  $KQ machine create e2e-mh --image $MACHINE_IMG --home local >/dev/null &&
+    a=\$(cd && $KQ machine shell e2e-mh -- sh -c 'cd && touch a.h A.h && echo \$HOME files=\$(ls a.h A.h | wc -l) homes=\$([ -d $HOME ] && echo ok)' < /dev/null) &&
+    $KQ machine restart e2e-mh >/dev/null &&
+    b=\$(for i in \$(seq 30); do n=\$($KQ machine shell e2e-mh -- sh -c 'cd && ls a.h A.h | wc -l' < /dev/null 2>/dev/null) && [ -n \"\$n\" ] && break; sleep 1; done; echo \$n) &&
+    echo \$a kept=\$b
+  $KQ machine rm e2e-mh >/dev/null 2>&1"
 fi
 $D rmi "$MACHINE_IMG" >/dev/null 2>&1
 # Privileged machines keep /dev/loopNpM partition nodes synced with the kernel

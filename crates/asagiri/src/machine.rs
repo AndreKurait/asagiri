@@ -4,9 +4,11 @@
 //! Mac, `/home` on Linux) at the same path as on the host. The user is named
 //! as on the host, unless the image already has a user with that uid and a
 //! home of its own outside the homes folder: that user is kept, as it is.
-//! `asagiri machine shell` opens a login shell in it. On Windows the commands
-//! run as root in Asagiri's WSL distro (crates/asagiri/src/wsl.rs), so the
-//! machine's user is root there.
+//! `asagiri machine shell` opens a login shell in it. With `--home local` the
+//! user's home is on the machine's own disk instead (case-sensitive, as Linux
+//! tools expect), and the homes folder is still mounted. On Windows the
+//! commands run as root in Asagiri's WSL distro (crates/asagiri/src/wsl.rs), so
+//! the machine's user is root there, in /root.
 
 use std::io;
 use std::process::Command;
@@ -37,7 +39,7 @@ fn ok(r: io::Result<client::Response>) -> io::Result<client::Response> {
     if r.ok() { Ok(r) } else { Err(io::Error::other(r.error())) }
 }
 
-pub(crate) const USAGE: &str = "usage: asagiri machine create NAME [--distro ubuntu|debian|alpine|fedora|arch|rocky|opensuse | --image IMAGE] [--systemd]\n       asagiri machine list [--json] | shell NAME [-- CMD...] | start | stop | restart | delete NAME";
+pub(crate) const USAGE: &str = "usage: asagiri machine create NAME [--distro ubuntu|debian|alpine|fedora|arch|rocky|opensuse | --image IMAGE] [--systemd] [--home local]\n       asagiri machine list [--json] | shell NAME [-- CMD...] | start | stop | restart | delete NAME";
 
 /// True when `args` asks for `asagiri machine`'s own help rather than passing
 /// `--help` to a command inside `asagiri machine shell NAME -- <cmd> --help`.
@@ -70,7 +72,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         Some("create") => {
             need_name()?;
             let pick = args.iter().position(|a| a == "--distro" || a == "--image").and_then(|i| args.get(i + 1)).map_or("ubuntu", String::as_str);
-            create(name, pick, args.iter().any(|a| a == "--systemd"))
+            create(name, pick, args.iter().any(|a| a == "--systemd"), local_home(args)?)
         }
         Some("list" | "ls") => list(args.iter().any(|a| a == "--json")),
         Some("shell") => {
@@ -114,6 +116,26 @@ fn user() -> (String, u32, u32) {
 /// The user's home in the machine: under HOMES, as on the host; root's is /root.
 fn home(user: &str) -> String {
     if user == "root" { "/root".to_owned() } else { format!("{HOMES}/{user}") }
+}
+
+/// Where `--home local` puts the user's home: on the machine's own disk, in
+/// its writable layer (`asagiri machine delete` removes it). On Linux hosts
+/// /home is the host's homes folder, so it is /var/home there, as on Fedora
+/// Atomic. root's is /root either way.
+const LOCAL_HOMES: &str = if cfg!(target_os = "macos") { "/home" } else { "/var/home" };
+
+fn local_home_dir(user: &str) -> String {
+    if user == "root" { "/root".to_owned() } else { format!("{LOCAL_HOMES}/{user}") }
+}
+
+/// `asagiri machine create … --home local`: true for `local`, false without
+/// `--home`. No other value is taken (a path would need its own checks).
+fn local_home(args: &[String]) -> io::Result<bool> {
+    match args.iter().position(|a| a == "--home").map(|i| args.get(i + 1).map(String::as_str)) {
+        None => Ok(false),
+        Some(Some("local")) => Ok(true),
+        Some(_) => Err(io::Error::other("--home takes one value: local (a home on the machine's own disk)")),
+    }
 }
 
 /// A parsed image reference for `asagiri machine create`: the full reference
@@ -194,8 +216,8 @@ where
     Ok(true)
 }
 
-fn create_body_for(name: &str, image: &str, user: &str, uid: u32, gid: u32, systemd: bool) -> serde_json::Value {
-    let home = home(user);
+fn create_body_for(name: &str, image: &str, user: &str, uid: u32, gid: u32, (systemd, local): (bool, bool)) -> serde_json::Value {
+    let home = if local { local_home_dir(user) } else { home(user) };
     // The host user, made once; every distro has one of these tools. An
     // image user that already has the uid keeps its name and home when that
     // home is a folder of its own outside HOMES (a machine brought over from
@@ -203,7 +225,9 @@ fn create_body_for(name: &str, image: &str, user: &str, uid: u32, gid: u32, syst
     // user: Ubuntu's `ubuntu` is 1000, the first user's uid on most Linux
     // hosts, and its /home/ubuntu is under the host's /home there. The
     // sudoers line names whoever has the uid, and is written last:
-    // `create_with` waits for it.
+    // `create_with` waits for it. With `--home local` the user made here gets
+    // its home on the machine's disk, made once (the script runs at every
+    // start) from /etc/skel; a kept image user's home is its own already.
     let init = format!(
         r#"set -e
 if ! id -u {user} >/dev/null 2>&1; then
@@ -218,10 +242,17 @@ if ! id -u {user} >/dev/null 2>&1; then
 fi
 u={user}
 id -u {user} >/dev/null 2>&1 || u=$(getent passwd {uid} | cut -d: -f1)
-mkdir -p /etc/sudoers.d && echo "${{u:-{user}}} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/asagiri && chmod 440 /etc/sudoers.d/asagiri
+{make_home}mkdir -p /etc/sudoers.d && echo "${{u:-{user}}} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/asagiri && chmod 440 /etc/sudoers.d/asagiri
 # Slim images have no sudo: fetch it once, in the background.
 command -v sudo >/dev/null 2>&1 || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo || apk add -q sudo || dnf -y -q install sudo || pacman -Sy --noconfirm sudo || zypper -n -q in sudo) >/dev/null 2>&1 &
 {tail}"#,
+        make_home = if local && user != "root" {
+            format!(
+                "if [ \"$(getent passwd \"${{u:-{user}}}\" | cut -d: -f6)\" = {home} ] && [ ! -d {home} ]; then\n  mkdir -p {home} && {{ cp -a /etc/skel/. {home}/ 2>/dev/null || true; }} && chown -R \"${{u:-{user}}}:$(id -g \"${{u:-{user}}}\")\" {home} || true\nfi\n"
+            )
+        } else {
+            String::new()
+        },
         tail = if systemd {
             // A full init: systemd as PID 1 (installed first if the image lacks it).
             "wait\nfor i in /lib/systemd/systemd /usr/lib/systemd/systemd; do [ -x $i ] && exec $i; done\n(apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus || dnf -y -q install systemd || pacman -Sy --noconfirm systemd || zypper -n -q in systemd) >/dev/null 2>&1\nfor i in /lib/systemd/systemd /usr/lib/systemd/systemd; do [ -x $i ] && exec $i; done\necho 'no systemd for this distro' >&2; exit 1"
@@ -255,7 +286,7 @@ command -v sudo >/dev/null 2>&1 || (apt-get update -qq && DEBIAN_FRONTEND=nonint
 fn create_with<Req, Exec, OnPull>(
     name: &str,
     pick: &str,
-    systemd: bool,
+    (systemd, local): (bool, bool),
     (user, uid, gid): (&str, u32, u32),
     mut req: Req,
     mut exec: Exec,
@@ -271,7 +302,7 @@ where
     }
     let image = parse_machine_image(pick);
     ensure_machine_image_with(&image, &mut req, on_pull)?;
-    let body = create_body_for(name, &image.full, user, uid, gid, systemd);
+    let body = create_body_for(name, &image.full, user, uid, gid, (systemd, local));
     ok(req("POST", &format!("/containers/create?name={}", container(name)), Some(&body)))?;
     ok(req("POST", &format!("/containers/{}/start", container(name)), None))?;
     // The user is made by the machine's own first command: wait for it, or
@@ -285,9 +316,9 @@ where
     Ok(image.full)
 }
 
-fn create(name: &str, pick: &str, systemd: bool) -> io::Result<()> {
+fn create(name: &str, pick: &str, systemd: bool, local: bool) -> io::Result<()> {
     let (user, uid, gid) = user();
-    let image = create_with(name, pick, systemd, (&user, uid, gid), client::request, client::exec, |img| println!("pulling {img}…"))?;
+    let image = create_with(name, pick, (systemd, local), (&user, uid, gid), client::request, client::exec, |img| println!("pulling {img}…"))?;
     println!("machine {name} ({image}) is running: asagiri machine shell {name}");
     Ok(())
 }
@@ -471,7 +502,7 @@ mod tests {
             let created_image = create_with(
                 "devbox",
                 pick,
-                true,
+                (true, false),
                 ("alice", 1000, 1000),
                 |method, path, body| {
                     calls.push((method.to_owned(), path.to_owned(), body.cloned()));
@@ -590,7 +621,7 @@ mod tests {
 
     #[test]
     fn systemd_create_body_sets_exec_tmpfs_and_systemd_options() {
-        let sd = create_body_for("dev", "ubuntu:24.04", "alice", 1000, 1000, true);
+        let sd = create_body_for("dev", "ubuntu:24.04", "alice", 1000, 1000, (true, false));
         assert_eq!(sd["Image"], "ubuntu:24.04");
         assert_eq!(sd["Hostname"], "dev");
         assert_eq!(sd["Labels"], json!({LABEL: "dev"}));
@@ -602,7 +633,7 @@ mod tests {
         assert_eq!(sd["HostConfig"]["CapAdd"], json!(["NET_ADMIN", "SYS_PTRACE"]));
         assert!(sd["Cmd"][2].as_str().unwrap().contains("/lib/systemd/systemd"));
 
-        let plain = create_body_for("dev", "ubuntu:24.04", "alice", 1000, 1000, false);
+        let plain = create_body_for("dev", "ubuntu:24.04", "alice", 1000, 1000, (false, false));
         assert!(plain["StopSignal"].is_null());
         assert!(plain["Env"].is_null());
         assert!(plain["HostConfig"]["Privileged"].is_null());
@@ -612,7 +643,7 @@ mod tests {
 
     #[test]
     fn init_keeps_an_image_user_with_the_uid_and_a_home_outside_homes() {
-        let init = create_body_for("dev", "pmb:latest", "alice", 502, 20, false)["Cmd"][2].as_str().unwrap().to_owned();
+        let init = create_body_for("dev", "pmb:latest", "alice", 502, 20, (false, false))["Cmd"][2].as_str().unwrap().to_owned();
         // An image user with the uid is looked at before anything is made,
         // and its home only counts when it is a folder outside HOMES.
         let keep = init.find("oldhome=$(getent passwd 502 | cut -d: -f6)").expect(&init);
@@ -628,12 +659,64 @@ mod tests {
     }
 
     #[test]
+    fn home_local_makes_the_home_on_the_machines_disk_once() {
+        let local = format!("{LOCAL_HOMES}/alice");
+        let body = create_body_for("dev", "ubuntu:24.04", "alice", 502, 20, (false, true));
+        let init = body["Cmd"][2].as_str().unwrap();
+        // The user made or renamed here gets the local home, not the host's.
+        assert!(init.contains(&format!("usermod -l alice -d {local} \"$old\"")), "{init}");
+        assert!(init.contains(&format!("-d {local} -s /bin/sh alice")), "{init}");
+        assert!(init.contains(&format!("-h {local} alice")), "{init}");
+        assert!(!init.contains(&format!("-d {HOMES}/alice")), "{init}");
+        // Made only when that user's home is it and it is missing (the script
+        // runs at every start; a kept image user's home is left alone), from
+        // /etc/skel, owned by the user, before the sudoers line create_with waits for.
+        let make = init
+            .find(&format!(r#"if [ "$(getent passwd "${{u:-alice}}" | cut -d: -f6)" = {local} ] && [ ! -d {local} ]; then"#))
+            .expect(init);
+        assert!(init.contains(&format!("cp -a /etc/skel/. {local}/ 2>/dev/null || true;")), "{init}");
+        assert!(init.contains(&format!(r#"chown -R "${{u:-alice}}:$(id -g "${{u:-alice}}")" {local} || true"#)), "{init}");
+        assert!(make > init.find("u=$(getent passwd 502").unwrap() && make < init.find("mkdir -p /etc/sudoers.d").unwrap(), "{init}");
+        // The homes folder is still mounted at its own path.
+        assert_eq!(body["HostConfig"]["Binds"], json!([format!("{HOMES}:{HOMES}")]));
+        // Without --home local nothing is made; root keeps /root either way.
+        let plain = create_body_for("dev", "ubuntu:24.04", "alice", 502, 20, (false, false));
+        assert!(!plain["Cmd"][2].as_str().unwrap().contains("/etc/skel"));
+        let root = create_body_for("dev", "ubuntu:24.04", "root", 0, 0, (false, true));
+        let root = root["Cmd"][2].as_str().unwrap();
+        assert!(root.contains("-d /root") && !root.contains("/etc/skel"), "{root}");
+    }
+
+    #[test]
+    fn home_flag_takes_only_local() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        assert!(!local_home(&s(&["create", "dev"])).unwrap());
+        assert!(local_home(&s(&["create", "dev", "--home", "local"])).unwrap());
+        assert!(local_home(&s(&["create", "dev", "--distro", "alpine", "--home", "local", "--systemd"])).unwrap());
+        for bad in [&["create", "dev", "--home"][..], &["create", "dev", "--home", "/srv/me"], &["create", "dev", "--home", "--systemd"]] {
+            assert_eq!(local_home(&s(bad)).unwrap_err().to_string(), "--home takes one value: local (a home on the machine's own disk)", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn shell_user_starts_a_local_home_user_in_it_from_the_host_home() {
+        use std::path::Path;
+        let host = format!("{HOMES}/alice");
+        let proj = format!("{HOMES}/alice/src");
+        let local = format!("{LOCAL_HOMES}/alice");
+        let made = format!("alice:x:502:20::{local}:/bin/sh\n");
+        assert_eq!(shell_user(&made, "alice", Some(Path::new(&host))), ("alice".into(), local.clone(), local.clone()));
+        assert_eq!(shell_user(&made, "alice", Some(Path::new(&proj))), ("alice".into(), local.clone(), proj.clone()));
+        assert_eq!(shell_user(&made, "alice", None), ("alice".into(), local.clone(), local.clone()));
+    }
+
+    #[test]
     fn create_with_waits_for_the_sudoers_line_and_its_user() {
         let mut waited = String::new();
         create_with(
             "devbox",
             "ubuntu",
-            false,
+            (false, false),
             ("alice", 1000, 1000),
             |_, _, _| Ok(resp(200, b"{}")),
             |_, cmd| {
@@ -675,7 +758,7 @@ mod tests {
             let err = create_with(
                 bad,
                 "ubuntu",
-                false,
+                (false, false),
                 ("alice", 1000, 1000),
                 |_, _, _| panic!("daemon must not be called for invalid name {bad:?}"),
                 |_, _| panic!("exec must not be called"),

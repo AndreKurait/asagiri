@@ -196,8 +196,12 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   `asagiri machine shell dev` — your user, sudo, and `/Users` at the same path;
   with `--image`, an image user that already has your uid and a home of its
   own outside `/Users` keeps its name and home (a machine brought over from
-  OrbStack); `docker container prune` and `docker system prune` leave a stopped machine
-  alone (`asagiri machine delete` removes it)
+  OrbStack); `--home local` puts your home on the machine's own disk instead
+  (`/home/<user>` on a Mac, `/var/home/<user>` on Linux; case-sensitive, so
+  a kernel tree checks out whole), with the homes folder still mounted; on Windows the
+  machine's user is root in `/root` already; `docker container prune` and
+  `docker system prune` leave a stopped machine alone (`asagiri machine delete`
+  removes it, home and all)
 - **The app**: `cargo xtask app` builds `Asagiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `asagiri setup` (docker context,
   LaunchAgent, build builder, and linking Compose and buildx into

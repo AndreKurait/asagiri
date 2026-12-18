@@ -885,7 +885,7 @@ pub(crate) fn help_for(args: &[String]) -> Option<&'static str> {
             "usage: asagiri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
         ),
         "machine" => Some(
-            "usage: asagiri machine create NAME [--distro ubuntu|debian|alpine|fedora|arch|rocky|opensuse | --image IMAGE] [--systemd]\n       asagiri machine list [--json] | shell NAME [-- CMD...] | start | stop | restart | delete NAME",
+            "usage: asagiri machine create NAME [--distro ubuntu|debian|alpine|fedora|arch|rocky|opensuse | --image IMAGE] [--systemd] [--home local]\n       asagiri machine list [--json] | shell NAME [-- CMD...] | start | stop | restart | delete NAME",
         ),
         "diag" => Some(
             "usage: asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [--op ID] [-n N]\n       asagiri diag report [--out PATH] [--send]",
