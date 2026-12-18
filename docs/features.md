@@ -231,8 +231,9 @@ published Mac release asset.
   `docker load`; see [platforms and image loading](buildkit.md#platforms-and-image-loading).
 
 - **WASI/Wasm images do not run.** Asagiri runs Linux containers only.
-  A `wasi/wasm` image can be pulled and inspected, but creating a container
-  from it is refused with an error that says so. Running WebAssembly would
+  An image whose OS is `wasi` or whose architecture is `wasm` (for example
+  `wasi/wasm`) can be pulled and inspected, but creating a container from it
+  is refused with an error that says so. Running WebAssembly would
   need a separate runtime with its own isolation, networking and resource
   accounting, and is not planned; upstream Kiri declined it too
   ([Kiri #478](https://github.com/libracoder/kiri/issues/478),

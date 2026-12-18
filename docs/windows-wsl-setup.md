@@ -114,7 +114,8 @@ and `--pids-limit` are never silently ignored
 diagnostic and this remedy were seen on Windows Server runners with dev.247
 ([run 45283636768](https://github.com/AndreKurait/asagiri/actions/runs/45283636768)).
 The message above and setup's handling of it have not run on Windows yet,
-and nothing has been checked on a Windows 11 desktop.
+and nothing has been checked on a Windows 11 desktop; the steps are in the
+[native acceptance checklist](native-acceptance-checklist.md).
 
 ## PowerShell shows different images from the dashboard
 
