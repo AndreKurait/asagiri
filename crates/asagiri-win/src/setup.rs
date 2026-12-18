@@ -213,6 +213,11 @@ pub(crate) fn wsl_output(stdout: &[u8], stderr: &[u8]) -> String {
 /// as UTF-16LE, and anything else as UTF-8. UTF-16 with no ASCII and no BOM
 /// at all is the one thing this cannot tell from UTF-8. NULs and a leading
 /// BOM are dropped either way.
+/// Combines wsl.exe's stdout and stderr, decoding UTF-16LE when WSL speaks it.
+pub(crate) fn wsl_output(stdout: &[u8], stderr: &[u8]) -> String {
+    wsl_text(stdout) + &wsl_text(stderr)
+}
+
 fn wsl_text(bytes: &[u8]) -> String {
     let (bytes, bom) = bytes.strip_prefix(&[0xFF, 0xFE]).map_or((bytes, false), |rest| (rest, true));
     let text = if bom || looks_utf16(bytes) {
@@ -369,6 +374,8 @@ fn restarted_since(at: u64) -> bool {
 }
 
 /// Whether the window should open on setup rather than Asagiri.
+/// Never opens setup (which could re-create an empty distro) when a custom
+/// storage folder in `storage.json` is currently offline.
 pub fn needed() -> bool {
     if crate::storage::unavailable().is_some() {
         return false;
@@ -840,6 +847,9 @@ fn install_linux(kind: &str) -> io::Result<()> {
         // The engine binaries install.sh copies are checked too.
         verified("asagiri")?;
         verified("asagiri-init")?;
+        if bundle().join("asagiri-forge").is_file() {
+            verified("asagiri-forge")?;
+        }
         let install = to_wsl(&distro, &verified("install.sh")?)?;
         wsl_ok(quiet("wsl.exe").args(["-d", &distro, "-u", "root", "--", "sh", &install]))?;
         task(1, "done", "");
@@ -980,6 +990,10 @@ fn tools() -> io::Result<()> {
         verified(f)?;
     }
     let make_default = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default);
+    let before_ctx = crate::dockerctx::docker_dir().and_then(|d| {
+        let cfg: Value = crate::dockerctx::read_json(&d.join("config.json")).ok()?;
+        cfg["currentContext"].as_str().map(str::to_owned)
+    });
     // setup-tools.ps1 (contrib/windows), checked like the bundle's other
     // files and run from its file with its parameters as arguments. Not a
     // copy in this binary run through [scriptblock]::Create from Base64:
@@ -1024,6 +1038,22 @@ fn tools() -> io::Result<()> {
             .unwrap_or_else(|| "installing the Docker tools failed".to_owned());
         return Err(io::Error::other(why));
     }
+    // The user may have toggled "Make Asagiri the default for docker" while
+    // setup-tools.ps1 ran, after `make_default` above was already read (#369).
+    let want_default = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default);
+    if want_default {
+        crate::engine::use_asagiri_context()?;
+        if !make_default {
+            task(4, "done", "");
+        }
+    } else if make_default
+        && let Some(dir) = crate::dockerctx::docker_dir()
+    {
+        let _ = crate::dockerctx::set_current(&dir.join("config.json"), before_ctx.as_deref().unwrap_or("default"));
+        task(4, "done", &tr("skipped"));
+    }
+    let bin_dir = dir().join("bin");
+    let _ = crate::dockerctx::ensure_windows_forge_exe(&bin_dir, &bin_dir.join("asagiri.exe"));
     // From here on Asagiri runs from %LOCALAPPDATA%\Asagiri, not the download folder.
     if let Ok(exe) = std::env::current_exe() {
         let installed = dir().join("asagiri-win.exe");
@@ -1041,6 +1071,13 @@ fn tools() -> io::Result<()> {
 /// Ready → Open Asagiri: remember setup is done, start at sign-in if asked.
 fn finish() {
     let autostart = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(|s| s.autostart);
+    crate::engine::heal_docker_config(&crate::client::pipe());
+    // Apply "Make Asagiri the default for docker" on finish too (e.g. if checked after tools finished).
+    if STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default)
+        && let Err(e) = crate::engine::use_asagiri_context()
+    {
+        crate::serve::log(&format!("docker context: could not make asagiri default ({e})"));
+    }
     // Which builder docker build uses: asked with another engine here, Asagiri's without.
     let asked = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|s| s.other_docker).map(|s| s.build_asagiri);
     let built = match asked {
@@ -1058,18 +1095,84 @@ fn finish() {
     save(&s);
     crate::serve::set_setup_pending(false);
     let exe = dir().join("asagiri-win.exe");
-    let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     if autostart {
         if exe.is_file() {
-            let _ = quiet("reg.exe").args(["add", run_key, "/v", "Asagiri", "/t", "REG_SZ", "/d", &format!("\"{}\" --background", exe.display()), "/f"]).status();
+            let _ = set_start_at_login_named(RUN_VALUE, true, &exe);
         } else {
             crate::serve::log("not set to start at sign-in: asagiri-win.exe is not installed");
         }
     } else {
-        let _ = quiet("reg.exe").args(["delete", run_key, "/v", "Asagiri", "/f"]).status();
+        let _ = set_start_at_login_named(RUN_VALUE, false, &exe);
     }
     let _ = quiet("reg.exe").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce", "/v", "AsagiriSetup", "/f"]).status();
     Handle.run(|ui| ui.navigate_main());
+}
+
+pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+pub const RUN_VALUE: &str = "Asagiri";
+
+pub fn run_reg_value(exe: &Path) -> String {
+    format!("\"{}\" --background", exe.display())
+}
+
+pub fn run_reg_args(value_name: &str, on: bool, exe: &Path) -> Vec<String> {
+    if on {
+        vec![
+            "add".into(),
+            RUN_KEY.into(),
+            "/v".into(),
+            value_name.into(),
+            "/t".into(),
+            "REG_SZ".into(),
+            "/d".into(),
+            run_reg_value(exe),
+            "/f".into(),
+        ]
+    } else {
+        vec!["delete".into(), RUN_KEY.into(), "/v".into(), value_name.into(), "/f".into()]
+    }
+}
+
+#[cfg(test)]
+pub fn parse_run_reg_query(status_ok: bool, stdout: &str, value_name: &str) -> bool {
+    status_ok
+        && stdout.lines().any(|l| {
+            let mut parts = l.split_whitespace();
+            parts.next().is_some_and(|n| n.eq_ignore_ascii_case(value_name))
+                && parts.next().is_some_and(|t| t.eq_ignore_ascii_case("REG_SZ"))
+        })
+}
+
+pub fn start_at_login_named(value_name: &str) -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0".encode_utf16().collect();
+    let val: Vec<u16> = value_name.encode_utf16().chain([0]).collect();
+    let mut size: u32 = 0;
+    // SAFETY: valid NUL-terminated UTF-16 registry subkey and value name; null pvData queries existence and type.
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, subkey.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) == 0 }
+}
+
+pub fn start_at_login() -> bool {
+    start_at_login_named(RUN_VALUE)
+}
+
+pub fn set_start_at_login_named(value_name: &str, on: bool, exe: &Path) -> io::Result<()> {
+    if !on && !start_at_login_named(value_name) {
+        return Ok(());
+    }
+    let args = run_reg_args(value_name, on, exe);
+    let out = quiet("reg.exe").args(&args).output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned()))
+    }
+}
+
+pub fn set_start_at_login(on: bool) -> io::Result<()> {
+    let installed = dir().join("asagiri-win.exe");
+    let exe = if installed.is_file() { installed } else { std::env::current_exe()? };
+    set_start_at_login_named(RUN_VALUE, on, &exe)
 }
 
 fn copy_to_clipboard(text: &str) {
@@ -1502,5 +1605,41 @@ mod tests {
         assert!(!on.components_off && on.distros == Some(vec!["asagiri".to_owned()]));
         let silent = listing_by(quiet("cmd.exe").raw_arg("/c echo Error code: Wsl/Service/WSAETIMEDOUT 1>&2 & exit 1"), ten);
         assert!(!silent.components_off && silent.distros.is_none());
+    }
+
+    #[test]
+    fn start_at_login_registry_commands_and_query_parsing() {
+        let exe = std::path::Path::new(r"C:\Users\me\AppData\Local\Asagiri\asagiri-win.exe");
+        assert_eq!(super::run_reg_value(exe), r#""C:\Users\me\AppData\Local\Asagiri\asagiri-win.exe" --background"#);
+        assert_eq!(
+            super::run_reg_args("Asagiri", true, exe),
+            vec![
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "Asagiri",
+                "/t",
+                "REG_SZ",
+                "/d",
+                r#""C:\Users\me\AppData\Local\Asagiri\asagiri-win.exe" --background"#,
+                "/f",
+            ]
+        );
+        assert_eq!(
+            super::run_reg_args("Asagiri", false, exe),
+            vec!["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Asagiri", "/f"]
+        );
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Asagiri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Asagiri\\asagiri-win.exe\" --background\r\n\r\n";
+        assert!(super::parse_run_reg_query(true, out, "Asagiri"));
+        assert!(!super::parse_run_reg_query(false, out, "Asagiri"));
+        assert!(!super::parse_run_reg_query(true, "", "Asagiri"));
+
+        let test_val = format!("AsagiriTest368_{}", std::process::id());
+        let _ = super::set_start_at_login_named(&test_val, false, exe);
+        assert!(!super::start_at_login_named(&test_val));
+        super::set_start_at_login_named(&test_val, true, exe).unwrap();
+        assert!(super::start_at_login_named(&test_val));
+        super::set_start_at_login_named(&test_val, false, exe).unwrap();
+        assert!(!super::start_at_login_named(&test_val));
     }
 }

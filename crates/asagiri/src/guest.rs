@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use asagiri_proto::{HEADER, Hello, LayerBegin, Msg, Stream};
 use asagiri_vmm::{Config, Event, Vm};
 
+pub mod disk;
+
 /// The virtiofs tag the guest mounts the Mac's folders under: `/mnt/mac`.
 pub const MAC_TAG: &str = "asagiri-mac";
 
@@ -81,10 +83,17 @@ pub struct BootOptions {
     /// The VM's memory ceiling; 1 GiB if not set. The daemon sets a larger
     /// one and keeps the guest inside it with the balloon.
     pub memory_mib: Option<u64>,
-    /// Swap space requested on the persistent guest disk, in MiB.
-    pub swap_mib: u64,
     /// The VM's CPUs; 2 if not set.
     pub cpus: Option<usize>,
+    /// The VM's persistent data disk size in GiB (`vm.json`'s `disk_gb`);
+    /// `ASAGIRI_DISK_GB` overrides this when set.
+    pub disk_gb: Option<u64>,
+    /// Whether to attach `VZNATNetworkDeviceAttachment` (`InternetSharing`) on
+    /// macOS (`None` reads `ASAGIRI_SHARED_NAT` / `vm.json`'s `shared_nat`).
+    pub shared_nat: Option<bool>,
+    /// The swap file the guest keeps on the data disk, in MiB; 0 removes
+    /// it, and `None` leaves it as it is.
+    pub swap_mib: Option<u64>,
 }
 
 fn console_output(opts: &BootOptions) -> io::Result<Option<OwnedFd>> {
@@ -141,9 +150,6 @@ pub struct RunResult {
     /// Guest-side: clone until the exit was reaped.
     pub guest_run: Duration,
 }
-
-#[cfg(target_os = "macos")]
-mod disk;
 
 #[derive(Debug)]
 pub struct Guest {
@@ -207,15 +213,17 @@ impl Guest {
         // swiotlb=noforce: the VM's virtio devices address all of memory, so
         // the kernel's 64 MB bounce buffer would sit there unused.
         let mut cmdline = String::from("console=hvc0 rdinit=/init panic=-1 rcupdate.rcu_expedited=1 swiotlb=noforce");
-        if opts.data_disk && opts.swap_mib > 0 {
-            cmdline.push_str(&format!(" asagiri.swap_mib={}", opts.swap_mib));
-        }
         if !opts.console && opts.console_log.is_none() {
             cmdline.push_str(" quiet loglevel=0");
         } else if !opts.console {
             // Keep warnings and oopses even in release builds.
             cmdline.push_str(" quiet loglevel=4");
         }
+        // How much swap the agent keeps on the data disk (#326).
+        if let Some(mib) = opts.swap_mib.filter(|_| opts.data_disk) {
+            cmdline.push_str(&format!(" asagiri.swap={mib}"));
+        }
+        let shared_nat = opts.shared_nat.unwrap_or_else(crate::daemon::engine::shared_nat);
         let cfg = Config {
             cpus: opts.cpus.unwrap_or(2),
             memory_mib: opts.memory_mib.unwrap_or(1024),
@@ -225,8 +233,8 @@ impl Guest {
             console: console_output(opts)?,
             agent_port: asagiri_proto::HOST_PORT,
             disk_lock,
-            disk: if opts.data_disk { Some(data_disk(&dir)?) } else { None },
-            nat_mac: if opts.data_disk { Some(mac_address()?) } else { None },
+            disk: if opts.data_disk { Some(data_disk(&dir, opts.disk_gb)?) } else { None },
+            nat_mac: if opts.data_disk && shared_nat { Some(mac_address()?) } else { None },
             // The Mac's folders a bind mount may name: /mnt/mac in the guest.
             share: opts.data_disk.then(mac_share),
             // arm64 images on an Intel Mac: qemu-user, shared in as Rosetta is.
@@ -271,13 +279,7 @@ impl Guest {
         };
         // The agent comes from the same install, so another version means the
         // files changed under a running Asagiri: stop rather than misread it.
-        if guest.hello.protocol != asagiri_proto::PROTOCOL {
-            return Err(io::Error::other(format!(
-                "the VM agent speaks protocol {}, this Asagiri speaks {}: quit Asagiri and open it again",
-                guest.hello.protocol,
-                asagiri_proto::PROTOCOL
-            )));
-        }
+        asagiri_proto::check_protocol(guest.hello.protocol).map_err(|e| io::Error::other(e.to_string()))?;
         guest.timings.agent_ready = t0.elapsed();
         // The guest has no real-time clock source of its own.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -310,20 +312,22 @@ impl Guest {
         })
     }
 
-    pub fn has_layer(&mut self, digest: &str) -> io::Result<bool> {
+    pub fn has_layer(&mut self, digest: &str, expected_diff_id: &str) -> io::Result<bool> {
         self.send(Msg::LayerQuery(digest))?;
         match self.read()? {
-            Msg::LayerStatus(have) => Ok(have),
+            Msg::LayerStatus { present, diff_id } => {
+                Ok(present && !diff_id.is_empty() && (expected_diff_id.is_empty() || diff_id == expected_diff_id))
+            }
             other => Err(unexpected("LayerStatus", &other)),
         }
     }
 
-    /// Streams a compressed layer blob to the guest, which unpacks it.
-    /// Returns the unpacked size.
-    pub fn send_layer(&mut self, digest: &str, media_type: &str, blob: &std::path::Path) -> io::Result<u64> {
+    /// Streams a compressed layer blob to the guest, which unpacks it and
+    /// verifies its unpacked `diff_id`. Returns the unpacked size.
+    pub fn send_layer(&mut self, digest: &str, expected_diff_id: &str, blob: &std::path::Path) -> io::Result<u64> {
         let mut file = File::open(blob)?;
         let size = file.metadata()?.len();
-        self.send(Msg::LayerBegin(LayerBegin { digest, media_type, size }))?;
+        self.send(Msg::LayerBegin(LayerBegin { digest, size }))?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut left = size;
         while left > 0 {
@@ -336,7 +340,15 @@ impl Guest {
             left -= n as u64;
         }
         match self.read()? {
-            Msg::LayerStored(s) => Ok(s.unpacked_bytes),
+            Msg::LayerStored(s) => {
+                if !expected_diff_id.is_empty() && s.diff_id != expected_diff_id {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("layer {digest} unpacked to {} in guest, expected {expected_diff_id}", s.diff_id),
+                    ));
+                }
+                Ok(s.unpacked_bytes)
+            }
             Msg::Error(e) => Err(io::Error::other(e.to_owned())),
             other => Err(unexpected("LayerStored", &other)),
         }
@@ -457,8 +469,8 @@ fn agent_binary() -> PathBuf {
 #[cfg(target_os = "macos")]
 /// The guest's data disk, copied from the empty template on first use. On
 /// APFS the copy is a clone: instant, and it takes no space until written.
-fn data_disk(guest_dir: &std::path::Path) -> io::Result<PathBuf> {
-    let requested = disk::requested_size()?;
+fn data_disk(guest_dir: &std::path::Path, configured_gb: Option<u64>) -> io::Result<PathBuf> {
+    let requested = disk::requested_size(configured_gb)?;
     let vm = asagiri_image::Store::default_root()?.join("vm");
     std::fs::create_dir_all(&vm)?;
     let disk = vm.join("data.img");

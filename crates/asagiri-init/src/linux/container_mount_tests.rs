@@ -140,13 +140,13 @@ fn tmpfs_ownership_survives_copyup_restart_and_nested_binds() {
                     assert_eq!(fs::read_dir(volume).unwrap().count(), 0, "{name} stays empty");
                 }
             }
-            let generated = inroot::lookup(image.as_fd(), Path::new("fresh/deep")).unwrap();
+            let generated = inroot::Found { fd: inroot::lookup(image.as_fd(), Path::new("fresh/deep")).unwrap(), created: false };
             assert!(is_generated_mountpoint(&generated).unwrap(), "own mountpoint marker persists");
             assert!(inroot::lookup(image.as_fd(), Path::new("host-scope/missing")).is_err(),
                 "looking beneath a host bind must not create directories in the image view");
             let host_root = inroot::open_root(&host).unwrap();
             for target in ["missing/deep", "from-image"] {
-                let at = inroot::lookup(host_root.as_fd(), Path::new(target)).unwrap();
+                let at = inroot::Found { fd: inroot::lookup(host_root.as_fd(), Path::new(target)).unwrap(), created: false };
                 assert!(!is_generated_mountpoint(&at).unwrap(), "host directories must never be marked");
                 assert_eq!(metadata(&host.join(target)), (0, 0, 0o755));
                 assert_eq!(fs::read_dir(host.join(target)).unwrap().count(), 0);

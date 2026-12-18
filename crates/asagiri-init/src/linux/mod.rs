@@ -1,4 +1,5 @@
 mod agent;
+mod apparmor;
 mod cgroup;
 mod cgroup_kill;
 mod container;
@@ -12,6 +13,7 @@ mod fsview;
 mod hostopts;
 mod inroot;
 mod layers;
+mod localtime;
 mod net;
 mod netlink;
 mod overlay;
@@ -19,10 +21,16 @@ mod pid1;
 mod relay;
 mod tarnum;
 mod removal;
+mod rmtree;
 mod roots;
+mod rosetta;
 mod seccomp;
 mod custom_seccomp;
 mod startup;
+mod stepdiff;
+mod stepmounts;
+mod stepssh;
+mod swap;
 mod sys;
 mod syscall_table;
 mod transport;
@@ -240,8 +248,29 @@ fn host_dirs() -> io::Result<(container::Paths, std::os::unix::net::UnixDatagram
     // SAFETY: umask only changes this process's file-creation mask.
     unsafe { libc::umask(0o022) };
     let root = PathBuf::from(DATA);
-    if let Some(data) = std::env::var_os("ASAGIRI_AGENT_DATA").map(PathBuf::from).filter(|p| p.is_absolute() && p != &root) {
-        mount_agent_data(&data, &root)?;
+    let data = std::env::var_os("ASAGIRI_AGENT_DATA").map(PathBuf::from).filter(|p| p.is_absolute() && p != &root);
+    let own_root = data.as_deref().unwrap_or(&root);
+    // Claim the network namespace BEFORE touching `/var/lib/asagiri` mounts so a
+    // second engine never detaches a running engine's mount before failing (#443).
+    // When this data directory's own `agent.lock` is held (for example by a
+    // frozen container child that inherited `@asagiri-engine-netns` before closing
+    // descriptors when the old agent died), reclaim our own lock and sweep our
+    // own recorded cgroup first, then claim the network namespace.
+    let claim = match net::claim_host_network(b"asagiri-engine-netns") {
+        Ok(claim) => claim,
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse && is_file_locked(&own_root.join("agent.lock")) => {
+            take_over(own_root, || sweep_recorded_cgroup(own_root))?;
+            net::claim_host_network(b"asagiri-engine-netns")?
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some(data) = &data {
+        mount_agent_data(data, &root)?;
+    } else {
+        detach_deleted_bind_mount(&root);
+    }
+    if let Some(kind) = sys::detect_readonly_fs(&root) {
+        return Err(sys::readonly_storage_error(kind));
     }
     let mkdir = |p: &std::path::Path, mode: u32| -> io::Result<()> {
         std::fs::create_dir_all(p)?;
@@ -250,18 +279,9 @@ fn host_dirs() -> io::Result<(container::Paths, std::os::unix::net::UnixDatagram
     mkdir(&root, 0o710)?;
     mkdir(&root.join("volumes"), 0o700)?;
     // What a dead agent left running can hold its lock (see `take_over`).
-    let leftovers = || {
-        let Ok(old) = std::fs::read_to_string(root.join("agent.cgroup")) else { return };
-        let old = PathBuf::from(old.trim());
-        if old.starts_with("/sys/fs/cgroup") {
-            let paths = container::Paths { layers: root.join("layers"), containers: root.join("containers"), cgroup: old.clone() };
-            if let Err(e) = container::sweep(&paths, &old) {
-                eprintln!("asagiri-init: stopping the containers left under {}: {e}", old.display());
-            }
-        }
-    };
-    take_over(&root, leftovers)?;
-    let claim = net::claim_host_network(b"asagiri-engine-netns")?;
+    if AGENT_LOCK.get().is_none() {
+        take_over(&root, || sweep_recorded_cgroup(&root))?;
+    }
     let paths = container::Paths { layers: root.join("layers"), containers: root.join("containers"), cgroup: host_cgroup()? };
     mkdir(&paths.layers, 0o700)?;
     mkdir(&paths.containers, 0o700)?;
@@ -304,9 +324,72 @@ fn mount_agent_data(src: &std::path::Path, target: &std::path::Path) -> io::Resu
     check(unsafe { libc::mount(c_src.as_ptr(), c_target.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()) } as _, "bind-mount ASAGIRI_AGENT_DATA").map(drop)
 }
 
+/// If `target` (`/var/lib/asagiri`) is currently covered by a stale bind mount
+/// whose backing directory was deleted (`st_nlink == 0`), detaches it so
+/// `create_dir_all` can use the underlying `/var/lib/asagiri` directory instead
+/// of failing with `ENOENT`. Real filesystem roots always have `st_nlink >= 2`.
+fn detach_deleted_bind_mount(target: &std::path::Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let Ok(c_target) = CString::new(target.as_os_str().as_bytes()) else { return };
+    for _ in 0..4 {
+        let Ok(md) = std::fs::symlink_metadata(target) else { break };
+        if md.file_type().is_symlink() || md.nlink() != 0 {
+            break;
+        }
+        if !std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| is_mounted_at(&m, target)) {
+            break;
+        }
+        // SAFETY: valid NUL-terminated non-symlink mountpoint; `UMOUNT_NOFOLLOW`
+        // prevents following any racing symlink replacement.
+        if unsafe { libc::umount2(c_target.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) } != 0 {
+            eprintln!("asagiri-init: detach deleted bind mount on {}: {}", target.display(), io::Error::last_os_error());
+            break;
+        }
+    }
+}
+
+/// Whether `/proc/self/mountinfo` lists a mount whose target is `target`.
+fn is_mounted_at(mountinfo: &str, target: &std::path::Path) -> bool {
+    let want = target.to_string_lossy();
+    mountinfo.lines().any(|line| {
+        let Some((before, _)) = line.split_once(" - ") else { return false };
+        before.split_whitespace().nth(4).is_some_and(|mp| unescape_mount_path(mp) == want)
+    })
+}
 
 /// The lock on a Linux host's data directory, held while the agent runs.
 static AGENT_LOCK: std::sync::OnceLock<File> = std::sync::OnceLock::new();
+
+/// Whether `path` exists and another open file description currently holds an
+/// exclusive `flock` on it, without creating `path` or keeping a lock.
+fn is_file_locked(path: &std::path::Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    // SAFETY: non-blocking `flock` probe on a descriptor we own.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        false
+    } else {
+        io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
+    }
+}
+
+/// Sweeps containers recorded in `root/agent.cgroup` by a previous agent of
+/// this data directory.
+fn sweep_recorded_cgroup(root: &std::path::Path) {
+    let Ok(old) = std::fs::read_to_string(root.join("agent.cgroup")) else { return };
+    let old = PathBuf::from(old.trim());
+    if old.starts_with("/sys/fs/cgroup") {
+        let paths = container::Paths { layers: root.join("layers"), containers: root.join("containers"), cgroup: old.clone() };
+        if let Err(e) = container::sweep(&paths, &old) {
+            eprintln!("asagiri-init: stopping the containers left under {}: {e}", old.display());
+        }
+    }
+}
 
 /// One agent per data directory on a Linux host: takes `agent.lock` (an
 /// flock, released when the process ends however it ends). An agent that
@@ -392,6 +475,11 @@ fn is_daemon(pid: libc::pid_t) -> bool {
 /// The cgroup v2 path relative to the unified hierarchy root from `/proc/self/cgroup`.
 fn cgroup2_rel(proc_cgroup: &str) -> String {
     proc_cgroup.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("/").trim().trim_start_matches('/').to_owned()
+}
+
+/// Unescapes `/proc/self/mountinfo` octal escapes (`\040`, `\011`, `\012`, `\134`).
+fn unescape_mount_path(raw: &str) -> String {
+    sys::unescape_mount_path(raw)
 }
 
 /// The cgroup containers go under on a Linux host, chosen as dockerd and
@@ -565,8 +653,8 @@ fn data_dirs() -> io::Result<container::Paths> {
         mount(c"asagiri", c"/var/lib/asagiri", c"tmpfs", libc::MS_NOATIME, Some(c"mode=0755"))?;
     } else {
         disk::grow()?;
-        if let Err(e) = disk::configure_swap() {
-            eprintln!("asagiri-init: guest swap unavailable ({e}); continuing without swap");
+        if let Some(kind) = sys::detect_readonly_fs(std::path::Path::new(DATA)) {
+            return Err(sys::readonly_storage_error(kind));
         }
     }
     // The Mac's filesystem over virtiofs, for bind mounts.
@@ -607,6 +695,8 @@ fn data_dirs() -> io::Result<container::Paths> {
     // Overlay lower dirs are given relative to the layer store.
     std::env::set_current_dir(&paths.layers)?;
     if disk.is_ok() {
+        // On the data disk only: swap in the tmpfs fallback would be memory.
+        swap::start();
         trim::start(DATA);
     }
     Ok(paths)
@@ -622,8 +712,7 @@ fn mac_readahead() -> io::Result<()> {
 }
 
 /// x86-64 Linux binaries through Rosetta, when the Mac shares it: amd64
-/// images then run as they do on Docker Desktop and OrbStack. The `F` flag
-/// opens the interpreter now, so it works inside every container's mounts.
+/// images then run as they do on Docker Desktop and OrbStack.
 #[cfg(target_arch = "aarch64")]
 fn rosetta() {
     sys::mkdir(c"/run/rosetta", 0o755);
@@ -634,15 +723,9 @@ fn rosetta() {
         eprintln!("asagiri-init: no binfmt_misc ({e}); amd64 images will not run");
         return;
     }
-    const X86_64: &str = concat!(
-        ":rosetta:M::",
-        r"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00",
-        ":",
-        r"\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff",
-        ":/run/rosetta/rosetta:CF",
-    );
-    if let Err(e) = sys::write_file("/proc/sys/fs/binfmt_misc/register", X86_64) {
-        eprintln!("asagiri-init: registering Rosetta: {e}");
+    match sys::write_file("/proc/sys/fs/binfmt_misc/register", &rosetta::binfmt_line("/run/rosetta/rosetta")) {
+        Ok(()) => rosetta::set_registered(),
+        Err(e) => eprintln!("asagiri-init: registering Rosetta: {e}"),
     }
 }
 
@@ -692,23 +775,29 @@ fn dial_host() -> io::Result<File> {
     Err(io::Error::new(last.kind(), format!("dial host: {last}")))
 }
 
-/// MemTotal, MemAvailable and (when the kernel reports it) Balloon in KiB.
-fn meminfo_full() -> (u64, u64, Option<u64>) {
-    let Ok(s) = std::fs::read_to_string("/proc/meminfo") else { return (0, 0, None) };
-    let (total, avail, balloon) = parse_meminfo(&s);
+/// MemTotal, MemAvailable and (when the kernel reports them) Balloon and
+/// Committed_AS in KiB.
+fn meminfo_full() -> (u64, u64, Option<u64>, Option<u64>) {
+    let Ok(s) = std::fs::read_to_string("/proc/meminfo") else { return (0, 0, None, None) };
+    let (total, avail, balloon, committed) = parse_meminfo(&s);
     // Older kernels without `Balloon:` in /proc/meminfo still expose
     // balloon_inflate / balloon_deflate in /proc/vmstat inside the VM.
     let balloon = balloon.or_else(|| (std::process::id() == 1).then(vmstat_balloon_kib).flatten());
-    (total, avail, balloon)
+    (total, avail, balloon, committed)
 }
 
-fn parse_meminfo(s: &str) -> (u64, u64, Option<u64>) {
+fn parse_meminfo(s: &str) -> (u64, u64, Option<u64>, Option<u64>) {
     let field = |name: &str| {
         s.lines()
             .find_map(|l| l.strip_prefix(name))
             .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
     };
-    (field("MemTotal:").unwrap_or(0), field("MemAvailable:").unwrap_or(0), field("Balloon:"))
+    (
+        field("MemTotal:").unwrap_or(0),
+        field("MemAvailable:").unwrap_or(0),
+        field("Balloon:"),
+        field("Committed_AS:"),
+    )
 }
 
 fn vmstat_balloon_kib() -> Option<u64> {
@@ -733,7 +822,7 @@ fn parse_vmstat_balloon_kib(s: &str, page_kib: u64) -> Option<u64> {
 
 /// MemTotal and MemAvailable in KiB.
 fn meminfo() -> (u64, u64) {
-    let (total, avail, _) = meminfo_full();
+    let (total, avail, _, _) = meminfo_full();
     (total, avail)
 }
 
@@ -839,13 +928,15 @@ mod take_over_tests {
 #[cfg(test)]
 mod meminfo_tests {
     #[test]
-    fn meminfo_reads_balloon_when_present() {
-        let with = "MemTotal:       24656160 kB\nMemFree:        24297640 kB\nMemAvailable:   24122580 kB\nBalloon:          262144 kB\n";
-        assert_eq!(super::parse_meminfo(with), (24_656_160, 24_122_580, Some(262_144)));
-        let zero = "MemTotal:       8211244 kB\nMemAvailable:   8000000 kB\nBalloon:              0 kB\n";
-        assert_eq!(super::parse_meminfo(zero), (8_211_244, 8_000_000, Some(0)));
+    fn meminfo_reads_balloon_and_committed_as_when_present() {
+        let with = "MemTotal:       24656160 kB\nMemFree:        24297640 kB\nMemAvailable:   24122580 kB\nCommitLimit:    12328080 kB\nCommitted_AS:    2097152 kB\nBalloon:          262144 kB\n";
+        assert_eq!(super::parse_meminfo(with), (24_656_160, 24_122_580, Some(262_144), Some(2_097_152)));
+        let zero = "MemTotal:       8211244 kB\nMemAvailable:   8000000 kB\nCommitted_AS:         0 kB\nBalloon:              0 kB\n";
+        assert_eq!(super::parse_meminfo(zero), (8_211_244, 8_000_000, Some(0), Some(0)));
+        let only_committed = "MemTotal:       8211244 kB\nMemAvailable:   8000000 kB\nCommitted_AS:   2148352 kB\n";
+        assert_eq!(super::parse_meminfo(only_committed), (8_211_244, 8_000_000, None, Some(2_148_352)));
         let without = "MemTotal:       8211244 kB\nMemAvailable:   8000000 kB\n";
-        assert_eq!(super::parse_meminfo(without), (8_211_244, 8_000_000, None));
+        assert_eq!(super::parse_meminfo(without), (8_211_244, 8_000_000, None, None));
     }
 
     #[test]
@@ -859,11 +950,44 @@ mod meminfo_tests {
 
 #[cfg(test)]
 mod cgroup_discovery_tests {
+    use std::path::Path;
+
     #[test]
     fn cgroup2_rel_parses_hybrid_proc_cgroup() {
         let wsl_root = "15:name=systemd:/\n2:memory:/\n1:cpuset:/\n0::/\n";
         assert_eq!(super::cgroup2_rel(wsl_root), "");
         let systemd_hybrid = "12:memory:/system.slice/asagiri.service\n0::/system.slice/asagiri.service\n";
         assert_eq!(super::cgroup2_rel(systemd_hybrid), "system.slice/asagiri.service");
+    }
+
+    #[test]
+    fn is_mounted_at_finds_exact_mountpoint() {
+        let mountinfo = "\
+28 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw
+55 28 8:2 /asagiri/agent /var/lib/asagiri rw,relatime - ext4 /dev/sdb1 rw
+56 28 8:2 /sub /var/lib/asagiri/volumes/x rw,relatime - ext4 /dev/sdb1 rw
+";
+        assert!(super::is_mounted_at(mountinfo, Path::new("/var/lib/asagiri")));
+        assert!(!super::is_mounted_at(mountinfo, Path::new("/var/lib")));
+        assert!(!super::is_mounted_at(mountinfo, Path::new("/media/ssd")));
+    }
+
+    #[test]
+    fn is_file_locked_detects_held_flock_without_creating_missing_file() {
+        use std::os::fd::AsRawFd;
+        let dir = std::env::temp_dir().join(format!("asagiri-lock-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock_path = dir.join("agent.lock");
+        assert!(!super::is_file_locked(&lock_path));
+        assert!(!lock_path.exists(), "missing lock file must not be created");
+
+        let holder = std::fs::File::create(&lock_path).unwrap();
+        assert!(!super::is_file_locked(&lock_path));
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        assert!(super::is_file_locked(&lock_path));
+        drop(holder);
+        assert!(!super::is_file_locked(&lock_path));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -20,6 +20,9 @@ Source3:        LICENSE
 Source4:        NOTICE
 Source18:       dev.asagiri.host-access.policy
 Source20:       asagiri-nm.conf
+%if 0%{?with_forge}
+Source21:       asagiri-forge
+%endif
 %if 0%{?with_cli}
 Source5:        docker
 Source6:        docker-compose
@@ -51,6 +54,9 @@ AutoReq:        no
 Requires:       glibc%{?_isa} >= 2.34
 Requires:       libgcc%{?_isa}
 Requires:       ca-certificates
+# On a host with AppArmor enabled (openSUSE), the engine loads its container
+# profile with apparmor_parser; elsewhere (SELinux) it is not used.
+Suggests:       apparmor-parser
 Requires(pre):  shadow-utils
 %if 0%{?with_cli}
 Requires(post): %{_sbindir}/update-alternatives
@@ -83,6 +89,12 @@ Engine only: point any docker CLI at it with
 %install
 install -D -m 755 %{SOURCE0} %{buildroot}%{_bindir}/asagiri
 install -D -m 755 %{SOURCE1} %{buildroot}%{_bindir}/asagiri-init
+%if 0%{?with_forge}
+install -D -m 755 %{SOURCE21} %{buildroot}%{_bindir}/asagiri-forge
+%else
+ln -sf asagiri %{buildroot}%{_bindir}/asagiri-forge
+%endif
+ln -sf asagiri-forge %{buildroot}%{_bindir}/kfg
 install -D -m 644 %{SOURCE2} %{buildroot}%{_unitdir}/asagiri.service
 install -D -m 644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 644 %{SOURCE4} %{buildroot}%{_licensedir}/%{name}/NOTICE
@@ -110,8 +122,11 @@ exit 0
 
 %post
 # NetworkManager reads conf.d when it starts or is told to: without this,
-# asagiri.conf there would wait for the next boot. Nothing to do without it.
-nmcli general reload conf >/dev/null 2>&1 || :
+# asagiri.conf there would wait for the next boot. Guarded so installroots and
+# containers without a live NetworkManager don't block on D-Bus.
+if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+  nmcli general reload conf >/dev/null 2>&1 || :
+fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
   # Not started or enabled: it starts when someone sets Asagiri up (the window's
@@ -235,7 +250,9 @@ if [ -d /run/systemd/system ]; then
 fi
 # On removal, NetworkManager forgets asagiri.conf now rather than at the next boot.
 if [ "$1" -eq 0 ]; then
-  nmcli general reload conf >/dev/null 2>&1 || :
+  if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+    nmcli general reload conf >/dev/null 2>&1 || :
+  fi
 fi
 if [ "$1" -eq 0 ]; then
   echo "Asagiri is removed; its images, containers and volumes stay in /var/lib/asagiri"
@@ -247,6 +264,8 @@ exit 0
 %license %{_licensedir}/%{name}/NOTICE
 %{_bindir}/asagiri
 %{_bindir}/asagiri-init
+%{_bindir}/asagiri-forge
+%{_bindir}/kfg
 %{_unitdir}/asagiri.service
 %{_datadir}/polkit-1/actions/dev.asagiri.host-access.policy
 %{_prefix}/lib/NetworkManager/conf.d/asagiri.conf

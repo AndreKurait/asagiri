@@ -28,11 +28,18 @@ fn main() -> std::io::Result<()> {
     if mode.trim() == "exits" {
         std::process::exit(1);
     }
+    let socket = "/var/lib/asagiri-daemon/.asagiri/run/docker.sock";
+    // Binds its socket and exits at once, leaving the socket behind: the
+    // start must still see a daemon that exited (tests/asagiri-start.sh).
+    if mode.trim() == "sockexit" {
+        std::fs::create_dir_all("/var/lib/asagiri-daemon/.asagiri/run")?;
+        let _listener = UnixListener::bind(socket)?;
+        std::process::exit(1);
+    }
     // The handler only stores a lock-free flag. Files and waits stay here.
     if unsafe { signal(15, stop) } == usize::MAX {
         return Err(std::io::Error::last_os_error());
     }
-    let socket = "/var/lib/asagiri-daemon/.asagiri/run/docker.sock";
     std::thread::sleep(Duration::from_millis(500));
     let _listener = if matches!(mode.trim(), "up" | "dies") {
         std::fs::create_dir_all("/var/lib/asagiri-daemon/.asagiri/run")?;

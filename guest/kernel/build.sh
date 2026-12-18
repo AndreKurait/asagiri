@@ -27,7 +27,7 @@ for p do
   fi
 done
 for p in /src/patches/*.patch; do
-  patch -p1 -s -f < "$p"
+  patch -p1 --fuzz=0 -s < "$p"
 done
 config=/src/asagiri.config
 if [ "$KARCH" = x86_64 ]; then

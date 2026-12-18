@@ -34,7 +34,7 @@ pub enum Caller {
     Host,
     /// A container, through the VM's relay or its own socket.
     Container,
-    /// A client connected through the named distribution's integration socket.
+    /// Another WSL 2 distro, on `/mnt/wsl/asagiri/sockets/<distro>/docker.sock`.
     Wsl(String),
 }
 

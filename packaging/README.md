@@ -63,9 +63,9 @@ static. Portable musl builds do not load host GNU NSS modules. The package
 assembly and release scripts keep the two engine builds separate and check
 their source and binary digests.
 
-Upgrading a Linux package restarts a running engine on the new version, as the
-Mac and Windows apps do after an update: running containers stop, and those
-with a restart policy start again.
+Upgrading a Linux package leaves a running engine alone: it keeps running the
+old version until it restarts (`sudo systemctl restart asagiri`, which stops
+running containers) or the machine boots again.
 
 ## Linux AppImage
 
@@ -119,6 +119,16 @@ The AppImage tool and runtime downloads are pinned by SHA-256. Each AppImage
 contains the runtime's source archives, LGPL relinking/build instructions and
 license notices under `usr/share/doc/asagiri/appimage-runtime`. See
 [runtime source](linux/appimage-runtime-source.md) for the exact components.
+
+## Nix and NixOS
+
+`flake.nix` builds `asagiri` and `asagiri-init` from this repository's source on
+`x86_64-linux` and `aarch64-linux` (`nix build .#asagiri`); it fetches nothing
+prebuilt. It also exports `nixosModules.default` (`services.asagiri.enable =
+true;`), which creates the `asagiri` group, installs `asagiri-nm.conf` so
+NetworkManager leaves Asagiri's bridges and veths alone, and runs
+`asagiri.service` with the same cgroup delegation, limits and `/run/docker.sock`
+fallback link as the `.deb` and `.rpm` packages. No CI job builds the flake.
 
 ## Installer identity and artwork
 

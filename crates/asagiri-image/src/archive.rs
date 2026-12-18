@@ -15,6 +15,9 @@ use crate::store::{Image, Layer, RunConfig, Store};
 
 /// Largest JSON file kept in memory while reading an archive.
 const MAX_JSON: u64 = 4 << 20;
+/// Maximum recursion depth and total descriptors walked in an OCI index tree.
+const MAX_OCI_DEPTH: usize = 8;
+const MAX_OCI_STEPS: usize = 1024;
 
 /// Imports an uncompressed root filesystem tar as a single image layer.
 /// Validate while ingesting, before publishing a blob or an image record.
@@ -60,36 +63,48 @@ pub fn import(store: &Store, name: Option<String>, mut config: Value, archive: i
 
 /// Reads an archive into the store. Returns the images it named.
 pub fn load(store: &Store, archive: impl Read) -> io::Result<Vec<Image>> {
-    load_with_platform(store, archive, None)
+    load_platforms(store, archive, &[])
 }
 
 /// As [`load`], but selects a platform for `docker load --platform`.
 pub fn load_with_platform(store: &Store, archive: impl Read, platform: Option<&Platform>) -> io::Result<Vec<Image>> {
+    load_platforms(store, archive, platform.map_or(&[], std::slice::from_ref))
+}
+
+/// As [`load`], keeping only the images for `platforms` when it is not empty.
+pub fn load_platforms(store: &Store, archive: impl Read, platforms: &[Platform]) -> io::Result<Vec<Image>> {
     let stage = store.stage_archive()?;
     let mut tar = tar::Archive::new(archive);
     // Archive path → blob digest and size, for every regular file.
     let mut files: HashMap<String, (String, u64)> = HashMap::new();
     let mut manifest: Option<Vec<u8>> = None;
     let mut index: Option<Vec<u8>> = None;
+    let mut oci_layout: Option<Vec<u8>> = None;
     for entry in tar.entries()? {
         let mut entry = entry?;
         if !entry.header().entry_type().is_file() {
             continue;
         }
         let path = entry.path()?.to_string_lossy().trim_start_matches("./").to_owned();
-        if path == "manifest.json" || path == "index.json" {
+        if path == "manifest.json" || path == "index.json" || path == "oci-layout" {
             let mut buf = Vec::new();
-            (&mut entry).take(MAX_JSON).read_to_end(&mut buf)?;
-            if path == "manifest.json" {
-                manifest = Some(buf);
-            } else {
-                index = Some(buf);
+            (&mut entry).take(MAX_JSON + 1).read_to_end(&mut buf)?;
+            if buf.len() as u64 > MAX_JSON {
+                return Err(invalid(format!("{path} is larger than {MAX_JSON} bytes")));
+            }
+            match path.as_str() {
+                "manifest.json" => manifest = Some(buf),
+                "index.json" => index = Some(buf),
+                _ => oci_layout = Some(buf),
             }
             continue;
         }
         // A hard link keeps a verified blob available throughout this load,
         // even if another process removes its image from the live store.
-        if let Some(hex) = path.strip_prefix("blobs/sha256/") {
+        if let Some(hex) = path.strip_prefix("blobs/sha256/")
+            && hex.len() == 64
+            && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
             let digest = format!("sha256:{hex}");
             let size = entry.size();
             if store.has_blob(&digest, size)
@@ -122,14 +137,15 @@ pub fn load_with_platform(store: &Store, archive: impl Read, platform: Option<&P
     // A docker-archive has manifest.json; an OCI layout has index.json. A
     // hybrid has both, and docker's wins: that keeps existing loads intact.
     let loaded = if let Some(manifest) = manifest {
-        load_docker(&stage.0, &files, &manifest, platform)?
+        load_docker(&stage.0, &files, &manifest, platforms)?
     } else if let Some(index) = index {
-        load_oci(&stage.0, &files, &index, platform)?
+        load_oci(&stage.0, &files, &index, oci_layout.as_deref(), platforms)?
     } else {
         return Err(invalid("not an image archive: no manifest.json or index.json"));
     };
-    if let Some(platform) = platform && loaded.is_empty() {
-        return Err(invalid(format!("requested platform ({}) not found: image might be filtered out", platform_name(platform))));
+    if !platforms.is_empty() && loaded.is_empty() {
+        let wanted = platforms.iter().map(platform_name).collect::<Vec<_>>().join(", ");
+        return Err(invalid(format!("requested platform ({wanted}) not found: image might be filtered out")));
     }
     if !loaded.is_empty() {
         store.publish_archive(&stage.0, &loaded)?;
@@ -145,14 +161,40 @@ fn lookup(files: &HashMap<String, (String, u64)>, path: &str) -> io::Result<(Str
     files.get(path.trim_start_matches("./")).cloned().ok_or_else(|| invalid(format!("archive is missing {path}")))
 }
 
-fn load_docker(store: &Store, files: &HashMap<String, (String, u64)>, manifest: &[u8], want: Option<&Platform>) -> io::Result<Vec<Image>> {
+fn parse_repo_tag(tag: &str) -> io::Result<String> {
+    let r = Reference::parse(tag).map_err(|e| invalid(e.to_string()))?;
+    if tag.contains('@') || r.is_digest() {
+        return Err(invalid(format!("invalid repo tag: {tag}")));
+    }
+    Ok(r.short())
+}
+
+/// Parses a `manifest.json` `RepoTags` entry on `docker load`. Besides plain
+/// `repo:tag` references, accepts canonical `repo@sha256:<64-lowercase-hex>`
+/// references written by `asagiri import` (#377, #872) so digest-pinned
+/// images stay addressable by `repo@sha256:…` while [`from_config`] keeps
+/// `digest == config_digest` (`RepoDigests` empty, preserving #506).
+fn parse_docker_ref(tag: &str) -> io::Result<String> {
+    let r = Reference::parse(tag).map_err(|e| invalid(e.to_string()))?;
+    if r.is_digest() {
+        let hex = crate::store::digest_hex(&r.reference).map_err(|e| invalid(e.to_string()))?;
+        if !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(invalid(format!("invalid repo digest: {tag}")));
+        }
+    } else if tag.contains('@') {
+        return Err(invalid(format!("invalid repo tag: {tag}")));
+    }
+    Ok(r.short())
+}
+
+fn load_docker(store: &Store, files: &HashMap<String, (String, u64)>, manifest: &[u8], platforms: &[Platform]) -> io::Result<Vec<Image>> {
     let entries: Vec<Value> = serde_json::from_slice(manifest).map_err(|e| invalid(format!("manifest.json: {e}")))?;
     let mut loaded = Vec::new();
     for m in &entries {
         let (config_digest, _) = lookup(files, m["Config"].as_str().unwrap_or_default())?;
         let config: Value = serde_json::from_slice(&store.read_config(&config_digest)?)
             .map_err(|e| invalid(format!("image config: {e}")))?;
-        if let Some(want) = want && !matches_platform(want, &config, &Value::Null) {
+        if !platforms.is_empty() && !platforms.iter().any(|want| matches_platform(want, &config, &Value::Null)) {
             continue;
         }
         let mut layers = Vec::new();
@@ -161,13 +203,11 @@ fn load_docker(store: &Store, files: &HashMap<String, (String, u64)>, manifest: 
             let media_type = media_type_of(&store.blob_path(&digest)?)?;
             layers.push(Layer { digest, size, media_type: media_type.to_owned() });
         }
-        let names: Vec<String> = m["RepoTags"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|t| Reference::parse(t).map(|r| r.short()).unwrap_or_else(|_| t.to_owned()))
-            .collect();
+        store.check_diff_ids_with(&config, &layers, &|| false)?;
+        let mut names = Vec::new();
+        for t in m["RepoTags"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            names.push(parse_docker_ref(t)?);
+        }
         // An untagged image is known by its id.
         let names = if names.is_empty() { vec![config_digest.clone()] } else { names };
         for name in names {
@@ -178,10 +218,14 @@ fn load_docker(store: &Store, files: &HashMap<String, (String, u64)>, manifest: 
 }
 
 /// The digest and size of the blob a descriptor points to, checked against
-/// the bytes in the archive: a damaged or missing blob is not a valid load.
+/// the bytes in the archive: a malformed digest, a damaged or missing blob
+/// or a wrong descriptor size is not a valid load.
 fn descriptor_blob(files: &HashMap<String, (String, u64)>, descriptor: &Value) -> io::Result<(String, u64)> {
     let digest = descriptor["digest"].as_str().ok_or_else(|| invalid("OCI descriptor has no digest"))?;
-    let hex = digest.strip_prefix("sha256:").ok_or_else(|| invalid(format!("unsupported OCI blob digest {digest}")))?;
+    let hex = crate::store::digest_hex(digest).map_err(|e| invalid(e.to_string()))?;
+    if !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(invalid(format!("invalid sha256 digest {digest:?}")));
+    }
     let (actual, size) = lookup(files, &format!("blobs/sha256/{hex}"))?;
     if actual != digest {
         return Err(invalid(format!("OCI blob {digest} is damaged: its bytes hash to {actual}")));
@@ -228,19 +272,93 @@ fn prefer_host(candidates: &mut Vec<Candidate>, include_untagged: bool) {
     candidates.retain(|c| c.native || (!include_untagged && c.tag.is_none()) || !host_tags.contains(&c.tag));
 }
 
+/// Whether `descriptor` is a non-image artifact or Buildx provenance attestation.
+fn is_attestation(descriptor: &Value) -> bool {
+    descriptor["annotations"]["vnd.docker.reference.type"].as_str() == Some("attestation-manifest")
+        || descriptor["platform"]["os"].as_str() == Some("unknown")
+        || descriptor["platform"]["architecture"].as_str() == Some("unknown")
+        || descriptor["artifactType"].is_string()
+}
+
+/// The image name a descriptor's annotations give, else the one its parent
+/// index gave. A name that is not a plain `repo:tag` reference is refused.
+fn descriptor_tag(descriptor: &Value, parent_tag: Option<&str>) -> io::Result<Option<String>> {
+    let annotations = &descriptor["annotations"];
+    let tag = annotations["io.containerd.image.name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .or_else(|| annotations["org.opencontainers.image.ref.name"].as_str().filter(|name| !name.is_empty()))
+        .map(|name| parse_repo_tag(name).map_err(|e| invalid(format!("invalid image ref name {name:?}: {e}"))))
+        .transpose()?;
+    Ok(tag.or_else(|| parent_tag.map(str::to_owned)))
+}
+
+/// Whether a descriptor's advertised platform rules out `want`.
+fn advertised_mismatch(advertised: &Value, want: &Platform) -> bool {
+    advertised["os"].as_str().is_some_and(|os| os != want.os)
+        || advertised["architecture"].as_str().is_some_and(|arch| arch != want.architecture)
+}
+
+/// The image manifests under the entries of one index. Without requested
+/// platforms, entries that name the same image keep those advertised for
+/// this machine before any blob is read: a multi-platform layout may leave
+/// out the other platforms' blobs. Below the top level (`depth > 0`) every
+/// entry is a platform of one image, so untagged entries prefer the host too.
+fn resolve_index(
+    store: &Store,
+    files: &HashMap<String, (String, u64)>,
+    descriptors: &[Value],
+    platforms: &[Platform],
+    parent_tag: Option<&str>,
+    depth: usize,
+    steps: &mut usize,
+) -> io::Result<Vec<Candidate>> {
+    let include_untagged = depth > 0;
+    let mut chosen: Vec<&Value> = descriptors.iter().filter(|d| !is_attestation(d)).collect();
+    if platforms.is_empty() {
+        let host = Platform::host_linux();
+        let advertised_native = |d: &Value| matches_platform(&host, &Value::Null, &d["platform"]);
+        let mut tags = Vec::with_capacity(chosen.len());
+        for d in &chosen {
+            tags.push(descriptor_tag(d, parent_tag)?);
+        }
+        let host_tags: HashSet<&Option<String>> = chosen.iter().zip(&tags)
+            .filter(|(d, tag)| (include_untagged || tag.is_some()) && advertised_native(d))
+            .map(|(_, tag)| tag)
+            .collect();
+        chosen = chosen.into_iter().zip(&tags)
+            .filter(|(d, tag)| !host_tags.contains(tag) || advertised_native(d))
+            .map(|(d, _)| d)
+            .collect();
+    }
+    let mut all = Vec::new();
+    for child in chosen {
+        all.extend(oci_candidates(store, files, child, platforms, parent_tag, depth, steps)?);
+    }
+    if platforms.is_empty() {
+        prefer_host(&mut all, include_untagged);
+    }
+    Ok(all)
+}
+
 /// Walks an OCI index down to image manifests. Index annotations supply the
 /// tag to children without their own name.
 fn oci_candidates(
     store: &Store,
     files: &HashMap<String, (String, u64)>,
     descriptor: &Value,
-    want: Option<&Platform>,
+    platforms: &[Platform],
     tag: Option<&str>,
     depth: usize,
+    steps: &mut usize,
 ) -> io::Result<Vec<Candidate>> {
-    if depth > 8 {
+    if depth > MAX_OCI_DEPTH {
         return Err(invalid("OCI index is nested too deeply"));
     }
+    if *steps >= MAX_OCI_STEPS {
+        return Err(invalid("OCI index has too many entries"));
+    }
+    *steps += 1;
     if let Some(media_type) = descriptor["mediaType"].as_str()
         && !matches!(media_type, "application/vnd.oci.image.index.v1+json"
             | "application/vnd.oci.image.manifest.v1+json"
@@ -250,33 +368,14 @@ fn oci_candidates(
         return Ok(Vec::new());
     }
     let advertised = &descriptor["platform"];
-    if advertised["os"] == "unknown" && advertised["architecture"] == "unknown" {
-        return Ok(Vec::new());
-    }
-    if let Some(want) = want
-        && (advertised["os"].as_str().is_some_and(|os| os != want.os)
-            || advertised["architecture"].as_str().is_some_and(|arch| arch != want.architecture))
-    {
+    if !platforms.is_empty() && platforms.iter().all(|want| advertised_mismatch(advertised, want)) {
         return Ok(Vec::new());
     }
     let (digest, _) = descriptor_blob(files, descriptor)?;
     let doc: Value = serde_json::from_slice(&store.read_config(&digest)?).map_err(|e| invalid(format!("OCI blob: {e}")))?;
-    let annotations = &descriptor["annotations"];
-    let tag = annotations["io.containerd.image.name"]
-        .as_str()
-        .or_else(|| annotations["org.opencontainers.image.ref.name"].as_str())
-        .map(|name| Reference::parse(name).map(|r| r.short()).map_err(|e| invalid(format!("invalid image ref name {name:?}: {e}"))))
-        .transpose()?
-        .or_else(|| tag.map(str::to_owned));
+    let tag = descriptor_tag(descriptor, tag)?;
     if let Some(manifests) = doc["manifests"].as_array() {
-        let mut all = Vec::new();
-        for child in manifests {
-            all.extend(oci_candidates(store, files, child, want, tag.as_deref(), depth + 1)?);
-        }
-        if want.is_none() {
-            prefer_host(&mut all, true);
-        }
-        return Ok(all);
+        return resolve_index(store, files, manifests, platforms, tag.as_deref(), depth + 1, steps);
     }
     if doc["config"].is_object() && doc["layers"].is_array() {
         if doc["artifactType"].as_str().is_some() {
@@ -284,7 +383,7 @@ fn oci_candidates(
         }
         let config_digest = descriptor_blob(files, &doc["config"])?.0;
         let config: Value = serde_json::from_slice(&store.read_config(&config_digest)?).map_err(|e| invalid(format!("image config: {e}")))?;
-        if let Some(want) = want && !matches_platform(want, &config, advertised) {
+        if !platforms.is_empty() && !platforms.iter().any(|want| matches_platform(want, &config, advertised)) {
             return Ok(Vec::new());
         }
         let native = matches_platform(&Platform::host_linux(), &config, advertised);
@@ -293,28 +392,49 @@ fn oci_candidates(
     Err(invalid(format!("OCI blob {digest} is neither an image manifest nor an index")))
 }
 
-fn load_oci(store: &Store, files: &HashMap<String, (String, u64)>, index: &[u8], want: Option<&Platform>) -> io::Result<Vec<Image>> {
+fn load_oci(
+    store: &Store,
+    files: &HashMap<String, (String, u64)>,
+    index: &[u8],
+    oci_layout: Option<&[u8]>,
+    platforms: &[Platform],
+) -> io::Result<Vec<Image>> {
+    if let Some(layout) = oci_layout {
+        let v: Value = serde_json::from_slice(layout).map_err(|e| invalid(format!("oci-layout: {e}")))?;
+        if v["imageLayoutVersion"].as_str() != Some("1.0.0") {
+            return Err(invalid("unsupported oci-layout version"));
+        }
+    }
     let index: Value = serde_json::from_slice(index).map_err(|e| invalid(format!("index.json: {e}")))?;
     let descriptors = index["manifests"].as_array().ok_or_else(|| invalid("index.json has no manifests"))?;
-    let mut candidates = Vec::new();
-    for d in descriptors {
-        candidates.extend(oci_candidates(store, files, d, want, None, 0)?);
-    }
-    if want.is_none() {
-        prefer_host(&mut candidates, false);
+    let mut steps = 0usize;
+    let candidates = resolve_index(store, files, descriptors, platforms, None, 0, &mut steps)?;
+    if candidates.is_empty() && platforms.is_empty() {
+        return Err(invalid("OCI index contains no image manifests"));
     }
     let mut loaded = Vec::new();
     for candidate in candidates {
         let mut layers = Vec::new();
         for l in candidate.manifest["layers"].as_array().into_iter().flatten() {
             let (digest, size) = descriptor_blob(files, l)?;
-            let media_type = l["mediaType"]
-                .as_str()
-                .filter(|m| m.starts_with("application/vnd."))
-                .map(str::to_owned)
-                .unwrap_or_else(|| media_type_of(&store.blob_path(&digest).unwrap_or_default()).unwrap_or("application/vnd.oci.image.layer.v1.tar").to_owned());
-            layers.push(Layer { digest, size, media_type });
+            let sniffed = crate::diffid::sniff(&store.blob_path(&digest)?)?;
+            if let Some(declared) = l["mediaType"].as_str().filter(|s| !s.is_empty()) {
+                if !declared.starts_with("application/vnd.") || declared.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+                    return Err(invalid(format!("invalid layer mediaType {declared:?}")));
+                }
+                if let Some(expected_fmt) = declared_layer_format(declared)
+                    && expected_fmt != sniffed
+                {
+                    return Err(invalid(format!(
+                        "OCI layer {digest} declares mediaType {declared} ({}) but its magic bytes are {}",
+                        expected_fmt.name(),
+                        sniffed.name()
+                    )));
+                }
+            }
+            layers.push(Layer { digest, size, media_type: format_media_type(sniffed).to_owned() });
         }
+        store.check_diff_ids_with(&candidate.config, &layers, &|| false)?;
         let name = candidate.tag.unwrap_or_else(|| candidate.config_digest.clone());
         loaded.push(from_config(name, &candidate.config_digest, &candidate.config, layers));
     }
@@ -332,7 +452,7 @@ pub fn hold(store: &Store, images: &[Image]) -> io::Result<Vec<crate::store::Pin
     for i in images {
         for d in std::iter::once(&i.config_digest).chain(i.layers.iter().map(|l| &l.digest)) {
             pins.push(store.pin(d));
-            if !store.blob_path(d)?.is_file() {
+            if !store.verified_blob_path(d)?.is_file() {
                 return Err(io::Error::new(io::ErrorKind::NotFound, format!("not found: blob {d} of {}", i.name)));
             }
         }
@@ -379,26 +499,39 @@ fn write_archive(store: &Store, images: &[Image], out: impl Write) -> io::Result
             None => by_config.push((i, tag.into_iter().collect())),
         }
     }
+    // Layers go out as BuildKit's do: plain-tar ones gzipped (compress.rs).
+    // Store digest -> the digest it is saved under.
+    let mut sent: HashMap<String, String> = HashMap::new();
+    let blob = |d: &str| format!("blobs/sha256/{}", d.strip_prefix("sha256:").unwrap_or(d));
+    let append = |tar: &mut tar::Builder<_>, name: String, path: &std::path::Path| -> io::Result<()> {
+        let mut f = std::fs::File::open(path)?;
+        let mut h = tar::Header::new_ustar();
+        h.set_size(f.metadata()?.len());
+        h.set_mode(0o644);
+        h.set_mtime(0);
+        h.set_entry_type(tar::EntryType::Regular);
+        tar.append_data(&mut h, name, &mut f)
+    };
     for (image, tags) in &by_config {
-        let blob = |d: &str| format!("blobs/sha256/{}", d.strip_prefix("sha256:").unwrap_or(d));
-        for d in std::iter::once(&image.config_digest).chain(image.layers.iter().map(|l| &l.digest)) {
-            if written.contains(d) {
+        if !written.contains(&image.config_digest) {
+            append(&mut tar, blob(&image.config_digest), &store.verified_blob_path(&image.config_digest)?)?;
+            written.push(image.config_digest.clone());
+        }
+        for l in &image.layers {
+            if sent.contains_key(&l.digest) {
                 continue;
             }
-            let path = store.blob_path(d)?;
-            let mut f = std::fs::File::open(&path)?;
-            let mut h = tar::Header::new_ustar();
-            h.set_size(f.metadata()?.len());
-            h.set_mode(0o644);
-            h.set_mtime(0);
-            h.set_entry_type(tar::EntryType::Regular);
-            tar.append_data(&mut h, blob(d), &mut f)?;
-            written.push(d.clone());
+            let out = crate::compress::outgoing(store, l)?;
+            if !written.contains(&out.layer.digest) {
+                append(&mut tar, blob(&out.layer.digest), &out.path)?;
+                written.push(out.layer.digest.clone());
+            }
+            sent.insert(l.digest.clone(), out.layer.digest.clone());
         }
         manifest.push(json!({
             "Config": blob(&image.config_digest),
             "RepoTags": tags,
-            "Layers": image.layers.iter().map(|l| blob(&l.digest)).collect::<Vec<_>>(),
+            "Layers": image.layers.iter().map(|l| blob(&sent[&l.digest])).collect::<Vec<_>>(),
         }));
     }
     let bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
@@ -417,15 +550,29 @@ fn tagged(name: &str) -> String {
     if last.contains(':') { name.to_owned() } else { format!("{name}:latest") }
 }
 
+fn declared_layer_format(media_type: &str) -> Option<crate::diffid::LayerFormat> {
+    if media_type.ends_with("+gzip") || media_type.ends_with(".gzip") {
+        Some(crate::diffid::LayerFormat::Gzip)
+    } else if media_type.ends_with("+zstd") || media_type.ends_with(".zstd") {
+        Some(crate::diffid::LayerFormat::Zstd)
+    } else if media_type.ends_with(".tar") {
+        Some(crate::diffid::LayerFormat::Tar)
+    } else {
+        None
+    }
+}
+
+fn format_media_type(format: crate::diffid::LayerFormat) -> &'static str {
+    match format {
+        crate::diffid::LayerFormat::Gzip => "application/vnd.oci.image.layer.v1.tar+gzip",
+        crate::diffid::LayerFormat::Zstd => "application/vnd.oci.image.layer.v1.tar+zstd",
+        crate::diffid::LayerFormat::Tar => "application/vnd.oci.image.layer.v1.tar",
+    }
+}
+
 /// What kind of tar a layer file is, from its first bytes.
 pub fn media_type_of(path: &std::path::Path) -> io::Result<&'static str> {
-    let mut magic = [0u8; 4];
-    let n = std::fs::File::open(path)?.read(&mut magic)?;
-    Ok(match &magic[..n] {
-        [0x1f, 0x8b, ..] => "application/vnd.oci.image.layer.v1.tar+gzip",
-        [0x28, 0xb5, 0x2f, 0xfd] => "application/vnd.oci.image.layer.v1.tar+zstd",
-        _ => "application/vnd.oci.image.layer.v1.tar",
-    })
+    Ok(format_media_type(crate::diffid::sniff(path)?))
 }
 
 /// An image record from its config JSON.
@@ -606,28 +753,45 @@ mod tests {
 
     /// One image manifest and its config/layer blobs, in `b`. Returns the
     /// descriptor an OCI index would use to point at it.
+    fn add_image_with_layer(b: &mut tar::Builder<Vec<u8>>, store: &Store, arch: &str, layer: &[u8], diff_id: &str, media_type: &str) -> Value {
+        add_image_variant_with_layer(b, store, arch, None, layer, diff_id, media_type)
+    }
+
     fn add_image(b: &mut tar::Builder<Vec<u8>>, store: &Store, arch: &str) -> Value {
         add_image_variant(b, store, arch, None)
     }
 
     fn add_image_variant(b: &mut tar::Builder<Vec<u8>>, store: &Store, arch: &str, variant: Option<&str>) -> Value {
+        let mut layer = tar::Builder::new(Vec::new());
+        add_file(&mut layer, "etc/hi", b"hi");
+        let layer = layer.into_inner().unwrap();
+        let diff_id = crate::store::sha256_digest(&layer);
+        add_image_variant_with_layer(b, store, arch, variant, &layer, &diff_id, "application/vnd.oci.image.layer.v1.tar")
+    }
+
+    fn add_image_variant_with_layer(
+        b: &mut tar::Builder<Vec<u8>>,
+        store: &Store,
+        arch: &str,
+        variant: Option<&str>,
+        layer: &[u8],
+        diff_id: &str,
+        media_type: &str,
+    ) -> Value {
         let mut config = json!({
             "architecture": arch, "os": "linux", "created": "2026-01-01T00:00:00Z",
-            "config": {"Cmd": ["echo", "hi"], "Env": ["A=1"]}, "rootfs": {"type": "layers", "diff_ids": []},
+            "config": {"Cmd": ["echo", "hi"], "Env": ["A=1"]}, "rootfs": {"type": "layers", "diff_ids": [diff_id]},
         });
         if let Some(variant) = variant {
             config["variant"] = json!(variant);
         }
         let config = serde_json::to_vec(&config).unwrap();
         let (config_digest, config_size) = put(store, &config);
-        let mut layer = tar::Builder::new(Vec::new());
-        add_file(&mut layer, "etc/hi", b"hi");
-        let layer = layer.into_inner().unwrap();
-        let (layer_digest, layer_size) = put(store, &layer);
+        let (layer_digest, layer_size) = put(store, layer);
         let manifest = serde_json::to_vec(&json!({
             "schemaVersion": 2,
             "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": config_digest, "size": config_size},
-            "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": layer_digest, "size": layer_size}],
+            "layers": [{"mediaType": media_type, "digest": layer_digest, "size": layer_size}],
         }))
         .unwrap();
         let (digest, size) = put(store, &manifest);
@@ -728,8 +892,8 @@ mod tests {
         let dir = scratch();
         let target = Store::open(&dir).unwrap();
         let mut tar = tar::Builder::new(Vec::new());
-        add_file(&mut tar, "v6.json", br#"{"os":"linux","architecture":"arm","variant":"v6"}"#);
-        add_file(&mut tar, "v7.json", br#"{"os":"linux","architecture":"arm","variant":"v7"}"#);
+        add_file(&mut tar, "v6.json", br#"{"os":"linux","architecture":"arm","variant":"v6","rootfs":{"type":"layers","diff_ids":[]}}"#);
+        add_file(&mut tar, "v7.json", br#"{"os":"linux","architecture":"arm","variant":"v7","rootfs":{"type":"layers","diff_ids":[]}}"#);
         add_file(&mut tar, "manifest.json", br#"[
             {"Config":"v6.json","RepoTags":["demo/v6:1"],"Layers":[]},
             {"Config":"v7.json","RepoTags":["demo/v7:1"],"Layers":[]}
@@ -767,6 +931,27 @@ mod tests {
         assert_eq!(images[0].layers.len(), 1);
         assert!(images[0].layers[0].media_type.ends_with("tar"));
         assert_eq!(other.find("demo/oci:1").unwrap().unwrap().config_digest, images[0].config_digest);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loads_oci_archive_with_containerd_image_name_over_tag_only_ref_name() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let mut b = tar::Builder::new(Vec::new());
+        // BuildKit/containerd writes full ref in io.containerd.image.name and only the tag in ref.name.
+        let mut d = add_image(&mut b, &store, "amd64");
+        d["annotations"] = json!({
+            "io.containerd.image.name": "docker.io/asagiri-test/oci:1",
+            "org.opencontainers.image.ref.name": "1",
+        });
+        add_index(&mut b, vec![d]);
+        let bytes = b.into_inner().unwrap();
+
+        let other = Store::open(dir.join("other")).unwrap();
+        let images = load(&other, bytes.as_slice()).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].name, "asagiri-test/oci:1");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -810,6 +995,9 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let mut b = tar::Builder::new(Vec::new());
         let d = add_image(&mut b, &store, "arm64");
+        let mut d_empty = add_image(&mut b, &store, "amd64");
+        d_empty["annotations"] = json!({"org.opencontainers.image.ref.name": ""});
+        // Two distinct untagged descriptors would prefer host; test a single untagged one alone.
         add_index(&mut b, vec![d]);
         let bytes = b.into_inner().unwrap();
 
@@ -818,11 +1006,67 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert!(images[0].name.starts_with("sha256:"));
         assert_eq!(images[0].name, images[0].config_digest);
+
+        let mut b2 = tar::Builder::new(Vec::new());
+        let mut d_empty2 = add_image(&mut b2, &store, "amd64");
+        d_empty2["annotations"] = json!({"org.opencontainers.image.ref.name": ""});
+        add_index(&mut b2, vec![d_empty2]);
+        let other2 = Store::open(dir.join("other2")).unwrap();
+        let images2 = load(&other2, b2.into_inner().unwrap().as_slice()).unwrap();
+        assert_eq!(images2.len(), 1);
+        assert!(images2[0].name.starts_with("sha256:"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn picks_a_platform_from_a_nested_oci_index() {
+    fn loads_oci_layers_with_gzip_zstd_and_uncompressed() {
+        use crate::diffid::testing::{gzip, layer_tar, sha256, skippable, zstd};
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let (t1, t2, t3) = (layer_tar("a", b"plain"), layer_tar("b", b"gzipped"), layer_tar("c", &[b'z'; 8192]));
+        let (t3_a, t3_b) = t3.split_at(1024);
+        let multi_zstd = [skippable(b"hdr"), zstd(t3_a), zstd(t3_b), skippable(b"toc")].concat();
+        let config = serde_json::to_vec(&json!({
+            "architecture": "amd64", "os": "linux", "created": "2026-01-01T00:00:00Z",
+            "config": {"Cmd": ["true"]}, "rootfs": {"type": "layers", "diff_ids": [sha256(&t1), sha256(&t2), sha256(&t3)]},
+        }))
+        .unwrap();
+        let (cfg, cfg_sz) = put(&store, &config);
+        let (raw, raw_sz) = put(&store, &t1);
+        let (gz, gz_sz) = put(&store, &gzip(&t2));
+        let (zst, zst_sz) = put(&store, &multi_zstd);
+        let manifest = serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg, "size": cfg_sz},
+            "layers": [
+                {"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": raw, "size": raw_sz},
+                {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": gz, "size": gz_sz},
+                {"mediaType": "application/vnd.oci.image.layer.v1.tar+zstd", "digest": zst, "size": zst_sz},
+            ],
+        }))
+        .unwrap();
+        let (man, man_sz) = put(&store, &manifest);
+        let mut b = tar::Builder::new(Vec::new());
+        for d in [&cfg, &raw, &gz, &zst, &man] {
+            add_blob(&mut b, &store, d);
+        }
+        add_index(&mut b, vec![json!({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": man, "size": man_sz,
+            "annotations": {"org.opencontainers.image.ref.name": "demo/layers:1"},
+        })]);
+
+        let other = Store::open(dir.join("other")).unwrap();
+        let loaded = load(&other, b.into_inner().unwrap().as_slice()).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].layers[0].media_type, "application/vnd.oci.image.layer.v1.tar");
+        assert_eq!(loaded[0].layers[1].media_type, "application/vnd.oci.image.layer.v1.tar+gzip");
+        assert_eq!(loaded[0].layers[2].media_type, "application/vnd.oci.image.layer.v1.tar+zstd");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn picks_a_platform_from_a_nested_oci_index_and_skips_attestations() {
         let dir = scratch();
         let store = Store::open(&dir).unwrap();
         let mut b = tar::Builder::new(Vec::new());
@@ -830,12 +1074,22 @@ mod tests {
         let other_arch = if host.architecture == "amd64" { "arm64" } else { "amd64" };
         let host_d = add_image(&mut b, &store, &host.architecture);
         let other_d = add_image(&mut b, &store, other_arch);
-        let nested = serde_json::to_vec(&json!({"schemaVersion": 2, "manifests": [host_d, other_d]})).unwrap();
+        let att_d = json!({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": format!("sha256:{}", "9".repeat(64)),
+            "size": 123,
+            "platform": {"os": "unknown", "architecture": "unknown"},
+            "annotations": {"vnd.docker.reference.type": "attestation-manifest"},
+        });
+        let nested = serde_json::to_vec(&json!({"schemaVersion": 2, "manifests": [host_d, other_d, att_d]})).unwrap();
         let (nested_digest, nested_size) = put(&store, &nested);
         add_blob(&mut b, &store, &nested_digest);
         add_index(&mut b, vec![json!({
             "mediaType": "application/vnd.oci.image.index.v1+json", "digest": nested_digest, "size": nested_size,
-            "annotations": {"org.opencontainers.image.ref.name": "1", "io.containerd.image.name": "docker.io/demo/multi:1"},
+            "annotations": {
+                "io.containerd.image.name": "docker.io/demo/multi:1",
+                "org.opencontainers.image.ref.name": "1",
+            },
         })]);
         let bytes = b.into_inner().unwrap();
 
@@ -851,9 +1105,10 @@ mod tests {
         let wanted = Platform { os: "linux".into(), architecture: other_arch.into(), variant: None };
         let images = load_with_platform(&foreign, bytes.as_slice(), Some(&wanted)).unwrap();
         assert_eq!(images.len(), 1);
+        assert_eq!(images[0].name, "demo/multi:1");
         assert_eq!(images[0].platform, format!("linux/{other_arch}"));
 
-        // And a platform nobody carries is a clear error, not a silent load.
+        // And a platform nobody carries is a clear error, not a silent load or attestation fallback.
         let missing = Store::open(dir.join("missing")).unwrap();
         let wanted = Platform { os: "linux".into(), architecture: "s390x".into(), variant: None };
         let err = load_with_platform(&missing, bytes.as_slice(), Some(&wanted)).unwrap_err();
@@ -862,12 +1117,50 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_damaged_oci_blob() {
+    fn picks_host_from_flat_oci_index_and_keeps_distinct_tags() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let host = Platform::host_linux();
+        let other_arch = if host.architecture == "amd64" { "arm64" } else { "amd64" };
+
+        // Flat multi-arch index with same tag (and missing foreign blobs).
+        let mut b = tar::Builder::new(Vec::new());
+        let mut host_d = add_image(&mut b, &store, &host.architecture);
+        host_d["annotations"] = json!({"org.opencontainers.image.ref.name": "demo/flat:1"});
+        let other_d = json!({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": format!("sha256:{}", "7".repeat(64)),
+            "size": 99,
+            "platform": {"os": "linux", "architecture": other_arch},
+            "annotations": {"org.opencontainers.image.ref.name": "demo/flat:1"},
+        });
+        add_index(&mut b, vec![other_d, host_d]);
+        let native = Store::open(dir.join("native")).unwrap();
+        let images = load(&native, b.into_inner().unwrap().as_slice()).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].platform, format!("linux/{}", host.architecture));
+
+        // Multiple distinct images in index.json all load.
+        let mut b2 = tar::Builder::new(Vec::new());
+        let mut a = add_image(&mut b2, &store, &host.architecture);
+        a["annotations"] = json!({"org.opencontainers.image.ref.name": "demo/a:1"});
+        let mut c = add_image(&mut b2, &store, other_arch);
+        c["annotations"] = json!({"org.opencontainers.image.ref.name": "demo/b:1"});
+        add_index(&mut b2, vec![a, c]);
+        let multi = Store::open(dir.join("multi")).unwrap();
+        let images = load(&multi, b2.into_inner().unwrap().as_slice()).unwrap();
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].name, "demo/a:1");
+        assert_eq!(images[1].name, "demo/b:1");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_damaged_or_traversal_oci_blob() {
         let dir = scratch();
         let store = Store::open(&dir).unwrap();
         let mut b = tar::Builder::new(Vec::new());
         let mut d = add_image(&mut b, &store, "arm64");
-        // The manifest claims a digest that is not the bytes under that path.
         d["digest"] = json!(format!("sha256:{}", "0".repeat(64)));
         add_file(&mut b, &format!("blobs/sha256/{}", "0".repeat(64)), b"not that blob");
         add_index(&mut b, vec![d]);
@@ -875,6 +1168,22 @@ mod tests {
 
         let other = Store::open(dir.join("other")).unwrap();
         assert!(load(&other, bytes.as_slice()).unwrap_err().to_string().contains("damaged"));
+        assert_eq!(std::fs::read_dir(dir.join("other/blobs/sha256")).unwrap().count(), 0);
+
+        // Traversal and uppercase digests in index.json are rejected by digest_hex / lowercase check.
+        for bad_digest in ["sha256:../../evil".to_owned(), format!("sha256:{}", "A".repeat(64))] {
+            let mut b2 = tar::Builder::new(Vec::new());
+            add_file(&mut b2, "evil", b"{}");
+            add_index(&mut b2, vec![json!({
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "digest": bad_digest,
+                "size": 2,
+            })]);
+            let other2 = Store::open(dir.join("other2")).unwrap();
+            let err = load(&other2, b2.into_inner().unwrap().as_slice()).unwrap_err();
+            assert!(err.to_string().contains("invalid sha256 digest"), "{err}");
+            let _ = std::fs::remove_dir_all(dir.join("other2"));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -898,6 +1207,29 @@ mod tests {
     }
 
     #[test]
+    fn rejects_cyclic_oci_index_without_overflow() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let mut b = tar::Builder::new(Vec::new());
+        let leaf = add_image(&mut b, &store, "amd64");
+        let mut prev = leaf;
+        for _ in 0..10 {
+            let idx = serde_json::to_vec(&json!({"schemaVersion": 2, "manifests": [prev]})).unwrap();
+            let (d, sz) = put(&store, &idx);
+            add_blob(&mut b, &store, &d);
+            prev = json!({"mediaType": "application/vnd.oci.image.index.v1+json", "digest": d, "size": sz});
+        }
+        add_index(&mut b, vec![prev]);
+        let other = Store::open(dir.join("other")).unwrap();
+        let err = load(&other, b.into_inner().unwrap().as_slice()).unwrap_err();
+        assert!(err.to_string().contains("nested too deeply"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An image removed while its save is still streaming (a slow client,
+    /// another client's `rmi`): the archive still comes out whole, its
+    /// blobs held until the save ends.
+    #[test]
     fn a_save_keeps_its_blobs_while_the_image_is_removed() {
         let dir = scratch();
         let store = Store::open(&dir).unwrap();
@@ -906,10 +1238,10 @@ mod tests {
             w.write_all(bytes).unwrap();
             w.finish().unwrap()
         };
-        let config = json!({"os": "linux", "architecture": "amd64", "config": {}, "rootfs": {"type": "layers", "diff_ids": []}});
-        let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
         let (a, sa) = put(&[1u8; 4096]);
         let (b, sb) = put(&[2u8; 4096]);
+        let config = json!({"os": "linux", "architecture": "amd64", "config": {}, "rootfs": {"type": "layers", "diff_ids": [&a, &b]}});
+        let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
         let gz = "application/vnd.docker.image.rootfs.diff.tar.gzip";
         let image = from_config("solo:1".into(), &cfg, &config, vec![Layer { digest: a, size: sa, media_type: gz.into() }, Layer { digest: b, size: sb, media_type: gz.into() }]);
         store.put_image(image.clone()).unwrap();
@@ -954,9 +1286,9 @@ mod tests {
                 w.write_all(bytes).unwrap();
                 w.finish().unwrap()
             };
-            let config = json!({"os": "linux", "architecture": "amd64", "created": "2026-01-01T00:00:00Z", "config": {"Cmd": [cmd]}, "rootfs": {"type": "layers", "diff_ids": []}});
-            let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
             let (layer, size) = put(&vec![7u8; 64 * 1024]);
+            let config = json!({"os": "linux", "architecture": "amd64", "created": "2026-01-01T00:00:00Z", "config": {"Cmd": [cmd]}, "rootfs": {"type": "layers", "diff_ids": [&layer]}});
+            let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
             let image = from_config(name.into(), &cfg, &config, vec![Layer { digest: layer, size, media_type: "application/vnd.oci.image.layer.v1.tar".into() }]);
             src.put_image(image.clone()).unwrap();
             let mut tarball = Vec::new();
@@ -990,9 +1322,13 @@ mod tests {
             w.write_all(bytes).unwrap();
             w.finish().unwrap()
         };
-        let config = json!({"os": "linux", "architecture": "arm64", "created": "2026-01-01T00:00:00Z", "config": {"Cmd": ["echo", "hi"], "Env": ["A=1"], "Labels": {"com.example.kind": "integration", "com.example.version": "2"}}});
+        let raw_tar = crate::diffid::testing::layer_tar("etc/hi", b"hi\n");
+        let gz_layer = crate::diffid::testing::gzip(&raw_tar);
+        let config = json!({"os": "linux", "architecture": "arm64", "created": "2026-01-01T00:00:00Z",
+            "config": {"Cmd": ["echo", "hi"], "Env": ["A=1"], "Labels": {"com.example.kind": "integration", "com.example.version": "2"}},
+            "rootfs": {"type": "layers", "diff_ids": [crate::store::sha256_digest(&raw_tar)]}});
         let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
-        let (layer, size) = put(b"\x1f\x8bnot really gzip");
+        let (layer, size) = put(&gz_layer);
         let image = from_config("demo:1".into(), &cfg, &config, vec![Layer { digest: layer.clone(), size, media_type: media_type_of(&store.blob_path(&layer).unwrap()).unwrap().into() }]);
         store.put_image(image.clone()).unwrap();
 
@@ -1031,7 +1367,7 @@ mod tests {
     fn empty_image_archive() -> Vec<u8> {
         let mut tar = tar::Builder::new(Vec::new());
         for (name, bytes) in [
-            ("config.json", br#"{"os":"linux","architecture":"amd64","config":{}}"#.as_slice()),
+            ("config.json", br#"{"os":"linux","architecture":"amd64","config":{},"rootfs":{"type":"layers","diff_ids":[]}}"#.as_slice()),
             ("manifest.json", br#"[{"Config":"config.json","RepoTags":["upload:complete"],"Layers":[]}]"#.as_slice()),
         ] {
             let mut header = tar::Header::new_ustar();
@@ -1077,6 +1413,65 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A layer the store keeps as a plain tar (built here) is saved gzipped,
+    /// as BuildKit's are, and no gzip copy stays in the store.
+    #[test]
+    fn save_gzips_plain_tar_layers() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        store.use_native_checks();
+        let put = |bytes: &[u8]| {
+            let mut w = store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let mut b = tar::Builder::new(Vec::new());
+        let body = "hello asagiri\n".repeat(1000);
+        let mut h = tar::Header::new_ustar();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_entry_type(tar::EntryType::Regular);
+        b.append_data(&mut h, "etc/hello.txt", body.as_bytes()).unwrap();
+        let tar = b.into_inner().unwrap();
+        let (layer, size) = put(&tar);
+        let (empty, _) = put(&[0u8; 1024]);
+        let config = json!({"os": "linux", "architecture": "amd64", "config": {}, "rootfs": {"type": "layers", "diff_ids": [&layer, &empty]}});
+        let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
+        let plain = "application/vnd.oci.image.layer.v1.tar";
+        let image = from_config("built:1".into(), &cfg, &config, vec![
+            Layer { digest: layer.clone(), size, media_type: plain.into() },
+            Layer { digest: empty, size: 1024, media_type: plain.into() },
+        ]);
+        let blobs_before = std::fs::read_dir(dir.join("blobs/sha256")).unwrap().count();
+        let mut tarball = Vec::new();
+        save(&store, &[image], &mut tarball).unwrap();
+        assert_eq!(std::fs::read_dir(dir.join("blobs/sha256")).unwrap().count(), blobs_before);
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
+
+        let mut a = tar::Archive::new(tarball.as_slice());
+        let mut files = HashMap::new();
+        for e in a.entries().unwrap() {
+            let mut e = e.unwrap();
+            let p = e.path().unwrap().to_string_lossy().into_owned();
+            let mut v = Vec::new();
+            e.read_to_end(&mut v).unwrap();
+            files.insert(p, v);
+        }
+        let manifest: Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+        let layers: Vec<&str> = manifest[0]["Layers"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let first = &files[layers[0]];
+        assert_eq!(first[..10], [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
+        assert!(first.len() < tar.len() / 4);
+        assert_eq!(layers[1], "blobs/sha256/4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1");
+        // It loads back with the same diff (the config is untouched).
+        let other = Store::open(dir.join("other")).unwrap();
+        other.use_native_checks();
+        let loaded = load(&other, tarball.as_slice()).unwrap();
+        assert_eq!(loaded[0].layers[0].media_type, crate::compress::GZIP_LAYER);
+        assert_eq!(loaded[0].config_digest, cfg);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn rejects_archives_without_a_manifest() {
         let dir = scratch();
@@ -1110,7 +1505,7 @@ mod tests {
         let layer = layer.into_inner().unwrap();
         let config = json!({"architecture": "arm64", "os": "linux", "created": "2026-11-09T00:00:00Z",
             "config": {"Env": ["PATH=/usr/bin"], "Cmd": ["/bin/true"]},
-            "rootfs": {"type": "layers", "diff_ids": ["sha256:00"]}});
+            "rootfs": {"type": "layers", "diff_ids": [crate::store::sha256_digest(&layer)]}});
         let config = serde_json::to_vec(&config).unwrap();
         let manifest = json!([{"Config": "91df036f.json", "RepoTags": ["minirepro:flat"], "Layers": ["5e1a.tar"]}]);
 
@@ -1135,9 +1530,333 @@ mod tests {
     }
 
     #[test]
+    fn fast_path_skips_disk_write_for_existing_blobs() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let mut layer_builder = tar::Builder::new(Vec::new());
+        add_file(&mut layer_builder, "data.txt", b"fast path test content\n");
+        let layer_bytes = layer_builder.into_inner().unwrap();
+        let layer_digest = crate::store::sha256_digest(&layer_bytes);
+        let layer_hex = layer_digest.strip_prefix("sha256:").unwrap();
+
+        let config = json!({"architecture": "arm64", "os": "linux", "created": "2026-11-23T00:00:00Z",
+            "config": {"Cmd": ["/bin/sh"]},
+            "rootfs": {"type": "layers", "diff_ids": [&layer_digest]}});
+        let config_bytes = serde_json::to_vec(&config).unwrap();
+        let config_digest = crate::store::sha256_digest(&config_bytes);
+        let config_hex = config_digest.strip_prefix("sha256:").unwrap();
+
+        let manifest = json!([{
+            "Config": format!("blobs/sha256/{config_hex}"),
+            "RepoTags": ["fastpath:v1"],
+            "Layers": [format!("blobs/sha256/{layer_hex}")]
+        }]);
+
+        let mut archive = tar::Builder::new(Vec::new());
+        add_file(&mut archive, &format!("blobs/sha256/{config_hex}"), &config_bytes);
+        add_file(&mut archive, &format!("blobs/sha256/{layer_hex}"), &layer_bytes);
+        add_file(&mut archive, "manifest.json", &serde_json::to_vec(&manifest).unwrap());
+        let tar_data = archive.into_inner().unwrap();
+
+        let first = load(&store, tar_data.as_slice()).unwrap();
+        assert_eq!(first.len(), 1);
+        let blob_path = store.blob_path(&layer_digest).unwrap();
+        let mtime_before = std::fs::metadata(&blob_path).unwrap().modified().unwrap();
+
+        // Second load hits the fast-path without rewriting the blob on disk.
+        let second = load(&store, tar_data.as_slice()).unwrap();
+        assert_eq!(second.len(), 1);
+        let mtime_after = std::fs::metadata(&blob_path).unwrap().modified().unwrap();
+        assert_eq!(mtime_before, mtime_after);
+
+        // Also test fast-path on an OCI layout archive sharing the same layer.
+        let oci_manifest = serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": config_digest, "size": config_bytes.len()},
+            "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": layer_digest, "size": layer_bytes.len()}],
+        }))
+        .unwrap();
+        let oci_manifest_digest = crate::store::sha256_digest(&oci_manifest);
+        let oci_manifest_hex = oci_manifest_digest.strip_prefix("sha256:").unwrap();
+        let mut oci_archive = tar::Builder::new(Vec::new());
+        add_file(&mut oci_archive, &format!("blobs/sha256/{config_hex}"), &config_bytes);
+        add_file(&mut oci_archive, &format!("blobs/sha256/{layer_hex}"), &layer_bytes);
+        add_file(&mut oci_archive, &format!("blobs/sha256/{oci_manifest_hex}"), &oci_manifest);
+        add_index(&mut oci_archive, vec![json!({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": oci_manifest_digest, "size": oci_manifest.len(),
+            "annotations": {"org.opencontainers.image.ref.name": "fastpath-oci:v1"},
+        })]);
+        let third = load(&store, oci_archive.into_inner().unwrap().as_slice()).unwrap();
+        assert_eq!(third.len(), 1);
+        assert_eq!(std::fs::metadata(&blob_path).unwrap().modified().unwrap(), mtime_before);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fast_path_rejects_tampered_tar_entry_matching_existing_blob_size() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let real_layer = b"authentic layer bytes!!";
+        let (layer_digest, layer_size) = put(&store, real_layer);
+        let layer_hex = layer_digest.strip_prefix("sha256:").unwrap();
+        let config = serde_json::to_vec(&json!({"architecture": "amd64", "os": "linux", "config": {}})).unwrap();
+        let (cfg_digest, _cfg_size) = put(&store, &config);
+        let cfg_hex = cfg_digest.strip_prefix("sha256:").unwrap();
+
+        // Keep an image referencing the authentic layer in the store.
+        let existing = from_config("legit:1".into(), &cfg_digest, &serde_json::from_slice(&config).unwrap(), vec![Layer {
+            digest: layer_digest.clone(), size: layer_size, media_type: "application/vnd.oci.image.layer.v1.tar".into(),
+        }]);
+        store.put_image(existing).unwrap();
+
+        // Adversarial archive claims path blobs/sha256/<H> with the same byte size
+        // as the existing blob in the store, but different content.
+        let tampered_layer = b"tampered! layer bytes!!";
+        assert_eq!(tampered_layer.len() as u64, layer_size);
+        let manifest = json!([{
+            "Config": format!("blobs/sha256/{cfg_hex}"),
+            "RepoTags": ["spoof:1"],
+            "Layers": [format!("blobs/sha256/{layer_hex}")]
+        }]);
+        let mut archive = tar::Builder::new(Vec::new());
+        add_file(&mut archive, &format!("blobs/sha256/{cfg_hex}"), &config);
+        add_file(&mut archive, &format!("blobs/sha256/{layer_hex}"), tampered_layer);
+        add_file(&mut archive, "manifest.json", &serde_json::to_vec(&manifest).unwrap());
+
+        let err = load(&store, archive.into_inner().unwrap().as_slice()).unwrap_err();
+        assert!(err.to_string().contains("damaged"), "{err}");
+        assert!(store.find("spoof:1").unwrap().is_none());
+        assert_eq!(std::fs::read(store.blob_path(&layer_digest).unwrap()).unwrap(), real_layer);
+
+        // Same adversarial check against an OCI layout archive.
+        let oci_manifest = serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg_digest, "size": config.len()},
+            "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": layer_digest, "size": layer_size}],
+        }))
+        .unwrap();
+        let oci_digest = crate::store::sha256_digest(&oci_manifest);
+        let oci_hex = oci_digest.strip_prefix("sha256:").unwrap();
+        let mut oci_archive = tar::Builder::new(Vec::new());
+        add_file(&mut oci_archive, &format!("blobs/sha256/{cfg_hex}"), &config);
+        add_file(&mut oci_archive, &format!("blobs/sha256/{layer_hex}"), tampered_layer);
+        add_file(&mut oci_archive, &format!("blobs/sha256/{oci_hex}"), &oci_manifest);
+        add_index(&mut oci_archive, vec![json!({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": oci_digest, "size": oci_manifest.len(),
+            "annotations": {"org.opencontainers.image.ref.name": "spoof-oci:1"},
+        })]);
+        let err = load(&store, oci_archive.into_inner().unwrap().as_slice()).unwrap_err();
+        assert!(err.to_string().contains("damaged"), "{err}");
+        assert!(store.find("spoof-oci:1").unwrap().is_none());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_oci_tags_and_cleans_up_new_blobs() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        // Pre-seed one blob in store; it must survive a refused load.
+        let (kept_layer, kept_size) = put(&store, b"preexisting layer");
+        let kept_hex = kept_layer.strip_prefix("sha256:").unwrap();
+        let config = serde_json::to_vec(&json!({"architecture": "amd64", "os": "linux", "config": {}})).unwrap();
+        let (cfg_digest, _cfg_size) = put(&store, &config);
+        let cfg_hex = cfg_digest.strip_prefix("sha256:").unwrap();
+        store.put_image(from_config("kept:1".into(), &cfg_digest, &serde_json::from_slice(&config).unwrap(), vec![Layer {
+            digest: kept_layer.clone(), size: kept_size, media_type: "application/vnd.oci.image.layer.v1.tar".into(),
+        }])).unwrap();
+
+        let fresh_config = serde_json::to_vec(&json!({"architecture": "amd64", "os": "linux", "config": {"Cmd": ["/bin/bad"]}})).unwrap();
+        let fresh_cfg_digest = crate::store::sha256_digest(&fresh_config);
+        let fresh_cfg_hex = fresh_cfg_digest.strip_prefix("sha256:").unwrap();
+        let manifest = serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": fresh_cfg_digest, "size": fresh_config.len()},
+            "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": kept_layer, "size": kept_size}],
+        }))
+        .unwrap();
+        let man_digest = crate::store::sha256_digest(&manifest);
+        let man_hex = man_digest.strip_prefix("sha256:").unwrap();
+
+        let mut b = tar::Builder::new(Vec::new());
+        add_file(&mut b, &format!("blobs/sha256/{cfg_hex}"), &config);
+        add_file(&mut b, &format!("blobs/sha256/{kept_hex}"), b"preexisting layer");
+        add_file(&mut b, &format!("blobs/sha256/{fresh_cfg_hex}"), &fresh_config);
+        add_file(&mut b, &format!("blobs/sha256/{man_hex}"), &manifest);
+        add_index(&mut b, vec![json!({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": man_digest, "size": manifest.len(),
+            "annotations": {"org.opencontainers.image.ref.name": format!("alpine@sha256:{}", "a".repeat(64))},
+        })]);
+
+        assert!(load(&store, b.into_inner().unwrap().as_slice()).is_err());
+        assert!(store.has_blob(&kept_layer, kept_size));
+        assert!(!store.has_blob(&fresh_cfg_digest, fresh_config.len() as u64));
+        assert!(!store.has_blob(&man_digest, manifest.len() as u64));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn tags_get_latest() {
         assert_eq!(tagged("alpine"), "alpine:latest");
         assert_eq!(tagged("localhost:5000/app"), "localhost:5000/app:latest");
         assert_eq!(tagged("app:1"), "app:1");
+    }
+
+    #[test]
+    fn rejects_invalid_repo_tags_and_cleans_up_blobs() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let config = br#"{"architecture":"amd64","os":"linux","config":{},"rootfs":{"type":"layers","diff_ids":[]}}"#;
+        let upper_digest = format!("alpine@sha256:{}", "A".repeat(64));
+        for bad_tag in ["evil\".com/x:1", "alpine@sha256:short", "alpine@md5:1234", "alpine@notadigest", upper_digest.as_str()] {
+            let manifest = json!([{"Config": "cfg.json", "RepoTags": [bad_tag], "Layers": []}]);
+            let mut b = tar::Builder::new(Vec::new());
+            add_file(&mut b, "cfg.json", config);
+            add_file(&mut b, "manifest.json", &serde_json::to_vec(&manifest).unwrap());
+            let bytes = b.into_inner().unwrap();
+
+            assert!(load(&store, bytes.as_slice()).is_err(), "{bad_tag}");
+            assert!(store.images().unwrap().is_empty(), "{bad_tag}");
+            assert_eq!(std::fs::read_dir(dir.join("blobs/sha256")).unwrap().count(), 0, "{bad_tag}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loads_and_round_trips_digest_pinned_references_without_forging_repo_digests() {
+        let dir = scratch();
+        let src = Store::open(dir.join("src")).unwrap();
+        let dst = Store::open(dir.join("dst")).unwrap();
+
+        let mut lb = tar::Builder::new(Vec::new());
+        add_file(&mut lb, "app.txt", b"digest-pinned\n");
+        let layer_bytes = lb.into_inner().unwrap();
+        let (layer_digest, _) = put(&src, &layer_bytes);
+        let config = json!({
+            "architecture": "arm64",
+            "os": "linux",
+            "config": {"Cmd": ["sh"]},
+            "rootfs": {"type": "layers", "diff_ids": [&layer_digest]},
+        });
+        let (cfg_digest, _) = put(&src, &serde_json::to_vec(&config).unwrap());
+        let pinned = format!("mirror.gcr.io/library/alpine@sha256:{}", "e".repeat(64));
+
+        // `save` leaves digest references out of RepoTags, as Docker does
+        // (saved_digest_references_are_untagged); `asagiri import` writes
+        // them, so the archive here names the pinned reference itself.
+        let mut b = tar::Builder::new(Vec::new());
+        add_blob(&mut b, &src, &cfg_digest);
+        add_blob(&mut b, &src, &layer_digest);
+        let blob = |d: &str| format!("blobs/sha256/{}", d.strip_prefix("sha256:").unwrap());
+        let manifest = json!([{"Config": blob(&cfg_digest), "RepoTags": [&pinned], "Layers": [blob(&layer_digest)]}]);
+        add_file(&mut b, "manifest.json", &serde_json::to_vec(&manifest).unwrap());
+        let tarball = b.into_inner().unwrap();
+        let loaded = load(&dst, tarball.as_slice()).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, pinned);
+        assert_eq!(loaded[0].repo_digest(), None);
+        assert_eq!(dst.find(&pinned).unwrap().unwrap().config_digest, cfg_digest);
+
+        // Docker Hub short form normalizes (`docker.io/library/alpine@sha256:...` -> `alpine@sha256:...`).
+        let hub_pinned = format!("docker.io/library/alpine@sha256:{}", "b".repeat(64));
+        let short_pinned = format!("alpine@sha256:{}", "b".repeat(64));
+        let cfg_raw = br#"{"architecture":"amd64","os":"linux","config":{},"rootfs":{"type":"layers","diff_ids":[]}}"#;
+        let manifest = json!([{"Config": "cfg.json", "RepoTags": [hub_pinned], "Layers": []}]);
+        let mut b = tar::Builder::new(Vec::new());
+        add_file(&mut b, "cfg.json", cfg_raw);
+        add_file(&mut b, "manifest.json", &serde_json::to_vec(&manifest).unwrap());
+        let loaded2 = load(&dst, b.into_inner().unwrap().as_slice()).unwrap();
+        assert_eq!(loaded2[0].name, short_pinned);
+        assert_eq!(loaded2[0].repo_digest(), None);
+        assert!(dst.find(&short_pinned).unwrap().is_some());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_loads_remove_ingested_blobs_and_save_skips_untagged_ids() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, body) in [("layer1.tar", &b"one"[..]), ("layer2.tar", &b"two"[..])] {
+            let mut h = tar::Header::new_ustar();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            b.append_data(&mut h, name, body).unwrap();
+        }
+        let mut cut = b.into_inner().unwrap();
+        cut.truncate(512 + 300);
+        assert!(load(&store, cut.as_slice()).is_err());
+        assert_eq!(std::fs::read_dir(dir.join("blobs/sha256")).unwrap().count(), 0);
+
+        let put = |bytes: &[u8]| {
+            let mut w = store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let (layer, size) = put(b"layer");
+        let cfg = json!({"os": "linux", "architecture": "arm64", "config": {}, "rootfs": {"type": "layers", "diff_ids": [&layer]}});
+        let (cfg_digest, _) = put(&serde_json::to_vec(&cfg).unwrap());
+        let layers = vec![Layer { digest: layer, size, media_type: "application/vnd.oci.image.layer.v1.tar".into() }];
+        let named = from_config("demo:1".into(), &cfg_digest, &cfg, layers.clone());
+        let untagged = from_config(cfg_digest.clone(), &cfg_digest, &cfg, layers);
+        let mut tarball = Vec::new();
+        save(&store, &[named, untagged], &mut tarball).unwrap();
+
+        let other = Store::open(dir.join("other")).unwrap();
+        let loaded = load(&other, tarball.as_slice()).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "demo:1");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_mismatched_diff_ids_and_oci_polyglots_and_cleans_up_blobs() {
+        use crate::diffid::testing::{gzip, layer_tar, polyglot, sha256};
+        let dir = scratch();
+        let staging = Store::open(dir.join("staging")).unwrap();
+        let target = Store::open(dir.join("target")).unwrap();
+
+        let real = layer_tar("etc/os-release", b"real\n");
+        let evil = layer_tar("etc/os-release", b"evil\n");
+        let real_cfg = serde_json::to_vec(&json!({
+            "architecture": "amd64", "os": "linux", "config": {"Cmd": ["sh"]},
+            "rootfs": {"type": "layers", "diff_ids": [sha256(&real)]},
+        }))
+        .unwrap();
+
+        // 1. Docker archive with stolen config + evil layer: rejected and blobs removed.
+        let mut docker_bad = tar::Builder::new(Vec::new());
+        add_file(&mut docker_bad, "cfg.json", &real_cfg);
+        add_file(&mut docker_bad, "evil.tar.gz", &gzip(&evil));
+        add_file(&mut docker_bad, "manifest.json", &serde_json::to_vec(&json!([{"Config": "cfg.json", "RepoTags": ["spoof:docker"], "Layers": ["evil.tar.gz"]}])).unwrap());
+        assert!(load(&target, docker_bad.into_inner().unwrap().as_slice()).is_err());
+        assert!(target.images().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(dir.join("target/blobs/sha256")).unwrap().count(), 0);
+
+        // 2. OCI archive with stolen config + evil layer: rejected and blobs removed.
+        let mut oci_bad = tar::Builder::new(Vec::new());
+        let mut d = add_image_with_layer(&mut oci_bad, &staging, "amd64", &gzip(&evil), &sha256(&real), "application/vnd.oci.image.layer.v1.tar+gzip");
+        d["annotations"] = json!({"org.opencontainers.image.ref.name": "spoof:oci"});
+        add_index(&mut oci_bad, vec![d]);
+        assert!(load(&target, oci_bad.into_inner().unwrap().as_slice()).is_err());
+        assert!(target.images().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(dir.join("target/blobs/sha256")).unwrap().count(), 0);
+
+        // 3. OCI archive with gzip+tar polyglot declared as plain `.tar` mediaType: rejected!
+        let poly = polyglot(&real, b"evil-tar\n");
+        let mut oci_poly = tar::Builder::new(Vec::new());
+        let d_poly = add_image_with_layer(&mut oci_poly, &staging, "amd64", &poly, &sha256(&real), "application/vnd.oci.image.layer.v1.tar");
+        add_index(&mut oci_poly, vec![d_poly]);
+        let err = load(&target, oci_poly.into_inner().unwrap().as_slice()).unwrap_err();
+        assert!(err.to_string().contains("magic bytes"), "{err}");
+        assert_eq!(std::fs::read_dir(dir.join("target/blobs/sha256")).unwrap().count(), 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

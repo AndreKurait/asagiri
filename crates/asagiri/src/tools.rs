@@ -33,11 +33,19 @@ pub fn lite() -> bool {
         .is_some_and(|r| r.join("guest/Image").is_file() && !r.join("bin/docker").is_file())
 }
 
+/// The longest one read may sit silent, the same guard the registry client
+/// (`asagiri-image/src/connect.rs`) puts on pulls: a server that stops sending
+/// mid-download fails the download instead of hanging it forever.
+const STALL: Duration = Duration::from_secs(60);
+
 pub(crate) fn agent() -> ureq::Agent {
     let mut cfg = ureq::Agent::config_builder()
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .timeout_connect(Some(Duration::from_secs(15)))
-        .user_agent(concat!("asagiri/", env!("CARGO_PKG_VERSION")));
+        .timeout_per_read(Some(STALL))
+        .user_agent(concat!("asagiri/", env!("CARGO_PKG_VERSION")))
+        // The system's roots merged with webpki's, like the registry client
+        // (#303); downloads run behind the same corporate proxies.
+        .tls_config(asagiri_image::tls_config(&asagiri_image::roots::trusted()));
     let e = crate::daemon::proxy::effective();
     if let Some(p) = e.https.or(e.http).and_then(|u| ureq::Proxy::new(&u).ok()) {
         cfg = cfg.proxy(Some(p));

@@ -21,6 +21,21 @@ pub fn working_set_target(working_kib: u64, total_kib: u64, ceiling: u64) -> u64
     working.saturating_add(ceiling.saturating_sub(total_kib.saturating_mul(1024)))
 }
 
+/// Most committed address space beyond `used` that the target reserves.
+const COMMIT_OVERHEAD_MAX: u64 = 4 << 30;
+
+/// The memory the guest has promised its processes (`Committed_AS`), bounded
+/// to `used` plus half the ceiling (at most 4 GiB) so a sparse overcommit
+/// cannot pin all of the VM's memory, plus the pages outside MemTotal
+/// (Kiri-918). Zero from an agent that does not report it, so the target
+/// then rests on the working set alone.
+pub fn committed_target(used: u64, committed_kib: Option<u64>, total_kib: u64, ceiling: u64) -> u64 {
+    let Some(committed) = committed_kib.map(|k| k.saturating_mul(1024)) else { return 0 };
+    let reserved = if total_kib == 0 { 0 } else { ceiling.saturating_sub(total_kib.saturating_mul(1024)) };
+    let cap = used.saturating_add((ceiling / 2).min(COMMIT_OVERHEAD_MAX));
+    committed.min(cap).saturating_add(reserved)
+}
+
 pub struct Balloon {
     pub target: u64,
     quiet_until: Instant,
@@ -92,6 +107,26 @@ mod tests {
         assert_eq!(working_set_target(working_kib, 0, ceiling), working_kib * 1024);
         assert_eq!(working_set_target(0, total_kib, ceiling), 0);
         assert_eq!(working_set_target(working_kib, u64::MAX, ceiling), working_kib * 1024);
+    }
+
+    #[test]
+    fn committed_memory_is_reserved_within_its_bound() {
+        let ceiling = 8 * GIB;
+        let total_kib = 8 * 1024 * 1024 - 177_152;
+        let reserved = ceiling - total_kib * 1024;
+        assert_eq!(committed_target(GIB, None, total_kib, ceiling), 0, "an older agent reports none");
+        assert_eq!(committed_target(GIB, Some(3 * 1024 * 1024), total_kib, ceiling), 3 * GIB + reserved);
+        // A sparse overcommit is held to used + min(C / 2, 4 GiB).
+        assert_eq!(committed_target(GIB, Some(64 * 1024 * 1024), total_kib, ceiling), 5 * GIB + reserved);
+        assert_eq!(committed_target(GIB, Some(64 * 1024 * 1024), 0, 2 * GIB), 2 * GIB);
+        assert_eq!(committed_target(u64::MAX, Some(u64::MAX), total_kib, ceiling), u64::MAX);
+        let now = Instant::now();
+        let mut balloon = Balloon::new(ceiling, now);
+        let committed = committed_target(64 * MIB, Some(2 * 1024 * 1024), 0, ceiling);
+        for second in 30..200 {
+            balloon.sample(64 * MIB, committed, 0, 0, 0, ceiling, now + Duration::from_secs(second));
+        }
+        assert_eq!(balloon.target, 2 * GIB + HEADROOM, "the target does not shrink below committed memory");
     }
 
     #[test]

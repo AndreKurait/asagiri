@@ -1,0 +1,112 @@
+Code ported into Asagiri
+========================
+
+Parts of Asagiri's build and image code are translations into Rust of other
+projects' code, made so that a build gives the same result, byte for byte, as
+the reference builder. Each such file says at its top which upstream files it
+came from; where only one function of a file was translated (the function
+same in crates/asagiri-init/src/linux/stepdiff.rs), the notice is on that
+function instead.
+They are changed versions of that code, not the originals.
+
+This section is kept by hand in docs/licensing/notices/ and added to NOTICE
+by scripts/ci/notices.sh.
+
+BuildKit — Apache License 2.0
+----------------------------------------------------------------------
+Source: https://github.com/moby/buildkit (v0.33.1)
+Copyright The BuildKit Authors. BuildKit ships no NOTICE file. The text of
+the Apache License 2.0 is given above, under "Rust workspace and locked
+dependencies".
+
+Translated from it:
+- crates/asagiri-init/src/linux/stepdiff.rs, the function same: the order of
+  decisions of sameDirent in util/overlay/overlay_linux.go
+- crates/asagiri/src/forge_rpc.rs, parse_git_ref and warnings_summary
+Followed for behaviour, written independently: the rest of
+crates/asagiri-init/src/linux/stepdiff.rs (util/overlay/overlay_linux.go),
+crates/asagiri/src/daemon/buildfetch.rs (source/http/source.go).
+
+distribution/reference 0.6.0 — Apache License 2.0
+----------------------------------------------------------------------
+Source: https://github.com/distribution/reference
+No NOTICE file and no copyright line upstream.
+Translated from it: validate_tag_ref in crates/asagiri/src/forge_rpc.rs
+(normalize.go, reference.go, regexp.go, helpers.go).
+
+opencontainers/go-digest 1.0.0 — Apache License 2.0
+----------------------------------------------------------------------
+Source: https://github.com/opencontainers/go-digest
+The digest checks in validate_tag_ref (crates/asagiri/src/forge_rpc.rs)
+follow digest.go. Its NOTICE file:
+
+  opencontainers/go-digest
+
+  Copyright The OCI Contributors.
+  Copyright 2016 Docker, Inc.
+
+  Source code is licensed under the Apache License, Version 2.0.
+  See LICENSE for details.
+
+  Documentation files, including README.md and CONTRIBUTING.md,
+  are licensed under the Creative Commons Attribution-ShareAlike
+  4.0 International License (CC BY-SA 4.0). See LICENSE.docs
+  for details.
+
+docker/go-units 0.5.0 — Apache License 2.0
+----------------------------------------------------------------------
+Source: https://github.com/docker/go-units
+Copyright 2015 Docker, Inc. No NOTICE file.
+Translated from it: Ulimit::parse and ram_in_bytes in
+crates/asagiri/src/forge_rpc.rs (ulimit.go, ParseUlimit; size.go).
+
+The Go standard library (Go 1.26) — BSD 3-Clause
+----------------------------------------------------------------------
+Source: https://go.dev (https://github.com/golang/go, go1.26.5)
+Translated from it:
+- crates/asagiri-image/src/goflate.rs: compress/flate (deflate.go,
+  huffman_bit_writer.go, huffman_code.go, token.go) and compress/gzip
+- crates/asagiri-proto/src/layertar.rs: written from archive/tar's writer
+  (writer.go, common.go, format.go) to give the same bytes
+- crates/asagiri/src/forge_rpc.rs, go_quote: the quoting rules of
+  strconv.Quote
+
+  Copyright 2009 The Go Authors.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are
+  met:
+
+     * Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+     * Redistributions in binary form must reproduce the above
+  copyright notice, this list of conditions and the following disclaimer
+  in the documentation and/or other materials provided with the
+  distribution.
+     * Neither the name of Google LLC nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Formats and protocols implemented from their specifications
+----------------------------------------------------------------------
+No code was taken for these; they are named so that nobody has to wonder.
+- The ssh-agent protocol and private key file formats
+  (crates/asagiri/src/sshfwd.rs), from draft-miller-ssh-agent, OpenSSH's
+  PROTOCOL.key document and RFC 5915; signing is done by the ring crate. It
+  is tested against OpenSSH's own programs and contains no OpenSSH code. Its
+  key-parsing error texts are those of Go's x/crypto/ssh, which buildx
+  prints for the same key files.
+- Error and warning texts match the reference builder's word for word
+  wherever a build prints them, so that scripts reading them keep working.

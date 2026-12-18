@@ -264,8 +264,12 @@ fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> V
     }
     let view = view(spec.id);
     if matches!(view, View::Cleaning) || roots.cleaning(spec.id) { return Ok(None); }
+    // `asagiri import`'s writable layer (`copy_op::UPPER`) may only go in
+    // while nothing has the container's overlay mounted: it neither runs nor
+    // has its root mounted for a copy. Asked before the upper is held.
+    let in_use = matches!(view, View::Running(_)) || roots.mounted(spec.id);
     let root = match spec.op {
-        copy_op::DIFF | copy_op::COMMIT => roots.hold_upper(paths, spec.id),
+        copy_op::DIFF | copy_op::COMMIT | copy_op::UPPER => roots.hold_upper(paths, spec.id),
         copy_op::IN | copy_op::OUT | copy_op::STAT | copy_op::EXPORT => roots.acquire(paths, spec.id, spec.layers),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown copy operation")),
     }?;
@@ -273,6 +277,8 @@ fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> V
     let result = (|| {
         if matches!(spec.op, copy_op::DIFF | copy_op::COMMIT) {
             Ok(Grant::Text(b"upper".to_vec()))
+        } else if spec.op == copy_op::UPPER {
+            Ok(Grant::Text(if in_use { b"import-in-use".to_vec() } else { b"import".to_vec() }))
         } else if let View::Running(pid) = view && spec.op != copy_op::EXPORT {
             // Pin the live root while the PID is still owned. A delayed copy
             // may outlive it without looking up a reused /proc PID later.
@@ -308,6 +314,13 @@ fn job(client: OwnedFd, control: OwnedFd, paths: &Paths) -> io::Result<()> {
             Ok(Msg::Copy(spec)) => spec,
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a copy request")),
         };
+        // Operations on the layer store itself (build steps, layer unpacks
+        // and deltas) name no container and need no root from the agent;
+        // each writes its own reply.
+        if let Some(stored) = super::store_job(&mut conn, &spec, paths) {
+            stored?;
+            return Ok(Vec::new());
+        }
         // mount_rootfs also keeps only the first occurrence. Compact the
         // request here so repeated empty layers cannot exhaust its bound.
         let mut seen = std::collections::HashSet::new();
@@ -322,6 +335,10 @@ fn job(client: OwnedFd, control: OwnedFd, paths: &Paths) -> io::Result<()> {
         match grant {
             sys::Received::Message(ref message) if message == "upper" => {
                 super::layer_job(&mut conn, &spec, paths)?;
+                Ok(Vec::new())
+            }
+            sys::Received::Message(ref message) if message == "import" || message == "import-in-use" => {
+                super::upper_job(&mut conn, &spec, paths, message == "import-in-use")?;
                 Ok(Vec::new())
             }
             sys::Received::Message(ref message) if message == "stopped" => {

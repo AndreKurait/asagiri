@@ -53,6 +53,7 @@ trap 'exit 143' TERM
   --label "dev.asagiri.wsl-start-test=$owner" -e ASAGIRI_TEST_WSL_START=1 \
   -v "$helper:/fixture/asagiri-daemon:ro" \
   -v "$DIR/contrib/wsl/asagiri-linux/asagiri-start:/usr/local/bin/asagiri-start:ro" "$image" sh -c '
+  # MODE (tests/wsl-daemon-fixture.rs): up (socket after 0.5 s), nosocket, exits, dies (tests/bridge-start.py), sockexit (binds socket then exits).
   cp /fixture/asagiri-daemon /usr/local/bin/asagiri
   chmod 755 /usr/local/bin/asagiri
   S=/var/lib/asagiri-daemon/.asagiri/run/docker.sock
@@ -103,5 +104,9 @@ trap 'exit 143' TERM
   echo exits >/tmp/mode
   sh /usr/local/bin/asagiri-start 2>/tmp/err; code=$?
   [ $code = 2 ] && grep -q "exited as it started" /tmp/err || { echo "FAIL: a daemon that exits: exit $code, $(cat /tmp/err)"; fail=1; }
-  [ $fail = 0 ] && echo "ok: one daemon for four starts; a start while it stops, and --restart (a slow stop too), start a new one; no socket is exit 1, one that exits is exit 2"
+  # A daemon that binds its socket and immediately exits: exit 2, dead socket removed.
+  echo sockexit >/tmp/mode
+  sh /usr/local/bin/asagiri-start 2>/tmp/err; code=$?
+  [ $code = 2 ] && [ ! -e $S ] && grep -q "exited as it started" /tmp/err || { echo "FAIL: a daemon that binds its socket then exits: exit $code, sock=$(ls -l $S 2>&1), $(cat /tmp/err)"; fail=1; }
+  [ $fail = 0 ] && echo "ok: one daemon for four starts; a start while it stops, and --restart (a slow stop too), start a new one; no socket is exit 1, one that exits (before or after binding its socket) is exit 2"
   exit $fail'

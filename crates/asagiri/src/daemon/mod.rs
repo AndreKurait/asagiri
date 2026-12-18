@@ -7,8 +7,15 @@ pub mod access;
 mod accept;
 mod address_gap;
 mod api;
+mod apparmor;
 mod balloon;
-mod binds;
+pub(crate) mod binds;
+#[cfg(target_os = "linux")]
+mod bindstage;
+mod buildcache;
+mod buildfetch;
+mod buildports;
+mod buildssh;
 mod caller;
 #[cfg(target_os = "linux")]
 mod wsl_sockets;
@@ -18,13 +25,19 @@ pub mod dns;
 pub mod tls;
 pub mod proxy;
 mod detach;
-mod domains;
-mod engine;
+pub(crate) mod domains;
+pub(crate) mod engine;
 mod filters;
 mod health;
 mod health_transition;
 mod hostetc;
+// A Windows host's roots, for the engine in WSL.
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod hostroots;
 mod hostopts;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod localtime;
 mod mirror;
 mod http;
 mod http_number;
@@ -37,6 +50,7 @@ mod lifecycle_generation;
 mod layer_transfers;
 mod logfile;
 mod names;
+mod nativebuild;
 mod network;
 #[cfg(target_os = "macos")]
 pub(crate) mod nfs;
@@ -47,6 +61,7 @@ pub(crate) mod ports;
 mod pulls;
 mod registry_mirrors;
 mod registry_config;
+pub(crate) mod rofs;
 pub mod time;
 #[cfg(target_os = "macos")]
 mod usb;
@@ -96,6 +111,17 @@ fn socket_path_for(override_path: Option<&std::ffi::OsStr>, service: impl FnOnce
     if let Some(service) = service() {
         return Ok(service);
     }
+    home_socket_path_for(home)
+}
+
+/// Where a daemon run by this user (not root's Linux service) puts its
+/// socket: `~/.asagiri/run/docker.sock`. Only a path: the daemon listens on
+/// [`socket_path`] alone.
+pub(crate) fn home_socket_path() -> io::Result<PathBuf> {
+    home_socket_path_for(std::env::var_os("HOME").as_deref())
+}
+
+fn home_socket_path_for(home: Option<&std::ffi::OsStr>) -> io::Result<PathBuf> {
     let home = home.map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
     Ok(home.join(crate::flavor::STATE.get()).join("run/docker.sock"))
 }
@@ -130,7 +156,62 @@ fn connection_limit(value: Option<&str>) -> io::Result<usize> {
     Err(io::Error::new(io::ErrorKind::InvalidInput, "ASAGIRI_MAX_CONNECTIONS must be an integer from 1 to 4096"))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn ensure_linux_root(euid: u32) -> io::Result<()> {
+    if euid != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "on Linux, Asagiri runs containers on this machine's kernel and needs root: run `sudo asagiri host-access $USER` (or `sudo asagiri daemon`)",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn sudo_uid_from(raw: Option<&std::ffi::OsStr>) -> Option<u32> {
+    let uid: u32 = raw?.to_str()?.parse().ok()?;
+    (uid != 0 && uid != u32::MAX).then_some(uid)
+}
+
+#[cfg(target_os = "linux")]
+const RUN_DOCKER_SOCK: &str = "/run/docker.sock";
+#[cfg(target_os = "linux")]
+const VAR_RUN_DOCKER_SOCK: &str = "/var/run/docker.sock";
+
+#[cfg(any(target_os = "linux", test))]
+fn path_occupied(path: &std::path::Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// Best-effort links `/run/docker.sock -> /run/asagiri/docker.sock` when neither
+/// `/run/docker.sock` nor `/var/run/docker.sock` exists (no file, socket, or
+/// symlink), matching `asagiri.service`'s `ExecStartPost`.
+#[cfg(any(target_os = "linux", test))]
+fn maybe_link_docker_sock(run_link: &std::path::Path, var_run_link: &std::path::Path, target: &std::path::Path) {
+    if path_occupied(run_link) || path_occupied(var_run_link) {
+        return;
+    }
+    let _ = std::os::unix::fs::symlink(target, run_link);
+}
+
+/// Removes `/run/docker.sock` on clean shutdown only if it still symlinks to
+/// `/run/asagiri/docker.sock`, matching `asagiri.service`'s `ExecStopPost`.
+#[cfg(any(target_os = "linux", test))]
+fn cleanup_docker_sock_symlink(link: &std::path::Path, target: &std::path::Path) {
+    if std::fs::read_link(link).ok().as_deref() == Some(target) {
+        let _ = std::fs::remove_file(link);
+    }
+}
+
 pub fn run(_args: &[String]) -> io::Result<()> {
+    // On Linux, fail fast before binding any socket when invoked without root
+    // (inside a rootless user namespace such as `unshare -r`, geteuid() == 0).
+    // SAFETY: geteuid cannot fail.
+    #[cfg(target_os = "linux")]
+    ensure_linux_root(unsafe { libc::geteuid() })?;
     let configured_limit = std::env::var("ASAGIRI_MAX_CONNECTIONS").map_err(|e| match e {
         std::env::VarError::NotPresent => io::Error::new(io::ErrorKind::NotFound, e),
         _ => io::Error::new(io::ErrorKind::InvalidInput, e),
@@ -140,6 +221,8 @@ pub fn run(_args: &[String]) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => connection_limit(None)?,
         Err(e) => return Err(e),
     };
+    // Each pool ([`host_open_conns`], [`container_open_conns`]) admits this many.
+    let _ = MAX_OPEN_CONNS.set(max_open_conns);
     let t0 = Instant::now();
     raise_open_files();
     // SIGINT/SIGTERM shut down cleanly: power the guest off, remove the socket.
@@ -178,15 +261,39 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     }
     let _ = std::fs::remove_file(&socket); // stale, from a daemon that died
     let _ = std::fs::remove_dir(&socket); // empty directory a bind mount of the missing socket left
+    #[cfg(target_os = "linux")]
+    if rofs::is_wsl()
+        && let Err(e) = localtime::ensure_localtime()
+    {
+        diag::warn!("could not repair /etc/localtime", error = e);
+    }
+    if let Some(ref msg) = rofs::check_daemon_storage(None) {
+        diag::error!("storage filesystem is read-only", detail = msg);
+    }
+    let enrich_rofs = |e: io::Error, store_root: Option<&std::path::Path>| -> io::Error {
+        if let Some(msg) = rofs::check_daemon_storage(store_root) {
+            diag::error!("engine did not start", error = &msg);
+            return io::Error::new(e.kind(), msg);
+        }
+        e
+    };
     // On a Linux host the daemon runs as root; `ASAGIRI_SOCKET_GROUP=asagiri`
     // lets that group's users in, as the docker group does for dockerd.
     // Without an explicit group, root's service socket on Linux uses ordinary
-    // 0660 Unix group access (`docker` when present), so containerized SDK
+    // 0660 Unix group access (`docker`, else `asagiri`, when present), so containerized SDK
     // clients whose numeric uid has no host account can connect via socket gid.
     let access_group = std::env::var_os("ASAGIRI_SOCKET_GROUP");
-    let listener = bind_api_socket(&socket, access_group.as_deref(), #[cfg(target_os = "linux")] service)?;
+    let listener = bind_api_socket(&socket, access_group.as_deref(), #[cfg(target_os = "linux")] service).map_err(|e| enrich_rofs(e, None))?;
     #[cfg(target_os = "linux")]
     let gate = socket_gate(&socket, access_group.as_deref())?;
+    // `sudo asagiri daemon` without a socket group: the user who ran it may
+    // use the engine's sockets too (an access list entry for that uid).
+    #[cfg(target_os = "linux")]
+    let sudo_uid = if access_group.is_none() { sudo_uid_from(std::env::var_os("SUDO_UID").as_deref()) } else { None };
+    #[cfg(target_os = "linux")]
+    if let Some(uid) = sudo_uid {
+        access::grant_uid(&[socket.as_path()], uid);
+    }
     let root = match asagiri_image::Store::default_root() {
         Ok(root) => root,
         Err(error) => {
@@ -201,7 +308,7 @@ pub fn run(_args: &[String]) -> io::Result<()> {
                 let _ = cancel.send(());
                 std::process::exit(0);
             })?;
-            serve_listener(listener, move |conn| storage::serve_unavailable(conn, &missing), #[cfg(target_os = "linux")] gate, cancelled, max_open_conns);
+            serve_listener(listener, move |conn| storage::serve_unavailable(conn, &missing), #[cfg(target_os = "linux")] gate, #[cfg(target_os = "linux")] None, cancelled, host_open_conns().clone());
             return Ok(());
         }
     };
@@ -220,18 +327,41 @@ pub fn run(_args: &[String]) -> io::Result<()> {
             // Container identities need not have accounts on the host. This
             // explicit grant uses Unix credentials and leaves the host API's
             // account-based access policy unchanged.
-            (bind_api_socket(&path, Some(&group), service)?, None)
+            (bind_api_socket(&path, Some(&group), service).map_err(|e| enrich_rofs(e, None))?, None)
         } else {
-            let listener = bind_api_socket(&path, access_group.as_deref(), service)?;
+            let listener = bind_api_socket(&path, access_group.as_deref(), service).map_err(|e| enrich_rofs(e, None))?;
             (listener, socket_gate(&path, access_group.as_deref())?)
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Some(uid) = sudo_uid {
+        access::grant_uid(&[caller::container_socket(&socket).as_path()], uid);
+    }
     registry_config::initialize()?;
     asagiri_image::set_registry_settings_source(registry_config::image_settings);
     asagiri_image::store::set_error_log(|message| diag::error!("image store", detail = message));
-    let store = asagiri_image::Store::open(root)?;
-    let engine = engine::Engine::boot(store).inspect_err(|e| diag::error!("engine did not start", error = e))?;
+    let store = asagiri_image::Store::open(&root).map_err(|e| enrich_rofs(e, Some(&root)))?;
+    // With the native builder switched on, the store's checks are on from
+    // the start, and what a crash, a kill or a full disk left half-written
+    // goes before anything can use it (`Store::check` says exactly what it
+    // deletes). Switched off, start-up is what it was before the builder.
+    if nativebuild::enabled(None) {
+        store.use_native_checks();
+        let checked = Instant::now();
+        match store.check() {
+            Ok(repairs) => diag::info!("image store checked", ms = checked.elapsed().as_millis(), repairs = repairs.len()),
+            Err(e) => diag::warn!("image store not checked", error = e),
+        }
+    }
+    // Before any container starts (the boot restarts some): on a Linux host
+    // with AppArmor, Asagiri's profile is loaded now, once.
+    #[cfg(target_os = "linux")]
+    apparmor::init(&state_dir()?);
+    let engine = engine::Engine::boot(store)
+        .map_err(|e| enrich_rofs(e, Some(&root)))
+        .inspect_err(|e| diag::error!("engine did not start", error = e))?;
     diag::info!("engine ready", version = env!("CARGO_PKG_VERSION"), ms = t0.elapsed().as_millis(), socket = format!("unix://{}", socket.display()));
+    // Settings → Storage moved the data and started this daemon on it.
     storage::after_restart(&engine);
     // Crash files from earlier runs, if the person said they may go.
     diag::report::spawn_crash_sender(Duration::from_secs(30), Some(Duration::from_secs(6 * 3600)));
@@ -240,8 +370,20 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     finder(&engine);
     asagiri_image::set_proxy_source(proxy::for_registry);
+    // The system's root certificates are read once, here while nothing
+    // waits for them, and not by the first pull: asking the macOS keychain
+    // about each of its certificates takes a moment (#303).
+    let _ = std::thread::Builder::new().name("asagiri-tls-roots".into()).spawn(|| {
+        // In WSL, the Windows roots asagiri-win sent last time (#303).
+        #[cfg(target_os = "linux")]
+        hostroots::load();
+        let _ = asagiri_image::roots::trusted();
+    });
     // The managed BuildKit stops itself when builds have been idle a while.
     builder::watch(engine.clone());
+    // What builds of an engine that stopped mid-build left (spools, staged
+    // binds, downloads), before anything else is built.
+    nativebuild::sweep_at_start();
     // A Kubernetes node the engine restarted gets its kubectl context.
     crate::k8s::sync_at_start();
     // Asagiri Dev leaves *.asagiri.local and ports 80 and 443 to the installed
@@ -270,7 +412,23 @@ pub fn run(_args: &[String]) -> io::Result<()> {
         }
     }
 
-    watch_own_app(engine.clone(), socket.clone());
+    #[cfg(target_os = "linux")]
+    let manage_docker_sock = std::env::var_os("ASAGIRI_SOCKET").is_none() && socket == std::path::Path::new(crate::client::SERVICE_SOCKET);
+    #[cfg(target_os = "linux")]
+    if manage_docker_sock {
+        maybe_link_docker_sock(
+            std::path::Path::new(RUN_DOCKER_SOCK),
+            std::path::Path::new(VAR_RUN_DOCKER_SOCK),
+            std::path::Path::new(crate::client::SERVICE_SOCKET),
+        );
+    }
+
+    watch_own_app(
+        engine.clone(),
+        socket.clone(),
+        #[cfg(target_os = "linux")]
+        manage_docker_sock,
+    );
 
     #[cfg(target_os = "linux")]
     if binds::wsl().is_some() { wsl_sockets::initialize(engine.clone(), max_open_conns); }
@@ -292,9 +450,14 @@ pub fn run(_args: &[String]) -> io::Result<()> {
         }
         #[cfg(target_os = "macos")]
         nfs::unmount();
+        #[cfg(target_os = "linux")]
+        if manage_docker_sock {
+            cleanup_docker_sock_symlink(std::path::Path::new(RUN_DOCKER_SOCK), std::path::Path::new(crate::client::SERVICE_SOCKET));
+        }
         let _ = std::fs::remove_file(&sock);
         #[cfg(target_os = "linux")]
         wsl_sockets::cleanup();
+        crate::forge_mgr::shutdown_worker();
         on_signal.shutdown();
         // Give the guest a moment to power off before the VM is released.
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -305,10 +468,11 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     {
         let engine = engine.clone();
         std::thread::Builder::new().name("asagiri-container-api".into()).spawn(move || {
-            serve_listener(container_endpoint.0, move |conn| api::serve_as(conn, engine.clone(), caller::Caller::Container), container_endpoint.1, container_cancelled, max_open_conns);
+            let container_engine = Some(engine.clone());
+            serve_listener(container_endpoint.0, move |conn| api::serve_as(conn, engine.clone(), caller::Caller::Container), container_endpoint.1, container_engine, container_cancelled, container_open_conns().clone());
         })?;
     }
-    serve_listener(listener, move |conn| api::serve_as(conn, engine.clone(), caller::Caller::Host), #[cfg(target_os = "linux")] gate, cancelled, max_open_conns);
+    serve_listener(listener, move |conn| api::serve_as(conn, engine.clone(), caller::Caller::Host), #[cfg(target_os = "linux")] gate, #[cfg(target_os = "linux")] None, cancelled, host_open_conns().clone());
     // Cancellation must not let the main thread exit before guest shutdown.
     let _ = signals.join();
     Ok(())
@@ -354,51 +518,223 @@ fn bind_api_socket(socket: &std::path::Path, access_group: Option<&std::ffi::OsS
     Ok(listener)
 }
 
-fn serve_listener(listener: UnixListener, serve: impl Fn(UnixStream) -> io::Result<()> + Send + Sync + 'static, #[cfg(target_os = "linux")] gate: Option<std::sync::Arc<access::Gate>>, cancelled: std::sync::mpsc::Receiver<()>, max_open_conns: usize) {
+/// Serves each connection `listener` takes, on a thread of its own, while
+/// `cap` has room. `container_engine` marks the listener containers are
+/// given: its gate also admits clients inside a running container.
+fn serve_listener(
+    listener: UnixListener,
+    serve: impl Fn(UnixStream) -> io::Result<()> + Send + Sync + 'static,
+    #[cfg(target_os = "linux")] gate: Option<std::sync::Arc<access::Gate>>,
+    #[cfg(target_os = "linux")] container_engine: Option<std::sync::Arc<engine::Engine>>,
+    cancelled: std::sync::mpsc::Receiver<()>,
+    cap: std::sync::Arc<ConnCap>,
+) {
     let serve = std::sync::Arc::new(serve);
     let mut accepting = accept::Retry::new(cancelled);
     while let Some((conn, _)) = accepting.next(|| listener.accept()) {
         let serve = serve.clone();
-        serve_connection(conn, move |conn| serve(conn), #[cfg(target_os = "linux")] &gate, max_open_conns);
+        serve_connection_in(
+            conn,
+            move |conn| serve(conn),
+            #[cfg(target_os = "linux")]
+            &gate,
+            #[cfg(target_os = "linux")]
+            &container_engine,
+            &cap,
+        );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+fn admit_connection(gate: &Option<std::sync::Arc<access::Gate>>, conn: &UnixStream) -> Result<Option<access::Seat>, ()> {
+    admit_connection_for(gate, conn, None, &None)
 }
 
 /// The gate's check of a new connection: `Err` refused (and logged), `Ok(None)`
 /// when no group gates the socket and the kernel's mode check was the check.
 #[cfg(target_os = "linux")]
-fn admit_connection(gate: &Option<std::sync::Arc<access::Gate>>, conn: &UnixStream) -> Result<Option<access::Seat>, ()> {
+fn admit_connection_for(
+    gate: &Option<std::sync::Arc<access::Gate>>,
+    conn: &UnixStream,
+    pinned: Option<access::PinnedPeer>,
+    container_engine: &Option<std::sync::Arc<engine::Engine>>,
+) -> Result<Option<access::Seat>, ()> {
     match gate {
-        Some(gate) => gate.admit(conn).map(Some).ok_or(()),
+        Some(gate) => {
+            let seat = match container_engine {
+                Some(eng) => gate.admit_container(conn, pinned, |cg| eng.has_running_container_cgroup(cg)),
+                None => gate.admit(conn),
+            };
+            seat.map(Some).ok_or(())
+        }
         None => Ok(None),
     }
 }
 
+/// `ASAGIRI_MAX_CONNECTIONS` ([`connection_limit`]), set once when the
+/// daemon starts: how many concurrent client connections each pool admits.
+static MAX_OPEN_CONNS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+fn configured_open_conns() -> usize {
+    *MAX_OPEN_CONNS.get_or_init(|| connection_limit(None).expect("the default connection limit is valid"))
+}
+
+/// Shared cap on concurrent client connections. Each accepted connection holds
+/// a [`ConnPermit`] until its handler exits (or until dropped if thread
+/// creation fails), so slots are never leaked.
+pub(super) struct ConnCap {
+    open: std::sync::atomic::AtomicUsize,
+    limit: usize,
+    pool: &'static str,
+    last_warn: std::sync::Mutex<Option<Instant>>,
+}
+
+pub(super) struct ConnPermit(std::sync::Arc<ConnCap>);
+
+impl Drop for ConnPermit {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+impl ConnCap {
+    fn new(pool: &'static str, limit: usize) -> Self {
+        ConnCap {
+            open: std::sync::atomic::AtomicUsize::new(0),
+            limit,
+            pool,
+            last_warn: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn try_acquire(self: &std::sync::Arc<Self>) -> Option<ConnPermit> {
+        self.open
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |n| (n < self.limit).then_some(n + 1),
+            )
+            .ok()
+            .map(|_| ConnPermit(self.clone()))
+    }
+
+    fn warn_full(&self) {
+        let mut last = self.last_warn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            *last = Some(Instant::now());
+            diag::warn!("too many open connections; the new one was not served", pool = self.pool, limit = self.limit);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open(&self) -> usize {
+        self.open.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(limit: usize) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::new("test", limit))
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_acquire_for_test(self: &std::sync::Arc<Self>) -> Option<ConnPermit> {
+        self.try_acquire()
+    }
+}
+
+/// Host and WSL callers' connections, kept apart from
+/// [`container_open_conns`] so a container mounting `/var/run/docker.sock`
+/// can never starve the window's `/events`, `docker ps`, `exec`, or
+/// `asagiri stop`.
+fn host_open_conns() -> &'static std::sync::Arc<ConnCap> {
+    static HOST_OPEN_CONNS: std::sync::OnceLock<std::sync::Arc<ConnCap>> = std::sync::OnceLock::new();
+    HOST_OPEN_CONNS.get_or_init(|| std::sync::Arc::new(ConnCap::new("host", configured_open_conns())))
+}
+
+/// Connections from containers mounting the engine socket
+/// (`docker.container.sock` on Linux and the guest vsock relay in
+/// `ports::serve_engine_api` on macOS).
+fn container_open_conns() -> &'static std::sync::Arc<ConnCap> {
+    static CONTAINER_OPEN_CONNS: std::sync::OnceLock<std::sync::Arc<ConnCap>> = std::sync::OnceLock::new();
+    CONTAINER_OPEN_CONNS.get_or_init(|| std::sync::Arc::new(ConnCap::new("container", configured_open_conns())))
+}
+
+#[cfg(test)]
+fn open_conns_for(who: &caller::Caller) -> &'static std::sync::Arc<ConnCap> {
+    match who {
+        caller::Caller::Container => container_open_conns(),
+        caller::Caller::Host | caller::Caller::Wsl(_) => host_open_conns(),
+    }
+}
+
+fn try_acquire_from(cap: &std::sync::Arc<ConnCap>) -> Option<ConnPermit> {
+    let permit = cap.try_acquire();
+    if permit.is_none() {
+        cap.warn_full();
+    }
+    permit
+}
+
+#[cfg(test)]
+pub(super) fn try_acquire_host_conn() -> Option<ConnPermit> {
+    try_acquire_from(host_open_conns())
+}
+
+pub(super) fn try_acquire_container_conn() -> Option<ConnPermit> {
+    try_acquire_from(container_open_conns())
+}
+
+/// One host or WSL connection, served on a thread of its own while the
+/// host pool has room. `max_open_conns` is the configured limit the pool
+/// was sized with ([`configured_open_conns`]).
+#[cfg(target_os = "linux")]
 fn serve_connection(conn: UnixStream, serve: impl FnOnce(UnixStream) -> io::Result<()> + Send + 'static, #[cfg(target_os = "linux")] gate: &Option<std::sync::Arc<access::Gate>>, max_open_conns: usize) {
+    debug_assert_eq!(max_open_conns, host_open_conns().limit);
+    serve_connection_in(
+        conn,
+        serve,
+        #[cfg(target_os = "linux")]
+        gate,
+        #[cfg(target_os = "linux")]
+        &None,
+        host_open_conns(),
+    );
+}
+
+fn serve_connection_in(
+    conn: UnixStream,
+    serve: impl FnOnce(UnixStream) -> io::Result<()> + Send + 'static,
+    #[cfg(target_os = "linux")] gate: &Option<std::sync::Arc<access::Gate>>,
+    #[cfg(target_os = "linux")] container_engine: &Option<std::sync::Arc<engine::Engine>>,
+    cap: &std::sync::Arc<ConnCap>,
+) {
     // One thread per connection, and a connection costs nothing to open:
     // cap the open ones, so a local flood cannot pile up threads without
     // bound. Reads are bounded in `api::serve` too.
-    static OPEN_CONNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    struct ReleaseOpenConn;
-    impl Drop for ReleaseOpenConn {
-        fn drop(&mut self) {
-            OPEN_CONNS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    if OPEN_CONNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= max_open_conns {
-        OPEN_CONNS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        diag::warn!("too many open connections; the new one was not served", limit = max_open_conns);
-        return;
-    }
     // Own the slot before spawning: a failed spawn drops its closure too.
-    let open = ReleaseOpenConn;
+    let Some(permit) = try_acquire_from(cap) else {
+        return;
+    };
+    // Capture `/proc/<pid>` credentials + cgroup synchronously at `accept()`
+    // before spawning `asagiri-api`, preventing short-lived client exit races
+    // and PID-reuse TOCTOU (#127).
+    #[cfg(target_os = "linux")]
+    let pinned = if gate.is_some() && container_engine.is_some() {
+        access::PinnedPeer::capture(&conn)
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
     let gate = gate.clone();
+    #[cfg(target_os = "linux")]
+    let container_engine = container_engine.clone();
     let spawned = std::thread::Builder::new().name("asagiri-api".into()).spawn(move || {
-        let _open = open;
+        let _permit = permit;
         // Checked here, not in the accept loop: a slow user lookup holds up
         // this connection only.
         #[cfg(target_os = "linux")]
-        let Ok(_seat) = admit_connection(&gate, &conn) else {
+        let Ok(_seat) = admit_connection_for(&gate, &conn, pinned, &container_engine) else {
             return;
         };
         let _ = serve(conn);
@@ -411,7 +747,11 @@ fn serve_connection(conn: UnixStream, serve: impl FnOnce(UnixStream) -> io::Resu
 /// When the app this daemon runs from is deleted (appwatch.rs): docker
 /// build handed back (buildwith.rs: what was there before; the choice
 /// stays, so the app taken up again takes it again), and the engine stops.
-fn watch_own_app(engine: std::sync::Arc<engine::Engine>, socket: std::path::PathBuf) {
+fn watch_own_app(
+    engine: std::sync::Arc<engine::Engine>,
+    socket: std::path::PathBuf,
+    #[cfg(target_os = "linux")] manage_docker_sock: bool,
+) {
     crate::appwatch::watch(move |exe| {
         diag::error!("the app this engine runs from was deleted; stopping and handing docker build back", path = exe.display());
         if let Err(e) = crate::buildwith::places().and_then(|p| p.give_back()) {
@@ -419,6 +759,10 @@ fn watch_own_app(engine: std::sync::Arc<engine::Engine>, socket: std::path::Path
         }
         #[cfg(target_os = "macos")]
         nfs::unmount();
+        #[cfg(target_os = "linux")]
+        if manage_docker_sock {
+            cleanup_docker_sock_symlink(std::path::Path::new(RUN_DOCKER_SOCK), std::path::Path::new(crate::client::SERVICE_SOCKET));
+        }
         let _ = std::fs::remove_file(&socket);
         #[cfg(target_os = "linux")]
         let _ = std::fs::remove_file(caller::container_socket(&socket));
@@ -461,8 +805,8 @@ fn service_dir(dir: &std::path::Path) -> io::Result<()> {
 }
 
 /// Docker's permissions for the service socket of a root-run Linux daemon:
-/// 0660 root:docker, or root:root where there is no docker group. A lookup
-/// that fails is not a missing group: the daemon doesn't start.
+/// 0660 root:docker, else root:asagiri, or root:root where there is neither
+/// group. A lookup that fails is not a missing group: the daemon doesn't start.
 #[cfg(target_os = "linux")]
 fn default_socket_access(socket: &std::path::Path) -> io::Result<()> {
     // Root's group by number, and before the mode: the socket was made with
@@ -475,15 +819,21 @@ fn default_socket_access(socket: &std::path::Path) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 fn default_socket_access_with(
     socket: &std::path::Path,
-    lookup_gid: impl FnOnce(&std::ffi::OsStr) -> io::Result<Option<u32>>,
+    mut lookup_gid: impl FnMut(&std::ffi::OsStr) -> io::Result<Option<u32>>,
     mut chown: impl FnMut(&std::path::Path, u32) -> io::Result<()>,
 ) -> io::Result<()> {
-    let docker = lookup_gid(std::ffi::OsStr::new("docker"))?;
-    let gid = match docker {
+    // `docker` first, as dockerd; else Asagiri's own `asagiri` group.
+    let mut group = "docker";
+    let mut found = lookup_gid(std::ffi::OsStr::new(group))?;
+    if found.is_none() {
+        group = "asagiri";
+        found = lookup_gid(std::ffi::OsStr::new(group))?;
+    }
+    let gid = match found {
         Some(gid) => match chown(socket, gid) {
             Ok(()) => Some(gid),
-            // In a user namespace that does not map the host's docker gid,
-            // chown returns EINVAL: root's group, as without a docker group.
+            // In a user namespace that does not map the host's group gid,
+            // chown returns EINVAL: root's group, as without such a group.
             Err(e) if e.raw_os_error() == Some(libc::EINVAL) => None,
             Err(e) => return Err(e),
         },
@@ -493,11 +843,11 @@ fn default_socket_access_with(
         chown(socket, 0)?;
     }
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o660))?;
-    match (gid, docker) {
-        (Some(gid), _) => diag::info!("socket access", group = "docker", gid = gid),
-        (None, Some(docker)) => diag::warn!("docker group not mapped in this user namespace: socket access is for root's group", gid = 0, docker = docker),
-        // Minimal Linux installations may have no docker group.
-        (None, None) => diag::warn!("no docker group: socket access is for root's group", gid = 0),
+    match (gid, found) {
+        (Some(gid), _) => diag::info!("socket access", group = group, gid = gid),
+        (None, Some(unmapped)) => diag::warn!("socket group not mapped in this user namespace: socket access is for root's group", gid = 0, group = group, group_gid = unmapped),
+        // Minimal Linux installations may have neither group.
+        (None, None) => diag::warn!("no docker or asagiri group: socket access is for root's group", gid = 0),
     }
     Ok(())
 }
@@ -539,6 +889,8 @@ fn group_id(group: &std::ffi::OsStr) -> io::Result<Option<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::io::{Read, Write};
 
     #[test]
     fn a_missing_group_is_not_a_failed_lookup() {
@@ -663,7 +1015,28 @@ mod tests {
         assert_eq!(mode(&sock) & 0o007, 0, "socket must forbid world access (never 0666)");
         assert_eq!(std::fs::metadata(&sock).unwrap().gid(), my_gid);
 
-        // Without a `docker` group: root's group (0), and 0660.
+        // Without `docker` but with `asagiri`: the asagiri group, and 0660 (never 0666).
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut looked_up = Vec::new();
+        let mut applied = Vec::new();
+        default_socket_access_with(
+            &sock,
+            |g| {
+                looked_up.push(g.to_os_string());
+                Ok((g == OsStr::new("asagiri")).then_some(my_gid))
+            },
+            |p, gid| {
+                applied.push(gid);
+                std::os::unix::fs::chown(p, None, Some(gid))
+            },
+        )
+        .unwrap();
+        assert_eq!(looked_up, vec![OsStr::new("docker"), OsStr::new("asagiri")]);
+        assert_eq!(applied, vec![my_gid]);
+        assert_eq!(mode(&sock), 0o660);
+        assert_eq!(mode(&sock) & 0o007, 0, "socket must forbid world access (never 0666)");
+
+        // Without a `docker` or `asagiri` group: root's group (0), and 0660.
         std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut applied = Vec::new();
         default_socket_access_with(&sock, |_| Ok(None), |_, gid| {
@@ -793,6 +1166,189 @@ mod tests {
             assert!(admit_connection(&Some(gate), &accepted).is_err());
         }
         let _ = listener;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linux_root_check_sudo_uid_and_docker_sock_symlink() {
+        // Non-root fails immediately with actionable error; root / rootless userns (euid 0) succeeds.
+        assert!(ensure_linux_root(0).is_ok());
+        let err = ensure_linux_root(1000).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            err.to_string(),
+            "on Linux, Asagiri runs containers on this machine's kernel and needs root: run `sudo asagiri host-access $USER` (or `sudo asagiri daemon`)"
+        );
+
+        // SUDO_UID parsing accepts valid non-zero uids only.
+        assert_eq!(sudo_uid_from(None), None);
+        assert_eq!(sudo_uid_from(Some(OsStr::new(""))), None);
+        assert_eq!(sudo_uid_from(Some(OsStr::new("0"))), None);
+        assert_eq!(sudo_uid_from(Some(OsStr::new("4294967295"))), None);
+        assert_eq!(sudo_uid_from(Some(OsStr::new("abc"))), None);
+        assert_eq!(sudo_uid_from(Some(OsStr::new("-1"))), None);
+        assert_eq!(sudo_uid_from(Some(OsStr::new("1000"))), Some(1000));
+
+        // /run/docker.sock symlink creation and clean shutdown removal.
+        let dir = std::env::temp_dir().join(format!("asagiri-docker-sock-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("run/asagiri")).unwrap();
+        std::fs::create_dir_all(dir.join("var/run")).unwrap();
+        let target = dir.join("run/asagiri/docker.sock");
+        let run_link = dir.join("run/docker.sock");
+        let var_run_link = dir.join("var/run/docker.sock");
+        std::fs::write(&target, "").unwrap();
+
+        // Creates symlink when neither path is occupied, and removes it when pointing to target.
+        maybe_link_docker_sock(&run_link, &var_run_link, &target);
+        assert_eq!(std::fs::read_link(&run_link).unwrap(), target);
+        cleanup_docker_sock_symlink(&run_link, &target);
+        assert!(!path_occupied(&run_link));
+
+        // Does not overwrite an existing /var/run/docker.sock (file, socket, or dangling symlink).
+        std::os::unix::fs::symlink("/mnt/wsl/asagiri/sockets/Ubuntu/docker.sock", &var_run_link).unwrap();
+        maybe_link_docker_sock(&run_link, &var_run_link, &target);
+        assert!(!path_occupied(&run_link));
+        std::fs::remove_file(&var_run_link).unwrap();
+
+        // Does not overwrite or delete a /run/docker.sock owned by another engine.
+        let other = dir.join("other.sock");
+        std::os::unix::fs::symlink(&other, &run_link).unwrap();
+        maybe_link_docker_sock(&run_link, &var_run_link, &target);
+        assert_eq!(std::fs::read_link(&run_link).unwrap(), other);
+        cleanup_docker_sock_symlink(&run_link, &target);
+        assert_eq!(std::fs::read_link(&run_link).unwrap(), other);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connection_cap_enforces_limit_and_releases_on_drop() {
+        let cap = std::sync::Arc::new(ConnCap::new("test", 2));
+        let p1 = cap.try_acquire().expect("first slot");
+        let p2 = cap.try_acquire().expect("second slot");
+        assert_eq!(cap.open(), 2);
+        assert!(cap.try_acquire().is_none(), "third slot must be rejected at cap");
+        assert_eq!(cap.open(), 2, "rejected acquire must never exceed limit");
+
+        drop(p1);
+        assert_eq!(cap.open(), 1);
+        let p3 = cap.try_acquire().expect("slot freed after drop");
+        assert_eq!(cap.open(), 2);
+        assert!(cap.try_acquire().is_none());
+
+        drop(p2);
+        drop(p3);
+        assert_eq!(cap.open(), 0);
+    }
+
+    #[test]
+    fn host_and_container_connection_caps_are_isolated() {
+        // Host and WSL callers share the host pool; containers use a separate pool.
+        assert!(std::sync::Arc::ptr_eq(open_conns_for(&caller::Caller::Host), host_open_conns()));
+        assert!(std::sync::Arc::ptr_eq(open_conns_for(&caller::Caller::Wsl("Ubuntu".into())), host_open_conns()));
+        assert!(std::sync::Arc::ptr_eq(open_conns_for(&caller::Caller::Container), container_open_conns()));
+        assert!(!std::sync::Arc::ptr_eq(host_open_conns(), container_open_conns()));
+        // Each pool admits the configured limit (`ASAGIRI_MAX_CONNECTIONS`, 2048 by default).
+        assert_eq!(host_open_conns().limit, configured_open_conns());
+        assert_eq!(container_open_conns().limit, configured_open_conns());
+
+        // Exhausting every container slot must never starve host or WSL connections.
+        let mut container_permits = Vec::with_capacity(configured_open_conns());
+        while let Some(p) = try_acquire_container_conn() {
+            container_permits.push(p);
+        }
+        assert_eq!(container_open_conns().open(), configured_open_conns());
+        assert!(try_acquire_container_conn().is_none(), "container pool must reject once full");
+
+        let host_permit = try_acquire_host_conn().expect("host pool must stay available when container pool is full");
+        drop(host_permit);
+        drop(container_permits);
+        assert_eq!(container_open_conns().open(), 0);
+    }
+
+    #[test]
+    fn serve_listener_enforces_connection_cap_and_reclaims_slots() {
+        let dir = std::env::temp_dir().join(format!("asagiri-conn-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("docker.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let cap = std::sync::Arc::new(ConnCap::new("test", 2));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let cap_srv = cap.clone();
+        // Kept open for the whole test: the accept loop runs until it closes.
+        let (_cancel, cancelled) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            serve_listener(
+                listener,
+                move |mut conn| {
+                    let _ = entered_tx.send(());
+                    // Wait until the client writes a byte or closes, then reply "ok".
+                    let mut b = [0u8; 1];
+                    if conn.read(&mut b).is_ok_and(|n| n > 0) {
+                        let _ = conn.write_all(b"ok");
+                    }
+                    Ok(())
+                },
+                #[cfg(target_os = "linux")]
+                None,
+                #[cfg(target_os = "linux")]
+                None,
+                cancelled,
+                cap_srv,
+            );
+        });
+
+        let mut c1 = UnixStream::connect(&sock).unwrap();
+        let mut c2 = UnixStream::connect(&sock).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cap.open(), 2);
+
+        // Third concurrent connection is dropped immediately without entering handler.
+        let mut c3 = UnixStream::connect(&sock).unwrap();
+        c3.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut buf = [0u8; 8];
+        match c3.read(&mut buf) {
+            Ok(0) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe) => {}
+            other => panic!("expected immediate close at cap, got {other:?}"),
+        }
+        assert!(entered_rx.try_recv().is_err(), "capped connection must not invoke handler");
+        assert_eq!(cap.open(), 2);
+
+        // Finishing c1 releases its slot so a new connection c4 is served.
+        c1.write_all(b"x").unwrap();
+        let mut reply = [0u8; 2];
+        c1.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"ok");
+        drop(c1);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while cap.open() >= 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(cap.open(), 1, "closing first connection must release its slot");
+
+        let mut c4 = UnixStream::connect(&sock).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        c4.write_all(b"y").unwrap();
+        c4.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"ok");
+        drop(c4);
+
+        c2.write_all(b"z").unwrap();
+        c2.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"ok");
+        drop(c2);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while cap.open() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(cap.open(), 0, "all connection slots must be released");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

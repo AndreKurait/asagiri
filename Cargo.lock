@@ -48,6 +48,7 @@ dependencies = [
  "asagiri-proto",
  "asagiri-share-proto",
  "asagiri-vmm",
+ "asagiri-zstd",
  "base64",
  "block2",
  "bytes",
@@ -70,6 +71,7 @@ dependencies = [
  "objc2-web-kit",
  "rcgen",
  "regex",
+ "ring",
  "rpassword",
  "rustls",
  "rustls-platform-verifier",
@@ -90,13 +92,23 @@ dependencies = [
 name = "asagiri-image"
 version = "0.0.0"
 dependencies = [
+ "asagiri-proto",
+ "asagiri-zstd",
+ "flate2",
+ "libc",
  "rcgen",
  "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "ruzstd",
+ "schannel",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",
  "tar",
  "ureq",
+ "webpki-root-certs",
  "xattr",
 ]
 
@@ -105,10 +117,12 @@ name = "asagiri-init"
 version = "0.0.0"
 dependencies = [
  "asagiri-proto",
+ "asagiri-zstd",
  "flate2",
  "libc",
  "ruzstd",
  "serde_json",
+ "sha2",
  "tar",
 ]
 
@@ -144,14 +158,29 @@ dependencies = [
  "embed-resource",
  "getrandom 0.4.3",
  "libc",
+ "rcgen",
+ "ring",
  "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "rustls-platform-verifier",
+ "schannel",
  "serde",
  "serde_json",
  "sha2",
+ "webpki-root-certs",
  "webview2-com",
  "windows",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "asagiri-zstd"
+version = "0.0.0"
+dependencies = [
+ "asagiri-proto",
+ "flate2",
+ "ruzstd",
 ]
 
 [[package]]

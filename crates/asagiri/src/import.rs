@@ -31,6 +31,7 @@ fn cli() -> io::Result<Command> {
     let mut cmd = Command::new(docker()?);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd.env_remove("DOCKER_HOST").env_remove("DOCKER_CONTEXT");
     Ok(cmd)
 }
 
@@ -423,6 +424,11 @@ fn source_read_ok(status: std::process::ExitStatus, force: bool, extracted: bool
 /// Docker Desktop inspect may express macOS paths relative to its VM's /host_mnt.
 #[cfg(target_os = "macos")]
 fn desktop_bind_source(source: &str) -> io::Result<&str> {
+    // `..` under /host_mnt names a place in Docker Desktop's VM, not on this
+    // Mac: never strip the prefix from such a path (as translate_bind_source_for).
+    if source.split('/').any(|s| s == "..") {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("cannot import bind source {source}: it contains `..`")));
+    }
     let path = source.strip_prefix("/host_mnt").filter(|p| p.starts_with('/')).unwrap_or(source);
     if path.starts_with('/') {
         std::fs::metadata(path).map_err(|e| io::Error::new(e.kind(), format!("cannot import bind source {path}: {e}")))?;
@@ -603,7 +609,7 @@ fn container_after_volumes(source: &str, name: &str, failed_volumes: &[String], 
     if let Some(snapshot) = writable_image(ctx, &info)? {
         image = snapshot;
     } else if json_lines(asagiri, &["image", "inspect", "--format", "{{json .Id}}", &image]).map_or(true, |v| v.is_empty()) {
-        let loaded_id = image_with_cli(ctx, &image, &cli)?;
+        let loaded_id = image_with_cli(ctx, &image, &cli).map_err(|e| io::Error::other(format!("image {image}: {e}")))?;
         // An untagged archive can lose the registry digest during load. Use the
         // content ID returned for this transfer, including on containerd sources
         // whose inspect ID identifies a manifest list instead of its config.
@@ -629,9 +635,72 @@ fn container_after_volumes(source: &str, name: &str, failed_volumes: &[String], 
     let r = client::request("POST", &format!("/containers/create?name={name}"), Some(&body))?;
     drop(journal);
     if !r.ok() {
-        return Err(io::Error::other(r.error()));
+        return Err(io::Error::other(create_error(r.status, &r.error())));
     }
     Ok(())
+}
+
+/// Non-empty reason for a failed `/containers/create` call, falling back to
+/// the HTTP status if the daemon returned an empty body (#411).
+fn create_error(status: u16, msg: &str) -> String {
+    let trimmed = msg.trim();
+    if trimmed.is_empty() { format!("HTTP {status}") } else { trimmed.to_owned() }
+}
+
+/// Translates Docker Desktop's and OrbStack's VM-internal host-mount paths to
+/// host paths Asagiri can bind directly (#411, #835):
+/// - macOS Docker Desktop: `/host_mnt/<path>` -> `/<path>`
+/// - macOS OrbStack: `/mnt/mac/<path>` -> `/<path>`
+/// - Windows Docker Desktop: `/run/desktop/mnt/host/<drive>/<path>` and
+///   `/host_mnt/<drive>/<path>` -> `<DRIVE>:/<path>`
+///
+/// Bare prefixes (`/host_mnt`, `/host_mnt/`, `/mnt/mac`, `/mnt/mac/`,
+/// `/run/desktop/mnt/host/`), look-alike prefixes (`/host_mnt_other/...`,
+/// `/mnt/mac_other/...`), and paths containing `..` segments stay unchanged
+/// so normalization never collapses to `/` or traverses outside the intended path.
+fn translate_bind_source_for(src: &str, windows: bool) -> String {
+    let has_dotdot = |p: &str| p.split('/').any(|s| s == "..");
+    let drive_path = |rest: &str| -> Option<String> {
+        let trimmed = rest.trim_start_matches('/');
+        if trimmed.is_empty() || has_dotdot(trimmed) {
+            return None;
+        }
+        let (drive, tail) = trimmed.split_once('/').unwrap_or((trimmed, ""));
+        if drive.len() != 1 || !drive.as_bytes()[0].is_ascii_alphabetic() {
+            return None;
+        }
+        let tail = tail.trim_start_matches('/');
+        if tail.is_empty() { Some(format!("{}:/", drive.to_ascii_uppercase())) } else { Some(format!("{}:/{tail}", drive.to_ascii_uppercase())) }
+    };
+    if windows {
+        if let Some(rest) = src.strip_prefix("/run/desktop/mnt/host/") {
+            return drive_path(rest).unwrap_or_else(|| src.to_owned());
+        }
+        if let Some(rest) = src.strip_prefix("/host_mnt/") {
+            return drive_path(rest).unwrap_or_else(|| src.to_owned());
+        }
+        return src.to_owned();
+    }
+    if let Some(rest) = src.strip_prefix("/host_mnt/").or_else(|| src.strip_prefix("/mnt/mac/")) {
+        let trimmed = rest.trim_start_matches('/');
+        if !has_dotdot(trimmed) && trimmed.split('/').any(|s| !s.is_empty() && s != ".") {
+            return format!("/{trimmed}");
+        }
+    }
+    src.to_owned()
+}
+
+/// Translates the source side of a `HostConfig.Binds` entry (`SRC:DST[:OPTS]`),
+/// preserving the destination and any mount options (`:ro`, `:delegated`, etc.).
+fn translate_bind_spec_for(spec: &str, windows: bool) -> String {
+    let Some((src, rest)) = spec.split_once(':') else {
+        return spec.to_owned();
+    };
+    if !rest.starts_with('/') {
+        return spec.to_owned();
+    }
+    let translated = translate_bind_source_for(src, windows);
+    if translated == src { spec.to_owned() } else { format!("{translated}:{rest}") }
 }
 
 /// The volumes a container has on the source, named and anonymous.
@@ -653,6 +722,10 @@ fn volumes_of(info: &Value) -> Vec<String> {
 /// Asagiri would make new empty ones. Beside `container:` mode, what Docker and
 /// Asagiri refuse there is left out: inspect includes inherited values (Kiri-375).
 fn create_body(info: &Value, mode: &str, networks: Value) -> Value {
+    create_body_for(info, mode, networks, cfg!(windows))
+}
+
+fn create_body_for(info: &Value, mode: &str, networks: Value, windows: bool) -> Value {
     let (cfg, hc) = (&info["Config"], &info["HostConfig"]);
     let anon: Vec<(&str, &str, bool)> = info["Mounts"]
         .as_array()
@@ -662,12 +735,29 @@ fn create_body(info: &Value, mode: &str, networks: Value) -> Value {
         .filter_map(|m| Some((m["Name"].as_str().filter(|n| anonymous(n))?, m["Destination"].as_str()?, m["RW"] != false)))
         .collect();
     let mut mounts = hc["Mounts"].clone();
-    for m in mounts.as_array_mut().into_iter().flatten().filter(|m| m["Type"] == "volume" && m["Source"].as_str().unwrap_or("").is_empty()) {
-        if let Some((n, _, _)) = anon.iter().find(|(_, d, _)| m["Target"].as_str() == Some(d)) {
-            m["Source"] = (*n).into();
+    for m in mounts.as_array_mut().into_iter().flatten() {
+        if m["Type"] == "volume" && m["Source"].as_str().unwrap_or("").is_empty() {
+            if let Some((n, _, _)) = anon.iter().find(|(_, d, _)| m["Target"].as_str() == Some(d)) {
+                m["Source"] = (*n).into();
+            }
+        } else if m["Type"].as_str().unwrap_or("bind") == "bind"
+            && let Some(src) = m["Source"].as_str()
+        {
+            let translated = translate_bind_source_for(src, windows);
+            if translated != src {
+                m["Source"] = translated.into();
+            }
         }
     }
     let mut binds = hc["Binds"].clone();
+    for b in binds.as_array_mut().into_iter().flatten() {
+        if let Some(spec) = b.as_str() {
+            let translated = translate_bind_spec_for(spec, windows);
+            if translated != spec {
+                *b = translated.into();
+            }
+        }
+    }
     for (n, d, rw) in &anon {
         if !mounts.as_array().into_iter().flatten().any(|m| m["Target"].as_str() == Some(d)) {
             let bind = format!("{n}:{d}{}", if *rw { "" } else { ":ro" });
@@ -766,13 +856,28 @@ fn pick(given: Option<&str>, answers: impl Fn(&str) -> bool) -> io::Result<&'sta
 }
 
 const KINDS: [&str; 3] = ["image", "volume", "container"];
-const USAGE: &str = "usage: asagiri import [orbstack|desktop-linux] [--list | [--force] [image|volume|container NAME]]";
+#[cfg(windows)]
+const USAGE: &str = "usage: asagiri import [desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
+#[cfg(not(windows))]
+const USAGE: &str = "usage: asagiri import [orbstack|desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
+
+/// Which resource kinds a bulk `asagiri import` or `asagiri import --list` includes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KindFilter {
+    images: bool,
+    volumes: bool,
+    containers: bool,
+}
+
+impl KindFilter {
+    const ALL: Self = Self { images: true, volumes: true, containers: true };
+}
 
 /// What `asagiri import` was asked to do.
 #[derive(Debug, PartialEq)]
 enum Ask<'a> {
-    Everything,
-    List,
+    Everything(KindFilter),
+    List(KindFilter),
     One(&'a str, &'a str),
 }
 
@@ -783,38 +888,80 @@ enum Ask<'a> {
 fn parse<'a>(args: &[&'a str]) -> io::Result<(Option<&'a str>, Ask<'a>, bool)> {
     let usage = || io::Error::other(USAGE);
     let (mut list, mut force) = (false, false);
+    let (mut f_images, mut f_volumes, mut f_containers) = (false, false, false);
     let mut words = Vec::new();
     for a in args {
         match *a {
             "--list" => list = true,
             "--force" => force = true,
+            "--images" => f_images = true,
+            "--volumes" => f_volumes = true,
+            "--containers" => f_containers = true,
             f if f.starts_with('-') => return Err(usage()),
             w => words.push(w),
         }
     }
+    let explicit_filter = f_images || f_volumes || f_containers;
+    let filter = if explicit_filter {
+        KindFilter { images: f_images, volumes: f_volumes, containers: f_containers }
+    } else {
+        KindFilter::ALL
+    };
     let (given, rest) = match words.split_first() {
         Some((first, rest)) if !KINDS.contains(first) => (Some(*first), rest),
         _ => (None, &words[..]),
     };
     let ask = match (rest, list) {
-        ([], false) => Ask::Everything,
-        ([], true) if !force => Ask::List,
-        ([kind, name], false) if KINDS.contains(kind) => Ask::One(kind, name),
+        ([], false) => Ask::Everything(filter),
+        ([], true) if !force => Ask::List(filter),
+        ([kind, name], false) if !explicit_filter && KINDS.contains(kind) => Ask::One(kind, name),
         _ => return Err(usage()),
     };
     Ok((given, ask, force))
 }
 
-/// `asagiri import [orbstack|desktop-linux] [--list | [--force] [image|volume|container NAME]]`:
+#[cfg(windows)]
+fn ensure_windows_asagiri_context() {
+    let Some(dir) = crate::dockerctx::docker_dir() else { return };
+    let exe = std::env::current_exe().ok();
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let plugins = crate::dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+    let desktop = std::env::var_os("ProgramFiles")
+        .is_some_and(|p| std::path::Path::new(&p).join(r"Docker\Docker\Docker Desktop.exe").is_file());
+    let host = crate::dockerctx::npipe_host(&client::pipe());
+    let _ = crate::dockerctx::repair_windows_config(
+        &dir,
+        crate::dockerctx::WindowsRepairOpts {
+            ours: crate::flavor::CONTEXT.get(),
+            description: "Asagiri (WSL2)",
+            host: &host,
+            plugins_dir: plugins.as_deref(),
+            force_context_write: false,
+            set_current_if_empty: false,
+            force_use: false,
+            desktop_installed: desktop,
+        },
+    );
+}
+
+/// `asagiri import [orbstack|desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]`:
 /// one item, or every image, named volume and container Asagiri lacks.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn run(args: &[String]) -> io::Result<()> {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
         println!("{USAGE}");
         return Ok(());
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (given, ask, force) = parse(&args)?;
+    #[cfg(windows)]
+    ensure_windows_asagiri_context();
     let source = pick(given, answers)?;
+    if !matches!(ask, Ask::List(_)) {
+        client::check_alive()?;
+    }
     if given.is_none() {
         println!("from {} ({source})", label(source));
     }
@@ -828,8 +975,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
     }
     let inv = inventory(source)?;
     let list = |k: &str| inv[k].as_array().cloned().unwrap_or_default();
-    if ask == Ask::List {
-        for k in ["images", "volumes", "containers"] {
+    if let Ask::List(filter) = ask {
+        for (k, on) in [("images", filter.images), ("volumes", filter.volumes), ("containers", filter.containers)] {
+            if !on {
+                continue;
+            }
             println!("{k}:");
             for v in list(k) {
                 println!("  {}{}", v["name"].as_str().unwrap_or(""), if v["have"] == true { "  (already in Asagiri)" } else { "" });
@@ -837,28 +987,67 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
+    let Ask::Everything(filter) = ask else { unreachable!() };
     let mut batch = ImportBatch { force, ..ImportBatch::default() };
-    let mut failed = 0;
-    let mut step = |what: &str, name: &str, r: io::Result<()>| match r {
+    let mut failures: Vec<(&str, String, String)> = Vec::new();
+    let mut step = |what: &'static str, name: &str, r: io::Result<()>| match r {
         Ok(()) => println!("{what} {name}: done"),
         Err(e) => {
-            failed += 1;
-            println!("{what} {name}: {e}");
+            let reason = e.to_string();
+            let why = if reason.trim().is_empty() { "unknown error" } else { reason.trim() };
+            println!("{what} {name}: skipped ({why})");
+            failures.push((what, name.to_owned(), why.to_owned()));
         }
     };
-    for v in list("images").iter().filter(|v| v["have"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        step("image", n, batch.item(source, "images", n));
+    if filter.images {
+        for v in list("images").iter().filter(|v| v["have"] != true) {
+            let n = v["name"].as_str().unwrap_or("");
+            step("image", n, batch.item(source, "images", n));
+        }
     }
-    for v in list("volumes").iter().filter(|v| v["have"] != true && v["anonymous"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        step("volume", n, batch.item(source, "volumes", n));
+    if filter.volumes {
+        for v in list("volumes").iter().filter(|v| v["have"] != true && v["anonymous"] != true) {
+            let n = v["name"].as_str().unwrap_or("");
+            step("volume", n, batch.item(source, "volumes", n));
+        }
     }
-    for v in list("containers").iter().filter(|v| v["have"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        step("container", n, batch.item(source, "containers", n));
+    if filter.containers {
+        for v in list("containers") {
+            let n = v["name"].as_str().unwrap_or("");
+            let already_had = v["have"] == true;
+            let already_imported = !already_had && has(crate::flavor::CONTEXT.get(), "container", n);
+            if let Some(why) = container_skip_reason(already_had, already_imported) {
+                println!("container {n}: skipped ({why})");
+                continue;
+            }
+            step("container", n, batch.item(source, "containers", n));
+        }
     }
-    if failed > 0 { Err(io::Error::other(format!("{failed} items could not be imported"))) } else { Ok(()) }
+    if !failures.is_empty() { Err(io::Error::other(format_failures(&failures))) } else { Ok(()) }
+}
+
+/// Why a container in `asagiri import` is skipped without calling `container_after_volumes` (#411).
+fn container_skip_reason(already_had: bool, already_imported: bool) -> Option<&'static str> {
+    if already_had {
+        Some("already in Asagiri")
+    } else if already_imported {
+        Some("already imported as a network target")
+    } else {
+        None
+    }
+}
+
+/// Summary returned when one or more items could not be imported, naming each
+/// item and its reason so nothing is skipped silently (#411).
+fn format_failures(failures: &[(&str, String, String)]) -> String {
+    let n = failures.len();
+    let items = if n == 1 { "item" } else { "items" };
+    let mut out = format!("{n} {items} could not be imported:");
+    for (kind, name, reason) in failures {
+        let why = if reason.trim().is_empty() { "unknown error" } else { reason.trim() };
+        out.push_str(&format!("\n  {kind} {name}: {why}"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1109,17 +1298,31 @@ mod tests {
     // everything"; the source may be left out before a kind.
     #[test]
     fn parses_what_to_import() {
-        use super::{Ask, parse};
-        assert_eq!(parse(&[]).unwrap(), (None, Ask::Everything, false));
-        assert_eq!(parse(&["orbstack"]).unwrap(), (Some("orbstack"), Ask::Everything, false));
-        assert_eq!(parse(&["--list"]).unwrap(), (None, Ask::List, false));
-        assert_eq!(parse(&["orbstack", "--list"]).unwrap(), (Some("orbstack"), Ask::List, false));
+        use super::{Ask, KindFilter, parse};
+        let all = KindFilter::ALL;
+        assert_eq!(parse(&[]).unwrap(), (None, Ask::Everything(all), false));
+        assert_eq!(parse(&["orbstack"]).unwrap(), (Some("orbstack"), Ask::Everything(all), false));
+        assert_eq!(parse(&["--list"]).unwrap(), (None, Ask::List(all), false));
+        assert_eq!(parse(&["orbstack", "--list"]).unwrap(), (Some("orbstack"), Ask::List(all), false));
         assert_eq!(parse(&["image", "nginx"]).unwrap(), (None, Ask::One("image", "nginx"), false));
         assert_eq!(parse(&["desktop-linux", "volume", "pg"]).unwrap(), (Some("desktop-linux"), Ask::One("volume", "pg"), false));
         // Kiri-345: --force copies volumes running containers use, one or all.
         assert_eq!(parse(&["orbstack", "volume", "pg", "--force"]).unwrap(), (Some("orbstack"), Ask::One("volume", "pg"), true));
         assert_eq!(parse(&["--force", "container", "db"]).unwrap(), (None, Ask::One("container", "db"), true));
-        assert_eq!(parse(&["orbstack", "--force"]).unwrap(), (Some("orbstack"), Ask::Everything, true));
+        assert_eq!(parse(&["orbstack", "--force"]).unwrap(), (Some("orbstack"), Ask::Everything(all), true));
+        // #984: --images, --volumes, --containers filter bulk import and --list.
+        assert_eq!(
+            parse(&["desktop-linux", "--images"]).unwrap(),
+            (Some("desktop-linux"), Ask::Everything(KindFilter { images: true, volumes: false, containers: false }), false)
+        );
+        assert_eq!(
+            parse(&["--volumes", "--containers"]).unwrap(),
+            (None, Ask::Everything(KindFilter { images: false, volumes: true, containers: true }), false)
+        );
+        assert_eq!(
+            parse(&["--list", "--containers"]).unwrap(),
+            (None, Ask::List(KindFilter { images: false, volumes: false, containers: true }), false)
+        );
         for bad in [
             &["orbstack", "image"][..],
             &["image"],
@@ -1129,13 +1332,14 @@ mod tests {
             &["--list", "image", "nginx"],
             &["image", "nginx", "--list"],
             &["--list", "--force"],
+            &["--images", "image", "nginx"],
             // An unknown flag must not start a full import.
             &["--dry-run"],
             &["orbstack", "-l"],
         ] {
             assert!(parse(bad).unwrap_err().to_string().starts_with("usage:"), "{bad:?}");
         }
-        assert_eq!(parse(&["podman"]).unwrap(), (Some("podman"), Ask::Everything, false));
+        assert_eq!(parse(&["podman"]).unwrap(), (Some("podman"), Ask::Everything(all), false));
     }
 
     // Kiri-377: an image only pinned by digest is listed by that reference.
@@ -1177,8 +1381,8 @@ mod tests {
         assert_eq!(joined["HostConfig"]["NetworkMode"], "container:vpn");
         assert_eq!(joined["HostConfig"]["Devices"][0]["PathOnHost"], "/dev/net/tun");
         assert_eq!(joined["HostConfig"]["GroupAdd"], json!(["audio"]));
-        assert_eq!(joined["HostConfig"]["CapAdd"], json!(["NET_ADMIN"]));
         assert_eq!(joined["HostConfig"]["CgroupnsMode"], "host");
+        assert_eq!(joined["HostConfig"]["CapAdd"], json!(["NET_ADMIN"]));
         assert_eq!(joined["Healthcheck"]["Test"], json!(["CMD", "true"]));
         assert_eq!(joined["Domainname"], "lan");
         // Its own network: as before, plus what was dropped.
@@ -1216,5 +1420,213 @@ mod tests {
         // None at all: no Binds made up.
         let plain = super::create_body(&json!({"Config": {"Image": "alpine"}, "HostConfig": {}, "Mounts": []}), "bridge", json!({}));
         assert!(plain["HostConfig"]["Binds"].is_null());
+    }
+
+    // #411, #835: Docker Desktop's `/host_mnt/<path>` and OrbStack's
+    // `/mnt/mac/<path>` bind-mount sources map to `/<path>` on macOS in both
+    // HostConfig.Binds (keeping mount options) and HostConfig.Mounts, while
+    // non-prefixed binds and edge cases stay intact.
+    #[test]
+    fn translates_docker_desktop_host_mnt_binds() {
+        use serde_json::json;
+        let info = json!({
+            "Config": {"Image": "postgres:16"},
+            "HostConfig": {
+                "Binds": [
+                    "/host_mnt/Users/alice/project/docker/volumes/db/data:/var/lib/postgresql/data",
+                    "/mnt/mac/Users/alice/orb/app:/orb-app:ro,delegated",
+                    "/mnt/mac/Volumes/Ext/db:/orb-vol:rw",
+                    "/mnt/mac//Users/alice/orb-double:/orb-double",
+                    "/Users/alice/project/docker/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/99-pooler.sql:ro",
+                    "/host_mnt/Users/alice/app:/app:delegated",
+                    "/host_mnt/private/tmp/x:/tmp/x:rw,cached",
+                    "/host_mnt/Users/alice/cfg:/cfg:ro",
+                    "/host_mnt/Users/alice/rw:/rw:rw",
+                    "/host_mnt/Users/alice/selinux:/selinux:z",
+                    "/host_mnt/Users/alice/selinux2:/selinux2:Z",
+                    "/host_mnt/Users/alice/dir..name/file:/file",
+                    "/host_mnt//Users/alice/double:/double",
+                    "/host_mnt:/bare",
+                    "/host_mnt/:/bare-slash",
+                    "/host_mnt///:/bare-slashes",
+                    "/host_mnt/.:/bare-dot",
+                    "/host_mnt/..:/dotdot",
+                    "/host_mnt/../etc:/escape",
+                    "/host_mnt/Users/../etc:/mid-dotdot",
+                    "/host_mnt_other/Users/alice:/other",
+                    "/mnt/mac:/orb-bare",
+                    "/mnt/mac/:/orb-slash",
+                    "/mnt/mac///:/orb-slashes",
+                    "/mnt/mac/.:/orb-dot",
+                    "/mnt/mac/..:/orb-dotdot",
+                    "/mnt/mac/../etc:/orb-escape",
+                    "/mnt/mac/Users/../etc:/orb-mid-dotdot",
+                    "/mnt/mac_other/Users/alice:/orb-other",
+                    "pgdata:/pgdata"
+                ],
+                "Mounts": [
+                    {"Type": "bind", "Source": "/host_mnt/Users/alice/data", "Target": "/data", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/mnt/mac/Users/alice/orb-data", "Target": "/orb-data", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/Users/alice/plain", "Target": "/plain"},
+                    {"Type": "bind", "Source": "/host_mnt", "Target": "/m-bare"},
+                    {"Type": "bind", "Source": "/host_mnt/", "Target": "/m-slash"},
+                    {"Type": "bind", "Source": "/host_mnt/.", "Target": "/m-dot"},
+                    {"Type": "bind", "Source": "/host_mnt/..", "Target": "/m-dotdot"},
+                    {"Type": "bind", "Source": "/host_mnt_other/x", "Target": "/m-other"},
+                    {"Type": "bind", "Source": "/mnt/mac", "Target": "/m-orb-bare"},
+                    {"Type": "bind", "Source": "/mnt/mac/", "Target": "/m-orb-slash"},
+                    {"Type": "bind", "Source": "/mnt/mac/.", "Target": "/m-orb-dot"},
+                    {"Type": "bind", "Source": "/mnt/mac/..", "Target": "/m-orb-dotdot"},
+                    {"Type": "bind", "Source": "/mnt/mac_other/x", "Target": "/m-orb-other"},
+                    {"Type": "volume", "Source": "pgvol", "Target": "/vol"}
+                ]
+            },
+            "Mounts": []
+        });
+        let body = super::create_body_for(&info, "bridge", json!({}), false);
+        assert_eq!(
+            body["HostConfig"]["Binds"],
+            json!([
+                "/Users/alice/project/docker/volumes/db/data:/var/lib/postgresql/data",
+                "/Users/alice/orb/app:/orb-app:ro,delegated",
+                "/Volumes/Ext/db:/orb-vol:rw",
+                "/Users/alice/orb-double:/orb-double",
+                "/Users/alice/project/docker/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/99-pooler.sql:ro",
+                "/Users/alice/app:/app:delegated",
+                "/private/tmp/x:/tmp/x:rw,cached",
+                "/Users/alice/cfg:/cfg:ro",
+                "/Users/alice/rw:/rw:rw",
+                "/Users/alice/selinux:/selinux:z",
+                "/Users/alice/selinux2:/selinux2:Z",
+                "/Users/alice/dir..name/file:/file",
+                "/Users/alice/double:/double",
+                "/host_mnt:/bare",
+                "/host_mnt/:/bare-slash",
+                "/host_mnt///:/bare-slashes",
+                "/host_mnt/.:/bare-dot",
+                "/host_mnt/..:/dotdot",
+                "/host_mnt/../etc:/escape",
+                "/host_mnt/Users/../etc:/mid-dotdot",
+                "/host_mnt_other/Users/alice:/other",
+                "/mnt/mac:/orb-bare",
+                "/mnt/mac/:/orb-slash",
+                "/mnt/mac///:/orb-slashes",
+                "/mnt/mac/.:/orb-dot",
+                "/mnt/mac/..:/orb-dotdot",
+                "/mnt/mac/../etc:/orb-escape",
+                "/mnt/mac/Users/../etc:/orb-mid-dotdot",
+                "/mnt/mac_other/Users/alice:/orb-other",
+                "pgdata:/pgdata"
+            ])
+        );
+        assert_eq!(
+            body["HostConfig"]["Mounts"],
+            json!([
+                {"Type": "bind", "Source": "/Users/alice/data", "Target": "/data", "ReadOnly": true},
+                {"Type": "bind", "Source": "/Users/alice/orb-data", "Target": "/orb-data", "ReadOnly": true},
+                {"Type": "bind", "Source": "/Users/alice/plain", "Target": "/plain"},
+                {"Type": "bind", "Source": "/host_mnt", "Target": "/m-bare"},
+                {"Type": "bind", "Source": "/host_mnt/", "Target": "/m-slash"},
+                {"Type": "bind", "Source": "/host_mnt/.", "Target": "/m-dot"},
+                {"Type": "bind", "Source": "/host_mnt/..", "Target": "/m-dotdot"},
+                {"Type": "bind", "Source": "/host_mnt_other/x", "Target": "/m-other"},
+                {"Type": "bind", "Source": "/mnt/mac", "Target": "/m-orb-bare"},
+                {"Type": "bind", "Source": "/mnt/mac/", "Target": "/m-orb-slash"},
+                {"Type": "bind", "Source": "/mnt/mac/.", "Target": "/m-orb-dot"},
+                {"Type": "bind", "Source": "/mnt/mac/..", "Target": "/m-orb-dotdot"},
+                {"Type": "bind", "Source": "/mnt/mac_other/x", "Target": "/m-orb-other"},
+                {"Type": "volume", "Source": "pgvol", "Target": "/vol"}
+            ])
+        );
+        // Windows leaves `/mnt/mac/...` untouched.
+        assert_eq!(super::translate_bind_source_for("/mnt/mac/Users/alice/app", true), "/mnt/mac/Users/alice/app");
+    }
+
+    // #411: Windows Docker Desktop bind sources under `/run/desktop/mnt/host/<drive>/...`
+    // and `/host_mnt/<drive>/...` translate to `<DRIVE>:/...` so Asagiri's WSL bind
+    // parser maps them to the active automount root; `/mnt/wsl/...`, look-alikes,
+    // non-drive prefixes and `..` traversals stay unchanged.
+    #[test]
+    fn translates_windows_docker_desktop_binds() {
+        use serde_json::json;
+        let info = json!({
+            "Config": {"Image": "alpine"},
+            "HostConfig": {
+                "Binds": [
+                    "/run/desktop/mnt/host/c/Users/alice/app:/app:ro",
+                    "/run/desktop/mnt/host/d/work/db:/data:delegated",
+                    "/run/desktop/mnt/host/c:/drive-root",
+                    "/host_mnt/c/Users/alice/legacy:/legacy:rw",
+                    "C:\\Users\\alice\\native:/native",
+                    "/mnt/wsl/shared:/shared",
+                    "/run/desktop/mnt/host:/bare",
+                    "/run/desktop/mnt/host/:/bare-slash",
+                    "/run/desktop/mnt/host/..:/dotdot",
+                    "/run/desktop/mnt/host/c/../d/secret:/escape",
+                    "/run/desktop/mnt/host/wsl/foo:/not-drive",
+                    "/run/desktop/mnt/host_other/c/foo:/lookalike",
+                    "/host_mnt/Users/alice:/non-drive-host-mnt",
+                    "/host_mnt_other/c/foo:/host-mnt-lookalike"
+                ],
+                "Mounts": [
+                    {"Type": "bind", "Source": "/run/desktop/mnt/host/c/Users/alice/cfg", "Target": "/cfg", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/host_mnt/e/files", "Target": "/files"},
+                    {"Type": "bind", "Source": "/run/desktop/mnt/host/c/../x", "Target": "/bad"},
+                    {"Type": "bind", "Source": "/mnt/wsl/shared", "Target": "/shared2"}
+                ]
+            },
+            "Mounts": []
+        });
+        let body = super::create_body_for(&info, "bridge", json!({}), true);
+        assert_eq!(
+            body["HostConfig"]["Binds"],
+            json!([
+                "C:/Users/alice/app:/app:ro",
+                "D:/work/db:/data:delegated",
+                "C:/:/drive-root",
+                "C:/Users/alice/legacy:/legacy:rw",
+                "C:\\Users\\alice\\native:/native",
+                "/mnt/wsl/shared:/shared",
+                "/run/desktop/mnt/host:/bare",
+                "/run/desktop/mnt/host/:/bare-slash",
+                "/run/desktop/mnt/host/..:/dotdot",
+                "/run/desktop/mnt/host/c/../d/secret:/escape",
+                "/run/desktop/mnt/host/wsl/foo:/not-drive",
+                "/run/desktop/mnt/host_other/c/foo:/lookalike",
+                "/host_mnt/Users/alice:/non-drive-host-mnt",
+                "/host_mnt_other/c/foo:/host-mnt-lookalike"
+            ])
+        );
+        assert_eq!(
+            body["HostConfig"]["Mounts"],
+            json!([
+                {"Type": "bind", "Source": "C:/Users/alice/cfg", "Target": "/cfg", "ReadOnly": true},
+                {"Type": "bind", "Source": "E:/files", "Target": "/files"},
+                {"Type": "bind", "Source": "/run/desktop/mnt/host/c/../x", "Target": "/bad"},
+                {"Type": "bind", "Source": "/mnt/wsl/shared", "Target": "/shared2"}
+            ])
+        );
+    }
+
+    // #411: every container not imported has an explicit reason (never dropped
+    // silently or left with a blank error).
+    #[test]
+    fn reports_skip_and_failure_reasons() {
+        assert_eq!(super::container_skip_reason(true, false), Some("already in Asagiri"));
+        assert_eq!(super::container_skip_reason(false, true), Some("already imported as a network target"));
+        assert_eq!(super::container_skip_reason(false, false), None);
+        assert_eq!(super::create_error(400, "bind source path does not exist"), "bind source path does not exist");
+        assert_eq!(super::create_error(500, "   "), "HTTP 500");
+        assert_eq!(
+            super::format_failures(&[("container", "db".into(), "bind source path does not exist".into())]),
+            "1 item could not be imported:\n  container db: bind source path does not exist"
+        );
+        assert_eq!(
+            super::format_failures(&[
+                ("container", "db".into(), "missing bind".into()),
+                ("container", "web".into(), "".into()),
+            ]),
+            "2 items could not be imported:\n  container db: missing bind\n  container web: unknown error"
+        );
     }
 }

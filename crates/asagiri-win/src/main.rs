@@ -13,6 +13,8 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg(any(windows, test))]
+mod ui_queue;
 // The address the window's page is served at, from memory: plain code,
 // tested on any host.
 #[cfg(any(windows, test))]
@@ -48,6 +50,10 @@ mod relay;
 #[cfg(windows)]
 #[path = "../../asagiri/src/hostrelay.rs"]
 mod hostrelay;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../../asagiri/src/dockerctx.rs"]
+mod dockerctx;
 #[cfg(windows)]
 mod win;
 // The window's USB view, through usbipd-win.
@@ -76,6 +82,7 @@ mod builds;
 // and Linux's own crates/asagiri/src/buildwith.rs.
 #[cfg(windows)]
 #[path = "../../asagiri/src/buildwith.rs"]
+#[allow(dead_code)]
 mod buildwith;
 // Asagiri's program moved or deleted from where it started: the Mac's and
 // Linux's own crates/asagiri/src/appwatch.rs.
@@ -99,8 +106,15 @@ mod daemon {
 }
 #[cfg(windows)]
 mod wslconfig;
+// Which page links open, shared with the Mac and Linux window.
+#[cfg(any(windows, test))]
+#[path = "../../asagiri/src/weburl.rs"]
+mod weburl;
 // Asagiri Dev's names (the window on Windows is always Asagiri) and Share, the
-// Mac's own files: crates/asagiri/src/flavor.rs and share.rs.
+// Mac's own files: crates/asagiri/src/flavor.rs and share.rs. Share's roots
+// come from crates/asagiri-image/src/roots.rs, mounted here directly as
+// crate::roots — the name share.rs reaches it by in asagiri, whose main.rs
+// aliases asagiri_image::roots — so the same file compiles unchanged.
 #[cfg(windows)]
 #[path = "../../asagiri/src/flavor.rs"]
 mod flavor;
@@ -108,11 +122,40 @@ mod flavor;
 #[path = "../../asagiri/src/integrations.rs"]
 mod integrations;
 #[cfg(windows)]
+#[path = "../../asagiri-image/src/roots.rs"]
+#[allow(dead_code)]
+mod roots;
+#[cfg(windows)]
 #[path = "../../asagiri/src/share.rs"]
 #[allow(dead_code)]
 mod share;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod announce;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod update;
+// Windows inbound published-port forwarder (UDP and non-loopback host-IP TCP
+// to WSL 2's eth0 IPv4 address): tested on any host.
+#[cfg(any(windows, test))]
+mod ports;
+
+#[cfg(any(windows, test))]
+pub(crate) fn format_try_wait(res: std::io::Result<Option<std::process::ExitStatus>>) -> Option<String> {
+    match res {
+        Ok(None) => None,
+        Ok(Some(status)) => Some(format!("{status}")),
+        Err(e) => Some(format!("{e}")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn format_wait_status(res: std::io::Result<std::process::ExitStatus>) -> String {
+    match res {
+        Ok(status) => format!("{status}"),
+        Err(e) => format!("{e}"),
+    }
+}
 // Settings → Import from Docker Desktop: the Mac's and Linux's own
 // crates/asagiri/src/import.rs, through the docker CLI's contexts.
 #[cfg(windows)]
@@ -125,8 +168,11 @@ mod import;
 mod wslsync;
 #[cfg(any(windows, test))]
 mod refuse;
+// Settings → Storage: custom WSL distro location in %LOCALAPPDATA%\Asagiri\storage.json.
 #[cfg(any(windows, test))]
 mod storage;
+// Opt-in Windows bind-mount watcher (ReadDirectoryChangesW -> /asagiri/fs-events):
+// path mapping, buffer decoding and coalescing tested on any host.
 #[cfg(any(windows, test))]
 mod watch;
 
@@ -175,6 +221,7 @@ fn main() -> std::process::ExitCode {
     // distro (--distro) is for development and skips it.
     let setup = !std::env::args().any(|a| a == "--distro") && setup::needed();
     serve::set_setup_pending(setup);
+    serve::init_stopped();
     if let Err(e) = serve::start(cfg.clone()) {
         // Another asagiri-win already serves the pipe: show its window instead.
         if app::running() {
@@ -191,6 +238,10 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
     client::set_pipe(&cfg.pipe);
+    if !setup {
+        engine::heal_docker_config(&cfg.pipe);
+    }
+    ports::start();
     if let Err(e) = dns::start() {
         serve::log(&format!("dns on 127.0.0.1:53: {e}"));
     }
@@ -245,4 +296,34 @@ fn main() -> std::process::ExitCode {
 fn main() -> std::process::ExitCode {
     eprintln!("asagiri-win runs on Windows only");
     std::process::ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod exit_status_tests {
+    #[test]
+    fn formats_exit_status_with_display_instead_of_nested_debug() {
+        let run = |code: i32| {
+            #[cfg(windows)]
+            let mut cmd = {
+                let mut c = std::process::Command::new("cmd");
+                c.args(["/C", &format!("exit {code}")]);
+                c
+            };
+            #[cfg(not(windows))]
+            let mut cmd = {
+                let mut c = std::process::Command::new("sh");
+                c.args(["-c", &format!("exit {code}")]);
+                c
+            };
+            cmd.status().unwrap()
+        };
+        let status = run(15);
+        let waited = super::format_wait_status(Ok(status));
+        assert!(!waited.contains("Ok(") && !waited.contains("ExitStatus("), "nested Debug leaked: {waited}");
+        assert!(waited.contains("15"), "{waited}");
+        let polled = super::format_try_wait(Ok(Some(status))).unwrap();
+        assert_eq!(polled, waited);
+        assert_eq!(super::format_try_wait(Ok(None)), None);
+        assert_eq!(super::format_wait_status(Err(std::io::Error::other("wait failed"))), "wait failed");
+    }
 }

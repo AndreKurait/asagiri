@@ -44,6 +44,12 @@ function Install-BundledTool([string]$relativePath) {
 }
 Install-BundledTool "bin\docker.exe"
 Install-BundledTool "bin\asagiri.exe"
+foreach ($alias in "asagiri-forge.exe", "kfg.exe") {
+  $aliasPath = Join-Path $bin $alias
+  if ((Test-Path -LiteralPath $aliasPath -PathType Leaf) -and
+      (Get-FileHash -LiteralPath $aliasPath).Hash -eq (Get-FileHash -LiteralPath (Join-Path $bin "asagiri.exe")).Hash) { continue }
+  Copy-Item -LiteralPath (Join-Path $bin "asagiri.exe") -Destination $aliasPath -Force
+}
 # Asagiri's bin last on this user's PATH: a docker CLI already installed keeps
 # winning. Through the registry so the value keeps its kind (REG_EXPAND_SZ)
 # and its %USERPROFILE%-style entries; SetEnvironmentVariable would flatten

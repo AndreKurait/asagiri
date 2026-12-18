@@ -22,6 +22,12 @@ const MAX_BODY: usize = 8 << 20;
 const MAX_HEAD: u64 = 64 << 10;
 /// A chunk-size line, extensions included, may not exceed this.
 const MAX_CHUNK_LINE: u64 = 4 << 10;
+/// Maximum total bytes in a chunked body's trailer section (including its
+/// terminating blank line), so an endless trailer cannot exhaust memory or
+/// hold a connection open forever.
+const MAX_TRAILERS: u64 = 8 << 10;
+/// Maximum number of trailer header lines before the terminating blank line.
+const MAX_TRAILER_LINES: usize = 128;
 /// Most of a streamed body its handler left unread that is read out so the
 /// connection can serve the next request; past this it closes. Go's
 /// net/http server, so Docker's, reads out as much.
@@ -151,11 +157,23 @@ impl Request {
         has_token("close") || (self.http10 && !has_token("keep-alive"))
     }
 
+    fn expects_continue(&self) -> bool {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("expect"))
+            .any(|(_, v)| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("100-continue")))
+    }
+
     /// A request the daemon makes of itself (the managed builder's
     /// container create), so it goes through the same code as a client's.
     pub fn internal(method: &str, path: &str, query: &[(&str, &str)], body: Vec<u8>) -> Request {
         let query = query.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         Request { http10: false, method: method.to_owned(), path: path.to_owned(), api_version: None, query, headers: Vec::new(), body, awaits_continue: AtomicBool::new(false), streamed: Cell::new(Streamed::No) }
+    }
+
+    /// Whether a streamed body is still waiting for `HTTP/1.1 100 Continue`.
+    pub fn needs_continue(&self) -> bool {
+        self.awaits_continue.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -176,6 +194,7 @@ impl Request {
     /// reads the body calls this first.
     pub fn accept_body(&self, w: &mut impl Write) -> io::Result<()> {
         if self.awaits_continue.swap(false, Ordering::Relaxed) {
+            PENDING_CONTINUE.with(|pending| pending.set(false));
             w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
             w.flush()?;
         }
@@ -200,6 +219,33 @@ impl Request {
     }
 }
 
+/// How long an idle or slow connection may sit before the next request head
+/// finishes arriving. Cleared as soon as the request is read so long-running
+/// streams (`logs -f`, `events`, `wait`, `stats`), streamed uploads (`build`,
+/// `load`, `archive`), and hijacked connections (`attach`, `exec`) never time
+/// out.
+pub const HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Reads the next request with `timeout` bounding the read of the request head
+/// (and any small buffered body), then clears the socket read timeout before
+/// returning `Ok(Some(_))`.
+///
+/// `SO_RCVTIMEO` applies to the underlying kernel socket on both Linux and
+/// macOS, so clearing it here clears it for cloned handles (`w`,
+/// `forward_stdin`, USB passthrough) as well.
+pub fn read_request_with_timeout(
+    r: &mut BufReader<UnixStream>,
+    timeout: std::time::Duration,
+    stream: impl Fn(&str, &str) -> bool,
+) -> io::Result<Option<Request>> {
+    r.get_ref().set_read_timeout(Some(timeout))?;
+    let res = read_request(r, stream);
+    if matches!(res, Ok(Some(_))) {
+        r.get_ref().set_read_timeout(None)?;
+    }
+    res
+}
+
 /// Reads the next request on a connection. `Ok(None)` is a clean close.
 /// When `stream(method, path)` is true the body stays unread: the handler
 /// reads it through [`Body`].
@@ -207,6 +253,7 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
     // Until its request line is read, a request refused here is nobody's.
     serving_path("", "");
     CLOSE_RESPONSE.with(|close| close.set(false));
+    PENDING_CONTINUE.with(|pending| pending.set(false));
     // The request line and headers are read through a cap, so a client
     // cannot exhaust memory with an endless line. The body is read after.
     let (method, path, api_version, query, headers, http10) = {
@@ -215,13 +262,30 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
         if head.read_line(&mut line)? == 0 {
             return Ok(None);
         }
-        let mut parts = line.split_whitespace();
-        let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        // A request line cut short is a connection that failed; one past
+        // the cap is refused.
+        let Some(req_line) = line.strip_suffix('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) else {
+            if head.limit() == 0 {
+                return Err(Refused::Malformed("request line too large").into());
+            }
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "request line cut short"));
+        };
+        // Exactly `method SP target SP version` (RFC 9112 §3).
+        let mut parts = req_line.split(' ');
+        let (Some(method), Some(target), Some(version), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
             return Err(Refused::Malformed("bad request line").into());
         };
-        let http10 = parts.next() == Some("HTTP/1.0");
+        if [method, target, version].iter().any(|p| p.is_empty() || p.chars().any(|c| c.is_ascii_control() || c.is_whitespace())) {
+            return Err(Refused::Malformed("bad request line").into());
+        }
+        if !version.eq_ignore_ascii_case("HTTP/1.1") && !version.eq_ignore_ascii_case("HTTP/1.0") {
+            return Err(Refused::Malformed("bad request line").into());
+        }
+        let http10 = version.eq_ignore_ascii_case("HTTP/1.0");
         let method = method.to_owned();
-        let (raw_path, raw_query) = target.split_once('?').unwrap_or((target, ""));
+        let Some((raw_path, raw_query)) = parse_target(target) else {
+            return Err(Refused::Malformed("bad request target").into());
+        };
         // Decoded before the version is stripped, as Docker routes: an
         // escaped dot or slash in the prefix still makes it the prefix.
         let decoded = escapes_are_valid(raw_path).then(|| percent_decode(raw_path, false));
@@ -247,16 +311,19 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
         loop {
             line.clear();
             head.read_line(&mut line)?;
+            // Past the cap the head is refused; cut short, the connection failed.
             let Some(l) = line.strip_suffix('\n') else {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "headers too large or cut short"));
+                let kind = if head.limit() == 0 { io::ErrorKind::InvalidData } else { io::ErrorKind::UnexpectedEof };
+                return Err(io::Error::new(kind, "headers too large or cut short"));
             };
             let l = l.strip_suffix('\r').unwrap_or(l);
             if l.is_empty() {
                 break;
             }
             // A name is a token with the colon right after it: a folded
-            // line or a padded name must not pass for a framing header.
-            let Some((k, v)) = l.split_once(':').filter(|(k, _)| is_token(k)) else {
+            // line or a padded name must not pass for a framing header. A
+            // value holds no control characters but HTAB (RFC 9110 §5.5).
+            let Some((k, v)) = l.split_once(':').filter(|(k, v)| is_token(k) && !v.bytes().any(is_ctl)) else {
                 return Err(Refused::Malformed("malformed header line").into());
             };
             headers.push((k.to_owned(), v.trim_matches([' ', '\t']).to_owned()));
@@ -282,7 +349,10 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
         return Err(Refused::TooLarge.into());
     }
     let has_body = req.header("transfer-encoding").is_some() || length.is_some_and(|n| n != 0);
-    req.awaits_continue = AtomicBool::new(has_body && req.header("expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue")));
+    // An HTTP/1.0 request's expectation is ignored (RFC 9110 §10.1.1).
+    req.awaits_continue = AtomicBool::new(has_body && !req.http10 && req.expects_continue());
+    // A response before the interim one closes the connection: it says so.
+    PENDING_CONTINUE.with(|pending| pending.set(req.needs_continue()));
     // The router rejects incompatible clients and closes the connection if
     // a body is pending. Do not wait for one (possibly withheld for 100
     // Continue) first.
@@ -307,6 +377,45 @@ fn is_token(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
+/// Control characters disallowed in HTTP field values and chunk extensions:
+/// C0 controls except HTAB (`0x09`), plus DEL (`0x7F`).
+fn is_ctl(b: u8) -> bool {
+    (b < 0x20 && b != b'\t') || b == 0x7f
+}
+
+/// Reads out a chunked body's trailer section: trailer header lines until the
+/// terminating blank line (RFC 9112 §7.1.2). Bounded in total bytes and line
+/// count so an endless trailer section cannot exhaust memory or hang.
+fn read_trailers(r: &mut BufReader<UnixStream>) -> io::Result<()> {
+    let mut lim = (&mut *r).take(MAX_TRAILERS);
+    let mut line = Vec::new();
+    let mut count = 0usize;
+    loop {
+        line.clear();
+        lim.read_until(b'\n', &mut line)?;
+        let Some(raw) = line.strip_suffix(b"\n") else {
+            if lim.limit() == 0 {
+                return Err(Refused::Malformed("trailers too large").into());
+            }
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "trailers cut short"));
+        };
+        let Some(raw) = raw.strip_suffix(b"\r") else {
+            return Err(Refused::Malformed("bad trailer line").into());
+        };
+        if raw.is_empty() {
+            return Ok(());
+        }
+        count += 1;
+        if count > MAX_TRAILER_LINES {
+            return Err(Refused::Malformed("too many trailer headers").into());
+        }
+        let valid = raw.iter().position(|&b| b == b':').is_some_and(|i| std::str::from_utf8(&raw[..i]).is_ok_and(is_token) && !raw[i + 1..].iter().any(|&b| is_ctl(b)));
+        if !valid {
+            return Err(Refused::Malformed("bad trailer header").into());
+        }
+    }
+}
+
 /// Refuses framing that leaves the end of the body open to interpretation.
 fn validate_framing(req: &Request) -> io::Result<()> {
     let values = |name: &'static str| req.headers.iter().filter(move |(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
@@ -318,6 +427,10 @@ fn validate_framing(req: &Request) -> io::Result<()> {
     }
     if lengths.windows(2).any(|pair| pair[0] != pair[1]) || (!lengths.is_empty() && !codings.is_empty()) {
         return Err(Refused::Malformed("ambiguous request framing").into());
+    }
+    // HTTP/1.0 has no transfer codings: its framing is faulty (RFC 9112 §6.1).
+    if req.http10 && !codings.is_empty() {
+        return Err(Refused::Malformed("transfer-encoding is not valid in HTTP/1.0").into());
     }
     if lengths.first().is_some_and(|v| parse_number(v.as_bytes(), false).is_none()) {
         return Err(Refused::Malformed("invalid content-length").into());
@@ -387,6 +500,9 @@ pub struct Body<'a> {
     /// Bytes left in the body (or in the current chunk).
     left: u64,
     done: bool,
+    /// A read that failed fails every read after it: what follows can no
+    /// longer be told apart from the body.
+    bad: Option<io::ErrorKind>,
     /// The request's record of how far its body was read.
     progress: &'a Cell<Streamed>,
 }
@@ -397,43 +513,55 @@ impl<'a> Body<'a> {
         let left = if chunked { 0 } else { req.header("content-length").and_then(|v| parse_number(v.as_bytes(), false)).unwrap_or(0) };
         let done = !chunked && left == 0;
         req.streamed.set(if done { Streamed::Done } else { Streamed::Started });
-        Body { req, r, chunked, left, done, progress: &req.streamed }
+        Body { req, r, chunked, left, done, bad: None, progress: &req.streamed }
     }
 
     pub(super) fn has_unread_data(&self) -> bool {
         !self.done
     }
+
+    /// Records a failed read so the next one fails too.
+    fn fail(&mut self, e: io::Error) -> io::Error {
+        self.bad = Some(e.kind());
+        e
+    }
 }
 
 impl Read for Body<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(kind) = self.bad {
+            return Err(io::Error::new(kind, "bad request framing"));
+        }
         if self.done || buf.is_empty() {
             return Ok(0);
         }
-        self.req.accept_body(self.r.get_mut())?;
+        if let Err(e) = self.req.accept_body(self.r.get_mut()) {
+            return Err(self.fail(e));
+        }
         if self.chunked && self.left == 0 {
             let mut line = String::new();
-            (&mut *self.r).take(MAX_CHUNK_LINE).read_line(&mut line)?;
+            if let Err(e) = (&mut *self.r).take(MAX_CHUNK_LINE).read_line(&mut line) {
+                return Err(self.fail(e));
+            }
             // The line ends in CRLF and nothing else: a lone LF, or space
             // around the size, would let two parsers disagree on the chunk.
             let Some(size) = line.strip_suffix("\r\n") else {
-                return Err(Refused::Malformed("invalid chunk-size line").into());
+                return Err(self.fail(Refused::Malformed("invalid chunk-size line").into()));
             };
-            // A chunk size may carry extensions after a semicolon.
-            let size = size.split(';').next().unwrap_or("");
-            self.left = parse_number(size.as_bytes(), true).ok_or(Refused::Malformed("bad chunk size"))?;
+            // A chunk size may carry extensions after a semicolon; none of
+            // them may hold a control character (RFC 9112 §7.1.1).
+            let (size, ext) = size.split_once(';').unwrap_or((size, ""));
+            if ext.bytes().any(is_ctl) {
+                return Err(self.fail(Refused::Malformed("bad chunk extension").into()));
+            }
+            self.left = match parse_number(size.as_bytes(), true) {
+                Some(n) => n,
+                None => return Err(self.fail(Refused::Malformed("bad chunk size").into())),
+            };
             if self.left == 0 {
                 // Trailers, then the blank line.
-                let mut trailers = (&mut *self.r).take(MAX_HEAD);
-                loop {
-                    line.clear();
-                    trailers.read_line(&mut line)?;
-                    if !line.ends_with("\r\n") {
-                        return Err(Refused::Malformed("trailers too large or cut short").into());
-                    }
-                    if line == "\r\n" {
-                        break;
-                    }
+                if let Err(e) = read_trailers(self.r) {
+                    return Err(self.fail(e));
                 }
                 self.done = true;
                 self.progress.set(Streamed::Done);
@@ -443,15 +571,18 @@ impl Read for Body<'_> {
         let want = buf.len().min(self.left.min(usize::MAX as u64) as usize);
         let n = self.r.read(&mut buf[..want])?;
         if n == 0 {
+            self.bad = Some(io::ErrorKind::UnexpectedEof);
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "request body cut short"));
         }
         self.left -= n as u64;
         if self.left == 0 {
             if self.chunked {
                 let mut crlf = [0u8; 2];
-                self.r.read_exact(&mut crlf)?;
+                if let Err(e) = self.r.read_exact(&mut crlf) {
+                    return Err(self.fail(e));
+                }
                 if crlf != *b"\r\n" {
-                    return Err(Refused::Malformed("invalid chunk terminator").into());
+                    return Err(self.fail(Refused::Malformed("invalid chunk terminator").into()));
                 }
             } else {
                 self.done = true;
@@ -460,6 +591,50 @@ impl Read for Body<'_> {
         }
         Ok(n)
     }
+}
+
+/// Splits an RFC 9112 §3.2.1 `origin-form` or §3.2.2 `absolute-form`
+/// request-target into `(path, query)`. Clients such as docker-modem send
+/// `GET http://127.0.0.1:2376/containers/json HTTP/1.1` over the Unix socket
+/// or named pipe when configured with a default host and port (#757).
+fn parse_target(target: &str) -> Option<(&str, &str)> {
+    if target.contains('#') {
+        return None;
+    }
+    if target.starts_with('/') {
+        return Some(target.split_once('?').unwrap_or((target, "")));
+    }
+    let (scheme, rest) = target.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let (authority, tail) = match rest.find(['/', '?']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if !valid_authority(authority) {
+        return None;
+    }
+    match tail.strip_prefix('?') {
+        Some(q) => Some(("/", q)),
+        None if tail.is_empty() => Some(("/", "")),
+        None => Some(tail.split_once('?').unwrap_or((tail, ""))),
+    }
+}
+
+fn valid_authority(authority: &str) -> bool {
+    let valid_port = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0);
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((v6, after)) = rest.split_once(']') else { return false };
+        return v6.parse::<std::net::Ipv6Addr>().is_ok() && (after.is_empty() || after.strip_prefix(':').is_some_and(valid_port));
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    !host.is_empty()
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && port.is_none_or(valid_port)
 }
 
 /// `/v1.47/containers/json` → `/containers/json`.
@@ -540,6 +715,10 @@ thread_local! {
     static CLOSE_RESPONSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The request this connection thread is answering, for the log.
     static SERVING: std::cell::RefCell<(String, String)> = const { std::cell::RefCell::new((String::new(), String::new())) };
+    /// Whether the request being answered still has an unsent `100 Continue`:
+    /// answering before reading the body closes the connection, so the
+    /// response says so.
+    static PENDING_CONTINUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Notes the request being answered: a failure status written for it is
@@ -549,6 +728,7 @@ thread_local! {
 pub fn serving(req: &Request) {
     serving_path(&req.method, &req.path);
     CLOSE_RESPONSE.with(|close| close.set(req.wants_close()));
+    PENDING_CONTINUE.with(|pending| pending.set(req.needs_continue()));
 }
 
 /// [`serving`] before the request is whole: its method and path only.
@@ -561,12 +741,25 @@ fn serving_path(method: &str, path: &str) {
 fn note_failure(status: u16) {
     SERVING.with(|s| {
         let (method, path) = &*s.borrow();
-        match status {
-            404 => crate::diag::debug!("request failed", method = method, path = path, status = status),
-            400..=499 => crate::diag::warn!("request failed", method = method, path = path, status = status),
-            _ => crate::diag::error!("request failed", method = method, path = path, status = status),
+        if method.is_empty() && path.is_empty() {
+            match status {
+                404 => crate::diag::debug!("request failed", status = status),
+                400..=499 => crate::diag::warn!("request failed", status = status),
+                _ => crate::diag::error!("request failed", status = status),
+            }
+        } else {
+            match status {
+                404 => crate::diag::debug!("request failed", method = method, path = path, status = status),
+                400..=499 => crate::diag::warn!("request failed", method = method, path = path, status = status),
+                _ => crate::diag::error!("request failed", method = method, path = path, status = status),
+            }
         }
     });
+}
+
+#[cfg(test)]
+pub fn current_serving() -> (String, String) {
+    SERVING.with(|s| s.borrow().clone())
 }
 
 fn head(w: &mut impl Write, status: u16, extra: &str) -> io::Result<()> {
@@ -575,7 +768,8 @@ fn head(w: &mut impl Write, status: u16, extra: &str) -> io::Result<()> {
     }
     // A response that names its own Connection (an upgrade, `CLOSE`) keeps
     // it; an interim one (101) is not the response that ends the request.
-    let close = if status >= 200 && CLOSE_RESPONSE.with(|close| close.get())
+    let closing = CLOSE_RESPONSE.with(|close| close.get()) || PENDING_CONTINUE.with(|pending| pending.get());
+    let close = if status >= 200 && closing
         && !extra.lines().any(|line| line.split_once(':').is_some_and(|(key, _)| key.eq_ignore_ascii_case("Connection"))) {
         CLOSE
     } else {
@@ -629,6 +823,13 @@ pub fn empty_with(w: &mut impl Write, status: u16, extra: &str) -> io::Result<()
 pub fn error(w: &mut impl Write, status: u16, message: &str) -> io::Result<()> {
     json(w, status, &serde_json::json!({ "message": message }).to_string())
 }
+
+/// The header of a response after which the server closes the connection
+/// (a request body may be left unread). Without it an HTTP/1.1 client keeps
+/// the connection for its next request and writes into a closed socket:
+/// docker-java's pool (Testcontainers) failed the `start` after a copy into
+/// the container with "Broken pipe".
+pub const CLOSE: &str = "Connection: close\r\n";
 
 /// Starts a streamed response; follow with [`chunk`] calls and [`end`].
 pub fn begin_stream(w: &mut impl Write, status: u16, content_type: &str) -> io::Result<()> {
@@ -802,8 +1003,9 @@ mod tests {
             let mut r = input(format!("POST /auth HTTP/1.1\r\n{headers}\r\n\r\n{{}}").as_bytes());
             assert_eq!(refusal(&read_request(&mut r, |_, _| false).unwrap_err()), Some(400), "{headers:?}");
         }
-        // Only spaces and tabs around a value are not part of it.
-        for (headers, status) in [("Content-Length: 2\x0b", 400), ("Content-Length: 2\r", 400), ("Transfer-Encoding: \x0cchunked", 501)] {
+        // Only spaces and tabs around a value are not part of it; any other
+        // control character in a value refuses the request.
+        for (headers, status) in [("Content-Length: 2\x0b", 400), ("Content-Length: 2\r", 400), ("Transfer-Encoding: \x0cchunked", 400)] {
             let mut r = input(format!("POST /auth HTTP/1.1\r\n{headers}\r\n\r\n{{}}").as_bytes());
             assert_eq!(refusal(&read_request(&mut r, |_, _| false).unwrap_err()), Some(status), "{headers:?}");
         }
@@ -1148,7 +1350,7 @@ mod tests {
         assert!(r.contains("Content-Length: 2\r\nConnection: close\r\n\r\n{}"), "{r}");
         let r = answer(close11, &|w| begin_stream(w, 200, "application/json"));
         assert!(r.contains("Transfer-Encoding: chunked\r\nConnection: close\r\n"), "{r}");
-        let r = answer(close11, &|w| error_closing(w, 409, "busy"));
+        let r = answer(close11, &|w| respond_with(w, 409, "application/json", "Connection: close\r\n", br#"{"message":"busy"}"#));
         assert_eq!(r.matches("Connection:").count(), 1, "{r}");
         let r = answer(close11, &|w| upgrade(w));
         assert!(r.contains("Connection: Upgrade\r\n") && !r.contains("Connection: close"), "{r}");
@@ -1376,6 +1578,93 @@ mod tests {
         // Docker) does: malformed_path_escapes_are_a_bad_request.
     }
 
+    /// Clients such as docker-modem send an RFC 9112 §3.2.2 absolute-form
+    /// request-target over the Unix socket or named pipe when configured with
+    /// a default host and port (#757).
+    #[test]
+    fn reads_absolute_form_request_targets() {
+        use std::io::Write;
+        let try_parse = |target: &str| {
+            let (mut a, b) = UnixStream::pair().unwrap();
+            a.write_all(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:2376\r\n\r\n").as_bytes())
+                .unwrap();
+            drop(a);
+            read_request(&mut BufReader::new(b), |_, _| false)
+        };
+
+        let req = try_parse("http://127.0.0.1:2376/containers/json?all=1").unwrap().unwrap();
+        assert_eq!(req.path, "/containers/json");
+        assert_eq!(req.api_version, None);
+        assert_eq!(req.query("all"), Some("1"));
+
+        let req = try_parse("HTTP://[::1]:2375/v1.47/version").unwrap().unwrap();
+        assert_eq!(req.path, "/version");
+        assert_eq!(req.api_version.as_deref(), Some("1.47"));
+
+        let req = try_parse("https://docker:2376/_ping").unwrap().unwrap();
+        assert_eq!(req.path, "/_ping");
+        assert_eq!(req.api_version, None);
+
+        let req = try_parse("http://localhost:2375").unwrap().unwrap();
+        assert_eq!(req.path, "/");
+        assert!(req.query.is_empty());
+
+        let req = try_parse("http://localhost:2375?foo=bar").unwrap().unwrap();
+        assert_eq!(req.path, "/");
+        assert_eq!(req.query("foo"), Some("bar"));
+
+        let req = try_parse("http://127.0.0.1:2376//v1.47/containers/json").unwrap().unwrap();
+        assert_eq!(req.path, "//v1.47/containers/json");
+        assert_eq!(req.api_version, None);
+
+        let req = try_parse("http://127.0.0.1:2376/v1.44/images/mongodb%2Fmongodb-atlas-local:8.0/json").unwrap().unwrap();
+        assert_eq!(req.path, "/images/mongodb/mongodb-atlas-local:8.0/json");
+        assert_eq!(req.api_version.as_deref(), Some("1.44"));
+
+        for bad in [
+            "http:///containers/json",
+            "https:///containers/json",
+            "http://",
+            "http://?a=1",
+            "ftp://127.0.0.1:2376/_ping",
+            "unix:///var/run/docker.sock",
+            "http:/containers/json",
+            "containers/json",
+            "http://:2376/_ping",
+            "http://127.0.0.1:/_ping",
+            "http://127.0.0.1:99999/_ping",
+            "http://[::1/_ping",
+            "http://[not-an-ip]/_ping",
+            "http://user@127.0.0.1:2376/_ping",
+            "http://127.0.0.1:2376/_ping#frag",
+            "/_ping#frag",
+            "http://127.0.0.1:2376/containers/json extra",
+            "/_ping\u{00a0}extra",
+            "/_ping\x7f",
+        ] {
+            assert!(try_parse(bad).is_err(), "accepted malformed target: {bad}");
+        }
+
+        let try_raw = |raw: &str| {
+            let (mut a, b) = UnixStream::pair().unwrap();
+            a.write_all(raw.as_bytes()).unwrap();
+            drop(a);
+            read_request(&mut BufReader::new(b), |_, _| false)
+        };
+        for bad_line in [
+            "GET  http://127.0.0.1:2376/_ping HTTP/1.1\r\nHost: d\r\n\r\n",
+            "GET http://127.0.0.1:2376/_ping  HTTP/1.1\r\nHost: d\r\n\r\n",
+            " GET http://127.0.0.1:2376/_ping HTTP/1.1\r\nHost: d\r\n\r\n",
+            "GET http://127.0.0.1:2376/_ping HTTP/1.1 \r\nHost: d\r\n\r\n",
+            "GET\thttp://127.0.0.1:2376/_ping HTTP/1.1\r\nHost: d\r\n\r\n",
+            "GET http://127.0.0.1:2376/_ping\tHTTP/1.1\r\nHost: d\r\n\r\n",
+            "GET  HTTP/1.1\r\nHost: d\r\n\r\n",
+            "GET /_ping HTTP/2.0\r\nHost: d\r\n\r\n",
+        ] {
+            assert!(try_raw(bad_line).is_err(), "accepted malformed request line: {bad_line:?}");
+        }
+    }
+
     /// `attach` and `exec` start answer `101` only to a client that asked to
     /// upgrade (the docker CLI). docker-java, so Testcontainers, does not, and
     /// gets `200 OK` with the raw stream as the body, as from Docker.
@@ -1397,5 +1686,466 @@ mod tests {
         assert!(plain.starts_with("HTTP/1.1 200 OK\r\n"), "{plain}");
         assert!(plain.contains("Content-Type: application/vnd.docker.raw-stream\r\n"), "{plain}");
         assert!(!plain.contains("Upgrade"), "{plain}");
+    }
+
+    fn sock(bytes: &[u8]) -> BufReader<UnixStream> {
+        let (mut a, b) = UnixStream::pair().unwrap();
+        let data = bytes.to_vec();
+        // Write on a helper thread so payloads larger than macOS's 8 KiB
+        // UnixStream socket buffer never deadlock before the reader starts.
+        std::thread::spawn(move || {
+            let _ = a.write_all(&data);
+        });
+        BufReader::new(b)
+    }
+
+    /// Chunked bodies (both buffered and streamed) consume their full trailer
+    /// section and closing blank line (RFC 9112 §7.1.2) so pipelined keep-alive
+    /// requests start at the exact next request line (#745).
+    #[test]
+    fn chunked_trailers_preserve_keep_alive_boundaries() {
+        let head = "POST /containers/create HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n";
+        let ping = "GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n";
+        for tail in [
+            "\r\n",
+            "X-Checksum: 1\r\n\r\n",
+            "X-Checksum: deadbeef\r\nX-Signature: sig-v1\r\nX-Time: 12:34:56\r\n\r\n",
+        ] {
+            let raw = format!("{head}{tail}{ping}");
+            let mut r = sock(raw.as_bytes());
+            let first = read_request(&mut r, |_, _| false).unwrap().unwrap();
+            assert_eq!(first.body, b"{}", "{tail:?}");
+            let second = read_request(&mut r, |_, _| false).unwrap().unwrap();
+            assert_eq!((second.method.as_str(), second.path.as_str()), ("GET", "/_ping"), "{tail:?}");
+        }
+
+        // Chunk extensions + multiple chunks + multi-line trailers on both
+        // buffered and streamed endpoints, plus a zero-length chunked body.
+        let streamed_raw = concat!(
+            "PUT /containers/abc/archive?path=/tmp HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "5;ext=1\r\nhello\r\n",
+            "6\r\n world\r\n",
+            "0;last=yes\r\n",
+            "X-Checksum: sha256:abc\r\n",
+            "X-Trailer-Two: ok\r\n",
+            "\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n",
+        );
+        let mut r = sock(streamed_raw.as_bytes());
+        let first = read_request(&mut r, |m, p| m == "PUT" && p.ends_with("/archive")).unwrap().unwrap();
+        let mut data = Vec::new();
+        Body::new(&first, &mut r).read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"hello world");
+        assert!(finish_body(&first, &mut r));
+        let second = read_request(&mut r, |_, _| false).unwrap().unwrap();
+        assert_eq!((second.method.as_str(), second.path.as_str()), ("GET", "/_ping"));
+
+        let empty_chunked = "POST /images/load HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Empty: 1\r\n\r\nGET /_ping HTTP/1.1\r\nHost: d\r\n\r\n";
+        let mut r = sock(empty_chunked.as_bytes());
+        let first = read_request(&mut r, |_, p| p == "/images/load").unwrap().unwrap();
+        let mut data = Vec::new();
+        Body::new(&first, &mut r).read_to_end(&mut data).unwrap();
+        assert!(data.is_empty());
+        assert!(finish_body(&first, &mut r));
+        let second = read_request(&mut r, |_, _| false).unwrap().unwrap();
+        assert_eq!((second.method.as_str(), second.path.as_str()), ("GET", "/_ping"));
+    }
+
+    /// Trailer sections and chunk framing are bounded and validated in both
+    /// buffered and streamed paths so endless, oversized, truncated, or
+    /// malformed trailers and chunk delimiters fail cleanly (#745).
+    #[test]
+    fn chunked_trailers_and_delimiters_are_bounded_and_validated() {
+        let prefix = "POST /containers/create HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n";
+
+        // Single giant trailer line past MAX_TRAILERS -> InvalidData.
+        let giant = format!("{prefix}X-Big: {}\r\n\r\n", "a".repeat(MAX_TRAILERS as usize + 64));
+        assert_eq!(read_request(&mut sock(giant.as_bytes()), |_, _| false).unwrap_err().kind(), io::ErrorKind::InvalidData);
+
+        // Many trailer lines summing past MAX_TRAILERS -> InvalidData.
+        let mut many_bytes = String::from(prefix);
+        for i in 0..100 {
+            many_bytes.push_str(&format!("X-Pad-{i:03}: {}\r\n", "b".repeat(100)));
+        }
+        many_bytes.push_str("\r\n");
+        assert_eq!(read_request(&mut sock(many_bytes.as_bytes()), |_, _| false).unwrap_err().kind(), io::ErrorKind::InvalidData);
+
+        // Exceeding MAX_TRAILER_LINES even while well under MAX_TRAILERS -> InvalidData.
+        let mut many_lines = String::from(prefix);
+        for i in 0..=MAX_TRAILER_LINES {
+            many_lines.push_str(&format!("X-{i}: 1\r\n"));
+        }
+        many_lines.push_str("\r\n");
+        assert!(many_lines.len() < MAX_TRAILERS as usize + prefix.len());
+        assert_eq!(read_request(&mut sock(many_lines.as_bytes()), |_, _| false).unwrap_err().kind(), io::ErrorKind::InvalidData);
+
+        // Same oversized-trailer rejection on the streamed Body path.
+        let streamed_big = format!(
+            "POST /images/load HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-Big: {}\r\n\r\n",
+            "z".repeat(MAX_TRAILERS as usize + 16),
+        );
+        let mut r = sock(streamed_big.as_bytes());
+        let req = read_request(&mut r, |_, p| p == "/images/load").unwrap().unwrap();
+        assert_eq!(Body::new(&req, &mut r).read_to_end(&mut Vec::new()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(!finish_body(&req, &mut r));
+
+        // Truncated trailers hit UnexpectedEof and prevent keep-alive reuse.
+        for cut_raw in [
+            "POST /images/load HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-Incomplete: 1",
+            "POST /images/load HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-Incomplete: 1\r\n",
+            "POST /images/load HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n",
+        ] {
+            let mut r = sock(cut_raw.as_bytes());
+            let req = read_request(&mut r, |_, p| p == "/images/load").unwrap().unwrap();
+            assert_eq!(Body::new(&req, &mut r).read_to_end(&mut Vec::new()).unwrap_err().kind(), io::ErrorKind::UnexpectedEof, "{cut_raw:?}");
+            assert!(!finish_body(&req, &mut r));
+        }
+
+        // Malformed trailer headers, bad chunk delimiters, funky-chunk bare LF
+        // lines, control characters in chunk extensions/trailers, and invalid sizes.
+        let huge_ext = format!(
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n0;{}\r\n\r\n",
+            "e".repeat(MAX_CHUNK_LINE as usize + 16),
+        );
+        for bad in [
+            format!("{prefix}GET /_ping HTTP/1.1\r\n\r\n"),
+            format!("{prefix}: missing-name\r\n\r\n"),
+            format!("{prefix}X-T: 1\n\r\n"),
+            format!("{prefix}\n"),
+            format!("{prefix}X-T: a\rb\r\n\r\n"),
+            format!("{prefix}X-T: a\0b\r\n\r\n"),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n0\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=a\rb\r\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5;ext\r\r\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=\0x\r\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=\x01\r\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=\x1f\r\nhello\r\n0\r\n\r\n".to_owned(),
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=\x7f\r\nhello\r\n0\r\n\r\n".to_owned(),
+            huge_ext,
+        ] {
+            assert_eq!(read_request(&mut sock(bad.as_bytes()), |_, _| false).unwrap_err().kind(), io::ErrorKind::InvalidData, "buffered: {bad:?}");
+            let mut r = sock(bad.as_bytes());
+            let req = read_request(&mut r, |_, _| true).unwrap().unwrap();
+            assert_eq!(Body::new(&req, &mut r).read_to_end(&mut Vec::new()).unwrap_err().kind(), io::ErrorKind::InvalidData, "streamed: {bad:?}");
+        }
+
+        // HTAB in chunk extensions remains valid per RFC 9112 §7.1.1.
+        let htab_ext = "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=\t1\r\nhello\r\n0\r\n\r\n";
+        let req = read_request(&mut sock(htab_ext.as_bytes()), |_, _| false).unwrap().unwrap();
+        assert_eq!(req.body, b"hello");
+
+        // Truncated buffered Content-Length and chunked bodies return UnexpectedEof.
+        for short in [
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: 10\r\n\r\nabc",
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: 8388608\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel",
+        ] {
+            assert_eq!(read_request(&mut sock(short.as_bytes()), |_, _| false).unwrap_err().kind(), io::ErrorKind::UnexpectedEof, "{short:?}");
+        }
+    }
+
+    /// RFC 9112 §5.1 / §5.2: malformed header lines (obs-fold leading whitespace,
+    /// missing ':', whitespace before ':', empty or non-token field names, and
+    /// control characters in values) are rejected with InvalidData.
+    #[test]
+    fn rejects_malformed_header_lines() {
+        for bad in [
+            "POST /x HTTP/1.1\r\nHost: d\r\n Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\n\tTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding : chunked\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding\t: chunked\r\n\r\n0\r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\nNoColonHeader\r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\n   \r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\n: value\r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\nBad Name: value\r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\nBad(Name): value\r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\nBad\0Name: value\r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\nX-Foo: a\rb\r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\nX-Foo: a\0b\r\n\r\n",
+            "GET /_ping HTTP/1.1\r\nHost: d\r\nX-Foo: a\x7fb\r\n\r\n",
+        ] {
+            assert_eq!(read_request(&mut sock(bad.as_bytes()), |_, _| false).unwrap_err().kind(), io::ErrorKind::InvalidData, "buffered: {bad:?}");
+            assert_eq!(read_request(&mut sock(bad.as_bytes()), |_, _| true).unwrap_err().kind(), io::ErrorKind::InvalidData, "streamed: {bad:?}");
+        }
+
+        // Valid headers with OWS tabs/spaces around values and empty values pass.
+        let ok = parsed("GET /_ping HTTP/1.1\r\nHost: d\r\nX-Empty:\r\nX-Tab: \tval \t\r\n\r\n");
+        assert_eq!(ok.header("X-Empty"), Some(""));
+        assert_eq!(ok.header("X-Tab"), Some("val"));
+    }
+
+    /// HTTP/1.1 requests with `Expect: 100-continue` receive `HTTP/1.1 100 Continue`
+    /// eagerly for buffered bodies and lazily on first `Body` read for streamed
+    /// routes (so early 4xx rejections never ask the client to upload), while
+    /// HTTP/1.0, bodiless, and oversized requests never receive 100 Continue (#134).
+    #[test]
+    fn expect_100_continue_handshakes_before_reading_body() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // 1. Buffered Content-Length: client waits for 100 Continue before writing body.
+        {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let t = std::thread::spawn(move || {
+                let mut r = BufReader::new(server);
+                let first = read_request(&mut r, |_, _| false).unwrap().unwrap();
+                let second = read_request(&mut r, |_, _| false).unwrap().unwrap();
+                (first.body, second.method, second.path)
+            });
+            client.write_all(b"POST /containers/create HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: 11\r\n\r\n").unwrap();
+            let mut interim = [0u8; 25];
+            client.read_exact(&mut interim).unwrap();
+            assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+            client.write_all(b"{\"a\":12345}GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n").unwrap();
+            drop(client);
+            let (body, m, p) = t.join().unwrap();
+            assert_eq!(body, b"{\"a\":12345}");
+            assert_eq!((m.as_str(), p.as_str()), ("GET", "/_ping"));
+        }
+
+        // 2. Streamed chunked upload (as .NET/curl send for PUT /archive) with trailers:
+        //    read_request does NOT emit 100 Continue; Body::read emits it lazily.
+        {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let (head_done_tx, head_done_rx) = mpsc::channel();
+            let (go_read_tx, go_read_rx) = mpsc::channel();
+            let t = std::thread::spawn(move || {
+                let mut r = BufReader::new(server);
+                let req = read_request(&mut r, |m, p| m == "PUT" && p.ends_with("/archive")).unwrap().unwrap();
+                assert!(req.needs_continue());
+                head_done_tx.send(()).unwrap();
+                go_read_rx.recv().unwrap();
+                let mut data = Vec::new();
+                Body::new(&req, &mut r).read_to_end(&mut data).unwrap();
+                assert!(!req.needs_continue());
+                assert!(finish_body(&req, &mut r));
+                let next = read_request(&mut r, |_, _| false).unwrap().unwrap();
+                (data, next.path)
+            });
+            client.write_all(b"PUT /containers/c/archive?path=/tmp HTTP/1.1\r\nHost: d\r\nExpect: 100-Continue\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+            head_done_rx.recv().unwrap();
+            // Confirm nothing was written before the handler reads Body.
+            client.set_nonblocking(true).unwrap();
+            let mut peek = [0u8; 1];
+            assert_eq!(client.read(&mut peek).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            client.set_nonblocking(false).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            go_read_tx.send(()).unwrap();
+            let mut interim = [0u8; 25];
+            client.read_exact(&mut interim).unwrap();
+            assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+            client.write_all(b"7\r\ntarball\r\n0\r\nX-Hash: abc\r\n\r\nGET /_ping HTTP/1.1\r\nHost: d\r\n\r\n").unwrap();
+            drop(client);
+            let (data, next_path) = t.join().unwrap();
+            assert_eq!(data, b"tarball");
+            assert_eq!(next_path, "/_ping");
+        }
+
+        // 3. Streamed unread body with Expect: 100-continue does NOT emit 100 Continue;
+        //    answering adds Connection: close and finish_body closes the connection.
+        {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let t = std::thread::spawn(move || {
+                let mut w = server.try_clone().unwrap();
+                let mut r = BufReader::new(server);
+                let req = read_request(&mut r, |m, p| m == "PUT" && p.ends_with("/archive")).unwrap().unwrap();
+                assert!(req.needs_continue());
+                serving(&req);
+                error(&mut w, 404, "No such container").unwrap();
+                assert!(!finish_body(&req, &mut r));
+                close(&w, &mut r);
+            });
+            client.write_all(b"PUT /containers/missing/archive?path=/tmp HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: 1073741824\r\n\r\n").unwrap();
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).unwrap();
+            drop(client);
+            t.join().unwrap();
+            let reply = String::from_utf8_lossy(&reply);
+            assert!(reply.starts_with("HTTP/1.1 404 Not Found\r\n"), "{reply}");
+            assert!(reply.contains("Connection: close\r\n"), "{reply}");
+            assert!(!reply.contains("100 Continue"), "{reply}");
+        }
+
+        // 4. Oversized buffered body (refused 413), HTTP/1.0, and bodiless
+        //    requests must NOT send 100 Continue.
+        for (raw, check_too_large) in [
+            (format!("POST /x HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1), true),
+            ("POST /x HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n{}".to_owned(), false),
+            ("GET /_ping HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\n\r\n".to_owned(), false),
+            ("POST /x HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: 0\r\n\r\n".to_owned(), false),
+        ] {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let read = read_request(&mut BufReader::new(server), |_, _| false);
+            if check_too_large {
+                assert_eq!(refusal(&read.unwrap_err()), Some(413), "{raw:?}");
+            } else {
+                read.unwrap().unwrap();
+            }
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).unwrap();
+            assert!(reply.is_empty(), "unexpected 100 Continue for {raw:?}: {:?}", String::from_utf8_lossy(&reply));
+        }
+    }
+
+    /// Ambiguous Transfer-Encoding + Content-Length combinations and malformed
+    /// or conflicting Content-Length headers are rejected with InvalidData so
+    /// the server responds 400 Bad Request and closes the connection (#134).
+    #[test]
+    fn rejects_ambiguous_transfer_encoding_and_content_length_framing() {
+        for bad in [
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: \r\nContent-Length: 5\r\n\r\nhello",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: identity\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: \r\n\r\n",
+            "POST /x HTTP/1.0\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: 4\r\nContent-Length: 8\r\n\r\nabcd",
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: 4, 8\r\n\r\nabcd",
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: 99999999999999999999999999999\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: -1\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: +4\r\n\r\nabcd",
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: abc\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: \r\n\r\n",
+        ] {
+            assert_eq!(read_request(&mut sock(bad.as_bytes()), |_, _| false).unwrap_err().kind(), io::ErrorKind::InvalidData, "buffered accepted: {bad:?}");
+            assert_eq!(read_request(&mut sock(bad.as_bytes()), |_, _| true).unwrap_err().kind(), io::ErrorKind::InvalidData, "streamed accepted: {bad:?}");
+        }
+
+        // TE+CL with Expect: 100-continue must reject without sending 100 Continue.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(b"POST /x HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n").unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(read_request(&mut BufReader::new(server), |_, _| false).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).unwrap();
+        assert!(reply.is_empty());
+
+        // Identical duplicate Content-Length headers remain valid per RFC 9112 §6.3;
+        // a list in one header is refused (rejects_ambiguous_or_invalid_framing_before_reading_a_body).
+        let dup = "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\nabcd";
+        let req = read_request(&mut sock(dup.as_bytes()), |_, _| false).unwrap().unwrap();
+        assert_eq!(req.body, b"abcd", "{dup:?}");
+        let list = "POST /x HTTP/1.1\r\nHost: d\r\nContent-Length: 4, 4\r\n\r\nabcd";
+        assert_eq!(refusal(&read_request(&mut sock(list.as_bytes()), |_, _| false).unwrap_err()), Some(400), "{list:?}");
+    }
+
+    #[test]
+    fn header_timeout_aborts_idle_and_partial_connections() {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        let timeout = Duration::from_millis(60);
+
+        // 1. Completely idle connection times out instead of blocking forever.
+        let (_client_idle, server_idle) = UnixStream::pair().unwrap();
+        let mut r = BufReader::new(server_idle);
+        let t0 = Instant::now();
+        let err = read_request_with_timeout(&mut r, timeout, |_, _| false).unwrap_err();
+        assert!(
+            matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+            "expected timeout error, got {err:?}"
+        );
+        assert!(t0.elapsed() < Duration::from_secs(2), "idle read took {:?}", t0.elapsed());
+
+        // 2. Partial header that never finishes also times out.
+        let (mut client_slow, server_slow) = UnixStream::pair().unwrap();
+        client_slow.write_all(b"GET /_ping HTTP/1.1\r\nHost: d\r\n").unwrap();
+        let mut r = BufReader::new(server_slow);
+        let err = read_request_with_timeout(&mut r, timeout, |_, _| false).unwrap_err();
+        assert!(
+            matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+            "expected timeout error on partial header, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn header_timeout_clears_before_streaming_and_hijacked_reads() {
+        use std::io::Write;
+        use std::time::Duration;
+
+        let header_timeout = Duration::from_millis(60);
+
+        // 1. Streamed upload (like `POST /build` or `POST /images/load`):
+        // headers arrive quickly, then the body arrives well after `header_timeout`.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let writer_handle = server.try_clone().unwrap();
+        let mut r = BufReader::new(server);
+        let peer = std::thread::spawn(move || {
+            client.write_all(b"POST /build HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+            // Sleep well past the 60 ms header timeout before sending the streamed body.
+            std::thread::sleep(Duration::from_millis(160));
+            client.write_all(b"5\r\nhello\r\n0\r\n\r\n").unwrap();
+            client
+        });
+
+        let req = read_request_with_timeout(&mut r, header_timeout, |m, p| m == "POST" && p == "/build")
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.path, "/build");
+        // Clearing SO_RCVTIMEO clears it on the underlying Unix socket for both `r` and clones.
+        assert_eq!(r.get_ref().read_timeout().unwrap(), None, "reader timeout must be cleared");
+        assert_eq!(writer_handle.read_timeout().unwrap(), None, "cloned handle must also have no read timeout");
+
+        let mut body = Body::new(&req, &mut r);
+        let mut payload = String::new();
+        body.read_to_string(&mut payload).unwrap();
+        assert_eq!(payload, "hello");
+        let _client = peer.join().unwrap();
+
+        // 2. Hijacked connection (like `attach` / `exec` + `forward_stdin`):
+        // a cloned fd reads stdin well after `header_timeout` without timing out.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let mut r = BufReader::new(server);
+        let peer = std::thread::spawn(move || {
+            client
+                .write_all(b"POST /containers/x/attach?stdin=1 HTTP/1.1\r\nHost: d\r\nUpgrade: tcp\r\nConnection: Upgrade\r\n\r\n")
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(160));
+            client.write_all(b"interactive-input\n").unwrap();
+            client
+        });
+
+        let req = read_request_with_timeout(&mut r, header_timeout, |_, _| false).unwrap().unwrap();
+        assert_eq!(req.path, "/containers/x/attach");
+        let mut stdin = r.get_ref().try_clone().unwrap();
+        assert_eq!(stdin.read_timeout().unwrap(), None, "hijacked clone must have no read timeout");
+        let mut line = [0u8; 18];
+        stdin.read_exact(&mut line).unwrap();
+        assert_eq!(&line, b"interactive-input\n");
+        let _client = peer.join().unwrap();
+
+        // 3. Keep-alive connection: after a completed request, the next idle
+        // wait re-arms `header_timeout` and times out cleanly.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let mut r = BufReader::new(server);
+        client.write_all(b"GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n").unwrap();
+        let req = read_request_with_timeout(&mut r, header_timeout, |_, _| false).unwrap().unwrap();
+        assert_eq!(req.path, "/_ping");
+        assert_eq!(r.get_ref().read_timeout().unwrap(), None);
+        // Second read on the idle keep-alive socket must re-arm and time out.
+        let err = read_request_with_timeout(&mut r, header_timeout, |_, _| false).unwrap_err();
+        assert!(matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut), "expected idle keep-alive timeout, got {err:?}");
+        drop(client);
+
+        // 4. Clearing timeout also succeeds when the peer half-closes right after sending headers.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(b"GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n").unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut r = BufReader::new(server);
+        let req = read_request_with_timeout(&mut r, header_timeout, |_, _| false).unwrap().unwrap();
+        assert_eq!(req.path, "/_ping");
+        assert_eq!(r.get_ref().read_timeout().unwrap(), None);
     }
 }

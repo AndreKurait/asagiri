@@ -14,6 +14,7 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -27,8 +28,24 @@ use super::engine::Engine;
 /// finds the mirror its config names.
 const PORT: u16 = 47_391;
 const DEV_PORT: u16 = 47_392;
+const MAX_MIRROR_WORKERS: usize = 128;
 
-static LISTENING: OnceLock<Option<u16>> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct MirrorListen {
+    port: u16,
+    has_bridge: bool,
+}
+
+static LISTENING: OnceLock<Option<MirrorListen>> = OnceLock::new();
+static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+struct WorkerGuard;
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        ACTIVE_WORKERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// The mirror's secret path segment, kept in the state directory so it
 /// survives restarts (the builder's config keeps naming it).
@@ -59,6 +76,11 @@ fn save_token(path: &std::path::Path, token: &str) -> io::Result<()> {
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(token.as_bytes())
 }
 
+/// The port the mirror listens on, on this computer's loopback, once it does.
+pub fn port() -> Option<u16> {
+    LISTENING.get().copied().flatten().map(|l| l.port)
+}
+
 /// Starts the server (at the daemon's start: a listening socket costs
 /// nothing while no build asks).
 pub fn start(engine: &Arc<Engine>) {
@@ -67,6 +89,10 @@ pub fn start(engine: &Arc<Engine>) {
         let listener = TcpListener::bind(("127.0.0.1", wanted)).or_else(|_| TcpListener::bind(("127.0.0.1", 0))).ok()?;
         let port = listener.local_addr().ok()?.port();
         let me = Arc::downgrade(engine);
+        #[cfg(target_os = "linux")]
+        let mut has_bridge = false;
+        #[cfg(not(target_os = "linux"))]
+        let has_bridge = true;
         // On a Linux host the builder reaches the mirror at the default
         // bridge's gateway (mirror_host): containers have no way to the
         // host's loopback there, so it listens on that address too.
@@ -75,14 +101,16 @@ pub fn start(engine: &Arc<Engine>) {
             match bind_freely(gateway, port) {
                 Ok(l) => {
                     let me = me.clone();
-                    let _ = std::thread::Builder::new().name("asa-build-mirro".into()).spawn(move || serve(l, me));
+                    if std::thread::Builder::new().name("asa-build-mirro".into()).spawn(move || serve(l, me)).is_ok() {
+                        has_bridge = true;
+                    }
                 }
                 Err(e) => crate::diag::warn!("image mirror not on the bridge; builds pull from registries", error = e),
             }
         }
         std::thread::Builder::new().name("asa-build-mirro".into()).spawn(move || serve(listener, me)).ok()?;
         crate::diag::info!("image mirror for builds", port = port);
-        Some(port)
+        Some(MirrorListen { port, has_bridge })
     });
 }
 
@@ -204,14 +232,30 @@ fn remembered_in(seen: &mut Vec<String>, now: Vec<String>) -> Vec<String> {
     names
 }
 
-pub fn config(engine: &Engine, configured: &super::registry_config::Config) -> String {
+/// The mirror's `host:port` as reached from the builder container (`127.0.0.1`
+/// on Linux when the builder uses `--network=host`, else the bridge gateway /
+/// VM host address). `None` if the mirror listener for that network mode failed
+/// to start.
+pub fn upload_endpoint(engine: &Engine, host_net: bool) -> Option<String> {
+    let listen = LISTENING.get().copied().flatten()?;
+    if cfg!(target_os = "linux") && !host_net && !listen.has_bridge {
+        return None;
+    }
+    let addr = if cfg!(target_os = "linux") && host_net { "127.0.0.1".to_owned() } else { mirror_host(&engine.lock_net()) };
+    Some(format!("{addr}:{}", listen.port))
+}
+
+/// The builder's `buildkitd.toml` registry tables, with `host_net` selecting
+/// `127.0.0.1` on Linux when the builder runs in the host network namespace
+/// (`--driver-opt network=host`), where the loopback listener is always up
+/// even before `asagiri0` exists.
+pub fn config_for(engine: &Engine, configured: &super::registry_config::Config, host_net: bool) -> String {
     // One table per registry: BuildKit refuses a buildkitd.toml that names
     // one twice, and Asagiri's own mirror and Settings' may both cover Hub.
     let mut registries: Vec<(String, Vec<String>)> = Vec::new();
     let mut http: Vec<String> = Vec::new();
     let names = registry_names(engine);
-    if let Some(port) = LISTENING.get().copied().flatten() {
-        let host = format!("{}:{port}", mirror_host(&engine.lock_net()));
+    if let Some(host) = upload_endpoint(engine, host_net) {
         let token = token();
         for name in &names {
             add_mirror(&mut registries, name, format!("{host}/{token}/{name}"));
@@ -236,6 +280,29 @@ pub fn config(engine: &Engine, configured: &super::registry_config::Config) -> S
     render_config(registries, http, &configured.settings)
 }
 
+/// A TOML basic string. A name or a mirror goes into buildkitd.toml, and one
+/// with a quote, a backslash or a control character in it would close or
+/// break the string: buildkitd would refuse the whole file, so every build
+/// would fail, and the image that carried the name is recorded, so it would
+/// keep failing.
+fn quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn render_config(registries: Vec<(String, Vec<String>)>, http: Vec<String>, settings: &asagiri_image::RegistrySettings) -> String {
     let mut entries = std::collections::BTreeMap::<String, (Vec<String>, bool, bool)>::new();
     for (registry, mirrors) in registries {
@@ -257,9 +324,10 @@ fn render_config(registries: Vec<(String, Vec<String>)>, http: Vec<String>, sett
     }
     let mut out = String::new();
     for (registry, (mirrors, http, insecure)) in entries {
-        out.push_str(&format!("[registry.{}]\n", serde_json::to_string(&registry).unwrap()));
+        out.push_str(&format!("[registry.{}]\n", quoted(&registry)));
         if !mirrors.is_empty() {
-            out.push_str(&format!("  mirrors = {}\n", serde_json::to_string(&mirrors).unwrap()));
+            let list = mirrors.iter().map(|m| quoted(m)).collect::<Vec<_>>().join(", ");
+            out.push_str(&format!("  mirrors = [{list}]\n"));
         }
         // BuildKit's two flags together select HTTPS with a self-signed
         // certificate allowed, then HTTP fallback, for this authority only.
@@ -283,7 +351,15 @@ fn serve(listener: TcpListener, engine: Weak<Engine>) {
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
         let Some(engine) = engine.upgrade() else { return };
+        if ACTIVE_WORKERS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MIRROR_WORKERS).then_some(n + 1))
+            .is_err()
+        {
+            continue;
+        }
+        let guard = WorkerGuard;
         let _ = std::thread::Builder::new().name("asa-build-mirro".into()).spawn(move || {
+            let _guard = guard;
             let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
             let _ = answer(conn, &engine);
         });
@@ -315,7 +391,7 @@ fn answer(conn: TcpStream, engine: &Engine) -> io::Result<()> {
                 w.write_all(&bytes)?;
             }
         }
-        Some(Found::Blob(path, digest)) => {
+        Some(Found::Blob(path, digest, _pin)) => {
             let mut f = std::fs::File::open(&path)?;
             let len = f.metadata()?.len();
             head(&mut w, "200 OK", &format!("Content-Type: application/octet-stream\r\nDocker-Content-Digest: {digest}\r\n"), len)?;
@@ -363,7 +439,7 @@ fn stored_manifest(store: &asagiri_image::Store, digest: &str) -> Option<(Vec<u8
 #[derive(Debug)]
 enum Found {
     Manifest(Vec<u8>, String, String),
-    Blob(std::path::PathBuf, String),
+    Blob(std::path::PathBuf, String, asagiri_image::store::Pin),
 }
 
 /// An image's manifest as Asagiri serves it, and its digest.
@@ -371,7 +447,7 @@ fn manifest(store: &asagiri_image::Store, i: &Image) -> Option<(Vec<u8>, String)
     let config_size = std::fs::metadata(store.blob_path(&i.config_digest).ok()?).ok()?.len();
     let m = json!({
         "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "mediaType": OCI_MANIFEST,
         "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": i.config_digest, "size": config_size},
         "layers": i.layers.iter().map(|l| json!({"mediaType": l.media_type, "digest": l.digest, "size": l.size})).collect::<Vec<Value>>(),
     });
@@ -402,16 +478,37 @@ fn serve_tag(i: &Image) -> bool {
 
 fn lookup(store: &asagiri_image::Store, path: &str, token: &str) -> Option<Found> {
     let (registry, repo, is_manifest, reference) = parse(path, token)?;
-    let images = store.images().ok()?;
     let in_repo = |i: &&Image| Reference::parse(&i.name).is_ok_and(|n| n.registry == registry && n.repository == repo);
     if is_manifest {
         if reference.starts_with("sha256:") {
-            if images.iter().filter(in_repo).any(|i| (i.digest != i.config_digest && i.digest == reference) || i.index_digest.as_deref() == Some(reference.as_str()))
-                && let Some((bytes, media_type)) = stored_manifest(store, &reference)
+            // Pin owned raw manifest/index and repo config blobs under the
+            // index lock so a concurrent `put_image` overwrite cannot delete
+            // them before `stored_manifest` / `manifest` reads them.
+            let (raw_pin, repo_images) = store
+                .with_images(|images| {
+                    let raw_pin = images
+                        .iter()
+                        .filter(in_repo)
+                        .any(|i| (i.digest != i.config_digest && i.digest == reference) || i.index_digest.as_deref() == Some(reference.as_str()))
+                        .then(|| store.pin(&reference));
+                    let repo_images: Vec<(Image, asagiri_image::store::Pin)> =
+                        images.iter().filter(in_repo).map(|i| (i.clone(), store.pin(&i.config_digest))).collect();
+                    (raw_pin, repo_images)
+                })
+                .ok()?;
+            // Serve the exact raw manifest or multi-arch index bytes saved
+            // during `docker pull` when an image in this repository owns that
+            // digest, so digest-pinned builds (`FROM repo:tag@sha256:…` or
+            // `FROM repo@sha256:…`) verify cleanly from Asagiri's store (#288, #330).
+            if raw_pin.is_some()
+                && let Some((b, mt)) = stored_manifest(store, &reference)
             {
-                return Some(Found::Manifest(bytes, media_type, reference));
+                return Some(Found::Manifest(b, mt, reference));
             }
-            return images.iter().filter(in_repo).find_map(|i| manifest(store, i).filter(|(_, d)| *d == reference)).map(|(b, d)| Found::Manifest(b, OCI_MANIFEST.to_owned(), d));
+            return repo_images
+                .iter()
+                .find_map(|(i, _)| manifest(store, i).filter(|(_, d)| *d == reference))
+                .map(|(b, d)| Found::Manifest(b, OCI_MANIFEST.to_owned(), d));
         }
         let wanted = Reference::parse(&format!("{registry}/{repo}:{reference}")).ok()?.short();
         // A tag a registry published is the registry's to answer: Asagiri holds
@@ -419,14 +516,29 @@ fn lookup(store: &asagiri_image::Store, path: &str, token: &str) -> Option<Found
         // other, so a build for another platform takes these binaries and
         // fails on them (issue #57). 404 here makes the builder skip this
         // mirror and pull the platform it asked for.
-        let i = images.iter().find(|i| i.name == wanted && serve_tag(i))?;
-        let (b, d) = manifest(store, i)?;
+        let (i, _pin) = store
+            .with_images(|images| {
+                let i = images.iter().find(|i| i.name == wanted && serve_tag(i))?.clone();
+                let pin = store.pin(&i.config_digest);
+                Some((i, pin))
+            })
+            .ok()??;
+        let (b, d) = manifest(store, &i)?;
         return Some(Found::Manifest(b, OCI_MANIFEST.to_owned(), d));
     }
-    // Only blobs of that repository's images.
-    let owned = images.iter().filter(in_repo).any(|i| i.config_digest == reference || i.layers.iter().any(|l| l.digest == reference));
-    let path = store.blob_path(&reference).ok()?;
-    (owned && path.is_file()).then_some(Found::Blob(path, reference))
+    // Only blobs of that repository's images. Keep the pin inside `Found::Blob`
+    // until `answer` finishes opening and streaming the file.
+    let pin = store
+        .with_images(|images| {
+            images
+                .iter()
+                .filter(in_repo)
+                .any(|i| i.referenced_digests().any(|d| d == reference))
+                .then(|| store.pin(&reference))
+        })
+        .ok()??;
+    let path = store.verified_blob_path(&reference).ok()?;
+    path.is_file().then_some(Found::Blob(path, reference, pin))
 }
 
 #[cfg(test)]
@@ -591,11 +703,11 @@ mod tests {
         ));
         assert!(matches!(
             lookup(&store, &format!("/v2/tok/docker.io/library/alpine/blobs/{layer_digest}"), "tok"),
-            Some(Found::Blob(_, d)) if d == layer_digest
+            Some(Found::Blob(_, d, _)) if d == layer_digest
         ));
         assert!(matches!(
             lookup(&store, &format!("/v2/tok/docker.io/library/alpine/blobs/{cfg_digest}"), "tok"),
-            Some(Found::Blob(_, d)) if d == cfg_digest
+            Some(Found::Blob(_, d, _)) if d == cfg_digest
         ));
         // Another repository cannot read alpine's blobs.
         assert!(lookup(&store, &format!("/v2/tok/docker.io/library/other/blobs/{layer_digest}"), "tok").is_none());
@@ -609,15 +721,58 @@ mod tests {
         ));
         assert!(matches!(
             lookup(&store, &format!("/v2/tok/docker.io/library/mybase/blobs/{layer_digest}"), "tok"),
-            Some(Found::Blob(_, d)) if d == layer_digest
+            Some(Found::Blob(_, d, _)) if d == layer_digest
         ));
 
         // 3. Built, loaded or committed here: served by tag until pushed to a registry.
-        let local = asagiri_image::archive::from_config("localhost:5000/myapp:dev".into(), &cfg_digest, &cfg, layers);
+        let local = asagiri_image::archive::from_config("localhost:5000/myapp:dev".into(), &cfg_digest, &cfg, layers.clone());
         store.put_image(local).unwrap();
         assert!(matches!(lookup(&store, "/v2/tok/localhost:5000/myapp/manifests/dev", "tok"), Some(Found::Manifest(..))));
         store.set_pushed("localhost:5000/myapp:dev", &cfg_digest, &format!("sha256:{}", "c".repeat(64))).unwrap();
         assert!(lookup(&store, "/v2/tok/localhost:5000/myapp/manifests/dev", "tok").is_none());
+
+        // 4. Digest-pinned multi-arch pull (`docker pull oven/bun:1-alpine@sha256:<index>`):
+        // raw index and platform manifest bytes are served verbatim with their
+        // upstream Content-Type so BuildKit's SHA-256 verification succeeds (#288, #330).
+        let raw_manifest = format!(
+            "{{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.docker.distribution.manifest.v2+json\",\n  \"config\": {{\"mediaType\": \"application/vnd.docker.container.image.v1+json\", \"size\": 42, \"digest\": \"{cfg_digest}\"}},\n  \"layers\": [{{\"mediaType\": \"application/vnd.docker.image.rootfs.diff.tar.gzip\", \"size\": {layer_size}, \"digest\": \"{layer_digest}\"}}]\n}}"
+        );
+        let (raw_man_digest, _) = write_blob(raw_manifest.as_bytes());
+        let raw_index = format!(
+            "{{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {{\"mediaType\": \"application/vnd.docker.distribution.manifest.v2+json\", \"size\": {}, \"digest\": \"{raw_man_digest}\", \"platform\": {{\"architecture\": \"amd64\", \"os\": \"linux\"}}}},\n    {{\"mediaType\": \"application/vnd.docker.distribution.manifest.v2+json\", \"size\": 999, \"digest\": \"sha256:{}\", \"platform\": {{\"architecture\": \"arm64\", \"os\": \"linux\"}}}}\n  ]\n}}",
+            raw_manifest.len(),
+            "e".repeat(64)
+        );
+        let (raw_idx_digest, _) = write_blob(raw_index.as_bytes());
+        let pinned = Image {
+            name: format!("oven/bun@{raw_idx_digest}"),
+            digest: raw_man_digest.clone(),
+            index_digest: Some(raw_idx_digest.clone()),
+            ..asagiri_image::archive::from_config(format!("oven/bun@{raw_idx_digest}"), &cfg_digest, &cfg, layers)
+        };
+        store.put_image(pinned).unwrap();
+        match lookup(&store, &format!("/v2/tok/docker.io/oven/bun/manifests/{raw_idx_digest}"), "tok") {
+            Some(Found::Manifest(b, mt, d)) => {
+                assert_eq!(b, raw_index.as_bytes(), "exact upstream index bytes");
+                assert_eq!(asagiri_image::store::sha256_digest(&b), raw_idx_digest);
+                assert_eq!(mt, "application/vnd.oci.image.index.v1+json");
+                assert_eq!(d, raw_idx_digest);
+            }
+            other => panic!("expected raw index manifest, got {other:?}"),
+        }
+        match lookup(&store, &format!("/v2/tok/docker.io/oven/bun/manifests/{raw_man_digest}"), "tok") {
+            Some(Found::Manifest(b, mt, d)) => {
+                assert_eq!(b, raw_manifest.as_bytes(), "exact upstream platform manifest bytes");
+                assert_eq!(asagiri_image::store::sha256_digest(&b), raw_man_digest);
+                assert_eq!(mt, "application/vnd.docker.distribution.manifest.v2+json");
+                assert_eq!(d, raw_man_digest);
+            }
+            other => panic!("expected raw platform manifest, got {other:?}"),
+        }
+        // Unpulled platform digest returns None (404) so BuildKit falls back to the registry.
+        assert!(lookup(&store, &format!("/v2/tok/docker.io/oven/bun/manifests/sha256:{}", "e".repeat(64)), "tok").is_none());
+        // Cross-repo isolation holds for raw manifests too.
+        assert!(lookup(&store, &format!("/v2/tok/docker.io/library/other/manifests/{raw_idx_digest}"), "tok").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -665,5 +820,30 @@ mod tests {
         assert_eq!(config.matches("insecure = true").count(), 2);
         assert_eq!(config.matches("http = true").count(), 3);
         assert!(!config.contains("registry.example:5001"));
+    }
+
+    /// A registry name from an image reaches buildkitd.toml. A quote, a
+    /// backslash or a newline in it must not close the string or inject a
+    /// table: buildkitd refuses the whole file, and every build fails until
+    /// the image is removed (#746).
+    #[test]
+    fn names_are_quoted_for_toml() {
+        assert_eq!(super::quoted("registry.corp"), "\"registry.corp\"");
+        assert_eq!(super::quoted("evil\".com"), "\"evil\\\".com\"");
+        assert_eq!(super::quoted("a\\b"), "\"a\\\\b\"");
+        assert_eq!(super::quoted("a\nb\rc\td"), "\"a\\nb\\rc\\td\"");
+        assert_eq!(super::quoted("a\u{7}b\u{7f}c"), "\"a\\u0007b\\u007Fc\"");
+        let mut registries = Vec::new();
+        add_mirror(&mut registries, "evil\"].com\n[worker.oci]", "127.0.0.1:47391/tok/evil\"].com\n[worker.oci]".into());
+        let toml = super::render_config(registries, vec![], &asagiri_image::RegistrySettings::default());
+        assert!(
+            toml.contains("[registry.\"evil\\\"].com\\n[worker.oci]\"]\n  mirrors = [\"127.0.0.1:47391/tok/evil\\\"].com\\n[worker.oci]\"]\n"),
+            "{toml}"
+        );
+        assert!(!toml.lines().any(|l| l.starts_with("[worker")), "{toml}");
+        // A name that could have carried one is not a reference any more.
+        for bad in ["evil\".com/x:1", "evil\\com/x:1", "host/x:ta\"g", "host/x?y:1", "h#x/y:1"] {
+            assert!(asagiri_image::Reference::parse(bad).is_err(), "{bad:?}");
+        }
     }
 }

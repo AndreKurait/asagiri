@@ -479,6 +479,10 @@ fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
         let (src, out_dir) = (wsl::path(&distro, root)?, wsl::path(&distro, &linux)?);
         let profile = if debug { Profile::Fast } else { Profile::Release };
         run(wsl::command(&distro, "bash").args([&format!("{src}/scripts/windows-engine.sh"), &src, &out_dir, arch.linux(), profile.dir()]))?;
+        // A locally built asagiri-forge, if there is one; nothing is downloaded.
+        if let Some(forge_bin) = find_forge_for(root, &format!("{}-unknown-linux-musl", arch.linux()), profile, false) {
+            fs::copy(&forge_bin, linux.join("asagiri-forge"))?;
+        }
         run(wsl::command(&distro, "sh").args([&format!("{src}/scripts/asagiri-linux.sh"), &src, &out_dir, &format!("{out_dir}/asagiri-linux.tar.gz"), arch.linux()]))?;
     }
     // Assemble the bundle first: the engine, Asagiri Linux, the docker CLI,
@@ -490,6 +494,10 @@ fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
     fs::create_dir_all(out.join("bin/cli-plugins"))?;
     for b in ["asagiri", "asagiri-init", "asagiri-linux.tar.gz"] {
         fs::copy(linux.join(b), out.join(b))?;
+    }
+    let has_forge = linux.join("asagiri-forge").is_file();
+    if has_forge {
+        fs::copy(linux.join("asagiri-forge"), out.join("asagiri-forge"))?;
     }
     let cache = root.join("target/cli-cache");
     if arch == WinArch::Arm64 {
@@ -541,7 +549,10 @@ fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
     fs::copy(windows_exe(root, debug, arch, "asagiri", None)?, out.join("bin/asagiri.exe"))?;
 
     // `name=sha256;…` for every file setup uses or asagiri-win runs, embedded in asagiri-win.exe.
-    let hashed = ["asagiri", "asagiri-init", "asagiri-linux.tar.gz", "install.sh", "asagiri.ps1", "setup-tools.ps1", "asagiri-admin.ps1", "bin/docker.exe", "bin/asagiri.exe", "bin/cli-plugins/docker-compose.exe", "bin/cli-plugins/docker-buildx.exe"];
+    let mut hashed = vec!["asagiri", "asagiri-init", "asagiri-linux.tar.gz", "install.sh", "asagiri.ps1", "setup-tools.ps1", "asagiri-admin.ps1", "bin/docker.exe", "bin/asagiri.exe", "bin/cli-plugins/docker-compose.exe", "bin/cli-plugins/docker-buildx.exe"];
+    if has_forge {
+        hashed.push("asagiri-forge");
+    }
     let mut manifest = Vec::new();
     for f in hashed {
         manifest.push(format!("{f}={}", sha256(&out.join(f))?));
@@ -733,6 +744,9 @@ fn msi(root: &Path, arch: WinArch) -> io::Result<()> {
     if drawn {
         wix.arg("-d").arg(format!("Assets={}", assets.display()));
     }
+    if bundle.join("asagiri-forge").is_file() {
+        wix.arg("-d").arg("HasForge=1");
+    }
     run(wix.args(["-loc", "asagiri.wxl", "-o"]).arg(&out).arg("asagiri.wxs"))?;
     // The update feed entry asagiri-win reads (crates/asagiri-win/src/update.rs),
     // as `release` writes the Mac's.
@@ -806,6 +820,24 @@ fn verify(file: &Path, want: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn find_forge_for(root: &Path, target: &str, profile: Profile, native: bool) -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("ASAGIRI_FORGE_BIN").filter(|p| !p.is_empty()).map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(explicit);
+    }
+    let target_base = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
+    let p = profile.dir();
+    let mut candidates = vec![target_base.join(target).join(p).join("asagiri-forge")];
+    if native {
+        candidates.push(target_base.join(p).join("asagiri-forge"));
+        candidates.push(target_base.join("release/asagiri-forge"));
+    }
+    candidates.into_iter().find(|c| c.is_file())
+}
+
+fn find_forge_bin(root: &Path, arch: Arch, profile: Profile) -> Option<PathBuf> {
+    find_forge_for(root, arch.host_target(), profile, arch.native())
+}
+
 /// target/Asagiri.app, signed with the virtualization entitlement. `lite`:
 /// target/lite/Asagiri.app, without the docker CLI, Compose and buildx, which
 /// Asagiri Lite downloads on first launch (src/tools.rs).
@@ -877,6 +909,12 @@ fn app(root: &Path, arch: Arch, lite: bool, profile: Profile) -> io::Result<Path
         for f in ["bin/docker", "bin/cli-plugins/docker-compose", "bin/cli-plugins/docker-buildx"] {
             run(Command::new("chmod").arg("755").arg(res.join(f)))?;
         }
+    }
+    // A locally built asagiri-forge, if there is one; nothing is downloaded.
+    if let Some(forge_bin) = find_forge_bin(root, arch, profile) {
+        fs::create_dir_all(res.join("bin"))?;
+        fs::copy(&forge_bin, res.join("bin/asagiri-forge"))?;
+        run(Command::new("chmod").arg("755").arg(res.join("bin/asagiri-forge")))?;
     }
 
     // The icon, from the brand PNGs.
@@ -1042,6 +1080,9 @@ fn sign_app(root: &Path, app: &Path, arch: Arch, lite: bool, profile: Profile) -
             run(sign(&identity, None).arg(res.join(f)))?;
         }
     }
+    if res.join("bin/asagiri-forge").is_file() {
+        run(sign(&identity, None).arg(res.join("bin/asagiri-forge")))?;
+    }
     run(sign(&identity, Some(&root.join("crates/asagiri/asagiri.entitlements"))).arg(macos.join("asagiri")))?;
     run(sign(&identity, Some(&root.join("crates/asagiri/asagiri.entitlements"))).arg(app))?;
     run(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(app))?;
@@ -1114,9 +1155,140 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+/// A release's announcement as the feed carries it: the file's JSON object,
+/// as written. It is checked to be whole JSON first: the feed is one JSON
+/// file, and a broken announcement would break updates for everyone.
+fn announce_json(text: &str) -> Result<&str, String> {
+    let t = text.trim();
+    let b = t.as_bytes();
+    if b.first() != Some(&b'{') {
+        return Err("an announcement is a JSON object".into());
+    }
+    let end = json_value(b, 0, 0)?;
+    if end != b.len() {
+        return Err(format!("text after the JSON object, at byte {end}"));
+    }
+    if !(t.contains("\"blocks\"") && (t.contains("\"narrow\"") || t.contains("\"wide\""))) {
+        return Err("an announcement has \"style\" (\"narrow\" or \"wide\") and \"blocks\"".into());
+    }
+    Ok(t)
+}
+
+/// Reads one JSON value starting at `i` and returns where it ends. xtask has
+/// no dependencies, so this is the whole reader: enough to say the text is
+/// JSON, nothing more.
+fn json_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
+    let ws = |mut i: usize| {
+        while b.get(i).is_some_and(|c| b" \t\r\n".contains(c)) {
+            i += 1;
+        }
+        i
+    };
+    let bad = |i: usize| format!("not JSON at byte {i}");
+    if depth > 32 {
+        return Err("nested too deep".into());
+    }
+    let i = ws(i);
+    match b.get(i) {
+        Some(b'{') | Some(b'[') => {
+            let (object, close) = (b[i] == b'{', if b[i] == b'{' { b'}' } else { b']' });
+            let mut j = ws(i + 1);
+            if b.get(j) == Some(&close) {
+                return Ok(j + 1);
+            }
+            loop {
+                if object {
+                    if b.get(j) != Some(&b'"') {
+                        return Err(bad(j));
+                    }
+                    j = ws(json_value(b, j, depth + 1)?);
+                    if b.get(j) != Some(&b':') {
+                        return Err(bad(j));
+                    }
+                    j += 1;
+                }
+                j = ws(json_value(b, j, depth + 1)?);
+                match b.get(j) {
+                    Some(b',') => j = ws(j + 1),
+                    Some(c) if *c == close => return Ok(j + 1),
+                    _ => return Err(bad(j)),
+                }
+            }
+        }
+        Some(b'"') => {
+            let mut j = i + 1;
+            loop {
+                match b.get(j) {
+                    Some(b'"') => return Ok(j + 1),
+                    Some(b'\\') => match b.get(j + 1) {
+                        Some(b'u') if b.get(j + 2..j + 6).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) => j += 6,
+                        Some(c) if b"\"\\/bfnrt".contains(c) => j += 2,
+                        _ => return Err(bad(j)),
+                    },
+                    Some(c) if *c >= 0x20 => j += 1,
+                    _ => return Err(bad(j)),
+                }
+            }
+        }
+        Some(_) => {
+            for word in [&b"true"[..], b"false", b"null"] {
+                if b[i..].starts_with(word) {
+                    return Ok(i + word.len());
+                }
+            }
+            let mut j = i + usize::from(b[i] == b'-');
+            let digits = |mut j: usize| {
+                let from = j;
+                while b.get(j).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                }
+                (j > from).then_some(j)
+            };
+            j = digits(j).ok_or_else(|| bad(i))?;
+            if b.get(j) == Some(&b'.') {
+                j = digits(j + 1).ok_or_else(|| bad(j))?;
+            }
+            if b.get(j).is_some_and(|c| *c == b'e' || *c == b'E') {
+                let k = j + 1 + usize::from(b.get(j + 1).is_some_and(|c| *c == b'+' || *c == b'-'));
+                j = digits(k).ok_or_else(|| bad(j))?;
+            }
+            Ok(j)
+        }
+        None => Err(bad(i)),
+    }
+}
+
+#[cfg(test)]
+mod announce_tests {
+    use super::announce_json;
+
+    #[test]
+    fn an_announcement_is_whole_json_with_a_style_and_blocks() {
+        let good = r#" {"style": "wide", "blocks": [{"type": "title", "text": "Asagiri \"Forge\" \u00d7 2"}, {"type": "figures", "items": [{"value": "23×", "n": -1.5e3, "ok": true, "x": null}]}, []]} "#;
+        assert_eq!(announce_json(good).unwrap(), good.trim());
+        for bad in [
+            "",
+            "[]",
+            r#"{"style": "wide", "blocks": [}"#,
+            r#"{"style": "wide", "blocks": [1,]}"#,
+            r#"{"style": "wide", "blocks": []} trailing"#,
+            r#"{"style": "wide", "blocks": ["unclosed]}"#,
+            r#"{"style": "wide", "blocks": ["bad \x escape"]}"#,
+            r#"{"style": "wide" "blocks": []}"#,
+            r#"{"style": "loud", "blocks": []}"#,
+            r#"{"style": "wide"}"#,
+        ] {
+            assert!(announce_json(bad).is_err(), "{bad}");
+        }
+    }
+}
+
 /// What's new, for a feed (Mac's and Windows'): ASAGIRI_RELEASE_NOTES names a
 /// Markdown file ("## New", "- a line") shown in the window's What's new;
-/// ASAGIRI_RELEASE_NOTES_URL a andrekurait.github.io/asagiri page. Empty when neither is set.
+/// ASAGIRI_RELEASE_NOTES_URL a andrekurait.github.io/asagiri page or the release on GitHub;
+/// ASAGIRI_RELEASE_ANNOUNCE a JSON file, a big release's announcement (`style`
+/// "narrow" or "wide", and `blocks`: crates/asagiri/src/ui/announce.rs). Empty
+/// when none is set.
 fn feed_notes() -> io::Result<String> {
     let mut extra = String::new();
     if let Ok(path) = std::env::var("ASAGIRI_RELEASE_NOTES") {
@@ -1124,6 +1296,9 @@ fn feed_notes() -> io::Result<String> {
     }
     if let Ok(url) = std::env::var("ASAGIRI_RELEASE_NOTES_URL") {
         extra += &format!(",\"notes_url\":\"{}\"", json_escape(&url));
+    }
+    if let Ok(path) = std::env::var("ASAGIRI_RELEASE_ANNOUNCE") {
+        extra += &format!(",\"announce\":{}", announce_json(&fs::read_to_string(&path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {e}")))?);
     }
     Ok(extra)
 }
@@ -1319,5 +1494,29 @@ mod macos_archive_tests {
         assert_eq!(fs::read(&archive)?, b"previous archive");
         assert_eq!(fs::read_dir(root.path())?.count(), 1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_accepts_the_pinned_sha256_and_removes_a_mismatch() {
+        let dir = std::env::temp_dir().join(format!("asagiri-xtask-verify-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("archive.tar.gz");
+        fs::write(&file, b"#!/bin/sh\necho forge-0.1.0\n").unwrap();
+
+        let sum = sha256(&file).unwrap();
+        verify(&file, &sum).unwrap();
+        assert!(file.exists());
+
+        // SHA-256 mismatch must error and remove the invalid cached file.
+        assert!(verify(&file, "0000000000000000000000000000000000000000000000000000000000000000").is_err());
+        assert!(!file.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

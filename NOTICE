@@ -7689,6 +7689,32 @@ the following restrictions:
 3.  This notice may not be removed or altered from any source distribution.
 
 
+zlib License
+----------------------------------------------------------------------
+Used by:
+- zlib-rs 0.6.8 (https://github.com/trifectatechfoundation/zlib-rs)
+
+(C) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+
+
 
 Docker CLI 29.9.2 — Apache-2.0
 ----------------------------------------------------------------------
@@ -8974,3 +9000,144 @@ scripts/ci/kernel-source.sh target/asagiri-kernel-source.tar.xz
 This offer to provide the corresponding source is valid for three years from
 the date of each release. The guest kernel is a separate work from the
 Apache-2.0 Asagiri application.
+
+----------------------------------------------------------------------
+xterm.js 6.0.0, @xterm/addon-fit 0.11.0, @xterm/addon-search 0.16.0,
+@xterm/addon-web-links 0.12.0 — MIT
+----------------------------------------------------------------------
+Source: https://github.com/xtermjs/xterm.js (crates/asagiri/src/ui/xterm)
+
+Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+Code ported into Asagiri
+========================
+
+Parts of Asagiri's build and image code are translations into Rust of other
+projects' code, made so that a build gives the same result, byte for byte, as
+the reference builder. Each such file says at its top which upstream files it
+came from; where only one function of a file was translated (the function
+same in crates/asagiri-init/src/linux/stepdiff.rs), the notice is on that
+function instead.
+They are changed versions of that code, not the originals.
+
+This section is kept by hand in docs/licensing/notices/ and added to NOTICE
+by scripts/ci/notices.sh.
+
+BuildKit — Apache License 2.0
+----------------------------------------------------------------------
+Source: https://github.com/moby/buildkit (v0.33.1)
+Copyright The BuildKit Authors. BuildKit ships no NOTICE file. The text of
+the Apache License 2.0 is given above, under "Rust workspace and locked
+dependencies".
+
+Translated from it:
+- crates/asagiri-init/src/linux/stepdiff.rs, the function same: the order of
+  decisions of sameDirent in util/overlay/overlay_linux.go
+- crates/asagiri/src/forge_rpc.rs, parse_git_ref and warnings_summary
+Followed for behaviour, written independently: the rest of
+crates/asagiri-init/src/linux/stepdiff.rs (util/overlay/overlay_linux.go),
+crates/asagiri/src/daemon/buildfetch.rs (source/http/source.go).
+
+distribution/reference 0.6.0 — Apache License 2.0
+----------------------------------------------------------------------
+Source: https://github.com/distribution/reference
+No NOTICE file and no copyright line upstream.
+Translated from it: validate_tag_ref in crates/asagiri/src/forge_rpc.rs
+(normalize.go, reference.go, regexp.go, helpers.go).
+
+opencontainers/go-digest 1.0.0 — Apache License 2.0
+----------------------------------------------------------------------
+Source: https://github.com/opencontainers/go-digest
+The digest checks in validate_tag_ref (crates/asagiri/src/forge_rpc.rs)
+follow digest.go. Its NOTICE file:
+
+  opencontainers/go-digest
+
+  Copyright The OCI Contributors.
+  Copyright 2016 Docker, Inc.
+
+  Source code is licensed under the Apache License, Version 2.0.
+  See LICENSE for details.
+
+  Documentation files, including README.md and CONTRIBUTING.md,
+  are licensed under the Creative Commons Attribution-ShareAlike
+  4.0 International License (CC BY-SA 4.0). See LICENSE.docs
+  for details.
+
+docker/go-units 0.5.0 — Apache License 2.0
+----------------------------------------------------------------------
+Source: https://github.com/docker/go-units
+Copyright 2015 Docker, Inc. No NOTICE file.
+Translated from it: Ulimit::parse and ram_in_bytes in
+crates/asagiri/src/forge_rpc.rs (ulimit.go, ParseUlimit; size.go).
+
+The Go standard library (Go 1.26) — BSD 3-Clause
+----------------------------------------------------------------------
+Source: https://go.dev (https://github.com/golang/go, go1.26.5)
+Translated from it:
+- crates/asagiri-image/src/goflate.rs: compress/flate (deflate.go,
+  huffman_bit_writer.go, huffman_code.go, token.go) and compress/gzip
+- crates/asagiri-proto/src/layertar.rs: written from archive/tar's writer
+  (writer.go, common.go, format.go) to give the same bytes
+- crates/asagiri/src/forge_rpc.rs, go_quote: the quoting rules of
+  strconv.Quote
+
+  Copyright 2009 The Go Authors.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are
+  met:
+
+     * Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+     * Redistributions in binary form must reproduce the above
+  copyright notice, this list of conditions and the following disclaimer
+  in the documentation and/or other materials provided with the
+  distribution.
+     * Neither the name of Google LLC nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Formats and protocols implemented from their specifications
+----------------------------------------------------------------------
+No code was taken for these; they are named so that nobody has to wonder.
+- The ssh-agent protocol and private key file formats
+  (crates/asagiri/src/sshfwd.rs), from draft-miller-ssh-agent, OpenSSH's
+  PROTOCOL.key document and RFC 5915; signing is done by the ring crate. It
+  is tested against OpenSSH's own programs and contains no OpenSSH code. Its
+  key-parsing error texts are those of Go's x/crypto/ssh, which buildx
+  prints for the same key files.
+- Error and warning texts match the reference builder's word for word
+  wherever a build prints them, so that scripts reading them keep working.

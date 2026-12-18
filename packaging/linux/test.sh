@@ -38,7 +38,7 @@ test_package() { # name full(0|1)
   echo "#### $name"
   echo "== packages"
   dpkg-deb -I "$deb" | sed -n '2,9p' | sed 's/^/     /'
-  check "deb lists asagiri, asagiri-init, unit, copyright" "dpkg-deb -c '$deb' | grep -q 'usr/bin/asagiri$' && dpkg-deb -c '$deb' | grep -q usr/bin/asagiri-init && dpkg-deb -c '$deb' | grep -q lib/systemd/system/asagiri.service && dpkg-deb -c '$deb' | grep -q usr/share/doc/$name/copyright"
+  check "deb lists asagiri, asagiri-init, asagiri-forge, kfg, unit, copyright" "dpkg-deb -c '$deb' | grep -q 'usr/bin/asagiri$' && dpkg-deb -c '$deb' | grep -q usr/bin/asagiri-init && dpkg-deb -c '$deb' | grep -q usr/bin/asagiri-forge && dpkg-deb -c '$deb' | grep -q usr/bin/kfg && dpkg-deb -c '$deb' | grep -q lib/systemd/system/asagiri.service && dpkg-deb -c '$deb' | grep -q usr/share/doc/$name/copyright"
   check "deb requires the system CA bundle" "dpkg-deb -f '$deb' Depends | tr ',' '\n' | grep -Eq '^[[:space:]]*ca-certificates[[:space:]]*$'"
   check "deb carries LICENSE and NOTICE" "dpkg-deb -c '$deb' | grep -q usr/share/doc/$name/LICENSE && dpkg-deb -c '$deb' | grep -q usr/share/doc/$name/NOTICE"
   if [ "$full" = 1 ]; then
@@ -48,7 +48,7 @@ test_package() { # name full(0|1)
   fi
   check "deb maintainer scripts" "rm -rf '$tmp/deb-ctl' && dpkg-deb -e '$deb' '$tmp/deb-ctl' && test -x '$tmp/deb-ctl/postinst' -a -x '$tmp/deb-ctl/prerm' -a -x '$tmp/deb-ctl/postrm'"
   rpm -qpi "$rpm" 2>/dev/null | grep -E '^(Name|Version|Release|Architecture|License|Size|Summary)' | sed 's/^/     /'
-  check "rpm lists asagiri, asagiri-init, unit, licences" "rpm -qpl '$rpm' | grep -q '^/usr/bin/asagiri$' && rpm -qpl '$rpm' | grep -q /usr/bin/asagiri-init && rpm -qpl '$rpm' | grep -q /usr/lib/systemd/system/asagiri.service && rpm -qpl '$rpm' | grep -q LICENSE && rpm -qpl '$rpm' | grep -q NOTICE"
+  check "rpm lists asagiri, asagiri-init, asagiri-forge, kfg, unit, licences" "rpm -qpl '$rpm' | grep -q '^/usr/bin/asagiri$' && rpm -qpl '$rpm' | grep -q /usr/bin/asagiri-init && rpm -qpl '$rpm' | grep -q /usr/bin/asagiri-forge && rpm -qpl '$rpm' | grep -q /usr/bin/kfg && rpm -qpl '$rpm' | grep -q /usr/lib/systemd/system/asagiri.service && rpm -qpl '$rpm' | grep -q LICENSE && rpm -qpl '$rpm' | grep -q NOTICE"
   check "rpm declares the bounded GNU engine dependencies" "rpm -qp --requires '$rpm' | grep -q '^glibc.* >= 2.34$' && rpm -qp --requires '$rpm' | grep -q '^libgcc' && ! rpm -qp --requires '$rpm' | grep -v -E '^(rpmlib|shadow-utils|/bin/sh|/usr/sbin/update-alternatives|rtld|glibc|libgcc|ca-certificates)'"
   check "rpm requires the system CA bundle" "rpm -qp --requires '$rpm' | grep -Fxq ca-certificates"
   check "rpm scripts: pre, post, preun, postun" "rpm -qp --scripts '$rpm' | grep -q preinstall && rpm -qp --scripts '$rpm' | grep -q postinstall && rpm -qp --scripts '$rpm' | grep -q preuninstall && rpm -qp --scripts '$rpm' | grep -q postuninstall"
@@ -109,6 +109,22 @@ test_package() { # name full(0|1)
   [ "$full" = 1 ] && step "$c" "docker alternative withdrawn" "test ! -e /usr/bin/docker"
   step "$c" "dpkg -P drops data and group" "dpkg -P $name && test ! -e /var/lib/asagiri -a ! -e /var/lib/asagiri-daemon && ! getent group asagiri"
   $docker rm -fv "$c" >/dev/null 2>&1
+
+  # Every .deb now depends on libc6 (the GNU engine), so the check is for the
+  # package that carries the window, whose glibc floor this guards.
+  if [ "$full" = 1 ] && dpkg-deb -c "$deb" | grep -q usr/lib/asagiri/asagiri-window; then
+    # Ubuntu 22.04 ships glibc 2.35; the .deb must install there (#252).
+    echo "== .deb installs on Ubuntu 22.04 (glibc 2.35)"
+    local c22=asagiri-deb22-test-$name-$$ debname22
+    containers+=("$c22")
+    debname22=$(basename "$deb")
+    $docker rm -f "$c22" >/dev/null 2>&1
+    $docker run -d --name "$c22" --privileged --tmpfs /run --tmpfs /tmp -v "$out:/pkg:ro" ubuntu:22.04 sleep infinity >/dev/null
+    step "$c22" "apt installs the .deb on 22.04" "apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y /pkg/$debname22"
+    step "$c22" "window binary loads on glibc 2.35" "ldd /usr/lib/asagiri/asagiri-window >/dev/null 2>&1"
+    step "$c22" "dpkg -r removes the package" "dpkg -r $name && test ! -e /usr/bin/asagiri"
+    $docker rm -f "$c22" >/dev/null 2>&1
+  fi
 
   echo "== .rpm in a Fedora container"
   local rpmname; rpmname=$(basename "$rpm")

@@ -53,15 +53,24 @@ pub(super) struct Roots(RefCell<State>);
 
 impl Roots {
     pub fn acquire(&self, paths: &Paths, id: &str, layers: StrList<'_>) -> io::Result<PathBuf> {
-        self.lease(paths, id, Some(layers))
+        self.lease(paths, id, Some(layers), false, false)
+    }
+
+    /// As [`Roots::acquire`]. When `writable` is true (containers without
+    /// `--read-only`), refuses a read-only / `emergency_ro` upper filesystem
+    /// or read-only overlay fallback. `volatile` is for ephemeral single-shot
+    /// build `RUN` steps whose upper layer is synced once at build commit
+    /// rather than on every in-step `fsync`.
+    pub fn acquire_opts(&self, paths: &Paths, id: &str, layers: StrList<'_>, writable: bool, volatile: bool) -> io::Result<PathBuf> {
+        self.lease(paths, id, Some(layers), writable, volatile)
     }
 
     /// Diff/commit read the upper directory, without requiring another mount.
     pub fn hold_upper(&self, paths: &Paths, id: &str) -> io::Result<PathBuf> {
-        self.lease(paths, id, None)
+        self.lease(paths, id, None, false, false)
     }
 
-    fn lease(&self, paths: &Paths, id: &str, layers: Option<StrList<'_>>) -> io::Result<PathBuf> {
+    fn lease(&self, paths: &Paths, id: &str, layers: Option<StrList<'_>>, writable: bool, volatile: bool) -> io::Result<PathBuf> {
         container::valid_id(id)?;
         let mut state = self.0.borrow_mut();
         if state.entries.get(id).is_some_and(|root| root.remove) {
@@ -75,8 +84,14 @@ impl Roots {
         if let Some(layers) = layers.filter(|_| !mounted) {
             // Do not count a failed mount as a lease. An existing upper-only
             // reader, if any, keeps its own lease unchanged.
-            container::mount_rootfs(paths, id, layers)?;
+            container::mount_rootfs_opts(paths, id, layers, writable, volatile)?;
             lowers = Some(layers.iter().filter_map(|d| super::layers::hex(d).ok().map(str::to_owned)).collect());
+        } else if mounted && writable && layers.is_some() {
+            // An idle or shared overlay mounted earlier: refuse a writable
+            // lease on it once its storage has gone read-only, without
+            // counting the lease.
+            let base = paths.containers.join(id);
+            container::ensure_writable_rootfs(&base, &base.join("rootfs"))?;
         }
         if layers.is_none() {
             // A created container may be diffed or committed before its first
@@ -124,6 +139,12 @@ impl Roots {
         root.remove = true;
         if root.users == 0 && root.retired.is_none() { state.workers.enqueue(id); }
         state.events.push((id.to_owned(), true));
+    }
+
+    /// Whether container `id`'s overlay root is mounted (a start, a copy,
+    /// or an idle root kept for the next one).
+    pub fn mounted(&self, id: &str) -> bool {
+        self.0.borrow().entries.get(id).is_some_and(|root| root.mounted)
     }
 
     pub fn removing(&self, id: &str) -> bool {

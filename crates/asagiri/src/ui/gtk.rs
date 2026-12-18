@@ -6,7 +6,9 @@
 //! The window keeps the desktop's own title bar, as on Windows. Closing it
 //! quits the window only, unless Settings → Appearance → Close the window to
 //! the tray is on and the tray is up (issue #405): then it hides behind the
-//! tray instead. Either way the engine is a system service and keeps running.
+//! tray instead (and, with Settings → Appearance → Closing the window →
+//! Close, lets go of its WebKit view too so WebKit's helper processes end).
+//! Either way the engine is a system service and keeps running.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -17,7 +19,10 @@ use gtk::gdk_pixbuf::{Pixbuf, PixbufLoader};
 use gtk::glib;
 use gtk::prelude::*;
 use javascriptcore::ValueExt;
-use webkit2gtk::{SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt};
+use webkit2gtk::{
+    NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript,
+    UserScriptInjectionTime, WebView, WebViewExt,
+};
 
 use super::{Cmd, PAGE, engine, prefs};
 
@@ -25,6 +30,14 @@ thread_local! {
     /// The page and its window. Only ever touched on GTK's main thread.
     static WEBVIEW: RefCell<Option<WebView>> = const { RefCell::new(None) };
     static WINDOW: RefCell<Option<gtk::Window>> = const { RefCell::new(None) };
+    /// The host just started loading the page: the one navigation let through.
+    static HOST_LOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Where a page made again (after the window let go of its own) sends
+    /// its messages.
+    static PAGE_TX: RefCell<Option<mpsc::Sender<Cmd>>> = const { RefCell::new(None) };
+    /// Scripts for a page made again, kept until it says `ready`: the tray
+    /// menu's container items show the window and send at once.
+    static QUEUED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
 /// The engine thread's channel, kept so the tray setting can start or stop
@@ -52,6 +65,7 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
     // the window then hides it instead of quitting (issue #405). Windows
     // and macOS always have their tray; Linux only gets one on opt-in.
     super::tray::set_active(super::prefs()["closeToTray"] == true, &tx, ICON_PNG);
+    PAGE_TX.with(|t| *t.borrow_mut() = Some(tx.clone()));
 
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title(crate::flavor::APP.get());
@@ -68,13 +82,48 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
     window.set_size_request(760, 480);
     window.set_position(gtk::WindowPosition::Center);
 
+    let webview = make_webview(tx.clone(), autostart, view);
+    window.add(&webview);
+    // Before set_appearance, which gives it its background.
+    WEBVIEW.with(|v| *v.borrow_mut() = Some(webview));
+
+    set_appearance(prefs()["theme"].as_str().unwrap_or("system"));
+    let quit_tx = tx;
+    window.connect_delete_event(move |window, _| {
+        // Close to the tray, when the setting is on and the tray is up: the
+        // window hides and the engine thread carries on. Otherwise closing
+        // quits, as it always has.
+        if super::tray::active() && super::prefs()["closeToTray"] == true {
+            window.hide();
+            release_page(window);
+            return glib::Propagation::Stop;
+        }
+        let _ = quit_tx.send(Cmd::Quit);
+        gtk::main_quit();
+        glib::Propagation::Proceed
+    });
+    window.show_all();
+    WINDOW.with(|v| *v.borrow_mut() = Some(window));
+    gtk::main();
+    let _ = engine.join();
+    Ok(())
+}
+
+/// The page, in a new WebKitGTK view.
+fn make_webview(tx: mpsc::Sender<Cmd>, autostart: bool, view: Option<String>) -> WebView {
     let content = UserContentManager::new();
     content.add_script(&UserScript::new(SHIM, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
     content.register_script_message_handler("asagiri");
-    let page_tx = tx.clone();
     content.connect_script_message_received(Some("asagiri"), move |_, message| {
         if let Some(text) = message.js_value().map(|v| v.to_str()) {
-            super::handle(&text, &page_tx, autostart, view.as_deref());
+            let text = text.to_string();
+            // A page made again has loaded: what was sent meanwhile goes in now.
+            if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|m| m["cmd"] == "ready") {
+                for js in QUEUED.with(|q| q.borrow_mut().take()).unwrap_or_default() {
+                    eval(js);
+                }
+            }
+            super::handle(&text, &tx, autostart, view.as_deref());
         }
     });
     let webview = WebView::with_user_content_manager(&content);
@@ -88,30 +137,48 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
         whole_frames(&settings);
         settings.set_enable_write_console_messages_to_stdout(cfg!(debug_assertions));
     }
-    webview.load_html(&super::assemble::page(PAGE, super::prefs()["lang"].as_str()), None);
-    window.add(&webview);
-    // Before set_appearance, which gives it its background.
-    WEBVIEW.with(|v| *v.borrow_mut() = Some(webview));
-
-    set_appearance(prefs()["theme"].as_str().unwrap_or("system"));
-    let quit_tx = tx;
-    window.connect_delete_event(move |window, _| {
-        // Close to the tray, when the setting is on and the tray is up: the
-        // window hides and the engine thread carries on. Otherwise closing
-        // quits, as it always has.
-        if super::tray::active() && super::prefs()["closeToTray"] == true {
-            window.hide();
-            return glib::Propagation::Stop;
-        }
-        let _ = quit_tx.send(Cmd::Quit);
-        gtk::main_quit();
-        glib::Propagation::Proceed
+    let dark = match prefs()["theme"].as_str().unwrap_or("system") {
+        "dark" => true,
+        "light" => false,
+        _ => desktop_dark(),
+    };
+    webview.set_background_color(&page_background(dark));
+    // Only the page itself loads; a link, a dropped file or a script sending
+    // the window elsewhere is ignored, and nothing opens a new window, as on
+    // the Mac and Windows. Responses keep WebKit's own handling.
+    webview.connect_decide_policy(|_, decision, kind| {
+        let allow = match kind {
+            PolicyDecisionType::NavigationAction => {
+                let url = decision.downcast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action()).and_then(|a| a.request()).and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+                super::may_navigate(HOST_LOAD.with(|h| h.replace(false)), true, &url)
+            }
+            PolicyDecisionType::NewWindowAction => false,
+            _ => return false,
+        };
+        if allow { decision.use_() } else { decision.ignore() }
+        true
     });
-    window.show_all();
-    WINDOW.with(|v| *v.borrow_mut() = Some(window));
-    gtk::main();
-    let _ = engine.join();
-    Ok(())
+    HOST_LOAD.with(|h| h.set(true));
+    webview.load_html(&super::assemble::page(PAGE, super::prefs()["lang"].as_str()), None);
+    webview
+}
+
+/// The window closed with Settings → Closing the window → Close while the tray
+/// is up: it lets go of its WebKitGTK view, freeing `WebKitWebProcess` and
+/// `WebKitNetworkProcess`. The tray and the engine thread stay; [`show`] makes
+/// the page again.
+fn release_page(window: &gtk::Window) {
+    if prefs()["closeButton"] != "close" {
+        return;
+    }
+    let Some(webview) = WEBVIEW.with(|v| v.borrow_mut().take()) else { return };
+    QUEUED.with(|q| *q.borrow_mut() = None);
+    window.remove(&webview);
+    // SAFETY: `webview` was just removed from `window` and taken out of
+    // `WEBVIEW`, so nothing queries it after `gtk_widget_destroy`.
+    unsafe { webview.destroy() };
+    drop(webview);
+    super::page_gone();
 }
 
 /// Turns off WebKit's `PropagateDamagingInformation`. With it on and no GPU
@@ -213,6 +280,14 @@ pub(super) fn relang() {}
 
 pub(super) fn eval(js: String) {
     glib::MainContext::default().invoke(move || {
+        let js = QUEUED.with(|q| match q.borrow_mut().as_mut() {
+            Some(queued) => {
+                queued.push(js);
+                None
+            }
+            None => Some(js),
+        });
+        let Some(js) = js else { return };
         WEBVIEW.with(|v| {
             if let Some(webview) = v.borrow().as_ref() {
                 webview.evaluate_javascript(&js, None, None, None::<&gtk::gio::Cancellable>, |_| {});
@@ -222,12 +297,22 @@ pub(super) fn eval(js: String) {
 }
 
 /// Shows the window again (the tray's Open Asagiri, or a tray click), from any
-/// thread. On Wayland the host may need an activation token to raise it;
-/// ksni hands one to the tray's click, but GTK takes the window as it is.
+/// thread, making the page again if closing the window let go of it. On
+/// Wayland the host may need an activation token to raise it; ksni hands one
+/// to the tray's click, but GTK takes the window as it is.
 pub(super) fn show() {
     glib::MainContext::default().invoke(|| {
         WINDOW.with(|v| {
             if let Some(window) = v.borrow().as_ref() {
+                if WEBVIEW.with(|w| w.borrow().is_none())
+                    && let Some(tx) = PAGE_TX.with(|t| t.borrow().clone())
+                {
+                    let webview = make_webview(tx, false, None);
+                    QUEUED.with(|q| *q.borrow_mut() = Some(Vec::new()));
+                    window.add(&webview);
+                    webview.show();
+                    WEBVIEW.with(|w| *w.borrow_mut() = Some(webview));
+                }
                 window.show();
                 window.present();
             }
@@ -235,35 +320,33 @@ pub(super) fn show() {
     });
 }
 
-/// Restore a hidden dashboard when its tray icon disappears.
+/// Restore a hidden dashboard (or one that let go of its page) when its tray
+/// icon disappears, so there is never neither a window nor a tray icon.
 pub(super) fn tray_disconnected() {
     glib::idle_add_once(|| {
-        WINDOW.with(|v| {
-            if let Some(window) = v.borrow().as_ref() {
-                if !window.is_visible() && !super::tray::active() {
-                    window.show();
-                    window.present();
-                }
-            }
-        });
+        let hidden = WINDOW.with(|v| v.borrow().as_ref().is_some_and(|w| !w.is_visible()));
+        if (hidden || WEBVIEW.with(|w| w.borrow().is_none())) && !super::tray::active() {
+            show();
+        }
     });
 }
 
-/// Closes the window, from any thread.
+/// Quits the window and its engine thread, from any thread, whether the
+/// window is shown or hidden behind the tray.
 pub(super) fn quit() {
     glib::MainContext::default().invoke(|| {
-        WINDOW.with(|v| {
-            if let Some(window) = v.borrow().as_ref() {
-                window.close();
+        PAGE_TX.with(|t| {
+            if let Some(tx) = t.borrow().as_ref() {
+                let _ = tx.send(Cmd::Quit);
             }
         });
+        gtk::main_quit();
     });
 }
 
 /// Quits from the tray, from any thread: the engine thread ends on
 /// Cmd::Quit and the GTK loop ends here, whether the window is shown or
-/// hidden behind the tray. Not `quit()`: closing a hidden window is not a
-/// way to ask it to quit.
+/// hidden behind the tray.
 pub(super) fn quit_now(tx: &mpsc::Sender<Cmd>) {
     let _ = tx.send(Cmd::Quit);
     glib::MainContext::default().invoke(gtk::main_quit);

@@ -127,7 +127,46 @@ pub fn start(e: Env) {
 
 /// Delivers one JSON event to the page. Callable from any thread.
 pub fn emit(json: String) {
-    Handle.eval(format!("window.asagiri && asagiri.on({json})"));
+    if !crate::app::accepts_eval() {
+        return;
+    }
+    let key = crate::ui_queue::coalesce_key_for_json(&json);
+    Handle.eval_coalesced(key, format!("window.asagiri && asagiri.on({json})"));
+}
+
+/// Delivers a replaceable state snapshot (`lists`, `vm`, `state`, …) under an
+/// explicit coalescing slot key so stalled UI threads hold at most one copy.
+pub fn emit_coalesced(key: &'static str, json: String) {
+    if !crate::app::accepts_eval() {
+        return;
+    }
+    Handle.eval_coalesced(Some(key), format!("window.asagiri && asagiri.on({json})"));
+}
+
+/// The window let go of its page (app.rs, Ui::close or ProcessFailed): the
+/// terminals, the log and the live figures it followed end with it, as when
+/// Linux's window closes. The page asks for what it needs again when it loads.
+pub fn page_gone() {
+    crate::term::handle("closeall", "", &Value::Null, emit);
+    crate::detail::stop_logs();
+    crate::detail::stop_stats();
+    crate::k8s::stop_logs();
+}
+
+/// The window was hidden to the tray (`SW_HIDE`): pause live log and stats
+/// streams so background pipe/WebView IPC rests at zero until shown again.
+pub fn window_hidden() {
+    crate::detail::pause_streams();
+    crate::k8s::pause_logs();
+}
+
+/// The window was shown again from the tray: refresh lists/state and resume
+/// any paused container or pod log/stats stream.
+pub fn window_shown() {
+    send(Cmd::Refresh);
+    spawn_docker_state(true);
+    crate::detail::resume_streams();
+    crate::k8s::resume_logs();
 }
 
 pub fn notice(kind: &str, text: &str) -> String {
@@ -141,6 +180,70 @@ fn state(name: &str, error: Option<&str>) -> String {
         None => json!({"type": "state", "state": name}),
     }
     .to_string()
+}
+
+/// Terminates Asagiri's dedicated WSL distro (`asagiri`) so `vmmemWSL` releases RAM
+/// when no other WSL distro is running. Never terminates a shared user distro
+/// (e.g. Ubuntu), which would kill unrelated WSL shells.
+fn terminate_asagiri_distro() {
+    if let Some(d) = crate::refuse::terminate_target(distro().as_deref(), crate::setup::ASAGIRI_DISTRO) {
+        crate::serve::log(&format!("engine: terminating WSL distro {d}"));
+        let mut cmd = crate::win::tool("wsl.exe");
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+        if let Err(e) = crate::update::output_within(cmd.args(["--terminate", d]), crate::update::WSL_LIMIT) {
+            crate::serve::log(&format!("engine: wsl --terminate {d} failed: {e}"));
+        }
+    }
+}
+
+/// Emits stopped UI state and updates the tray menu directly without touching WSL.
+/// When `zero_vm` is true (on an explicit Stop transition from `"stopping"`),
+/// also emits a zeroed `vm` panel before `"stopped"` so counters clear immediately.
+fn emit_stopped(zero_vm: bool) {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    *STORAGE_RO_SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if crate::app::is_visible() {
+        if zero_vm {
+            emit_coalesced(
+                "vm",
+                json!({
+                    "type": "vm",
+                    "awake": false,
+                    "target_mib": 0,
+                    "ceiling_mib": 0,
+                    "used_mib": 0,
+                    "running": 0,
+                    "cpus": 0,
+                    "daemon_kib": 0,
+                })
+                .to_string(),
+            );
+        }
+        emit_coalesced("state", state("stopped", None));
+    }
+    Handle.set_menu(Menu { vm: "Stopped".into(), running: Vec::new() });
+}
+
+/// Called after an external `POST /asagiri/wake` (for example `asagiri start` from
+/// the CLI) wakes Asagiri through the named pipe while `asagiri-win` was stopped.
+pub(crate) fn on_external_wake() {
+    std::thread::spawn(|| send_windows_roots(true));
+    std::thread::spawn(send_windows_proxy);
+    std::thread::spawn(crate::update::catch_up_engine);
+    crate::wslconfig::sync_wsl_integration_soon();
+    crate::watch::notify_containers_changed();
+    crate::ports::notify();
+    send(Cmd::Refresh);
+}
+
+/// Called after an external `POST /asagiri/stop` (`asagiri engine stop`) stops the
+/// WSL daemon through the named pipe: marks `asagiri-win` stopped immediately so
+/// subsequent pipe/status checks see the stopped gate without a race, then
+/// tells the engine thread to tear down bridges/relays, terminate Asagiri's
+/// dedicated WSL distro, and update the window and tray (#983).
+pub(crate) fn on_external_stop() {
+    crate::serve::set_stopped(true);
+    send(Cmd::Stop);
 }
 
 fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
@@ -171,7 +274,13 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
         || crate::daemon_start::Intent::Restore.run(ensure_daemon, wake),
         move |result| {
             match result {
-                Ok(()) => queue_builder(&restored_builders),
+                Ok(()) => {
+                    // Before the first pull, not up to a minute after.
+                    std::thread::spawn(|| send_windows_roots(true));
+                    crate::watch::notify_containers_changed();
+                    crate::ports::notify();
+                    queue_builder(&restored_builders);
+                }
                 Err(e) => crate::serve::log(&format!("engine: could not restore the daemon: {e}")),
             }
             send(Cmd::Refresh);
@@ -183,9 +292,13 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
             None
         }
     };
-    // Windows' proxy for the daemon, now and every minute.
+    // Windows' proxy and root certificates for the daemon, now and every
+    // minute.
     std::thread::spawn(|| loop {
-        send_windows_proxy();
+        if !crate::serve::is_stopped() {
+            send_windows_proxy();
+            send_windows_roots(false);
+        }
         std::thread::sleep(Duration::from_secs(60));
     });
     // Keep explicit Start and Stop ordered while WSL readiness waits off the UI command loop.
@@ -208,6 +321,9 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
                     emit(notice("error", "Engine power worker stopped"));
                 }
             }
+            // Stopped on the Windows side (Stop, or `asagiri engine stop`):
+            // nothing may spawn wsl.exe until Start, so no recovery either.
+            Ok(Cmd::Revive) if crate::serve::is_stopped() => emit_stopped(false),
             Ok(Cmd::Revive) => {
                 if let Some(recovery) = &recovery
                     && let Err(e) = recovery.request()
@@ -232,43 +348,67 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
             }
             Ok(Cmd::Pull(name)) => pull(name),
             Ok(Cmd::Run(name, env)) => {
-                // The page shows its spinner until this says how it went.
-                let result = run_image(&name, &env);
-                emit(json!({"type": "ran", "name": name, "error": result.is_err()}).to_string());
-                act(result)
+                std::thread::spawn(move || {
+                    // The page shows its spinner until this says how it went.
+                    let result = run_image(&name, &env);
+                    emit(json!({"type": "ran", "name": name, "error": result.is_err()}).to_string());
+                    act(result);
+                });
             }
-            Ok(Cmd::RemoveImage(name)) => match client::request("DELETE", &format!("/images/{}", path_escape(&name)), None) {
-                Ok(r) if r.ok() => {
-                    // Only untagged when another name still points at it: nothing freed.
-                    let deleted = r.json().as_array().is_some_and(|a| a.iter().any(|v| v.get("Deleted").is_some()));
-                    emit(json!({"type": "removed", "name": name, "deleted": deleted}).to_string());
-                }
-                Ok(r) => emit(notice("error", &r.error())),
-                Err(e) => emit(notice("error", &e.to_string())),
-            },
+            Ok(Cmd::RemoveImage(name)) => {
+                std::thread::spawn(move || {
+                    match client::request("DELETE", &format!("/images/{}", path_escape(&name)), None) {
+                        Ok(r) if r.ok() => {
+                            // Only untagged when another name still points at it: nothing freed.
+                            let deleted = r.json().as_array().is_some_and(|a| a.iter().any(|v| v.get("Deleted").is_some()));
+                            emit(json!({"type": "removed", "name": name, "deleted": deleted}).to_string());
+                        }
+                        Ok(r) => emit(notice("error", &r.error())),
+                        Err(e) => emit(notice("error", &e.to_string())),
+                    }
+                    send(Cmd::Refresh);
+                });
+            }
             Ok(Cmd::Container { action, id }) => {
                 let (method, path) = match action.as_str() {
                     "remove" => ("DELETE", format!("/containers/{id}?force=1&v=1")),
                     a @ ("start" | "stop" | "restart" | "pause" | "unpause") => ("POST", format!("/containers/{id}/{a}")),
                     _ => continue,
                 };
-                let result = expect_done(client::request(method, &path, None));
-                // Refused to start (a port taken): the container's page says why.
-                if let (Err(e), "start") = (&result, action.as_str()) {
-                    emit(json!({"type": "startfailed", "id": id, "error": e.to_string()}).to_string());
-                }
-                act(result);
+                std::thread::spawn(move || {
+                    let result = expect_done(client::request(method, &path, None));
+                    // Refused to start (a port taken): the container's page says why.
+                    if let (Err(e), "start") = (&result, action.as_str()) {
+                        emit(json!({"type": "startfailed", "id": id, "error": e.to_string()}).to_string());
+                    }
+                    act(result);
+                });
             }
-            Ok(Cmd::RemoveVolume(name)) => act(expect_ok(client::request("DELETE", &format!("/volumes/{}", path_escape(&name)), None))),
-            Ok(Cmd::RemoveNetwork(id)) => act(expect_ok(client::request("DELETE", &format!("/networks/{id}"), None))),
-            Ok(Cmd::Ports { id, ports }) => act(set_ports(&id, ports)),
-            Ok(Cmd::Env { id, env }) => act(set_env(&id, env)),
-            Ok(Cmd::About) => about(),
+            Ok(Cmd::RemoveVolume(name)) => {
+                std::thread::spawn(move || act(expect_ok(client::request("DELETE", &format!("/volumes/{}", path_escape(&name)), None))));
+            }
+            Ok(Cmd::RemoveNetwork(id)) => {
+                std::thread::spawn(move || act(expect_ok(client::request("DELETE", &format!("/networks/{id}"), None))));
+            }
+            Ok(Cmd::Ports { id, ports }) => {
+                std::thread::spawn(move || act(set_ports(&id, ports)));
+            }
+            Ok(Cmd::Env { id, env }) => {
+                std::thread::spawn(move || act(set_env(&id, env)));
+            }
+            Ok(Cmd::About) => {
+                std::thread::spawn(about);
+            }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
-                vm_panel();
-                if LISTED.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= LIST_EVERY {
-                    refresh();
+                if crate::app::is_visible() {
+                    emit_docker_state_if_changed();
+                }
+                if !crate::serve::is_stopped() {
+                    vm_panel();
+                    if crate::app::is_visible() && LISTED.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= LIST_EVERY {
+                        refresh();
+                    }
                 }
             }
         }
@@ -281,48 +421,76 @@ fn power_commands(actions: Receiver<PowerCommand>, builders: Option<crate::daemo
     for action in actions {
         match action {
             PowerCommand::Start => {
+                // Only Start ends a Stop on the Windows side.
+                crate::serve::set_stopped(false);
                 emit(state("booting", None));
                 match crate::daemon_start::Intent::Start.run(ensure_daemon, wake) {
                     Ok(()) => {
+                        // Before the first pull, not up to a minute after.
+                        std::thread::spawn(|| send_windows_roots(true));
+                        std::thread::spawn(send_windows_proxy);
                         queue_builder(&builders);
+                        crate::watch::notify_containers_changed();
+                        crate::ports::notify();
                         send(Cmd::Refresh);
                     }
                     Err(e) => emit(state("stopped", Some(&e.to_string()))),
                 }
             }
             // Stop means off: every container stopped, the engine off until
-            // Start (nothing wakes it meanwhile), and this window's shares closed.
+            // Start (nothing wakes it meanwhile), this window's shares closed,
+            // and Asagiri's dedicated WSL distro terminated so vmmemWSL frees RAM.
             PowerCommand::Stop => {
                 emit(state("stopping", None));
                 sharing::close_all();
-                let stopped = match expect_ok(client::request("POST", "/asagiri/stop", None)) {
-                    // An engine older than Stop: its sleep.
-                    Err(e) if e.to_string().contains("404") => expect_ok(client::request("POST", "/asagiri/sleep", None)),
-                    r => r,
-                };
-                if let Err(e) = stopped {
-                    emit(notice("error", &e.to_string()));
+                // `asagiri engine stop` through the pipe has stopped the engine already.
+                if !crate::serve::is_stopped() {
+                    let stopped = match expect_ok(client::request("POST", "/asagiri/stop", None)) {
+                        // An engine older than Stop: its sleep.
+                        Err(e) if e.to_string().contains("404") => expect_ok(client::request("POST", "/asagiri/sleep", None)),
+                        r => r,
+                    };
+                    if let Err(e) = stopped {
+                        emit(notice("error", &e.to_string()));
+                    }
                 }
-                send(Cmd::Refresh);
+                crate::serve::set_stopped(true);
+                crate::serve::stop_bridge();
+                crate::relay::stop();
+                crate::ports::notify();
+                crate::watch::notify_containers_changed();
+                terminate_asagiri_distro();
+                emit_stopped(true);
             }
         }
     }
 }
 
-/// Follows the daemon's event stream on its own thread; each event asks
-/// the engine for a refresh. Reconnects when the daemon comes back.
+/// Whether an engine `/events` line can alter container, image, volume or
+/// network state (`exec_*` lifecycle events never do).
+fn event_changes_state(ev: &serde_json::Value) -> bool {
+    !ev["Action"].as_str().is_some_and(|a| a.starts_with("exec_"))
+}
+
+/// Follows the daemon's event stream on its own thread; each state-changing
+/// event asks the engine for a refresh. Reconnects when the daemon comes back.
 fn watch(tx: Sender<Cmd>) {
     let _ = std::thread::Builder::new().name("asa-ui-events".into()).spawn(move || loop {
-        if client::alive_quick() {
+        if !crate::serve::is_stopped() && client::alive_quick() {
             if tx.send(Cmd::Refresh).is_err() {
                 return;
             }
             // A Kubernetes node already running gets its kubectl context.
             crate::k8s::sync_soon();
             crate::watch::notify_containers_changed();
+            crate::ports::notify();
             crate::wslconfig::sync_wsl_integration_soon();
-            let _ = client::events(|_| {
+            let _ = client::events(|ev| {
+                if !event_changes_state(&ev) {
+                    return true;
+                }
                 crate::watch::notify_containers_changed();
+                crate::ports::notify();
                 tx.send(Cmd::Refresh).is_ok()
             });
         }
@@ -368,9 +536,28 @@ fn wake() -> io::Result<()> {
 pub(crate) fn ensure_daemon() -> io::Result<()> {
     static STARTING: Mutex<()> = Mutex::new(());
     crate::daemon_start::ensure(&STARTING, client::alive, start_daemon)?;
+    crate::relay::ensure_started();
     std::thread::spawn(crate::update::catch_up_engine);
     crate::wslconfig::sync_wsl_integration_soon();
     Ok(())
+}
+
+/// Checks `/proc/mounts` inside `distro` for a read-only `/` or `/var/lib/asagiri`
+/// (`ro` or ext4 `emergency_ro`, #768) and formats recovery steps naming the
+/// configured `ext4.vhdx` path.
+pub(crate) fn probe_wsl_readonly(distro: Option<&str>) -> Option<String> {
+    let mut cmd = crate::win::tool("wsl.exe");
+    if let Some(d) = distro {
+        cmd.args(["-d", d]);
+    }
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let out = crate::update::output_within(cmd.args(["-u", "root", "-e", "cat", "/proc/mounts"]), Duration::from_secs(10)).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = crate::wslsync::wsl_text(&out.stdout);
+    let kind = crate::wslsync::parse_wsl_readonly_mounts(&text)?;
+    Some(crate::wslsync::wsl_readonly_message(kind, Some(&crate::storage::current_vhdx())))
 }
 
 /// Called with the startup guard held, after checking that the daemon is
@@ -399,6 +586,7 @@ fn start_daemon() -> io::Result<()> {
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     // Each killed after WSL_LIMIT: a wsl.exe right after Windows wakes can hang.
     let mut started = crate::update::output_within(cmd.args(["-u", "root", "--", "systemctl", "start", "asagiri"]), crate::update::WSL_LIMIT);
+    let mut fatal_exit = false;
     if !started.as_ref().is_ok_and(|o| o.status.success()) {
         let mut cmd = crate::win::tool("wsl.exe");
         if let Some(d) = &distro {
@@ -406,9 +594,16 @@ fn start_daemon() -> io::Result<()> {
         }
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
         started = crate::update::output_within(cmd.args(["-u", "root", "--", "/usr/local/bin/asagiri-start"]), crate::update::WSL_LIMIT);
+        // asagiri-start exits 2 when the daemon exited as it started: no answer is coming.
+        fatal_exit = started.as_ref().is_ok_and(|o| o.status.code() == Some(2));
     }
-    if client::wait_for_ready(Duration::from_secs(30)) {
+    let wait = if fatal_exit { Duration::from_millis(200) } else { Duration::from_secs(30) };
+    if client::wait_for_ready(wait) {
         return Ok(());
+    }
+    if let Some(ro_msg) = probe_wsl_readonly(distro.as_deref()) {
+        crate::serve::log(&format!("engine: {ro_msg}"));
+        return Err(io::Error::other(ro_msg));
     }
     let detail = match started {
         Err(error) => error.to_string(),
@@ -434,9 +629,34 @@ fn queue_builder(builders: &Option<crate::daemon_start::Recovery>) {
     }
 }
 
-/// Sends the page every list, from the daemon.
+/// Sends the page every list, from the daemon (or updates only the tray's
+/// running-container list when the window is hidden).
 fn refresh() {
     *LISTED.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+    if crate::serve::is_stopped() {
+        emit_stopped(false);
+        return;
+    }
+    if !crate::app::is_visible() {
+        match client::get_quick("/containers/json") {
+            Ok(containers) => {
+                *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = containers
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|c| {
+                        (
+                            c["Id"].as_str().unwrap_or("").to_owned(),
+                            c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned(),
+                        )
+                    })
+                    .collect();
+                vm_panel();
+            }
+            Err(e) => no_answer(&e),
+        }
+        return;
+    }
     let lists = (|| -> io::Result<Value> {
         // Quick: a refresh never holds the engine thread behind a start.
         let containers = client::get_quick("/containers/json?all=1")?;
@@ -464,37 +684,55 @@ fn refresh() {
                 .filter(|c| c["State"] == "running")
                 .map(|c| (c["Id"].as_str().unwrap_or("").to_owned(), c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned()))
                 .collect();
-            emit(v.to_string());
+            emit_coalesced("lists", v.to_string());
             vm_panel();
         }
         Err(e) => no_answer(&e),
     }
 }
 
+static STORAGE_RO_SHOWN: Mutex<Option<String>> = Mutex::new(None);
+
 /// The sidebar's engine panel and the tray menu's state.
 fn vm_panel() {
+    if crate::serve::is_stopped() {
+        return;
+    }
     match client::get_quick("/info") {
         Ok(info) => {
             // A Linux host has no VM to put to sleep: it is always awake.
             let awake = info["AsagiriVmAwake"].as_bool().unwrap_or(true);
-            let mib = |k: &str| info[k].as_u64().unwrap_or(0) >> 20;
-            let target = if info["AsagiriMemoryTarget"].is_null() { info["MemTotal"].as_u64().unwrap_or(0) >> 20 } else { mib("AsagiriMemoryTarget") };
-            let ceiling = if info["AsagiriMemoryCeiling"].is_null() { info["MemTotal"].as_u64().unwrap_or(0) >> 20 } else { mib("AsagiriMemoryCeiling") };
-            emit(json!({
-                "type": "vm", "awake": awake, "target_mib": target, "ceiling_mib": ceiling,
-                // Missing from an engine older than the field: 0, not NaN on the page.
-                "used_mib": mib("AsagiriMemoryUsed"),
-                "running": info["ContainersRunning"], "cpus": info["NCPU"],
-                "warnings": info["Warnings"],
-                "daemon_kib": info["AsagiriAgentMemory"].as_u64().unwrap_or(0) >> 10,
-            })
-            .to_string());
             // Stopped (Stop in the window): off until Start, unlike asleep.
             let stopped = info["AsagiriStopped"] == true;
-            let awake = awake && !stopped;
-            emit(state(if awake { "running" } else if stopped { "stopped" } else { "asleep" }, None));
+            let running_vm = awake && !stopped;
+            if crate::app::is_visible() {
+                let mib = |k: &str| info[k].as_u64().unwrap_or(0) >> 20;
+                let target = if info["AsagiriMemoryTarget"].is_null() { info["MemTotal"].as_u64().unwrap_or(0) >> 20 } else { mib("AsagiriMemoryTarget") };
+                let ceiling = if info["AsagiriMemoryCeiling"].is_null() { info["MemTotal"].as_u64().unwrap_or(0) >> 20 } else { mib("AsagiriMemoryCeiling") };
+                emit_coalesced(
+                    "vm",
+                    json!({
+                        "type": "vm", "awake": awake, "target_mib": target, "ceiling_mib": ceiling,
+                        // Missing from an engine older than the field: 0, not NaN on the page.
+                        "used_mib": mib("AsagiriMemoryUsed"),
+                        "running": info["ContainersRunning"], "cpus": info["NCPU"],
+                        "warnings": info["Warnings"],
+                        "daemon_kib": info["AsagiriAgentMemory"].as_u64().unwrap_or(0) >> 10,
+                    })
+                    .to_string(),
+                );
+                emit_coalesced("state", state(if running_vm { "running" } else if stopped { "stopped" } else { "asleep" }, None));
+                let ro = info["AsagiriStorageReadOnly"].as_str().map(str::to_owned);
+                let mut shown = STORAGE_RO_SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+                if ro.as_deref() != shown.as_deref() {
+                    if let Some(ref msg) = ro {
+                        emit(notice("error", msg));
+                    }
+                    *shown = ro;
+                }
+            }
             let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            Handle.set_menu(Menu { vm: if awake { "Running" } else if stopped { "Stopped" } else { "Asleep" }.into(), running });
+            Handle.set_menu(Menu { vm: if running_vm { "Running" } else if stopped { "Stopped" } else { "Asleep" }.into(), running });
         }
         Err(e) => no_answer(&e),
     }
@@ -509,11 +747,14 @@ fn no_answer(e: &io::Error) {
     match unanswered(e.kind(), SHOWN.load(Ordering::SeqCst)) {
         Some("stopped") => {
             RUNNING.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            *STORAGE_RO_SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = None;
             Handle.set_menu(Menu { vm: "Not running".into(), running: Vec::new() });
-            emit(state("stopped", None));
+            if crate::app::is_visible() {
+                emit_coalesced("state", state("stopped", None));
+            }
         }
-        Some(s) => emit(state(s, None)),
-        None => {}
+        Some(s) if crate::app::is_visible() => emit_coalesced("state", state(s, None)),
+        Some(_) | None => {}
     }
 }
 
@@ -726,6 +967,7 @@ fn host_ports(info: &Value, with_inner: bool) -> Vec<String> {
 
 fn set_ports(id: &str, ports: Value) -> io::Result<()> {
     expect_ok(client::request("POST", &format!("/asagiri/containers/{id}/ports"), Some(&json!({"ports": ports}))))?;
+    crate::ports::sync_now();
     let now = host_ports(&client::get(&format!("/containers/{id}/json"))?, true);
     emit(notice("ok", &if now.is_empty() { tr("Ports removed") } else { trf("Ports saved: {ports}", &[("ports", &now.join(", "))]) }));
     Ok(())
@@ -780,27 +1022,151 @@ fn about() {
     );
 }
 
-/// The status bar's left side: this build, and which engine `docker` talks
-/// to by default, as `docker context show` says (it knows DOCKER_CONTEXT,
-/// DOCKER_HOST and wherever Docker Desktop keeps the CLI config).
-fn status_event() -> String {
-    // `context show` can return a name whose metadata was removed.
-    let selected = docker(&["context", "show"])
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|c| !c.is_empty());
-    let endpoint = selected.as_deref().and_then(|name| {
-        docker(&["context", "inspect", "--format", "{{.Endpoints.docker.Host}}", "--", name]).ok()
-    });
-    let context = selected.filter(|_| endpoint.as_ref().is_some_and(|s| !s.trim().is_empty()));
-    let custom_endpoint = context.as_deref() == Some(crate::flavor::CONTEXT.get())
-        && !crate::docker_context::uses_pipe(endpoint.as_deref().unwrap_or_default(), &crate::client::pipe());
-    let context_override = ["DOCKER_CONTEXT", "DOCKER_HOST"]
+fn npipe_host(pipe: &str) -> String {
+    crate::dockerctx::npipe_host(pipe)
+}
+
+fn context_meta(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    crate::dockerctx::context_meta(dir, name)
+}
+
+/// The status bar's left side and Settings → Network's Docker socket row:
+/// this build, which engine plain `docker` uses (read as the docker CLI
+/// picks it, from its environment and config.json, without running it),
+/// and who has `\\.\pipe\docker_engine`.
+fn docker_state() -> (String, String) {
+    let endpoint = crate::serve::docker_engine_endpoint();
+    let pipe = crate::client::pipe();
+    let ours = npipe_host(&pipe);
+    let ctx = crate::flavor::CONTEXT.get();
+    let cli = crate::dockerctx::current_cli(ctx, &[&ours], &endpoint);
+    let mut status = crate::dockerctx::status_event(env!("CARGO_PKG_VERSION"), false, crate::flavor::APP.get(), ctx, &cli);
+    // The context's endpoint, from its metadata; None when that was removed.
+    let host_of = |name: &str| {
+        let dir = crate::dockerctx::docker_dir()?;
+        let meta = crate::dockerctx::read_json(&context_meta(&dir, name).join("meta.json")).ok()?;
+        meta["Endpoints"]["docker"]["Host"].as_str().map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned)
+    };
+    // `currentContext` can name a context whose metadata was removed.
+    if cli.context != "default" && host_of(&cli.context).is_none() {
+        status["context"] = Value::Null;
+    }
+    // Asagiri's own context pointed somewhere else than its pipe.
+    status["customEndpoint"] = json!(cli.context == ctx && host_of(ctx).is_some_and(|h| !crate::docker_context::uses_pipe(&h, &pipe)));
+    // Either variable makes switching docker's context ineffective.
+    status["contextOverride"] = json!(["DOCKER_CONTEXT", "DOCKER_HOST"]
         .into_iter()
         .filter(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
         .collect::<Vec<_>>()
-        .join(", ");
-    json!({"type": "status", "version": env!("CARGO_PKG_VERSION"), "share": true, "app": "Asagiri", "ours": crate::flavor::CONTEXT.get(), "context": context, "contextOverride": context_override, "customEndpoint": custom_endpoint}).to_string()
+        .join(", "));
+    let sock = crate::dockerctx::sock_event(crate::serve::DOCKER_ENGINE, &endpoint, &ours, false).to_string();
+    (status.to_string(), sock)
+}
+
+static LAST_DOCKER_STATE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+
+fn emit_docker_state() {
+    let (status, sock) = docker_state();
+    *LAST_DOCKER_STATE.lock().unwrap_or_else(PoisonError::into_inner) = (status.clone(), sock.clone());
+    emit_coalesced("status", status);
+    emit_coalesced("dockersock", sock);
+}
+
+fn emit_docker_state_if_changed() {
+    let (status, sock) = docker_state();
+    let (send_status, send_sock) = {
+        let mut last = LAST_DOCKER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let ss = if last.0 != status { last.0 = status.clone(); true } else { false };
+        let sd = if last.1 != sock { last.1 = sock.clone(); true } else { false };
+        (ss, sd)
+    };
+    if send_status {
+        emit_coalesced("status", status);
+    }
+    if send_sock {
+        emit_coalesced("dockersock", sock);
+    }
+}
+
+/// Single-flight background query for `docker_state()` so `focus` -> `"dockersock"`
+/// never runs process/filesystem scans on the Win32 UI thread or piles up threads.
+fn spawn_docker_state(force: bool) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static RERUN: AtomicBool = AtomicBool::new(false);
+    static FORCE: AtomicBool = AtomicBool::new(false);
+
+    if force {
+        FORCE.store(true, Ordering::Release);
+    }
+    if BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        RERUN.store(true, Ordering::Release);
+        return;
+    }
+    let _ = std::thread::Builder::new().name("asagiri-dockersock".into()).spawn(|| {
+        struct Guard<'a>(&'a AtomicBool);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard(&BUSY);
+        loop {
+            RERUN.store(false, Ordering::Release);
+            if FORCE.swap(false, Ordering::AcqRel) {
+                emit_docker_state();
+            } else {
+                emit_docker_state_if_changed();
+            }
+            if !RERUN.swap(false, Ordering::AcqRel) {
+                break;
+            }
+        }
+    });
+}
+
+/// Ensures Asagiri's `cliPluginsExtraDirs` and `asagiri` context in
+/// `%USERPROFILE%\.docker`, repairing `config.json` if another engine's
+/// uninstaller (such as Docker Desktop's) removed it (#984).
+pub fn heal_docker_config(pipe: &str) {
+    let bin_dir = crate::setup::dir().join("bin");
+    let _ = crate::dockerctx::ensure_windows_forge_exe(&bin_dir, &bin_dir.join("asagiri.exe"));
+    let Some(dir) = crate::dockerctx::docker_dir() else { return };
+    let exe = std::env::current_exe().ok();
+    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let plugins = crate::dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+    let desktop = std::env::var_os("ProgramFiles").is_some_and(|p| std::path::Path::new(&p).join(r"Docker\Docker\Docker Desktop.exe").is_file());
+    let host = npipe_host(pipe);
+    match crate::dockerctx::repair_windows_config(
+        &dir,
+        crate::dockerctx::WindowsRepairOpts {
+            ours: crate::flavor::CONTEXT.get(),
+            description: "Asagiri (WSL2)",
+            host: &host,
+            plugins_dir: plugins.as_deref(),
+            force_context_write: false,
+            set_current_if_empty: false,
+            force_use: false,
+            desktop_installed: desktop,
+        },
+    ) {
+        Ok(r) if r.context_written || r.plugins_added || r.current_context_set => {
+            crate::serve::log(&format!(
+                "docker config self-healed (context={}, plugins={}, current={})",
+                r.context_written, r.plugins_added, r.current_context_set
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => crate::serve::log(&format!("docker config: could not self-heal ({e})")),
+    }
+}
+
+/// Ensures the `asagiri` context exists and is plain `docker`'s current context,
+/// keeping logins, credential helpers and plugin folders untouched (#369).
+/// Through Docker's own CLI, as the window's switch: an existing context
+/// keeps its endpoint (docker_context.rs).
+pub fn use_asagiri_context() -> io::Result<()> {
+    let ours = crate::flavor::CONTEXT.get();
+    crate::docker_context::select(ours, ours, &npipe_host(&crate::client::pipe()), |args| docker_command(args, true))
 }
 
 /// The docker CLI on Asagiri's context, without a console window, for Compose
@@ -818,10 +1184,6 @@ fn compose_store() -> Option<std::path::PathBuf> {
 }
 
 /// Runs the docker CLI without a console window: its output, or why it failed.
-fn docker(args: &[&str]) -> io::Result<String> {
-    docker_command(args, false)
-}
-
 fn docker_command(args: &[&str], selecting: bool) -> io::Result<String> {
     let mut cmd = crate::win::tool(&crate::detail::docker_cli());
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
@@ -872,11 +1234,12 @@ fn build_with() {
     }
 }
 
-/// Which engine plain `docker` uses: Asagiri, or back to the one before.
+/// Which engine plain `docker` uses: Asagiri (made first if missing), "default",
+/// or another context that exists, keeping logins and plugin folders.
 fn use_context(name: &str) {
     let host = format!("npipe://{}", crate::client::pipe().replace('\\', "/"));
     let result = crate::docker_context::select(name, crate::flavor::CONTEXT.get(), &host, |args| docker_command(args, true));
-    emit(status_event());
+    emit_docker_state();
     emit(json!({"type": "usedcontext", "name": name, "error": result.as_ref().err().map(|e| e.to_string())}).to_string());
 }
 
@@ -910,9 +1273,12 @@ fn domains(on: bool) {
     });
 }
 
-/// Puts `text` on the clipboard, by clip.exe: the page's own clipboard
-/// needs a gesture the WebView doesn't always see.
+/// Puts `text` on the clipboard natively (`CF_UNICODETEXT`), falling back to
+/// `clip.exe` only if another program holds the clipboard open across retries.
 pub(crate) fn clipboard(text: &str) -> io::Result<()> {
+    if win32_set_clipboard(text) {
+        return Ok(());
+    }
     use std::io::Write;
     let mut cmd = crate::win::tool("clip.exe");
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
@@ -920,6 +1286,62 @@ pub(crate) fn clipboard(text: &str) -> io::Result<()> {
     child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?.write_all(text.as_bytes())?;
     let status = child.wait()?;
     if status.success() { Ok(()) } else { Err(io::Error::other("clip.exe failed")) }
+}
+
+fn win32_set_clipboard(text: &str) -> bool {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let bytes = wide.len().saturating_mul(std::mem::size_of::<u16>());
+    // SAFETY: standard Win32 clipboard sequence; GlobalAlloc memory transfers
+    // ownership to the OS iff SetClipboardData succeeds, otherwise GlobalFree runs.
+    unsafe {
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(0) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !opened {
+            return false;
+        }
+        if EmptyClipboard() == 0 {
+            CloseClipboard();
+            return false;
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if hmem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let dst = GlobalLock(hmem) as *mut u16;
+        if dst.is_null() {
+            GlobalFree(hmem);
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+        GlobalUnlock(hmem);
+        let ok = SetClipboardData(CF_UNICODETEXT, hmem as isize) != 0;
+        if !ok {
+            GlobalFree(hmem);
+        }
+        CloseClipboard();
+        ok
+    }
+}
+
+fn spawn_clipboard_copy(text: String) {
+    let _ = std::thread::Builder::new().name("asagiri-copy".into()).spawn(move || {
+        if clipboard(&text).is_err() {
+            emit(notice("error", &tr("Couldn't copy to the clipboard")));
+        }
+    });
 }
 
 /// Asagiri opening for the first time on this account: no settings were saved
@@ -943,9 +1365,9 @@ fn prefs_path() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Asagiri").join("ui.json"))
 }
 
-/// The settings, with the defaults for what the person hasn't picked: Asagiri
-/// starts dark until Settings → Appearance says otherwise.
-pub fn prefs() -> Value {
+/// Fast UI settings read (`lang`, `theme`, `closeButton`, `stopOnQuit`) without
+/// querying `watch::is_enabled` or the login registry key.
+pub fn prefs_fast() -> Value {
     fresh();
     let mut p: Value = prefs_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
     if !p.is_object() {
@@ -954,14 +1376,40 @@ pub fn prefs() -> Value {
     if p.get("theme").is_none() {
         p["theme"] = "dark".into();
     }
-    p["watchBindMounts"] = json!(crate::watch::is_enabled());
+    if p.get("stopOnQuit").is_none() {
+        p["stopOnQuit"] = false.into();
+    }
     p
+}
+
+/// The settings, with the defaults for what the person hasn't picked: Asagiri
+/// starts dark until Settings → Appearance says otherwise.
+pub fn prefs() -> Value {
+    let mut p = prefs_fast();
+    p["watchBindMounts"] = json!(crate::watch::is_enabled());
+    if p.get("startAtLogin").is_none() {
+        p["startAtLogin"] = crate::setup::start_at_login().into();
+    }
+    p
+}
+
+/// Stops running containers and terminates Asagiri's WSL distro when quitting
+/// with "Stop the engine when Asagiri quits" on.
+pub fn stop() {
+    sharing::close_all();
+    let _ = match expect_ok(client::request("POST", "/asagiri/stop", None)) {
+        Err(e) if e.to_string().contains("404") => expect_ok(client::request("POST", "/asagiri/sleep", None)),
+        r => r,
+    };
+    // Only the dedicated `asagiri` distro: a shared user distro picked in
+    // Settings keeps running (refuse::terminate_target).
+    terminate_asagiri_distro();
 }
 
 /// `en` in the window's language (lang.rs), for words sent to the page:
 /// notices, and the setup steps.
 pub fn tr(en: &str) -> String {
-    crate::lang::tr(crate::lang::resolve(prefs()["lang"].as_str()), en)
+    crate::lang::tr(crate::lang::resolve(prefs_fast()["lang"].as_str()), en)
 }
 
 /// [`tr`] with `{name}` placeholders filled, as the page's tr() does.
@@ -974,12 +1422,14 @@ fn set_pref(name: &str, value: Value) {
         let on = value.as_bool().unwrap_or(false);
         if crate::watch::save_enabled(on).is_err() {
             emit(notice("error", &trf("Could not save the setting to {path}", &[("path", &"%LOCALAPPDATA%\\Asagiri\\settings.json")])));
+            emit(json!({"type": "prefs", "prefs": prefs()}).to_string());
             return;
         }
         crate::watch::set_enabled(crate::watch::is_enabled());
+        emit(json!({"type": "prefs", "prefs": prefs()}).to_string());
         return;
     }
-    if !matches!(name, "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "starAsked" | "updateAuto" | "lang" | "langAsked") {
+    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "starAsked" | "updateAuto" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "lang" | "langAsked" | "closeButton" | "startAtLogin" | "stopOnQuit") {
         return;
     }
     let Some(path) = prefs_path() else { return };
@@ -992,27 +1442,19 @@ fn set_pref(name: &str, value: Value) {
     }
 }
 
-/// A page link: only Asagiri's own addresses, as on the Mac.
-fn allowed_url(url: &str) -> bool {
-    if ["https://andrekurait.github.io/asagiri", "https://github.com/AndreKurait", "https://github.com/AndreKurait/asagiri/releases", "https://github.com/AndreKurait/asagiri/blob/main/docs/sharing.md", "https://github.com/anchore/grype"].contains(&url) || url == "https://andrekurait.github.io/asagiri/" || url == "https://learn.microsoft.com/windows/wsl/about" || url == "https://github.com/AndreKurait/asagiri/issues/new" || url == "https://github.com/AndreKurait/asagiri" || url == "https://login.docker.com/activate" || url == "https://github.com/login/device" {
-        return true;
-    }
-    let Some(rest) = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")) else { return false };
-    // The authority is up to the first path/query/fragment. Reject credentials
-    // (user@host, so the real host is after the @) and backslashes (which some
-    // parsers treat as a separator), then take the host before the port.
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') || authority.contains('\\') {
-        return false;
-    }
-    let host = authority.split(':').next().unwrap_or("");
-    host == "localhost" || host.ends_with(".asagiri.localhost") || host.ends_with(".asagiri.local")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{allowed_url, unanswered};
+    use super::unanswered;
+    use crate::weburl::allowed as allowed_url;
     use std::io::ErrorKind;
+
+    #[test]
+    fn roots_are_sent_when_they_change_or_the_engine_is_new() {
+        assert!(super::roots_need_sending(None, "a", false));
+        assert!(!super::roots_need_sending(Some("a"), "a", false));
+        assert!(super::roots_need_sending(Some("a"), "b", false));
+        assert!(super::roots_need_sending(Some("a"), "a", true));
+    }
 
     /// Only a refused or absent engine shows as stopped; a slow answer
     /// keeps what the window shows, or shows booting at first.
@@ -1119,6 +1561,39 @@ mod tests {
         assert!(get_req.starts_with("GET /asagiri/proxy HTTP/1.1\r\n") && get_req.contains("\r\nX-Asagiri-Background: 1\r\n"), "{get_req}");
         assert!(put_req.starts_with("PUT /asagiri/proxy/system HTTP/1.1\r\n") && put_req.contains("\r\nX-Asagiri-Background: 1\r\n"), "{put_req}");
     }
+
+    #[test]
+    fn saves_stop_on_quit_and_start_at_login_prefs() {
+        let dir = std::env::temp_dir().join(format!("asagiri-win-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("LOCALAPPDATA");
+        // SAFETY: serialized within this test binary's prefs test.
+        unsafe { std::env::set_var("LOCALAPPDATA", &dir) };
+        assert_eq!(super::prefs()["stopOnQuit"], false);
+        super::set_pref("stopOnQuit", serde_json::json!(true));
+        assert_eq!(super::prefs()["stopOnQuit"], true);
+        super::set_pref("stopOnQuit", serde_json::json!(false));
+        assert_eq!(super::prefs()["stopOnQuit"], false);
+        super::set_pref("startAtLogin", serde_json::json!(false));
+        assert_eq!(super::prefs()["startAtLogin"], false);
+        super::set_pref("startAtLogin", serde_json::json!(true));
+        assert_eq!(super::prefs()["startAtLogin"], true);
+        super::set_pref("forgeSkip", serde_json::json!("0.1.1"));
+        super::set_pref("forgeSnoozeUntil", serde_json::json!(1700000000000u64));
+        assert_eq!(super::prefs()["forgeSkip"], "0.1.1");
+        assert_eq!(super::prefs()["forgeSnoozeUntil"], 1700000000000u64);
+        match old {
+            Some(v) => unsafe { std::env::set_var("LOCALAPPDATA", v) },
+            None => unsafe { std::env::remove_var("LOCALAPPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn npipe_host_formats_pipe_url() {
+        assert_eq!(super::npipe_host(r"\\.\pipe\asagiri"), "npipe:////./pipe/asagiri");
+    }
 }
 
 /// The page's "fonts" event, made once (the window asks each time Settings
@@ -1142,47 +1617,64 @@ pub fn on_message(msg: &str) {
         // An uncaught error in the page (the shim in app.rs reports it).
         "jserror" => crate::serve::log(&format!("page: {}", c.name.chars().take(300).collect::<String>())),
         "ready" => {
-            // Listing the fonts is slow the first time: done now, off the
-            // window's thread, so Settings has them at once.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                fonts_event();
-            });
-            emit(json!({"type": "prefs", "prefs": prefs()}).to_string());
-            // ASAGIRI_STAR_PROMPT=1 shows the star card now, as on the Mac.
-            if std::env::var_os("ASAGIRI_STAR_PROMPT").is_some() {
-                emit(r#"{"type":"starprompt"}"#.to_owned());
-            }
-            emit(domains_event());
-            std::thread::spawn(crate::storage::emit_report);
-            emit(status_event());
-            ask_language();
-            // The first time, offer <name>.asagiri.local, as the Mac does.
-            if !crate::dns::installed() && crate::dns::serving() && prefs()["domainsAsked"] != true {
-                set_pref("domainsAsked", json!(true));
-                emit(r#"{"type":"welcome"}"#.to_owned());
-            }
-            // Which builder docker build uses: made so, and asked once with
-            // another engine here (the Mac's welcome comes first, as there).
-            std::thread::spawn(|| {
-                build_with();
-                if let Some(engine) = crate::buildwith::ask() {
-                    emit(json!({"type": "buildask", "engine": engine}).to_string());
+            // Run ready's disk/registry/process queries off the Win32 UI thread
+            // so `WebMessageReceived` returns immediately.
+            let _ = std::thread::Builder::new().name("asagiri-ready".into()).spawn(|| {
+                // Listing the fonts is slow the first time: done off-thread,
+                // shortly after ready, so Settings has them at once.
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(3));
+                    fonts_event();
+                });
+                let current_prefs = prefs();
+                emit_coalesced("prefs", json!({"type": "prefs", "prefs": current_prefs}).to_string());
+                // ASAGIRI_STAR_PROMPT=1 shows the star card now, as on the Mac.
+                if std::env::var_os("ASAGIRI_STAR_PROMPT").is_some() {
+                    emit(r#"{"type":"starprompt"}"#.to_owned());
                 }
-                emit(crate::buildwith::event());
-            });
-            send(Cmd::Refresh);
-            // A missing daemon cannot answer /info. Restore it so it can
-            // read its stopped mark; never treat that failed read as Start.
-            send(Cmd::Revive);
-            // Anything newer than this build, and a staged update not yet in.
-            crate::update::check_now(false);
-            // For checking the page by hand in a debug build.
-            if cfg!(debug_assertions) {
-                if let Ok(js) = std::env::var("ASAGIRI_UI_EVAL") {
+                let dns_installed = crate::dns::installed();
+                let dns_serving = crate::dns::serving();
+                emit_coalesced(
+                    "domains",
+                    json!({
+                        "type": "domains",
+                        "on": dns_installed && dns_serving,
+                        "suffix": if dns_installed && dns_serving { "asagiri.local" } else { "asagiri.localhost" },
+                        "https": false,
+                    })
+                    .to_string(),
+                );
+                emit_docker_state();
+                std::thread::spawn(crate::storage::emit_report);
+                ask_language();
+                // The first time, offer <name>.asagiri.local, as the Mac does.
+                if !dns_installed && dns_serving && current_prefs["domainsAsked"] != true {
+                    set_pref("domainsAsked", json!(true));
+                    emit(r#"{"type":"welcome"}"#.to_owned());
+                }
+                // Which builder docker build uses: made so, and asked once with
+                // another engine here (the Mac's welcome comes first, as there).
+                std::thread::spawn(|| {
+                    build_with();
+                    if let Some(engine) = crate::buildwith::ask() {
+                        emit(json!({"type": "buildask", "engine": engine}).to_string());
+                    }
+                    emit(crate::buildwith::event());
+                });
+                send(Cmd::Refresh);
+                // A missing daemon cannot answer /info. Restore it so it can
+                // read its stopped mark; never treat that failed read as Start.
+                // Only quitting with stopOnQuit (which stopped it) starts it again.
+                send(if current_prefs["stopOnQuit"] == true { Cmd::Start } else { Cmd::Revive });
+                // Anything newer than this build, and a staged update not yet in.
+                crate::update::check_now(false);
+                // For checking the page by hand in a debug build.
+                if cfg!(debug_assertions)
+                    && let Ok(js) = std::env::var("ASAGIRI_UI_EVAL")
+                {
                     Handle.eval(js);
                 }
-            }
+            });
         }
         "start" => send(Cmd::Start),
         "stop" => send(Cmd::Stop),
@@ -1224,10 +1716,46 @@ pub fn on_message(msg: &str) {
                 emit(crate::buildwith::event());
             });
         }
+        "buildprune" => {
+            std::thread::spawn(|| {
+                let e = match client::request("POST", "/build/prune?all=1", None) {
+                    Ok(r) if r.ok() => json!({"type": "buildpruned", "freed": r.json()["SpaceReclaimed"]}),
+                    Ok(r) => json!({"type": "buildpruned", "error": r.error()}),
+                    Err(e) => json!({"type": "buildpruned", "error": e.to_string()}),
+                };
+                emit(e.to_string());
+                send(Cmd::Refresh);
+            });
+        }
+        "buildersettings" => {
+            std::thread::spawn(|| builder_settings(None));
+        }
+        "setbuildersettings" => {
+            let body = c.value;
+            std::thread::spawn(move || builder_settings(Some(body)));
+        }
+        // Settings → Builds: Forge, the external native build engine, for `asagiri build`, on or off.
+        "nativebuild" => {
+            let set = c.value.as_bool();
+            std::thread::spawn(move || native_build(set));
+        }
+        "forgecheck" => {
+            std::thread::spawn(forge_check);
+        }
+        "forgeupdate" => {
+            std::thread::spawn(forge_update);
+        }
+        // macOS-only settings: report unsupported cleanly on Windows.
+        "vmnet" => emit(json!({"type": "vmnet", "supported": false}).to_string()),
+        "setvmnet" => {}
+        "shellpath" => emit(json!({"type": "shellpath", "supported": false}).to_string()),
+        "setshellpath" => {}
+        "uninstall" => emit(notice("error", &tr("Uninstall Asagiri from Windows Settings → Apps"))),
         // The docker CLI can take a moment: off the window's thread.
         "usecontext" => {
             std::thread::spawn(move || use_context(&c.name));
         }
+        "dockersock" => spawn_docker_state(false),
         // The Kubernetes section: Pods, Services, a pod's logs, Start.
         "k8s" => crate::k8s::handle(&c.action, &c.value),
         // Share: public links for a port or container, and the Share account.
@@ -1257,10 +1785,8 @@ pub fn on_message(msg: &str) {
         "term" => match c.name.as_str() {
             // A selection can be a whole screen of output.
             "copy" => {
-                if let Some(text) = c.value.as_str().filter(|t| !t.is_empty() && t.len() <= crate::term::COPY_MAX)
-                    && clipboard(text).is_err()
-                {
-                    emit(notice("error", &tr("Couldn't copy to the clipboard")));
+                if let Some(text) = c.value.as_str().filter(|t| !t.is_empty() && t.len() <= crate::term::COPY_MAX) {
+                    spawn_clipboard_copy(text.to_owned());
                 }
             }
             "paste" => {
@@ -1277,8 +1803,8 @@ pub fn on_message(msg: &str) {
         },
         // The page can't write the clipboard itself; IDs and short text only.
         "copy" => {
-            if !c.name.is_empty() && c.name.len() <= 4096 && clipboard(&c.name).is_err() {
-                emit(notice("error", &tr("Couldn't copy to the clipboard")));
+            if !c.name.is_empty() && c.name.len() <= 4096 {
+                spawn_clipboard_copy(c.name);
             }
         }
         // About's Check now.
@@ -1288,9 +1814,9 @@ pub fn on_message(msg: &str) {
         "updatecancel" => crate::update::cancel_download(),
         "updaterestart" => crate::update::restart_now(),
         "restartengine" => crate::update::restart_engine_now(),
-        // What's new: the feed names the page, so only andrekurait.github.io/asagiri's.
+        // What's new: the feed names the page; notes_url_ok says which open.
         "updatenotes" => {
-            if c.name.strip_prefix("https://github.com/AndreKurait/asagiri/").is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))) {
+            if notes_url_ok(&c.name) {
                 crate::app::open_url(&c.name);
             }
         }
@@ -1322,7 +1848,7 @@ pub fn on_message(msg: &str) {
         "reveal" => emit(notice("error", &tr("Container files are not on Windows' disk: use Save to Downloads"))),
         "terminal" => detail::terminal(&c.name, &env().pipe),
         "open" => {
-            if allowed_url(&c.name) {
+            if crate::weburl::allowed(&c.name) {
                 crate::app::open_url(&c.name);
             }
         }
@@ -1331,7 +1857,19 @@ pub fn on_message(msg: &str) {
                 let theme = c.value.as_str().unwrap_or("").to_owned();
                 Handle.run(move |ui| ui.set_theme(&theme));
             }
-            set_pref(&c.name, c.value);
+            let (pref_name, pref_val) = (c.name, c.value);
+            std::thread::spawn(move || {
+                let start_login = (pref_name == "startAtLogin").then(|| pref_val.as_bool()).flatten();
+                set_pref(&pref_name, pref_val);
+                if let Some(on) = start_login
+                    && let Err(e) = crate::setup::set_start_at_login(on)
+                {
+                    crate::serve::log(&format!("start at sign-in: {e}"));
+                    set_pref("startAtLogin", (!on).into());
+                    emit(notice("error", &e.to_string()));
+                    emit_coalesced("prefs", json!({"type": "prefs", "prefs": prefs()}).to_string());
+                }
+            });
         }
         // A language the page doesn't carry yet (the main window and setup open
         // with one; setup's langwords comes here too, not being a setup- command):
@@ -1483,10 +2021,14 @@ pub fn on_message(msg: &str) {
         "storage" => {
             std::thread::spawn(crate::storage::emit_report);
         }
+        "volumesizes" => {
+            spawn_volume_sizes();
+        }
         "storagepick" => {
             crate::app::pick_folder(&tr("Choose a storage folder"), |path| {
                 if let Some(p) = path {
-                    crate::storage::check_and_emit(Some(p.to_string_lossy().into_owned()), false, false);
+                    let s = p.to_string_lossy().into_owned();
+                    std::thread::spawn(move || crate::storage::check_and_emit(Some(s), false, false));
                 }
             });
         }
@@ -1505,6 +2047,10 @@ pub fn on_message(msg: &str) {
         "storageretry" => crate::storage::retry(false),
         "storagerestartwsl" => crate::storage::retry(true),
         "storageremoveold" => crate::storage::remove_old(),
+        "storagereclaim" => crate::storage::reclaim(),
+        "storageprune" => {
+            std::thread::spawn(storage_prune);
+        }
         // Settings → Diagnostics and an error's Details: crate::diag.
         cmd @ ("diaglogs" | "diagreport" | "diagsend" | "diagcrashes" | "diagsendcrash" | "diagfolder") => {
             crate::diag::handle(cmd, c.name, c.id, &c.value);
@@ -1691,6 +2237,38 @@ fn push_windows_proxy(mut body: Value, relay_ports: impl FnOnce(&[u16]) -> std::
     let _ = client::request_with("PUT", "/asagiri/proxy/system", Some(&body), true);
 }
 
+/// The Windows store's root certificates for the daemon in WSL (#303): the
+/// ones the bundled set lacks (a company root, Group Policy's) and the
+/// distrusted ones, so pulls trust what Windows trusts, as on the Mac.
+/// The daemon keeps them and only acts on a change, so they are sent when
+/// they differ from what was last sent, or when `force` (the engine has just
+/// started, and may be a new one). Marked as the window's own (background) so
+/// periodic sends never keep the VM awake.
+pub(crate) fn send_windows_roots(force: bool) {
+    static SENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let host = crate::roots::host_export();
+    let list = |l: &[rustls_pki_types::CertificateDer<'static>]| l.iter().map(|c| crate::roots::hex(c)).collect::<Vec<_>>();
+    let body = json!({"certs": list(&host.certs), "distrusted": list(&host.distrusted)});
+    let digest = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(body.to_string().as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let mut last = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    if !roots_need_sending(last.as_deref(), &digest, force) {
+        return;
+    }
+    // Kept only once the daemon took them, so a failed send is tried again.
+    if client::request_with("PUT", "/asagiri/roots/host", Some(&body), true).is_ok_and(|r| r.ok()) {
+        *last = Some(digest);
+    }
+}
+
+/// Whether the roots with `digest` go to the daemon: they changed since
+/// `last` was sent, nothing was sent yet, or `force`.
+fn roots_need_sending(last: Option<&str>, digest: &str, force: bool) -> bool {
+    force || last != Some(digest)
+}
+
 /// Settings → Domains: reads (or moves, then reads) the routers' ports. The
 /// routers listen on WSL's loopback; WSL forwards their port to Windows'.
 fn router_ports(set: Option<Value>) {
@@ -1703,6 +2281,81 @@ fn router_ports(set: Option<Value>) {
     let mut v = client::get("/asagiri/domains").unwrap_or_else(|e| json!({"error": e.to_string()}));
     v["type"] = json!("routerports");
     emit(v.to_string());
+}
+
+/// Settings → Builds: whether `asagiri build` uses Forge, the external native build engine (the
+/// engine's setting, as `asagiri builder use` sets it); with a value, switches
+/// it first.
+fn native_build(set: Option<bool>) {
+    if let Some(on) = set
+        && let Err(e) = expect_ok(client::request("POST", "/asagiri/builder", Some(&json!({"native": on}))))
+    {
+        emit(notice("error", &trf("Couldn't change the builder asagiri build uses: {error}", &[("error", &e)])));
+    }
+    let mut v = client::get("/asagiri/builder").unwrap_or_else(|e| json!({"error": e.to_string()}));
+    v["type"] = json!("nativebuild");
+    emit(v.to_string());
+}
+
+fn forge_check() {
+    match client::request("GET", "/asagiri/builder/check", None) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            let has_upd = v["update_available"].as_bool() == Some(true);
+            v["type"] = json!("forgecheck");
+            v["manual"] = json!(true);
+            emit(v.to_string());
+            if has_upd {
+                native_build(None);
+            }
+        }
+        Ok(r) => emit(json!({"type": "forgecheck", "manual": true, "error": r.error()}).to_string()),
+        Err(e) => emit(json!({"type": "forgecheck", "manual": true, "error": e.to_string()}).to_string()),
+    }
+}
+
+/// Checks for a standalone `asagiri-forge` update in the background without waking
+/// a stopped engine or emitting transient errors on startup.
+pub fn forge_check_bg(manual: bool) {
+    // No update feed (Asagiri has none by default): no background check.
+    let feed = crate::update::feed::configured();
+    if !manual && (!feed || prefs()["updateAuto"] == false || crate::serve::is_stopped()) {
+        return;
+    }
+    if let Ok(mut v) = client::get_background("/asagiri/builder/check") {
+        let has_upd = v["update_available"].as_bool() == Some(true);
+        v["type"] = json!("forgecheck");
+        v["manual"] = json!(manual);
+        emit(v.to_string());
+        if has_upd && let Ok(mut nv) = client::get_background("/asagiri/builder") {
+            nv["type"] = json!("nativebuild");
+            emit(nv.to_string());
+        }
+    }
+}
+
+fn forge_update() {
+    let began = std::time::Instant::now();
+    match client::request("POST", "/asagiri/builder/update", None) {
+        Ok(r) if r.ok() => {
+            let mut v = r.json();
+            let ver = v["updated_to"].as_str().or_else(|| v["forge"]["version"].as_str()).unwrap_or_default().to_owned();
+            v["type"] = json!("nativebuild");
+            emit(v.to_string());
+            emit(json!({"type": "forgeupdated", "updated_to": ver, "ms": began.elapsed().as_millis() as u64}).to_string());
+            emit(notice("ok", &format!("Forge {ver} · {}", tr("Installed"))));
+        }
+        Ok(r) => {
+            let err = r.error();
+            emit(json!({"type": "forgeupdated", "error": err}).to_string());
+            emit(notice("error", &trf("Couldn't download it: {error}", &[("error", &err)])));
+        }
+        Err(e) => {
+            let err = e.to_string();
+            emit(json!({"type": "forgeupdated", "error": err}).to_string());
+            emit(notice("error", &trf("Couldn't download it: {error}", &[("error", &err)])));
+        }
+    }
 }
 
 /// Settings → Network: the daemon's proxy settings.
@@ -1747,6 +2400,98 @@ fn registry_mirrors(set: Option<Value>) {
     emit(ev.to_string());
 }
 
+fn storage_prune() {
+    let mut freed = 0u64;
+    let mut containers = 0usize;
+    let mut images = 0usize;
+    let mut err: Option<String> = None;
+    for (endpoint, kind) in [("/containers/prune", "c"), ("/images/prune", "i"), ("/build/prune?all=1", "b")] {
+        match client::request("POST", endpoint, None) {
+            Ok(r) if r.ok() => {
+                let v = r.json();
+                freed = freed.saturating_add(v["SpaceReclaimed"].as_u64().unwrap_or(0));
+                if kind == "c" {
+                    containers = v["ContainersDeleted"].as_array().map_or(0, Vec::len);
+                } else if kind == "i" {
+                    images = v["ImagesDeleted"].as_array().map_or(0, Vec::len);
+                }
+            }
+            Ok(r) => {
+                err = Some(r.error());
+                break;
+            }
+            Err(e) => {
+                err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let ev = match err {
+        Some(e) => json!({"type": "storagepruned", "error": e}),
+        None => json!({"type": "storagepruned", "freed": freed, "containers": containers, "images": images}),
+    };
+    emit(ev.to_string());
+    crate::storage::emit_report();
+    send(Cmd::Refresh);
+}
+
+fn builder_settings(save: Option<Value>) {
+    if let Some(body) = save {
+        match client::request("POST", "/asagiri/builder", Some(&body)) {
+            Ok(r) if r.ok() => {
+                let mut v = r.json();
+                v["type"] = json!("buildersettings");
+                emit(v.to_string());
+                emit(notice("ok", &tr("Builder settings saved")));
+                return;
+            }
+            Ok(r) => emit(notice("error", &trf("Could not save builder settings: {error}", &[("error", &r.error())]))),
+            Err(e) => emit(notice("error", &trf("Could not save builder settings: {error}", &[("error", &e)]))),
+        }
+    }
+    let mut ev = client::get_background("/asagiri/builder").unwrap_or_else(|e| json!({"error": e.to_string()}));
+    ev["type"] = json!("buildersettings");
+    emit(ev.to_string());
+}
+
+/// Volumes view: reads each volume's disk usage asynchronously without waking
+/// a sleeping VM or touching WSL while stopped. Single-flight with coalesced
+/// re-run so repeated UI messages never accumulate background threads.
+fn spawn_volume_sizes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static RERUN: AtomicBool = AtomicBool::new(false);
+
+    if BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        RERUN.store(true, Ordering::Release);
+        return;
+    }
+    std::thread::spawn(|| {
+        struct Guard<'a>(&'a AtomicBool);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard(&BUSY);
+        loop {
+            RERUN.store(false, Ordering::Release);
+            let sizes = if crate::serve::is_stopped() {
+                json!({})
+            } else {
+                client::get_background("/asagiri/volumes/sizes")
+                    .ok()
+                    .and_then(|v| v.get("sizes").filter(|s| s.is_object()).cloned())
+                    .unwrap_or_else(|| json!({}))
+            };
+            emit(json!({"type": "volumesizes", "sizes": sizes}).to_string());
+            if !RERUN.swap(false, Ordering::AcqRel) {
+                break;
+            }
+        }
+    });
+}
+
 /// The tray's commands.
 pub fn on_tray(cmd: &str) {
     match cmd {
@@ -1774,4 +2519,37 @@ fn start_with_stalled_pipe_dispatches_next_command() {
     let (notify, received) = mpsc::channel();
     send(Cmd::CheckDispatch(notify));
     received.recv_timeout(Duration::from_secs(5)).expect("launcher command loop stalled during Start");
+}
+
+/// What's new's Read more: the feed names the page, so only one of
+/// Asagiri's releases on GitHub is opened.
+fn notes_url_ok(url: &str) -> bool {
+    url.strip_prefix("https://github.com/AndreKurait/asagiri/releases/")
+        .is_some_and(|rest| !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b)))
+}
+
+#[cfg(test)]
+mod notes_url_tests {
+    use super::notes_url_ok;
+
+    #[test]
+    fn only_asagiri_releases_open() {
+        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/tag/v0.1.18"));
+        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/"));
+        for bad in [
+            "https://github.com/other/repo",
+            "https://github.com/AndreKurait/asagiri/issues/1",
+            "https://github.com/AndreKurait/asagiri-other/releases/x",
+            "https://github.com/AndreKurait/asagiri/releases/../../../other/repo",
+            "https://github.com.evil.example/AndreKurait/asagiri/releases/",
+            "http://github.com/AndreKurait/asagiri/releases/x",
+            "https://github.com/AndreKurait/asagiri/releases/x?y",
+            "https://github.com/AndreKurait/asagiri/releases/@x",
+            "https://runkiri.com/blog/asagiri-0-3-0/",
+            "https://github.com/libracoder/kiri/releases/tag/v0.3.0",
+            "https://github.com/libracoder/kiri-forge",
+        ] {
+            assert!(!notes_url_ok(bad), "{bad}");
+        }
+    }
 }

@@ -33,6 +33,10 @@ pub(crate) fn authority(input: &str) -> Result<String, String> {
     }
     let parsed: ureq::http::uri::Authority = text.parse().map_err(|_| format!("invalid registry authority: {input}"))?;
     let host = parsed.host().trim_start_matches('[').trim_end_matches(']');
+    // Brackets hold an IPv6 address and nothing else.
+    if text.starts_with('[') && host.parse::<std::net::Ipv6Addr>().is_err() {
+        return Err(format!("invalid registry host: {input}"));
+    }
     if host.parse::<IpAddr>().is_err() && (host.len() > 253 || host.split('.').any(|label| {
         label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-')
             || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))

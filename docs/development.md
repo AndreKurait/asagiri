@@ -78,6 +78,25 @@ that boot their own guest are `asagiri raw run|pull|images|rmi`.
 
 `asagiri` keeps its data in `~/Library/Application Support/Asagiri` (override with
 `ASAGIRI_DATA_DIR`). It does not touch `/usr/local/bin/docker`.
+
+On macOS the VM starts with a sparse 64 GiB data disk. Change its size in
+Settings → Resources (saved as `"disk_gb"` in `~/.asagiri/vm.json`), or set
+`ASAGIRI_DISK_GB` for the daemon to override it on the next VM start, for example
+`ASAGIRI_DISK_GB=128 ./target/release/asagiri daemon`. The backing file grows before
+the VM opens it, and the guest grows ext4 online before starting containers. No
+Homebrew tools are needed. Existing images and volumes are kept; lowering or
+removing the setting never shrinks an existing disk. The extra capacity uses
+space on the Mac only as it is written. Linux and WSL use their host's storage
+instead of this disk image.
+
+The VM also keeps a swap file on that disk, 1 GiB unless Settings → Resources
+says otherwise (`"swap_mib"` in `~/.asagiri/vm.json`, 0 for none) or `ASAGIRI_SWAP_MIB`
+overrides it. The guest makes, resizes or removes `/var/lib/asagiri/swapfile` at
+boot; freed swap is discarded, so it too uses space on the Mac only while in use.
+
+`python3 tests/disk-grow.py` checks growth and data preservation across
+restarts in a disposable VM, after building the host and guest above.
+
 `/var/run/docker.sock` changes only when you ask: `asagiri setup --docker-socket`
 (or the password prompt for `*.asagiri.local` names) links it to Asagiri's socket
 when no other engine has it, after macOS asks for an administrator password,
@@ -134,10 +153,13 @@ Streamed layer bodies travel outside the control frame.
 | `crates/asagiri-init` | guest PID 1, agent and container runtime |
 | `crates/asagiri-proto` | host ↔ guest wire protocol (no_std, no allocation per message) |
 | `crates/asagiri-image` | image references, registry client, blob store, archives |
+| `asagiri-forge` | Forge, an optional build engine: a separate program that is not in this repository and that Asagiri does not bundle and has no download address for; it is off by default and used only when it is turned on and a local copy is found or a feed is configured (docs/features.md). The client side is `crates/asagiri/src/forge_mgr.rs` and `forge_rpc.rs`; the engine implements its plug-in points in `crates/asagiri/src/daemon/buildports.rs` |
 | `guest/kernel` | kernel config and patches |
 | `tests/e2e.sh` | ~350 checks through the real `docker` CLI, plus a leak soak (`K8S=1` adds Kubernetes) |
 | `tests/linux-host.sh` | the Linux host build, driven in a privileged container |
+| `tests/apparmor-probes.sh` | AppArmor on a Linux host: the same probes on Asagiri and on Docker Engine, side by side |
 | `tests/finder-mount.sh` | the Mac's Finder mount at `~/Asagiri`: covers only an empty folder or its own old mount, never your files or another mount |
+| `tests/test-data.pin` | the commit of the image builder's test data (golden vectors and recorded traffic, kept in the builder test data repository, which needs access to fetch) the tests use; `scripts/fetch-test-data.sh` fetches it into `tests/data-cache/` from the address in `ASAGIRI_TEST_DATA_URL` or the untracked `tests/test-data.local` (copy `tests/test-data.local.example`); the tests look in `ASAGIRI_TEST_DATA` first, then in `tests/data-cache/`. Without the data, the tests that need it (`crates/asagiri/tests/golden_run.rs`) print `SKIPPED: needs the builder test data` and pass; `ASAGIRI_TEST_DATA_REQUIRED=1` makes that a failure. Nothing in Asagiri's CI fetches it |
 | `contrib/` | systemd unit, WSL2 and Windows install scripts |
 | `installer/windows` | the Windows MSI (WiX 5): `asagiri.wxs`, licence, dialog bitmaps |
 | `packaging/` | Linux `.deb` and `.rpm` (`asagiri` with the docker CLI, `asagiri-lite` engine only), the Homebrew plan |
@@ -213,11 +235,14 @@ containers, `ASAGIRI_GUEST_DIR` pointing to matching guest assets, and
 
 ### Concurrent Docker API clients
 
-The daemon admits 2048 concurrent API connections by default. Long-lived
+The daemon admits 2048 concurrent API connections by default in each of two
+pools: one for callers on the host and in WSL, one for containers, so
+containers that fill theirs never take the host's slots. Long-lived
 container waits, log followers and attached sessions each occupy a connection,
 including when no data is flowing. For larger fleets, set the daemon's startup
 `ASAGIRI_MAX_CONNECTIONS` environment variable to a decimal integer from 1 to
-4096, for example `ASAGIRI_MAX_CONNECTIONS=4096`. Invalid values fail startup.
+4096, for example `ASAGIRI_MAX_CONNECTIONS=4096`. Each pool admits that many,
+so the total can reach twice the value. Invalid values fail startup.
 Changing it requires restarting the daemon; it does not change socket access.
 
 The Linux and WSL systemd services set `TasksMax=infinity`: their cgroups

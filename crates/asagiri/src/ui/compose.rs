@@ -1277,6 +1277,11 @@ type Stamp = Vec<(String, Option<(SystemTime, u64)>)>;
 fn compose_names(cli: Cli, p: &Project, draft: Option<&str>) -> Option<Vec<Var>> {
     type Names = HashMap<String, (Stamp, std::time::Instant, Option<Vec<Var>>)>;
     static NAMES: LazyLock<Mutex<Names>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    // No file to ask about (it is gone, or Asagiri won't read it): Compose isn't
+    // run, since without `-f` it would read whatever file the folder it runs in has.
+    if p.files.is_empty() && draft.is_none() {
+        return None;
+    }
     let key = format!("{}\0{}\0{}\0{}\0{}", p.name, p.dir, p.env_files.join("\0"), p.files.join("\0"), draft.map(|d| file_hash(d.as_bytes())).unwrap_or_default());
     let t = |f: &Path| std::fs::metadata(f).and_then(|m| Ok((m.modified()?, m.len()))).ok();
     let mut st = stamp(p);
@@ -2149,7 +2154,7 @@ fn run_ran(mut cmd: Command, input: Option<&str>, secs: u64) -> Ran {
 
 /// Kills `child` and every process it started (its own process group; on
 /// Windows, its tree).
-fn kill_tree(child: &mut std::process::Child) {
+fn kill_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(pid) = i32::try_from(child.id()) {
         // SAFETY: a plain signal to the group this child leads (`process_group(0)`).
@@ -2163,6 +2168,10 @@ fn kill_tree(child: &mut std::process::Child) {
         let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &child.id().to_string()]).creation_flags(0x0800_0000).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     let _ = child.kill();
+}
+
+fn kill_tree(child: &mut std::process::Child) {
+    kill_group(child);
     let _ = child.wait();
 }
 
@@ -2200,7 +2209,7 @@ fn host_wsl_distros() -> Vec<String> {
         if let Some(d) = DEFAULT.get() {
             return Some(d.clone());
         }
-        let d = crate::setup::distros().into_iter().find(|d| valid_wsl_distro(d))?;
+        let d = crate::setup::distros()?.into_iter().find(|d| valid_wsl_distro(d))?;
         let _ = DEFAULT.set(d.clone());
         Some(d)
     });
@@ -3730,11 +3739,51 @@ pub fn projects_event(cli: Cli, store: Store) -> String {
         .flatten()
         .filter_map(|c| Some((format!("{}/{}", c["Labels"][PROJECT].as_str()?, c["Labels"][SERVICE].as_str()?), c["ImageID"].as_str()?.to_owned())))
         .collect();
-    let mut slugs = Vec::new();
-    let list: Vec<Value> = all_projects(&containers, store).into_iter().map(|p| project_row(cli, store, p, &containers, &image_ids, &mut slugs)).collect();
+    let (list, mut slugs) = project_rows(cli, store, all_projects(&containers, store), &containers, &image_ids);
     slugs.sort();
     slugs.dedup();
     json!({"type": "composeprojects", "projects": list, "logos": logos(slugs)}).to_string()
+}
+
+/// How many projects' rows are read at once ([`project_rows`]).
+const ROWS_AT_ONCE: usize = 8;
+
+/// The list's rows ([`project_row`]) in the projects' order, with the logos
+/// they show. Each row waits on Compose for its own project, so they are
+/// read side by side ([`ROWS_AT_ONCE`] at a time): the list takes as long as
+/// its slowest project, not as long as all of them one after another.
+fn project_rows(cli: Cli, store: Store, projects: Vec<Project>, containers: &Value, image_ids: &HashMap<String, String>) -> (Vec<Value>, Vec<String>) {
+    let row = |p: &Project| {
+        let mut slugs = Vec::new();
+        (project_row(cli, store, p.clone(), containers, image_ids, &mut slugs), slugs)
+    };
+    /// A row and the logos it shows.
+    type Row = (Value, Vec<String>);
+    let done: Vec<Row> = if projects.len() < 2 {
+        projects.iter().map(row).collect()
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let done: Mutex<Vec<Option<Row>>> = Mutex::new(vec![None; projects.len()]);
+        // The real check's time limit is this thread's: each reader keeps it.
+        let secs = REAL_SECS.with(|s| s.get());
+        std::thread::scope(|scope| {
+            for _ in 0..projects.len().min(ROWS_AT_ONCE) {
+                scope.spawn(|| {
+                    REAL_SECS.with(|s| s.set(secs));
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(p) = projects.get(i) else { break };
+                        let r = row(p);
+                        done.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
+                    }
+                });
+            }
+        });
+        done.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten().collect()
+    };
+    let mut slugs = Vec::new();
+    let rows = done.into_iter().map(|(r, s)| { slugs.extend(s); r }).collect();
+    (rows, slugs)
 }
 
 /// One project's row of the list ([`projects_event`]): `containers` as
@@ -4225,9 +4274,10 @@ static UPS: LazyLock<Mutex<HashMap<String, Up>>> = LazyLock::new(|| Mutex::new(H
 pub fn cancel(name: &str) -> bool {
     let mut ups = UPS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(up) = ups.get_mut(name) else { return false };
-    up.cancelled = true;
-    if let Some(c) = up.child.as_mut() {
-        let _ = c.kill();
+    if !std::mem::replace(&mut up.cancelled, true)
+        && let Some(c) = up.child.as_mut()
+    {
+        kill_group(c);
     }
     true
 }
@@ -4272,8 +4322,7 @@ struct Applying(String);
 impl Drop for Applying {
     fn drop(&mut self) {
         if let Some(mut c) = UPS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0).and_then(|u| u.child) {
-            let _ = c.kill();
-            let _ = c.wait();
+            kill_tree(&mut c);
         }
     }
 }
@@ -4289,6 +4338,23 @@ pub fn restore(name: &str, store: Store) -> Result<(), String> {
     write_over(Path::new(&file), &bytes, &wrote).map_err(|e| if changed(&e) { "The file changed outside Asagiri since Apply saved it".to_owned() } else { e.to_string() })?;
     BEFORE.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
     Ok(())
+}
+
+fn spawn_up(mut cmd: Command, name: &str) -> io::Result<(Option<std::process::ChildStdout>, Option<std::process::ChildStderr>)> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn()?;
+    let out = child.stdout.take();
+    let err = child.stderr.take();
+    let mut ups = UPS.lock().unwrap_or_else(|e| e.into_inner());
+    let up = ups.entry(name.to_owned()).or_default();
+    // Cancel came while the file was being saved: `up` stops at once.
+    if up.cancelled {
+        kill_group(&mut child);
+    }
+    up.child = Some(child);
+    Ok((out, err))
 }
 
 /// Apply: checks the draft, saves it, and runs `docker compose up -d
@@ -4389,22 +4455,11 @@ pub fn apply(cli: Cli, store: Store, name: &str, draft: &str, base: Option<&str>
         Ok(c) => c,
         Err(e) => return done(false, own(&e.to_string()), true, &hidden, Some(&hash)),
     };
-    cmd.args(project_args(&p, None)).args(profile_args(&profs)).args(["--progress", "plain", "up", "-d", "--remove-orphans"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
+    cmd.args(project_args(&p, None)).args(profile_args(&profs)).args(["--progress", "plain", "up", "-d", "--remove-orphans"]);
+    let (out, err) = match spawn_up(cmd, name) {
+        Ok(pipes) => pipes,
         Err(e) => return done(false, own(&format!("couldn't run docker compose: {e}")), true, &hidden, Some(&hash)),
     };
-    let out = child.stdout.take();
-    let err = child.stderr.take();
-    {
-        let mut ups = UPS.lock().unwrap_or_else(|e| e.into_inner());
-        let up = ups.entry(name.to_owned()).or_default();
-        // Cancel came while the file was being saved: `up` stops at once.
-        if up.cancelled {
-            let _ = child.kill();
-        }
-        up.child = Some(child);
-    }
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
         if let Some(mut o) = out {
@@ -4899,13 +4954,12 @@ fn asked(ev: String, ask: &Value) -> String {
 }
 
 /// After the system's file dialog: `path` is what the person picked, if
-/// anything. Off the window's thread, since Compose reads the file.
+/// anything. Off the window's thread, since Compose reads the file. The
+/// page asks for the list itself once it hears the file is opened (it waits
+/// for the answer to that ask), so no second list is read here beside it.
 pub fn picked(path: Option<PathBuf>, cli: Cli, store: Store, emit: fn(String)) {
     let Some(path) = path else { return };
-    std::thread::spawn(move || {
-        emit(untoken_event(&open_file(cli, store, &path)));
-        emit(untoken_event(&projects_event(cli, store)));
-    });
+    std::thread::spawn(move || emit(untoken_event(&open_file(cli, store, &path))));
 }
 
 /// The whole flow on a running engine, by hand: `ASAGIRI_SOCKET=<engine's
@@ -6005,19 +6059,29 @@ mod tests {
     /// The docker CLI with no engine to reach (`config --environment` needs
     /// none) and an environment of its own, so a test sees only its `.env`.
     fn test_cli(program: impl AsRef<std::ffi::OsStr>) -> Command {
-        let mut cmd = Command::new(program);
+        bare(Command::new(program))
+    }
+
+    /// `c` with only what the docker CLI needs of this environment, and no
+    /// engine to reach.
+    fn bare(mut cmd: Command) -> Command {
         cmd.env_clear().env("DOCKER_HOST", "unix:///nonexistent/asagiri-test.sock");
         for key in ["PATH", "HOME", "DOCKER_CONFIG"] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
             }
         }
+        // On Windows the CLI finds its plugins (compose) under USERPROFILE, and
+        // its network needs SystemRoot; HOME is not set there.
         #[cfg(windows)]
         for key in ["SystemRoot", "USERPROFILE", "ProgramFiles", "ProgramData", "TEMP", "TMP"] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
             }
         }
+        // As the app's own CLI: no console window for each of the tests' many runs.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
         cmd
     }
 
@@ -6572,6 +6636,77 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_apply_stops_the_compose_plugin_tree() {
+        if let Ok(addr) = std::env::var("ASAGIRI_T_PLUGIN_GATE") {
+            let mut conn = std::net::TcpStream::connect(addr).unwrap();
+            let _ = writeln!(io::stderr(), " Container celtree-web-1 Creating ");
+            let _ = io::stderr().flush();
+            let mut b = [0u8; 1];
+            if io::Read::read_exact(&mut conn, &mut b).is_ok() && b[0] == b'P' {
+                let _ = conn.write_all(b"A");
+                let _ = conn.flush();
+                let _ = io::Read::read(&mut conn, &mut b);
+            }
+            std::process::exit(1);
+        }
+        let wrapper = |gate: &str| {
+            let exe = std::env::current_exe().unwrap();
+            #[cfg(unix)]
+            let mut c = {
+                let mut c = Command::new("sh");
+                c.args(["-c", "\"$ASAGIRI_T_EXE\" cancelling_apply_stops_the_compose_plugin_tree --nocapture; exit $?", "sh"]);
+                c
+            };
+            #[cfg(windows)]
+            let mut c = {
+                use std::os::windows::process::CommandExt as _;
+                let mut c = Command::new("cmd");
+                c.args(["/d", "/c"]).raw_arg("\"%ASAGIRI_T_EXE%\" cancelling_apply_stops_the_compose_plugin_tree --nocapture");
+                c
+            };
+            c.env("ASAGIRI_T_EXE", exe).env("ASAGIRI_T_PLUGIN_GATE", gate);
+            c
+        };
+
+        // 1. Cancel during `up`: kills wrapper and plugin child, closing inherited pipes immediately.
+        let gate = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = gate.local_addr().unwrap().to_string();
+        UPS.lock().unwrap().insert("celtree".into(), Up::default());
+        let applying = Applying("celtree".into());
+        let (out, err) = spawn_up(wrapper(&addr), "celtree").unwrap();
+        let (mut conn, _) = gate.accept().unwrap();
+        let mut lines = io::BufReader::new(err.unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), " Container celtree-web-1 Creating ");
+        assert!(cancel("celtree"));
+        assert!(cancel("celtree"));
+        let _ = conn.write_all(b"P");
+        let _ = conn.flush();
+        let mut ack = [0u8; 1];
+        assert!(!(io::Read::read_exact(&mut conn, &mut ack).is_ok() && ack[0] == b'A'), "compose plugin survived cancel");
+        drop(conn);
+        assert!(lines.next().is_none(), "stderr pipe closed once plugin tree stopped");
+        let mut stdout_rest = String::new();
+        let _ = io::Read::read_to_string(&mut out.unwrap(), &mut stdout_rest);
+        let child = UPS.lock().unwrap().get_mut("celtree").and_then(|u| u.child.take());
+        assert!(child.unwrap().wait().is_ok());
+        drop(applying);
+        assert!(!cancel("celtree"));
+
+        // 2. Cancel arrived while saving (before `spawn_up` registers `child`): stops tree at once.
+        let gate2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = gate2.local_addr().unwrap().to_string();
+        UPS.lock().unwrap().insert("celtree2".into(), Up { child: None, cancelled: true });
+        let applying2 = Applying("celtree2".into());
+        let (out2, err2) = spawn_up(wrapper(&addr2), "celtree2").unwrap();
+        let mut rest_err = String::new();
+        let mut rest_out = String::new();
+        let _ = io::Read::read_to_string(&mut err2.unwrap(), &mut rest_err);
+        let _ = io::Read::read_to_string(&mut out2.unwrap(), &mut rest_out);
+        drop(applying2);
+        assert!(!cancel("celtree2"));
+    }
+
+    #[test]
     fn project_actions_go_by_name_in_composes_order_and_remove_its_network() {
         assert_eq!(action_args("shop", "start").unwrap(), ["compose", "--ansi", "never", "-p", "shop", "start"]);
         assert_eq!(action_args("shop", "remove").unwrap(), ["compose", "--ansi", "never", "-p", "shop", "down", "--remove-orphans"]);
@@ -6602,6 +6737,17 @@ mod tests {
         assert_eq!(plain_path(PathBuf::from("/w/shop/compose.yaml")), PathBuf::from("/w/shop/compose.yaml"));
         let a = project_args(&Project { name: "shop".into(), dir: plain_path(PathBuf::from(r"\\?\C:\w")).to_string_lossy().into(), files: vec![plain_path(PathBuf::from(r"\\?\C:\w\compose.yaml")).to_string_lossy().into()], members: vec![], env_files: Vec::new() }, None);
         assert!(!a.iter().any(|x| x.starts_with(r"\\?\")), "{a:?}");
+    }
+
+    #[test]
+    fn relative_names_a_file_inside_or_outside_an_existing_folder() {
+        let d = tdir("rel");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/compose.yaml"), "services: {}\n").unwrap();
+        assert_eq!(relative(&d, &d.join("sub/compose.yaml")), "sub/compose.yaml");
+        assert_eq!(relative(&d, &d.join("../up.yaml")), "../up.yaml");
+        assert_eq!(relative(&d, &d.parent().unwrap().join("up.yaml")), "../up.yaml");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -8918,6 +9064,116 @@ mod tests {
 
     /// One by-name test at a time: they count Compose's runs.
     static LOOSE_TEST: Mutex<()> = Mutex::new(());
+
+    /// A project whose file is gone (or one Asagiri won't read) has nothing to
+    /// ask Compose about: its row costs no `config --variables` run. Without
+    /// `-f`, Compose would read whatever file the folder it runs in has.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_whose_file_is_gone_costs_no_variables_run() {
+        fn log() -> PathBuf {
+            std::env::temp_dir().join(format!("asagiri-nofile-runs-{}", std::process::id()))
+        }
+        fn logged() -> io::Result<Command> {
+            let docker = client::docker_cli().expect("a docker CLI");
+            let script = format!("echo \"$*\" >> '{}'; exec '{}' \"$@\"", log().display(), std::path::Path::new(&docker).display());
+            let mut c = bare(Command::new("sh"));
+            c.args(["-c", &script, "sh"]);
+            Ok(c)
+        }
+        let _ = std::fs::remove_file(log());
+        let d = tdir("nofile");
+        let web = Member { service: "web".into(), image: "nginx:1.27".into(), ..Member::default() };
+        let p = Project { name: "nofile".into(), dir: d.to_string_lossy().into(), files: vec![d.join("gone.yaml").to_string_lossy().into()], members: vec![web], ..Project::default() };
+        for _ in 0..2 {
+            let r = row(logged, &p);
+            assert!(r["readable"] == false && r["services"][0]["name"] == "web", "{r}");
+        }
+        let runs = std::fs::read_to_string(log()).unwrap_or_default();
+        let _ = std::fs::remove_file(log());
+        // The folder's own values are still read (once), to hide them.
+        assert!(runs.contains("config --environment") && !runs.contains("--variables"), "{runs}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The list reads its projects side by side: each project's Compose run
+    /// here waits until another project's is going too, which never happens
+    /// when the rows are read one after another.
+    #[cfg(unix)]
+    #[test]
+    fn the_list_reads_its_projects_side_by_side() {
+        fn dir() -> PathBuf {
+            std::env::temp_dir().join(format!("asagiri-compose-meet-{}", std::process::id()))
+        }
+        fn meets() -> io::Result<Command> {
+            let docker = client::docker_cli().expect("a docker CLI");
+            let (d, docker) = (dir(), std::path::Path::new(&docker).display().to_string());
+            let script = format!(
+                "case \"$*\" in *'config --variables'*) ;; *) exec '{docker}' \"$@\";; esac\n\
+                 : > '{d}/in.'$$\ni=0\n\
+                 while [ \"$(ls '{d}' | grep -c '^in\\.')\" -lt 2 ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done\n\
+                 [ \"$(ls '{d}' | grep -c '^in\\.')\" -ge 2 ] && echo met >> '{d}/met'\n\
+                 '{docker}' \"$@\"; rc=$?; sleep 0.3; rm -f '{d}/in.'$$; exit $rc",
+                d = d.display()
+            );
+            let mut c = bare(Command::new("sh"));
+            c.args(["-c", &script, "sh"]);
+            Ok(c)
+        }
+        let _ = std::fs::remove_dir_all(dir());
+        std::fs::create_dir_all(dir()).unwrap();
+        let ps: Vec<Project> = ["meet-a", "meet-b"]
+            .iter()
+            .map(|n| {
+                let d = tdir(n);
+                std::fs::write(d.join("compose.yaml"), "services:\n  web:\n    image: nginx:1.27\n").unwrap();
+                Project { name: (*n).into(), dir: d.to_string_lossy().into(), files: vec![d.join("compose.yaml").to_string_lossy().into()], ..Project::default() }
+            })
+            .collect();
+        let (rows, slugs) = project_rows(meets, tstore, ps.clone(), &json!([]), &HashMap::new());
+        // In the projects' order, each read as it is alone.
+        assert_eq!(rows.iter().map(|r| r["name"].as_str().unwrap_or_default()).collect::<Vec<_>>(), ["meet-a", "meet-b"]);
+        assert!(rows.iter().all(|r| r["readable"] == true && r["services"][0]["name"] == "web"), "{rows:?}");
+        assert_eq!(slugs, ["nginx", "nginx"]);
+        let met = std::fs::read_to_string(dir().join("met")).unwrap_or_default();
+        assert_eq!(met.lines().count(), 2, "both projects' runs were going at once");
+        for p in &ps {
+            let _ = std::fs::remove_dir_all(&p.dir);
+        }
+        let _ = std::fs::remove_dir_all(dir());
+    }
+
+    /// A picked file answers with the project alone: the page asks for the
+    /// list itself (and waits for that answer), so no second list is read
+    /// beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_file_answers_once_and_leaves_the_list_to_the_page() {
+        static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn said(ev: String) {
+            SAID.lock().unwrap_or_else(|e| e.into_inner()).push(ev);
+        }
+        fn store() -> Option<PathBuf> {
+            Some(std::env::temp_dir().join(format!("asagiri-compose-picked-{}", std::process::id())).join("compose.json"))
+        }
+        let _ = std::fs::remove_dir_all(store().unwrap().parent().unwrap());
+        let d = tdir("picked-once");
+        std::fs::write(d.join("compose.yaml"), "name: pickedonce\nservices:\n  web:\n    image: nginx:1.27\n").unwrap();
+        picked(Some(d.join("compose.yaml")), dcli, store, said);
+        let wait = std::time::Instant::now();
+        while SAID.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && wait.elapsed() < std::time::Duration::from_secs(60) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Time for a second answer, if one were coming.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let got = SAID.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(got.len(), 1, "{got:?}");
+        let ev: Value = serde_json::from_str(&got[0]).unwrap();
+        assert!(ev["type"] == "composeopened" && ev["name"] == "pickedonce" && ev["error"].is_null(), "{ev}");
+        assert_eq!(opened(store).len(), 1);
+        let _ = std::fs::remove_dir_all(store().unwrap().parent().unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn twenty_by_name_projects_cost_no_compose_run_on_an_unchanged_poll() {

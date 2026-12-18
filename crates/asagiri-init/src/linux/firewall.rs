@@ -5,18 +5,21 @@
 //! table accepting its containers' traffic is not enough when the host has
 //! another forward chain that drops what it does not know:
 //!
-//! - iptables' FORWARD with policy drop: set by Docker when it turns
-//!   ip_forward on, by ufw (its default), or by hand. Asagiri adds three rules
-//!   (`asagiri_rules`) with the host's own iptables, into Docker's DOCKER-USER
-//!   chain when it is there, else at the top of FORWARD.
-//! - firewalld: Asagiri's bridges go into its `trusted` zone (runtime only),
-//!   as Docker's and libvirt's bridges go into zones with target ACCEPT,
-//!   and Asagiri's own forward chain then keeps their new connections to the
-//!   uplink (`netlink::FORWARD_GUARD`).
+//! - iptables' FORWARD with policy drop (or an unconditional trailing
+//!   `DROP`/`REJECT` rule): set by Docker when it turns ip_forward on, by
+//!   ufw (its default), or by hand. Asagiri adds three rules (`asagiri_rules`) with
+//!   the host's own iptables, into Docker's DOCKER-USER chain when it is
+//!   there, else at the top of FORWARD, and allows gateway DNS on INPUT when
+//!   INPUT's policy is drop (ufw).
+//! - firewalld: Asagiri's bridges go into a runtime `asagiri` zone with target
+//!   ACCEPT plus a `asagiri-forwarding` policy (`ANY -> asagiri`, target ACCEPT) so
+//!   both outbound multi-NIC/VPN traffic and inbound published-port DNAT work;
+//!   Asagiri's own forward chain keeps containers off other programs' bridges.
 //! - any other nftables chain on the forward hook with policy drop (an
 //!   /etc/nftables.conf of the administrator's own): Asagiri does not change
 //!   another program's nftables chain. It says once in its log, and in
-//!   `docker info`, which rules let its containers through.
+//!   `docker info`, which rules let its containers through, and while
+//!   forwarding is blocked falls back to user-space relays for published ports.
 //!
 //! Only what Asagiri's containers need passes: new connections out through the
 //! uplink Asagiri masquerades on, replies, and traffic into Asagiri's bridges,
@@ -48,29 +51,38 @@ pub enum Why {
     Stop,
 }
 
-/// Asagiri's rules in iptables' filter table, as iptables arguments after the
-/// chain: containers out through the uplink (what Asagiri masquerades), their
-/// replies wherever they go (a published port reached from another
-/// interface), and anything into Asagiri's bridges, which Asagiri's own forward
-/// chain judges.
-pub fn asagiri_rules(uplink: &str) -> [Vec<&str>; 3] {
+/// Asagiri's rules in iptables' filter table FORWARD/DOCKER-USER chains, as
+/// iptables arguments after the chain: containers out to any non-Asagiri
+/// interface (primary NIC, VPNs, secondary NICs — while Asagiri's own forward
+/// chain blocks other programs' bridges), their replies wherever they go,
+/// and anything into Asagiri's bridges, which Asagiri's own forward chain judges.
+pub fn asagiri_rules() -> [Vec<&'static str>; 3] {
     [
-        vec!["-i", "asagiri+", "-o", uplink, "-m", "comment", "--comment", "asagiri", "-j", "ACCEPT"],
+        vec!["-i", "asagiri+", "!", "-o", "asagiri+", "-m", "comment", "--comment", "asagiri", "-j", "ACCEPT"],
         vec!["-i", "asagiri+", "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-m", "comment", "--comment", "asagiri", "-j", "ACCEPT"],
         vec!["-o", "asagiri+", "-m", "comment", "--comment", "asagiri", "-j", "ACCEPT"],
+    ]
+}
+
+/// Asagiri's rules in iptables' `INPUT` chain when the host's `INPUT` policy is
+/// `DROP` (e.g. ufw): allow only DNS (UDP/TCP port 53) from `asagiri+` so
+/// containers reach the gateway's embedded DNS without opening host services.
+pub fn dns_input_rules() -> [Vec<&'static str>; 2] {
+    [
+        vec!["-i", "asagiri+", "-p", "udp", "-m", "udp", "--dport", "53", "-m", "comment", "--comment", "asagiri", "-j", "ACCEPT"],
+        vec!["-i", "asagiri+", "-p", "tcp", "-m", "tcp", "--dport", "53", "-m", "comment", "--comment", "asagiri", "-j", "ACCEPT"],
     ]
 }
 
 /// Docker's chain for other software's rules in iptables' `filter` table.
 const DOCKER_USER: &str = "DOCKER-USER";
 const FORWARD: &str = "FORWARD";
+const INPUT: &str = "INPUT";
 
 /// Where Asagiri's rules go in iptables' filter table of one family: Docker's
 /// DOCKER-USER when it is there (Docker jumps to it first and never empties
 /// it, also when it restarts), else the top of FORWARD when its policy is
-/// drop (ufw, or set by hand), as Docker, libvirt and podman put theirs.
-/// ufw reloads only its own chains, so rules at the top of FORWARD stay,
-/// ahead of ufw's. None when nothing there drops Asagiri's traffic.
+/// drop or it carries an unconditional trailing `DROP`/`REJECT` rule.
 pub fn iptables_target(docker_user: bool, forward_drop: bool) -> Option<&'static str> {
     if docker_user {
         Some(DOCKER_USER)
@@ -87,16 +99,22 @@ const NFPROTO_IPV6: u8 = libc::NFPROTO_IPV6 as u8;
 const NF_INET_FORWARD: u32 = 2;
 const NF_DROP: u32 = 0;
 
-/// What the host's nf_tables chains say about its forward hook.
+/// What the host's nf_tables chains say about its forward and input hooks.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Hook {
     /// Per family (IPv4, IPv6): where Asagiri's rules go in iptables-nft's
     /// filter table.
     pub iptables: [Option<&'static str>; 2],
+    /// Per family (IPv4, IPv6): whether iptables-nft's `INPUT` chain has
+    /// policy `DROP` (e.g. ufw).
+    pub input_drop: [bool; 2],
     /// firewalld runs (its `inet firewalld` table), by the handle of a chain
     /// of it: a new one after firewalld reloads or restarts, which drops the
     /// runtime zone Asagiri's bridges were put in.
     pub firewalld: Option<u64>,
+    /// Whether `inet firewalld` has a `filter_FORWARD_POLICIES` chain
+    /// (firewalld >= 0.9), requiring an ingress forwarding policy for `asagiri`.
+    pub firewalld_policies: bool,
     /// Asagiri's own forward chain, IPv4 and IPv6: gone after an `nft flush
     /// ruleset` (nftables.service starting or reloading).
     pub asagiri: [bool; 2],
@@ -111,9 +129,11 @@ pub fn read_hook(chains: &[Chain]) -> Hook {
         let has = |table: &str, name: &str| chains.iter().find(|c| c.family == family && c.table == table && c.name == name);
         let forward_drop = has("filter", FORWARD).is_some_and(|c| c.policy == Some(NF_DROP));
         h.iptables[i] = iptables_target(has("filter", DOCKER_USER).is_some(), forward_drop);
+        h.input_drop[i] = has("filter", INPUT).is_some_and(|c| c.policy == Some(NF_DROP));
         h.asagiri[i] = has("asagiri", "forward").is_some();
     }
     h.firewalld = chains.iter().filter(|c| c.family == NFPROTO_INET && c.table == "firewalld").map(|c| c.handle).min();
+    h.firewalld_policies = chains.iter().any(|c| c.family == NFPROTO_INET && c.table == "firewalld" && c.name == "filter_FORWARD_POLICIES");
     for c in chains {
         let iptables = matches!(c.family, NFPROTO_IPV4 | NFPROTO_IPV6) && c.table == "filter" && c.name == FORWARD;
         let ours = c.table == "asagiri" && c.family != NFPROTO_INET;
@@ -138,23 +158,67 @@ pub fn asagiri_lines(listing: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// Whether an `iptables -S` listing contains an unconditional `DROP` or
+/// `REJECT` rule in `FORWARD` (ignoring any rule commented with `asagiri`).
+fn listed_forward_unconditional_drop(listing: &str) -> bool {
+    listing.lines().any(|l| {
+        let words: Vec<&str> = l.split_whitespace().collect();
+        if words.len() < 4 || words[0] != "-A" || words[1] != FORWARD {
+            return false;
+        }
+        if words.windows(2).any(|w| w[0] == "--comment" && w[1].trim_matches('"') == "asagiri") {
+            return false;
+        }
+        let mut i = 2;
+        let mut drops = false;
+        while i < words.len() {
+            match words[i] {
+                "-j" => match words.get(i + 1).copied() {
+                    Some("DROP" | "REJECT") => {
+                        drops = true;
+                        i += 2;
+                    }
+                    _ => return false,
+                },
+                "--reject-with" => i += 2,
+                "-m" => match words.get(i + 1).copied() {
+                    Some("comment") => i += 2,
+                    _ => return false,
+                },
+                "--comment" => i += 2,
+                _ => return false,
+            }
+        }
+        drops
+    })
+}
+
+/// Whether an `iptables -S` listing has `INPUT` policy `DROP`.
+pub fn listed_input_drop(listing: &str) -> bool {
+    listing.lines().any(|l| l.trim_end() == format!("-P {INPUT} DROP"))
+}
+
 /// Where Asagiri's rules go, from an `iptables -S` listing of the filter
 /// table (iptables-legacy, which only the program reads).
 pub fn listed_target(listing: &str) -> Option<&'static str> {
     let docker_user = listing.lines().any(|l| l.trim_end() == format!("-N {DOCKER_USER}"));
-    let forward_drop = listing.lines().any(|l| l.trim_end() == format!("-P {FORWARD} DROP"));
+    let forward_drop = listing.lines().any(|l| l.trim_end() == format!("-P {FORWARD} DROP")) || listed_forward_unconditional_drop(listing);
     iptables_target(docker_user, forward_drop)
 }
 
-/// The changes that bring Asagiri's rules in `listing` in line: all three in
-/// `target` (None: nowhere, the engine stopping) and none elsewhere, as
-/// iptables arguments (`-D chain …`, then `-I chain …`). Rules an engine
-/// that crashed left behind are kept where they belong, and taken out of a
-/// chain they no longer belong in (or for an uplink that is not this one).
-/// Inserted last rule first, so the three keep their order at the top.
-pub fn iptables_changes(listing: &str, target: Option<&str>, uplink: &str) -> Vec<Vec<String>> {
+/// The changes that bring Asagiri's rules in `listing` in line: `asagiri_rules()` in
+/// `target` (None: nowhere, the engine stopping) and `dns_input_rules()` in
+/// `INPUT` when `allow_dns_input` is true, as iptables arguments (`-D chain …`,
+/// then `-I chain …`). Rules an engine that crashed left behind are kept where
+/// they belong, and taken out of a chain they no longer belong in. Inserted
+/// last rule first, so each chain keeps its rules in order at the top.
+pub fn iptables_changes(listing: &str, target: Option<&str>, allow_dns_input: bool) -> Vec<Vec<String>> {
     let have = asagiri_lines(listing);
-    let want: Vec<(String, Vec<String>)> = target.map_or_else(Vec::new, |t| asagiri_rules(uplink).iter().map(|r| (t.to_owned(), r.iter().map(|w| w.to_string()).collect())).collect());
+    let mut want: Vec<(String, Vec<String>)> = target
+        .map_or_else(Vec::new, |t| asagiri_rules().iter().map(|r| (t.to_owned(), r.iter().map(|w| (*w).to_owned()).collect())).collect());
+    if allow_dns_input {
+        want.extend(dns_input_rules().iter().map(|r| (INPUT.to_owned(), r.iter().map(|w| (*w).to_owned()).collect())));
+    }
     let mut out = Vec::new();
     for (chain, args) in &have {
         if !want.contains(&(chain.clone(), args.clone())) {
@@ -171,19 +235,17 @@ pub fn iptables_changes(listing: &str, target: Option<&str>, uplink: &str) -> Ve
 
 /// What the administrator's own forward chain needs to let Asagiri's
 /// containers through, as `nft` commands.
-pub fn foreign_advice(family: u8, table: &str, chain: &str, up4: &str, up6: &str) -> String {
+pub fn foreign_advice(family: u8, table: &str, chain: &str) -> String {
     let fam = match family {
         NFPROTO_INET => "inet",
         NFPROTO_IPV6 => "ip6",
         _ => "ip",
     };
-    let mut ups = vec![if family == NFPROTO_IPV6 { up6 } else { up4 }];
-    if family == NFPROTO_INET && up6 != up4 {
-        ups.push(up6);
-    }
-    let mut rules: Vec<String> = ups.iter().map(|u| format!("iifname \"asagiri*\" oifname \"{u}\" accept")).collect();
-    rules.push("iifname \"asagiri*\" ct state established,related accept".into());
-    rules.push("oifname \"asagiri*\" accept".into());
+    let rules = [
+        "iifname \"asagiri*\" oifname != \"asagiri*\" accept",
+        "iifname \"asagiri*\" ct state established,related accept",
+        "oifname \"asagiri*\" accept",
+    ];
     let cmds: Vec<String> = rules.iter().map(|r| format!("nft insert rule {fam} {table} {chain} {r}")).collect();
     format!(
         "the firewall's nftables chain '{fam} {table} {chain}' (policy drop) drops the traffic of Asagiri's containers, so they have no internet; Asagiri does not change another program's chain. To let them through, run: {} (and add the same rules to that chain in /etc/nftables.conf to keep them)",
@@ -212,9 +274,18 @@ impl Rules {
 struct State {
     /// iptables-nft and iptables-legacy, each for IPv4 and IPv6.
     iptables: [[Rules; 2]; 2],
+    /// Whether Asagiri installed INPUT DNS port 53 rules (nft/legacy x v4/v6).
+    input_dns: [[bool; 2]; 2],
     firewalld: Rules,
     /// The firewalld (by `Hook::firewalld`) that `firewalld` is about.
     firewalld_seen: Option<u64>,
+    /// Whether firewalld blocks ingress forwarding into Asagiri bridges (e.g.
+    /// `filter_FORWARD_POLICIES` present without an `ANY -> asagiri` policy).
+    firewalld_blocked: bool,
+    /// Whether host kernel forwarding into Asagiri bridges is blocked (by an
+    /// unmanaged foreign nftables forward drop chain, failed iptables, or
+    /// firewalld without an ingress policy), triggering user-space relay fallback.
+    forwarding_blocked: bool,
     /// Foreign chains already told about in the log.
     told: Vec<String>,
     /// What `docker info` shows, as last written.
@@ -223,24 +294,29 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-/// The Linux host's uplinks by name, IPv4 and IPv6 (`net::host_uplink`).
-static UPLINKS: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+/// Whether the host firewall blocks kernel `FORWARD` into Asagiri's bridges,
+/// in which case published ports must be relayed in user space (`INPUT`)
+/// rather than DNATed in `prerouting`.
+pub fn forwarding_blocked() -> bool {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|st| st.forwarding_blocked)
+}
 
-pub fn set_uplinks(up4: String, up6: String) {
-    let _ = UPLINKS.set((up4, up6));
+/// Checks whether forwarding is blocked given active firewall state and
+/// unmanaged foreign nftables chains.
+fn compute_forwarding_blocked(iptables_v4_failed: bool, firewalld_blocked: bool, unmanaged_foreign_v4: bool) -> bool {
+    iptables_v4_failed || firewalld_blocked || unmanaged_foreign_v4
 }
 
 /// Brings the host's firewall in line with Asagiri's needs (see the module
 /// documentation), or takes Asagiri's part out of it (`Why::Stop`). `rebuild`
 /// builds Asagiri's own tables (IPv4, IPv6) again as last built, when a flush
-/// took them or their forward chain must change; it does nothing for a
+/// took them or their forwarding policy changed; it does nothing for a
 /// table Asagiri has not built.
 pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
-    let Some((up4, up6)) = UPLINKS.get() else { return };
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let st = guard.get_or_insert_with(State::default);
     if why == Why::Stop {
-        stop(st, up4, up6);
+        stop(st);
         return;
     }
     let chains = match netlink::chains() {
@@ -252,31 +328,46 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
     };
     let hook = read_hook(&chains);
     let mut warnings = Vec::new();
-    let families = [(NFPROTO_IPV4, "iptables", "/proc/net/ip_tables_names", up4.as_str()), (NFPROTO_IPV6, "ip6tables", "/proc/net/ip6_tables_names", up6.as_str())];
-    for (i, (family, tool, legacy_names, uplink)) in families.into_iter().enumerate() {
+    let families = [(NFPROTO_IPV4, "iptables", "/proc/net/ip_tables_names"), (NFPROTO_IPV6, "ip6tables", "/proc/net/ip6_tables_names")];
+    for (i, (family, tool, legacy_names)) in families.into_iter().enumerate() {
+        // Detect unconditional trailing DROP/REJECT in FORWARD even when policy is ACCEPT (#649).
+        let nft_target = hook.iptables[i].or_else(|| netlink::has_unconditional_forward_drop(family).ok().filter(|&d| d).map(|_| FORWARD));
+        let want_dns = hook.input_drop[i];
         // iptables-nft: its filter table is in nf_tables, read above.
         let rules = &mut st.iptables[0][i];
         if let Rules::In(chain) = *rules {
-            // Gone with a flush, `iptables -F`, a restore of saved rules.
-            if netlink::rules_with(family, "filter", chain, b"asagiri\0").unwrap_or(0) < 3 {
+            // Gone with a flush, `iptables -F`, a restore of saved rules, or Docker appearing (FORWARD -> DOCKER-USER).
+            if nft_target != Some(chain) || netlink::rules_with(family, "filter", chain, b"asagiri\0").unwrap_or(0) < 3 {
                 *rules = Rules::None;
             }
+        }
+        if st.input_dns[0][i] && (!want_dns || netlink::rules_with(family, "filter", INPUT, b"asagiri\0").unwrap_or(0) < 2) {
+            st.input_dns[0][i] = false;
         }
         // Tried again when the engine starts or makes a bridge, or when
         // the place changed (the chain it failed in went, Docker came).
         if let Rules::Failed(t) = *rules
-            && (why != Why::Event || hook.iptables[i] != Some(t))
+            && (why != Why::Event || nft_target != Some(t))
         {
             *rules = Rules::None;
         }
-        if let (Rules::None, Some(target)) = (*rules, hook.iptables[i]) {
-            *rules = match sbin(&format!("{tool}-nft")).or_else(|| sbin(tool)) {
-                Some(path) => iptables_sync(&path, None, Some(target), uplink),
-                None => {
-                    eprintln!("asagiri-init: iptables' {target} chain drops forwarded traffic on this host, but there is no {tool} to let Asagiri's containers through it");
-                    Rules::Failed(target)
+        let need_nft = (matches!(*rules, Rules::None) && nft_target.is_some()) || (want_dns && !st.input_dns[0][i]);
+        if need_nft {
+            match sbin(&format!("{tool}-nft")).or_else(|| sbin(tool)) {
+                Some(path) => {
+                    let (r, dns_ok) = iptables_sync(&path, None, nft_target, want_dns);
+                    if nft_target.is_some() {
+                        *rules = r;
+                    }
+                    st.input_dns[0][i] = want_dns && dns_ok;
                 }
-            };
+                None => {
+                    if let Some(target) = nft_target {
+                        eprintln!("asagiri-init: iptables' {target} chain drops forwarded traffic on this host, but there is no {tool} to let Asagiri's containers through it");
+                        *rules = Rules::Failed(target);
+                    }
+                }
+            }
         }
         if rules.failed() {
             warnings.push(format!("{tool}: Asagiri could not add its rules to the filter table, whose FORWARD chain drops the traffic of Asagiri's containers; see the engine log"));
@@ -294,40 +385,30 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
                 (Rules::In(c), None) => Some(c),
                 (_, target) => target,
             };
-            if keep.is_some() {
-                *rules = iptables_sync(&path, Some(&listing), keep, uplink);
+            let legacy_dns = listed_input_drop(&listing);
+            if keep.is_some() || legacy_dns || st.input_dns[1][i] {
+                let (r, dns_ok) = iptables_sync(&path, Some(&listing), keep, legacy_dns);
+                if keep.is_some() || matches!(*rules, Rules::In(_)) {
+                    *rules = r;
+                }
+                st.input_dns[1][i] = legacy_dns && dns_ok;
             }
         }
         if rules.failed() {
             warnings.push(format!("{tool}-legacy: Asagiri could not add its rules to the filter table, whose FORWARD chain drops the traffic of Asagiri's containers; see the engine log"));
         }
     }
-    firewalld(st, hook.firewalld, why, &mut warnings);
-    // Asagiri's forward chain keeps new connections to the uplink while its
-    // bridges are in firewalld's trusted zone (`netlink::FORWARD_GUARD`).
-    let guard = (st.firewalld == Rules::In(ZONE)).then(|| (up4.clone(), up6.clone()));
-    let guard_changed = {
-        let mut g = netlink::FORWARD_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-        let changed = *g != guard;
-        *g = guard;
-        changed
-    };
-    // A flush of the whole ruleset (nftables.service starting or
-    // reloading) took Asagiri's own tables. The IPv6 one is there only with an
-    // IPv6 network, which `rebuild` knows.
-    let gone = [why == Why::Event && !hook.asagiri[0], why == Why::Event && !hook.asagiri[1]];
-    if gone[0] {
-        eprintln!("asagiri-init: Asagiri's nftables table was removed (a flush of the whole ruleset?); building it again");
-    }
-    if guard_changed || gone[0] || gone[1] {
-        rebuild([guard_changed || gone[0], guard_changed || gone[1]]);
-    }
+    firewalld(st, hook.firewalld, hook.firewalld_policies, why, &mut warnings);
+    let mut unmanaged_foreign_v4 = false;
     for (family, table, chain) in &hook.foreign {
         // Already let through (a rule naming Asagiri's bridges).
         if netlink::rules_with(*family, table, chain, b"asagiri").unwrap_or(0) > 0 {
             continue;
         }
-        let advice = foreign_advice(*family, table, chain, up4, up6);
+        if matches!(*family, NFPROTO_INET | NFPROTO_IPV4) {
+            unmanaged_foreign_v4 = true;
+        }
+        let advice = foreign_advice(*family, table, chain);
         let key = format!("{family} {table} {chain}");
         if !st.told.contains(&key) {
             eprintln!("asagiri-init: {advice}");
@@ -335,12 +416,27 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
         }
         warnings.push(format!("Linux host: {advice}"));
     }
+    let new_blocked = compute_forwarding_blocked(st.iptables[0][0].failed() || st.iptables[1][0].failed(), st.firewalld_blocked, unmanaged_foreign_v4);
+    let blocked_changed = st.forwarding_blocked != new_blocked;
+    st.forwarding_blocked = new_blocked;
+    // A flush of the whole ruleset (nftables.service starting or
+    // reloading) took Asagiri's own tables. The IPv6 one is there only with an
+    // IPv6 network, which `rebuild` knows.
+    let gone = [why == Why::Event && !hook.asagiri[0], why == Why::Event && !hook.asagiri[1]];
+    if gone[0] {
+        eprintln!("asagiri-init: Asagiri's nftables table was removed (a flush of the whole ruleset?); building it again");
+    }
     write_warnings(st, warnings.join("\n"));
+    drop(guard);
+    if blocked_changed || gone[0] || gone[1] {
+        rebuild([blocked_changed || gone[0], gone[1]]);
+    }
 }
 
 /// Brings Asagiri's rules in iptables' filter table (`listing`, or listed
-/// now) in line with `target`; see `iptables_changes`.
-fn iptables_sync(tool: &Path, listing: Option<&str>, target: Option<&'static str>, uplink: &str) -> Rules {
+/// now) in line with `target` and `allow_dns_input`; see `iptables_changes`.
+/// Returns `(forward_rules, all_succeeded)`.
+fn iptables_sync(tool: &Path, listing: Option<&str>, target: Option<&'static str>, allow_dns_input: bool) -> (Rules, bool) {
     let listed;
     let listing = match listing {
         Some(l) => l,
@@ -351,16 +447,16 @@ fn iptables_sync(tool: &Path, listing: Option<&str>, target: Option<&'static str
             }
             None => {
                 eprintln!("asagiri-init: {} cannot list the filter table, so Asagiri's containers may not pass the host's firewall", tool.display());
-                return target.map_or(Rules::None, Rules::Failed);
+                return (target.map_or(Rules::None, Rules::Failed), false);
             }
         },
     };
     let mut ok = true;
-    for change in iptables_changes(listing, target, uplink) {
+    for change in iptables_changes(listing, target, allow_dns_input) {
         let args: Vec<&str> = change.iter().map(String::as_str).collect();
         ok &= run(tool, &args).is_some();
     }
-    match (target, ok) {
+    let r = match (target, ok) {
         (Some(t), true) => {
             eprintln!("asagiri-init: the host's firewall drops forwarded traffic: Asagiri's containers pass it by rules in iptables' {t} chain ({})", tool.display());
             Rules::In(t)
@@ -375,88 +471,149 @@ fn iptables_sync(tool: &Path, listing: Option<&str>, target: Option<&'static str
             }
             Rules::None
         }
+    };
+    (r, ok)
+}
+
+const ZONE_ASAGIRI: &str = "asagiri";
+const ZONE_TRUSTED: &str = "trusted";
+const POLICY_FORWARDING: &str = "asagiri-forwarding";
+
+fn firewall_cmd_out(cmd: &Path, args: &[&str]) -> Result<String, String> {
+    match std::process::Command::new(cmd).args(args).stdin(std::process::Stdio::null()).output() {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
-/// firewalld's zone for Asagiri's bridges (all of them: `asagiri+`).
-const ZONE: &str = "trusted";
+/// Ensures `asagiri` zone (`target=ACCEPT`) and `asagiri-forwarding` policy (`ANY -> asagiri`,
+/// `target=ACCEPT`) exist in firewalld runtime, falling back gracefully on older
+/// firewalld without policies or if `asagiri` zone creation is rejected.
+/// Returns `(rules_state, forwarding_blocked)`.
+fn configure_firewalld(cmd: &Path, policies_hook: bool) -> (Rules, bool) {
+    let rt_zones = firewall_cmd_out(cmd, &["--get-zones"]).unwrap_or_default();
+    let has_asagiri_rt = rt_zones.split_whitespace().any(|z| z == ZONE_ASAGIRI);
+    let rt_policies = firewall_cmd_out(cmd, &["--get-policies"]);
+    let policies_supported = rt_policies.is_ok();
+    let has_policy_rt = rt_policies.as_deref().is_ok_and(|p| p.split_whitespace().any(|n| n == POLICY_FORWARDING));
 
-/// Puts Asagiri's bridges into firewalld's trusted zone, runtime only, once
-/// per firewalld run (a reload or restart drops runtime settings, and makes
-/// its table anew). An interface in no zone is in the default one, whose
-/// rules can reject the containers' traffic: a zone without forwarding (as
-/// firewalld before 1.0 had them, or set so), or the drop zone; and public
-/// takes only ssh from them, not the host's other services. A zone with
-/// target ACCEPT is what Docker (its `docker` zone) and libvirt give their
-/// bridges; Asagiri's own forward chain then keeps the containers' new
-/// connections to the uplink, and the other programs' bridges keep their own
-/// filters. When the administrator put `asagiri+` in a zone already, that zone
-/// stays.
-fn firewalld(st: &mut State, seen: Option<u64>, why: Why, warnings: &mut Vec<String>) {
+    let mut need_reload = false;
+    let mut zone_ready = has_asagiri_rt;
+    if !has_asagiri_rt {
+        let perm_zones = firewall_cmd_out(cmd, &["--permanent", "--get-zones"]).unwrap_or_default();
+        let mut perm_ok = perm_zones.split_whitespace().any(|z| z == ZONE_ASAGIRI);
+        if !perm_ok {
+            perm_ok = firewall_cmd_out(cmd, &["--permanent", "--new-zone=asagiri"]).is_ok()
+                && firewall_cmd_out(cmd, &["--permanent", "--zone=asagiri", "--set-target=ACCEPT"]).is_ok();
+        }
+        if perm_ok {
+            need_reload = true;
+            zone_ready = true;
+        }
+    }
+
+    let mut policy_ready = has_policy_rt;
+    if zone_ready && policies_supported && !has_policy_rt {
+        let perm_policies = firewall_cmd_out(cmd, &["--permanent", "--get-policies"]).unwrap_or_default();
+        let mut perm_ok = perm_policies.split_whitespace().any(|p| p == POLICY_FORWARDING);
+        if !perm_ok {
+            perm_ok = firewall_cmd_out(cmd, &["--permanent", "--new-policy=asagiri-forwarding"]).is_ok()
+                && firewall_cmd_out(cmd, &["--permanent", "--policy=asagiri-forwarding", "--add-ingress-zone=ANY"]).is_ok()
+                && firewall_cmd_out(cmd, &["--permanent", "--policy=asagiri-forwarding", "--add-egress-zone=asagiri"]).is_ok()
+                && firewall_cmd_out(cmd, &["--permanent", "--policy=asagiri-forwarding", "--set-target=ACCEPT"]).is_ok();
+        }
+        if perm_ok {
+            need_reload = true;
+            policy_ready = true;
+        }
+    }
+
+    if need_reload && firewall_cmd_out(cmd, &["--reload"]).is_err() {
+        zone_ready = has_asagiri_rt;
+        policy_ready = has_policy_rt;
+    }
+
+    let target_zone = if zone_ready { ZONE_ASAGIRI } else { ZONE_TRUSTED };
+    let add_arg = format!("--zone={target_zone}");
+    match firewall_cmd_out(cmd, &[&add_arg, "--add-interface=asagiri+"]) {
+        Ok(_) => {
+            let blocked = policies_hook && (!zone_ready || !policy_ready);
+            eprintln!("asagiri-init: firewalld runs: Asagiri's bridges (asagiri+) are in its {target_zone} zone until the engine stops");
+            (Rules::In(target_zone), blocked)
+        }
+        Err(why) if why.contains("ZONE_CONFLICT") => {
+            eprintln!("asagiri-init: firewalld runs, and Asagiri's bridges (asagiri+) are in a zone of the administrator's already, which decides what Asagiri's containers may reach");
+            let blocked = policies_hook && netlink::rules_with(NFPROTO_INET, "firewalld", "filter_FORWARD_POLICIES", b"asagiri").unwrap_or(0) == 0;
+            (Rules::None, blocked)
+        }
+        Err(why) => {
+            eprintln!("asagiri-init: firewalld runs, but Asagiri's bridges could not be put in its {target_zone} zone: {why}");
+            (Rules::Failed(target_zone), true)
+        }
+    }
+}
+
+/// Puts Asagiri's bridges into firewalld's `asagiri` zone (plus `asagiri-forwarding`
+/// policy when supported, falling back to `trusted` on older installations),
+/// runtime interface attachment only, once per firewalld run.
+fn firewalld(st: &mut State, seen: Option<u64>, policies_hook: bool, why: Why, warnings: &mut Vec<String>) {
     if seen.is_none() {
         st.firewalld = Rules::None;
         st.firewalld_seen = None;
+        st.firewalld_blocked = false;
         return;
     }
     if st.firewalld_seen != seen || (st.firewalld.failed() && why != Why::Event) {
         st.firewalld_seen = seen;
-        st.firewalld = match sbin("firewall-cmd") {
+        match sbin("firewall-cmd") {
             None => {
-                eprintln!("asagiri-init: firewalld runs, but there is no firewall-cmd to put Asagiri's bridges in its {ZONE} zone");
-                Rules::Failed(ZONE)
+                eprintln!("asagiri-init: firewalld runs, but there is no firewall-cmd to put Asagiri's bridges in a Asagiri zone");
+                st.firewalld = Rules::Failed(ZONE_ASAGIRI);
+                st.firewalld_blocked = true;
             }
-            Some(cmd) => match std::process::Command::new(&cmd).args([&format!("--zone={ZONE}"), "--add-interface=asagiri+"]).stdin(std::process::Stdio::null()).output() {
-                Ok(o) if o.status.success() => {
-                    eprintln!("asagiri-init: firewalld runs: Asagiri's bridges (asagiri+) are in its {ZONE} zone until the engine stops");
-                    Rules::In(ZONE)
-                }
-                Ok(o) => {
-                    let why = String::from_utf8_lossy(&o.stderr).trim().to_owned();
-                    if why.contains("ZONE_CONFLICT") {
-                        eprintln!("asagiri-init: firewalld runs, and Asagiri's bridges (asagiri+) are in a zone of the administrator's already, which decides what Asagiri's containers may reach");
-                        Rules::None
-                    } else {
-                        eprintln!("asagiri-init: firewalld runs, but Asagiri's bridges could not be put in its {ZONE} zone: {why}");
-                        Rules::Failed(ZONE)
-                    }
-                }
-                Err(e) => {
-                    eprintln!("asagiri-init: firewalld runs, but firewall-cmd failed: {e}");
-                    Rules::Failed(ZONE)
-                }
-            },
-        };
+            Some(cmd) => {
+                let (rules, blocked) = configure_firewalld(&cmd, policies_hook);
+                st.firewalld = rules;
+                st.firewalld_blocked = blocked;
+            }
+        }
     }
     if st.firewalld.failed() {
-        warnings.push(format!("firewalld: Asagiri could not put its bridges (asagiri+) in the {ZONE} zone, so firewalld may reject its containers' traffic; see the engine log"));
+        warnings.push("firewalld: Asagiri could not put its bridges (asagiri+) in a firewalld zone, so firewalld may reject its containers' traffic; see the engine log".into());
+    } else if st.firewalld_blocked {
+        warnings.push("firewalld: Asagiri could not install an ingress forwarding policy for asagiri+, so published ports will be relayed in user space".into());
     }
 }
 
 /// The engine stopping: Asagiri's rules out of iptables (where it put them)
 /// and its bridges out of firewalld's zone, unless the administrator put
 /// them there for good (the permanent configuration).
-fn stop(st: &mut State, up4: &str, up6: &str) {
+fn stop(st: &mut State) {
     for (backend, suffix) in ["-nft", "-legacy"].into_iter().enumerate() {
-        for (i, (tool, uplink)) in [("iptables", up4), ("ip6tables", up6)].into_iter().enumerate() {
-            if let Rules::In(_) = st.iptables[backend][i]
+        for (i, tool) in ["iptables", "ip6tables"].into_iter().enumerate() {
+            if (matches!(st.iptables[backend][i], Rules::In(_)) || st.input_dns[backend][i])
                 && let Some(path) = sbin(&format!("{tool}{suffix}")).or_else(|| sbin(tool))
             {
-                iptables_sync(&path, None, None, uplink);
+                iptables_sync(&path, None, None, false);
             }
             st.iptables[backend][i] = Rules::None;
+            st.input_dns[backend][i] = false;
         }
     }
-    if st.firewalld == Rules::In(ZONE)
+    if let Rules::In(zone) = st.firewalld
         && let Some(cmd) = sbin("firewall-cmd")
     {
-        let kept = run(&cmd, &["--permanent", &format!("--zone={ZONE}"), "--query-interface=asagiri+"]).is_some_and(|o| o.trim() == "yes");
-        if !kept && run(&cmd, &[&format!("--zone={ZONE}"), "--remove-interface=asagiri+"]).is_none() {
-            eprintln!("asagiri-init: Asagiri's bridges could not be taken out of firewalld's {ZONE} zone");
+        let kept = run(&cmd, &["--permanent", &format!("--zone={zone}"), "--query-interface=asagiri+"]).is_some_and(|o| o.trim() == "yes");
+        if !kept && run(&cmd, &[&format!("--zone={zone}"), "--remove-interface=asagiri+"]).is_none() {
+            eprintln!("asagiri-init: Asagiri's bridges could not be taken out of firewalld's {zone} zone");
         }
     }
     st.firewalld = Rules::None;
     st.firewalld_seen = None;
-    *netlink::FORWARD_GUARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    st.firewalld_blocked = false;
+    st.forwarding_blocked = false;
+    *netlink::FOREIGN_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
     write_warnings(st, String::new());
 }
 
@@ -512,10 +669,9 @@ mod tests {
 
     #[test]
     fn asagiri_rules_accept_only_asagiris_own_traffic() {
-        let [out, replies, into] = asagiri_rules("eth0");
-        // New connections out of Asagiri's bridges only through the uplink,
-        // never into another program's bridges; replies anywhere.
-        assert_eq!(out.join(" "), "-i asagiri+ -o eth0 -m comment --comment asagiri -j ACCEPT");
+        let [out, replies, into] = asagiri_rules();
+        // New connections out of Asagiri's bridges to any non-Asagiri interface (VPNs, secondary NICs, WAN), replies anywhere.
+        assert_eq!(out.join(" "), "-i asagiri+ ! -o asagiri+ -m comment --comment asagiri -j ACCEPT");
         assert_eq!(replies.join(" "), "-i asagiri+ -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment asagiri -j ACCEPT");
         // Into Asagiri's bridges, where Asagiri's forward chain judges.
         assert_eq!(into.join(" "), "-o asagiri+ -m comment --comment asagiri -j ACCEPT");
@@ -561,69 +717,91 @@ mod tests {
         let own_accepting = chain(2, "mine", "fwd", Some(2), Some(1));
         let h = read_hook(&[fwd, zones, own, own_input, own_accepting]);
         assert_eq!(h.firewalld, Some(7));
+        assert!(h.firewalld_policies);
         assert_eq!(h.foreign, vec![(1, "filter".to_owned(), "forward".to_owned())]);
         assert_eq!(h.iptables, [None, None]);
     }
 
     #[test]
-    fn asagiris_lines_are_found_in_a_listing() {
-        let listing = "-P INPUT DROP\n-P FORWARD DROP\n-N ufw-before-forward\n-A FORWARD -o asagiri+ -m comment --comment asagiri -j ACCEPT\n-A FORWARD -j ufw-before-forward\n-A ufw-before-forward -i asagiri+ -j ACCEPT\n-A DOCKER-USER -i asagiri+ -o eth0 -m comment --comment \"asagiri\" -j ACCEPT\n";
+    fn asagiris_lines_and_trailing_drops_and_input_drop_are_found_in_a_listing() {
+        let listing = "-P INPUT DROP\n-P FORWARD DROP\n-N ufw-before-forward\n-A FORWARD -o asagiri+ -m comment --comment asagiri -j ACCEPT\n-A FORWARD -j ufw-before-forward\n-A ufw-before-forward -i asagiri+ -j ACCEPT\n-A DOCKER-USER -i asagiri+ ! -o asagiri+ -m comment --comment \"asagiri\" -j ACCEPT\n";
         assert_eq!(
             asagiri_lines(listing),
             vec![
                 ("FORWARD".to_owned(), "-o asagiri+ -m comment --comment asagiri -j ACCEPT".split(' ').map(String::from).collect()),
-                ("DOCKER-USER".to_owned(), "-i asagiri+ -o eth0 -m comment --comment asagiri -j ACCEPT".split(' ').map(String::from).collect()),
+                ("DOCKER-USER".to_owned(), "-i asagiri+ ! -o asagiri+ -m comment --comment asagiri -j ACCEPT".split(' ').map(String::from).collect()),
             ]
         );
         assert_eq!(listed_target(listing), Some("FORWARD"));
+        assert!(listed_input_drop(listing));
         assert_eq!(listed_target("-P FORWARD DROP\n-N DOCKER-USER\n"), Some("DOCKER-USER"));
         assert_eq!(listed_target("-P FORWARD ACCEPT\n"), None);
+        assert_eq!(listed_target("-P FORWARD ACCEPT\n-A FORWARD -j REJECT --reject-with icmp-host-prohibited\n"), Some("FORWARD"));
+        assert_eq!(listed_target("-P FORWARD ACCEPT\n-A FORWARD -j DROP\n"), Some("FORWARD"));
+        assert_eq!(listed_target("-P FORWARD ACCEPT\n-A FORWARD -s 10.0.0.1 -j DROP\n"), None);
     }
 
     #[test]
     fn rules_left_by_a_crashed_engine_are_reused_not_doubled() {
-        let all = |chain: &str, up: &str| asagiri_rules(up).iter().map(|r| format!("-A {chain} {}\n", r.join(" "))).collect::<String>();
-        let listing = format!("-P FORWARD DROP\n{}", all("FORWARD", "eth0"));
-        assert!(iptables_changes(&listing, Some("FORWARD"), "eth0").is_empty());
+        let all = |chain: &str| asagiri_rules().iter().map(|r| format!("-A {chain} {}\n", r.join(" "))).collect::<String>();
+        let listing = format!("-P FORWARD DROP\n{}", all("FORWARD"));
+        assert!(iptables_changes(&listing, Some("FORWARD"), false).is_empty());
         // One missing: only it is added.
         let partial: String = listing.lines().filter(|l| !l.contains("RELATED")).map(|l| format!("{l}\n")).collect();
-        let changes = iptables_changes(&partial, Some("FORWARD"), "eth0");
+        let changes = iptables_changes(&partial, Some("FORWARD"), false);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0][..3], ["-I", "FORWARD", "-i"]);
         assert!(changes[0].contains(&"RELATED,ESTABLISHED".to_owned()));
         // Stopping: all three out.
-        let out = iptables_changes(&listing, None, "eth0");
+        let out = iptables_changes(&listing, None, false);
         assert_eq!(out.len(), 3);
         assert!(out.iter().all(|c| c[0] == "-D" && c[1] == "FORWARD"));
     }
 
     #[test]
-    fn rules_in_the_wrong_chain_or_for_another_uplink_move() {
-        let all = |chain: &str, up: &str| asagiri_rules(up).iter().map(|r| format!("-A {chain} {}\n", r.join(" "))).collect::<String>();
-        // Left in FORWARD; Docker came since: kept where they are only if
-        // asked for there, so here they move to DOCKER-USER.
-        let changes = iptables_changes(&all("FORWARD", "eth0"), Some("DOCKER-USER"), "eth0");
+    fn rules_in_the_wrong_chain_move_and_input_dns_tracks_drop_policy() {
+        let all = |chain: &str| asagiri_rules().iter().map(|r| format!("-A {chain} {}\n", r.join(" "))).collect::<String>();
+        // Left in FORWARD; Docker came since: move to DOCKER-USER.
+        let changes = iptables_changes(&all("FORWARD"), Some("DOCKER-USER"), false);
         assert_eq!(changes.iter().filter(|c| c[0] == "-D" && c[1] == "FORWARD").count(), 3);
         assert_eq!(changes.iter().filter(|c| c[0] == "-I" && c[1] == "DOCKER-USER").count(), 3);
-        // The uplink changed: only the rule naming it is replaced.
-        let changes = iptables_changes(&all("FORWARD", "wlan0"), Some("FORWARD"), "eth0");
-        assert_eq!(changes.len(), 2);
-        assert!(changes[0].join(" ").starts_with("-D FORWARD -i asagiri+ -o wlan0"));
-        assert!(changes[1].join(" ").starts_with("-I FORWARD -i asagiri+ -o eth0"));
         // Inserted last first, so they end up in order at the top.
-        let changes = iptables_changes("-P FORWARD DROP\n", Some("FORWARD"), "eth0");
+        let changes = iptables_changes("-P FORWARD DROP\n", Some("FORWARD"), false);
         assert_eq!(changes.iter().map(|c| c[2].as_str()).collect::<Vec<_>>(), ["-o", "-i", "-i"]);
+        // Old single-uplink rule left behind is replaced by `-i asagiri+ ! -o asagiri+`.
+        let old = "-P FORWARD DROP\n-A FORWARD -i asagiri+ -o eth0 -m comment --comment asagiri -j ACCEPT\n";
+        let changes = iptables_changes(old, Some("FORWARD"), false);
+        assert!(changes.iter().any(|c| c[0] == "-D" && c.contains(&"eth0".to_owned())));
+        assert!(changes.iter().any(|c| c[0] == "-I" && c.windows(3).any(|w| w == ["!", "-o", "asagiri+"])));
+        // Under ufw / INPUT DROP, DNS port 53 UDP/TCP rules are added in INPUT only and removed on stop.
+        let dns_changes = iptables_changes("-P INPUT DROP\n-P FORWARD DROP\n", Some("FORWARD"), true);
+        assert_eq!(dns_changes.iter().filter(|c| c[0] == "-I" && c[1] == "INPUT").count(), 2);
+        assert!(dns_changes.iter().any(|c| c[1] == "INPUT" && c.contains(&"udp".to_owned()) && c.contains(&"53".to_owned())));
+        assert!(dns_changes.iter().any(|c| c[1] == "INPUT" && c.contains(&"tcp".to_owned()) && c.contains(&"53".to_owned())));
+        // Once in place, no duplicate DNS or FORWARD rules are added.
+        let existing = format!(
+            "-P INPUT DROP\n-P FORWARD DROP\n{}{}",
+            all("FORWARD"),
+            dns_input_rules().iter().map(|r| format!("-A INPUT {}\n", r.join(" "))).collect::<String>()
+        );
+        assert!(iptables_changes(&existing, Some("FORWARD"), true).is_empty());
+        assert_eq!(iptables_changes(&existing, None, false).len(), 5);
     }
 
     #[test]
-    fn advice_for_an_nftables_conf_names_the_chain_and_the_uplink() {
-        let a = foreign_advice(1, "filter", "forward", "eth0", "eth0");
-        assert!(a.contains("nft insert rule inet filter forward iifname \"asagiri*\" oifname \"eth0\" accept"));
+    fn advice_for_an_nftables_conf_uses_non_asagiri_uplinks() {
+        let a = foreign_advice(1, "filter", "forward");
+        assert!(a.contains("nft insert rule inet filter forward iifname \"asagiri*\" oifname != \"asagiri*\" accept"));
         assert!(a.contains("nft insert rule inet filter forward iifname \"asagiri*\" ct state established,related accept"));
         assert!(a.contains("nft insert rule inet filter forward oifname \"asagiri*\" accept"));
-        // Another IPv6 uplink in an inet chain: a rule for each.
-        let a = foreign_advice(1, "filter", "forward", "eth0", "wg0");
-        assert!(a.contains("oifname \"wg0\" accept"));
-        assert!(foreign_advice(10, "f", "fwd", "eth0", "wg0").contains("nft insert rule ip6 f fwd iifname \"asagiri*\" oifname \"wg0\" accept"));
+        assert!(foreign_advice(10, "f", "fwd").contains("nft insert rule ip6 f fwd iifname \"asagiri*\" oifname != \"asagiri*\" accept"));
+    }
+
+    #[test]
+    fn forwarding_blocked_reflects_foreign_iptables_or_firewalld_block() {
+        assert!(!compute_forwarding_blocked(false, false, false));
+        assert!(compute_forwarding_blocked(true, false, false));
+        assert!(compute_forwarding_blocked(false, true, false));
+        assert!(compute_forwarding_blocked(false, false, true));
     }
 }

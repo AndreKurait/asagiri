@@ -30,6 +30,9 @@ const IFLA_LINKINFO: u16 = 18;
 const IFLA_NET_NS_FD: u16 = 28;
 const IFLA_INFO_KIND: u16 = 1;
 const IFLA_INFO_DATA: u16 = 2;
+const IFLA_INFO_SLAVE_KIND: u16 = 4;
+const IFLA_INFO_SLAVE_DATA: u16 = 5;
+const IFLA_BRPORT_ISOLATED: u16 = 33;
 const VETH_INFO_PEER: u16 = 1;
 const IFLA_MACVLAN_MODE: u16 = 1;
 const IFLA_IPVLAN_MODE: u16 = 1;
@@ -131,11 +134,7 @@ impl Netlink {
     /// A route socket inside another network namespace: entered just long
     /// enough to create the socket, which stays bound to that namespace.
     pub fn open_in(netns: &std::fs::File) -> io::Result<Netlink> {
-        let own = std::fs::File::open("/proc/self/ns/net")?;
-        sys::setns(netns.as_raw_fd(), libc::CLONE_NEWNET)?;
-        let nl = Netlink::open(libc::NETLINK_ROUTE);
-        sys::setns(own.as_raw_fd(), libc::CLONE_NEWNET)?;
-        nl
+        in_netns(netns, || Netlink::open(libc::NETLINK_ROUTE))
     }
 
     /// Sends messages (one batch) and waits for every acknowledgement.
@@ -161,7 +160,7 @@ impl Netlink {
                 if len < 16 || off + len > n {
                     break;
                 }
-                if ty == NLMSG_ERROR && seq >= first && seq < self.seq {
+                if ty == NLMSG_ERROR && len >= 20 && seq >= first && seq < self.seq {
                     let code = i32::from_ne_bytes(self.buf[off + 16..off + 20].try_into().expect("4"));
                     acked += 1;
                     if code != 0 {
@@ -299,7 +298,10 @@ fn random_bytes() -> [u8; 6] {
 /// peer is created straight inside `netns` as `peer`. The kernel picks the
 /// peer's interface index: a new namespace is not always only lo (with ipip
 /// or gre loaded it has tunl0, gre0 … too), so it is looked up by name.
-pub fn create_veth(nl: &mut Netlink, host: &str, bridge_index: i32, netns: &std::fs::File, mtu: u32, peer: &str, peer_mac: Option<[u8; 6]>) -> io::Result<()> {
+/// With `isolated` the host side becomes an isolated bridge port in the same
+/// request, before the container runs.
+#[allow(clippy::too_many_arguments)]
+pub fn create_veth(nl: &mut Netlink, host: &str, bridge_index: i32, netns: &std::fs::File, mtu: u32, peer: &str, peer_mac: Option<[u8; 6]>, isolated: bool) -> io::Result<()> {
     let mut m = Msg::new(RTM_NEWLINK, NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL);
     m.raw(&ifinfo(0, libc::IFF_UP as u32, libc::IFF_UP as u32)).attr_str(IFLA_IFNAME, host).attr_u32(IFLA_MASTER, bridge_index as u32);
     m.attr_u32(IFLA_MTU, mtu);
@@ -310,7 +312,24 @@ pub fn create_veth(nl: &mut Netlink, host: &str, bridge_index: i32, netns: &std:
         m.attr(IFLA_ADDRESS, &mac);
     }
     m.end().end().end();
-    nl.request(&mut [m])
+    if isolated {
+        nl.request(&mut [m, isolate_port_msg(host)])
+    } else {
+        nl.request(&mut [m])
+    }
+}
+
+/// `ip link set dev <name> type bridge_slave isolated on`: the bridge port
+/// forwards nothing to another isolated port, so containers on the same
+/// network cannot reach each other (Docker's `enable_icc=false`), while the
+/// bridge itself (the gateway, DNS, published ports, egress) still can.
+fn isolate_port_msg(name: &str) -> Msg {
+    let mut m = Msg::new(RTM_NEWLINK, NLM_F_ACK);
+    m.raw(&ifinfo(0, 0, 0)).attr_str(IFLA_IFNAME, name);
+    m.nest(IFLA_LINKINFO).attr_str(IFLA_INFO_SLAVE_KIND, "bridge");
+    m.nest(IFLA_INFO_SLAVE_DATA).attr(IFLA_BRPORT_ISOLATED, &[1]);
+    m.end().end();
+    m
 }
 
 /// Creates dummy link `name`: what a macvlan or ipvlan network without a
@@ -377,10 +396,14 @@ pub fn set_mtu(nl: &mut Netlink, index: i32, mtu: u32) -> io::Result<()> {
     nl.request(&mut [m])
 }
 
-pub fn set_up(nl: &mut Netlink, index: i32) -> io::Result<()> {
+pub fn set_up_msg(index: i32) -> Msg {
     let mut m = Msg::new(RTM_NEWLINK, NLM_F_ACK);
     m.raw(&ifinfo(index, libc::IFF_UP as u32, libc::IFF_UP as u32));
-    nl.request(&mut [m])
+    m
+}
+
+pub fn set_up(nl: &mut Netlink, index: i32) -> io::Result<()> {
+    nl.request(&mut [set_up_msg(index)])
 }
 
 pub fn add_address(nl: &mut Netlink, index: i32, addr: [u8; 4], prefix: u8) -> io::Result<()> {
@@ -389,8 +412,7 @@ pub fn add_address(nl: &mut Netlink, index: i32, addr: [u8; 4], prefix: u8) -> i
 
 /// Returns true when this request installed the address.
 pub fn ensure_address(nl: &mut Netlink, index: i32, addr: [u8; 4], prefix: u8) -> io::Result<bool> {
-    let msg = address_message(index, addr, prefix, RTM_NEWADDR, NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL);
-    match nl.request(&mut [msg]) {
+    match nl.request(&mut [add_address_msg(index, addr, prefix)]) {
         Ok(()) => Ok(true),
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(false),
         Err(e) => Err(e),
@@ -399,6 +421,11 @@ pub fn ensure_address(nl: &mut Netlink, index: i32, addr: [u8; 4], prefix: u8) -
 
 pub fn remove_address(nl: &mut Netlink, index: i32, addr: [u8; 4], prefix: u8) -> io::Result<()> {
     nl.request(&mut [address_message(index, addr, prefix, RTM_DELADDR, NLM_F_ACK)])
+}
+
+/// The message `add_address` sends, for a batch of its own.
+pub fn add_address_msg(index: i32, addr: [u8; 4], prefix: u8) -> Msg {
+    address_message(index, addr, prefix, RTM_NEWADDR, NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL)
 }
 
 fn address_message(index: i32, addr: [u8; 4], prefix: u8, kind: u16, flags: u16) -> Msg {
@@ -415,7 +442,7 @@ fn address_message(index: i32, addr: [u8; 4], prefix: u8, kind: u16, flags: u16)
 /// An IPv6 address, usable at once: no duplicate address detection, which
 /// would leave it tentative (not usable as a source) for about a second.
 /// Asagiri hands out every address on its networks, so none can be taken.
-pub fn add_address6(nl: &mut Netlink, index: i32, addr: [u8; 16], prefix: u8) -> io::Result<()> {
+pub fn add_address6_msg(index: i32, addr: [u8; 16], prefix: u8) -> Msg {
     const IFA_F_NODAD: u8 = 0x02;
     let mut m = Msg::new(RTM_NEWADDR, NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL);
     let mut ifa = [0u8; 8];
@@ -424,7 +451,11 @@ pub fn add_address6(nl: &mut Netlink, index: i32, addr: [u8; 16], prefix: u8) ->
     ifa[2] = IFA_F_NODAD;
     ifa[4..8].copy_from_slice(&(index as u32).to_ne_bytes());
     m.raw(&ifa).attr(IFA_LOCAL, &addr).attr(IFA_ADDRESS, &addr);
-    match nl.request(&mut [m]) {
+    m
+}
+
+pub fn add_address6(nl: &mut Netlink, index: i32, addr: [u8; 16], prefix: u8) -> io::Result<()> {
+    match nl.request(&mut [add_address6_msg(index, addr, prefix)]) {
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
         r => r,
     }
@@ -496,6 +527,34 @@ fn default_route(nl: &mut Netlink, family: i32, gateway: &[u8], index: i32, flag
     }
 }
 
+/// Adds an IPv4 default route on device `index` with no gateway (`default dev
+/// <iface> scope link [src <prefsrc>]`). Used in a VM booted without an `eth0`
+/// NIC (shared NAT disabled) so locally originated connections (`--network host`
+/// containers) succeed route lookup and reach nftables `output` redirect rules
+/// instead of failing immediately with `ENETUNREACH`.
+pub fn add_device_default_route(nl: &mut Netlink, index: i32, prefsrc: Option<[u8; 4]>) -> io::Result<()> {
+    let m = device_default_route_msg(index, prefsrc);
+    match nl.request(&mut [m]) {
+        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
+        r => r,
+    }
+}
+
+fn device_default_route_msg(index: i32, prefsrc: Option<[u8; 4]>) -> Msg {
+    let mut m = Msg::new(RTM_NEWROUTE, NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL);
+    let mut rt = [0u8; 12];
+    rt[0] = libc::AF_INET as u8;
+    rt[4] = libc::RT_TABLE_MAIN;
+    rt[5] = libc::RTPROT_BOOT;
+    rt[6] = libc::RT_SCOPE_LINK;
+    rt[7] = libc::RTN_UNICAST;
+    m.raw(&rt).attr_u32(RTA_OIF, index as u32);
+    if let Some(src) = prefsrc {
+        m.attr(RTA_PREFSRC, &src);
+    }
+    m
+}
+
 /// Adds (or replaces) the route `dst/prefix via gateway`, or removes it.
 /// Removing one that isn't there is fine.
 pub fn set_route(nl: &mut Netlink, dst: [u8; 4], prefix: u8, gateway: [u8; 4], add: bool) -> io::Result<()> {
@@ -522,12 +581,32 @@ pub fn index_in(netns: &std::fs::File, name: &str) -> io::Result<i32> {
     in_netns(netns, || index_of(name))
 }
 
+thread_local! {
+    static OWN_NETNS: std::cell::RefCell<Option<std::fs::File>> = const { std::cell::RefCell::new(None) };
+}
+
+fn own_netns_fd() -> io::Result<i32> {
+    OWN_NETNS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(f) = slot.as_ref() {
+            return Ok(f.as_raw_fd());
+        }
+        let f = std::fs::File::open("/proc/self/ns/net")?;
+        let raw = f.as_raw_fd();
+        *slot = Some(f);
+        Ok(raw)
+    })
+}
+
 /// Runs `f` with this thread in `netns`, then back in its own.
 pub fn in_netns<T>(netns: &std::fs::File, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    let own = std::fs::File::open("/proc/self/ns/net")?;
+    let own = own_netns_fd()?;
     sys::setns(netns.as_raw_fd(), libc::CLONE_NEWNET)?;
     let r = f();
-    sys::setns(own.as_raw_fd(), libc::CLONE_NEWNET)?;
+    if let Err(e) = sys::setns(own, libc::CLONE_NEWNET) {
+        eprintln!("asagiri-init: cannot return to own network namespace: {e}");
+        std::process::abort();
+    }
     r
 }
 
@@ -539,6 +618,65 @@ pub fn index_of(name: &str) -> io::Result<i32> {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no interface {name}")));
     }
     Ok(i as i32)
+}
+
+/// Resolves an interface index back to its kernel device name.
+pub fn name_of(index: i32) -> Option<String> {
+    if index <= 0 {
+        return None;
+    }
+    let mut buf = [0u8; libc::IFNAMSIZ];
+    // SAFETY: `buf` is `IFNAMSIZ` writable bytes; returns null on unknown index.
+    let p = unsafe { libc::if_indextoname(index as libc::c_uint, buf.as_mut_ptr().cast()) };
+    (!p.is_null()).then(|| nl_str(&buf))
+}
+
+/// Parses one `RTM_NEWROUTE` netlink payload (`rtmsg` + attributes) and returns
+/// any output interface indices for a IPv4/IPv6 unicast default route (`dst_len == 0`)
+/// across all routing tables (including policy-routed VPNs and secondary NICs).
+fn parse_default_route_ifindices(p: &[u8]) -> Vec<i32> {
+    const RTA_MULTIPATH: u16 = 9;
+    let Some(rt) = p.get(..12) else { return Vec::new() };
+    let (family, dst_len, ty) = (rt[0], rt[1], rt[7]);
+    if dst_len != 0 || ty != libc::RTN_UNICAST || (family != libc::AF_INET as u8 && family != libc::AF_INET6 as u8) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (attr_ty, data) in attrs(&p[12..]) {
+        if attr_ty == RTA_OIF
+            && let Some(idx) = data.get(..4).and_then(|b| b.try_into().ok()).map(i32::from_ne_bytes)
+        {
+            out.push(idx);
+        } else if attr_ty == RTA_MULTIPATH {
+            // Sequence of `struct rtnexthop` (8-byte header: u16 len, u8 flags, u8 hops, i32 ifindex).
+            let mut off = 0;
+            while off + 8 <= data.len() {
+                let len = u16::from_ne_bytes([data[off], data[off + 1]]) as usize;
+                let idx = i32::from_ne_bytes(data[off + 4..off + 8].try_into().expect("4"));
+                if len < 8 || off + len > data.len() {
+                    break;
+                }
+                out.push(idx);
+                off += (len + 3) & !3;
+            }
+        }
+    }
+    out
+}
+
+/// Interface indices holding an IPv4 or IPv6 unicast default route in any
+/// routing table (`RT_TABLE_MAIN`, policy tables such as Tailscale `52`, etc.).
+pub fn default_route_ifindices() -> io::Result<Vec<i32>> {
+    let mut nl = Netlink::open(libc::NETLINK_ROUTE)?;
+    let mut req = Msg::new(libc::RTM_GETROUTE, 0x300); // NLM_F_DUMP (includes NLM_F_REQUEST)
+    let mut rt = [0u8; 12];
+    rt[0] = libc::AF_UNSPEC as u8;
+    req.raw(&rt);
+    let mut out = Vec::new();
+    nl.dump(&mut req, |p| out.extend(parse_default_route_ifindices(p)))?;
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
 }
 
 // nf_tables, through NETLINK_NETFILTER.
@@ -620,7 +758,9 @@ fn nat_chain(name: &str, hook: u32, priority: i32) -> Msg {
 /// Inside one container namespace, reserve the embedded DNS address without
 /// occupying UDP port 53, which the container's own DNS server may need.
 /// The private table changes only traffic to/from this exact loopback address.
-pub fn install_embedded_dns(addr: [u8; 4], port: u16) -> io::Result<()> {
+/// With `tcp_port`, TCP for `addr`:53 goes to the embedded DNS's TCP listener
+/// there too (conntrack maps its replies back to port 53).
+pub fn install_embedded_dns(addr: [u8; 4], port: u16, tcp_port: Option<u16>) -> io::Result<()> {
     let name = "asagiri_dns";
     let mut old = nft(NFT_MSG_NEWTABLE, NLM_F_ACK | NLM_F_CREATE);
     old.attr_str(1, name);
@@ -652,18 +792,55 @@ pub fn install_embedded_dns(addr: [u8; 4], port: u16) -> io::Result<()> {
         rule.end();
         messages.push(rule);
     }
+    if let Some(tp) = tcp_port {
+        messages.push(dnat_rule_in(name, "output", &Dnat { udp: false, host_ip: addr, host_port: 53, to_ip: addr, to_port: tp }, None, None));
+    }
     Netlink::open(libc::NETLINK_NETFILTER)?.request(&mut batch(messages))
 }
 
 /// Asagiri's container bridges are asagiri0, asagiri1, … (the daemon names them).
 const BRIDGE_PREFIX: &[u8] = b"asagiri";
 
-/// `ip daddr <addr> tcp redirect to :<port>`: connections to `addr` (any
-/// port) go to a local listener, which can read the original port back.
-/// With `from_bridges`, only packets arriving on an Asagiri bridge match
-/// (`iifname "asagiri*"`): the redirect leads to the host's loopback, which
-/// nothing on the uplink (the LAN, on a Linux host) may reach.
-fn redirect_rule(chain: &str, addr: [u8; 4], port: u16, from_bridges: bool) -> Msg {
+/// Netmask bytes for an IPv4 CIDR prefix length (`0..=32`).
+pub fn ipv4_mask(prefix: u8) -> [u8; 4] {
+    let p = prefix.min(32);
+    if p == 0 { [0; 4] } else { (u32::MAX << (32 - p)).to_be_bytes() }
+}
+
+/// Masks `ip` to its `prefix`-bit network address.
+pub fn mask_ipv4(ip: [u8; 4], prefix: u8) -> [u8; 4] {
+    let m = ipv4_mask(prefix);
+    [ip[0] & m[0], ip[1] & m[1], ip[2] & m[2], ip[3] & m[3]]
+}
+
+/// Matches an IPv4 header address (`offset` = 12 for saddr, 16 for daddr) against
+/// `addr/prefix`. A `/0` prefix matches everything and emits no expressions.
+fn match_ipv4_addr_prefix(rule: &mut Msg, offset: u32, addr: [u8; 4], prefix: u8) {
+    let p = prefix.min(32);
+    if p == 0 {
+        return;
+    }
+    // payload network header + offset, 4 bytes => reg 1
+    rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, offset).attr_be32(4, 4).end().end();
+    if p < 32 {
+        let mask = ipv4_mask(p);
+        let net = mask_ipv4(addr, p);
+        rule.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 4);
+        rule.nest(4).attr(1, &mask).end().nest(5).attr(1, &[0; 4]).end().end().end();
+        rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &net).end().end().end();
+    } else {
+        rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &addr).end().end().end();
+    }
+}
+
+fn match_daddr_prefix(rule: &mut Msg, addr: [u8; 4], prefix: u8) {
+    match_ipv4_addr_prefix(rule, 16, addr, prefix);
+}
+
+/// `ip daddr <addr>/<prefix> tcp redirect to :<port>`: connections to
+/// `addr/prefix` (any port) go to a local listener, which can read the
+/// original destination and port back via `SO_ORIGINAL_DST`.
+fn redirect_prefix_rule(chain: &str, addr: [u8; 4], prefix: u8, port: u16, from_bridges: bool) -> Msg {
     let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
     rule.attr_str(1, "asagiri").attr_str(2, chain);
     rule.nest(4);
@@ -676,14 +853,39 @@ fn redirect_rule(chain: &str, addr: [u8; 4], port: u16, from_bridges: bool) -> M
     // meta l4proto => reg 1; cmp eq tcp
     rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 16).end().end();
     rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &[libc::IPPROTO_TCP as u8]).end().end().end();
-    // payload network header + 16 (daddr), 4 bytes => reg 1; cmp eq addr
-    rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 16).attr_be32(4, 4).end().end();
-    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &addr).end().end().end();
+    match_daddr_prefix(&mut rule, addr, prefix);
     // immediate reg 1 = port; redir to it
     rule.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 1).nest(2).attr(1, &port.to_be_bytes()).end().end().end();
     rule.nest(1).attr_str(1, "redir").nest(2).attr_be32(1, 1).end().end();
     rule.end();
     rule
+}
+
+/// `ip daddr <addr>/<prefix> tcp accept`: exempts local, bridge and uplink
+/// subnets from subsequent broader egress redirect rules (such as `0.0.0.0/0`).
+fn accept_prefix_rule(chain: &str, addr: [u8; 4], prefix: u8, from_bridges: bool) -> Msg {
+    let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+    rule.attr_str(1, "asagiri").attr_str(2, chain);
+    rule.nest(4);
+    if from_bridges {
+        rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 6).end().end();
+        rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, BRIDGE_PREFIX).end().end().end();
+    }
+    rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 16).end().end();
+    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &[libc::IPPROTO_TCP as u8]).end().end().end();
+    match_daddr_prefix(&mut rule, addr, prefix);
+    rule.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_ACCEPT as u32).end().end().end().end();
+    rule.end();
+    rule
+}
+
+/// `ip daddr <addr> tcp redirect to :<port>`: connections to `addr` (any
+/// port) go to a local listener, which can read the original port back.
+/// With `from_bridges`, only packets arriving on an Asagiri bridge match
+/// (`iifname "asagiri*"`): the redirect leads to the host's loopback, which
+/// nothing on the uplink (the LAN, on a Linux host) may reach.
+fn redirect_rule(chain: &str, addr: [u8; 4], port: u16, from_bridges: bool) -> Msg {
+    redirect_prefix_rule(chain, addr, 32, port, from_bridges)
 }
 
 /// `iifname "asagiri*" ip daddr <addr> udp dport 53 redirect to :53`: DNS
@@ -725,20 +927,20 @@ pub struct Dnat {
     pub to_port: u16,
 }
 
-/// `[ip daddr <host_ip> | fib daddr type local ip daddr != 127.0.0.0/8]
+/// `[ip daddr <host_ip> | fib daddr type local [ip daddr != <exclude_ip>] ip daddr != 127.0.0.0/8]
 /// <tcp|udp> dport <host_port> dnat to <to_ip>:<to_port>`.
-fn dnat_rule(chain: &str, d: &Dnat) -> Msg {
-    dnat_rule_from(chain, d, None)
+fn dnat_rule(chain: &str, d: &Dnat, exclude_ip: Option<[u8; 4]>) -> Msg {
+    dnat_rule_from(chain, d, None, exclude_ip)
 }
 
 /// `dnat_rule`, matching only packets that arrive on interface `from.0`
 /// from address `from.1` (`iif <uplink> ip saddr <gateway> ...`).
-fn dnat_rule_from(chain: &str, d: &Dnat, from: Option<(i32, [u8; 4])>) -> Msg {
-    dnat_rule_in("asagiri", chain, d, from)
+fn dnat_rule_from(chain: &str, d: &Dnat, from: Option<(i32, [u8; 4])>, exclude_ip: Option<[u8; 4]>) -> Msg {
+    dnat_rule_in("asagiri", chain, d, from, exclude_ip)
 }
 
 /// `dnat_rule_from` in table `table`.
-fn dnat_rule_in(table: &str, chain: &str, d: &Dnat, from: Option<(i32, [u8; 4])>) -> Msg {
+fn dnat_rule_in(table: &str, chain: &str, d: &Dnat, from: Option<(i32, [u8; 4])>, exclude_ip: Option<[u8; 4]>) -> Msg {
     let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
     rule.attr_str(1, table).attr_str(2, chain);
     rule.nest(4);
@@ -754,10 +956,14 @@ fn dnat_rule_in(table: &str, chain: &str, d: &Dnat, from: Option<(i32, [u8; 4])>
         // fib daddr type => reg 1 (NFTA_FIB_DREG, RESULT = ADDRTYPE 3, FLAGS = DADDR 2); cmp eq RTN_LOCAL
         rule.nest(1).attr_str(1, "fib").nest(2).attr_be32(1, 1).attr_be32(2, 3).attr_be32(3, 2).end().end();
         rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &2u32.to_ne_bytes()).end().end().end();
-        // payload daddr => reg 1; reg 1 &= 255.0.0.0; cmp neq 127.0.0.0. Without
-        // it a packet for 127.0.0.1 is rewritten before routing: one arriving
-        // from the LAN would reach the container instead of being dropped.
+        // payload daddr => reg 1; optional cmp neq exclude_ip (WSL host-gateway
+        // 192.168.65.254 on `lo`); then reg 1 &= 255.0.0.0; cmp neq 127.0.0.0.
+        // Without the loopback guard a packet for 127.0.0.1 is rewritten before
+        // routing: one arriving from the LAN would reach the container instead of being dropped.
         rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 16).attr_be32(4, 4).end().end();
+        if let Some(skip) = exclude_ip {
+            rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &skip).end().end().end();
+        }
         rule.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 4);
         rule.nest(4).attr(1, &[255, 0, 0, 0]).end().nest(5).attr(1, &[0; 4]).end().end().end();
         rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &[127, 0, 0, 0]).end().end().end();
@@ -812,6 +1018,12 @@ const CT_STATUS_DNAT: u32 = 1 << 5;
 ///
 /// ```text
 /// chain forward { type filter hook forward priority 0; policy accept;
+///   iifname "asagiri3" oifname != "asagiri3" drop  # --internal, both ways, one pair per such bridge
+///   oifname "asagiri3" iifname != "asagiri3" drop
+///   iifname "asagiri*" ip daddr 169.254.0.0/16 drop   # link-local, cloud metadata (IPv4 only)
+///   iifname "asagiri*" oifname "docker0" ct state != established,related ct status != dnat drop  # foreign bridges (Linux host)
+///   tcp flags syn tcp option maxseg size set rt mtu
+///   oifname "lo" drop                    # a VM without eth0 (`default dev lo`)
 ///   oifname != "asagiri*" accept            # not to a container: not ours
 ///   ct state established,related accept
 ///   iifname "asagiri2" oifname "asagiri2" drop     # enable_icc off, one per such bridge
@@ -845,33 +1057,94 @@ const CT_STATUS_DNAT: u32 = 1 << 5;
 /// what is routed instead: a packet sent to the gateway's MAC for a peer's
 /// address, a peer's published port through the host's address, and the
 /// switched traffic itself where br_netfilter is loaded.
-fn forward_filter(bridges: &[String], apart: &[String], guard: Option<&str>) -> Vec<Msg> {
-    forward_filter_in(libc::NFPROTO_IPV4 as u8, bridges, apart, guard)
+#[cfg(test)]
+fn forward_filter(bridges: &[String], apart: &[String], foreign: &[String]) -> Vec<Msg> {
+    forward_filter_in(libc::NFPROTO_IPV4 as u8, bridges, &[], apart, foreign, false)
 }
 
-/// While Asagiri's bridges are in firewalld's trusted zone (`firewall.rs`),
-/// which accepts whatever they send, the uplinks (IPv4, IPv6) the forward
-/// filter lets new connections out through:
-///
-/// ```text
-///   iifname "asagiri*" oifname != "asagiri*" oifname != "<uplink>"
-///     ct state & (established|related) == 0 ct status & dnat == 0 drop
-/// ```
-///
-/// first in the chain. Asagiri's containers then reach what the iptables rules
-/// let them reach where there is no firewalld (the internet through the
-/// uplink, published ports, replies), and not another program's bridge or
-/// network, which firewalld kept them from before.
-pub static FORWARD_GUARD: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+/// Exact NUL-padded `IFNAMSIZ` name buffer for whole-interface nftables matches.
+fn ifname_full(name: &str) -> [u8; 16] {
+    let mut full = [0u8; 16];
+    let n = name.len().min(15);
+    full[..n].copy_from_slice(&name.as_bytes()[..n]);
+    full
+}
 
-/// `FORWARD_GUARD`'s uplink for `family`.
-fn forward_guard(family: u8) -> Option<String> {
-    FORWARD_GUARD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(up4, up6)| if family == libc::NFPROTO_IPV6 as u8 { up6.clone() } else { up4.clone() })
+/// `ip saddr <subnet>/<prefix> oifname != "asagiri*" oifname != "lo" masquerade`
+/// for a Linux host, so container egress works across primary NICs, failover
+/// NICs, policy-routed VPNs (`tailscale0`, `wg0`), and secondary interfaces
+/// without sending bridge-to-bridge or loopback traffic through MASQUERADE.
+fn masq4_rule(subnet: [u8; 4], prefix: u8) -> Msg {
+    let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+    rule.attr_str(1, "asagiri").attr_str(2, "postrouting");
+    rule.nest(4);
+    match_ipv4_addr_prefix(&mut rule, 12, subnet, prefix);
+    rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 7).end().end();
+    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, BRIDGE_PREFIX).end().end().end();
+    let lo = ifname_full("lo");
+    rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 7).end().end();
+    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &lo).end().end().end();
+    rule.nest(1).attr_str(1, "masq").end();
+    rule.end();
+    rule
+}
+
+/// An `--internal` bridge and the host gateway addresses (if any) its
+/// containers may reach on `chain input`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InternalBridge {
+    pub name: String,
+    pub gw4: Option<[u8; 4]>,
+    pub gw6: Option<[u8; 16]>,
+}
+
+fn forward_filter_v4(bridges: &[String], internal: &[String], apart: &[String], foreign: &[String], drop_lo: bool) -> Vec<Msg> {
+    forward_filter_in(libc::NFPROTO_IPV4 as u8, bridges, internal, apart, foreign, drop_lo)
+}
+
+/// Non-Asagiri local bridges on a Linux host (e.g. `docker0`, `br-*`, `virbr*`,
+/// excluding default-route bridges such as `vmbr0`) that containers on `asagiri*`
+/// must not initiate new connections into. Empty in the VM.
+pub static FOREIGN_BRIDGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn foreign_bridges() -> Vec<String> {
+    FOREIGN_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// `tcp flags syn tcp option maxseg size set rt mtu`: clamps the TCP MSS on
+/// forwarded SYN packets to the route's path MTU.
+fn tcp_mss_clamp_rule(family: u8) -> Msg {
+    let mut rule = nft_in(family, NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+    rule.attr_str(1, "asagiri").attr_str(2, "forward");
+    rule.nest(4);
+    // meta l4proto => reg 1; cmp eq tcp
+    rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 16).end().end();
+    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &[libc::IPPROTO_TCP as u8]).end().end().end();
+    // payload transport header + 13 (tcp flags), 1 byte => reg 1; (reg 1 & 0x02) != 0 (SYN)
+    rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 2).attr_be32(3, 13).attr_be32(4, 1).end().end();
+    rule.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 1);
+    rule.nest(4).attr(1, &[0x02]).end().nest(5).attr(1, &[0x00]).end().end().end();
+    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &[0x00]).end().end().end();
+    // rt load tcpmss (NFT_RT_TCPMSS = 3) => reg 1
+    rule.nest(1).attr_str(1, "rt").nest(2).attr_be32(1, 1).attr_be32(2, 3).end().end();
+    // byteorder reg 1 = hton(reg 1, 2, 2) (NFT_BYTEORDER_HTON = 1)
+    rule.nest(1).attr_str(1, "byteorder").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 1).attr_be32(4, 2).attr_be32(5, 2).end().end();
+    // exthdr write tcpopt reg 1 => 2b @ 2 + 2 (type 2 = TCPOPT_MAXSEG, op 1 = NFT_EXTHDR_OP_TCPOPT)
+    rule.nest(1).attr_str(1, "exthdr").nest(2).attr_be32(7, 1).attr(2, &[2]).attr_be32(3, 2).attr_be32(4, 2).attr_be32(6, 1).end().end();
+    rule.end();
+    rule
 }
 
 /// `forward_filter` for a table of `family`: the same rules hold for IPv6.
-/// `guard`: the uplink, while `FORWARD_GUARD` holds one.
-fn forward_filter_in(family: u8, bridges: &[String], apart: &[String], guard: Option<&str>) -> Vec<Msg> {
+/// `internal`: `--internal` bridges whose packets may never enter from or leave
+/// to any other interface (`iifname == b && oifname != b -> drop` and
+/// `oifname == b && iifname != b -> drop` at the very top of `chain forward`).
+/// `apart`: bridges of `bridges` whose network has `enable_icc` off.
+/// `foreign`: non-Asagiri local bridges on a Linux host whose bridges `asagiri*`
+/// containers must not initiate new connections into.
+/// `drop_lo`: drop forwarded packets routed out `lo` (when a VM has no `eth0`
+/// and installs a fallback `default dev lo` route for host-network egress).
+fn forward_filter_in(family: u8, bridges: &[String], internal: &[String], apart: &[String], foreign: &[String], drop_lo: bool) -> Vec<Msg> {
     let nft = |msg, flags| nft_in(family, msg, flags);
     let mut chain = nft(NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
     chain.attr_str(1, "asagiri").attr_str(3, "forward");
@@ -894,20 +1167,16 @@ fn forward_filter_in(family: u8, bridges: &[String], apart: &[String], guard: Op
             r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, op).nest(3).attr(1, BRIDGE_PREFIX).end().end().end();
         }
     };
-    // ct <key> => reg 1; reg 1 &= mask; cmp neq 0
-    let ct_any = |key: u32, mask: u32| {
-        move |r: &mut Msg| {
-            r.nest(1).attr_str(1, "ct").nest(2).attr_be32(1, 1).attr_be32(2, key).end().end();
-            r.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 4);
-            r.nest(4).attr(1, &mask.to_ne_bytes()).end().nest(5).attr(1, &0u32.to_ne_bytes()).end().end().end();
-            r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &0u32.to_ne_bytes()).end().end().end();
-        }
+    // ct <key> => reg 1; reg 1 &= mask; cmp `op` 0
+    let ct_mask = |r: &mut Msg, key: u32, mask: u32, op: u32| {
+        r.nest(1).attr_str(1, "ct").nest(2).attr_be32(1, 1).attr_be32(2, key).end().end();
+        r.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 4);
+        r.nest(4).attr(1, &mask.to_ne_bytes()).end().nest(5).attr(1, &0u32.to_ne_bytes()).end().end().end();
+        r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, op).nest(3).attr(1, &0u32.to_ne_bytes()).end().end().end();
     };
     // meta iifname, oifname => reg 1; cmp eq the whole name (IFNAMSIZ, NUL-padded)
     let same_bridge = |name: &str| {
-        let mut full = [0u8; 16];
-        let n = name.len().min(15);
-        full[..n].copy_from_slice(&name.as_bytes()[..n]);
+        let full = ifname_full(name);
         move |r: &mut Msg| {
             for key in [6, 7] {
                 r.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, key).end().end();
@@ -918,73 +1187,87 @@ fn forward_filter_in(family: u8, bridges: &[String], apart: &[String], guard: Op
     let (accept, drop) = (libc::NF_ACCEPT as u32, libc::NF_DROP as u32);
     let (off, on): (Vec<&String>, Vec<&String>) = bridges.iter().partition(|b| apart.contains(*b));
     let mut msgs = vec![chain];
-    if let Some(uplink) = guard {
-        let mut full = [0u8; 16];
-        let n = uplink.len().min(15);
-        full[..n].copy_from_slice(&uplink.as_bytes()[..n]);
-        // ct <key> & mask == 0
-        let ct_none = |r: &mut Msg, key: u32, mask: u32| {
-            r.nest(1).attr_str(1, "ct").nest(2).attr_be32(1, 1).attr_be32(2, key).end().end();
-            r.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 4);
-            r.nest(4).attr(1, &mask.to_ne_bytes()).end().nest(5).attr(1, &0u32.to_ne_bytes()).end().end().end();
-            r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &0u32.to_ne_bytes()).end().end().end();
-        };
+    // `--internal` bridges: isolate both outbound (`iifname == b && oifname != b`)
+    // and inbound (`oifname == b && iifname != b`) ahead of every accept rule,
+    // while leaving intra-bridge (`iifname == b && oifname == b`) traffic to pass.
+    for b in internal {
+        let full = ifname_full(b);
+        for (eq_key, neq_key) in [(6u32, 7u32), (7u32, 6u32)] {
+            msgs.push(rule(
+                &|r| {
+                    r.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, eq_key).end().end();
+                    r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &full).end().end().end();
+                    r.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, neq_key).end().end();
+                    r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &full).end().end().end();
+                },
+                drop,
+            ));
+        }
+    }
+    if family == libc::NFPROTO_IPV4 as u8 {
+        // Block container forwarding to link-local / cloud IMDS (169.254.0.0/16)
+        // ahead of oifname != "asagiri*" accept while leaving 100.64.0.0/10 untouched.
         msgs.push(rule(
             &|r| {
                 ifname(6, 0)(r);
-                ifname(7, 1)(r);
+                match_ipv4_addr_prefix(r, 16, [169, 254, 0, 0], 16);
+            },
+            drop,
+        ));
+    }
+    for fb in foreign {
+        let full = ifname_full(fb);
+        msgs.push(rule(
+            &|r| {
+                ifname(6, 0)(r);
                 r.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 7).end().end();
-                r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &full).end().end().end();
-                ct_none(r, 0, CT_ESTABLISHED | CT_RELATED);
-                ct_none(r, 2, CT_STATUS_DNAT);
+                r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &full).end().end().end();
+                ct_mask(r, 0, CT_ESTABLISHED | CT_RELATED, 0);
+                ct_mask(r, 2, CT_STATUS_DNAT, 0);
+            },
+            drop,
+        ));
+    }
+    msgs.push(tcp_mss_clamp_rule(family));
+    if drop_lo {
+        let lo = ifname_full("lo");
+        msgs.push(rule(
+            &|r| {
+                r.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 7).end().end();
+                r.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &lo).end().end().end();
             },
             drop,
         ));
     }
     msgs.extend([
-        rule(&ifname(7, 1), accept),                           // NFT_CMP_NEQ
-        rule(&ct_any(0, CT_ESTABLISHED | CT_RELATED), accept), // NFT_CT_STATE
+        rule(&ifname(7, 1), accept),                                      // NFT_CMP_NEQ
+        rule(&|r| ct_mask(r, 0, CT_ESTABLISHED | CT_RELATED, 1), accept), // NFT_CT_STATE
     ]);
+    // The same-bridge accepts stay after the enable_icc drops and the
+    // published ports, as Asagiri has ordered them (not ahead of the MSS
+    // clamp, as Kiri-919 moved them): a bridge in `apart` never gets one.
     msgs.extend(off.iter().map(|b| rule(&same_bridge(b), drop)));
-    msgs.push(rule(&ct_any(2, CT_STATUS_DNAT), accept)); // NFT_CT_STATUS
+    msgs.push(rule(&|r| ct_mask(r, 2, CT_STATUS_DNAT, 1), accept)); // NFT_CT_STATUS
     msgs.extend(on.iter().map(|b| rule(&same_bridge(b), accept)));
     msgs.push(rule(&|_| {}, drop));
     msgs
 }
 
-/// The input filter that keeps containers off the host's loopback:
+/// The input filter rule blocking containers from reaching `addr/prefix`
+/// unless it is a reply or DNATed connection:
 ///
 /// ```text
-/// chain input { type filter hook input priority 0; policy accept;
-///   iifname "asagiri*" ip daddr 127.0.0.0/8 ct state & (established|related) == 0
-///     ct status & dnat == 0 drop
-/// }
+/// iifname "asagiri*" ip daddr <addr>/<prefix> ct state & (established|related) == 0
+///   ct status & dnat == 0 drop
 /// ```
-///
-/// With `route_localnet` on a bridge, the kernel would take a packet a
-/// container sends to 127.0.0.1 (raw socket, gateway MAC) as local: any
-/// service bound to the host's loopback answered (the CVE-2020-8558 hole,
-/// closed as kube-proxy does). Asagiri no longer sets it (the daemon relays
-/// the host's loopback connections to published ports), but something
-/// else on a Linux host may (kube-proxy sets `conf.all.route_localnet`),
-/// so the guard stays. Replies to established connections still pass.
-/// Harmless in the VM, which never sets `route_localnet`.
-fn localnet_guard() -> Vec<Msg> {
-    let mut chain = nft(NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
-    chain.attr_str(1, "asagiri").attr_str(3, "input");
-    chain.nest(4).attr_be32(1, 1).attr_be32(2, 0).end(); // NF_INET_LOCAL_IN, priority 0
-    chain.attr_be32(5, 1).attr_str(7, "filter");
+fn localnet_guard_rule(addr: [u8; 4], prefix: u8) -> Msg {
     let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
     rule.attr_str(1, "asagiri").attr_str(2, "input");
     rule.nest(4);
     // meta iifname => reg 1; cmp eq "asagiri" prefix
     rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 6).end().end();
     rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, BRIDGE_PREFIX).end().end().end();
-    // payload daddr => reg 1; reg 1 &= 255.0.0.0; cmp eq 127.0.0.0
-    rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 16).attr_be32(4, 4).end().end();
-    rule.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 4);
-    rule.nest(4).attr(1, &[255, 0, 0, 0]).end().nest(5).attr(1, &[0; 4]).end().end().end();
-    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &[127, 0, 0, 0]).end().end().end();
+    match_ipv4_addr_prefix(&mut rule, 16, addr, prefix);
     // ct state & (established|related) == 0; ct status & dnat == 0
     for (key, mask) in [(0, CT_ESTABLISHED | CT_RELATED), (2, CT_STATUS_DNAT)] {
         rule.nest(1).attr_str(1, "ct").nest(2).attr_be32(1, 1).attr_be32(2, key).end().end();
@@ -994,7 +1277,118 @@ fn localnet_guard() -> Vec<Msg> {
     }
     rule.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_DROP as u32).end().end().end().end();
     rule.end();
-    vec![chain, rule]
+    rule
+}
+
+/// `iifname <bridge> accept` at the very top of `chain prerouting`, before
+/// `HOST_ADDR`, `WSL_HOST_ADDR`, published-port `dnat`, and `EGRESS_ROUTES`
+/// `redirect` rules so a container on an `--internal` network (even with
+/// `CAP_NET_ADMIN` adding its own default route) can never hit a prerouting
+/// redirect into `chain input` and bypass `chain forward`.
+fn prerouting_internal_accept(bridge: &str) -> Msg {
+    let full = ifname_full(bridge);
+    let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+    rule.attr_str(1, "asagiri").attr_str(2, "prerouting");
+    rule.nest(4);
+    rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 6).end().end();
+    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &full).end().end().end();
+    rule.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_ACCEPT as u32).end().end().end().end();
+    rule.end();
+    rule
+}
+
+/// Keeps containers on `--internal` bridge `bridge` from reaching other host
+/// or VM IPv4 addresses (`WSL_HOST_ADDR`, `HOST_ADDR`, `asagiri0`, LAN/uplink
+/// addresses) on `chain input`:
+/// - With `gw4 = Some(gw)` (plain `--internal`): drops new connections to
+///   `ip daddr != gw`, leaving `gw` itself reachable as Docker does.
+/// - With `gw4 = None` (`gateway_mode_ipv4=isolated` or IPv6-only): drops all
+///   IPv4 `input` traffic arriving on `bridge`.
+fn internal_input_guard4(bridge: &str, gw4: Option<[u8; 4]>) -> Msg {
+    let full = ifname_full(bridge);
+    let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+    rule.attr_str(1, "asagiri").attr_str(2, "input");
+    rule.nest(4);
+    rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 6).end().end();
+    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &full).end().end().end();
+    if let Some(gw) = gw4 {
+        rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 16).attr_be32(4, 4).end().end();
+        rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &gw).end().end().end();
+        let mask = CT_ESTABLISHED | CT_RELATED;
+        rule.nest(1).attr_str(1, "ct").nest(2).attr_be32(1, 1).attr_be32(2, 0).end().end();
+        rule.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 4);
+        rule.nest(4).attr(1, &mask.to_ne_bytes()).end().nest(5).attr(1, &0u32.to_ne_bytes()).end().end().end();
+        rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &0u32.to_ne_bytes()).end().end().end();
+    }
+    rule.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_DROP as u32).end().end().end().end();
+    rule.end();
+    rule
+}
+
+/// IPv6 counterpart of `internal_input_guard4` in `table ip6 asagiri`:
+/// - With `gw6 = Some(gw6)`: accepts ICMPv6 NDP types 133..=136 so neighbor
+///   discovery for `gw6` works, then drops new packets to `ip6 daddr != gw6`.
+/// - With `gw6 = None` (IPv4-only internal network): drops all IPv6 `input`
+///   packets arriving on `bridge`.
+fn internal_input_rules6(bridge: &str, gw6: Option<[u8; 16]>) -> Vec<Msg> {
+    let v6 = libc::NFPROTO_IPV6 as u8;
+    let full = ifname_full(bridge);
+    let mut out = Vec::new();
+    if let Some(gw) = gw6 {
+        let mut ndp = nft_in(v6, NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+        ndp.attr_str(1, "asagiri").attr_str(2, "input");
+        ndp.nest(4);
+        ndp.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 6).end().end();
+        ndp.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &full).end().end().end();
+        ndp.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 16).end().end();
+        ndp.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &[libc::IPPROTO_ICMPV6 as u8]).end().end().end();
+        // payload transport header + 0 (icmp6_type), 1 byte => reg 1; 133 <= reg 1 <= 136
+        ndp.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 2).attr_be32(3, 0).attr_be32(4, 1).end().end();
+        ndp.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 5).nest(3).attr(1, &[133u8]).end().end().end();
+        ndp.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 3).nest(3).attr(1, &[136u8]).end().end().end();
+        ndp.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_ACCEPT as u32).end().end().end().end();
+        ndp.end();
+        out.push(ndp);
+
+        let mut drop_other = nft_in(v6, NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+        drop_other.attr_str(1, "asagiri").attr_str(2, "input");
+        drop_other.nest(4);
+        drop_other.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 6).end().end();
+        drop_other.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &full).end().end().end();
+        drop_other.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 24).attr_be32(4, 16).end().end();
+        drop_other.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 1).nest(3).attr(1, &gw).end().end().end();
+        let mask = CT_ESTABLISHED | CT_RELATED;
+        drop_other.nest(1).attr_str(1, "ct").nest(2).attr_be32(1, 1).attr_be32(2, 0).end().end();
+        drop_other.nest(1).attr_str(1, "bitwise").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 4);
+        drop_other.nest(4).attr(1, &mask.to_ne_bytes()).end().nest(5).attr(1, &0u32.to_ne_bytes()).end().end().end();
+        drop_other.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &0u32.to_ne_bytes()).end().end().end();
+        drop_other.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_DROP as u32).end().end().end().end();
+        drop_other.end();
+        out.push(drop_other);
+    } else {
+        let mut drop_all = nft_in(v6, NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+        drop_all.attr_str(1, "asagiri").attr_str(2, "input");
+        drop_all.nest(4);
+        drop_all.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 6).end().end();
+        drop_all.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &full).end().end().end();
+        drop_all.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_DROP as u32).end().end().end().end();
+        drop_all.end();
+        out.push(drop_all);
+    }
+    out
+}
+
+/// The input filter that keeps containers off the host's loopback (`127.0.0.0/8`,
+/// CVE-2020-8558), link-local / cloud metadata (`169.254.0.0/16`), and (from
+/// `--internal` bridges) any host address other than that bridge's own gateway.
+fn localnet_guard(internal: &[InternalBridge]) -> Vec<Msg> {
+    let mut chain = nft(NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
+    chain.attr_str(1, "asagiri").attr_str(3, "input");
+    chain.nest(4).attr_be32(1, 1).attr_be32(2, 0).end(); // NF_INET_LOCAL_IN, priority 0
+    chain.attr_be32(5, 1).attr_str(7, "filter");
+    let mut msgs = vec![chain, localnet_guard_rule([127, 0, 0, 0], 8), localnet_guard_rule([169, 254, 0, 0], 16)];
+    msgs.extend(internal.iter().map(|ib| internal_input_guard4(&ib.name, ib.gw4)));
+    msgs
 }
 
 /// In the VM, the host.docker.internal listener (`port`, on 0.0.0.0) takes
@@ -1013,7 +1407,15 @@ fn localnet_guard() -> Vec<Msg> {
 /// VM's address, a container dialling its gateway) never reached the Mac;
 /// now it is not even accepted. Redirected connections are DNATed and pass.
 fn host_relay_guard(port: u16) -> Msg {
-    let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+    host_relay_guard_in(libc::NFPROTO_IPV4 as u8, port)
+}
+
+fn host_relay_guard6(port: u16) -> Msg {
+    host_relay_guard_in(libc::NFPROTO_IPV6 as u8, port)
+}
+
+fn host_relay_guard_in(family: u8, port: u16) -> Msg {
+    let mut rule = nft_in(family, NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
     rule.attr_str(1, "asagiri").attr_str(2, "input");
     rule.nest(4);
     // meta l4proto => reg 1; cmp eq tcp
@@ -1035,10 +1437,10 @@ fn host_relay_guard(port: u16) -> Msg {
 /// A published port's DNAT rules: one, or with `local` (a kernel without
 /// nft_fib_ipv4, so no `fib daddr type local`) one per address of this
 /// machine for a port published on every address.
-fn dnat_rules(chain: &str, d: &Dnat, local: Option<&[[u8; 4]]>) -> Vec<Msg> {
+fn dnat_rules(chain: &str, d: &Dnat, local: Option<&[[u8; 4]]>, exclude_ip: Option<[u8; 4]>) -> Vec<Msg> {
     match local {
-        Some(addrs) if d.host_ip == [0; 4] => addrs.iter().map(|a| dnat_rule(chain, &Dnat { host_ip: *a, ..*d })).collect(),
-        _ => vec![dnat_rule(chain, d)],
+        Some(addrs) if d.host_ip == [0; 4] => addrs.iter().map(|a| dnat_rule(chain, &Dnat { host_ip: *a, ..*d }, None)).collect(),
+        _ => vec![dnat_rule(chain, d, exclude_ip)],
     }
 }
 
@@ -1072,8 +1474,9 @@ fn subnet_masquerade<const N: usize>(family: u8, source_offset: u32, subnet: [u8
     rule
 }
 
-/// Asagiri's IPv6 table, for the IPv6 networks `subnets`, rebuilt whole (and
-/// removed with the last one, so an engine with none has no IPv6 rules):
+/// Asagiri's IPv6 table, for the IPv6 networks `subnets` and (in the VM, when
+/// `redirect` is true) the `::1` loopback redirect for published ports and
+/// the input guard on `host_port`, rebuilt whole:
 ///
 /// ```text
 /// table ip6 asagiri {
@@ -1081,24 +1484,69 @@ fn subnet_masquerade<const N: usize>(family: u8, source_offset: u32, subnet: [u8
 ///     ip6 saddr <subnet> oifname != "asagiri*" masquerade   # one per network
 ///   }
 ///   chain forward { … }   (the IPv4 table's `forward_filter`)
+///   chain input   { type filter hook input priority 0;
+///     tcp dport <host_port> ct status & dnat == 0 drop
+///   }
+///   chain output  { type nat hook output priority -100;
+///     ip6 daddr ::1 tcp dport <port> redirect to :<host_port>
+///   }
 /// }
 /// ```
-pub fn install_nat6(subnets: &[([u8; 16], u8)], bridges: &[String], apart: &[String]) -> io::Result<()> {
+/// `apart`: the bridges of `bridges` whose network has `enable_icc` off.
+pub fn install_nat6(subnets: &[([u8; 16], u8)], bridges: &[String], apart: &[String], internal: &[InternalBridge], host_port: u16, redirect: bool, dnat: &[Dnat]) -> io::Result<()> {
+    let mut nl = Netlink::open(libc::NETLINK_NETFILTER)?;
+    let mut msgs = build_nat6_batch(subnets, bridges, apart, internal, host_port, redirect, dnat);
+    nl.request(&mut msgs)
+}
+
+/// `install_nat6`'s batch: the table replaced whole (see `replace_table`),
+/// or removed when there is nothing to put in it.
+fn build_nat6_batch(subnets: &[([u8; 16], u8)], bridges: &[String], apart: &[String], internal: &[InternalBridge], host_port: u16, redirect: bool, dnat: &[Dnat]) -> Vec<Msg> {
     let v6 = libc::NFPROTO_IPV6 as u8;
     let mut msgs = Vec::new();
-    if !subnets.is_empty() {
+    let has_forward = !subnets.is_empty() || !bridges.is_empty() || !internal.is_empty();
+    let has_input = redirect || !internal.is_empty();
+    if has_forward || has_input {
         let mut table = nft_in(v6, NFT_MSG_NEWTABLE, NLM_F_ACK | NLM_F_CREATE);
         table.attr_str(1, "asagiri");
+        msgs.push(table);
+    }
+    if !subnets.is_empty() {
         let mut chain = nft_in(v6, NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
         chain.attr_str(1, "asagiri").attr_str(3, "postrouting");
         chain.nest(4).attr_be32(1, 4).attr_be32(2, 100).end();
         chain.attr_be32(5, 1).attr_str(7, "nat");
-        msgs.push(table);
         msgs.push(chain);
         msgs.extend(subnets.iter().map(|(s, p)| masq6_rule(*s, *p)));
-        msgs.extend(forward_filter_in(v6, bridges, apart, forward_guard(v6).as_deref()));
     }
-    replace_table(v6, msgs)
+    if has_forward {
+        let internal_names: Vec<String> = internal.iter().map(|ib| ib.name.clone()).collect();
+        msgs.extend(forward_filter_in(v6, bridges, &internal_names, apart, &foreign_bridges(), false));
+    }
+    if has_input {
+        let mut input = nft_in(v6, NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
+        input.attr_str(1, "asagiri").attr_str(3, "input");
+        input.nest(4).attr_be32(1, 1).attr_be32(2, 0).end(); // NF_INET_LOCAL_IN, priority 0
+        input.attr_be32(5, 1).attr_str(7, "filter");
+        msgs.push(input);
+        for ib in internal {
+            msgs.extend(internal_input_rules6(&ib.name, ib.gw6));
+        }
+        if redirect {
+            msgs.push(host_relay_guard6(host_port));
+        }
+    }
+    if redirect {
+        let mut output = nft_in(v6, NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
+        output.attr_str(1, "asagiri").attr_str(3, "output");
+        output.nest(4).attr_be32(1, 3).attr_be32(2, -100i32 as u32).end(); // NF_INET_LOCAL_OUT, priority -100
+        output.attr_be32(5, 1).attr_str(7, "nat");
+        msgs.push(output);
+        for d in dnat.iter().filter(|d| !d.udp && d.host_ip == LOOPBACK && d.host_port != host_port) {
+            msgs.push(loopback_published_rule6(d.host_port, host_port));
+        }
+    }
+    batch(replacing(v6, msgs))
 }
 
 const NLM_F_DUMP: u16 = 0x300;
@@ -1146,15 +1594,12 @@ fn parse_chain(p: &[u8]) -> Option<Chain> {
     Some(c)
 }
 
-/// How many rules of `chain` in `table` of `family` carry `needle`
-/// somewhere in their encoding (an interface name, a comment). A chain
-/// that is not there has none.
-pub fn rules_with(family: u8, table: &str, chain: &str, needle: &[u8]) -> io::Result<usize> {
+/// Dumps every rule in `chain` of `table` in `family` (`ENOENT` ignored).
+fn dump_chain_rules(family: u8, table: &str, chain: &str, mut each: impl FnMut(&[u8])) -> io::Result<()> {
     const NFT_MSG_GETRULE: u16 = 7;
     let mut nl = Netlink::open(libc::NETLINK_NETFILTER)?;
     let mut get = nft_in(family, NFT_MSG_GETRULE, NLM_F_DUMP);
     get.attr_str(1, table).attr_str(2, chain); // NFTA_RULE_TABLE, NFTA_RULE_CHAIN: the kernel dumps only those
-    let mut n = 0;
     let r = nl.dump(&mut get, |p| {
         // Checked here too, for a kernel that dumps every rule.
         let mut ours = (false, false);
@@ -1165,22 +1610,101 @@ pub fn rules_with(family: u8, table: &str, chain: &str, needle: &[u8]) -> io::Re
                 _ => {}
             }
         }
-        if ours == (true, true) && p.windows(needle.len()).any(|w| w == needle) {
-            n += 1;
+        if ours == (true, true) {
+            each(p);
         }
     });
     match r {
-        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(0),
-        r => r.map(|()| n),
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+        r => r,
     }
 }
 
-/// A socket in nf_tables' multicast group (NFNLGRP_NFTABLES), readable
-/// after any change to any table; `drain` empties it.
-pub fn nftables_events() -> io::Result<OwnedFd> {
-    const NFNLGRP_NFTABLES: u32 = 7;
+/// How many rules of `chain` in `table` of `family` carry `needle`
+/// somewhere in their encoding (an interface name, a comment). A chain
+/// that is not there has none.
+pub fn rules_with(family: u8, table: &str, chain: &str, needle: &[u8]) -> io::Result<usize> {
+    let mut n = 0;
+    dump_chain_rules(family, table, chain, |p| {
+        if p.windows(needle.len()).any(|w| w == needle) {
+            n += 1;
+        }
+    })?;
+    Ok(n)
+}
+
+/// Whether `p` (a `NFT_MSG_NEWRULE` netlink payload after its 16-byte header)
+/// represents an unconditional `DROP` or `REJECT` rule in `iptables-nft` (for
+/// example, a trailing `-A FORWARD -j DROP` or `-A FORWARD -j REJECT` when the
+/// `FORWARD` policy itself is `ACCEPT`), ignoring any rule tagged with `"asagiri"`.
+fn is_unconditional_drop_rule(p: &[u8]) -> bool {
+    let mut exprs_data: Option<&[u8]> = None;
+    for (ty, data) in attrs(p.get(4..).unwrap_or_default()) {
+        match ty {
+            4 => exprs_data = Some(data),
+            7 if data.windows(BRIDGE_PREFIX.len()).any(|w| w == BRIDGE_PREFIX) => return false,
+            _ => {}
+        }
+    }
+    let Some(exprs) = exprs_data else { return false };
+    let mut drops = false;
+    for (_, elem) in attrs(exprs) {
+        let mut name = None;
+        let mut data = &[][..];
+        for (t, d) in attrs(elem) {
+            match t {
+                1 => name = Some(nl_str(d)),
+                2 => data = d,
+                _ => {}
+            }
+        }
+        match name.as_deref() {
+            Some("counter") => {}
+            Some("reject") => drops = true,
+            Some("immediate") => {
+                let dreg = attrs(data).find(|(t, _)| *t == 1).and_then(|(_, d)| be32(d));
+                let code = attrs(data)
+                    .find(|(t, _)| *t == 2)
+                    .and_then(|(_, d)| attrs(d).find(|(t, _)| *t == 2))
+                    .and_then(|(_, d)| attrs(d).find(|(t, _)| *t == 1))
+                    .and_then(|(_, d)| be32(d));
+                if dreg == Some(0) && code == Some(libc::NF_DROP as u32) {
+                    drops = true;
+                } else {
+                    return false;
+                }
+            }
+            Some("target") => {
+                let target = attrs(data).find(|(t, _)| *t == 1).map(|(_, d)| nl_str(d));
+                if matches!(target.as_deref(), Some("DROP" | "REJECT")) {
+                    drops = true;
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    drops
+}
+
+/// Whether `iptables-nft`'s `filter FORWARD` chain for `family` contains an
+/// unconditional `DROP` or `REJECT` rule (such as a trailing `-j REJECT` when
+/// the `FORWARD` policy itself is `ACCEPT`).
+pub fn has_unconditional_forward_drop(family: u8) -> io::Result<bool> {
+    let mut found = false;
+    dump_chain_rules(family, "filter", "FORWARD", |p| {
+        if is_unconditional_drop_rule(p) {
+            found = true;
+        }
+    })?;
+    Ok(found)
+}
+
+/// Opens a non-blocking, close-on-exec netlink multicast socket joined to `groups`.
+fn netlink_events(protocol: libc::c_int, groups: u32) -> io::Result<OwnedFd> {
     // SAFETY: plain socket creation; owned immediately.
-    let fd = sys::check(unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_NETFILTER) } as _, "netlink")?;
+    let fd = sys::check(unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, protocol) } as _, "netlink")?;
     // SAFETY: `fd` is a fresh descriptor that nothing else owns.
     let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
     // Bound (the kernel picks the port id) and in the group: an unbound
@@ -1188,13 +1712,26 @@ pub fn nftables_events() -> io::Result<OwnedFd> {
     // SAFETY: a zeroed sockaddr_nl is valid; the fields set are plain integers.
     let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    addr.nl_groups = 1 << (NFNLGRP_NFTABLES - 1);
+    addr.nl_groups = groups;
     // SAFETY: binding our socket to an address that outlives the call.
     sys::check(
         unsafe { libc::bind(fd.as_raw_fd(), (&addr as *const libc::sockaddr_nl).cast(), std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t) } as _,
         "netlink bind",
     )?;
     Ok(fd)
+}
+
+/// A socket in nf_tables' multicast group (NFNLGRP_NFTABLES), readable
+/// after any change to any table; `drain` empties it.
+pub fn nftables_events() -> io::Result<OwnedFd> {
+    const NFNLGRP_NFTABLES: u32 = 7;
+    netlink_events(libc::NETLINK_NETFILTER, 1 << (NFNLGRP_NFTABLES - 1))
+}
+
+/// A socket in RTNetlink's link and route multicast groups, readable when an
+/// interface (such as a foreign bridge or VPN) or a default route appears or goes.
+pub fn link_route_events() -> io::Result<OwnedFd> {
+    netlink_events(libc::NETLINK_ROUTE, (libc::RTMGRP_LINK | libc::RTMGRP_IPV4_ROUTE | libc::RTMGRP_IPV6_ROUTE) as u32)
 }
 
 /// Reads and drops everything waiting on a `nftables_events` socket.
@@ -1236,58 +1773,177 @@ pub fn remove_nat() -> io::Result<()> {
 /// the uplink's gateway `gateway` (the Mac itself): other VMs on the NAT
 /// network, or the LAN routed through the Mac, never reach a container.
 /// `apart` are the bridges of `bridges` whose network has `enable_icc` off.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn install_nat_from(uplink_index: i32, host_addr: [u8; 4], host_port: u16, redirect: bool, dnat: &[Dnat], gateway: [u8; 4], bridges: &[String], apart: &[String], subnets: &[([u8; 4], u8)], local: Option<&[[u8; 4]]>) -> io::Result<()> {
+pub fn install_nat_with_egress(
+    uplink_index: i32,
+    host_addr: [u8; 4],
+    host_port: u16,
+    redirect: bool,
+    dnat: &[Dnat],
+    gateway: [u8; 4],
+    bridges: &[String],
+    local: Option<&[[u8; 4]]>,
+    egress_port: u16,
+    egress_routes: &[([u8; 4], u8)],
+    egress_skip: &[([u8; 4], u8)],
+) -> io::Result<()> {
+    install_nat_full(uplink_index, host_addr, host_port, redirect, dnat, gateway, bridges, &[], &[], local, egress_port, egress_routes, egress_skip, None, &[], true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn install_nat_full(
+    uplink_index: i32,
+    host_addr: [u8; 4],
+    host_port: u16,
+    redirect: bool,
+    dnat: &[Dnat],
+    gateway: [u8; 4],
+    bridges: &[String],
+    apart: &[String],
+    internal: &[InternalBridge],
+    local: Option<&[[u8; 4]]>,
+    egress_port: u16,
+    egress_routes: &[([u8; 4], u8)],
+    egress_skip: &[([u8; 4], u8)],
+    wsl_host: Option<[u8; 4]>,
+    bridge_subnets: &[([u8; 4], u8)],
+    allow_prerouting_dnat: bool,
+) -> io::Result<()> {
+    let mut nl = Netlink::open(libc::NETLINK_NETFILTER)?;
+    let mut msgs = build_nat_batch(
+        uplink_index,
+        host_addr,
+        host_port,
+        redirect,
+        dnat,
+        gateway,
+        bridges,
+        apart,
+        internal,
+        local,
+        egress_port,
+        egress_routes,
+        egress_skip,
+        wsl_host,
+        bridge_subnets,
+        allow_prerouting_dnat,
+    );
+    nl.request(&mut msgs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_nat_batch(
+    uplink_index: i32,
+    host_addr: [u8; 4],
+    host_port: u16,
+    redirect: bool,
+    dnat: &[Dnat],
+    gateway: [u8; 4],
+    bridges: &[String],
+    apart: &[String],
+    internal: &[InternalBridge],
+    local: Option<&[[u8; 4]]>,
+    egress_port: u16,
+    egress_routes: &[([u8; 4], u8)],
+    egress_skip: &[([u8; 4], u8)],
+    wsl_host: Option<[u8; 4]>,
+    bridge_subnets: &[([u8; 4], u8)],
+    allow_prerouting_dnat: bool,
+) -> Vec<Msg> {
     // The table is replaced, not appended to (on a Linux host it outlives
     // the agent and changes with every published port): see `replace_table`.
     let mut table = nft(NFT_MSG_NEWTABLE, NLM_F_ACK | NLM_F_CREATE);
     table.attr_str(1, "asagiri"); // NFTA_TABLE_NAME
 
-    let mut chain = nft(NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
-    chain.attr_str(1, "asagiri").attr_str(3, "postrouting"); // NFTA_CHAIN_TABLE, NFTA_CHAIN_NAME
-    chain.nest(4).attr_be32(1, 4).attr_be32(2, 100).end(); // NFTA_CHAIN_HOOK: hooknum POSTROUTING, priority
-    chain.attr_be32(5, 1).attr_str(7, "nat"); // NFTA_CHAIN_POLICY accept, NFTA_CHAIN_TYPE
+    let has_uplink = uplink_index > 0;
+    let internal_names: Vec<String> = internal.iter().map(|ib| ib.name.clone()).collect();
+    let mut msgs = vec![table];
+    if !redirect {
+        // Linux host: masquerade each Asagiri bridge subnet regardless of which
+        // non-Asagiri, non-loopback interface handles the route (Tailscale/VPNs,
+        // policy routing tables, or secondary NICs), matching `masq6_rule`.
+        let mut chain = nft(NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
+        chain.attr_str(1, "asagiri").attr_str(3, "postrouting");
+        chain.nest(4).attr_be32(1, 4).attr_be32(2, 100).end();
+        chain.attr_be32(5, 1).attr_str(7, "nat");
+        msgs.push(chain);
+        msgs.extend(bridge_subnets.iter().map(|&(s, p)| masq4_rule(s, p)));
+    } else if has_uplink {
+        let mut chain = nft(NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
+        chain.attr_str(1, "asagiri").attr_str(3, "postrouting"); // NFTA_CHAIN_TABLE, NFTA_CHAIN_NAME
+        chain.nest(4).attr_be32(1, 4).attr_be32(2, 100).end(); // NFTA_CHAIN_HOOK: hooknum POSTROUTING, priority
+        chain.attr_be32(5, 1).attr_str(7, "nat"); // NFTA_CHAIN_POLICY accept, NFTA_CHAIN_TYPE
 
-    let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800); // NLM_F_APPEND
-    rule.attr_str(1, "asagiri").attr_str(2, "postrouting"); // NFTA_RULE_TABLE, NFTA_RULE_CHAIN
-    rule.nest(4); // NFTA_RULE_EXPRESSIONS
-    // meta load oif => reg 1 (NFTA_META_DREG, NFTA_META_KEY = NFT_META_OIF, which is 5)
-    rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 5).end().end();
-    // cmp eq reg 1, uplink index
-    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0);
-    rule.nest(3).attr(1, &(uplink_index as u32).to_ne_bytes()).end().end().end();
-    // masquerade
-    rule.nest(1).attr_str(1, "masq").end();
-    rule.end();
+        let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800); // NLM_F_APPEND
+        rule.attr_str(1, "asagiri").attr_str(2, "postrouting"); // NFTA_RULE_TABLE, NFTA_RULE_CHAIN
+        rule.nest(4); // NFTA_RULE_EXPRESSIONS
+        // meta load oif => reg 1 (NFTA_META_DREG, NFTA_META_KEY = NFT_META_OIF, which is 5)
+        rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 5).end().end();
+        // cmp eq reg 1, uplink index
+        rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0);
+        rule.nest(3).attr(1, &(uplink_index as u32).to_ne_bytes()).end().end().end();
+        // masquerade
+        rule.nest(1).attr_str(1, "masq").end();
+        rule.end();
+        msgs.push(chain);
+        msgs.push(rule);
+    }
 
+    let have_egress = egress_port != 0 && !egress_routes.is_empty();
     if !redirect {
         // A Linux host: no host.docker.internal redirect, but its published
-        // ports are DNATed here (prerouting for the LAN, output for the host
-        // itself), the whole table rebuilt on every change.
-        let mut msgs = vec![table, chain];
-        for &(subnet, prefix) in subnets {
-            msgs.push(subnet_masquerade(libc::NFPROTO_IPV4 as u8, 12, subnet, prefix));
+        // ports are DNATed here (prerouting for the LAN when kernel forwarding
+        // allows it, output for the host itself), the whole table rebuilt on
+        // every change.
+        msgs.extend(forward_filter_v4(bridges, &internal_names, apart, &foreign_bridges(), false));
+        msgs.extend(localnet_guard(internal));
+        if have_egress {
+            msgs.push(host_relay_guard(egress_port));
         }
-        msgs.extend(forward_filter(bridges, apart, forward_guard(libc::NFPROTO_IPV4 as u8).as_deref()));
-        msgs.extend(localnet_guard());
         msgs.push(nat_chain("prerouting", 0, -100));
         msgs.push(nat_chain("output", 3, -100));
-        for d in dnat {
-            msgs.extend(dnat_rules("prerouting", d, local));
-            msgs.extend(dnat_rules("output", d, local));
+        for ib in internal {
+            msgs.push(prerouting_internal_accept(&ib.name));
         }
-        return replace_table(libc::NFPROTO_IPV4 as u8, msgs);
+        if let Some(wsl_addr) = wsl_host {
+            // UDP 53 sent to 192.168.65.254 from container bridges goes to
+            // the embedded DNS on the receiving bridge's gateway.
+            msgs.push(dns_redirect_rule(wsl_addr));
+        }
+        for d in dnat {
+            if allow_prerouting_dnat {
+                msgs.extend(dnat_rules("prerouting", d, local, wsl_host));
+            }
+            msgs.extend(dnat_rules("output", d, local, wsl_host));
+        }
+        if have_egress {
+            for &(subnet, prefix) in egress_skip {
+                msgs.push(accept_prefix_rule("prerouting", subnet, prefix, true));
+            }
+            for &(dst, prefix) in egress_routes {
+                msgs.push(redirect_prefix_rule("prerouting", dst, prefix, egress_port, true));
+            }
+        }
+        return batch(replacing(libc::NFPROTO_IPV4 as u8, msgs));
     }
     let pre = nat_chain("prerouting", 0, -100); // NF_INET_PRE_ROUTING
     let out = nat_chain("output", 3, -100); // NF_INET_LOCAL_OUT
+    msgs.extend([pre, out]);
+    for ib in internal {
+        msgs.push(prerouting_internal_accept(&ib.name));
+    }
     // Only from Asagiri's own bridges: the LAN must not reach the loopback relay.
     let pre_rule = redirect_rule("prerouting", host_addr, host_port, true);
     // The host's own connections (and `--network host` containers).
     let out_rule = redirect_rule("output", host_addr, host_port, false);
-    let mut msgs = vec![table, chain, rule, pre, out, dns_redirect_rule(host_addr), pre_rule, out_rule];
-    msgs.extend(forward_filter(bridges, apart, forward_guard(libc::NFPROTO_IPV4 as u8).as_deref()));
-    msgs.extend(localnet_guard());
+    msgs.extend([dns_redirect_rule(host_addr), pre_rule, out_rule]);
+    msgs.extend(forward_filter_v4(bridges, &internal_names, apart, &foreign_bridges(), !has_uplink));
+    msgs.extend(localnet_guard(internal));
     msgs.push(host_relay_guard(host_port));
+    if have_egress {
+        msgs.push(host_relay_guard(egress_port));
+    }
     for d in dnat.iter().filter(|d| !d.udp) {
         if d.host_ip == LOOPBACK {
             // A port the Mac has on its loopback, for the VM's own
@@ -1298,19 +1954,30 @@ pub fn install_nat_from(uplink_index: i32, host_addr: [u8; 4], host_port: u16, r
             if d.host_port != host_port {
                 msgs.push(loopback_published_rule(d.host_port, host_port));
             }
-        } else {
-            msgs.push(dnat_rule_from("prerouting", d, Some((uplink_index, gateway))));
+        } else if has_uplink {
+            msgs.push(dnat_rule_from("prerouting", d, Some((uplink_index, gateway)), None));
         }
     }
-    if dnat.iter().any(|d| !d.udp && d.host_ip != LOOPBACK) {
+    if have_egress {
+        for &(subnet, prefix) in egress_skip {
+            msgs.push(accept_prefix_rule("prerouting", subnet, prefix, true));
+            msgs.push(accept_prefix_rule("output", subnet, prefix, false));
+        }
+        for &(dst, prefix) in egress_routes {
+            msgs.push(redirect_prefix_rule("prerouting", dst, prefix, egress_port, true));
+            msgs.push(redirect_prefix_rule("output", dst, prefix, egress_port, false));
+        }
+    }
+    if has_uplink && dnat.iter().any(|d| !d.udp && d.host_ip != LOOPBACK) {
         msgs.push(published_masq_rule(uplink_index, gateway));
     }
-    replace_table(libc::NFPROTO_IPV4 as u8, msgs)
+    batch(replacing(libc::NFPROTO_IPV4 as u8, msgs))
 }
 
 /// A published port's `host_ip` in the VM that means "the Mac's loopback":
-/// the VM's own connections to 127.0.0.1 on it reach the Mac's 127.0.0.1.
+/// the VM's own connections to 127.0.0.1 or ::1 on it reach the Mac's 127.0.0.1.
 pub const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
+pub const LOOPBACK6: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 
 /// `ip daddr 127.0.0.1 tcp dport <port> redirect to :<relay>`, in output:
 /// in the VM, a connection the VM itself makes (a `--network host`
@@ -1320,15 +1987,28 @@ pub const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 /// published port is bound in the host's own network namespace. The
 /// redirect stays on the loopback, so `route_localnet` stays off.
 fn loopback_published_rule(port: u16, relay: u16) -> Msg {
-    let mut rule = nft(NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
+    loopback_published_rule_in(libc::NFPROTO_IPV4 as u8, 16, &LOOPBACK, port, relay)
+}
+
+/// `ip6 daddr ::1 tcp dport <port> redirect to :<relay>`, in output of
+/// `table ip6 asagiri`: the IPv6 counterpart of `loopback_published_rule`, so
+/// clients in a `--network host` container that resolve `localhost` to `::1`
+/// first (musl's `getaddrinfo`) and do not fall back to `127.0.0.1` reach
+/// the Mac's loopback-published port too.
+fn loopback_published_rule6(port: u16, relay: u16) -> Msg {
+    loopback_published_rule_in(libc::NFPROTO_IPV6 as u8, 24, &LOOPBACK6, port, relay)
+}
+
+fn loopback_published_rule_in(family: u8, daddr_offset: u32, loopback: &[u8], port: u16, relay: u16) -> Msg {
+    let mut rule = nft_in(family, NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | 0x800);
     rule.attr_str(1, "asagiri").attr_str(2, "output");
     rule.nest(4);
     // meta l4proto => reg 1; cmp eq tcp
     rule.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 16).end().end();
     rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &[libc::IPPROTO_TCP as u8]).end().end().end();
-    // payload daddr => reg 1; cmp eq 127.0.0.1
-    rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, 16).attr_be32(4, 4).end().end();
-    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &LOOPBACK).end().end().end();
+    // payload daddr => reg 1; cmp eq loopback (127.0.0.1 or ::1)
+    rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 1).attr_be32(3, daddr_offset).attr_be32(4, loopback.len() as u32).end().end();
+    rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, loopback).end().end().end();
     // payload transport header + 2 (dport) => reg 1; cmp eq port
     rule.nest(1).attr_str(1, "payload").nest(2).attr_be32(1, 1).attr_be32(2, 2).attr_be32(3, 2).attr_be32(4, 2).end().end();
     rule.nest(1).attr_str(1, "cmp").nest(2).attr_be32(1, 1).attr_be32(2, 0).nest(3).attr(1, &port.to_be_bytes()).end().end().end();
@@ -1490,12 +2170,21 @@ mod tests {
 
     #[test]
     fn forward_keeps_networks_apart() {
-        let msgs = forward_filter(&["asagiri1".to_owned(), "asagiri22".to_owned()], &[], None);
-        assert_eq!(msgs.len(), 7);
-        let rules = &msgs[1..];
+        let msgs = forward_filter(&["asagiri1".to_owned(), "asagiri22".to_owned()], &[], &[]);
+        assert_eq!(msgs.len(), 9);
+        // Rule 1: IPv4 link-local / cloud IMDS (169.254.0.0/16) is blocked ahead of everything else.
+        let imds = &msgs[1];
+        assert_eq!(names(imds), ["meta", "cmp", "payload", "bitwise", "cmp", "immediate"]);
+        let ie = exprs(imds);
+        assert_eq!((be32(get(&ie[0].1, 2)), get(&attrs(get(&ie[1].1, 3)), 1)), (6, &b"asagiri"[..]));
+        assert_eq!(get(&attrs(get(&ie[3].1, 4)), 1), &[255, 255, 0, 0]);
+        assert_eq!(get(&attrs(get(&ie[4].1, 3)), 1), &[169, 254, 0, 0]);
+        assert_eq!(verdict(imds), libc::NF_DROP as u32);
+        assert_eq!(names(&msgs[2]), ["meta", "cmp", "payload", "bitwise", "cmp", "rt", "byteorder", "exthdr"], "SYN MSS clamping to route MTU");
+        let rules = &msgs[3..];
         // Nothing from a bridge is accepted on the interface name alone: that
         // let any network reach any other.
-        for r in rules {
+        for r in &msgs[3..] {
             let e = exprs(r);
             let iifname_only = names(r) == ["meta", "cmp", "immediate"] && be32(get(&e[0].1, 2)) == 6;
             assert!(!iifname_only, "a bridge-to-any-bridge accept");
@@ -1505,8 +2194,7 @@ mod tests {
         for (same, name) in rules[3..5].iter().zip([&b"asagiri1"[..], b"asagiri22"]) {
             assert_eq!(names(same), ["meta", "cmp", "meta", "cmp", "immediate"]);
             let e = exprs(same);
-            let mut full = [0u8; 16];
-            full[..name.len()].copy_from_slice(name);
+            let full = ifname_full(std::str::from_utf8(name).unwrap());
             assert_eq!(be32(get(&e[0].1, 2)), 6, "meta iifname");
             assert_eq!(be32(get(&e[2].1, 2)), 7, "meta oifname");
             for c in [&e[1].1, &e[3].1] {
@@ -1529,9 +2217,11 @@ mod tests {
     fn forward_drops_what_is_routed_back_into_a_bridge_with_icc_off() {
         let bridges = ["asagiri1".to_owned(), "asagiri2".to_owned(), "asagiri3".to_owned()];
         for family in [libc::NFPROTO_IPV4, libc::NFPROTO_IPV6] {
-            let msgs = forward_filter_in(family as u8, &bridges, &["asagiri2".to_owned()], None);
-            assert_eq!(msgs.len(), 8);
-            let rules = &msgs[1..];
+            let msgs = forward_filter_in(family as u8, &bridges, &[], &["asagiri2".to_owned()], &[], false);
+            // Ahead of them all: the IPv4-only link-local drop, and the MSS clamp.
+            let k = if family == libc::NFPROTO_IPV4 { 2 } else { 1 };
+            assert_eq!(msgs.len(), 8 + k);
+            let rules = &msgs[1 + k..];
             let same = |r: &Msg| {
                 assert_eq!(names(r), ["meta", "cmp", "meta", "cmp", "immediate"]);
                 let e = exprs(r);
@@ -1552,14 +2242,14 @@ mod tests {
             assert_eq!(verdict(&rules[6]), libc::NF_DROP as u32);
         }
         // A bridge that is not among the ones made gets no rule.
-        assert_eq!(forward_filter(&["asagiri1".to_owned()], &["asagiri9".to_owned()], None).len(), 6);
+        assert_eq!(forward_filter(&["asagiri1".to_owned()], &["asagiri9".to_owned()], &[]).len(), 8);
     }
 
     #[test]
     fn ipv4_masquerade_matches_bridge_subnet_on_external_routes() {
         let subnet = [10, 219, 128, 0];
-        let rule = subnet_masquerade(libc::NFPROTO_IPV4 as u8, 12, subnet, 17);
-        assert_eq!(names(&rule), ["payload", "bitwise", "cmp", "meta", "cmp", "masq"]);
+        let rule = masq4_rule(subnet, 17);
+        assert_eq!(names(&rule), ["payload", "bitwise", "cmp", "meta", "cmp", "meta", "cmp", "masq"]);
         let e = exprs(&rule);
         assert_eq!((be32(get(&e[0].1, 3)), be32(get(&e[0].1, 4))), (12, 4));
         assert_eq!(get(&attrs(get(&e[1].1, 4)), 1), &[255, 255, 128, 0]);
@@ -1570,29 +2260,44 @@ mod tests {
     }
 
     #[test]
-    fn with_firewalld_new_connections_leave_only_through_the_uplink() {
+    fn egress_prefix_redirect_and_accept_rules_match_cidr() {
+        let r24 = redirect_prefix_rule("prerouting", [10, 0, 5, 10], 24, 1038, true);
+        assert_eq!(names(&r24), ["meta", "cmp", "meta", "cmp", "payload", "bitwise", "cmp", "immediate", "redir"]);
+        let e = exprs(&r24);
+        assert_eq!(get(&attrs(get(&e[5].1, 4)), 1), &[255, 255, 255, 0]);
+        assert_eq!(get(&attrs(get(&e[6].1, 3)), 1), &[10, 0, 5, 0]);
+
+        let r0 = redirect_prefix_rule("output", [0, 0, 0, 0], 0, 1038, false);
+        assert_eq!(names(&r0), ["meta", "cmp", "immediate", "redir"], "0.0.0.0/0 needs no payload daddr match");
+
+        let skip = accept_prefix_rule("prerouting", [172, 17, 0, 1], 16, true);
+        assert_eq!(names(&skip), ["meta", "cmp", "meta", "cmp", "payload", "bitwise", "cmp", "immediate"]);
+        assert_eq!(verdict(&skip), libc::NF_ACCEPT as u32);
+    }
+
+    #[test]
+    fn foreign_bridges_are_isolated_while_non_bridge_uplinks_pass() {
         let bridges = ["asagiri0".to_owned()];
-        let plain = forward_filter(&bridges, &[], None);
-        let guarded = forward_filter(&bridges, &[], Some("eth0"));
-        // One rule more, first: the chain is msgs[0].
-        assert_eq!(guarded.len(), plain.len() + 1);
-        let g = &guarded[1];
-        assert_eq!(names(g), ["meta", "cmp", "meta", "cmp", "meta", "cmp", "ct", "bitwise", "cmp", "ct", "bitwise", "cmp", "immediate"]);
-        let e = exprs(g);
-        // iifname "asagiri*", oifname != "asagiri*", oifname != "eth0"
-        assert_eq!(be32(get(&e[0].1, 2)), 6);
-        assert_eq!((be32(get(&e[1].1, 2)), get(&attrs(get(&e[1].1, 3)), 1)), (0, &b"asagiri"[..]));
-        assert_eq!(be32(get(&e[2].1, 2)), 7);
-        assert_eq!((be32(get(&e[3].1, 2)), get(&attrs(get(&e[3].1, 3)), 1)), (1, &b"asagiri"[..]));
-        let mut eth0 = [0u8; 16];
-        eth0[..4].copy_from_slice(b"eth0");
-        assert_eq!((be32(get(&e[5].1, 2)), get(&attrs(get(&e[5].1, 3)), 1)), (1, &eth0[..]));
-        // not a reply, not a published port
-        assert_eq!(be32(get(&e[6].1, 2)), 0, "ct state");
-        assert_eq!(be32(get(&e[9].1, 2)), 2, "ct status");
-        assert_eq!(verdict(g), libc::NF_DROP as u32);
-        // The rest is as without firewalld.
-        assert_eq!(guarded[2..].iter().map(|m| m.buf.len()).collect::<Vec<_>>(), plain[1..].iter().map(|m| m.buf.len()).collect::<Vec<_>>());
+        let foreign = ["docker0".to_owned(), "br-abc".to_owned()];
+        for family in [libc::NFPROTO_IPV4 as u8, libc::NFPROTO_IPV6 as u8] {
+            let plain = forward_filter_in(family, &bridges, &[], &[], &[], false);
+            let guarded = forward_filter_in(family, &bridges, &[], &[], &foreign, false);
+            assert_eq!(guarded.len(), plain.len() + foreign.len());
+            // After the chain and (IPv4) the link-local drop.
+            let start = if family == libc::NFPROTO_IPV4 as u8 { 2 } else { 1 };
+            for (g, name) in guarded[start..start + foreign.len()].iter().zip(&foreign) {
+                assert_eq!(names(g), ["meta", "cmp", "meta", "cmp", "ct", "bitwise", "cmp", "ct", "bitwise", "cmp", "immediate"]);
+                let e = exprs(g);
+                assert_eq!(be32(get(&e[0].1, 2)), 6, "iifname");
+                assert_eq!((be32(get(&e[1].1, 2)), get(&attrs(get(&e[1].1, 3)), 1)), (0, &b"asagiri"[..]));
+                assert_eq!(be32(get(&e[2].1, 2)), 7, "oifname");
+                let fb = ifname_full(name);
+                assert_eq!((be32(get(&e[3].1, 2)), get(&attrs(get(&e[3].1, 3)), 1)), (0, &fb[..]));
+                assert_eq!(be32(get(&e[4].1, 2)), 0, "ct state");
+                assert_eq!(be32(get(&e[7].1, 2)), 2, "ct status");
+                assert_eq!(verdict(g), libc::NF_DROP as u32);
+            }
+        }
     }
 
     #[test]
@@ -1612,19 +2317,20 @@ mod tests {
         let odd = masq6_rule(subnet, 61);
         let e = exprs(&odd);
         assert_eq!(get(&attrs(get(&e[1].1, 4)), 1)[..8], [255, 255, 255, 255, 255, 255, 255, 0xf8]);
-        // the IPv6 forward filter is the IPv4 one in another family
+        // the IPv6 forward filter is the IPv4 one without the IPv4-only IMDS rule.
         let bridges = ["asagiri3".to_owned()];
-        let f = forward_filter_in(libc::NFPROTO_IPV6 as u8, &bridges, &[], None);
-        assert_eq!(f.len(), forward_filter(&bridges, &[], None).len());
+        let f = forward_filter_in(libc::NFPROTO_IPV6 as u8, &bridges, &[], &[], &[], false);
+        assert_eq!(f.len() + 1, forward_filter(&bridges, &[], &[]).len());
         assert!(f[1..].iter().all(|m| !names(m).contains(&"fib".to_owned())), "no nft_fib_ipv6 needed");
         assert!(f.iter().all(|m| m.buf[16] == libc::NFPROTO_IPV6 as u8));
     }
 
     /// In the VM, a port published on the Mac's loopback: the VM's own TCP
-    /// connections to 127.0.0.1 on it, in output, go to the host relay.
+    /// connections to 127.0.0.1 or ::1 on it, in output, go to the host relay.
     #[test]
     fn a_loopback_published_port_redirects_the_vms_own_connections_to_the_relay() {
         let r = loopback_published_rule(5999, 1026);
+        assert_eq!(r.buf[16], libc::NFPROTO_IPV4 as u8);
         let top = attrs(&r.buf[20..]);
         assert_eq!(get(&top, 2), b"output\0", "the VM's own connections only, not the bridges'");
         assert_eq!(names(&r), ["meta", "cmp", "payload", "cmp", "payload", "cmp", "immediate", "redir"]);
@@ -1637,22 +2343,348 @@ mod tests {
         assert_eq!((be32(get(&e[4].1, 2)), be32(get(&e[4].1, 3)), be32(get(&e[4].1, 4))), (2, 2, 2));
         assert_eq!(get(&attrs(get(&e[5].1, 3)), 1), &5999u16.to_be_bytes());
         assert_eq!(get(&attrs(get(&e[6].1, 2)), 1), &1026u16.to_be_bytes(), "redirected to the relay's port");
+
+        let r6 = loopback_published_rule6(5999, 1026);
+        assert_eq!(r6.buf[16], libc::NFPROTO_IPV6 as u8);
+        let top6 = attrs(&r6.buf[20..]);
+        assert_eq!(get(&top6, 2), b"output\0");
+        assert_eq!(names(&r6), ["meta", "cmp", "payload", "cmp", "payload", "cmp", "immediate", "redir"]);
+        let e6 = exprs(&r6);
+        assert_eq!(get(&attrs(get(&e6[1].1, 3)), 1), &[libc::IPPROTO_TCP as u8]);
+        // network header + 24, 16 bytes: ip6 daddr, which must be ::1
+        assert_eq!((be32(get(&e6[2].1, 2)), be32(get(&e6[2].1, 3)), be32(get(&e6[2].1, 4))), (1, 24, 16));
+        assert_eq!(get(&attrs(get(&e6[3].1, 3)), 1), &LOOPBACK6);
+        assert_eq!((be32(get(&e6[4].1, 2)), be32(get(&e6[4].1, 3)), be32(get(&e6[4].1, 4))), (2, 2, 2));
+        assert_eq!(get(&attrs(get(&e6[5].1, 3)), 1), &5999u16.to_be_bytes());
+        assert_eq!(get(&attrs(get(&e6[6].1, 2)), 1), &1026u16.to_be_bytes());
     }
 
     #[test]
     fn host_relay_takes_only_redirected_connections() {
-        let r = host_relay_guard(1026);
-        let top = attrs(&r.buf[20..]);
-        assert_eq!(get(&top, 2), b"input\0", "guards every incoming interface, loopback included");
-        assert_eq!(names(&r), ["meta", "cmp", "payload", "cmp", "ct", "bitwise", "cmp", "immediate"]);
-        let e = exprs(&r);
-        assert_eq!(get(&attrs(get(&e[1].1, 3)), 1), &[libc::IPPROTO_TCP as u8]);
-        // transport header + 2, 2 bytes: dport
-        assert_eq!((be32(get(&e[2].1, 2)), be32(get(&e[2].1, 3)), be32(get(&e[2].1, 4))), (2, 2, 2));
-        assert_eq!(get(&attrs(get(&e[3].1, 3)), 1), &1026u16.to_be_bytes());
-        assert_eq!(be32(get(&e[4].1, 2)), 2, "ct status");
-        assert_eq!(get(&attrs(get(&e[5].1, 4)), 1), &CT_STATUS_DNAT.to_ne_bytes());
-        assert_eq!(be32(get(&e[6].1, 2)), 0, "== 0");
-        assert_eq!(verdict(&r), libc::NF_DROP as u32);
+        for (r, family) in [(host_relay_guard(1026), libc::NFPROTO_IPV4 as u8), (host_relay_guard6(1026), libc::NFPROTO_IPV6 as u8)] {
+            assert_eq!(r.buf[16], family);
+            let top = attrs(&r.buf[20..]);
+            assert_eq!(get(&top, 2), b"input\0", "guards every incoming interface, loopback included");
+            assert_eq!(names(&r), ["meta", "cmp", "payload", "cmp", "ct", "bitwise", "cmp", "immediate"]);
+            let e = exprs(&r);
+            assert_eq!(get(&attrs(get(&e[1].1, 3)), 1), &[libc::IPPROTO_TCP as u8]);
+            // transport header + 2, 2 bytes: dport
+            assert_eq!((be32(get(&e[2].1, 2)), be32(get(&e[2].1, 3)), be32(get(&e[2].1, 4))), (2, 2, 2));
+            assert_eq!(get(&attrs(get(&e[3].1, 3)), 1), &1026u16.to_be_bytes());
+            assert_eq!(be32(get(&e[4].1, 2)), 2, "ct status");
+            assert_eq!(get(&attrs(get(&e[5].1, 4)), 1), &CT_STATUS_DNAT.to_ne_bytes());
+            assert_eq!(be32(get(&e[6].1, 2)), 0, "== 0");
+            assert_eq!(verdict(&r), libc::NF_DROP as u32);
+        }
+    }
+
+    #[test]
+    fn published_dnat_excludes_wsl_host_gateway_when_set() {
+        let d = Dnat { udp: false, host_ip: [0; 4], host_port: 8080, to_ip: [172, 17, 0, 2], to_port: 80 };
+        let plain = dnat_rule("prerouting", &d, None);
+        let wsl = dnat_rule("prerouting", &d, Some([192, 168, 65, 254]));
+        assert_eq!(names(&plain), ["fib", "cmp", "payload", "bitwise", "cmp", "meta", "cmp", "payload", "cmp", "immediate", "immediate", "nat"]);
+        assert_eq!(names(&wsl), ["fib", "cmp", "payload", "cmp", "bitwise", "cmp", "meta", "cmp", "payload", "cmp", "immediate", "immediate", "nat"]);
+        let e = exprs(&wsl);
+        assert_eq!(be32(get(&e[3].1, 2)), 1, "cmp neq");
+        assert_eq!(get(&attrs(get(&e[3].1, 3)), 1), &[192, 168, 65, 254]);
+    }
+
+    #[test]
+    fn device_default_route_and_no_uplink_nat_batch() {
+        // Fallback default route on lo (`default dev lo scope link src 127.0.0.1`).
+        let m = device_default_route_msg(1, Some(LOOPBACK));
+        assert_eq!(u16::from_ne_bytes([m.buf[4], m.buf[5]]), RTM_NEWROUTE);
+        assert_eq!(m.buf[16], libc::AF_INET as u8);
+        assert_eq!(m.buf[17], 0, "dst_len 0 (default route)");
+        assert_eq!(m.buf[20], libc::RT_TABLE_MAIN);
+        assert_eq!(m.buf[22], libc::RT_SCOPE_LINK);
+        assert_eq!(m.buf[23], libc::RTN_UNICAST);
+        let a = attrs(&m.buf[28..]); // nlmsghdr (16) + rtmsg (12)
+        assert_eq!(get(&a, RTA_OIF), &1u32.to_ne_bytes());
+        assert_eq!(get(&a, RTA_PREFSRC), &LOOPBACK);
+
+        // VM NAT table with uplink_index == 0 (no eth0): no postrouting chain/masq,
+        // forward drops oifname "lo", egress 0.0.0.0/0 redirects in prerouting+output,
+        // loopback published port rule still installed in output.
+        let lb = Dnat { udp: false, host_ip: LOOPBACK, host_port: 8080, to_ip: [172, 17, 0, 2], to_port: 80 };
+        let batch = build_nat_batch(
+            0,
+            [198, 19, 248, 254],
+            1026,
+            true,
+            &[lb],
+            [0; 4],
+            &["asagiri0".to_owned()],
+            &[],
+            &[],
+            None,
+            1038,
+            &[([0, 0, 0, 0], 0)],
+            &[([127, 0, 0, 0], 8)],
+            None,
+            &[],
+            true,
+        );
+        let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
+        let newchain = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN;
+        let newrule = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE;
+        let chains: Vec<&[u8]> = batch.iter().filter(|m| msg_ty(m) == newchain).map(|m| get(&attrs(&m.buf[20..]), 3)).collect();
+        assert!(!chains.contains(&&b"postrouting\0"[..]), "no postrouting chain when uplink_index == 0");
+        assert!(chains.contains(&&b"prerouting\0"[..]) && chains.contains(&&b"output\0"[..]) && chains.contains(&&b"forward\0"[..]) && chains.contains(&&b"input\0"[..]));
+
+        let rules: Vec<&Msg> = batch.iter().filter(|m| msg_ty(m) == newrule).collect();
+        assert!(rules.iter().all(|r| !names(r).contains(&"masq".to_owned())), "no masquerade rule without eth0");
+
+        let mut lo_full = [0u8; 16];
+        lo_full[..2].copy_from_slice(b"lo");
+        let has_lo_drop = rules.iter().any(|r| {
+            get(&attrs(&r.buf[20..]), 2) == b"forward\0"
+                && names(r) == ["meta", "cmp", "immediate"]
+                && be32(get(&exprs(r)[0].1, 2)) == 7
+                && get(&attrs(get(&exprs(r)[1].1, 3)), 1) == &lo_full
+                && verdict(r) == libc::NF_DROP as u32
+        });
+        assert!(has_lo_drop, "forward chain must drop packets routed out lo when uplink_index == 0");
+
+        let has_egress_out = rules.iter().any(|r| {
+            get(&attrs(&r.buf[20..]), 2) == b"output\0"
+                && names(r) == ["meta", "cmp", "immediate", "redir"]
+                && get(&attrs(get(&exprs(r)[2].1, 2)), 1) == &1038u16.to_be_bytes()
+        });
+        assert!(has_egress_out, "output chain must redirect 0.0.0.0/0 TCP to egress port 1038");
+
+        let has_lb_rule = rules.iter().any(|r| {
+            get(&attrs(&r.buf[20..]), 2) == b"output\0"
+                && names(r) == ["meta", "cmp", "payload", "cmp", "payload", "cmp", "immediate", "redir"]
+                && get(&attrs(get(&exprs(r)[5].1, 3)), 1) == &8080u16.to_be_bytes()
+        });
+        assert!(has_lb_rule, "loopback published port rule must still be installed without eth0");
+    }
+
+    #[test]
+    fn linux_host_masq_uses_bridge_subnets_and_skips_prerouting_when_forwarding_blocked() {
+        let host_addr = crate::linux::net::HOST_ADDR;
+        let d = Dnat { udp: false, host_ip: [0; 4], host_port: 8080, to_ip: [172, 17, 0, 2], to_port: 80 };
+        let open = build_nat_batch(0, host_addr, 1026, false, &[d], [0; 4], &["asagiri0".to_owned()], &[], &[], None, 0, &[], &[], None, &[([172, 17, 0, 0], 16)], true);
+        let blocked = build_nat_batch(0, host_addr, 1026, false, &[d], [0; 4], &["asagiri0".to_owned()], &[], &[], None, 0, &[], &[], None, &[([172, 17, 0, 0], 16)], false);
+        let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
+        let newrule = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE;
+        let chain_of = |r: &Msg| nl_str(get(&attrs(&r.buf[20..]), 2));
+
+        // Even with uplink_index == 0 (no main-table default route at boot), postrouting masquerades 172.17.0.0/16.
+        let masqs: Vec<&Msg> = open.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "postrouting").collect();
+        assert_eq!(masqs.len(), 1);
+        assert_eq!(names(masqs[0]), ["payload", "bitwise", "cmp", "meta", "cmp", "meta", "cmp", "masq"]);
+        let e = exprs(masqs[0]);
+        assert_eq!((be32(get(&e[0].1, 2)), be32(get(&e[0].1, 3)), be32(get(&e[0].1, 4))), (1, 12, 4));
+        assert_eq!(get(&attrs(get(&e[1].1, 4)), 1), &[255, 255, 0, 0]);
+        assert_eq!(get(&attrs(get(&e[2].1, 3)), 1), &[172, 17, 0, 0]);
+        assert_eq!((be32(get(&e[3].1, 2)), be32(get(&e[4].1, 2)), get(&attrs(get(&e[4].1, 3)), 1)), (7, 1, &b"asagiri"[..]));
+        let lo = ifname_full("lo");
+        assert_eq!((be32(get(&e[5].1, 2)), be32(get(&e[6].1, 2)), get(&attrs(get(&e[6].1, 3)), 1)), (7, 1, &lo[..]));
+
+        // When forwarding is open, prerouting and output both carry DNAT; when blocked, prerouting is skipped.
+        assert!(open.iter().any(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())));
+        assert!(!blocked.iter().any(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())));
+        assert!(blocked.iter().any(|m| msg_ty(m) == newrule && chain_of(m) == "output" && names(m).contains(&"nat".to_owned())));
+
+        // input chain blocks both 127.0.0.0/8 (CVE-2020-8558) and 169.254.0.0/16 (IMDS).
+        let inputs: Vec<&Msg> = open.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "input").collect();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(get(&attrs(get(&exprs(inputs[0])[4].1, 3)), 1), &[127, 0, 0, 0]);
+        assert_eq!(get(&attrs(get(&exprs(inputs[1])[4].1, 3)), 1), &[169, 254, 0, 0]);
+    }
+
+    #[test]
+    fn unconditional_forward_drop_and_default_route_parsers() {
+        let make_rule = |userdata: Option<&[u8]>, build_exprs: &dyn Fn(&mut Msg)| -> Vec<u8> {
+            let mut m = nft(NFT_MSG_NEWRULE, 0);
+            m.attr_str(1, "filter").attr_str(2, "FORWARD");
+            m.nest(4);
+            build_exprs(&mut m);
+            m.end();
+            if let Some(ud) = userdata {
+                m.attr(7, ud);
+            }
+            m.buf[16..].to_vec()
+        };
+        let drop_bare = make_rule(None, &|r| {
+            r.nest(1).attr_str(1, "counter").end();
+            r.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_DROP as u32).end().end().end().end();
+        });
+        let reject_bare = make_rule(None, &|r| {
+            r.nest(1).attr_str(1, "counter").end();
+            r.nest(1).attr_str(1, "reject").end();
+        });
+        let accept_bare = make_rule(None, &|r| {
+            r.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_ACCEPT as u32).end().end().end().end();
+        });
+        let conditional_drop = make_rule(None, &|r| {
+            r.nest(1).attr_str(1, "meta").nest(2).attr_be32(1, 1).attr_be32(2, 7).end().end();
+            r.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_DROP as u32).end().end().end().end();
+        });
+        let asagiri_tagged = make_rule(Some(b"asagiri"), &|r| {
+            r.nest(1).attr_str(1, "immediate").nest(2).attr_be32(1, 0).nest(2).nest(2).attr_be32(1, libc::NF_DROP as u32).end().end().end().end();
+        });
+        assert!(is_unconditional_drop_rule(&drop_bare));
+        assert!(is_unconditional_drop_rule(&reject_bare));
+        assert!(!is_unconditional_drop_rule(&accept_bare));
+        assert!(!is_unconditional_drop_rule(&conditional_drop));
+        assert!(!is_unconditional_drop_rule(&asagiri_tagged));
+
+        // Default routes across RT_TABLE_MAIN (v4), policy table 52 (Tailscale), AF_INET6, non-default /24, and RTA_MULTIPATH.
+        let mut policy_v4 = Msg::new(0, 0);
+        let mut rt = [0u8; 12];
+        rt[0] = libc::AF_INET as u8;
+        rt[4] = 52;
+        rt[7] = libc::RTN_UNICAST;
+        policy_v4.raw(&rt).attr_u32(RTA_OIF, 17);
+        assert_eq!(parse_default_route_ifindices(&policy_v4.buf[16..]), vec![17]);
+
+        let mut v6 = Msg::new(0, 0);
+        rt[0] = libc::AF_INET6 as u8;
+        rt[4] = libc::RT_TABLE_MAIN;
+        v6.raw(&rt).attr_u32(RTA_OIF, 9);
+        assert_eq!(parse_default_route_ifindices(&v6.buf[16..]), vec![9]);
+
+        let mut non_default = Msg::new(0, 0);
+        rt[0] = libc::AF_INET as u8;
+        rt[1] = 24;
+        non_default.raw(&rt).attr_u32(RTA_OIF, 5);
+        assert!(parse_default_route_ifindices(&non_default.buf[16..]).is_empty());
+
+        let mut mp = Msg::new(0, 0);
+        rt[1] = 0;
+        mp.raw(&rt);
+        let mut mp_buf = Vec::new();
+        for idx in [3i32, 4i32] {
+            mp_buf.extend_from_slice(&8u16.to_ne_bytes());
+            mp_buf.extend_from_slice(&[0, 0]);
+            mp_buf.extend_from_slice(&idx.to_ne_bytes());
+        }
+        mp.attr(9, &mp_buf);
+        assert_eq!(parse_default_route_ifindices(&mp.buf[16..]), vec![3, 4]);
+    }
+
+    /// `enable_icc=false` (#213): the host-side veth, found by name, gets
+    /// the bridge's port attribute `isolated` set, as
+    /// `ip link set dev kv1 type bridge_slave isolated on` sends it.
+    #[test]
+    fn isolate_port_marks_the_veth_an_isolated_bridge_port() {
+        let m = isolate_port_msg("kv1");
+        assert_eq!(u16::from_ne_bytes([m.buf[4], m.buf[5]]), RTM_NEWLINK);
+        let top = attrs(&m.buf[32..]);
+        assert_eq!(get(&top, IFLA_IFNAME), b"kv1\0");
+        let info = attrs(get(&top, IFLA_LINKINFO));
+        assert_eq!(get(&info, IFLA_INFO_SLAVE_KIND), b"bridge\0");
+        assert_eq!(attrs(get(&info, IFLA_INFO_SLAVE_DATA)), vec![(IFLA_BRPORT_ISOLATED, &[1u8][..])]);
+    }
+
+    /// `--internal` networks (#1010, #1013):
+    /// 1. `prerouting` accepts `iifname == b` ahead of `HOST_ADDR`, `WSL_HOST_ADDR`,
+    ///    `dnat`, and `EGRESS_ROUTES` redirects in both VM and Linux-host modes.
+    /// 2. `forward` drops `iifname == b && oifname != b` and `oifname == b && iifname != b`
+    ///    at the very top for IPv4 and IPv6 (even when non-internal `subnets` is empty).
+    /// 3. `input` allows `gw4` on plain internal (`ip daddr != gw4 -> drop`), drops all
+    ///    IPv4 on `gateway_mode_ipv4=isolated` (`gw4 = None`), and for IPv6 allows NDP
+    ///    (133..=136) + `gw6` while dropping all IPv6 when `gw6 = None`.
+    #[test]
+    fn internal_bridges_are_isolated_in_prerouting_forward_and_input_for_ipv4_and_ipv6() {
+        let gw4 = [172, 18, 0, 1];
+        let gw6 = [0xfd, 0, 0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let internal = vec![
+            InternalBridge { name: "asagiri1".into(), gw4: Some(gw4), gw6: Some(gw6) },
+            InternalBridge { name: "asagiri2".into(), gw4: None, gw6: None },
+        ];
+        let bridges = vec!["asagiri0".into(), "asagiri1".into(), "asagiri2".into()];
+        let d = Dnat { udp: false, host_ip: [0; 4], host_port: 8080, to_ip: [172, 17, 0, 2], to_port: 80 };
+        let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
+        let newrule = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE;
+        let chain_of = |r: &Msg| nl_str(get(&attrs(&r.buf[20..]), 2));
+
+        for redirect in [false, true] {
+            let batch = build_nat_batch(
+                2,
+                [198, 19, 248, 254],
+                1026,
+                redirect,
+                &[d],
+                [192, 168, 64, 1],
+                &bridges,
+                &[],
+                &internal,
+                None,
+                1038,
+                &[([0, 0, 0, 0], 0)],
+                &[([127, 0, 0, 0], 8)],
+                (!redirect).then_some([192, 168, 65, 254]),
+                &[([172, 17, 0, 0], 16)],
+                true,
+            );
+            let pre_rules: Vec<&Msg> = batch.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting").collect();
+            assert!(pre_rules.len() >= 4, "redirect={redirect}");
+            for (rule, name) in pre_rules[..2].iter().zip(["asagiri1", "asagiri2"]) {
+                assert_eq!(names(rule), ["meta", "cmp", "immediate"], "redirect={redirect} {name}");
+                let e = exprs(rule);
+                assert_eq!(be32(get(&e[0].1, 2)), 6, "meta iifname");
+                assert_eq!((be32(get(&e[1].1, 2)), get(&attrs(get(&e[1].1, 3)), 1)), (0, &ifname_full(name)[..]));
+                assert_eq!(verdict(rule), libc::NF_ACCEPT as u32);
+            }
+            assert!(pre_rules[2..].iter().any(|r| names(r).contains(&"redir".to_owned())), "redirects come strictly after internal early accepts");
+
+            let fwd_rules: Vec<&Msg> = batch.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "forward").collect();
+            for (idx, name) in [(0usize, "asagiri1"), (2usize, "asagiri2")] {
+                let full = ifname_full(name);
+                let out_drop = exprs(fwd_rules[idx]);
+                assert_eq!((be32(get(&out_drop[0].1, 2)), be32(get(&out_drop[1].1, 2)), get(&attrs(get(&out_drop[1].1, 3)), 1)), (6, 0, &full[..]));
+                assert_eq!((be32(get(&out_drop[2].1, 2)), be32(get(&out_drop[3].1, 2)), get(&attrs(get(&out_drop[3].1, 3)), 1)), (7, 1, &full[..]));
+                assert_eq!(verdict(fwd_rules[idx]), libc::NF_DROP as u32);
+
+                let in_drop = exprs(fwd_rules[idx + 1]);
+                assert_eq!((be32(get(&in_drop[0].1, 2)), be32(get(&in_drop[1].1, 2)), get(&attrs(get(&in_drop[1].1, 3)), 1)), (7, 0, &full[..]));
+                assert_eq!((be32(get(&in_drop[2].1, 2)), be32(get(&in_drop[3].1, 2)), get(&attrs(get(&in_drop[3].1, 3)), 1)), (6, 1, &full[..]));
+                assert_eq!(verdict(fwd_rules[idx + 1]), libc::NF_DROP as u32);
+            }
+
+            let in_rules: Vec<&Msg> = batch.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "input").collect();
+            let plain_in = in_rules[2];
+            assert_eq!(names(plain_in), ["meta", "cmp", "payload", "cmp", "ct", "bitwise", "cmp", "immediate"]);
+            let pe = exprs(plain_in);
+            assert_eq!(get(&attrs(get(&pe[1].1, 3)), 1), &ifname_full("asagiri1"));
+            assert_eq!((be32(get(&pe[3].1, 2)), get(&attrs(get(&pe[3].1, 3)), 1)), (1, &gw4[..]), "ip daddr != gw4");
+            assert_eq!(verdict(plain_in), libc::NF_DROP as u32);
+
+            let iso_in = in_rules[3];
+            assert_eq!(names(iso_in), ["meta", "cmp", "immediate"], "no_gateway4 drops all IPv4 input from asagiri2");
+            assert_eq!(get(&attrs(get(&exprs(iso_in)[1].1, 3)), 1), &ifname_full("asagiri2"));
+            assert_eq!(verdict(iso_in), libc::NF_DROP as u32);
+        }
+
+        let v6_batch = build_nat6_batch(&[], &["asagiri1".into()], &[], &internal, 1026, false, &[]);
+        let newchain = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN;
+        let v6_chains: Vec<&[u8]> = v6_batch.iter().filter(|m| msg_ty(m) == newchain).map(|m| get(&attrs(&m.buf[20..]), 3)).collect();
+        assert!(!v6_chains.contains(&&b"postrouting\0"[..]), "internal IPv6 subnets are never masqueraded");
+        assert!(v6_chains.contains(&&b"forward\0"[..]) && v6_chains.contains(&&b"input\0"[..]));
+
+        let v6_fwd: Vec<&Msg> = v6_batch.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "forward").collect();
+        assert!(v6_fwd.len() >= 4);
+        assert_eq!(verdict(v6_fwd[0]), libc::NF_DROP as u32);
+        assert_eq!(verdict(v6_fwd[1]), libc::NF_DROP as u32);
+
+        let v6_in: Vec<&Msg> = v6_batch.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "input").collect();
+        assert_eq!(v6_in.len(), 3, "asagiri1: NDP accept + ip6 daddr != gw6 drop; asagiri2: unconditional drop");
+        assert_eq!(verdict(v6_in[0]), libc::NF_ACCEPT as u32, "NDP 133..=136 accepted on asagiri1");
+        let ndp_e = exprs(v6_in[0]);
+        assert_eq!(get(&attrs(get(&ndp_e[3].1, 3)), 1), &[libc::IPPROTO_ICMPV6 as u8]);
+        assert_eq!((be32(get(&ndp_e[5].1, 2)), get(&attrs(get(&ndp_e[5].1, 3)), 1)), (5, &[133u8][..]));
+        assert_eq!((be32(get(&ndp_e[6].1, 2)), get(&attrs(get(&ndp_e[6].1, 3)), 1)), (3, &[136u8][..]));
+
+        let gw6_e = exprs(v6_in[1]);
+        assert_eq!((be32(get(&gw6_e[3].1, 2)), get(&attrs(get(&gw6_e[3].1, 3)), 1)), (1, &gw6[..]), "ip6 daddr != gw6");
+        assert_eq!(verdict(v6_in[1]), libc::NF_DROP as u32);
+
+        assert_eq!(names(v6_in[2]), ["meta", "cmp", "immediate"], "v4-only internal bridge drops all IPv6 input");
+        assert_eq!(verdict(v6_in[2]), libc::NF_DROP as u32);
     }
 }

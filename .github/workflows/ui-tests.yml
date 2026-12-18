@@ -36,6 +36,8 @@ jobs:
           fetch-depth: 2
       - name: Check the translations match the words in use
         run: python3 scripts/i18n-check.py --since HEAD^1
+      - name: Check the translation check refuses added markup
+        run: python3 tests/i18n-markup.py
       # Advisory: lists what the change adds to the window's page that needs
       # a careful read (new addresses, network calls, hidden code). It runs
       # the base commit's copy of the scanner, so a change cannot quiet it by

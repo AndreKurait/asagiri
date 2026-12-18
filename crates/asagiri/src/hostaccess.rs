@@ -131,12 +131,23 @@ fn run_with(
     }
 }
 
+const USAGE: &str = "usage: asagiri host-access [--restart] USER";
+
 pub fn run(args: &[String]) -> io::Result<u8> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
+        println!("{USAGE}");
+        return Ok(0);
+    }
     let (restart, args) = match args {
         [flag, rest @ ..] if flag == "--restart" => (true, rest),
         _ => (false, args),
     };
-    let [user] = args else { return Err(io::Error::other("usage: asagiri host-access [--restart] USER")) };
+    let [user] = args else { return Err(io::Error::other(USAGE)) };
+    if user.starts_with('-') {
+        return Err(io::Error::other(USAGE));
+    }
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } != 0 {
         return Err(io::Error::other(format!("needs root: sudo asagiri host-access {}{user}", if restart { "--restart " } else { "" })));
@@ -331,7 +342,7 @@ fn engine(restart: bool) -> io::Result<()> {
 }
 
 fn answers(timeout: Duration) -> bool {
-    crate::client::probe_socket(Path::new(SOCKET), "/_ping", timeout).is_ok_and(|r| r.ok() && r.body == b"OK")
+    crate::client::probe_at(Path::new(SOCKET), "/_ping", timeout).is_ok_and(|r| r.ok() && r.body == b"OK")
 }
 
 fn must(cmd: &mut Command, what: &str) -> io::Result<()> {
@@ -506,7 +517,7 @@ mod tests {
                     assert!(v == "'C'" || v == "C" || v == "\"C\"", "unexpected LC_ALL: {line}");
                     saw_lc_all = true;
                 }
-                "PWD" | "SHLVL" | "_" => {}
+                "PWD" | "OLDPWD" | "SHLVL" | "_" => {}
                 _ => panic!("unexpected inherited env var in usermod: {line}"),
             }
         }
