@@ -5742,20 +5742,17 @@ mod tests {
             assert_eq!(c.spec.extra_networks[0].name, "custom-b");
         }).unwrap();
 
-        // 5. Special NetworkModes ("host", "none", "container:<id>") with EndpointsConfig stay unaffected / rejected.
-        let (id_host, _) = make("host-with-ep", json!({
-            "Image": "net-ep:1", "Cmd": ["true"],
-            "HostConfig": {"NetworkMode": "host"},
-            "NetworkingConfig": {"EndpointsConfig": {"k3d-net": {}}},
-        })).unwrap();
-        engine.with(&id_host, |c| assert_eq!(c.spec.network_mode, "host")).unwrap();
-
-        let (id_none, _) = make("none-with-ep", json!({
-            "Image": "net-ep:1", "Cmd": ["true"],
-            "HostConfig": {"NetworkMode": "none"},
-            "NetworkingConfig": {"EndpointsConfig": {"k3d-net": {}}},
-        })).unwrap();
-        engine.with(&id_none, |c| assert_eq!(c.spec.network_mode, "none")).unwrap();
+        // 5. Special NetworkModes ("host", "none", "container:<id>") with EndpointsConfig are rejected.
+        // Upstream keeps host and none and ignores the endpoint; Asagiri
+        // refuses the mix before creating anything (44e04ded).
+        for mode in ["host", "none"] {
+            let err = make(&format!("{mode}-with-ep"), json!({
+                "Image": "net-ep:1", "Cmd": ["true"],
+                "HostConfig": {"NetworkMode": mode},
+                "NetworkingConfig": {"EndpointsConfig": {"k3d-net": {}}},
+            }));
+            assert!(matches!(err, Err(Error::BadRequest(ref m)) if m.starts_with("conflicting options: cannot combine")), "{mode}: {err:?}");
+        }
 
         let err_ctr = make("ctr-with-ep", json!({
             "Image": "net-ep:1", "Cmd": ["true"],
