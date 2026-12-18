@@ -1,5 +1,6 @@
-# CodeQL on every pull request, contributors' forks included, on every push
-# to main, and once a week (new queries find old code).
+# CodeQL on every pull request that changes more than documentation,
+# contributors' forks included, on every push to main, and once a week (new
+# queries find old code).
 #
 # GitHub's default setup for code scanning skips pull requests from forks, so
 # a contributor's change was first scanned after it was merged. This replaces
@@ -16,6 +17,18 @@ name: CodeQL
 
 on:
   pull_request:
+    # Skip PRs that change only documentation: the DOCS set in
+    # scripts/ci/change-scope.py with "!" flipped (tests/ci-change-scope.py
+    # checks they match). Main pushes are scanned unfiltered for the release gate.
+    paths:
+      - '**'
+      - '!docs/**/*.md'
+      - 'docs/releases/**'
+      - 'docs/issue-verification.md'
+      - 'docs/images/**'
+      - '!*.md'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.github/PULL_REQUEST_TEMPLATE.md'
   push:
     branches: [main]
   schedule:

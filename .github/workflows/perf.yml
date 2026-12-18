@@ -50,7 +50,7 @@ jobs:
     name: ${{ needs.scope.outputs.roadmap_only == 'true' && 'speed' || 'roadmap speed' }}
     runs-on: ubuntu-24.04
     steps:
-      - run: echo 'Only the implementation roadmap changed.'
+      - run: echo 'Only documentation changed (scripts/ci/change-scope.py).'
   speed:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.roadmap_only != 'true' }}
