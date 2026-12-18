@@ -490,7 +490,7 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                 } {
                     Ok(run) => {
                         let cloned_ns = sys::boottime_ns();
-                        Msg::Started { id: &run.id, pid: run.pid as u32 }.encode(&mut out);
+                        Msg::Started { id: &run.id, pid: run.pid as u32, starting: false }.encode(&mut out);
                         procs.insert(run.id.clone(), new_proc(run, received_ns, cloned_ns));
                     }
                     Err(e) if super::startup::rejected(&e) => Msg::StartRejected(&e.to_string()).encode(&mut out),
@@ -506,7 +506,7 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                         Some(pid) => match container::exec(&spec, pid, paths) {
                             Ok(run) => {
                                 let cloned_ns = sys::boottime_ns();
-                                Msg::Started { id: &run.id, pid: run.pid as u32 }.encode(&mut out);
+                                Msg::Started { id: &run.id, pid: run.pid as u32, starting: false }.encode(&mut out);
                                 procs.insert(run.id.clone(), new_proc(run, received_ns, cloned_ns));
                             }
                             Err(e) => Msg::Error(&format!("exec in {}: {e}", spec.container_id)).encode(&mut out),

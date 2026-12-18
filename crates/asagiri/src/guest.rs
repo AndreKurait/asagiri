@@ -23,12 +23,27 @@ pub const MAC_TAG: &str = "asagiri-mac";
 /// behind `/mnt/mac`, where any container that reaches the share — a bind of
 /// `/mnt/mac`, or `--cap-add SYS_ADMIN` and `mount -t virtiofs asagiri-mac` —
 /// would have it.
+///
+/// Asagiri's bind sources also include `/opt` (workspaces, Homebrew on Apple
+/// silicon), `/usr/local` and the system time zone database
+/// `/usr/share/zoneinfo.default` (`MAC_SHARES` in daemon/api.rs). A share name
+/// is one path component and the guest finds a source at `/mnt/mac` plus its
+/// Mac path, so `/opt` and `/usr` are shared when the Mac has them; macOS
+/// keeps `/usr` read-only apart from `/usr/local`. A folder the Mac lacks is
+/// left out: the VM configuration refuses a share of a missing folder.
 pub fn mac_share_dirs() -> Vec<asagiri_vmm::ShareDir> {
-    ["Users", "Volumes", "private"]
+    MAC_SHARE_FOLDERS
         .iter()
+        .filter(|name| !MAC_SHARE_IF_PRESENT.contains(name) || PathBuf::from("/").join(name).is_dir())
         .map(|name| asagiri_vmm::ShareDir { name: (*name).to_owned(), dir: PathBuf::from("/").join(name) })
         .collect()
 }
+
+/// Every folder [`mac_share_dirs`] may share, by its name under `/`.
+pub const MAC_SHARE_FOLDERS: [&str; 5] = ["Users", "Volumes", "private", "opt", "usr"];
+
+/// The ones of [`MAC_SHARE_FOLDERS`] shared only when the Mac has them.
+const MAC_SHARE_IF_PRESENT: [&str; 2] = ["opt", "usr"];
 
 /// The share the guest is given: the Mac's folders under [`MAC_TAG`].
 pub fn mac_share() -> asagiri_vmm::Share {
@@ -629,7 +644,10 @@ mod tests {
     fn the_share_is_the_macs_folders_not_the_disk() {
         let dirs = mac_share_dirs();
         let names: Vec<&str> = dirs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Users", "Volumes", "private"]);
+        assert_eq!(names[..3], ["Users", "Volumes", "private"]);
+        // Asagiri's /opt, /usr/local and time zone binds, where the Mac has them.
+        let extra: Vec<&str> = ["opt", "usr"].into_iter().filter(|n| PathBuf::from("/").join(n).is_dir()).collect();
+        assert_eq!(names[3..], extra[..]);
         for d in &dirs {
             assert_eq!(d.dir, PathBuf::from("/").join(&d.name));
             assert_ne!(d.dir, PathBuf::from("/"), "the disk itself is never shared");
@@ -639,6 +657,6 @@ mod tests {
         assert_eq!(MAC_TAG, "asagiri-mac");
         let share = mac_share();
         assert_eq!(share.tag, MAC_TAG);
-        assert_eq!(share.dirs.len(), 3);
+        assert_eq!(share.dirs.len(), dirs.len());
     }
 }
