@@ -736,6 +736,15 @@ fn engine() -> io::Result<()> {
     let pull = quiet(&docker().to_string_lossy()).args(["--host", &host, "pull", "alpine"]).output()?;
     if !pull.status.success() {
         let text = String::from_utf8_lossy(&pull.stdout).into_owned() + &String::from_utf8_lossy(&pull.stderr);
+        // Not a blocked registry: this WSL's cgroup layout keeps the engine
+        // from running any container. Stop here with the engine's own words,
+        // which say how to change WSL, as a failed run does.
+        if unsupported_cgroups(&text) {
+            for l in text.lines().map(str::trim).filter(|l| !l.is_empty()).take(20) {
+                crate::serve::log(&format!("setup engine: docker: {l}"));
+            }
+            return Err(io::Error::other(test_failure(&text, false)));
+        }
         let why = test_failure(&text, true);
         log_line(&why);
         task(2, "error", &why);
@@ -764,6 +773,13 @@ fn engine() -> io::Result<()> {
         save(&s);
     }
     tools()
+}
+
+/// Whether docker printed the engine's refusal to run on a cgroup v1 or
+/// hybrid tree (asagiri-vmm process.rs, asagiri-init linux/mod.rs), as on
+/// stock WSL 2.4 kernels.
+fn unsupported_cgroups(text: &str) -> bool {
+    text.contains("Asagiri needs cgroup v2")
 }
 
 /// Why `docker run alpine` failed, from what docker printed: the engine's
@@ -1037,5 +1053,21 @@ mod tests {
         assert_eq!(super::test_failure("docker: Error response from daemon: no space left on device.\n", false), "the test container did not run: no space left on device");
         assert_eq!(super::test_failure("something odd\n", false), "the test container did not run: something odd");
         assert_eq!(super::test_failure("", false), "the test container did not run");
+        assert!(!super::unsupported_cgroups(pull) && !super::unsupported_cgroups(run));
+    }
+
+    /// Kiri-316: on a hybrid cgroup tree the pull fails because the engine
+    /// cannot start, which is WSL's configuration, not the registry.
+    #[test]
+    fn a_hybrid_cgroup_tree_is_not_a_failed_pull() {
+        for why in [
+            "Asagiri needs cgroup v2 at /sys/fs/cgroup; this host has a hybrid hierarchy with v2 at /sys/fs/cgroup/unified",
+            "Asagiri needs cgroup v2 at /sys/fs/cgroup (this machine has cgroup v1 or a hybrid tree there)",
+            "Asagiri needs cgroup v2 at /sys/fs/cgroup; this host has a hybrid hierarchy with v2 at /sys/fs/cgroup/unified. On WSL, add `kernelCommandLine = cgroup_no_v1=all` under `[wsl2]` in %UserProfile%\\.wslconfig, then run `wsl --shutdown` (this applies to every WSL distro).",
+        ] {
+            let pull = format!("Using default tag: latest\nError response from daemon: {why}\n");
+            assert!(super::unsupported_cgroups(&pull));
+            assert_eq!(super::test_failure(&pull, false), format!("the test container did not run: {}", why.trim_end_matches('.')));
+        }
     }
 }
