@@ -1138,7 +1138,10 @@ mod disk_usage_tests {
         std::fs::create_dir_all(&root).unwrap();
         let engine = super::super::engine::boot_without_vm(&root);
         let mut ids = Vec::new();
-        for (tag, created, labels) in [(None, "2026-11-16T00:00:00Z", json!({"keep": "1"})), (None, "2020-01-01T00:00:00Z", Value::Null), (Some("tagged:1"), "2020-01-01T00:00:00Z", Value::Null)] {
+        // The tagged image has a config of its own: Asagiri's store drops the
+        // untagged record of a config once a name points at it (store.rs
+        // update_image_index), so one shared config would leave one image.
+        for (tag, created, labels) in [(None, "2026-11-16T00:00:00Z", json!({"keep": "1"})), (None, "2020-01-01T00:00:00Z", Value::Null), (Some("tagged:1"), "2020-01-02T00:00:00Z", Value::Null)] {
             let cfg = json!({"created": created, "architecture": "arm64", "os": "linux", "config": {"Labels": labels}});
             let mut w = engine.store.ingest().unwrap();
             std::io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();

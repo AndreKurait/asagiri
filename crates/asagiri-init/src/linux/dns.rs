@@ -359,6 +359,9 @@ impl Dns {
     }
 
     /// Whether the agent answers DNS at `ip` on a bridge (its gateway).
+    /// Asagiri's agent hands a late network's DNS to `LateDns`, so only the
+    /// tests ask this.
+    #[cfg(test)]
     pub fn serves_at(&self, ip: [u8; 4]) -> bool {
         self.servers.iter().filter(|s| s.container.is_none()).any(|s| local_addr(&s.sock) == Some(ip))
     }
@@ -2536,7 +2539,10 @@ mod tests {
                 dns.on_timer();
             }
             let (n, second_peer) = second.recv_from(&mut bytes).unwrap();
-            assert_eq!(bytes[..n], sent);
+            // The same query, under a fresh ID (upstream's ask_next_own: a
+            // server can't tell what the one before it was sent).
+            assert_eq!(n, sent.len());
+            assert_eq!(bytes[2..n], sent[2..]);
             assert_ne!(first_peer.port(), second_peer.port());
             // A definitive NXDOMAIN from the second server should reach the client.
             bytes[2] |= 0x80;

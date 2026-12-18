@@ -118,18 +118,11 @@ pub fn members(group: &str) -> io::Result<Option<Vec<String>>> {
 }
 
 /// A user's numeric id, if the account exists. A directory lookup failure
-/// is not evidence that the account is absent.
+/// is not evidence that the account is absent. hostaccess.rs now asks
+/// `account_name`; only the tests ask this.
+#[cfg(test)]
 pub fn uid(user: &str) -> io::Result<Option<u32>> {
     Ok(account_by_name(&c_name(user)?)?.map(|a| a.rec.pw_uid))
-}
-
-/// A group's numeric id. An absent group is `NotFound`; a lookup failure
-/// remains an error of its own kind.
-pub fn group_gid(group: &OsStr) -> io::Result<u32> {
-    let name = CString::new(group.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let g = group_by_name(&name)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no group {}", name.to_string_lossy())))?;
-    Ok(g.rec.gr_gid)
 }
 
 /// Resolves an account by name and returns its canonical name from the user

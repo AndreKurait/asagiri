@@ -40,8 +40,11 @@ ASAGIRI_IMAGES_EDGE="alpine:3.21 busybox:1.36 nginx:alpine"
 ASAGIRI_IMAGES_UPGRADE="alpine:3.21 busybox:1.36 nginx:alpine redis:7-alpine postgres:17-alpine"
 ASAGIRI_IMAGES_IPV6="alpine:3.21 nginx:alpine"
 # Every image a suite uses, the ones its checks pull on purpose included.
+# Only check-images.py reads this list; no suite seeds it. busybox:stable is
+# a tag tests/buildx-bootstrap.py makes itself; tests/socket-access.sh runs
+# docker:28.0.4-cli on the CI runner's own Docker, not on Asagiri.
 # shellcheck disable=SC2034 # read by tests/lib/check-images.py
-ASAGIRI_TEST_IMAGES="$ASAGIRI_IMAGES_E2E $ASAGIRI_IMAGES_LINUX_HOST $ASAGIRI_IMAGES_WSL $ASAGIRI_IMAGES_EDGE $ASAGIRI_IMAGES_UPGRADE $ASAGIRI_IMAGES_IPV6 ubuntu:24.04 alpine:3.24 alpine:3.20 alpine:3.21 busybox:latest amd64/alpine:3.22 debian:trixie"
+ASAGIRI_TEST_IMAGES="$ASAGIRI_IMAGES_E2E $ASAGIRI_IMAGES_LINUX_HOST $ASAGIRI_IMAGES_WSL $ASAGIRI_IMAGES_EDGE $ASAGIRI_IMAGES_UPGRADE $ASAGIRI_IMAGES_IPV6 ubuntu:24.04 alpine:3.24 alpine:3.20 alpine:3.21 busybox:latest amd64/alpine:3.22 debian:trixie busybox:stable docker:28.0.4-cli"
 
 command -v asagiri_docker >/dev/null 2>&1 || asagiri_docker() { ${D:-docker} "$@"; }
 

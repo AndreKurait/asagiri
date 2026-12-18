@@ -453,7 +453,10 @@ mod tests {
 
     fn make_temp_dir(tag: &str) -> PathBuf {
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("asagiri-hostaccess-{tag}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        // Beside the test binary, not in /tmp: the scripts written here are
+        // run, and CI's /tmp is a noexec tmpfs (build-linux.sh --tmpfs /tmp).
+        let base = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        let dir = base.join(format!("asagiri-hostaccess-{tag}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

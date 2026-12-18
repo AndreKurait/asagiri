@@ -443,7 +443,9 @@ mod tests {
     fn scan_open_and_history_end_to_end_with_mock_grype() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("asagiri-scan-test-{}", std::process::id()));
+        // Beside the test binary, not in /tmp: the mock Grype written here is
+        // run, and CI's Linux /tmp is a noexec tmpfs (build-linux.sh --tmpfs /tmp).
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-scan-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = asagiri_image::Store::open(&dir).unwrap();
 

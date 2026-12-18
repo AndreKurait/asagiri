@@ -130,15 +130,20 @@ pub(super) fn error(w: &mut UnixStream, e: Error) -> io::Result<()> {
 }
 
 pub(super) fn error_with(w: &mut UnixStream, e: Error, extra: &str) -> io::Result<()> {
-    let (status, message) = match e {
+    let (status, message) = status_of(e);
+    http::respond_with(w, status, "application/json", extra, json!({"message": message}).to_string().as_bytes())
+}
+
+/// The status and message Docker answers an engine error with.
+fn status_of(e: Error) -> (u16, String) {
+    match e {
         Error::NotFound(m) => (404, m),
         Error::Conflict(m) => (409, m),
         Error::BadRequest(m) => (400, m),
         Error::Unauthorized(m) => (401, m),
         Error::Forbidden(m) => (403, m),
         Error::Io(e) => (500, e.to_string()),
-    };
-    http::respond_with(w, status, "application/json", extra, json!({"message": message}).to_string().as_bytes())
+    }
 }
 
 #[cfg(test)]
@@ -785,7 +790,8 @@ fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
             "Size": i.size,
             "SharedSize": -1,
             "VirtualSize": i.size,
-            "Labels": labels,
+            // `{}` for none here, where inspect shows `null`, as Docker does.
+            "Labels": if labels.is_null() { json!({}) } else { labels.clone() },
             "Containers": -1,
             // Not Docker's: when this image arrived here, for the window.
             "Pulled": i.pulled_at,
@@ -823,11 +829,9 @@ fn image_inspect_value(i: &asagiri_image::Image, stored: &Value) -> Value {
     let config = image_inspect_config(i, stored);
     // Docker's RootFS.Layers are the image config's uncompressed diff_ids,
     // not the manifest's compressed blob digests (scanners like Trivy match
-    // them against the tar layers from `docker save`).
-    let rootfs_layers: Vec<Value> = match stored["rootfs"]["diff_ids"].as_array() {
-        Some(ids) => ids.clone(),
-        None => i.layers.iter().map(|l| Value::String(l.digest.clone())).collect(),
-    };
+    // them against the tar layers from `docker save`). A config without
+    // them reports none: compressed digests are not DiffIDs.
+    let rootfs_layers: Vec<Value> = stored["rootfs"]["diff_ids"].as_array().cloned().unwrap_or_default();
     // An untagged image (kept under its ID) has no names, as in Docker.
     let untagged = i.name == i.config_digest;
     json!({
@@ -1906,7 +1910,7 @@ fn port_bindings(body: &Value, image_cfg: &Value) -> Result<Vec<super::ports::Bi
             exposed.extend(m.keys().cloned());
         }
         for key in exposed {
-            let Ok((container_port, proto)) = parse(key) else { continue };
+            let Ok((container_port, proto)) = parse(&key) else { continue };
             if !out.iter().any(|b| b.container_port == container_port && b.proto == proto) {
                 out.push(super::ports::Binding { container_port, proto, host_ip: String::new(), host_port: 0 });
             }
@@ -6550,6 +6554,7 @@ mod tests {
         let image = asagiri_image::Image {
             mirror: None,
             local_tag: false,
+            mirror: None,
             name: "alpine:1".into(),
             digest: "sha256:0123".into(),
             index_digest: None,
@@ -6827,7 +6832,7 @@ mod tests {
                 name: format!("registry.example/image@sha256:{}", "b".repeat(64)),
                 digest: format!("sha256:{}", "b".repeat(64)),
                 config_digest: format!("sha256:{}", "a".repeat(64)),
-                index_digest: None, local_tag: false, layers: Vec::new(), size: 0,
+                index_digest: None, local_tag: false, mirror: None, layers: Vec::new(), size: 0,
                 platform: "linux/arm64".into(), created: String::new(), pulled_at: 0,
                 config: asagiri_image::RunConfig::default(),
             };
@@ -7400,20 +7405,17 @@ mod tests {
             assert_eq!(c.spec.extra_networks[0].name, "custom-b");
         }).unwrap();
 
-        // 5. Special NetworkModes ("host", "none", "container:<id>") with EndpointsConfig stay unaffected / rejected.
-        let (id_host, _) = make("host-with-ep", json!({
-            "Image": "net-ep:1", "Cmd": ["true"],
-            "HostConfig": {"NetworkMode": "host"},
-            "NetworkingConfig": {"EndpointsConfig": {"k3d-net": {}}},
-        })).unwrap();
-        engine.with(&id_host, |c| assert_eq!(c.spec.network_mode, "host")).unwrap();
-
-        let (id_none, _) = make("none-with-ep", json!({
-            "Image": "net-ep:1", "Cmd": ["true"],
-            "HostConfig": {"NetworkMode": "none"},
-            "NetworkingConfig": {"EndpointsConfig": {"k3d-net": {}}},
-        })).unwrap();
-        engine.with(&id_none, |c| assert_eq!(c.spec.network_mode, "none")).unwrap();
+        // 5. Special NetworkModes ("host", "none", "container:<id>") with EndpointsConfig are rejected.
+        // Upstream keeps host and none and ignores the endpoint; Asagiri
+        // refuses the mix before creating anything (44e04ded).
+        for mode in ["host", "none"] {
+            let err = make(&format!("{mode}-with-ep"), json!({
+                "Image": "net-ep:1", "Cmd": ["true"],
+                "HostConfig": {"NetworkMode": mode},
+                "NetworkingConfig": {"EndpointsConfig": {"k3d-net": {}}},
+            }));
+            assert!(matches!(err, Err(Error::BadRequest(ref m)) if m.starts_with("conflicting options: cannot combine")), "{mode}: {err:?}");
+        }
 
         let err_ctr = make("ctr-with-ep", json!({
             "Image": "net-ep:1", "Cmd": ["true"],
@@ -8112,9 +8114,10 @@ mod tests {
             "rootfs": {"type": "layers", "diff_ids": [asagiri_image::store::sha256_digest(&raw_tar)]},
         });
         let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
-        let (layer, size) = put(&layer_gz);
-        let layers = vec![asagiri_image::Layer { digest: layer, size, media_type: "application/vnd.docker.image.rootfs.diff.tar.gzip".into() }];
-        let image = asagiri_image::archive::from_config("demo:gz".into(), &cfg, &config, layers);
+        // No layers: Asagiri prepares a loaded image's layers in the guest,
+        // which this engine has not booted (see engine.rs
+        // image_load_reports_layer_preparation_failure_without_success).
+        let image = asagiri_image::archive::from_config("demo:gz".into(), &cfg, &config, Vec::new());
         let mut plain = Vec::new();
         asagiri_image::archive::save(&engine.store, &[image], &mut plain).unwrap();
         drop(engine);
@@ -8736,18 +8739,13 @@ mod tests {
         );
         assert_eq!(inspected["Config"]["Healthcheck"]["Test"], json!(["CMD-SHELL", "true"]));
 
-        // When the config blob is absent, fall back to the manifest's layer digests.
+        // When the config blob is absent, Asagiri's inspect fails rather
+        // than report the manifest's compressed digests as DiffIDs (upstream
+        // falls back to them; image_inspection_reports_uncompressed_diff_ids_in_config_order).
         let mut fallback = test_image("demo:no-cfg");
         fallback.layers = layers;
         engine.store.put_image(fallback).unwrap();
-        let fallback_inspected = image_inspect(&engine, "demo:no-cfg").unwrap();
-        assert_eq!(
-            fallback_inspected["RootFS"]["Layers"],
-            json!([
-                "sha256:7a48b8f0c8f6814ce77ef58a6d6e23c948fd30a793ce9d03c2a8b136c1317a49",
-                "sha256:aa57db58390911503d469fd9510d6f16ab424c25a8322d669a030e44ef73d421"
-            ])
-        );
+        assert!(image_inspect(&engine, "demo:no-cfg").is_err());
 
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
@@ -9633,8 +9631,11 @@ mod network_option_tests {
         assert_eq!(negated.as_array().unwrap().len(), 1);
         assert_eq!(negated[0]["RepoTags"], json!(["demo:plain"]));
 
+        // A command of its own: the image has none, and a create without one
+        // is refused ("No command specified").
         let body = json!({
             "Image": "demo:labeled",
+            "Cmd": ["true"],
             "Labels": {"keep": "container", "extra": "1"},
             "HostConfig": {"NetworkMode": "none"}
         });
@@ -9963,7 +9964,7 @@ mod leave_first_network_tests {
         std::fs::create_dir_all(&root).unwrap();
         let engine = super::super::engine::boot_without_vm(&root);
         engine.lock_net().create("probe-net", Default::default()).unwrap();
-        let image = asagiri_image::Image { mirror: None,
+        let image = asagiri_image::Image { mirror: None, local_tag: false,
             name: "test:1".into(), digest: "sha256:0123".into(), index_digest: None, config_digest: "sha256:0123".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -9973,7 +9974,7 @@ mod leave_first_network_tests {
             "restart": {"name": "no", "max_retries": 0}
         })).unwrap();
         let id = engine.create(Some("probe".into()), spec, &image).unwrap();
-        engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new()).unwrap();
+        engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new(), 0).unwrap();
         engine.disconnect("bridge", &id).unwrap();
         let names = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         let networks: Vec<super::super::network::Network> = engine.lock_net().all().to_vec();

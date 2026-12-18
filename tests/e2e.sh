@@ -1016,11 +1016,18 @@ section "host.docker.internal"
 # Linux host it is the bridge's gateway, as Docker's host-gateway: it reaches
 # the host's services on 0.0.0.0 and, by design, not those on 127.0.0.1
 # alone (asagiri-init container.rs write_etc_files, net.rs host_uplink).
-if [ "$SYS" = mac ]; then HTTP_BIND=127.0.0.1; else HTTP_BIND=0.0.0.0; fi
+# The test server never listens on every address: on 127.0.0.1 (the Mac's
+# relay, and a host-network container on Linux) and, on Linux and WSL, on
+# the default bridge's gateway as well.
 HTTP_DIR=$(mktemp -d)
-python3 -m http.server 18999 --bind $HTTP_BIND --directory "$HTTP_DIR" >/dev/null 2>&1 &
+python3 -m http.server 18999 --bind 127.0.0.1 --directory "$HTTP_DIR" >/dev/null 2>&1 &
 HTTP_PID=$!
-[ "$SYS" = mac ] || { python3 -m http.server 18998 --bind 127.0.0.1 --directory "$HTTP_DIR" >/dev/null 2>&1 & HTTP_LO_PID=$!; }
+if [ "$SYS" != mac ]; then
+  python3 -m http.server 18999 --bind "$BRIDGE_GW" --directory "$HTTP_DIR" >/dev/null 2>&1 &
+  HTTP_GW_PID=$!
+  python3 -m http.server 18998 --bind 127.0.0.1 --directory "$HTTP_DIR" >/dev/null 2>&1 &
+  HTTP_LO_PID=$!
+fi
 sleep 0.7
 if [ "$SYS" = mac ] && [ "${ASAGIRI_HOST_LOOPBACK:-}" = off ]; then
   t host-loopback-off "refused 198.19.248.254" $D run --rm alpine sh -c 'r=refused; wget -qO- -T 5 http://host.docker.internal:18999/ >/dev/null 2>&1 && r=reached; echo "$r $(getent hosts host.docker.internal | cut -d" " -f1)"'
@@ -1057,7 +1064,7 @@ if [ "$SYS" = wsl ] && [ "$($D run --rm alpine getent hosts host.docker.internal
 else
   only linux,wsl t host-internal-not-loopback "Connection refused" $D run --rm alpine wget -qO- -T 3 http://host.docker.internal:18998/
 fi
-kill "$HTTP_PID" ${HTTP_LO_PID:+"$HTTP_LO_PID"}; rm -rf "$HTTP_DIR"
+kill "$HTTP_PID" ${HTTP_GW_PID:+"$HTTP_GW_PID"} ${HTTP_LO_PID:+"$HTTP_LO_PID"}; rm -rf "$HTTP_DIR"
 
 section "container domains"
 if [ -z "$FEATURE" ]; then

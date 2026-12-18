@@ -22,8 +22,9 @@ REPOS = ["alpine", "busybox", "nginx", "redis", "postgres", "python", "node", "u
 BARE = {"alpine", "busybox", "hello-world", "valkey/valkey", "curlimages/curl", "amd64/alpine"}
 REF = re.compile(r"(?<![\w./:-])(" + "|".join(re.escape(r) for r in sorted(REPOS, key=len, reverse=True))
                  + r")(?::([A-Za-z0-9][A-Za-z0-9._-]*))?(?![\w/-]|\.[a-z])")
-# Not images: a script's own words that look like one.
-IGNORE = {"python:3", "alpine:3", "busybox:1", "docker:cli-plugins"}
+# Not images: a script's own words that look like one (docker:latest is a
+# provenance value in tests/ci-reference-pair.py's fixtures).
+IGNORE = {"python:3", "alpine:3", "busybox:1", "docker:cli-plugins", "docker:latest"}
 
 
 def listed():

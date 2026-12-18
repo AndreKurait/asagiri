@@ -4841,7 +4841,6 @@ impl Engine {
             // may be never: a stop or kill must not wait behind it for the
             // container's lock. The process is there to signal now, and its
             // exit ends this hand-over (its window closes) and the loop.
-            drop(starting.take());
             let _ = vm.input(&id, &early);
         }
         self.health_start(&id);
@@ -8494,9 +8493,15 @@ mod vm_recovery_tests {
                     held.send(()).unwrap();
                     std::thread::sleep(start_takes);
                     let cancelled = gate.cancel.load(std::sync::atomic::Ordering::SeqCst);
-                    // The guest has the process: the pid is set, the gate
+                    // The guest has the process: the pid is set (and
+                    // Asagiri's in_guest, which a kill waits for), the gate
                     // opens, the lifecycle lock goes.
-                    engine.lock().containers.get_mut(&id).unwrap().pid = 42;
+                    {
+                        let mut st = engine.lock();
+                        let c = st.containers.get_mut(&id).unwrap();
+                        c.pid = 42;
+                        c.in_guest = true;
+                    }
                     let started_at = std::time::Instant::now();
                     drop(guard);
                     drop(starting);
@@ -11059,7 +11064,6 @@ mod layer_gc_tests {
                 pid: 0,
                 forwards: None,
                 detached_ports: Vec::new(),
-                in_guest: false,
                 live: false,
                 early_input: Vec::new(),
                 early_close: false,
@@ -11069,6 +11073,7 @@ mod layer_gc_tests {
                 extra_ifs: Vec::new(),
                 ip6: None,
                 extra_ip6s: Vec::new(),
+                in_guest: false,
                 log: Arc::new(Mutex::new(super::super::logfile::Log::new(
                     super::super::logfile::dir(engine.store.root(), id),
                     &Default::default(),
@@ -11127,9 +11132,15 @@ mod layer_gc_tests {
         assert!(!engine.retained_layers().unwrap().contains(&stopped_l));
         assert!(engine.retained_layers().unwrap().contains(&running_l));
 
-        // Overwriting b:1 drops only_b immediately from the retained set.
+        // Overwriting b:1 keeps the old image as an untagged record (Asagiri's
+        // store, store.rs update_image_index, as Docker's dangling image), so
+        // only_b stays until that record goes; then it drops.
         let fresh = hex_digest("7");
         engine.store.put_image(test_image("b:1", "e", &[&shared, &fresh])).unwrap();
+        let kept = engine.retained_layers().unwrap();
+        assert!(kept.contains(&only_b), "the untagged old b:1 still uses it");
+        assert!(kept.contains(&shared) && kept.contains(&fresh) && kept.contains(&running_l));
+        assert!(engine.store.remove_image(&hex_digest("b")).unwrap().is_some());
         let kept = engine.retained_layers().unwrap();
         assert!(!kept.contains(&only_b));
         assert!(kept.contains(&shared) && kept.contains(&fresh) && kept.contains(&running_l));
@@ -11160,7 +11171,9 @@ mod layer_gc_tests {
         let root2 = std::env::temp_dir().join(format!("asagiri-layer-gc-imgdmg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root2);
         std::fs::create_dir_all(&root2).unwrap();
-        std::fs::write(root2.join("images.json.corrupt-1-0"), b"[").unwrap();
+        // Asagiri's image store names its copies images.json.corrupt.<pid>.<n>
+        // (store.rs), where upstream's are images.json.corrupt-<secs>-<n>.
+        std::fs::write(root2.join("images.json.corrupt.1.0"), b"[").unwrap();
         let engine2 = boot_without_vm(&root2);
         assert!(engine2.retained_layers().is_none(), "damaged images.json must keep every layer");
         let mut called2 = false;
@@ -11300,11 +11313,14 @@ mod exit_log_tests {
 
     #[test]
     fn stopping_ops_are_cleaned_up_on_exit_destroy_and_vm_loss() {
-        // 1. Real kill under an op + Event::Exited cleans up stopping_ops.
+        // 1. A stopping signal under an op + Event::Exited cleans up stopping_ops.
+        // Asagiri's kill notes the op only when it sends the signal to an
+        // awake VM, which this engine has none of, so the note is made here
+        // as kill makes it.
         let (engine, id, dir) = engine_with_container("cleanup-exit");
         {
             let _op = crate::diag::enter_op("k8sset-1111".into());
-            engine.kill(&id, libc::SIGTERM as u32).unwrap();
+            engine.note_stopping_op(&[id.as_str()]);
         }
         assert_eq!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(String::as_str), Some("k8sset-1111"));
         engine.on_event(Event::Exited { id: &id, code: 143, oom: false });
