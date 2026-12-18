@@ -326,6 +326,7 @@ const needy = { ...pluginFixture, id: "needy", name: "Needy", signed: true, acco
 asagiri.on({ type: "plugins", plugins: [pluginFixture, needy] });
 const nRow = document.querySelector('.plx-row[data-plopen="needy"]');
 check(nRow?.textContent.includes("Needs setup") && nRow.querySelector(".st")?.textContent.includes("Add your API key") && !!nRow.querySelector(".plx-vf"), "a plugin with no key should say Needs setup, and a signed one has a tick");
+check(nRow?.querySelector(".plx-vf")?.textContent.trim() === "Signed" && !!nRow.querySelector(".plx-vf svg"), "an installed signed plugin's badge is a seal and the word Signed, not Verified");
 nRow?.click();
 check(document.querySelector(".plx-tabs button.on")?.dataset.plxtab === "settings" && !!document.querySelector(".plx-connect"), "a plugin that needs setting up should open on Settings with the connect box");
 check(document.querySelector(".plx-connect .lnk")?.dataset.plgo === "url:https://acme.example/keys", "the connect box should link to where the key is made");
@@ -368,6 +369,7 @@ const secTitles = [...document.querySelectorAll(".plx-sech h4")].map((h) => h.te
 check(JSON.stringify(secTitles) === JSON.stringify(["Your plugins", "Suggested for what you run", "Tools"]), "catalogue sections: " + JSON.stringify(secTitles));
 check(document.querySelector('.plx-cat[data-plopen="kafka-lens"] .why')?.textContent.includes("You run bitnami/kafka:3.8"), "a suggestion should say which image it is for");
 check(!document.querySelector('.plx-cat[data-plopen="pg-look"] .why'), "no suggestion without a matching container");
+check(document.querySelector('.plx-cat[data-plopen="kafka-lens"] .plx-vf')?.textContent.trim() === "Verified" && !!document.querySelector('.plx-cat[data-plopen="kafka-lens"] .plx-vf svg'), "a directory entry marked verified shows the seal and the word Verified");
 check(document.querySelector('.plx-row[data-plopen="kafka-ui"]')?.textContent.includes("Update 0.2.0"), "a newer catalogue version should show as an update");
 asagiri.on({ type: "plugin-catalog", plugins: [] });
 document.querySelector('[data-plxmenu="page"]')?.click();

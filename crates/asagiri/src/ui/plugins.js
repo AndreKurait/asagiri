@@ -393,7 +393,7 @@ tr:hover .shs .pick,.shs .pick.on,.shs.open .pick{opacity:1}
 .plx .nm>span:first-child,.plx-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .plx-name{border:0;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;min-width:0;text-align:start}
 .plx-name:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:3px}
-.plx-vf{display:inline-flex;flex:none} .plx-vf svg{width:13px;height:13px;fill:var(--blue-light)}
+.plx-vf{display:inline-flex;align-items:center;gap:4px;flex:none;white-space:nowrap;padding:3px 8px 3px 6px;border-radius:999px;color:var(--moss);background:color-mix(in srgb,var(--moss) 14%,transparent);font:500 var(--fs-small)/1 var(--ui-font)} .plx-vf svg{width:13px;height:13px;fill:currentColor;flex:none}
 .plx .sub{display:flex;align-items:center;gap:6px;min-width:0;color:var(--muted);font:400 var(--fs-small)/1.4 var(--ui-font);white-space:nowrap;overflow:hidden}
 .plx .sub i{font-style:normal;color:var(--faint)}
 .plx .sub>span{overflow:hidden;text-overflow:ellipsis}
@@ -418,7 +418,7 @@ tr:hover .shs .pick,.shs .pick.on,.shs.open .pick{opacity:1}
 .plx-dhead .hd{min-width:0;flex:1 1 180px;display:grid;gap:4px}
 .plx-dhead h3{display:flex;align-items:center;gap:6px;font:600 var(--fs-title)/1.2 var(--ui-font);margin:0;min-width:0}
 .plx-dhead h3>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.plx-dhead h3 .plx-vf svg{width:16px;height:16px}
+.plx-dhead h3 .plx-vf svg{width:15px;height:15px}
 .plx-dhead .r{display:flex;align-items:center;gap:10px;flex:none}
 .plx-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border:1px solid var(--line);border-radius:7px;color:var(--muted);font:500 var(--fs-small) var(--ui-font);white-space:nowrap}
 .plx-banner{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;border:1px solid color-mix(in srgb,var(--sun) 45%,var(--line));background:color-mix(in srgb,var(--sun) 8%,transparent);color:var(--text);font:400 var(--fs) var(--ui-font)}
@@ -894,7 +894,14 @@ function matchesFilter(p, filter, q) {
 
 /* ---------- Plugins page and plugin page (design: plugins-page-and-settings) ---------- */
 const SEARCH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>`;
-const vfTick = (on) => (on ? `<span class="plx-vf" title="Signed and verified">${ic("checkcircle")}</span>` : "");
+// A seal and a word. "Verified" only for an entry that the configured plugin
+// directory (itself checked against its configured key) marks verified. An
+// installed bundle's own signature proves only that its files match the key it
+// carries, so it says "Signed" and makes no claim about who the publisher is.
+const VF_SEAL = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1l2 1.2 2.3-.1.9 2.1 1.9 1.3-.5 2.3.5 2.3-1.9 1.3-.9 2.1-2.3-.1L8 15l-2-1.3-2.3.1-.9-2.1L.9 10.4l.5-2.3-.5-2.3 1.9-1.3.9-2.1 2.3.1L8 1zm-.9 9.6l4-4-1-1-3 3-1.3-1.3-1 1 2.3 2.3z"/></svg>`;
+const vfTick = (on, sig = false) => (!on ? "" : sig
+  ? `<span class="plx-vf" title="Signed: the files match the publisher's signature">${VF_SEAL}Signed</span>`
+  : `<span class="plx-vf" title="Marked verified by your plugin directory">${VF_SEAL}Verified</span>`);
 const toneDot = (tone) => (tone && tone !== "plain" ? `<span class="plx-dot ${toneOf(tone)}"></span>` : "");
 const labelOf = (x) => x?.label || x?.name || x?.id || "";
 const toneOf = (t) => (Object.prototype.hasOwnProperty.call(TONE, t) ? TONE[t] : "");
@@ -1024,7 +1031,7 @@ function managerHTML(tab) {
     const b = rowBadge(p), st = rowStatus(p);
     return `<div class="plx-row" data-plopen="${plEsc(p.id)}">
       ${plMark(p, 30)}
-      <div class="meta"><div class="nm"><button type="button" class="plx-name" data-plxopen="${plEsc(p.id)}">${plEsc(p.name)}</button>${vfTick(p.signed)}</div>
+      <div class="meta"><div class="nm"><button type="button" class="plx-name" data-plxopen="${plEsc(p.id)}">${plEsc(p.name)}</button>${vfTick(p.signed, true)}</div>
         <div class="sub">${b ? `<span class="plbadge ${b[1]}">${plEsc(b[0])}</span><i>·</i>` : ""}<span>${plEsc(pluginKindLabel(p))}</span><i>·</i><span>By ${plEsc(p.publisher || "you")}</span></div></div>
       ${st ? `<span class="st ${toneOf(st.tone)}" title="${plEsc(st.text)}">${toneDot(st.tone)}<span>${plEsc(st.text)}</span></span>` : ""}
       <button type="button" class="plx-more" data-plmgrmenu="${plEsc(p.id)}" aria-label="More">⋯</button>
@@ -1281,7 +1288,7 @@ function pluginPageHTML(p, installed) {
     <div><button type="button" class="plback" data-plset="__manager__">${ic("caret", "i back")}Plugins</button>
     <div class="plx-dhead">
       ${plMark(p, 42)}
-      <div class="hd"><h3><span>${plEsc(p.name)}</span>${vfTick(installed ? p.signed : p.verified)}</h3>
+      <div class="hd"><h3><span>${plEsc(p.name)}</span>${vfTick(installed ? p.signed : p.verified, installed)}</h3>
         <div class="sub"><span>${plEsc(kind)}</span><i>·</i><span>By ${plEsc(p.publisher || "you")}</span><i>·</i><span>v${plEsc(p.version || "0.1.0")}</span>${runsIn(p) ? `<i>·</i><span>Runs in ${runsIn(p)}</span>` : ""}</div></div>
       <div class="r">${installed
         ? `${hasPage && p.on ? `<button type="button" class="btn sm" data-plview="${plEsc(openTarget)}">Open</button>` : ""}
