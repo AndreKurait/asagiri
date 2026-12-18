@@ -321,6 +321,20 @@ To trust a private certificate authority for your share server only, set `ASAGIR
   "Prevent automatic sleeping when the display is off" in System Settings
   (Battery › Options on a laptop, Energy on a desktop Mac).
 
+- **`--sysctl net.core.rmem_max` and its three neighbours apply to the
+  whole VM.** Linux keeps `net.core.rmem_max`, `net.core.wmem_max`,
+  `net.core.rmem_default` and `net.core.wmem_default` once for every
+  network namespace, so no container can have its own. In the VM (Mac)
+  Asagiri raises the VM's value to the one a container asks for, as Caddy
+  and other QUIC servers need, and never lowers it: every container then
+  gets the highest value any container asked for, until the VM restarts.
+  A container may ask for at most 67108864 (64 MiB); a higher value is
+  refused when the container is created, with an error that names the limit.
+  On Linux, and on Windows where the engine runs in its WSL distro, there
+  is no VM of Asagiri's own: these are the host's (or WSL's) limits, so
+  Asagiri refuses them with an error that says so; set them there with
+  `sysctl -w` instead. As with Docker, they are refused with `--network host`.
+
 - **`host-gateway` requires the built-in Docker driver.** Use
   `asagiri build --add-host name:host-gateway .` after setup, or explicitly
   select the Asagiri context's Docker builder. Buildx still rejects this

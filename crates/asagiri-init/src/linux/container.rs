@@ -649,7 +649,7 @@ pub fn spawn_with_rootfs(
         super::cgroup::apply_unified(&cgroup, &host.cgroup_unified).map_err(cleanup)?;
     }
     let cgroup_fd = fs::File::open(&cgroup).map_err(cleanup)?;
-    if spec.flags & run_flags::NET_HOST != 0 && host.sysctls.iter().any(|s| s.ns == super::hostopts::Ns::Net) {
+    if spec.flags & run_flags::NET_HOST != 0 && host.sysctls.iter().any(|s| matches!(s.ns, super::hostopts::Ns::Net | super::hostopts::Ns::Vm)) {
         return Err(cleanup(io::Error::new(io::ErrorKind::InvalidInput, "net.* sysctls are not allowed in the host network namespace")));
     }
     if matches!(host.ipc, super::hostopts::IpcMode::Host) && host.sysctls.iter().any(|s| s.ns == super::hostopts::Ns::Ipc) {
