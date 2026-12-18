@@ -9221,6 +9221,47 @@ mod tests {
         assert!(asked.borrow().iter().all(|k| !k.starts_with("container:")), "a container: key was looked up as a network");
     }
 
+    /// A Docker create refuses a parent cgroup other than buildx's and a
+    /// remapped user namespace, keeps buildx's `/docker/buildx` group, and
+    /// never keeps the CRI-only HostConfig keys a Docker client sent.
+    #[test]
+    fn create_refuses_cgroup_parent_and_userns_and_keeps_internal_keys_out() {
+        let (root, engine) = engine_in("create-isolation", false);
+        engine.store.put_image(test_image("iso:1")).unwrap();
+        let make = |host: Value| {
+            let body = json!({"Image": "iso:1", "Cmd": ["true"], "HostConfig": host});
+            create(&Request::internal("POST", "/containers/create", &[], serde_json::to_vec(&body).unwrap()), &engine)
+        };
+        for host in [json!({"CgroupParent": "/tenant"}), json!({"UsernsMode": "private"})] {
+            match make(host.clone()) {
+                Err(Error::BadRequest(m)) => assert!(m.starts_with("Asagiri does not support "), "{host}: {m}"),
+                other => panic!("{host}: {other:?}"),
+            }
+        }
+        let created = make(json!({
+            "CgroupParent": "/docker/buildx",
+            "UsernsMode": "host",
+            "UsernsMap": {"uids": [{"container_id": 0, "host_id": 0, "length": 1}], "gids": [{"container_id": 0, "host_id": 0, "length": 1}]},
+            "UsernsJoin": true,
+            "CriLog": {"root": "/", "rel": "x", "dev": 1, "ino": 1},
+            "CgroupUnified": {"memory.max": "1"},
+            "SupplementalGroupsPolicy": "strict",
+        }))
+        .unwrap();
+        let id = created["Id"].as_str().unwrap();
+        engine
+            .with(id, |c| {
+                // Asagiri groups buildx containers under docker/buildx inside its own tree.
+                assert_eq!(c.spec.host_opts["CgroupParent"], "/docker/buildx", "{}", c.spec.host_opts);
+                for key in super::super::hostopts::CRI_ONLY_KEYS {
+                    assert!(c.spec.host_opts[key].is_null(), "{key} was kept: {}", c.spec.host_opts);
+                }
+            })
+            .unwrap();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// `POST /containers/create` network selection across `HostConfig.NetworkMode`
     /// and `NetworkingConfig.EndpointsConfig` (Kiri-407, Kiri-727).
     #[test]
