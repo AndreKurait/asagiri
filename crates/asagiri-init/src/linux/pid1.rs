@@ -65,10 +65,21 @@ fn close_inherited_one_by_one(first: u32, last: u32) -> io::Result<()> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    if limit.rlim_max == libc::RLIM_INFINITY {
-        return Err(io::Error::other("cannot bound inherited descriptors"));
+    close_one_by_one_below(first, last, limit.rlim_max)
+}
+
+/// The loop of `close_inherited_one_by_one` under the hard limit `hard`.
+/// Without one (RLIM_INFINITY), a range that ends below a kept descriptor
+/// is bounded by it, and one that runs to the end closes up to the bound
+/// upstream's `close_from` uses, so a start on a kernel before close_range
+/// (5.9) never fails here. The working directory check after the chdir
+/// stays the guard against a descriptor left open.
+fn close_one_by_one_below(first: u32, last: u32, hard: libc::rlim_t) -> io::Result<()> {
+    if hard == libc::RLIM_INFINITY && last == u32::MAX {
+        super::sys::close_from(first.min(libc::c_int::MAX as u32) as RawFd);
+        return Ok(());
     }
-    let end = limit.rlim_max.min(libc::c_int::MAX as libc::rlim_t).min((last as libc::rlim_t).saturating_add(1));
+    let end = hard.min(libc::c_int::MAX as libc::rlim_t).min((last as libc::rlim_t).saturating_add(1));
     for fd in (first as libc::rlim_t)..end {
         // SAFETY: only the child's inherited descriptor table is affected.
         if unsafe { libc::close(fd as libc::c_int) } != 0 {
@@ -259,6 +270,34 @@ mod tests {
                 assert_eq!(libc::waitpid(child, &mut status, 0), child);
                 assert_eq!(status, 0, "fallback={fallback}");
             }
+        }
+    }
+
+    /// Before close_range, an unlimited hard limit still closes everything
+    /// but stdio and the setup reply instead of failing the start.
+    #[test]
+    fn an_unlimited_hard_limit_still_closes_inherited_descriptors() {
+        // SAFETY: all descriptor changes happen in this test's child.
+        unsafe {
+            let child = libc::fork();
+            assert!(child >= 0);
+            if child == 0 {
+                let limit = libc::rlimit { rlim_cur: 128, rlim_max: 128 };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 { libc::_exit(1); }
+                let below = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 32);
+                let keep = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 64);
+                let above = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, keep + 1);
+                if below < 32 || keep < 64 || above <= keep { libc::_exit(2); }
+                let result = close_one_by_one_below(3, keep as u32 - 1, libc::RLIM_INFINITY)
+                    .and_then(|()| close_one_by_one_below(keep as u32 + 1, u32::MAX, libc::RLIM_INFINITY));
+                if result.is_err() || libc::fcntl(keep, libc::F_GETFD) < 0 { libc::_exit(3); }
+                if libc::fcntl(below, libc::F_GETFD) != -1 || libc::fcntl(above, libc::F_GETFD) != -1 { libc::_exit(4); }
+                if libc::fcntl(1, libc::F_GETFD) < 0 || libc::fcntl(2, libc::F_GETFD) < 0 { libc::_exit(5); }
+                libc::_exit(0);
+            }
+            let mut status = 0;
+            assert_eq!(libc::waitpid(child, &mut status, 0), child);
+            assert_eq!(status, 0);
         }
     }
 
