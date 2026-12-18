@@ -222,7 +222,22 @@ pub fn parse(list: StrList<'_>) -> io::Result<HostOpts> {
                 let first = path.split('/').next().unwrap_or("");
                 let allowed = match ns {
                     Ns::Net => first == "net",
-                    Ns::Ipc => (first == "kernel" && path.split('/').count() == 2) || path.starts_with("fs/mqueue/"),
+                    // The IPC-namespaced keys only, as the daemon's list in
+                    // daemon/hostopts.rs: other `kernel/*` keys (core_pattern,
+                    // modprobe) are not namespaced and would change the VM.
+                    Ns::Ipc => {
+                        matches!(
+                            *path,
+                            "kernel/msgmax"
+                                | "kernel/msgmnb"
+                                | "kernel/msgmni"
+                                | "kernel/sem"
+                                | "kernel/shmall"
+                                | "kernel/shmmax"
+                                | "kernel/shmmni"
+                                | "kernel/shm_rmid_forced"
+                        ) || path.starts_with("fs/mqueue/")
+                    }
                     Ns::Uts => *path == "kernel/domainname",
                 };
                 if !allowed || path.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
@@ -1163,6 +1178,36 @@ mod tests {
             let buf = list(&[bad_line]);
             let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
             assert!(parse(l).is_err(), "{bad_line:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn ipc_sysctls_allow_only_ipc_namespaced_keys() {
+        for ok in [
+            "sysctl\tipc\tkernel/msgmax\t8192",
+            "sysctl\tipc\tkernel/msgmnb\t16384",
+            "sysctl\tipc\tkernel/msgmni\t32000",
+            "sysctl\tipc\tkernel/sem\t250 32000 32 128",
+            "sysctl\tipc\tkernel/shmall\t4294967296",
+            "sysctl\tipc\tkernel/shmmax\t68719476736",
+            "sysctl\tipc\tkernel/shmmni\t4096",
+            "sysctl\tipc\tkernel/shm_rmid_forced\t1",
+            "sysctl\tipc\tfs/mqueue/msg_max\t10",
+        ] {
+            let buf = list(&[ok]);
+            let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+            assert!(parse(l).is_ok(), "{ok}");
+        }
+        for bad in [
+            "sysctl\tipc\tkernel/core_pattern\t|/bin/sh",
+            "sysctl\tipc\tkernel/modprobe\t/tmp/x",
+            "sysctl\tipc\tkernel/poweroff_cmd\t/tmp/x",
+            "sysctl\tipc\tkernel/sysrq\t1",
+            "sysctl\tipc\tkernel/hostname\tx",
+        ] {
+            let buf = list(&[bad]);
+            let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+            assert!(parse(l).is_err(), "{bad}");
         }
     }
 }
