@@ -7314,7 +7314,11 @@ mod records_tests {
     }
 }
 
-#[cfg(test)]
+// The Mac only: the bound is set against a write to a Mac's disk. Linux CI
+// runs the tests with /tmp on tmpfs, where the plain write costs next to
+// nothing and a sync nothing at all, so the debug-build serialization alone
+// exceeds the bound and the test could not tell a waiting save anyway.
+#[cfg(all(test, target_os = "macos"))]
 mod save_speed_tests {
     use super::*;
 
