@@ -66,6 +66,7 @@ if [ "$suite" != clients ] && [ "$suite" != kind ]; then
   timed reference/daemon-time python3 "$src/tests/daemon-time.py" /var/run/docker.sock --reference-docker || exit 2
   timed reference/image-order python3 "$src/tests/image-order.py" /var/run/docker.sock --reference-docker || exit 2
   timed reference/top-arguments python3 "$src/tests/top-arguments.py" /var/run/docker.sock alpine:3.21 --reference-docker || exit 2
+  timed reference/top-oversized-reply python3 "$src/tests/top-oversized-reply.py" /var/run/docker.sock alpine:3.21 --reference-docker || exit 2
   timed reference/api-compatibility python3 "$src/tests/api-compatibility.py" /var/run/docker.sock alpine:3.21 --reference-docker || exit 2
   timed reference/healthchecks python3 "$src/tests/healthchecks.py" /var/run/docker.sock alpine:3.21 --reference-docker \
     --output "$compose_evidence/health-docker.json" || exit 2
@@ -103,7 +104,7 @@ run() { # run <script> [image] [options]
   [ "$test_script" != mcp-sdk ] || interpreter=/tmp/asagiri-mcp-sdk/bin/python
   out=$(timed "live/$test_script${*:+ $*}" docker exec "$name" "$interpreter" "/src/tests/$test_script.py" "$sock" "$@" 2>&1); rc=$?
   case "$test_script" in
-    kind-cluster|host-pid|failed-start-veth|cleanup-responsive|remove-cleanup-retry|remove-responsive|volume-remove-responsive|volume-owner|volume-labels|shared-root|run-options|start-exec-image-user|tmpfs-inspect|network-dns-order|daemon-time|image-order|image-digest-export|image-remove|top-arguments|api-compatibility|healthchecks|compose-health)
+    kind-cluster|host-pid|failed-start-veth|cleanup-responsive|remove-cleanup-retry|remove-responsive|volume-remove-responsive|volume-owner|volume-labels|shared-root|run-options|start-exec-image-user|tmpfs-inspect|network-dns-order|daemon-time|image-order|image-digest-export|image-remove|top-arguments|top-oversized-reply|api-compatibility|healthchecks|compose-health)
       echo "[$rc] $test_script${*:+ $*}: structured result"
       printf '%s\n' "$out"
       ;;
@@ -193,6 +194,7 @@ run image-remove alpine:3.21
 run image-order
 run container-ancestor
 run top-arguments alpine:3.21
+run top-oversized-reply alpine:3.21
 run api-compatibility alpine:3.21
 run image-label-inheritance
 run many-layers alpine:3.21
