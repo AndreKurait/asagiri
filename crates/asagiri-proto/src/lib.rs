@@ -59,8 +59,11 @@ pub const ROOT_CLEANUP_PENDING: &str = "container root cleanup is pending";
 /// 14 carries attached networks in Run so the guest configures them before exec.
 /// 15 includes guest MemAvailable and PSI in memory-pressure notifications.
 /// 16 adds an asynchronous oversized usage reply.
+/// 17 adds `Started::starting` and `AwaitStart`: an older host would read a
+/// start still filling a new volume as started, and let an exec in before
+/// the container's root is in place.
 /// Upgrade host and guest together.
-pub const PROTOCOL: u16 = 16;
+pub const PROTOCOL: u16 = 17;
 
 /// Host-only transport to the managed BuildKit service. Containers cannot
 /// create AF_VSOCK sockets, including privileged containers.
@@ -100,7 +103,14 @@ pub enum Msg<'a> {
     /// Host → guest: start a container. Answered by `Started`, `StartRejected` or `Error`,
     /// then any number of `Output`, then `Exited`.
     Run(RunSpec<'a>),
-    Started { id: &'a str, pid: u32 },
+    /// `starting`: the container's process is running but its root is not
+    /// in place yet (a new volume is still being filled); ask `AwaitStart`
+    /// until it is. Always false for an exec, and from older agents.
+    Started { id: &'a str, pid: u32, starting: bool },
+    /// Host → guest: is the root of a container that started `starting` in
+    /// place now? Answered by `Started` for that container (`starting`
+    /// false once it is), or `Error` when it is not running.
+    AwaitStart { id: &'a str },
     Output { id: &'a str, stream: Stream, data: &'a [u8] },
     Exited(Exited<'a>),
     /// Filesystem teardown brackets the process exit; only this ID must wait.
@@ -818,6 +828,7 @@ mod kind {
     pub const DNS_RENAME: u16 = 82;
     pub const SET_UPLINK: u16 = 83;
     pub const USAGE_TOO_LARGE: u16 = 84;
+    pub const AWAIT_START: u16 = 85;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1121,10 +1132,15 @@ impl Msg<'_> {
                 put_u32(o, r.extra_networks.count);
                 o.extend_from_slice(r.extra_networks.raw);
             }),
-            Msg::Started { id, pid } => frame(out, kind::STARTED, |o| {
+            Msg::Started { id, pid, starting } => frame(out, kind::STARTED, |o| {
                 put_str(o, id);
                 put_u32(o, pid);
+                // Only when set: a normal start's frame stays as it was.
+                if starting {
+                    o.push(1);
+                }
             }),
+            Msg::AwaitStart { id } => frame(out, kind::AWAIT_START, |o| put_str(o, id)),
             Msg::Output { id, stream, data } => frame(out, kind::OUTPUT, |o| {
                 put_str(o, id);
                 o.push(stream as u8);
@@ -1464,7 +1480,13 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
             }
             run
         }),
-        kind::STARTED => Msg::Started { id: r.str()?, pid: r.u32()? },
+        kind::STARTED => Msg::Started {
+            id: r.str()?,
+            pid: r.u32()?,
+            // An older agent doesn't say: its root was in place.
+            starting: r.remaining() >= 1 && r.u8()? != 0,
+        },
+        kind::AWAIT_START => Msg::AwaitStart { id: r.str()? },
         kind::OUTPUT => {
             let id = r.str()?;
             let stream = match r.u8()? {
@@ -1670,7 +1692,20 @@ mod tests {
         round(Msg::LayerStatus(true));
         round(Msg::LayerBegin(LayerBegin { digest: "sha256:ab", media_type: "x+gzip", size: 9 }));
         round(Msg::LayerStored(LayerStored { unpacked_bytes: 1, elapsed_ns: 2 }));
-        round(Msg::Started { id: "c1", pid: 42 });
+        round(Msg::Started { id: "c1", pid: 42, starting: false });
+        round(Msg::Started { id: "c1", pid: 42, starting: true });
+        // A normal start's frame is the one older agents send; and an older
+        // agent's Started, without the flag, reads as root in place.
+        let mut buf = Vec::new();
+        Msg::Started { id: "c1", pid: 42, starting: true }.encode(&mut buf);
+        let mut old = buf[..buf.len() - 1].to_vec();
+        let len = (old.len() - 4) as u32;
+        old[..4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(decode(&old).unwrap(), Msg::Started { id: "c1", pid: 42, starting: false });
+        let mut normal = Vec::new();
+        Msg::Started { id: "c1", pid: 42, starting: false }.encode(&mut normal);
+        assert_eq!(normal, old, "a normal start's frame is unchanged");
+        round(Msg::AwaitStart { id: "c1" });
         round(Msg::Output { id: "c1", stream: Stream::Stderr, data: b"hi\n" });
         round(Msg::CleanupPending("c1"));
         round(Msg::CleanupDone("c1"));
@@ -1730,6 +1765,19 @@ mod tests {
         let mut again = Vec::new();
         Msg::Run(r).encode(&mut again);
         assert_eq!(buf, again);
+    }
+
+    #[test]
+    fn the_protocol_version_covers_starting() {
+        // A host from before `Started::starting` would take a start still
+        // filling a new volume for started and never ask `AwaitStart`; it
+        // speaks 16, and refuses this agent (and this host refuses an agent
+        // that speaks 16, which never answers `starting`).
+        const { assert!(PROTOCOL >= 17) };
+        let mut buf = Vec::new();
+        Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4, bundled_criu_present: false }).encode(&mut buf);
+        let Msg::Hello(h) = decode(&buf).unwrap() else { panic!() };
+        assert_eq!(h.protocol, PROTOCOL);
     }
 
     #[test]

@@ -99,10 +99,21 @@ pub fn launched_from_app() -> bool {
 }
 
 /// The first time the app opens: the same as `asagiri setup`, quietly, except
-/// `*.asagiri.local`, which the window offers and the user chooses.
-pub fn first_launch() -> io::Result<()> {
-    if setup_step("locate the LaunchAgent", agent_plist())?.is_file()
-        && setup_step("read the existing LaunchAgent", agent_runs_this())? {
+/// `*.asagiri.local`, which the window offers and the user chooses. It never
+/// stops the window opening (#250): each step runs on its own, and the ones
+/// that fail wait in the window's setup checklist (`undone`) with their
+/// errors. Without the login item, the window starts the engine itself
+/// (update::start_engine).
+pub fn first_launch() {
+    let set_up = setup_step("locate the LaunchAgent", agent_plist())
+        .and_then(|p| Ok(p.is_file() && setup_step("read the existing LaunchAgent", agent_runs_this())?))
+        .map_err(step("checking how Asagiri starts at login"));
+    // Not knowing is not set up: the steps run, and say what failed.
+    let set_up = set_up.unwrap_or_else(|e| {
+        crate::diag::warn!("setup step failed", step = "check", error = e);
+        false
+    });
+    if set_up {
         // Set up by an older Asagiri: make sure the commands are there too.
         if let Some(contents) = bundle_contents() {
             let _ = bundled_cli(&contents);
@@ -111,9 +122,66 @@ pub fn first_launch() -> io::Result<()> {
         if !dev() {
             let _ = crate::daemon::socket_path().map(|s| docker_socket_fallback(&s));
         }
-        return Ok(());
+        // Nothing else is touched: a docker context this person removed
+        // later stays removed.
+        return;
     }
-    run(&["--no-domains".to_owned()])
+    let mut undone = Vec::new();
+    for s in FIRST_STEPS {
+        if let Err(e) = first_step(s) {
+            crate::diag::warn!("setup step failed", step = s, error = e);
+            undone.push((s, e.to_string()));
+        }
+    }
+    // The builder needs the engine, which the login item has just started;
+    // without it the window makes the builder once it starts the engine.
+    if !undone.iter().any(|(s, _)| *s == "login") {
+        let _ = builder();
+    }
+    if !dev() {
+        let _ = crate::daemon::socket_path().map(|s| docker_socket_fallback(&s));
+    }
+    *UNDONE.lock().unwrap_or_else(|e| e.into_inner()) = undone;
+}
+
+/// The first launch's steps, as the window's checklist names them: the
+/// docker context (docker reaches Asagiri), the asagiri and docker commands, and
+/// starting the engine at login.
+pub const FIRST_STEPS: [&str; 3] = ["context", "commands", "login"];
+
+/// The first launch's steps that failed, with their errors.
+static UNDONE: std::sync::Mutex<Vec<(&'static str, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn undone() -> Vec<(&'static str, String)> {
+    UNDONE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// One of the steps, the same for `asagiri setup` and the first launch, its
+/// error saying which step it was (`step`).
+fn first_step(name: &str) -> io::Result<()> {
+    match name {
+        "context" => crate::daemon::socket_path().map_err(step("finding the engine's socket")).and_then(|s| context(&s).map_err(step("adding the asagiri docker context"))),
+        "commands" => bundle_contents().map_or(Ok(()), |c| bundled_cli(&c).map_err(step("setting up the asagiri and docker commands"))),
+        "login" => agent().map(drop).map_err(step("starting the engine at login")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("no setup step {name}"))),
+    }
+}
+
+/// The checklist's Try again for one step.
+pub fn retry(name: &str) -> io::Result<()> {
+    let result = first_step(name);
+    let mut undone = UNDONE.lock().unwrap_or_else(|e| e.into_inner());
+    undone.retain(|(s, _)| *s != name);
+    if let (Err(e), Some(s)) = (&result, FIRST_STEPS.iter().find(|s| **s == name)) {
+        undone.push((s, e.to_string()));
+    }
+    result
+}
+
+/// Each step's error says which step it was: on first launch it is all the
+/// log has to go on (#250).
+fn step(what: &'static str) -> impl Fn(io::Error) -> io::Error {
+    move |e| io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
 fn setup_step<T>(operation: &str, result: io::Result<T>) -> io::Result<T> {
@@ -137,7 +205,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         return result;
     }
     let socket = setup_step("locate the engine socket", crate::daemon::socket_path())?;
-    setup_step("write the Docker context", context(&socket))?;
+    first_step("context")?;
     println!("docker context `{CONTEXT}` → unix://{}", socket.display());
     if flag("--use") && !dev() {
         let operation = "make Asagiri Docker's current context";
@@ -147,12 +215,10 @@ pub fn run(args: &[String]) -> io::Result<()> {
         setup_step(operation, write_json(&path, &cfg))?;
         println!("docker now uses Asagiri by default (`docker context use default` to switch back)");
     }
-    if let Some(contents) = bundle_contents() {
-        setup_step("install the bundled command links", bundled_cli(&contents))?;
-    }
+    first_step("commands")?;
     if !flag("--no-agent") {
-        let plist = setup_step("install the engine LaunchAgent", agent())?;
-        println!("asagiri daemon starts at login ({})", plist.display());
+        first_step("login")?;
+        println!("asagiri daemon starts at login ({})", setup_step("locate the LaunchAgent", agent_plist())?.display());
     }
     match builder() {
         Ok(true) => match crate::buildwith::places().map(|p| p.saved()) {
@@ -689,6 +755,10 @@ fn zdotdir(home: &Path) -> PathBuf {
     std::env::var_os("ZDOTDIR").filter(|d| !d.is_empty()).map_or_else(|| home.to_path_buf(), PathBuf::from)
 }
 
+/// Puts ~/.asagiri/bin on the shell's PATH in each profile. A profile that
+/// can't be written is passed over (and logged), not the end of setup: a
+/// link to a dotfiles folder that moved made the app's first launch quit
+/// with only "No such file or directory" (#250).
 fn shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
     let mut errors = Vec::new();
     for (file, line) in profiles(home, zdotdir) {
@@ -1077,6 +1147,66 @@ mod tests {
     #[test]
     fn quotes_for_sh() {
         assert_eq!(super::sh_quote("/Users/o'neil/.asagiri"), r"'/Users/o'\''neil/.asagiri'");
+    }
+
+    // #250: a profile that is a link to nowhere (a dotfiles folder that
+    // moved) is passed over, not the end of the app's first launch.
+    #[test]
+    fn a_dangling_profile_link_does_not_stop_setup() {
+        let h = scratch("dangling");
+        std::os::unix::fs::symlink(h.join("dotfiles-gone/zshrc"), h.join(".zshrc")).unwrap();
+        // The skipped profile is reported (bundled_cli logs it and goes on).
+        let error = super::shell_path(&h, &h).unwrap_err();
+        assert!(error.to_string().contains(".zshrc"), "{error}");
+        assert!(std::fs::read_link(h.join(".zshrc")).is_ok(), "the user's link stays a link");
+        assert!(!h.join("dotfiles-gone").exists(), "nothing made where it points");
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK), "the other profiles still get the line");
+        super::remove_shell_path(&h, &h).unwrap();
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #250, as Nix home-manager sets a Mac up: a profile Asagiri can read but
+    // not write (a link into a read-only store) is passed over, whether or
+    // not Asagiri's line is in it already, and the other profiles get the line.
+    #[test]
+    fn a_read_only_profile_does_not_stop_setup() {
+        use std::os::unix::fs::PermissionsExt;
+        let with_line = format!("# managed elsewhere\n\n{}\n{}\n", super::PROFILE_MARK, super::SH_LINE);
+        for (round, text) in ["# managed elsewhere\n", with_line.as_str()].into_iter().enumerate() {
+            let h = scratch(&format!("readonly{round}"));
+            let managed = h.join("store/zshrc");
+            std::fs::create_dir_all(h.join("store")).unwrap();
+            std::fs::write(&managed, text).unwrap();
+            std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o444)).unwrap();
+            // root writes through the mode: nothing read-only to try then.
+            if std::fs::OpenOptions::new().append(true).open(&managed).is_ok() {
+                let _ = std::fs::remove_dir_all(&h);
+                return;
+            }
+            std::os::unix::fs::symlink(&managed, h.join(".zshrc")).unwrap();
+            // Reported when Asagiri's line would have to be written (bundled_cli
+            // logs it and goes on); nothing to report when it is there already.
+            let result = super::shell_path(&h, &h);
+            assert_eq!(result.is_err(), round == 0, "{result:?}");
+            assert_eq!(std::fs::read_to_string(&managed).unwrap(), text, "the read-only profile is as it was");
+            assert!(std::fs::read_link(h.join(".zshrc")).is_ok(), "the user's link stays a link");
+            assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK), "the other profiles still get the line");
+            let _ = std::fs::remove_dir_all(&h);
+        }
+    }
+
+    // A profile Asagiri can't read as text is left exactly as it was, never
+    // replaced by Asagiri's lines alone.
+    #[test]
+    fn an_unreadable_profile_is_left_alone() {
+        let h = scratch("unreadable");
+        let latin1: &[u8] = b"# caf\xe9 settings\nexport EDITOR=vim\n";
+        std::fs::write(h.join(".zshrc"), latin1).unwrap();
+        let error = super::shell_path(&h, &h).unwrap_err();
+        assert!(error.to_string().contains(".zshrc"), "{error}");
+        assert_eq!(std::fs::read(h.join(".zshrc")).unwrap(), latin1);
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
+        let _ = std::fs::remove_dir_all(&h);
     }
 
     #[test]

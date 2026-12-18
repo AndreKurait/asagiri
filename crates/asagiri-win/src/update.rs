@@ -18,8 +18,9 @@
 //! The window downloads in the background, then installs on Restart now,
 //! or when it quits after Later (or at its next launch, if that quit never
 //! happened). The engine in WSL keeps running the old binary until
-//! `restart_engine` copies the new one in and restarts it; the page offers
-//! that as "Finish updating" when the engine's version lags the app's.
+//! `restart_engine` copies the new one in and restarts it, which the new
+//! Asagiri does once the engine answers (`catch_up_engine`); the page offers
+//! it as "Finish updating" when that failed and the engine still lags.
 //!
 //! What this cannot do that the Mac does: pin the download to a signing
 //! identity, since the MSI is not signed. The feed is fetched over HTTPS and

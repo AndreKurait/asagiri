@@ -695,8 +695,10 @@ fn start_webview(hwnd: HWND) -> windows::core::Result<()> {
         let env_for_page = env.clone();
         let ctl_done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, ctl: Option<ICoreWebView2Controller>| {
             result?;
-            if let Some(ctl) = ctl {
-                webview_ready(hwnd, &env_for_page, ctl)?;
+            if let Some(ctl) = ctl
+                && let Err(e) = webview_ready(hwnd, &env_for_page, ctl)
+            {
+                crate::serve::log(&format!("webview: {e}"));
             }
             Ok(())
         }));
@@ -1034,8 +1036,10 @@ mod tests {
     /// A webview in a window of its own, set up as the app's is.
     fn webview() -> (ICoreWebView2, ICoreWebView2Controller) {
         // SAFETY: plain Win32 and WebView2 calls on this thread, which pumps
-        // their callbacks.
+        // their callbacks; LOCALAPPDATA is set before anything reads it.
         unsafe {
+            // The log (serve::log) goes to the test's folder, not Asagiri's.
+            std::env::set_var("LOCALAPPDATA", local());
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let hwnd = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("asagiri-win test"), WS_OVERLAPPEDWINDOW, 0, 0, 900, 700, None, None, None, None).unwrap();
             let data = HSTRING::from(local().join("WebView2").as_os_str());
@@ -1245,6 +1249,8 @@ mod tests {
         println!("Loaded setup and desktop for {} languages", crate::lang::FILES.len() + 1);
         assert_eq!(completed(&wv, 30, || show_error(&wv, "a reason for the test")), Some(true), "the error page did not load");
         assert!(eval(&wv, "document.body.innerText").contains("a reason for the test"));
+        let log = std::fs::read_to_string(local().join("Asagiri").join("asagiri-win.log")).unwrap_or_default();
+        assert!(log.contains("the page did not load: a reason for the test"), "not in the log: {log}");
         // The error page can't reach the host commands.
         assert_eq!(eval(&wv, "location.href"), "\"about:blank\"");
         // SAFETY: the test owns this controller on the current thread.

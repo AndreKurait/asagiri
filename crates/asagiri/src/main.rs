@@ -121,7 +121,7 @@ usage: asagiri COMMAND          docker's commands, on Asagiri: asagiri run, ps, 
        asagiri k8s start [--use] | stop | status | delete | set [--lan on|off] [--tls-san NAME,…] [--port N]
        asagiri usb [list] | attach DEVICE | detach DEVICE   USB devices for containers, beta (Mac: pass through to the VM)
        asagiri machine create NAME [--distro D] | list | shell NAME | stop | delete NAME
-       asagiri import [orbstack | desktop-linux] [--list]
+       asagiri import [orbstack | desktop-linux] [--list | [--force] [image|volume|container NAME]]
        asagiri bench [--runs N] [--image IMAGE] [--network none|bridge]
        asagiri boot [--console] [--pings N]
        asagiri raw run [--rm] [-e KEY=VALUE]... IMAGE [COMMAND...]   (its own guest, no daemon)
@@ -232,7 +232,10 @@ fn main() -> ExitCode {
         Some("diag") => diag::run(&args[1..]),
         // Opening Asagiri.app: set up on first launch, then the window.
         #[cfg(target_os = "macos")]
-        None if app_launch => setup::first_launch().and_then(|()| ui::run(true, None)),
+        None if app_launch => {
+            setup::first_launch();
+            ui::run(true, None)
+        }
         #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "window")))]
         Some("ui") => ui::run(
             args.iter().any(|a| a == "--start"),

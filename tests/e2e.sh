@@ -79,20 +79,39 @@ section "engine"
 code api-version-range 0 python3 "$(dirname "$0")/api-version.py" "$SOCK"
 t version-server "Asagiri" $D version
 t version-api "1.48" $D version --format '{{.Server.APIVersion}}'
+# What Testcontainers needs (#222, #121), asked as docker-java asks: a Docker
+# Engine version (Asagiri's own beside it), the image's CMD for "Cmd": [], the
+# connection kept after a copy, log follow, one timestamp a line.
+t version-asagiri-component "Asagiri=" $D version --format '{{range .Server.Components}}{{.Name}}={{.Version}} {{end}}'
+for c in version cmd keepalive follow follow-created timestamps exec endpoints copy-after-start; do
+  t "testcontainers-$c" "ok $c" python3 "$(dirname "$0")/testcontainers-api.py" "$SOCK" "$c"
+done
+# Ryuk mounts the engine's socket and talks to it from inside.
+t socket-mount-reaches-asagiri "Asagiri" $D run --rm -v "$SOCK:/var/run/docker.sock" docker:cli docker version --format '{{.Server.Platform.Name}}'
 t info-os "Asagiri" $D info --format '{{.OperatingSystem}}'
 t info-cgroup "2" $D info --format '{{.CgroupVersion}}'
+# Compose's `up` and `logs -f` read the daemon's time before they attach (#346).
+t info-system-time "$(date -u +%Y-%m-%dT)" $D info --format '{{.SystemTime}}'
 
 section "images"
 t pull-alpine "alpine:latest" $D pull alpine:latest
 t pull-busybox "busybox" $D pull busybox
 t pull-tag "3.21" $D pull alpine:3.21
 t images-list "alpine" $D images
+# Newest first, as Docker lists them (#364).
+t images-newest-first "sorted" bash -c "$D images --format '{{.CreatedAt}}' | sort -rc && echo sorted"
 t image-inspect-arch "$($D version -f '{{.Server.Arch}}')" $D image inspect -f '{{.Architecture}}' alpine
 t image-inspect-cmd "/bin/sh" $D image inspect -f '{{.Config.Cmd}}' alpine
 code pull-missing 1 $D pull asagiri-does-not-exist/nope:none
 t rmi "Untagged" $D rmi alpine:3.21
 code rmi-missing 1 $D rmi alpine:3.21
 code image-import 0 python3 "$(dirname "$0")/image-import.py" "$SOCK" alpine
+# A client may send the repository slash percent-encoded (Java Testcontainers
+# does); both forms must name the same image (issue #223).
+$D tag alpine mongodb/mongodb-atlas-local:8.0 >/dev/null
+t image-inspect-encoded-slash "200" curl --unix-socket "$SOCK" --path-as-is -sS -o /dev/null -w '%{http_code}' "http://localhost/v1.44/images/mongodb%2Fmongodb-atlas-local:8.0/json"
+t image-inspect-plain-slash "200" curl --unix-socket "$SOCK" --path-as-is -sS -o /dev/null -w '%{http_code}' "http://localhost/v1.44/images/mongodb/mongodb-atlas-local:8.0/json"
+$D rmi mongodb/mongodb-atlas-local:8.0 >/dev/null 2>&1
 
 section "data disk trim"
 # The VM trims its data disk 15 s after boot, in a process of its own: the
@@ -146,6 +165,19 @@ t env "bar" $D run --rm -e FOO=bar alpine sh -c 'echo $FOO'
 t env-image "PATH=/usr/local/sbin" $D run --rm alpine env
 t workdir "/tmp" $D run --rm -w /tmp alpine pwd
 t workdir-created "/made/here" $D run --rm -w /made/here alpine pwd
+# A non-root user gets the missing directory too, made by root as 0755 (#370).
+t workdir-created-nonroot "/made/for/1000" $D run --rm -u 1000:1000 -w /made/for/1000 alpine pwd
+t workdir-created-nonroot-mode "755 root" $D run --rm -u 1000:1000 -w /made/x alpine stat -c '%a %U' /made/x
+# ... and with a read-only root, made before the root goes read-only, as in Docker.
+t workdir-created-readonly "/made/ro" $D run --rm --read-only -w /made/ro alpine pwd
+t workdir-created-readonly-nonroot "/made/ro/1000" $D run --rm --read-only -u 1000:1000 -w /made/ro/1000 alpine pwd
+# ... and inside the container, through the image's own links: alpine's
+# /var/run is a link to /run.
+t workdir-created-through-link "at /run/made" $D run --rm -w /var/run/made alpine sh -c 'echo "at $(pwd -P)"'
+# The agent's descriptors (the container's cgroup directory among them) must
+# not be a way out: a working directory of /proc/self/fd/N must never start
+# (CVE-2024-21626 in runc).
+t workdir-leaked-fd "started 0" bash -c "s=0; for n in \$(seq 3 25); do $D run --rm -w /proc/self/fd/\$n alpine true >/dev/null 2>&1 && s=\$((s+1)); done; echo started \$s"
 t user-numeric "uid=1000" $D run --rm -u 1000 alpine id
 t user-name "uid=70(postgres)" $D run --rm -u postgres postgres:17-alpine id
 t user-group "gid=0(root)" $D run --rm -u 1000:0 alpine id
@@ -156,6 +188,11 @@ t entrypoint-cleared "ok" $D run --rm --entrypoint= alpine /bin/sh -c 'echo ok'
 t entrypoint-cleared-no-command "No command specified" $D run --rm --entrypoint= alpine
 t hostname-is-id "" $D run --rm alpine hostname
 t hostname-file "" $D run --rm alpine cat /etc/hostname
+# Docker takes almost any --hostname (Compose files use underscores); only a
+# control character, which would add a line to /etc/hosts, is refused.
+t hostname-underscore "db_master" $D run --rm --hostname db_master alpine hostname
+t hostname-newline-refused "invalid hostname" $D run --rm --hostname $'db\n10.0.0.9 evil' alpine cat /etc/hosts
+t add-host-underscore "10.1.2.3" $D run --rm --add-host my_app.local:10.1.2.3 alpine getent hosts my_app.local
 t pid1 "1" $D run --rm alpine sh -c 'echo $$'
 t container-marker "regular empty file 755 0:0" $D run --rm alpine stat -c '%F %a %u:%g' /.dockerenv
 t container-marker-nonroot "marker-ok" $D run --rm -u 1000 alpine sh -c 'test -f /.dockerenv && test -r /.dockerenv && test ! -s /.dockerenv && echo marker-ok'
@@ -232,6 +269,7 @@ code exec-exit 3 $D exec web sh -c 'exit 3'
 t exec-env "e-val" $D exec -e E=e-val web sh -c 'echo $E'
 t exec-user "nginx" $D exec -u nginx web id -un
 t exec-workdir "/etc" $D exec -w /etc web pwd
+t exec-workdir-leaked-fd "started 0" bash -c "s=0; for n in \$(seq 3 25); do $D exec -w /proc/self/fd/\$n web true >/dev/null 2>&1 && s=\$((s+1)); done; echo started \$s"
 t exec-stdin "into exec" bash -c "echo 'into exec' | $D exec -i web cat"
 t exec-tty "/dev/pts" bash -c "script -q /dev/null $D exec -it web tty < /dev/null"
 t exec-sees-pid1 "nginx" $D exec web sh -c 'cat /proc/1/comm'
@@ -346,9 +384,12 @@ t dns-resolvconf "nameserver 127.0.0.11" $D run --rm --network appnet alpine cat
 # What a kind node's pods are given instead: host.docker.internal's address.
 t dns-via-host-addr "Address" $D run --rm --network appnet alpine nslookup svc 198.19.248.254
 t network-members "db" $D network inspect appnet -f '{{range .Containers}}{{.Name}} {{end}}'
+# A start that fails once its network is up leaves no name behind (#325).
+$D run -d --name dnsbad --network appnet --sysctl net.ipv4.asagiri_no_such_key=1 alpine sleep 60 >/dev/null 2>&1
+t dns-failed-start-gone "none" $D run --rm --network appnet alpine sh -c 'nslookup dnsbad 2>&1 | grep -qE "^Address: [0-9.]+$" && echo answered || echo none'
 code network-rm-in-use 1 $D network rm appnet
 code network-dup 1 $D network create appnet
-$D rm -f db svc >/dev/null
+$D rm -f db svc dnsbad >/dev/null
 t network-rm "appnet" $D network rm appnet
 code network-rm-builtin 1 $D network rm bridge
 # Settings → Network → Container addresses: with a pool of its own, a new
@@ -364,6 +405,20 @@ t pool-network-runs "10.213." $D run --rm --network poolnet alpine ip -4 addr sh
 t pool-user-subnet "10.234.0.0/24" bash -c "$D network create --subnet 10.234.0.0/24 poolnet2 >/dev/null && $D network inspect poolnet2 -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'"
 $D network rm poolnet poolnet2 >/dev/null 2>&1
 t pool-restore "\"pool\":\"$OLD_POOL\"" curl -s --unix-socket "$SOCK" -X PUT -d "{\"pool\":\"$OLD_POOL\"}" "$POOL_API"
+# A network removed while an --init container runs frees its DNS address
+# for the next network on that subnet (#248).
+$D network create initnet >/dev/null
+initsub=$($D network inspect initnet -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
+$D run -d --name initnetc --network initnet alpine sleep 60 >/dev/null
+$D run -d --name initkeep --init alpine sleep 60 >/dev/null
+$D rm -f initnetc >/dev/null; $D network rm initnet >/dev/null
+$D network create initnet2 >/dev/null
+t network-rm-init-same-subnet "$initsub" $D network inspect initnet2 -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
+code network-rm-init-dns 0 $D run --rm --network initnet2 alpine true
+$D rm -f initkeep >/dev/null; $D network rm initnet2 >/dev/null
+# --init's PID 1 doesn't keep its own stdin open: cat sees the end of it
+# (a held one would leave cat to the timeout, exit 143).
+code init-stdin-eof 0 bash -c "echo x | $D run -i --rm --init alpine timeout 10 cat"
 # --internal: no default route, so anything beyond the network fails at once
 # (as with Docker), while the network itself still works.
 $D network create --internal intnet >/dev/null
@@ -490,6 +545,7 @@ $D run -d --name pub -p 18180:80 nginx:alpine >/dev/null; ready http://localhost
 t port-curl "Welcome to nginx" curl -s -m 5 http://localhost:18180
 t port-ps "0.0.0.0:18180->80/tcp" $D ps --filter name=pub --format '{{.Ports}}'
 t port-cmd "18180" $D port pub
+t port-inspect '{"80/tcp":[{"HostIp":"","HostPort":"18180"}]} {"80/tcp":{}}' $D inspect -f '{{json .HostConfig.PortBindings}} {{json .Config.ExposedPorts}}' pub
 t distribution '"Platforms":[{"architecture":' curl -s --unix-socket "$SOCK" http://d/v1.47/distribution/library/alpine:3.21/json
 t distribution-missing "404" curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" http://d/v1.47/distribution/library/alpine:asagiri-missing-manifest-test/json
 t port-many "50" bash -c "for i in \$(seq 50); do curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://localhost:18180; done | grep -c 200"
@@ -547,6 +603,11 @@ t domain-ports-unchanged "$OLD_HTTP" bash -c "curl -s --unix-socket '$SOCK' http
 t domain-ports-move '"port":18780' curl -s --unix-socket "$SOCK" -X POST -d '{"http":18780,"https":18743}' http://d/asagiri/domains
 t domain-ports-http "Welcome to nginx" bash -c "for i in \$(seq 20); do curl -s -m 2 http://dmv.asagiri.localhost:18780 | grep -q nginx && break; sleep 0.5; done; curl -s -m 5 http://dmv.asagiri.localhost:18780"
 t domain-ports-https "Welcome to nginx" curl -sk -m 5 https://dmv.asagiri.localhost:18743
+# The "no such container" page lists the running containers only when asked
+# by one of this machine's own names: a page reached through DNS rebinding
+# asks with its own domain as the Host and could otherwise read the list.
+t domain-list-local "dmv.asagiri.local" curl -s -m 5 -H 'Host: nope.asagiri.localhost' http://127.0.0.1:18780
+t domain-list-foreign-host "listed 0" bash -c "curl -s -m 5 -H 'Host: rebind.example.com' http://127.0.0.1:18780 | grep -c dmv | sed 's/^/listed /'"
 # The old port is free afterwards: only the installed Asagiri's (Asagiri Dev's
 # old port 80 is the installed Asagiri's own router).
 if [ -z "$FEATURE" ]; then
@@ -584,6 +645,13 @@ t finder-big "match" bash -c "$D exec fsv sh -c 'head -c 50000000 /dev/urandom >
 t finder-perms-readable "ok" bash -c "$D exec fsv sh -c 'echo s > /tmp/secret; chmod 600 /tmp/secret'; [ \"\$(cat $KFQ/fsv/tmp/secret)\" = s ] && echo ok"
 code finder-no-mkdir 1 mkdir "$KF/fsv/tmp/newdir"
 $D rm -f fsv >/dev/null
+# A volume and a bind mount list their own files, not the empty folders
+# under them in the container's layer (#317).
+FSB=$(mktemp -d); echo from-mac > "$FSB/mac.txt"
+$D run -d --name fsm -v asagiri-e2e-fsm:/data -v "$FSB":/bind:ro alpine sh -c 'echo hello > /data/hello.txt; sleep 300' >/dev/null; sleep 0.7
+t finder-volume "hello.txt" ls "$KF/fsm/data"
+t finder-bind "from-mac" cat "$KF/fsm/bind/mac.txt"
+$D rm -f fsm >/dev/null; $D volume rm asagiri-e2e-fsm >/dev/null; rm -rf "$FSB"
 t finder-gone "gone" bash -c "ls $KFQ | grep -qx fsv || echo gone"
 
 section "volumes and bind mounts"
@@ -609,7 +677,7 @@ fi
 # container, as one made there does: file watchers (Vite, webpack, nodemon)
 # pick up saves made in an editor on the Mac. inotifyd prints n (created),
 # c (modified), w (closed after writing) and d (deleted), each once here.
-t bind-inotify "n f c f w f d f" bash -c "mkdir -p $BIND/watched && $D rm -f watcher >/dev/null 2>&1; $D run -d --name watcher -v $BIND/watched:/w alpine inotifyd - /w:ncwd >/dev/null && sleep 2 && echo a > $BIND/watched/f && sleep 1 && echo b >> $BIND/watched/f && sleep 1 && rm $BIND/watched/f && sleep 1.5; $D logs watcher 2>&1 | awk '{print \$1, \$3}' | awk '!(\$0 in s) {s[\$0]; printf \"%s \", \$0}'; $D rm -f watcher >/dev/null; rm -rf $BIND/watched"
+t bind-inotify "n f c f w f d f d old" bash -c "mkdir -p $BIND/watched && echo o > $BIND/watched/old && $D rm -f watcher >/dev/null 2>&1; $D run -d --name watcher -v $BIND/watched:/w alpine inotifyd - /w:ncwd >/dev/null && sleep 2 && echo a > $BIND/watched/f && sleep 1 && echo b >> $BIND/watched/f && sleep 1 && rm $BIND/watched/f && sleep 1 && rm $BIND/watched/old && sleep 1.5; $D logs watcher 2>&1 | awk '{print \$1, \$3}' | awk '!(\$0 in s) {s[\$0]; printf \"%s \", \$0}'; $D rm -f watcher >/dev/null; rm -rf $BIND/watched"
 # A linked source is followed at every start, as Docker does: re-pointing a
 # `current` release link and restarting mounts the new target.
 t bind-link-repointed "one two one" bash -c "mkdir -p $BIND/rel/r1 $BIND/rel/r2 && echo one > $BIND/rel/r1/v && echo two > $BIND/rel/r2/v && ln -sfn r1 $BIND/rel/current && $D rm -f relink >/dev/null 2>&1; $D run -d --name relink -v $BIND/rel/current:/app alpine sleep 300 >/dev/null && a=\$($D exec relink cat /app/v) && ln -sfn r2 $BIND/rel/current && sleep 1.5 && $D restart -t 0 relink >/dev/null && b=\$($D exec relink cat /app/v) && $D stop -t 0 relink >/dev/null && ln -sfn r1 $BIND/rel/current && sleep 1.5 && $D start relink >/dev/null && c=\$($D exec relink cat /app/v); $D rm -f relink >/dev/null; rm -rf $BIND/rel; echo \$a \$b \$c"
@@ -624,6 +692,17 @@ t vol-copyup-owner "same:redis:redis 755" bash -c "i=\$($D run --rm redis:7-alpi
 t vol-copyup-tree "same" bash -c "i=\$($D run --rm alpine sh -c 'cd /etc/apk && { find . -exec stat -c \"%n %A %u %g\" {} +; find . -type f -exec md5sum {} +; } | sort | md5sum'); v=\$($D run --rm -v tapk:/etc/apk alpine sh -c 'cd /etc/apk && { find . -exec stat -c \"%n %A %u %g\" {} +; find . -type f -exec md5sum {} +; } | sort | md5sum'); [ \"\$i\" = \"\$v\" ] && echo same"
 t vol-copyup-not-over "1 mine" bash -c "$D run --rm -v tkeep:/usr/share/nginx/html nginx:alpine sh -c 'rm /usr/share/nginx/html/*; echo mine > /usr/share/nginx/html/mine' && $D run --rm -v tkeep:/usr/share/nginx/html nginx:alpine sh -c 'echo \$(ls /usr/share/nginx/html | wc -l) \$(cat /usr/share/nginx/html/mine)'"
 t redis-volume "PONG OK running" bash -c "$D run -d --name rv -v tredis:/data redis:7-alpine >/dev/null; for i in \$(seq 50); do $D exec rv redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.2; done; p=\$($D exec rv redis-cli ping); s=\$($D exec rv redis-cli save); sleep 1; echo \$p \$s \$($D inspect -f '{{.State.Status}}' rv)"
+# A fresh named volume is filled from the image while the container starts.
+# `docker run -d` must not return before the container's root is in place, or
+# an immediate exec resolves users against the host's /etc/passwd (#311).
+t volume-user-ready "passed passed passed" bash -c "$D run --name ready-seed alpine sh -c 'adduser -D dev && mkdir /payload && dd if=/dev/zero of=/payload/blob bs=1M count=64' >/dev/null && $D commit -c 'USER dev' ready-seed asagiri-test/ready:1 >/dev/null && $D rm -f ready-seed >/dev/null; for i in 1 2 3; do v=ready-vol-\$i; c=\$($D run -d --mount type=volume,source=\$v,target=/payload asagiri-test/ready:1 sleep 60); if $D exec --user dev \$c id >/dev/null 2>&1; then printf 'passed '; else printf 'failed '; fi; $D rm -f \$c >/dev/null; $D volume rm \$v >/dev/null 2>&1; done; $D rmi asagiri-test/ready:1 >/dev/null; echo"
+# A start that fills a new volume from a big image folder still waits for the
+# fill (#311), but the engine keeps serving every other container meanwhile;
+# an exec sent to it meanwhile waits for it, a pause, a commit and a
+# container joining its network sent meanwhile all finish, and a start that
+# fails during the fill is still a start error with a whole volume
+# (tests/start-stall.sh).
+t start-stall-exec "pass:" sh "$(dirname "$0")/start-stall.sh"
 # A volume over part of a bind (`./:/app` and `/app/node_modules`) is filled
 # from the image, as Docker does, never from the host's folder under it.
 t vol-copyup-under-bind "index.html" bash -c "h=\$(mktemp -d); mkdir \$h/html; echo mac > \$h/html/from-host.txt; $D run --rm -v \$h:/usr/share/nginx -v /usr/share/nginx/html nginx:alpine sh -c 'cd /usr/share/nginx/html; [ -e from-host.txt ] && echo from the host || ls'; rm -rf \$h"
@@ -656,6 +735,12 @@ t filter-label-none "0" bash -c "$D ps -q --filter label=team=zzz | wc -l | tr -
 t filter-label-and "1" bash -c "$D ps -q --filter label=team=a --filter label=tier=web | wc -l | tr -d ' '"
 t filter-label-key "2" bash -c "$D ps -q --filter label=team | wc -l | tr -d ' '"
 t filter-name "fb" $D ps --filter name=fb --format '{{.Names}}'
+# The name filter is a regular expression, as in Docker (#385): k3d finds its
+# nodes with `^[/]?<node>$` together with label filters.
+t filter-name-regex-k3d "fb" $D ps --filter 'name=^[/]?fb$' --filter label=team=b --format '{{.Names}}'
+t filter-name-regex-optional-slash "fa" $D ps --filter 'name=^/?fa$' --format '{{.Names}}'
+t filter-name-regex-class "2" bash -c "$D ps -q --filter 'name=^f[ab]$' | wc -l | tr -d ' '"
+t filter-name-regex-anchored "0" bash -c "$D ps -q --filter 'name=^[/]?f$' | wc -l | tr -d ' '"
 t filter-status-exited "fx" $D ps --filter status=exited --format '{{.Names}}'
 t filter-exited-code "fx" $D ps -a --filter exited=3 --format '{{.Names}}'
 t filter-ancestor "2" bash -c "$D ps -q --filter ancestor=alpine | wc -l | tr -d ' '"
@@ -715,6 +800,69 @@ t compose-bystander "bystander" $D ps --format '{{.Names}}'
 $D rm -f bystander >/dev/null
 rm -rf "$CP"
 
+section "healthchecks and a Compose dev stack (#358)"
+# Asagiri runs healthchecks itself; Compose's depends_on conditions, --wait and
+# local bind volumes are built on them.
+$D run -d --name hc-ok --health-cmd true --health-interval 1s alpine sleep 120 >/dev/null
+$D run -d --name hc-bad --health-cmd 'exit 1' --health-interval 1s --health-retries 3 alpine sleep 120 >/dev/null
+$D run -d --name hc-slow --health-cmd 'sleep 5' --health-interval 1s --health-timeout 1s alpine sleep 120 >/dev/null
+$D run -d --name hc-start --health-cmd true --health-interval 30s --health-start-period 20s --health-start-interval 1s alpine sleep 120 >/dev/null
+sleep 5
+t health-healthy "healthy" $D inspect -f '{{.State.Health.Status}}' hc-ok
+t health-unhealthy "unhealthy" $D inspect -f '{{.State.Health.Status}}' hc-bad
+t health-streak "ok" bash -c "[ \$($D inspect -f '{{.State.Health.FailingStreak}}' hc-bad) -ge 3 ] && echo ok"
+t health-timeout "exceeded timeout (1s)" $D inspect -f '{{range .State.Health.Log}}{{.Output}}{{end}}' hc-slow
+t health-start-interval "healthy" $D inspect -f '{{.State.Health.Status}}' hc-start
+t health-filter-unhealthy "hc-bad" $D ps --filter health=unhealthy --format '{{.Names}}'
+t health-filter-healthy "hc-ok" $D ps --filter health=healthy --format '{{.Names}}'
+$D rm -f hc-ok hc-bad hc-slow hc-start >/dev/null
+HC=$(mktemp -d); mkdir -p "$HC/app" "$HC/shared"
+printf 'FROM alpine\nRUN echo built > /built\n' > "$HC/app/Dockerfile"
+cat > "$HC/compose.yaml" <<YAML
+services:
+  db:
+    image: alpine
+    command: [sh, -c, "sleep 2; touch /ready; date +%s > /tmp/t; sleep 300"]
+    healthcheck: {test: [CMD, test, -f, /ready], interval: 1s, retries: 30}
+  app:
+    build: ./app
+    command: [sh, -c, "date +%s > /shared/app-started; echo from-container > /shared/c.txt; sleep 300"]
+    depends_on: {db: {condition: service_healthy}}
+    volumes: [shared:/shared]
+volumes:
+  shared:
+    driver_opts: {type: none, o: bind, device: "$HC/shared"}
+YAML
+echo from-host > "$HC/shared/h.txt"
+t compose-wait "0" bash -c "cd $HC && $D compose -p asagirihc up -d --build --wait >/dev/null 2>&1; echo \$?"
+t compose-db-healthy "healthy" bash -c "cd $HC && $D compose -p asagirihc ps db --format '{{.Health}}'"
+t compose-built "built" bash -c "cd $HC && $D compose -p asagirihc exec -T app cat /built"
+t compose-host-to-ctr "from-host" bash -c "cd $HC && $D compose -p asagirihc exec -T app cat /shared/h.txt"
+t compose-ctr-to-host "from-container" cat "$HC/shared/c.txt"
+t compose-down-keeps "2" bash -c "cd $HC && $D compose -p asagirihc down -v >/dev/null 2>&1; ls $HC/shared | grep -c txt"
+rm -rf "$HC"
+# A locked-down run, as hardened Compose services use.
+LOCK="$D run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --init --network none --user 1000:1000 --tmpfs /x:uid=1000,gid=1000,mode=0700 alpine sh -c"
+t locked-tmpfs "1000 700" $LOCK "touch /x/f && stat -c '%u %a' /x"
+t locked-ro-root "Read-only" $LOCK "touch /y 2>&1"
+t locked-caps "CapEff:	0000000000000000" $LOCK "grep CapEff /proc/self/status"
+t locked-nnp "NoNewPrivs:	1" $LOCK "grep NoNewPrivs /proc/self/status"
+t locked-not-pid1 "ok" $LOCK 'test $$ -ne 1 && echo ok'
+# Only loopback may have an address, and nothing may lead out. (Some kernels, WSL 2's
+# among them, put unused tunnel devices such as tunl0 in every new network namespace.)
+t locked-only-lo "addresses=0 routes=0" $LOCK "echo addresses=\$(ip -o addr | grep -vc ' lo ') routes=\$(ip route | wc -l)"
+# A tmpfs volume's root keeps its uid=, gid= and mode= when the image has
+# nothing there to copy up (#296), on the first start and on a later one.
+$D volume create -d local -o type=tmpfs -o device=tmpfs -o o=size=1m,uid=10001,gid=10050,mode=2750 tv-owner >/dev/null
+t tmpfs-volume-owner "10001:10050 2750" $D run --rm -v tv-owner:/t alpine stat -c '%u:%g %a' /t
+$D create --name tv-again -v tv-owner:/t alpine stat -c '%u:%g %a' /t >/dev/null
+$D start -a tv-again >/dev/null 2>&1
+t tmpfs-volume-owner-restart "10001:10050 2750" $D start -a tv-again
+$D rm -f tv-again >/dev/null; $D volume rm tv-owner >/dev/null
+# ...and a volume over an image folder still gets that folder's owner.
+t volume-copy-up-owner "70:70" $D run --rm -v tv-pg:/var/lib/postgresql/data postgres:17-alpine stat -c '%u:%g' /var/lib/postgresql/data
+$D volume rm tv-pg >/dev/null 2>&1
+
 section "docker cp"
 code archive-proc-symlink 0 python3 "$(dirname "$0")/archive-proc-symlink.py" "$SOCK"
 CPD=$(mktemp -d); mkdir -p "$CPD/dir/sub"; echo one > "$CPD/a.txt"; echo two > "$CPD/dir/sub/b.txt"
@@ -768,7 +916,13 @@ t load "Loaded image: asagiri-test/alp:v1" $D load -i "$IMD/a.tar"
 t load-runs "3." $D run --rm asagiri-test/alp:v1 cat /etc/alpine-release
 t load-stdin "Loaded image" bash -c "$D rmi asagiri-test/alp:v1 >/dev/null; $D load < $IMD/a.tar"
 code load-garbage 1 bash -c "echo nope | $D load"
-$D rmi asagiri-test/alp:v1 >/dev/null 2>&1; rm -rf "$IMD"
+# A hard link's target is read from the layer's root, so a leading / is the
+# layer's, as with Docker (issue 302); `..` still can't leave the layer.
+python3 "$(dirname "$0")/hardlink-image.py" "$IMD/hl.tar" asagiri-test/hl:abs /bin/tool
+python3 "$(dirname "$0")/hardlink-image.py" "$IMD/hl-esc.tar" asagiri-test/hl:esc /../../etc/hostname
+t load-hardlink-absolute "hello from tool" bash -c "$D load -q -i $IMD/hl.tar >/dev/null && id=\$($D create asagiri-test/hl:abs) && $D cp \$id:/bin/tool-1.0 - | tar -xO; $D rm \$id >/dev/null"
+t load-hardlink-escape "escapes the layer" bash -c "$D load -q -i $IMD/hl-esc.tar >/dev/null && $D create asagiri-test/hl:esc"
+$D rmi asagiri-test/alp:v1 asagiri-test/hl:abs asagiri-test/hl:esc >/dev/null 2>&1; rm -rf "$IMD"
 
 section "docker build (BuildKit in the VM)"
 BD=$(mktemp -d)
@@ -874,10 +1028,14 @@ print(\"clean\" if \"added\" in names and not {\".dockerenv\", \"./.dockerenv\"}
 t commit-runs "hi" $D run --rm asagiri-test/committed:1
 t commit-env "ASAGIRI=1" $D run --rm asagiri-test/committed:1 env
 t commit-whiteout "gone" bash -c "$D run --rm asagiri-test/committed:1 sh -c 'test -e /etc/motd || echo gone'"
+# A renamed directory survives a commit, and a copy straight before a start
+# mounts the upper dir twice in a row (overlayfs index, redirect_dir, #227).
+t commit-renamed-dir "kept" bash -c "$D rm -f renamed >/dev/null 2>&1; $D run --name renamed alpine mv /etc/apk /etc/apk2; $D commit renamed asagiri-test/renamed:1 >/dev/null; $D rm -f renamed >/dev/null; $D run --rm asagiri-test/renamed:1 sh -c 'test -f /etc/apk2/repositories && echo kept'"
+t cp-then-start "failed 0" bash -c "f=0; for i in 1 2 3 4 5; do id=\$($D create alpine sleep 30); $D cp /etc/hosts \$id:/f >/dev/null 2>&1 || f=\$((f+1)); $D start \$id >/dev/null 2>&1 || f=\$((f+1)); $D rm -f \$id >/dev/null; done; echo failed \$f"
 t history "docker commit" $D history asagiri-test/committed:1
 t history-base "<missing>" $D history asagiri-test/committed:1
 t commit-stopped "sha256:" bash -c "$D stop -t 1 ren2 >/dev/null && $D commit ren2 asagiri-test/committed:2"
-$D rm -f ren2 >/dev/null; $D rmi asagiri-test/committed:1 asagiri-test/committed:2 >/dev/null 2>&1
+$D rm -f ren2 >/dev/null; $D rmi asagiri-test/committed:1 asagiri-test/committed:2 asagiri-test/renamed:1 >/dev/null 2>&1
 
 section "network connect and disconnect"
 code network-endpoint-metadata 0 python3 "$(dirname "$0")/network-endpoint-metadata.py" "$SOCK" alpine
@@ -899,6 +1057,16 @@ $D rm -f multi >/dev/null; $D network rm na nb >/dev/null
 code network-connect-dns 0 python3 "$(dirname "$0")/network-connect-dns.py" "$SOCK" alpine
 code network-late-default-route 0 python3 "$(dirname "$0")/network-late-default-route.py" "$SOCK" alpine
 code network-interface-numbers 0 python3 "$(dirname "$0")/network-interface-numbers.py" "$SOCK" alpine
+# Disconnecting leaves a gap in the eth numbers: each network keeps its own
+# interface, a later one takes the free number, and every address goes back.
+$D network create nc1 >/dev/null; $D network create nc2 >/dev/null; $D network create nc3 >/dev/null
+$D run -d --name gaps alpine sleep 300 >/dev/null
+t disconnect-first-then-second "ok" bash -c "$D network connect nc1 gaps && $D network connect nc2 gaps && $D network disconnect nc1 gaps && $D network disconnect nc2 gaps && echo ok"
+t connect-into-gap "eth1 eth2" bash -c "$D network connect nc1 gaps && $D network connect nc2 gaps && $D network disconnect nc1 gaps && $D network connect nc3 gaps && $D exec gaps sh -c 'ip -4 -o addr | grep -o \"eth[12] \" | sort | tr -d \"\\n\"'"
+t connect-into-gap-addresses "2" bash -c "$D exec gaps ip -4 -o addr | grep -c 'eth[12] '"
+t disconnect-all-in-any-order "ok" bash -c "$D network disconnect nc2 gaps && $D network disconnect nc3 gaps && echo ok"
+$D rm -f gaps >/dev/null
+t network-rm-after-disconnects "all removed" bash -c "$D network rm nc1 nc2 nc3 >/dev/null 2>&1; [ -z \"\$($D network ls -q --filter name=nc1 --filter name=nc2 --filter name=nc3)\" ] && echo all removed"
 
 section "events, prune, system df, search"
 t events "start" bash -c "($D events --filter container=evt --format '{{.Action}}' & p=\$!; sleep 0.5; $D run --name evt alpine true >/dev/null; sleep 0.5; kill \$p) 2>/dev/null"
@@ -952,6 +1120,46 @@ t vsock-unconfined "Address family not supported" $D run --rm --security-opt sec
 t vsock-privileged "Address family not supported" $D run --rm --privileged python:3.13-alpine python -c 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'
 t seccomp-exec "Seccomp:	2" bash -c "$D run -d --name sec alpine sleep 30 >/dev/null; $D exec sec grep Seccomp: /proc/self/status"
 $D rm -f sec >/dev/null
+# docker info says the filter is on; a profile of the user's own is applied
+# (the CLI sends the file's JSON), under exec too, and one Asagiri can't apply
+# fails the run instead of quietly giving the default.
+SCD=$(mktemp -d)
+echo '{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["mkdir","mkdirat"],"action":"SCMP_ACT_ERRNO"}]}' > $SCD/deny-mkdir.json
+echo '{"defaultAction":"SCMP_ACT_NOPE"}' > $SCD/bad.json
+t seccomp-info "name=seccomp,profile=builtin" $D info --format '{{.SecurityOptions}}'
+t seccomp-custom-profile "not permitted" $D run --rm --security-opt seccomp=$SCD/deny-mkdir.json alpine mkdir /tmp/x
+t seccomp-custom-rest-allowed "hi" $D run --rm --security-opt seccomp=$SCD/deny-mkdir.json alpine echo hi
+t seccomp-bad-profile-refused "refused" bash -c "$D run --rm --security-opt seccomp=$SCD/bad.json alpine echo asagiri-ran-it 2>&1 | grep -q '^asagiri-ran-it' && echo ran || echo refused"
+t seccomp-bad-profile-says-why "SCMP_ACT_NOPE" $D run --rm --security-opt seccomp=$SCD/bad.json alpine echo asagiri-ran-it
+t seccomp-vsock-custom "Address family not supported" $D run --rm --security-opt seccomp=$SCD/deny-mkdir.json python:3.13-alpine python -c 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'
+t seccomp-exec-profile "not permitted" bash -c "$D run -d --name secx --security-opt seccomp=$SCD/deny-mkdir.json alpine sleep 30 >/dev/null; $D exec secx mkdir /tmp/y"
+$D rm -f secx >/dev/null
+# --privileged only drops the default filter: an explicit profile still applies.
+t seccomp-privileged-keeps-profile "not permitted" $D run --rm --privileged --security-opt seccomp=$SCD/deny-mkdir.json alpine mkdir /tmp/x
+# A profile that denies seccomp() itself still starts: the host boundary goes
+# in first and the profile is the last seccomp() call, as under runc.
+echo '{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["seccomp"],"action":"SCMP_ACT_ERRNO"}]}' > $SCD/deny-seccomp.json
+echo '{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["seccomp"],"action":"SCMP_ACT_KILL_PROCESS"}]}' > $SCD/kill-seccomp.json
+t seccomp-profile-denying-seccomp-runs "hi" $D run --rm --security-opt seccomp=$SCD/deny-seccomp.json alpine echo hi
+t seccomp-profile-killing-seccomp-runs "hi" $D run --rm --security-opt seccomp=$SCD/kill-seccomp.json alpine echo hi
+# Two conditional rules for one call: libseccomp tests the higher argument
+# index first whatever the profile order (checked on Docker 29.8.2), so the
+# type rule on arg1 (95) beats the domain rule on arg0 (13) for AF_INET6 DGRAM.
+echo '{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["socket"],"action":"SCMP_ACT_ERRNO","errnoRet":95,"args":[{"index":1,"value":15,"valueTwo":2,"op":"SCMP_CMP_MASKED_EQ"}]},{"names":["socket"],"action":"SCMP_ACT_ERRNO","errnoRet":13,"args":[{"index":0,"value":10,"op":"SCMP_CMP_EQ"}]}]}' > $SCD/overlap.json
+t seccomp-overlapping-rules-higher-index-first "v6dgram-errno95 v6stream-errno13 v4dgram-errno95" $D run --rm --security-opt seccomp=$SCD/overlap.json python:3.13-alpine python -c '
+import socket
+def tr(f,t):
+    try: socket.socket(f, t); return "ok"
+    except OSError as e: return "errno%d" % e.errno
+print("v6dgram-"+tr(socket.AF_INET6, socket.SOCK_DGRAM), "v6stream-"+tr(socket.AF_INET6, socket.SOCK_STREAM), "v4dgram-"+tr(socket.AF_INET, socket.SOCK_DGRAM))'
+# As runc orders it: with no-new-privileges the profile goes in just before
+# the program starts, after the user switch, so a profile that denies setuid
+# still lets --user work; without it the profile goes in first and the
+# switch fails.
+echo '{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["setuid","setgid","setgroups"],"action":"SCMP_ACT_ERRNO","errnoRet":1}]}' > $SCD/deny-setuid.json
+t seccomp-profile-late-under-no-new-privileges "uid=1000" $D run --rm --user 1000 --security-opt no-new-privileges --security-opt seccomp=$SCD/deny-setuid.json alpine id
+t seccomp-profile-early-without-no-new-privileges "not permitted" bash -c "$D run --rm --user 1000 --security-opt seccomp=$SCD/deny-setuid.json alpine id 2>&1; true"
+rm -rf $SCD
 t seccomp-threads "threads ok" $D run --rm python:3.13-alpine python -c 'import threading; t=threading.Thread(target=print,args=("threads ok",)); t.start(); t.join()'
 t stdin-200mb "200000000" bash -c "head -c 200000000 /dev/zero | $D run --rm -i alpine wc -c"
 t stdin-slow-reader "30000000" bash -c "head -c 30000000 /dev/zero | $D run --rm -i alpine sh -c 'sleep 2; wc -c'"

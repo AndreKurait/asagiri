@@ -63,6 +63,10 @@ static. Portable musl builds do not load host GNU NSS modules. The package
 assembly and release scripts keep the two engine builds separate and check
 their source and binary digests.
 
+Upgrading a Linux package restarts a running engine on the new version, as the
+Mac and Windows apps do after an update: running containers stop, and those
+with a restart policy start again.
+
 ## Linux AppImage
 
 The AppImage bundles the GNU engine, static guest agent and GTK window. It uses the

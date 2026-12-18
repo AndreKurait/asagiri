@@ -13,7 +13,9 @@
 
 #[cfg(windows)]
 mod app;
-#[cfg(windows)]
+// The address the window's page is served at, from memory: plain code,
+// tested on any host.
+#[cfg(any(windows, test))]
 mod page;
 // The window's page, put together as on the Mac and Linux.
 #[cfg(windows)]
@@ -117,6 +119,8 @@ mod update;
 #[path = "../../asagiri/src/import.rs"]
 #[allow(dead_code)]
 mod import;
+// The engine's files put into WSL, and what a docker client is told when
+// the engine there cannot be reached: plain code, tested on any host.
 #[cfg(any(windows, test))]
 mod wslsync;
 #[cfg(any(windows, test))]

@@ -5,13 +5,23 @@
 //! ```text
 //! blobs/sha256/<hex>     compressed layers and configs, exactly as the registry served them
 //! images.json            the image index
+//! images.lock            held while the index is read, changed and rewritten
 //! tmp/                   in-flight downloads, renamed into blobs/ once verified
 //! ```
+//!
+//! The index is only ever replaced whole, by renaming a finished temporary
+//! file over it, so a reader sees the old index or the new one, never a mix.
+//! A change reads the index and writes it back with the lock held, so two
+//! pulls or builds finishing together cannot lose each other's image. An
+//! index whose leading complete array is followed by stale bytes (left by an
+//! older Asagiri's concurrent writers) is copied to `images.json.corrupt.*`
+//! and rewritten with that array; any other unreadable index is left unchanged.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 /// The most an image config may be: real ones are a few KB.
 pub const MAX_CONFIG: u64 = 16 << 20;
@@ -158,6 +168,22 @@ pub struct Store {
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Where the program writes error-level lines.
+pub type ErrorLog = fn(&str);
+static ERROR_LOG: OnceLock<ErrorLog> = OnceLock::new();
+
+/// Called once by the daemon, so a damaged index is reported in its log.
+pub fn set_error_log(f: ErrorLog) {
+    let _ = ERROR_LOG.set(f);
+}
+
+fn log_error(message: &str) {
+    match ERROR_LOG.get() {
+        Some(log) => log(message),
+        None => eprintln!("asagiri: {message}"),
+    }
+}
+
 /// The filesystem-safe hexadecimal part of a SHA-256 digest.
 pub fn digest_hex(digest: &str) -> io::Result<&str> {
     let h = digest.strip_prefix("sha256:").unwrap_or_default();
@@ -294,6 +320,8 @@ impl Store {
         Ok(Ingest { file: File::create(&tmp)?, hasher: Sha256::new(), tmp, root: self.root.clone(), written: 0 })
     }
 
+    /// The image index. One with stale bytes after a complete array is
+    /// repaired first, see `Store::read_or_repair_index`.
     pub fn images(&self) -> io::Result<Vec<Image>> {
         match self.read_index() {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
@@ -342,7 +370,7 @@ impl Store {
                 file.write_all(&bytes)?;
                 file.sync_all()?;
                 self.write_index(&images)?;
-                eprintln!("Asagiri recovered the image index; the original is saved at {}", backup.display());
+                log_error(&format!("recovered the image index; the original is saved at {}", backup.display()));
                 Ok(images)
             }
         }
@@ -1138,6 +1166,159 @@ mod tests {
         assert_eq!(repo_digest("localhost:5000/other:1"), None);
         // And a pull by the pushed digest finds the image here.
         assert!(store.find(&format!("localhost:5000/built@{}", d("a"))).unwrap().is_some());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("asagiri-store-{tag}-test-{}", std::process::id()))
+    }
+
+    fn named(name: &str) -> Image {
+        Image {
+            name: name.into(),
+            digest: format!("sha256:{}", "1".repeat(64)),
+            index_digest: None,
+            local_tag: false,
+            config_digest: format!("sha256:{}", "2".repeat(64)),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: RunConfig::default(),
+        }
+    }
+
+    fn names(store: &Store) -> Vec<String> {
+        let mut n: Vec<String> = store
+            .images()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.name)
+            .collect();
+        n.sort();
+        n
+    }
+
+    fn corrupt_files(root: &Path) -> Vec<PathBuf> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("images.json.corrupt.")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_shorter_rewrite_over_a_longer_index_is_recovered() {
+        let root = scratch("interleaved");
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let all: Vec<String> = (0..8).map(|i| format!("app{i}:latest")).collect();
+        for n in &all {
+            store.put_image(named(n)).unwrap();
+        }
+        // What two interleaved writers left: a shorter document written over
+        // the longer one in place, without truncating, so the old tail is still there.
+        let path = root.join("images.json");
+        let long = fs::read(&path).unwrap();
+        let shorter = serde_json::to_vec_pretty(&store.images().unwrap()[..7]).unwrap();
+        let mut torn = long.clone();
+        torn[..shorter.len()].copy_from_slice(&shorter);
+        assert!(torn.len() > shorter.len() && serde_json::from_slice::<Vec<Image>>(&torn).is_err());
+        fs::write(&path, &torn).unwrap();
+
+        // The index reads again, with what its first document held, and the damaged file is kept.
+        assert_eq!(names(&store), all[..7]);
+        let aside = corrupt_files(&root);
+        assert_eq!(aside.len(), 1);
+        assert_eq!(fs::read(&aside[0]).unwrap(), torn);
+        assert!(serde_json::from_slice::<Vec<Image>>(&fs::read(&path).unwrap()).is_ok());
+        // And it takes new images as before.
+        store.put_image(named("after:1")).unwrap();
+        assert_eq!(names(&store).len(), 8);
+        assert_eq!(corrupt_files(&root).len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // Upstream salvages the complete records of a truncated index. Asagiri
+    // recovers only a complete leading array, so it leaves this one unchanged.
+    #[test]
+    fn a_truncated_index_is_left_unchanged() {
+        let root = scratch("truncated");
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        for n in ["a:1", "b:1", "c:1"] {
+            store.put_image(named(n)).unwrap();
+        }
+        let path = root.join("images.json");
+        let bytes = fs::read(&path).unwrap();
+        let truncated = &bytes[..bytes.len() - 40];
+        fs::write(&path, truncated).unwrap();
+        assert_eq!(store.images().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&path).unwrap(), truncated);
+        assert!(corrupt_files(&root).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // Upstream starts an unreadable index over. Asagiri keeps failing
+    // requests and leaves the original bytes in place.
+    #[test]
+    fn an_unreadable_index_is_left_unchanged() {
+        let root = scratch("garbage");
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let path = root.join("images.json");
+        fs::write(&path, b"not json at all").unwrap();
+        assert_eq!(store.images().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(store.find("alpine:3.20").is_err());
+        assert!(store.put_image(named("alpine:3.20")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"not json at all");
+        assert!(corrupt_files(&root).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_writes_all_land_and_leave_no_trailing_bytes() {
+        let root = scratch("concurrent-removals");
+        let _ = fs::remove_dir_all(&root);
+        Store::open(&root).unwrap();
+        // Each writer has its own Store, as the daemon and the CLI do.
+        let writers: Vec<_> = (0..16)
+            .map(|t| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    let store = Store::open(&root).unwrap();
+                    for i in 0..10_u32 {
+                        store.put_image(named(&format!("t{t}/img:{i}"))).unwrap();
+                        if i % 3 == 0 {
+                            store
+                                .remove_image(&format!("t{t}/img:{}", i.saturating_sub(1)))
+                                .unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let bytes = fs::read(root.join("images.json")).unwrap();
+        let images: Vec<Image> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(bytes, serde_json::to_vec_pretty(&images).unwrap());
+        // Per writer: 10 added; at i = 0, 3, 6, 9 one is removed (img:0, 2, 5, 8).
+        assert_eq!(images.len(), 16 * (10 - 4));
+        assert!(corrupt_files(&root).is_empty());
+        let stray: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(stray.is_empty(), "{stray:?}");
         fs::remove_dir_all(&root).unwrap();
     }
 

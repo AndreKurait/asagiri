@@ -211,6 +211,7 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     };
     registry_config::initialize()?;
     asagiri_image::set_registry_settings_source(registry_config::image_settings);
+    asagiri_image::store::set_error_log(|message| diag::error!("image store", detail = message));
     let store = asagiri_image::Store::open(root)?;
     let engine = engine::Engine::boot(store).inspect_err(|e| diag::error!("engine did not start", error = e))?;
     diag::info!("engine ready", version = env!("CARGO_PKG_VERSION"), ms = t0.elapsed().as_millis(), socket = format!("unix://{}", socket.display()));

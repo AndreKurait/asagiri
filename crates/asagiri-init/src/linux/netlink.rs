@@ -1111,6 +1111,28 @@ mod tests {
         u32::from_be_bytes(d.try_into().unwrap())
     }
 
+    /// The table is replaced with messages every kernel since 3.13 knows:
+    /// add (no error when it is there), then delete, in the batch that
+    /// makes it again. Linux 6.3's DESTROYTABLE (26) made older kernels
+    /// refuse the whole batch, so containers had no NAT and no firewall.
+    #[test]
+    fn the_table_is_replaced_with_messages_older_kernels_know() {
+        for family in [libc::NFPROTO_IPV4 as u8, libc::NFPROTO_IPV6 as u8] {
+            let mut clear = replacing(family, Vec::new()).into_iter();
+            let (add, delete) = (clear.next().unwrap(), clear.next().unwrap());
+            let ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
+            let flags = |m: &Msg| u16::from_ne_bytes([m.buf[6], m.buf[7]]);
+            assert_eq!(ty(&add), (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWTABLE);
+            assert_eq!(flags(&add) & (NLM_F_CREATE | NLM_F_EXCL), NLM_F_CREATE, "adding must not fail when the table exists");
+            assert_eq!(ty(&delete), (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELTABLE);
+            for m in [&add, &delete] {
+                assert_eq!(m.buf[16], family);
+                assert_eq!(get(&attrs(&m.buf[20..]), 1), b"asagiri\0");
+                assert_ne!(ty(m) & 0xff, 26, "DESTROYTABLE needs Linux 6.3");
+            }
+        }
+    }
+
     #[test]
     fn a_batch_is_framed_for_nf_tables() {
         let mut table = nft(NFT_MSG_NEWTABLE, NLM_F_ACK);

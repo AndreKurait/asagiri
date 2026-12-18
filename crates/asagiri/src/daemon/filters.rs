@@ -138,6 +138,30 @@ mod tests {
     }
 
     #[test]
+    fn name_filter_is_a_regex_like_docker() {
+        // Kiri-385: k3d looks up its nodes with `^[/]?<node>$`.
+        for p in ["^/probe-tools$", "probe-tools$", "^/?probe-tools$", "^[/]?probe-tools$", "^probe-.+$", "tools|nope"] {
+            assert!(name_matches(p, "probe-tools"), "{p}");
+            assert!(name_matches(p, "/probe-tools"), "{p}");
+        }
+        assert!(!name_matches("^[/]?probe-tools$", "probe-tools-2"));
+        assert!(!name_matches("^[/]?k3d-trial-tools$", "k3d-other-tools"));
+        assert!(name_matches("^web-[0-9]+$", "web-12") && !name_matches("^web-[0-9]+$", "web-x"));
+        // A dot is any character, as in Docker.
+        assert!(name_matches("^a.c$", "abc"));
+        // Not a valid expression: only an exact match, as in Docker.
+        assert!(name_matches("a[", "a[") && !name_matches("a[", "a[b"));
+    }
+
+    #[test]
+    fn name_filter_values_or_together_and_and_with_others() {
+        let f = Filters::parse(Some(r#"{"name":["^[/]?one$","^two$"],"label":["app=k3d"]}"#)).unwrap();
+        assert!(f.container_name("one") && f.container_name("/two") && !f.container_name("three"));
+        assert!(Filters::default().name("anything"));
+        assert!(Filters::parse(Some(r#"{"name":[]}"#)).unwrap().name("anything"));
+    }
+
+    #[test]
     fn network_id_filter_is_a_regex_like_docker() {
         let id = "72007c172e7879167e7f562d3b53d3fb15874b9702bc4ab1bb19a28e1b4c676c";
         let f = |v: &str| Filters::parse(Some(&json!({ "id": [v] }).to_string())).unwrap().network_id(id);

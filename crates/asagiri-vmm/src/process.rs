@@ -26,7 +26,7 @@ pub struct Config {
     pub console: Option<OwnedFd>,
     pub agent_port: u32,
     pub disk: Option<PathBuf>,
-    pub share: Option<(PathBuf, String)>,
+    pub share: Option<crate::Share>,
     /// macOS only: the Intel guest's arm64 emulator (see `apple::Config`).
     pub emulator: Option<(PathBuf, String)>,
     pub rosetta_tag: Option<String>,

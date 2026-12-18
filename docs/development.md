@@ -19,6 +19,19 @@ cargo xtask qemu      # import verified source-built Intel emulator products
 cargo xtask host      # target/release/asagiri, signed with the virtualization entitlement
 ```
 
+`cargo xtask app-dev <feature>` makes `target/dev/Asagiri <Feature>.app`, a second
+Asagiri with its own engine, for trying a change. It builds the host with
+`[profile.fast]`: optimized, but on every core and incremental, so the first
+build takes about half a minute and a rebuild after an edit a few seconds.
+The binary is bigger and a little slower than a release one; `app`, `release`
+and speed checks keep `[profile.release]`. The docker CLI, Compose and buildx
+downloads are cached once for every checkout, in `~/Library/Caches/asagiri-build/cli`
+(`ASAGIRI_CLI_CACHE` to move it), and checked against their pinned SHA-256 each time.
+
+`cargo xtask linux` builds the static Linux engine (`asagiri`, `asagiri-init`) in a
+Rust container into `target/linux/release`; `cargo xtask linux-dev` builds the
+same with `[profile.fast]` into `target/linux/fast`, for testing a change.
+
 For Intel Macs add `--arch x86_64` to `kernel`, `guest`, `host`, `app`,
 `dmg` and `release`: an x86-64 guest in `guest/out/x86_64` (a `bzImage`,
 cross-compiled on Apple Silicon), the host for `x86_64-apple-darwin`
@@ -36,7 +49,8 @@ a checkout elsewhere). Without it, images with no amd64 build are refused
 with that reason rather than failing later with `exec format error`.
 
 On Windows, `cargo xtask windows-dev` builds the Linux engine, Asagiri Linux and
-Docker tools into `target/asagiri-windows-x86_64` with a debug `asagiri-win.exe`.
+Docker tools into `target/asagiri-windows-x86_64` with a debug `asagiri-win.exe`,
+and the engine with `[profile.fast]`.
 `cargo run -p asagiri-win` uses that bundle automatically. Use `cargo xtask
 windows` for the release bundle and `cargo xtask msi` for the installer.
 Add `--arch arm64` to any of the three for Windows on Arm
@@ -141,10 +155,12 @@ log line names this file. The console stays local; crash reports do not send it.
 
 After a guest crash, Asagiri automatically boots a new VM when containers were
 running with `always` or `unless-stopped`, then restarts them and increments
-their `RestartCount`. Repeated losses back off from 100 ms to one minute. A
-manual stop, kill or removal wins, including during that wait; `no`,
-`on-failure` and containers that never ran stay down. If the automatic boot
-fails, the next request that needs the VM retries recovery.
+their `RestartCount`. Crashes in a row back off from 100 ms to one minute;
+a VM that ran ten seconds starts the backoff over. A manual stop, kill or
+removal wins, including during that wait, and so does Asagiri's Stop (Start
+brings them back); `no`, `on-failure` and containers that never ran stay
+down. If the new VM does not boot, recovery tries again, waiting longer
+each time up to a minute.
 
 Before a replacement opens the data disk, Asagiri confirms that the previous
 VM has stopped and releases its resources, even if relay threads still

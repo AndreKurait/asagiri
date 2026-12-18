@@ -161,6 +161,8 @@ fn denied() -> Vec<(libc::c_long, Option<u32>)> {
         (SYS_io_uring_setup, None),
         (SYS_io_uring_enter, None),
         (SYS_io_uring_register, None),
+        // Also closed by Docker's profile, each behind the capability that
+        // makes it legitimate there.
         (SYS_sethostname, Some(CAP_SYS_ADMIN)),
         (SYS_setdomainname, Some(CAP_SYS_ADMIN)),
         (SYS_fanotify_init, Some(CAP_SYS_ADMIN)),
@@ -211,6 +213,8 @@ fn deny(p: &mut Vec<Insn>, nr: libc::c_long) {
 /// Leaves the syscall number loaded.
 fn deny_personality(p: &mut Vec<Insn>) {
     let n = PERSONALITIES.len();
+    // JEQ number, LD arg0, one JEQ per value (a hit jumps to the reload at
+    // the end), RET EPERM, LD number.
     p.push(jump(JEQ_K, libc::SYS_personality as u32, 0, n as u8 + 3));
     p.push(stmt(LD_W_ABS, OFF_ARG0));
     for (i, v) in PERSONALITIES.iter().enumerate() {

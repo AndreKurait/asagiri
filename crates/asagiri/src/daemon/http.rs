@@ -76,7 +76,8 @@ pub fn refusal(e: &io::Error) -> Option<u16> {
 pub struct Request {
     http10: bool,
     pub method: String,
-    /// Path without the `/v1.xx` prefix or the query string.
+    /// Path without the `/v1.xx` prefix or the query string, percent-decoded
+    /// (`%2F` in an image name is the `/` the router must resolve).
     pub path: String,
     pub(super) api_version: Option<String>,
     query: Vec<(String, String)>,
@@ -511,6 +512,18 @@ pub fn error(w: &mut impl Write, status: u16, message: &str) -> io::Result<()> {
     json(w, status, &serde_json::json!({ "message": message }).to_string())
 }
 
+/// The header of a response after which the server closes the connection
+/// (a request body may be left unread). Without it an HTTP/1.1 client keeps
+/// the connection for its next request and writes into a closed socket:
+/// docker-java's pool (Testcontainers) failed the `start` after a copy into
+/// the container with "Broken pipe".
+pub const CLOSE: &str = "Connection: close\r\n";
+
+/// `error` on a connection that closes after it (`CLOSE`).
+pub fn error_closing(w: &mut impl Write, status: u16, message: &str) -> io::Result<()> {
+    respond_with(w, status, "application/json", CLOSE, serde_json::json!({ "message": message }).to_string().as_bytes())
+}
+
 /// Starts a streamed response; follow with [`chunk`] calls and [`end`].
 pub fn begin_stream(w: &mut impl Write, status: u16, content_type: &str) -> io::Result<()> {
     begin_stream_with(w, status, content_type, "")
@@ -557,8 +570,13 @@ pub fn upgrade(w: &mut impl Write) -> io::Result<()> {
     w.flush()
 }
 
-/// docker-java attaches without upgrading. Like Docker, upgrade on the
-/// presence of the header; otherwise the stream ends with the connection.
+/// Starts the raw stream for Docker's `attach` and `exec` start. As Docker
+/// does (it checks that the `Upgrade` header is present, not its value), a
+/// client that asked for the upgrade (the docker CLI) gets `101`; one that did
+/// not (docker-java, so Testcontainers) gets `200 OK` with the stream as the
+/// body, which ends with the connection. A `101` to a client that never asked
+/// for it can end its read before the process's exit code is recorded, and it
+/// then sees an exec with no `ExitCode`.
 pub fn raw_stream(req: &Request, w: &mut impl Write) -> io::Result<()> {
     if req.header("Upgrade").is_some() {
         return upgrade(w);
@@ -1146,5 +1164,64 @@ mod tests {
         client.write_all(b"GET /info?name=100% HTTP/1.1\r\n\r\n").unwrap();
         let request = read_request(&mut BufReader::new(server), |_, _| false).unwrap().unwrap();
         assert_eq!(request.query("name"), Some("100%"));
+    }
+
+    /// The path a request is routed by, read from a real request line so
+    /// the decoding `read_request` does is what's checked.
+    #[test]
+    fn decodes_request_paths() {
+        use std::io::Write;
+        let path_of = |target: &str| {
+            let (mut a, b) = UnixStream::pair().unwrap();
+            a.write_all(format!("GET {target} HTTP/1.1\r\nHost: d\r\n\r\n").as_bytes())
+                .unwrap();
+            drop(a);
+            let mut r = BufReader::new(b);
+            read_request(&mut r, |_, _| false).unwrap().unwrap().path
+        };
+        // A repository slash a client percent-encoded names the same image
+        // as its plain form, with or without the /v1.xx prefix.
+        assert_eq!(
+            path_of("/v1.44/images/mongodb%2Fmongodb-atlas-local:8.0/json"),
+            "/images/mongodb/mongodb-atlas-local:8.0/json"
+        );
+        assert_eq!(
+            path_of("/images/mongodb/mongodb-atlas-local:8.0/json"),
+            "/images/mongodb/mongodb-atlas-local:8.0/json"
+        );
+        // The same hole, everywhere else a name is read from the path.
+        assert_eq!(
+            path_of("/v1.44/containers/db%3A5/json"),
+            "/containers/db:5/json"
+        );
+        assert_eq!(path_of("/volumes/data%2Fset"), "/volumes/data/set");
+        assert_eq!(path_of("/networks/seg%3Anet"), "/networks/seg:net");
+        // A `+` is a plus in a path, not the space it is in a query value.
+        assert_eq!(path_of("/images/a+b/json"), "/images/a+b/json");
+        // An invalid escape in a path is answered 400, as Go's server (so
+        // Docker) does: malformed_path_escapes_are_a_bad_request.
+    }
+
+    /// `attach` and `exec` start answer `101` only to a client that asked to
+    /// upgrade (the docker CLI). docker-java, so Testcontainers, does not, and
+    /// gets `200 OK` with the raw stream as the body, as from Docker.
+    #[test]
+    fn upgrades_only_when_asked() {
+        let reply = |headers: Vec<(String, String)>| {
+            let mut req = Request::internal("POST", "/exec/x/start", &[], Vec::new());
+            req.headers = headers;
+            let mut out = Vec::new();
+            raw_stream(&req, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let asked = reply(vec![("Upgrade".into(), "tcp".into()), ("Connection".into(), "Upgrade".into())]);
+        assert!(asked.starts_with("HTTP/1.1 101 "), "{asked}");
+        assert!(asked.contains("Upgrade: tcp\r\n"), "{asked}");
+        let other = reply(vec![("upgrade".into(), "h2c".into())]);
+        assert!(other.starts_with("HTTP/1.1 101 "), "{other}");
+        let plain = reply(Vec::new());
+        assert!(plain.starts_with("HTTP/1.1 200 OK\r\n"), "{plain}");
+        assert!(plain.contains("Content-Type: application/vnd.docker.raw-stream\r\n"), "{plain}");
+        assert!(!plain.contains("Upgrade"), "{plain}");
     }
 }

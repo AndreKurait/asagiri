@@ -4848,8 +4848,16 @@ pub fn handle(cmd: &str, name: String, value: &Value, cli: Cli, store: Store, em
                     .put(&mut ev);
                     send(ev.to_string());
                 }
-                // Removed: the page says so (the project may stay, as a file opened).
-                Ok(()) if what == "remove" => send(json!({"type": "composeaction", "name": name, "removed": true}).to_string()),
+                // Removed: its containers and network are gone, and so is its
+                // place in the list, also when it came from a file opened
+                // here. The compose file stays where it is, and opening it
+                // again lists the project again.
+                Ok(()) if what == "remove" => {
+                    if let Err(e) = save_opened(store, |n, _| n != name, None) {
+                        send(own_event(json!({"type": "composeopened"}), e.to_string()));
+                    }
+                    send(json!({"type": "composeaction", "name": name, "removed": true}).to_string())
+                }
                 // Done: the page's button stops rolling.
                 Ok(()) => send(json!({"type": "composeaction", "name": name, "done": true}).to_string()),
             }
@@ -7140,7 +7148,7 @@ mod tests {
     }
 
     #[test]
-    fn an_env_file_label_kiri_wont_read_is_said_and_refused() {
+    fn an_env_file_label_asagiri_wont_read_is_said_and_refused() {
         let d = tdir("envlabel");
         let f = d.join("compose.yaml");
         std::fs::write(&f, "services: {}\n").unwrap();
@@ -7166,7 +7174,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_pipe_for_an_env_file_never_holds_kiri() {
+    fn a_pipe_for_an_env_file_never_holds_asagiri() {
         let d = tdir("fifo");
         let f = d.join("compose.yaml");
         std::fs::write(&f, "services: {}\n").unwrap();
@@ -7436,7 +7444,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_kiri_cant_check_lists_the_services_compose_has_now() {
+    fn a_file_asagiri_cant_check_lists_the_services_compose_has_now() {
         let d = tdir("stale");
         std::fs::write(d.join("app.env"), "A=1\n").unwrap();
         std::fs::write(d.join(".env"), "APP_SECRETS=app.env\n").unwrap();
@@ -7905,7 +7913,7 @@ mod tests {
     }
 
     #[test]
-    fn a_service_kiri_cant_read_keeps_what_its_file_says_plainly() {
+    fn a_service_asagiri_cant_read_keeps_what_its_file_says_plainly() {
         let text = "name: p\nservices:\n  web:\n    image: nginx:1.27 # the site\n    ports:\n      - \"8080:80\"\n      - 127.0.0.1:9000:9000/tcp\n      - 443\n    env_file: ${APP_SECRETS}\n  api:\n    image: reg/api:${TAG_SECRET}\n    ports:\n      - ${PORT}:80\n  db:\n    image: postgres:16\nvolumes:\n  data:\n";
         let d = text_details(text);
         assert_eq!(d["web"], (Some("nginx:1.27".to_owned()), vec!["8080:80".to_owned(), "9000:9000".to_owned(), "443".to_owned()]));
@@ -7985,7 +7993,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_kiri_can_only_check_with_secrets_hidden_keeps_its_own_name() {
+    fn a_file_asagiri_can_only_check_with_secrets_hidden_keeps_its_own_name() {
         let vars = vec![("STAGE".to_owned(), "dev".to_owned()), ("DB_PASSWORD".to_owned(), "pw-x-77".to_owned())];
         assert_eq!(written_name("name: shop\n", &vars).as_deref(), Some("shop"));
         assert_eq!(written_name("name: shop-${STAGE}\n", &vars).as_deref(), Some("shop-dev"));
@@ -8072,7 +8080,7 @@ mod tests {
     }
 
     #[test]
-    fn an_included_secret_never_shows_past_what_kiri_reads_of_includes() {
+    fn an_included_secret_never_shows_past_what_asagiri_reads_of_includes() {
         // A chain 5 and 6 deep, the secret at its end.
         for depth in [5usize, 6] {
             let (shown, real) = inc_window(&format!("il-depth{depth}"), "include:\n  - ./l1/compose.yaml\nservices:\n  x:\n    image: alpine\n", &|d: &Path| {
@@ -8428,6 +8436,46 @@ mod tests {
         }
         assert_eq!(seen.len(), 3, "a fresh one each call: {got}");
     }
+    /// Remove project takes a project opened from its file off the list too:
+    /// its containers go, and so does its row. The file itself isn't touched.
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_project_opened_from_its_file_takes_it_off_the_list() {
+        static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        fn dir() -> PathBuf {
+            std::env::temp_dir().join(format!("asagiri-rm-opened-{}", std::process::id()))
+        }
+        fn store() -> Option<PathBuf> {
+            Some(dir().join("compose.json"))
+        }
+        fn passes() -> io::Result<Command> {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 0", "sh"]);
+            Ok(c)
+        }
+        fn emit(s: String) {
+            SAID.lock().unwrap().push(s)
+        }
+        std::fs::create_dir_all(dir()).unwrap();
+        let file = dir().join("compose.yaml");
+        std::fs::write(&file, "services:\n  web:\n    image: alpine\n").unwrap();
+        save_opened(store, |_, _| true, Some(("shop", file.to_str().unwrap()))).unwrap();
+        assert_eq!(opened(store).len(), 1, "listed once opened");
+        handle("composeaction", "shop".into(), &json!({"action": "remove"}), passes, store, emit);
+        // handle() answers from a thread of its own: the list comes last.
+        for _ in 0..400 {
+            if SAID.lock().unwrap().iter().any(|s| s.contains("composeprojects")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let said = SAID.lock().unwrap().clone();
+        assert!(said.iter().any(|s| s.contains("\"removed\":true")), "said removed: {said:?}");
+        assert!(said.iter().any(|s| s.contains("composeprojects")), "and the list again: {said:?}");
+        assert!(opened(store).is_empty(), "off the list");
+        assert!(file.exists(), "the compose file stays");
+        let _ = std::fs::remove_dir_all(dir());
+    }
     /// The include forms Asagiri's own reader may not follow, each top file
     /// with the included project's secret in `sub/.env` (or its env file).
     fn include_forms() -> Vec<(&'static str, String)> {
@@ -8501,7 +8549,7 @@ mod tests {
     }
 
     #[test]
-    fn no_word_of_compose_passes_on_when_kiri_cant_list_the_variables() {
+    fn no_word_of_compose_passes_on_when_asagiri_cant_list_the_variables() {
         let base = |d: &Path| std::fs::write(d.join("sub/base.yaml"), "services:\n  base:\n    image: alpine\n").unwrap();
         type Case<'a> = (&'a str, &'a str, &'a dyn Fn(&Path));
         let cases: [Case; 5] = [
@@ -8704,7 +8752,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_kiri_wont_take_says_it_uses_the_folders() {
+    fn a_name_asagiri_wont_take_says_it_uses_the_folders() {
         let d = tdir("m-pname-env");
         let dir = d.to_string_lossy().into_owned();
         let name = folder_name(&d);

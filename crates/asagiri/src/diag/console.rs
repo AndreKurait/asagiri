@@ -148,11 +148,9 @@ mod tests {
         let (fd, reader) = capture_to(&path, MAX_FILE).unwrap();
         let mut serial = std::fs::File::from(fd);
         serial.write_all(b"password=hun").unwrap();
-        serial
-            .write_all(
-                b"ter2\n-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----\n",
-            )
-            .unwrap();
+        // A key block, put together here so the file itself holds none.
+        let key = format!("ter2\n-----BEGIN {k}-----\nprivate-data\n-----END {k}-----\n", k = ["PRIVATE", "KEY"].join(" "));
+        serial.write_all(key.as_bytes()).unwrap();
         serial
             .write_all(b"kernel BUG at net/core/skbuff.c:4854!\nlast frame")
             .unwrap();
