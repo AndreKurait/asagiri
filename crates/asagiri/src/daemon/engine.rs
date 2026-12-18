@@ -3806,7 +3806,6 @@ impl Engine {
             // may be never: a stop or kill must not wait behind it for the
             // container's lock. The process is there to signal now, and its
             // exit ends this hand-over (its window closes) and the loop.
-            drop(starting.take());
             let _ = vm.input(&id, &early);
         }
         self.health_start(&id);
