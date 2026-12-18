@@ -182,6 +182,8 @@ struct HostApplied {
     rlimits: Vec<(u32, u64, u64)>,
     groups: Vec<String>,
     nodes: Vec<super::hostopts::Node>,
+    masked: Option<Vec<CString>>,
+    readonly: Option<Vec<CString>>,
 }
 
 /// Docker's default capability set as a mask.
@@ -334,18 +336,30 @@ pub fn spawn(spec: &RunSpec<'_>, paths: &Paths, roots: &super::roots::Roots, net
     if let Some(profile) = &host.seccomp {
         prepared.use_profile(profile).map_err(cleanup)?;
     }
-    prepared.host = HostApplied { rlimits: host.rlimits.clone(), groups: host.groups.clone(), nodes };
+    let (masked, readonly) = (host.masked.take(), host.readonly.take());
+    prepared.host = HostApplied { rlimits: host.rlimits.clone(), groups: host.groups.clone(), nodes, masked, readonly };
     // Small, short-lived files: kept in memory (/run is tmpfs), not on the data disk.
     let etc_dir = PathBuf::from("/run/asagiri").join(spec.id);
     let embedded_dns = embedded_dns(spec, net.upstream_dns, net.dns.relay);
-    let nameserver = embedded_dns.then(|| embedded_address(spec));
+    let nameserver = embedded_dns.then(|| embedded_address(spec)).or_else(|| host_network_resolver(spec, net.bridges, net.dns));
     prepared.etc_files = write_etc_files(spec, &etc_dir, net.upstream_dns, nameserver).map_err(cleanup)?;
     prepared.mounts = parse_mounts(spec.mounts).map_err(cleanup)?;
     // A network namespace of its own gets Docker's two defaults: any port
     // and ping without root. Host networking, and `--network container:`
     // (that container already has them), keep what they have.
     if spec.flags & run_flags::NET_HOST == 0 && prepared.net_join.is_none() {
+        let had_ping = host.sysctls.iter().any(|s| s.path == "net/ipv4/ping_group_range");
         super::hostopts::add_net_defaults(&mut host.sysctls);
+        if !had_ping
+            && let Ok(map) = fs::read_to_string("/proc/self/gid_map")
+        {
+            let max = ping_group_max(&map);
+            if max < DEFAULT_PING_MAX
+                && let Some(s) = host.sysctls.iter_mut().find(|s| s.path == "net/ipv4/ping_group_range")
+            {
+                s.value = format!("0 {max}");
+            }
+        }
     }
     let bridged = !spec.net.bridge.is_empty() && spec.flags & (run_flags::NET_HOST | run_flags::NET_NONE) == 0 && prepared.net_join.is_none();
     let mut go = None;
@@ -386,10 +400,12 @@ pub fn spawn(spec: &RunSpec<'_>, paths: &Paths, roots: &super::roots::Roots, net
         // setns for PID changes only the namespace of future children.
         sys::setns(ns.as_raw_fd(), libc::CLONE_NEWPID).map_err(cleanup)?;
     }
+    // Worked out here, so the child's first step allocates nothing.
+    let close_first = sys::close_ranges(&child_fds(&prepared, &child_io, root_ready_child.as_raw_fd()));
     // SAFETY: the agent is single-threaded, as clone3 without CLONE_VM needs.
     let cloned = unsafe { sys::clone3(&args) };
     if let Ok(0) = cloned {
-        container_child(&prepared, &rootfs_c, &child_io, root_ready_child.as_raw_fd());
+        container_child(&prepared, &rootfs_c, &child_io, root_ready_child.as_raw_fd(), &close_first);
     }
     if let Some(ns) = restore {
         if let Err(e) = sys::setns(ns.as_raw_fd(), libc::CLONE_NEWPID) {
@@ -424,6 +440,9 @@ pub fn spawn(spec: &RunSpec<'_>, paths: &Paths, roots: &super::roots::Roots, net
     let mut veths = Vec::new();
     let mut dns_entries = Vec::new();
     let started: io::Result<Process> = (|| {
+        // The resolver resolv.conf names once the agent has tried to listen
+        // for it (`settle_resolver`).
+        let mut resolver = nameserver;
         let mut macvlans = Unplug(Vec::new());
         let mut ways_out = Vec::new();
         // Not bridged, but with sysctls to write: no network to wait for.
@@ -456,26 +475,53 @@ pub fn spawn(spec: &RunSpec<'_>, paths: &Paths, roots: &super::roots::Roots, net
                 // An IPv6-only network's bridge has no IPv4 address to serve on,
                 // and its containers no A records. A macvlan or ipvlan network
                 // has no gateway to serve on: its containers ask 127.0.0.11.
+                // A gateway that won't take the listener doesn't stop the start
+                // (dns.rs `serve_or_warn`, Kiri-477).
+                let gateway = (!plug.no_ipv4 && !plug.own_link() && net.dns.serve_or_warn(spec.net.bridge, spec.net.gateway)).then_some(spec.net.gateway);
                 if !plug.no_ipv4 {
-                    if !plug.own_link() {
-                        net.dns.serve(spec.net.bridge, spec.net.gateway).map_err(|e| kill_child(io::Error::new(e.kind(), format!("dns: {e}"))))?;
-                    }
                     net.dns.register(spec.net.bridge, spec.net.dns_names.iter(), spec.net.ip);
                 }
-                // 127.0.0.11 in the container, when its resolv.conf names it. Not
-                // when it names the gateway (the default bridge in the VM): the
-                // listener would only hold port 53, and a DNS server in the
-                // container could not bind it.
-                if nameserver == Some(super::dns::EMBEDDED) {
+                // 127.0.0.11 in the container, when it is the resolver. Not when
+                // the gateway is (the default bridge in the VM, or on a host
+                // whose resolver is one of its own addresses): the listener would
+                // only hold port 53, and a DNS server in the container could not
+                // bind it.
+                let wanted = nameserver.unwrap_or(super::dns::EMBEDDED);
+                let (settled, in_err) = settle_resolver(wanted, gateway, || {
                     // `pid` is this new child's, so a server already kept under
                     // it belonged to a process that exited and was reaped, still
                     // waiting for its output to be read (see `admit`): it must
                     // not stand in for this container's own.
                     net.dns.drop_container(pid);
-                    std::fs::File::open(format!("/proc/{pid}/ns/net"))
-                        .and_then(|ns| net.dns.serve_in(&ns, pid, spec.net.ip, spec.net.bridge))
-                        .map_err(|e| kill_child(io::Error::new(e.kind(), format!("dns: {e}"))))?;
+                    std::fs::File::open(format!("/proc/{pid}/ns/net")).and_then(|ns| {
+                        net.dns.serve_in(&ns, pid, spec.net.ip, spec.net.bridge)?;
+                        // User networks a default-bridge container was connected
+                        // to before it started (`dnsbridge`, Kiri-507): their
+                        // names answer from its first lookup. `extra_networks`
+                        // below adds the same bridges; `serve_in` keeps one.
+                        for b in net_opts::values(spec.net.opts, net_opts::DNS_BRIDGE) {
+                            net.dns.serve_in(&ns, pid, spec.net.ip, b)?;
+                        }
+                        Ok(())
+                    })
+                });
+                if let Some(e) = in_err {
+                    net.dns.drop_container(pid);
+                    match settled {
+                        Some(at) => eprintln!("asagiri-init: dns: {}: no resolver in its own network ({e}); it asks Asagiri's at the gateway, {}", spec.id, net::ip_str(at)),
+                        None => eprintln!(
+                            "asagiri-init: dns: {}: no resolver of Asagiri's could listen for it ({e}); it asks the host's resolvers directly, so names of other containers on its network will not resolve",
+                            spec.id
+                        ),
+                    }
                 }
+                // Not what resolv.conf was written with: written again, in place
+                // (the child hasn't run anything yet, and binds this inode).
+                if settled != nameserver {
+                    fs::write(etc_dir.join("resolv.conf"), resolv_conf(spec, net.upstream_dns, settled))
+                        .map_err(|e| kill_child(io::Error::new(e.kind(), format!("dns: resolv.conf: {e}"))))?;
+                }
+                resolver = settled;
                 if let Some(v) = v6 {
                     net.dns.register6(spec.net.bridge, spec.net.dns_names.iter(), spec.net.ip, v.ip);
                 }
@@ -496,8 +542,10 @@ pub fn spawn(spec: &RunSpec<'_>, paths: &Paths, roots: &super::roots::Roots, net
                     Some(link) => macvlans.0.push(link),
                     None => veths.push(host_if),
                 }
+                // As on its first network: a gateway that won't take the
+                // listener doesn't stop the start; 127.0.0.11 answers there.
                 if !plug.no_ipv4 && !plug.own_link() {
-                    net.dns.serve(endpoint.bridge, endpoint.gateway).map_err(kill_child)?;
+                    net.dns.serve_or_warn(endpoint.bridge, endpoint.gateway);
                 }
                 std::fs::File::open(format!("/proc/{pid}/ns/net"))
                     .and_then(|ns| net.dns.serve_in(&ns, pid, spec.net.ip, endpoint.bridge))
@@ -535,7 +583,7 @@ pub fn spawn(spec: &RunSpec<'_>, paths: &Paths, roots: &super::roots::Roots, net
             stdin,
             tty: prepared.tty,
             dns_entries: std::mem::take(&mut dns_entries),
-            late_dns: bridged.then(|| late_dns(spec, &etc_dir, net.upstream_dns, nameserver)).flatten(),
+            late_dns: bridged.then(|| late_dns(spec, &etc_dir, net.upstream_dns, resolver)).flatten(),
             veths: std::mem::take(&mut veths),
             ways_out,
             macvlans: std::mem::take(&mut macvlans.0),
@@ -645,7 +693,7 @@ pub fn exec(spec: &ExecSpec<'_>, target_pid: libc::pid_t, paths: &Paths) -> io::
     if let Some(profile) = &host.seccomp {
         prepared.use_profile(profile)?;
     }
-    prepared.host = HostApplied { rlimits: host.rlimits, groups: host.groups, nodes: Vec::new() };
+    prepared.host = HostApplied { rlimits: host.rlimits, groups: host.groups, ..Default::default() };
     let (parent_io, child_io) = stdio(&prepared)?;
     let args = CloneArgs {
         flags: CLONE_INTO_CGROUP,
@@ -667,7 +715,7 @@ pub fn exec(spec: &ExecSpec<'_>, target_pid: libc::pid_t, paths: &Paths) -> io::
     let init_cgroup;
     if cloned.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::ResourceBusy) {
         let rel = fs::read_to_string(format!("/proc/{target_pid}/cgroup")).unwrap_or_default();
-        let rel = rel.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("").trim_start_matches('/').to_owned();
+        let rel = rel.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("").trim().trim_start_matches('/').to_owned();
         init_cgroup = fs::File::open(std::path::Path::new("/sys/fs/cgroup").join(&rel));
         match &init_cgroup {
             Ok(fd) => {
@@ -683,7 +731,14 @@ pub fn exec(spec: &ExecSpec<'_>, target_pid: libc::pid_t, paths: &Paths) -> io::
     }
     let restored = sys::setns(own_pid_ns.as_raw_fd(), libc::CLONE_NEWPID);
     let pid = cloned?;
-    restored?;
+    if let Err(e) = restored {
+        // SAFETY: killing and reaping the child we just cloned.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        return Err(e);
+    }
     drop(cgroup_fd);
     let (stdin, stdout, stderr) = finish_stdio(parent_io, child_io).map_err(|e| {
         // SAFETY: killing the child we just cloned.
@@ -1112,9 +1167,12 @@ fn write_etc_files(spec: &RunSpec<'_>, base: &std::path::Path, upstream: &[[u8; 
     // On a Linux host there is no loopback redirect; host.docker.internal
     // points at the bridge gateway, like Docker's host-gateway, so it reaches
     // host services on 0.0.0.0 but not ones bound only to 127.0.0.1.
+    // A host-network container is on the host already, loopback included,
+    // so there the name is the loopback address.
     let host_addr = net::ip_str(net::HOST_ADDR);
-    let gateway = net::ip_str(spec.net.gateway);
-    let map_host = super::transport::is_host_process() && spec.net.gateway != [0; 4];
+    let host_net = spec.flags & run_flags::NET_HOST != 0;
+    let gateway = if host_net { "127.0.0.1".to_owned() } else { net::ip_str(spec.net.gateway) };
+    let map_host = super::transport::is_host_process() && (host_net || spec.net.gateway != [0; 4]);
     for line in spec.net.extra_hosts.iter() {
         if map_host {
             hosts.push_str(&line.replace(&host_addr, &gateway));
@@ -1138,20 +1196,77 @@ fn write_etc_files(spec: &RunSpec<'_>, base: &std::path::Path, upstream: &[[u8; 
 /// at 127.0.0.11 is the only nameserver, as with Docker (it forwards to
 /// `--dns` servers); elsewhere `--dns` servers replace the VM's.
 /// `--dns-search` and `--dns-option` apply either way.
-/// Whether the container's DNS goes to the agent's resolver (127.0.0.11):
+/// Whether the container's DNS goes to the agent's resolver (see embedded_address):
 /// on a user network, as Docker's embedded DNS; and on the default bridge
 /// when the host's resolver is one of its own addresses (net::local_resolver)
 /// or, in the VM (`relay`), so that lookups the Mac's gateway resolver fails
 /// can go through the host (dns.rs), unless the container names its own
 /// servers (`--dns`).
 fn embedded_dns(spec: &RunSpec<'_>, upstream: &[[u8; 4]], relay: bool) -> bool {
+    embedded_dns_if(spec, || relay || net::local_resolver(upstream))
+}
+
+/// In the VM, a `--network host` container's resolver: the agent's on the
+/// default bridge's gateway, which is one of the VM's own addresses, so the
+/// container reaches it. As the default bridge's containers do, its
+/// lookups then go through the Mac when the Mac's resolver for the VM
+/// network doesn't answer (dns.rs), where asking that resolver directly
+/// would just fail. Not on a Linux host (the container has the host's own
+/// resolv.conf), nor with `--dns`. On a fresh VM before any bridged
+/// container has started, `asagiri0` is brought up on demand with the default
+/// bridge's gateway and prefix. None, the VM's upstream as before, when
+/// the bridge can't be brought up or the agent can't listen there.
+fn host_network_resolver(spec: &RunSpec<'_>, bridges: &mut net::Bridges, dns: &mut super::dns::Dns) -> Option<[u8; 4]> {
+    if !host_network_uses_agent(spec, dns.relay) {
+        return None;
+    }
+    let gateway = match net::bridge_ipv4(DEFAULT_BRIDGE) {
+        Some(gw) => gw,
+        None => {
+            let (gw, prefix) = host_bridge_addr(spec);
+            if let Err(e) = bridges.ensure(DEFAULT_BRIDGE, Some(gw), prefix, None) {
+                eprintln!("asagiri-init: dns: cannot bring up {DEFAULT_BRIDGE} for host-network DNS: {e}");
+                return None;
+            }
+            gw
+        }
+    };
+    dns.serve_or_warn(DEFAULT_BRIDGE, gateway).then_some(gateway)
+}
+
+/// The default bridge, where the agent's resolver answers on the gateway.
+const DEFAULT_BRIDGE: &str = "asagiri0";
+const DEFAULT_BRIDGE_GATEWAY: [u8; 4] = [172, 17, 0, 1];
+const DEFAULT_BRIDGE_PREFIX: u8 = 16;
+
+/// Gateway and prefix for bringing up `DEFAULT_BRIDGE` when a `--network host`
+/// container starts before any bridged one: what the daemon sent on `spec.net`
+/// when present, falling back to Docker's default 172.17.0.1/16.
+fn host_bridge_addr(spec: &RunSpec<'_>) -> ([u8; 4], u8) {
+    if spec.net.gateway == [0; 4] {
+        (DEFAULT_BRIDGE_GATEWAY, DEFAULT_BRIDGE_PREFIX)
+    } else {
+        let prefix = if spec.net.prefix == 0 { DEFAULT_BRIDGE_PREFIX } else { spec.net.prefix };
+        (spec.net.gateway, prefix)
+    }
+}
+
+/// Whether a container's lookups go to the agent's resolver on the default
+/// bridge because it shares the VM's own network (see `host_network_resolver`).
+fn host_network_uses_agent(spec: &RunSpec<'_>, relay: bool) -> bool {
+    relay && spec.flags & run_flags::NET_HOST != 0 && net_opts::values(spec.net.opts, net_opts::NAMESERVER).next().is_none()
+}
+
+/// `embedded_dns`, with `through_agent` saying whether the default bridge's
+/// lookups go through the agent (asked only when it matters).
+fn embedded_dns_if(spec: &RunSpec<'_>, through_agent: impl FnOnce() -> bool) -> bool {
     if spec.flags & run_flags::DNS_GATEWAY != 0 || !spec.extra_networks.is_empty() {
         return true;
     }
     let bridged = !spec.net.bridge.is_empty()
         && spec.flags & (run_flags::NET_HOST | run_flags::NET_NONE) == 0
         && net_opts::values(spec.net.opts, net_opts::NETNS).next().is_none();
-    bridged && net_opts::values(spec.net.opts, net_opts::NAMESERVER).next().is_none() && (relay || net::local_resolver(upstream))
+    bridged && net_opts::values(spec.net.opts, net_opts::NAMESERVER).next().is_none() && through_agent()
 }
 
 /// The address a container that uses the agent's resolver names in its
@@ -1215,6 +1330,33 @@ fn late_dns(spec: &RunSpec<'_>, etc_dir: &std::path::Path, upstream: &[[u8; 4]],
     })
 }
 
+/// Where a container that uses the agent's resolver sends its lookups,
+/// once the agent has tried to listen for it: `wanted` (embedded_address),
+/// unless that listener could not be made. `gateway` is the bridge's
+/// gateway when the agent listens there; `serve_in` makes the listener at
+/// 127.0.0.11 in the container's own network, and is called only when
+/// that is the one needed.
+///
+/// - The default bridge names the gateway. When the gateway refused (WSL 2
+///   under Consomme, Kiri-477), 127.0.0.11 in the container instead, as that
+///   bridge had on such a host before the gateway was named (Kiri-624): binds
+///   in a container's own namespace are not refused there.
+/// - A user network names 127.0.0.11, and a refused gateway changes
+///   nothing: its names answer there.
+/// - When 127.0.0.11 can't be made either: the gateway if the agent listens
+///   there, else None, the host's resolvers as on a plain Linux host, so
+///   the container still starts (names of other containers then don't
+///   resolve). Also the error, for the log.
+fn settle_resolver(wanted: [u8; 4], gateway: Option<[u8; 4]>, serve_in: impl FnOnce() -> io::Result<()>) -> (Option<[u8; 4]>, Option<io::Error>) {
+    if wanted != super::dns::EMBEDDED && gateway == Some(wanted) {
+        return (Some(wanted), None);
+    }
+    match serve_in() {
+        Ok(()) => (Some(super::dns::EMBEDDED), None),
+        Err(e) => (gateway, Some(e)),
+    }
+}
+
 fn resolv_conf(spec: &RunSpec<'_>, upstream: &[[u8; 4]], embedded: Option<[u8; 4]>) -> String {
     let mut resolv = String::new();
     let mut servers = net_opts::values(spec.net.opts, net_opts::NAMESERVER).peekable();
@@ -1245,7 +1387,7 @@ fn resolv_conf(spec: &RunSpec<'_>, upstream: &[[u8; 4]], embedded: Option<[u8; 4
 }
 
 /// One mount, resolved before clone.
-struct Mount {
+pub(super) struct Mount {
     /// A guest path, or None for a tmpfs.
     source: Option<CString>,
     /// Relative to the container root (the child mounts before pivot_root).
@@ -1266,7 +1408,7 @@ struct Mount {
 /// flags (`noexec`, `exec`, `nosuid`, …; later ones win). A volume with
 /// driver options adds `\ttype\tdevice\tflags(hex)\tdata`, and is mounted
 /// at its source first.
-fn parse_mounts(list: StrList<'_>) -> io::Result<Vec<Mount>> {
+pub(super) fn parse_mounts(list: StrList<'_>) -> io::Result<Vec<Mount>> {
     let mut out = Vec::with_capacity(list.len());
     for m in list.iter() {
         let bad = || io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount {m:?}"));
@@ -1296,7 +1438,9 @@ fn parse_mounts(list: StrList<'_>) -> io::Result<Vec<Mount>> {
         }
         // Keep translating the conventional socket path on every mount,
         // including containers created before an agent restart or upgrade.
-        let ssh_agent = (src == super::relay::SSH_AGENT_SOCK)
+        // Upstream's Linux-host name for it (Kiri-420) is accepted as well,
+        // as an addition: Docker Desktop's path keeps working everywhere.
+        let ssh_agent = (src == super::relay::SSH_AGENT_SOCK || src == super::relay::HOST_SSH_AGENT_SOCK)
             .then(|| super::relay::ssh_agent_path(super::transport::host_dir().map(PathBuf::as_path)));
         let source_path = ssh_agent.as_deref().unwrap_or_else(|| Path::new(src));
         // A missing source becomes a directory, as Docker does; one that is
@@ -1349,7 +1493,7 @@ fn depth(target: &CStr) -> usize {
 
 /// A tmpfs's mount flags from its flag words, in order, so `exec` after
 /// Docker's default `noexec` wins.
-fn tmpfs_flags(words: &[&str]) -> libc::c_ulong {
+pub(super) fn tmpfs_flags(words: &[&str]) -> libc::c_ulong {
     let mut f = 0;
     for w in words {
         match *w {
@@ -1373,7 +1517,7 @@ fn tmpfs_flags(words: &[&str]) -> libc::c_ulong {
 /// pivot_root), creating the target as a directory or an empty file. The
 /// target is looked up inside `root`, so an image's symlink cannot point
 /// the mount, the copy-up or the new directory outside the container.
-fn apply_mount(root: BorrowedFd<'_>, image: Option<BorrowedFd<'_>>, m: &Mount) -> io::Result<()> {
+pub(super) fn apply_mount(root: BorrowedFd<'_>, image: Option<BorrowedFd<'_>>, m: &Mount) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let t = Path::new(std::ffi::OsStr::from_bytes(m.target.to_bytes()));
     if let Some(opts) = &m.tmpfs_opts {
@@ -1465,7 +1609,7 @@ mod volume_mount_tests;
 /// root) without the mounts on it: the image as it is under any bind.
 /// None where the kernel has no open_tree (before Linux 5.2); volumes are
 /// then filled from what the path shows, as before.
-fn image_tree() -> Option<OwnedFd> {
+pub(super) fn image_tree() -> Option<OwnedFd> {
     const OPEN_TREE_CLONE: libc::c_uint = 1;
     // SAFETY: a valid NUL-terminated path; the result is a new descriptor or -1.
     let fd = unsafe { libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, c".".as_ptr(), OPEN_TREE_CLONE | libc::O_CLOEXEC as libc::c_uint) };
@@ -1642,8 +1786,12 @@ fn make_marker(root: BorrowedFd<'_>) -> io::Result<()> {
     // SAFETY: valid directory fd and NUL-terminated name.
     let fd = unsafe { libc::openat(root.as_raw_fd(), MARKER.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o755) };
     if fd >= 0 {
-        // SAFETY: the descriptor opened just above, owned by nothing else.
-        unsafe { libc::close(fd) };
+        // SAFETY: the descriptor opened just above, owned by nothing else;
+        // openat applies the process's umask, so set 0755 explicitly.
+        unsafe {
+            libc::fchmod(fd, 0o755);
+            libc::close(fd);
+        }
         return Ok(());
     }
     match io::Error::last_os_error() {
@@ -1711,7 +1859,7 @@ fn child_fds(p: &Prepared, io: &ChildStdio, root_ready: RawFd) -> Vec<RawFd> {
         shm_size: _,
         init: _,
         // Paths, numbers and names only.
-        host: HostApplied { rlimits: _, groups: _, nodes: _ },
+        host: HostApplied { rlimits: _, groups: _, nodes: _, masked: _, readonly: _ },
     } = p;
     let mut fds = match io {
         ChildStdio::Tty { sock } => vec![sock.as_raw_fd()],
@@ -1729,14 +1877,20 @@ fn child_fds(p: &Prepared, io: &ChildStdio, root_ready: RawFd) -> Vec<RawFd> {
 
 /// Runs in the cloned child: PID 1 for a private PID namespace, otherwise
 /// an ordinary host PID. Its mount namespace and cgroup stay private.
-/// Never returns: it execs or exits 127 with a message.
-fn container_child(p: &Prepared, rootfs: &CStr, io: &ChildStdio, root_ready: RawFd) -> ! {
+/// Never returns: it execs or exits 127 with a message. `close_first`: the
+/// inherited descriptors it closes before anything else, worked out before
+/// the clone (see `child_fds`).
+fn container_child(p: &Prepared, rootfs: &CStr, io: &ChildStdio, root_ready: RawFd, close_first: &[(libc::c_uint, libc::c_uint)]) -> ! {
     // First of all: the clone gave this child a copy of every descriptor
     // the agent had open. Held here, a network's DNS socket keeps its
     // address bound after the network is removed (created again, it cannot
     // bind it), and other containers' stdin and relayed connections never
-    // see their end. Only what this child uses is kept.
-    sys::close_now(&sys::close_ranges(&child_fds(p, io, root_ready)));
+    // see their end; nor does the daemon see the end of its connection to
+    // an agent that is gone, and the agent's lock on the data directory
+    // stays taken, so no agent can start after it. Only what this child
+    // uses is kept, before it does anything else (the ranges were worked
+    // out before the clone): a child that hangs later holds none of them.
+    sys::close_now(close_first);
     let startup = super::startup::Child::new(Some(root_ready));
     let err = report_fd(io);
     let fail = |what: &str, e: io::Error| -> ! {
@@ -1755,7 +1909,12 @@ fn container_child(p: &Prepared, rootfs: &CStr, io: &ChildStdio, root_ready: Raw
     }
     let root = inroot::open_root(Path::new(".")).unwrap_or_else(|e| fail("enter rootfs", e));
     let root = root.as_fd();
-    mount_container_filesystems(p.privileged, p.shm_size).unwrap_or_else(|e| fail("mount", e));
+    mount_container_filesystems(p.privileged, p.shm_size, &p.host).unwrap_or_else(|e| fail("mount", e));
+    // Taken before user mounts can cover /dev, as the source for MaskedPaths.
+    let null = (!p.privileged)
+        .then(|| p.host.masked.as_ref().filter(|m| !m.is_empty()))
+        .flatten()
+        .map(|_| dev_null().unwrap_or_else(|e| fail("masked paths", e)));
     super::hostopts::make_nodes(root, &p.host.nodes).unwrap_or_else(|e| fail("devices", e));
     for (src, target) in &p.etc_files {
         bind_file(root, src, target).unwrap_or_else(|e| fail(&target.to_string_lossy(), e));
@@ -1784,6 +1943,10 @@ fn container_child(p: &Prepared, rootfs: &CStr, io: &ChildStdio, root_ready: Raw
         libc::umount2(c".".as_ptr(), libc::MNT_DETACH);
         libc::chdir(c"/".as_ptr());
     }
+    // The API's own ReadonlyPaths and MaskedPaths, after pivot_root as runc
+    // applies them.
+    api_paths(root, p.privileged, p.host.readonly.as_deref().unwrap_or_default(), p.host.masked.as_deref().unwrap_or_default(), null.as_ref())
+        .unwrap_or_else(|e| fail("masked paths", e));
     if p.readonly_rootfs {
         // Only the root itself: volumes, tmpfs and /dev stay as they are.
         sys::mount(c"none", c"/", c"none", libc::MS_REMOUNT | libc::MS_BIND | libc::MS_RDONLY, None).unwrap_or_else(|e| fail("read-only root", e));
@@ -1907,7 +2070,7 @@ fn finish_child(p: &Prepared, io: &ChildStdio, console: bool, startup: &super::s
 
     // While still root with every capability: raising a hard limit needs
     // CAP_SYS_RESOURCE.
-    super::hostopts::set_rlimits(&p.host.rlimits).unwrap_or_else(|e| fail("ulimits", e));
+    apply_rlimits(&p.host.rlimits).unwrap_or_else(|e| fail("ulimits", e));
 
     for cap in 0..=LAST_CAP {
         if !p.privileged && p.caps & (1 << cap) == 0 {
@@ -2023,7 +2186,7 @@ fn finish_child(p: &Prepared, io: &ChildStdio, console: bool, startup: &super::s
 /// /dev/pts, /dev/shm, /dev/mqueue and a read-only cgroup view. Relative
 /// paths: the current directory is the container root. A privileged
 /// container gets the VM's devices and writable /sys and cgroups instead.
-fn mount_container_filesystems(privileged: bool, shm_size: u64) -> io::Result<()> {
+fn mount_container_filesystems(privileged: bool, shm_size: u64, host: &HostApplied) -> io::Result<()> {
     let nosuid_nodev_noexec = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
     let ro = if privileged { 0 } else { libc::MS_RDONLY };
     for d in [c"proc", c"sys", c"dev"] {
@@ -2050,30 +2213,22 @@ fn mount_container_filesystems(privileged: bool, shm_size: u64) -> io::Result<()
     if privileged {
         copy_host_devices(Path::new("/dev"), Path::new("dev"))?;
     }
-    for (name, major, minor) in [
-        (c"dev/null", 1, 3),
-        (c"dev/zero", 1, 5),
-        (c"dev/full", 1, 7),
-        (c"dev/random", 1, 8),
-        (c"dev/urandom", 1, 9),
-        (c"dev/tty", 5, 0),
+    for (host, name, major, minor) in [
+        (c"/dev/null", c"dev/null", 1, 3),
+        (c"/dev/zero", c"dev/zero", 1, 5),
+        (c"/dev/full", c"dev/full", 1, 7),
+        (c"/dev/random", c"dev/random", 1, 8),
+        (c"/dev/urandom", c"dev/urandom", 1, 9),
+        (c"/dev/tty", c"dev/tty", 5, 0),
     ] {
-        if privileged {
+        if privileged && is_char_dev(name) {
             // Copied from the host already.
             continue;
         }
-        sys::mknod(name, libc::S_IFCHR | 0o666, major, minor)?;
-        // mknod applies the umask; every user in the container needs these.
-        // SAFETY: valid NUL-terminated path.
-        unsafe { libc::chmod(name.as_ptr(), 0o666) };
+        make_or_bind_dev(host, name, major, minor)?;
     }
-    for (target, link) in [
-        (c"/proc/self/fd", c"dev/fd"),
-        (c"/proc/self/fd/0", c"dev/stdin"),
-        (c"/proc/self/fd/1", c"dev/stdout"),
-        (c"/proc/self/fd/2", c"dev/stderr"),
-        (c"pts/ptmx", c"dev/ptmx"),
-    ] {
+    // The host's /proc still, before the pivot.
+    for (target, link) in dev_links(Path::new("/proc/kcore").exists()) {
         // SAFETY: valid NUL-terminated strings; the host copy may have some.
         unsafe {
             libc::unlink(link.as_ptr());
@@ -2089,10 +2244,141 @@ fn mount_container_filesystems(privileged: bool, shm_size: u64) -> io::Result<()
     sys::mount(c"mqueue", c"dev/mqueue", c"mqueue", nosuid_nodev_noexec, None)?;
     sys::mkdir(c"sys/fs/cgroup", 0o755);
     sys::mount(c"cgroup2", c"sys/fs/cgroup", c"cgroup2", nosuid_nodev_noexec | ro, None)?;
-    if !privileged {
+    // An API list replaces Docker's default for that half (see `api_paths`).
+    if !privileged && host.readonly.is_none() {
         harden_proc()?;
     }
+    if !privileged && host.masked.is_none() {
+        mask_proc();
+    }
     Ok(())
+}
+
+/// The default `nofile` soft and hard limit the daemon sends when a run sets
+/// no `--ulimit nofile=...` of its own.
+const DEFAULT_NOFILE: u64 = 1_048_576;
+const DEFAULT_PING_MAX: u64 = 2_147_483_647;
+
+/// The highest group id in the `/proc/self/gid_map` extent that maps 0,
+/// clamped to `2147483647`. In the initial user namespace (`0 0 4294967295`)
+/// this is `2147483647`; in a user namespace (`0 0 65536`) the kernel refuses
+/// any upper bound that is not mapped (`EINVAL` on `ping_group_range`, Kiri-597).
+fn ping_group_max(gid_map: &str) -> u64 {
+    for line in gid_map.lines() {
+        let mut f = line.split_whitespace();
+        if let (Some("0"), Some(_outer), Some(count)) = (f.next(), f.next(), f.next())
+            && let Ok(n) = count.parse::<u64>()
+            && n > 0
+        {
+            return (n - 1).min(DEFAULT_PING_MAX);
+        }
+    }
+    DEFAULT_PING_MAX
+}
+
+/// Caps the default `nofile` limit (`1048576:1048576`) to `rlim_max` when the
+/// engine's own hard limit is lower (as in a user namespace or a nested
+/// container with a `524288` ceiling, where raising past it is refused). An
+/// explicit `--ulimit nofile=...` is left as given, so a lower value applies
+/// and one above `rlim_max` still fails with the kernel's error.
+fn cap_default_nofile(rlimits: &mut [(u32, u64, u64)], rlim_max: u64) -> bool {
+    let mut capped = false;
+    if rlim_max > 0 && rlim_max < DEFAULT_NOFILE {
+        for (res, soft, hard) in rlimits {
+            if *res == libc::RLIMIT_NOFILE as u32 && *soft == DEFAULT_NOFILE && *hard == DEFAULT_NOFILE {
+                *soft = rlim_max;
+                *hard = rlim_max;
+                capped = true;
+            }
+        }
+    }
+    capped
+}
+
+/// Applies resource limits, falling back to the engine's own hard `nofile`
+/// limit if the default `1048576` is refused with `EPERM` (Kiri-597).
+fn apply_rlimits(rlimits: &[(u32, u64, u64)]) -> io::Result<()> {
+    match super::hostopts::set_rlimits(rlimits) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) || e.kind() == io::ErrorKind::PermissionDenied => {
+            let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: valid writable rlimit struct.
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } != 0 {
+                return Err(e);
+            }
+            let mut capped = rlimits.to_vec();
+            if !cap_default_nofile(&mut capped, rl.rlim_max) {
+                return Err(e);
+            }
+            super::hostopts::set_rlimits(&capped)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `path` already exists as a character device node (never following a symlink).
+fn is_char_dev(path: &CStr) -> bool {
+    fstat_at(libc::AT_FDCWD, path, libc::AT_SYMLINK_NOFOLLOW)
+        .is_ok_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFCHR)
+}
+
+/// Creates a standard character device node at `target` on the container's
+/// fresh `/dev` tmpfs, or, when `mknod` is refused in a user namespace
+/// (`EPERM`), bind-mounts `host` onto a newly created empty file at `target`,
+/// as runc does (Kiri-597).
+fn make_or_bind_dev(host: &CStr, target: &CStr, major: u32, minor: u32) -> io::Result<()> {
+    match sys::mknod(target, libc::S_IFCHR | 0o666, major, minor) {
+        Ok(()) => {
+            // mknod applies the umask; every user in the container needs these.
+            // SAFETY: valid NUL-terminated path.
+            unsafe { libc::chmod(target.as_ptr(), 0o666) };
+            Ok(())
+        }
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) || e.kind() == io::ErrorKind::PermissionDenied => {
+            let (host_fd, target_fd) = prepare_dev_bind(host, target)?;
+            let src = CString::new(format!("/proc/self/fd/{}", host_fd.as_raw_fd())).expect("no NUL");
+            let dst = CString::new(format!("/proc/self/fd/{}", target_fd.as_raw_fd())).expect("no NUL");
+            sys::mount(&src, &dst, c"none", libc::MS_BIND, None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Verifies that `host` is a real character device (not a symlink or other
+/// file) and creates an empty regular mountpoint file at `target` without
+/// following symlinks or overwriting an existing entry.
+fn prepare_dev_bind(host: &CStr, target: &CStr) -> io::Result<(OwnedFd, OwnedFd)> {
+    let host_fd = open_at(libc::AT_FDCWD, host, libc::O_PATH | libc::O_NOFOLLOW)?;
+    let st = fstat_at(host_fd.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFCHR {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a character device", host.to_string_lossy()),
+        ));
+    }
+    let target_fd = open_at_mode(
+        libc::AT_FDCWD,
+        target,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+        0o666,
+    )?;
+    Ok((host_fd, target_fd))
+}
+
+/// The links runc makes in a container's /dev (relative to its root):
+/// /dev/core only when the host has /proc/kcore, as runc checks.
+fn dev_links(kcore: bool) -> Vec<(&'static CStr, &'static CStr)> {
+    let mut links = vec![
+        (c"/proc/self/fd", c"dev/fd"),
+        (c"/proc/self/fd/0", c"dev/stdin"),
+        (c"/proc/self/fd/1", c"dev/stdout"),
+        (c"/proc/self/fd/2", c"dev/stderr"),
+        (c"pts/ptmx", c"dev/ptmx"),
+    ];
+    if kcore {
+        links.push((c"/proc/kcore", c"dev/core"));
+    }
+    links
 }
 
 /// Recreates the host's character and block devices under `to` (the
@@ -2137,8 +2423,8 @@ fn copy_host_devices(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes the dangerous parts of /proc read-only or hides them, as Docker's
-/// default `readonlyPaths` and `maskedPaths` do. The container is real root
+/// Makes the dangerous parts of /proc read-only, as Docker's default
+/// `readonlyPaths` does. The container is real root
 /// (no user namespace), and these sysctls and files are not namespaced, so
 /// without this a container could set `kernel.core_pattern` or
 /// `kernel.modprobe` and run code on the host. Paths are relative to the
@@ -2156,6 +2442,11 @@ fn harden_proc() -> io::Result<()> {
             let _ = sys::remount(p, ro as libc::c_ulong);
         }
     }
+    Ok(())
+}
+
+/// Hides what Docker's default `maskedPaths` does, relative to the container root.
+fn mask_proc() {
     // Hide files that leak host memory or kernel addresses, by covering them
     // with /dev/null (already created above).
     for p in [c"proc/kcore", c"proc/keys", c"proc/latency_stats", c"proc/timer_list", c"proc/timer_stats", c"proc/sched_debug", c"proc/interrupts"] {
@@ -2165,7 +2456,133 @@ fn harden_proc() -> io::Result<()> {
     for p in [c"proc/scsi", c"proc/acpi", c"proc/asound", c"sys/firmware", c"sys/devices/virtual/powercap"] {
         let _ = sys::mount(c"tmpfs", p, c"tmpfs", (libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC) as libc::c_ulong, Some(c"size=0k"));
     }
+}
+
+/// Looks up an existing `path` inside `root` without creating anything,
+/// resolving symlinks and `..` against `root` so neither can leave it.
+/// Returns the descriptor and whether it is a directory, or `None` when a
+/// component is missing, a parent is not a directory, or the path resolves
+/// to `root` itself.
+fn lookup_existing(root: BorrowedFd<'_>, path: &Path) -> io::Result<Option<(OwnedFd, bool)>> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+
+    let parts = |p: &std::ffi::OsStr| -> VecDeque<OsString> {
+        Path::new(p)
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(n) => Some(n.to_owned()),
+                Component::ParentDir => Some(OsString::from("..")),
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => None,
+            })
+            .collect()
+    };
+    let root_st = fstat_at(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
+    let is_root = |st: &libc::stat| st.st_dev == root_st.st_dev && st.st_ino == root_st.st_ino;
+    let mut todo = parts(path.as_os_str());
+    let mut dirs: Vec<OwnedFd> = vec![root.try_clone_to_owned()?];
+    let mut links = 0u32;
+    while let Some(name) = todo.pop_front() {
+        if name == ".." {
+            if dirs.len() > 1 {
+                dirs.pop();
+            }
+            continue;
+        }
+        let is_last = todo.is_empty();
+        let dir = dirs.last().expect("root stays").as_raw_fd();
+        let c = CString::new(name.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+        let fd = match open_at(dir, &c, libc::O_PATH | libc::O_NOFOLLOW) {
+            Ok(fd) => fd,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let st = fstat_at(fd.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
+        match st.st_mode & libc::S_IFMT {
+            libc::S_IFLNK => {
+                links += 1;
+                if links > 40 {
+                    return Err(io::Error::from_raw_os_error(libc::ELOOP));
+                }
+                let target = read_link_at(fd.as_raw_fd(), c"")?;
+                let bytes = target.as_bytes();
+                if bytes.first() == Some(&b'/') {
+                    dirs.truncate(1);
+                }
+                for comp in parts(std::ffi::OsStr::from_bytes(bytes)).into_iter().rev() {
+                    todo.push_front(comp);
+                }
+            }
+            libc::S_IFDIR if !is_last => dirs.push(fd),
+            libc::S_IFDIR => return Ok((!is_root(&st)).then_some((fd, true))),
+            _ if is_last => return Ok(Some((fd, false))),
+            _ => return Ok(None),
+        }
+    }
+    let fd = dirs.pop().expect("root stays");
+    let st = fstat_at(fd.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
+    Ok((!is_root(&st)).then_some((fd, true)))
+}
+
+/// The API's own `ReadonlyPaths` and `MaskedPaths`, applied after pivot_root as runc does.
+fn api_paths(root: BorrowedFd<'_>, privileged: bool, readonly: &[CString], masked: &[CString], null: Option<&OwnedFd>) -> io::Result<()> {
+    if privileged {
+        return Ok(());
+    }
+    let proc_fd = |fd: &OwnedFd| CString::new(format!("/proc/self/fd/{}", fd.as_raw_fd())).expect("no NUL");
+    for p in readonly {
+        let path = Path::new(std::ffi::OsStr::from_bytes(p.as_bytes()));
+        let Some((fd, _)) = lookup_existing(root, path)? else { continue };
+        let target = proc_fd(&fd);
+        sys::mount(&target, &target, c"none", libc::MS_BIND | libc::MS_REC, None)?;
+        // The first descriptor is under the new bind mount; look again to
+        // reach the mount itself, and keep its nosuid, nodev and noexec flags.
+        let Some((fd, _)) = lookup_existing(root, path)? else { continue };
+        let target = proc_fd(&fd);
+        // SAFETY: statvfs is plain data; all-zero is a valid value.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: valid NUL-terminated path and a writable struct.
+        if unsafe { libc::statvfs(target.as_ptr(), &mut st) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let keep = st.f_flag & (libc::ST_NOSUID | libc::ST_NODEV | libc::ST_NOEXEC);
+        sys::remount(&target, (libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY) as libc::c_ulong | keep)?;
+    }
+    for p in masked {
+        let null = null.ok_or_else(|| io::Error::other("no /dev/null to mask with"))?;
+        let path = Path::new(std::ffi::OsStr::from_bytes(p.as_bytes()));
+        let Some((fd, is_dir)) = lookup_existing(root, path)? else { continue };
+        let target = proc_fd(&fd);
+        if is_dir {
+            sys::mount(c"tmpfs", &target, c"tmpfs", (libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC) as libc::c_ulong, Some(c"size=0k"))?;
+        } else {
+            let src = proc_fd(null);
+            sys::mount(&src, &target, c"none", libc::MS_BIND, None)?;
+        }
+    }
     Ok(())
+}
+
+/// The container's own /dev/null as an O_PATH descriptor, checked to be device 1:3.
+fn dev_null() -> io::Result<OwnedFd> {
+    // SAFETY: valid NUL-terminated path; the descriptor is owned right away.
+    let fd = unsafe { libc::open(c"dev/null".as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fresh descriptor nothing else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: stat is plain data; all-zero is a valid value.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a descriptor we own and a writable struct.
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if st.st_mode & libc::S_IFMT != libc::S_IFCHR || st.st_rdev != libc::makedev(1, 3) {
+        return Err(io::Error::other("/dev/null is not the null device"));
+    }
+    Ok(fd)
 }
 
 /// `""`, `root`, `1000`, `1000:1000`, `redis`, `redis:redis`: looked up in
@@ -2276,6 +2693,11 @@ fn resolve_user_in(user: &str, passwd: &str, group: &str) -> io::Result<(libc::u
 }
 
 fn find_executable(name: &CStr, path_dirs: &[Vec<u8>]) -> io::Result<CString> {
+    // An empty name is no program: joined to a PATH directory it would name
+    // the directory itself and fail with a misleading "is a directory".
+    if name.to_bytes().is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("exec: {:?}: executable file not found in $PATH", name.to_string_lossy())));
+    }
     if name.to_bytes().contains(&b'/') {
         return Ok(name.to_owned());
     }
@@ -3103,6 +3525,52 @@ mod tests {
         assert_eq!(super::start_failure(""), None);
     }
 
+    /// The marker is made empty where the root has none. What is there
+    /// already stays: a file (a restart), a directory, and a link, whose
+    /// target outside the root is neither made nor touched.
+    #[test]
+    fn marker_is_made_once_and_never_through_a_link() {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::MetadataExt;
+        let base = std::env::temp_dir().join(format!("asagiri-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (plain, linked, linked_existing, dir) = (base.join("plain"), base.join("linked"), base.join("linked-existing"), base.join("dir"));
+        let marker = |root: &std::path::Path| root.join(super::MARKER.to_str().unwrap());
+        let make = |root: &std::path::Path| super::make_marker(super::inroot::open_root(root).unwrap().as_fd());
+        for root in [&plain, &linked, &linked_existing, &dir] {
+            std::fs::create_dir_all(root).unwrap();
+        }
+
+        make(&plain).unwrap();
+        let meta = std::fs::symlink_metadata(marker(&plain)).unwrap();
+        assert!(meta.is_file() && meta.len() == 0);
+        assert_eq!(meta.mode() & 0o7777, 0o755);
+        std::fs::write(marker(&plain), b"kept").unwrap();
+        set_mode(&marker(&plain), 0o640);
+        make(&plain).unwrap();
+        assert_eq!(std::fs::read(marker(&plain)).unwrap(), b"kept");
+        assert_eq!(mode_of(&marker(&plain)), 0o640);
+
+        std::os::unix::fs::symlink(base.join("outside"), marker(&linked)).unwrap();
+        make(&linked).unwrap();
+        assert!(std::fs::symlink_metadata(marker(&linked)).unwrap().file_type().is_symlink());
+        assert!(!base.join("outside").exists(), "made through the link");
+
+        let existing = base.join("existing");
+        std::fs::write(&existing, b"host").unwrap();
+        set_mode(&existing, 0o600);
+        std::os::unix::fs::symlink(&existing, marker(&linked_existing)).unwrap();
+        make(&linked_existing).unwrap();
+        assert!(std::fs::symlink_metadata(marker(&linked_existing)).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"host");
+        assert_eq!(mode_of(&existing), 0o600);
+
+        std::fs::create_dir(marker(&dir)).unwrap();
+        make(&dir).unwrap();
+        assert!(marker(&dir).is_dir());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn mounts_go_parents_first_whatever_order_they_came_in() {
         let m = |t: &str| super::Mount { source: None, target: std::ffi::CString::new(t).unwrap(), ro: false, dir: true, copy_up: false, tmpfs_opts: None, tmpfs_flags: 0 };
@@ -3200,7 +3668,14 @@ mod tests {
         let gateway = [[192, 168, 64, 1]];
         spec_with(0, &[], &|s| assert!(super::embedded_dns(s, &gateway, true), "so a refused gateway can fall back to the host"));
         spec_with(0, &["nameserver=8.8.8.8"], &|s| assert!(!super::embedded_dns(s, &gateway, true), "--dns servers are asked directly"));
-        spec_with(run_flags::NET_HOST, &[], &|s| assert!(!super::embedded_dns(s, &gateway, true), "host networking keeps the VM's resolv.conf"));
+        spec_with(run_flags::NET_HOST, &[], &|s| assert!(!super::embedded_dns(s, &gateway, true), "host networking has no embedded DNS of its own"));
+        // In the VM a host-network container asks the agent on the default
+        // bridge's gateway, so a refused gateway resolver falls back to the
+        // Mac too (Kiri-732); not with --dns, nor on a Linux host (no relay).
+        spec_with(run_flags::NET_HOST, &[], &|s| assert!(super::host_network_uses_agent(s, true)));
+        spec_with(run_flags::NET_HOST, &["nameserver=8.8.8.8"], &|s| assert!(!super::host_network_uses_agent(s, true), "--dns servers are asked directly"));
+        spec_with(run_flags::NET_HOST, &[], &|s| assert!(!super::host_network_uses_agent(s, false), "a Linux host keeps its own resolv.conf"));
+        spec_with(0, &[], &|s| assert!(!super::host_network_uses_agent(s, true), "a bridged container has its own"));
         // Named by the bridge's gateway, not 127.0.0.11: builders keep it
         // for their steps rather than swapping in 8.8.8.8.
         spec_with(0, &[], &|s| assert_eq!(super::embedded_address(s), [172, 17, 0, 1]));
@@ -3217,11 +3692,133 @@ mod tests {
     }
 
     #[test]
+    fn host_network_resolver_picks_bridge_gateway_or_default() {
+        let check = |gateway: [u8; 4], prefix: u8, opts: &[&str], f: &mut dyn FnMut(&asagiri_proto::RunSpec<'_>)| {
+            let mut buf = Vec::new();
+            let net = Net { bridge: "", ip: [0; 4], prefix, gateway, extra_hosts: &[], dns_names: &[], opts };
+            encode_run(&mut buf, "c1", &[], &["sh"], &[], "/", "", "c1", run_flags::NET_HOST, net, &[], &Limits::default(), 0, &[] as &[&str], &[]);
+            let Ok(Msg::Run(spec)) = decode(&buf) else { panic!() };
+            f(&spec);
+        };
+        check([172, 18, 0, 1], 24, &[], &mut |s| assert_eq!(super::host_bridge_addr(s), ([172, 18, 0, 1], 24)));
+        check([0; 4], 0, &[], &mut |s| assert_eq!(super::host_bridge_addr(s), ([172, 17, 0, 1], 16), "standalone caller falls back to 172.17.0.1/16"));
+        check([172, 18, 0, 1], 0, &[], &mut |s| assert_eq!(super::host_bridge_addr(s), ([172, 18, 0, 1], 16), "zero prefix falls back to /16"));
+
+        let mut bridges = super::net::Bridges::default();
+        let mut dns = super::super::dns::Dns::default();
+        check([172, 17, 0, 1], 16, &[], &mut |s| assert_eq!(super::host_network_resolver(s, &mut bridges, &mut dns), None, "no relay on a Linux host"));
+        dns.relay = true;
+        check([172, 17, 0, 1], 16, &["nameserver=8.8.8.8"], &mut |s| {
+            assert_eq!(super::host_network_resolver(s, &mut bridges, &mut dns), None, "--dns bypasses agent resolver");
+        });
+    }
+
+    /// WSL 2: the host's resolver is 10.255.255.254, an address on `lo`.
+    /// The default bridge's lookups go through the agent, which the
+    /// container finds at the bridge's gateway, as in the VM: a loopback
+    /// nameserver (127.0.0.11) was swapped for 8.8.8.8 in build steps, and
+    /// its socket held port 53 in the container, so a DNS server there
+    /// could not start.
+    #[test]
+    fn a_resolver_on_the_hosts_loopback_interface_is_named_by_the_gateway() {
+        let wsl = [[10, 255, 255, 254]];
+        assert!(super::net::local_resolver_among(&wsl, &[[192, 168, 5, 15], [10, 255, 255, 254]]), "an address of this machine's");
+        assert!(!super::net::local_resolver_among(&[[192, 168, 5, 2]], &[[192, 168, 5, 15], [10, 255, 255, 254]]), "a LAN resolver is asked directly");
+        let mut buf = Vec::new();
+        let net = Net { bridge: "asagiri0", ip: [172, 17, 0, 2], prefix: 16, gateway: [172, 17, 0, 1], extra_hosts: &[], dns_names: &[], opts: &[] };
+        encode_run(&mut buf, "c1", &[], &["sh"], &[], "/", "", "c1", 0, net, &[], &Limits::default(), 0, &[] as &[&str], &[]);
+        let Ok(Msg::Run(spec)) = decode(&buf) else { panic!() };
+        assert!(super::embedded_dns_if(&spec, || true));
+        assert_eq!(super::embedded_address(&spec), [172, 17, 0, 1]);
+        assert_eq!(super::resolv_conf(&spec, &wsl, Some(super::embedded_address(&spec))), "nameserver 172.17.0.1\n");
+        assert!(!super::embedded_dns_if(&spec, || false), "a resolver elsewhere is named itself");
+        assert_eq!(super::resolv_conf(&spec, &[[192, 168, 5, 2]], None), "nameserver 192.168.5.2\n");
+    }
+
+    /// Kiri-477: a WSL 2 host under Consomme answers EINVAL to a fixed-port bind
+    /// on a bridge's gateway. The start goes on: the default bridge falls
+    /// back to 127.0.0.11 in the container (what it named on such a host
+    /// before Kiri-624), a user network keeps 127.0.0.11, and only with no
+    /// listener at all does a container ask the host's resolvers.
+    #[test]
+    fn a_gateway_that_refuses_the_dns_listener_does_not_stop_the_start() {
+        use super::super::dns::{Dns, EMBEDDED};
+        let gw = [172, 17, 0, 1];
+        let refused = || Err::<(), _>(std::io::Error::from_raw_os_error(libc::EINVAL));
+        let wsl = [[10, 255, 255, 254]];
+        // The real listener, at a gateway no interface has: the bind fails
+        // (EADDRNOTAVAIL, before any port check, so also without root),
+        // as Kiri-477's EINVAL does, and the start does not.
+        let mut dns = Dns::default();
+        let doc = [192, 0, 2, 1];
+        assert!(!dns.serve_or_warn("asagiri0", doc));
+        assert!(!dns.serves_at(doc));
+        assert!(!dns.serve_or_warn("asagiri0", doc), "asked again by the next container; warned once");
+        let gateway = dns.serves_at(doc).then_some(doc);
+
+        let mut buf = Vec::new();
+        let net = Net { bridge: "asagiri0", ip: [172, 17, 0, 2], prefix: 16, gateway: gw, extra_hosts: &[], dns_names: &[], opts: &[] };
+        encode_run(&mut buf, "c1", &[], &["sh"], &[], "/", "", "c1", 0, net, &[], &Limits::default(), 0, &[] as &[&str], &[]);
+        let Ok(Msg::Run(bridge)) = decode(&buf) else { panic!() };
+        // Default bridge, WSL shape: wanted the gateway; it refused.
+        let wanted = super::embedded_address(&bridge);
+        assert_eq!(wanted, gw);
+        let mut asked = false;
+        let (at, err) = super::settle_resolver(wanted, gateway, || {
+            asked = true;
+            Ok(())
+        });
+        assert!(asked && err.is_none());
+        assert_eq!(at, Some(EMBEDDED), "the resolver in the container, as before Kiri-624");
+        assert_eq!(super::resolv_conf(&bridge, &wsl, at), "nameserver 127.0.0.11\n");
+        // Where the gateway listens: unchanged, and nothing in the container.
+        let (at, err) = super::settle_resolver(gw, Some(gw), || panic!("no listener in the container"));
+        assert_eq!((at, err.is_none()), (Some(gw), true));
+
+        // A user network: 127.0.0.11, refused gateway or not.
+        let mut buf = Vec::new();
+        let net = Net { bridge: "asagiri1", ip: [172, 18, 0, 2], prefix: 16, gateway: [172, 18, 0, 1], extra_hosts: &[], dns_names: &[], opts: &[] };
+        encode_run(&mut buf, "c2", &[], &["sh"], &[], "/", "", "c2", run_flags::DNS_GATEWAY, net, &[], &Limits::default(), 0, &[] as &[&str], &[]);
+        let Ok(Msg::Run(user)) = decode(&buf) else { panic!() };
+        let wanted = super::embedded_address(&user);
+        assert_eq!(wanted, EMBEDDED);
+        assert_eq!(super::settle_resolver(wanted, None, || Ok(())).0, Some(EMBEDDED));
+        assert_eq!(super::settle_resolver(wanted, Some([172, 18, 0, 1]), || Ok(())).0, Some(EMBEDDED));
+        // No listener in the container either: the gateway's if there is
+        // one, else the host's resolvers, and the container still starts.
+        let (at, err) = super::settle_resolver(wanted, Some([172, 18, 0, 1]), refused);
+        assert_eq!((at, err.map(|e| e.raw_os_error())), (Some([172, 18, 0, 1]), Some(Some(libc::EINVAL))));
+        let (at, err) = super::settle_resolver(wanted, None, refused);
+        assert_eq!((at, err.is_some()), (None, true));
+        assert_eq!(super::resolv_conf(&user, &[[192, 0, 2, 53]], at), "nameserver 192.0.2.53\n");
+        // The same on the default bridge with both refused.
+        assert_eq!(super::settle_resolver(gw, None, refused).0, None);
+    }
+
+    #[test]
     fn macs_parse() {
         assert_eq!(super::net::parse_mac("02:42:ac:11:00:02"), Some([2, 0x42, 0xac, 0x11, 0, 2]));
         assert_eq!(super::net::mac_for([172, 17, 0, 2]), [2, 0x42, 0xac, 0x11, 0, 2]);
         assert_eq!(super::net::parse_mac("02:42:ac:11:00"), None);
         assert_eq!(super::net::parse_mac("02:42:ac:11:00:02:03"), None);
+    }
+
+    #[test]
+    fn a_numeric_user_with_no_passwd_entry_runs_with_group_0() {
+        // As Docker gives it (moby/sys/user's default gid): `docker run -u
+        // 48213` is uid=48213 gid=0, not gid=48213.
+        let passwd = "root:x:0:0:root:/root:/bin/sh\n";
+        assert_eq!(super::resolve_user_in("48213", passwd, "").unwrap(), (48_213, 0));
+        assert_eq!(super::resolve_user_in("48213:7", passwd, "").unwrap(), (48_213, 7), "a group given is kept");
+    }
+
+    /// runc's /dev links, /dev/core with them when the host has /proc/kcore
+    /// (Docker's containers have it).
+    #[test]
+    fn dev_has_runcs_links_and_core_when_the_host_has_kcore() {
+        let names = |kcore| super::dev_links(kcore).iter().map(|(t, l)| format!("{} -> {}", l.to_str().unwrap(), t.to_str().unwrap())).collect::<Vec<_>>();
+        assert_eq!(names(false), ["dev/fd -> /proc/self/fd", "dev/stdin -> /proc/self/fd/0", "dev/stdout -> /proc/self/fd/1", "dev/stderr -> /proc/self/fd/2", "dev/ptmx -> pts/ptmx"]);
+        assert_eq!(names(true).last().unwrap(), "dev/core -> /proc/kcore");
     }
 
     /// A mount line is three fields, or seven with a volume's driver options.
@@ -3251,5 +3848,133 @@ mod tests {
         assert!(mounts[0].ro);
         assert_eq!(mounts[0].target.to_bytes(), b"scratch");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `MaskedPaths` and `ReadonlyPaths` targets are looked up inside the
+    /// container's root without creating missing folders: links inside the
+    /// image work, links pointing outside or to `/` (`../..`) never leave
+    /// the root or cover `/` itself, and a path under a file is skipped.
+    #[test]
+    fn lookup_existing_stays_in_root_and_makes_nothing() {
+        use std::os::fd::{AsFd, AsRawFd};
+        use std::os::unix::fs::symlink;
+        use std::path::Path;
+        let (base, root, _vol, outside) = fill_dirs("lookup-existing");
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+        std::fs::create_dir_all(root.join("var")).unwrap();
+        std::fs::create_dir_all(root.join("custom")).unwrap();
+        std::fs::write(root.join("usr/lib/os-release"), b"alpine").unwrap();
+        std::fs::write(outside.join("secret"), b"host").unwrap();
+        symlink("../usr/lib/os-release", root.join("etc/os-release")).unwrap();
+        symlink(outside.join("secret"), root.join("custom/out")).unwrap();
+        symlink("../../../../../../outside/secret", root.join("custom/rel")).unwrap();
+        symlink("../..", root.join("custom/up")).unwrap();
+        symlink("/custom/loop_b", root.join("custom/loop_a")).unwrap();
+        symlink("/custom/loop_a", root.join("custom/loop_b")).unwrap();
+
+        let r = super::inroot::open_root(&root).unwrap();
+        let (fd, is_dir) = super::lookup_existing(r.as_fd(), Path::new("/etc/os-release")).unwrap().expect("in-image link");
+        assert!(!is_dir);
+        assert_eq!(std::fs::read(format!("/proc/self/fd/{}", fd.as_raw_fd())).unwrap(), b"alpine");
+        let (_fd, is_dir) = super::lookup_existing(r.as_fd(), Path::new("/var")).unwrap().expect("directory");
+        assert!(is_dir);
+        assert!(super::lookup_existing(r.as_fd(), Path::new("/nope/sub")).unwrap().is_none());
+        assert!(!root.join("nope").exists(), "missing parent is not created");
+        assert!(super::lookup_existing(r.as_fd(), Path::new("/usr/lib/os-release/sub")).unwrap().is_none(), "parent is a file");
+        assert!(super::lookup_existing(r.as_fd(), Path::new("/custom/out")).unwrap().is_none(), "absolute link stays in root");
+        assert!(super::lookup_existing(r.as_fd(), Path::new("/custom/rel")).unwrap().is_none(), ".. stops at root");
+        assert!(super::lookup_existing(r.as_fd(), Path::new("/custom/up")).unwrap().is_none(), "root itself is not returned");
+        assert!(super::lookup_existing(r.as_fd(), Path::new("/")).unwrap().is_none(), "root itself is not returned");
+        assert_eq!(super::lookup_existing(r.as_fd(), Path::new("/custom/loop_a")).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        let paths = [std::ffi::CString::new("/etc/os-release").unwrap()];
+        assert!(super::api_paths(r.as_fd(), true, &paths, &paths, None).is_ok(), "privileged skips api_paths");
+        assert!(super::api_paths(r.as_fd(), false, &[], &paths, None).is_err(), "unprivileged applies masked paths");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// In a user namespace or nested container whose hard `nofile` limit is
+    /// below the default `1048576` (Kiri-597), only the default `nofile` entry is
+    /// clamped to `rlim_max`; explicit `--ulimit nofile=...` values and other
+    /// resources stay untouched.
+    #[test]
+    fn cap_default_nofile_clamps_only_the_default_nofile_limit() {
+        let nofile = libc::RLIMIT_NOFILE as u32;
+        let nproc = libc::RLIMIT_NPROC as u32;
+        let mut lims = vec![(nproc, 100, 200), (nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)];
+        assert!(super::cap_default_nofile(&mut lims, 524_288));
+        assert_eq!(lims, [(nproc, 100, 200), (nofile, 524_288, 524_288)]);
+
+        let mut high_host = vec![(nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)];
+        assert!(!super::cap_default_nofile(&mut high_host, super::DEFAULT_NOFILE));
+        assert!(!super::cap_default_nofile(&mut high_host, 2_097_152));
+        assert!(!super::cap_default_nofile(&mut high_host, 0));
+        assert_eq!(high_host, [(nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)]);
+
+        let mut explicit = vec![(nofile, 65_536, 65_536), (nofile, 600_000, 600_000), (nofile, 65_536, super::DEFAULT_NOFILE)];
+        assert!(!super::cap_default_nofile(&mut explicit, 524_288));
+        assert_eq!(
+            explicit,
+            [(nofile, 65_536, 65_536), (nofile, 600_000, 600_000), (nofile, 65_536, super::DEFAULT_NOFILE)]
+        );
+        assert_eq!(super::ping_group_max("         0          0 4294967295\n"), super::DEFAULT_PING_MAX);
+        assert_eq!(super::ping_group_max("         0          0      65536\n"), 65_535);
+        assert_eq!(super::ping_group_max("         0       1000          1\n         1     100000      65536\n"), 0);
+        assert_eq!(super::ping_group_max(""), super::DEFAULT_PING_MAX);
+    }
+
+    /// When `mknod` is refused in a user namespace (Kiri-597), `prepare_dev_bind`
+    /// verifies the host source is a real character device (never following a
+    /// symlink) and creates the mountpoint file with `O_CREAT | O_EXCL |
+    /// O_NOFOLLOW` so a symlink or existing file at the target is refused.
+    #[test]
+    fn prepare_dev_bind_verifies_char_device_and_refuses_symlinks() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let (base, dev, _vol, outside) = fill_dirs("dev-bind");
+        let cstr = |p: &std::path::Path| CString::new(p.as_os_str().as_bytes()).unwrap();
+
+        let target = dev.join("null");
+        let (_h, _t) = super::prepare_dev_bind(c"/dev/null", &cstr(&target)).expect("fresh target with /dev/null");
+        assert!(std::fs::symlink_metadata(&target).unwrap().is_file());
+        assert!(super::is_char_dev(c"/dev/null"));
+        assert!(!super::is_char_dev(&cstr(&target)));
+
+        // Existing file at target is refused with EEXIST.
+        let e = super::prepare_dev_bind(c"/dev/null", &cstr(&target)).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EEXIST));
+
+        // Symlink at target (to an existing outside file or dangling) is refused and never followed.
+        let victim = outside.join("victim");
+        std::fs::write(&victim, b"untouched").unwrap();
+        let link_existing = dev.join("zero");
+        symlink(&victim, &link_existing).unwrap();
+        let e = super::prepare_dev_bind(c"/dev/null", &cstr(&link_existing)).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EEXIST));
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+
+        let gone = outside.join("gone");
+        let link_dangling = dev.join("full");
+        symlink(&gone, &link_dangling).unwrap();
+        let e = super::prepare_dev_bind(c"/dev/null", &cstr(&link_dangling)).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EEXIST));
+        assert!(!gone.exists());
+
+        // Non-character-device host sources (regular file, directory, symlink to /dev/null) are refused before creating target.
+        let fake_chr = outside.join("fake");
+        std::fs::write(&fake_chr, b"").unwrap();
+        let link_chr = outside.join("null-link");
+        symlink("/dev/null", &link_chr).unwrap();
+        assert!(!super::is_char_dev(&cstr(&link_chr)));
+        for bad_src in [&fake_chr, &outside, &link_chr] {
+            let unmade = dev.join("unmade");
+            let e = super::prepare_dev_bind(&cstr(bad_src), &cstr(&unmade)).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!unmade.exists(), "target must not be created when source is invalid");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

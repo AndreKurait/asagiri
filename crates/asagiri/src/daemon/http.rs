@@ -3,6 +3,7 @@
 //! `attach`. Docker clients keep a few connections open, so the server runs
 //! one thread per connection and never parses more than it needs.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -21,6 +22,16 @@ const MAX_BODY: usize = 8 << 20;
 const MAX_HEAD: u64 = 64 << 10;
 /// A chunk-size line, extensions included, may not exceed this.
 const MAX_CHUNK_LINE: u64 = 4 << 10;
+/// Most of a streamed body its handler left unread that is read out so the
+/// connection can serve the next request; past this it closes. Go's
+/// net/http server, so Docker's, reads out as much.
+const MAX_UNREAD: u64 = 256 << 10;
+/// How long, and how much, a connection that ends while its client may still
+/// be sending reads out and drops before it closes ([`close`]). Enough for a
+/// client to take in the answer and stop; one that sends on past it gets the
+/// reset it would have got without the wait.
+const LINGER_TIME: std::time::Duration = std::time::Duration::from_secs(1);
+const LINGER_BYTES: u64 = 16 << 20;
 
 /// Why a request is refused before a handler answers it. The connection
 /// closes after one: what follows can no longer be told apart from its body.
@@ -48,7 +59,10 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Refused::Malformed(why) => why,
-            Refused::TooLarge => "request body too large",
+            // Docker sets no limit; holding all of the body is not safe here,
+            // and routing the request without it would run a handler on a
+            // body it never saw (a create with an empty config).
+            Refused::TooLarge => return write!(f, "request body too large: more than the {} MiB a request may send", MAX_BODY >> 20),
             Refused::Coding => "unsupported transfer-encoding",
         })
     }
@@ -79,6 +93,7 @@ pub struct Request {
     /// Path without the `/v1.xx` prefix or the query string, percent-decoded
     /// (`%2F` in an image name is the `/` the router must resolve).
     pub path: String,
+    /// The `/v1.xx` prefix, when the path had one, as written (`1.47`).
     pub(super) api_version: Option<String>,
     query: Vec<(String, String)>,
     headers: Vec<(String, String)>,
@@ -86,6 +101,19 @@ pub struct Request {
     /// The client sent `Expect: 100-continue` and has not been told to
     /// send the body yet.
     awaits_continue: AtomicBool,
+    /// How much of a streamed body has been read, through [`Body`].
+    streamed: Cell<Streamed>,
+}
+
+/// A streamed request body's progress: whether the connection can serve
+/// another request after it ([`finish_body`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Streamed {
+    /// The body was read with the head (or there is none to stream).
+    No,
+    Unread,
+    Started,
+    Done,
 }
 
 impl Request {
@@ -111,9 +139,11 @@ impl Request {
         self.headers.iter().map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
-    /// The client asked to close the connection after this response
-    /// (`Connection: close`), as Docker.DotNet does on every request. Docker
-    /// closes then; a client that reads a 204 to the end of the stream waits
+    /// The connection closes after this request's response: the client
+    /// sent `Connection: close` (Docker.DotNet does on every request), in
+    /// any of its `Connection` headers, or spoke HTTP/1.0 without
+    /// `Connection: keep-alive` (RFC 9112 §9.3), as Go's net/http in dockerd
+    /// decides it. A client that reads a 204 to the end of the stream waits
     /// for that close and times out if it never comes.
     pub fn wants_close(&self) -> bool {
         let has_token = |token: &str| self.all_headers().filter(|(key, _)| key.eq_ignore_ascii_case("Connection"))
@@ -125,7 +155,19 @@ impl Request {
     /// container create), so it goes through the same code as a client's.
     pub fn internal(method: &str, path: &str, query: &[(&str, &str)], body: Vec<u8>) -> Request {
         let query = query.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-        Request { http10: false, method: method.to_owned(), path: path.to_owned(), api_version: None, query, headers: Vec::new(), body, awaits_continue: AtomicBool::new(false) }
+        Request { http10: false, method: method.to_owned(), path: path.to_owned(), api_version: None, query, headers: Vec::new(), body, awaits_continue: AtomicBool::new(false), streamed: Cell::new(Streamed::No) }
+    }
+
+    #[cfg(test)]
+    pub fn with_header(mut self, key: &str, value: &str) -> Request {
+        self.headers.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// The request's path named an API version older than `version`
+    /// (compared as [`compare_versions`] does). Without a prefix it did not.
+    pub(super) fn api_version_before(&self, version: &str) -> bool {
+        self.api_version.as_deref().is_some_and(|v| compare_versions(v, version).is_lt())
     }
 
     /// Tells a client waiting on `Expect: 100-continue` to send the body.
@@ -163,7 +205,7 @@ impl Request {
 /// reads it through [`Body`].
 pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -> bool) -> io::Result<Option<Request>> {
     // Until its request line is read, a request refused here is nobody's.
-    serving("", "");
+    serving_path("", "");
     CLOSE_RESPONSE.with(|close| close.set(false));
     // The request line and headers are read through a cap, so a client
     // cannot exhaust memory with an endless line. The body is read after.
@@ -190,7 +232,7 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
             }
             None => (Err(raw_path.to_owned()), None),
         };
-        serving(&method, match &path {
+        serving_path(&method, match &path {
             Ok(path) | Err(path) => path,
         });
         let query: Vec<(String, String)> = raw_query
@@ -226,13 +268,13 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
         Err(raw) => {
             // Go's HTTP server, and so Docker, answers a malformed escape
             // itself with a plain 400 and closes the connection.
-            serving(&method, &raw);
+            serving_path(&method, &raw);
             respond_with(r.get_mut(), 400, "text/plain; charset=utf-8", "Connection: close\r\n", b"400 Bad Request")?;
             return Ok(None);
         }
     };
     let streamed = stream(&method, &path);
-    let mut req = Request { http10, method, path, api_version, query, headers, body: Vec::new(), awaits_continue: AtomicBool::new(false) };
+    let mut req = Request { http10, method, path, api_version, query, headers, body: Vec::new(), awaits_continue: AtomicBool::new(false), streamed: Cell::new(Streamed::No) };
     CLOSE_RESPONSE.with(|close| close.set(req.wants_close()));
     validate_framing(&req)?;
     let length = req.header("content-length").and_then(|v| parse_number(v.as_bytes(), false));
@@ -245,6 +287,8 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
     // a body is pending. Do not wait for one (possibly withheld for 100
     // Continue) first.
     if streamed || req.version_error().is_some() {
+        // Left for the handler, or for `finish_body`/`close` to read out.
+        req.streamed.set(Streamed::Unread);
         return Ok(Some(req));
     }
     let mut body = Vec::new();
@@ -252,6 +296,8 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
     if body.len() > MAX_BODY {
         return Err(Refused::TooLarge.into());
     }
+    // Read with the head: nothing is left on the connection.
+    req.streamed.set(Streamed::No);
     req.body = body;
     Ok(Some(req))
 }
@@ -279,6 +325,60 @@ fn validate_framing(req: &Request) -> io::Result<()> {
     Ok(())
 }
 
+/// After a request's response: whether the connection can serve the
+/// client's next request. A streamed body its handler left unread (a pull
+/// sent with one, as docker-modem sends its options) is read out first, up
+/// to [`MAX_UNREAD`], or its bytes would be taken for the next request's
+/// head. One read partly, or held back for a `100 Continue` the daemon never
+/// sent, cannot be; the connection closes ([`close`]).
+pub fn finish_body(req: &Request, r: &mut BufReader<UnixStream>) -> bool {
+    match req.streamed.get() {
+        Streamed::No | Streamed::Done => true,
+        Streamed::Started => false,
+        Streamed::Unread if req.awaits_continue.load(Ordering::Relaxed) => false,
+        Streamed::Unread => {
+            let mut body = Body::new(req, r);
+            io::copy(&mut (&mut body).take(MAX_UNREAD), &mut io::sink()).is_ok() && body.read(&mut [0; 1]).is_ok_and(|n| n == 0)
+        }
+    }
+}
+
+impl Request {
+    /// A body its handler (or the router) did not read to its end: the
+    /// client may still be sending it.
+    pub fn body_left(&self) -> bool {
+        matches!(self.streamed.get(), Streamed::Unread | Streamed::Started)
+    }
+}
+
+/// Ends a connection after a whole response, as Go's net/http server (so
+/// Docker's) does: the write side is shut first, so the client sees the end
+/// of the stream at once, even while anything else still holds a copy of the
+/// socket; then whatever the client is still sending (a body the handler left
+/// unread, the rest of one refused as too large, a pipelined request) is read
+/// and dropped, up to [`LINGER_BYTES`] and [`LINGER_TIME`], until the client
+/// closes its side. Closing a socket with unread data in it resets the
+/// connection on Linux: the client's read fails with "connection reset" after
+/// the answer instead of ending cleanly.
+pub fn close(w: &UnixStream, r: &mut BufReader<UnixStream>) {
+    let _ = w.shutdown(std::net::Shutdown::Write);
+    let deadline = std::time::Instant::now() + LINGER_TIME;
+    let mut left = LINGER_BYTES;
+    r.consume(r.buffer().len());
+    let s = r.get_mut();
+    let mut buf = vec![0u8; 64 << 10];
+    while left > 0 {
+        let Some(wait) = deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) else { break };
+        if s.set_read_timeout(Some(wait)).is_err() {
+            break;
+        }
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => left = left.saturating_sub(n as u64),
+        }
+    }
+}
+
 /// A streamed request body: Content-Length or chunked, read as it arrives.
 pub struct Body<'a> {
     req: &'a Request,
@@ -287,13 +387,17 @@ pub struct Body<'a> {
     /// Bytes left in the body (or in the current chunk).
     left: u64,
     done: bool,
+    /// The request's record of how far its body was read.
+    progress: &'a Cell<Streamed>,
 }
 
 impl<'a> Body<'a> {
     pub fn new(req: &'a Request, r: &'a mut BufReader<UnixStream>) -> Body<'a> {
         let chunked = req.header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked"));
         let left = if chunked { 0 } else { req.header("content-length").and_then(|v| parse_number(v.as_bytes(), false)).unwrap_or(0) };
-        Body { req, r, chunked, left, done: !chunked && left == 0 }
+        let done = !chunked && left == 0;
+        req.streamed.set(if done { Streamed::Done } else { Streamed::Started });
+        Body { req, r, chunked, left, done, progress: &req.streamed }
     }
 
     pub(super) fn has_unread_data(&self) -> bool {
@@ -332,6 +436,7 @@ impl Read for Body<'_> {
                     }
                 }
                 self.done = true;
+                self.progress.set(Streamed::Done);
                 return Ok(0);
             }
         }
@@ -350,6 +455,7 @@ impl Read for Body<'_> {
                 }
             } else {
                 self.done = true;
+                self.progress.set(Streamed::Done);
             }
         }
         Ok(n)
@@ -419,6 +525,7 @@ fn reason(status: u16) -> &'static str {
         204 => "No Content",
         304 => "Not Modified",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
         413 => "Request Entity Too Large",
@@ -436,8 +543,16 @@ thread_local! {
 }
 
 /// Notes the request being answered: a failure status written for it is
-/// logged with its method and path (never its query or body).
-pub fn serving(method: &str, path: &str) {
+/// logged with its method and path (never its query or body), and its
+/// response carries `Connection: close` when the connection ends after it.
+/// [`read_request`] already does this for each request it reads.
+pub fn serving(req: &Request) {
+    serving_path(&req.method, &req.path);
+    CLOSE_RESPONSE.with(|close| close.set(req.wants_close()));
+}
+
+/// [`serving`] before the request is whole: its method and path only.
+fn serving_path(method: &str, path: &str) {
     SERVING.with(|s| *s.borrow_mut() = (method.to_owned(), path.to_owned()));
 }
 
@@ -458,15 +573,17 @@ fn head(w: &mut impl Write, status: u16, extra: &str) -> io::Result<()> {
     if status >= 400 {
         note_failure(status);
     }
+    // A response that names its own Connection (an upgrade, `CLOSE`) keeps
+    // it; an interim one (101) is not the response that ends the request.
     let close = if status >= 200 && CLOSE_RESPONSE.with(|close| close.get())
         && !extra.lines().any(|line| line.split_once(':').is_some_and(|(key, _)| key.eq_ignore_ascii_case("Connection"))) {
-        "Connection: close\r\n"
+        CLOSE
     } else {
         ""
     };
     write!(
         w,
-        "HTTP/1.1 {status} {}\r\nApi-Version: {API_VERSION}\r\nDocker-Experimental: false\r\nOstype: linux\r\nServer: Asagiri/{} (linux)\r\n{close}{extra}\r\n",
+        "HTTP/1.1 {status} {}\r\nApi-Version: {API_VERSION}\r\nDocker-Experimental: false\r\nOstype: linux\r\nServer: Asagiri/{} (linux)\r\n{extra}{close}\r\n",
         reason(status),
         env!("CARGO_PKG_VERSION")
     )
@@ -494,8 +611,9 @@ pub fn json(w: &mut impl Write, status: u16, body: &str) -> io::Result<()> {
     respond(w, status, "application/json", body.as_bytes())
 }
 
-/// A success with no body. Docker sends no Content-Type with one, and a
-/// zero Content-Length unless the status (204, 304) rules a body out.
+/// A success with no body, under the status the route names. Docker sends
+/// no Content-Type with one, and a zero Content-Length unless the status
+/// (204, 304) rules a body out.
 pub fn empty(w: &mut impl Write, status: u16) -> io::Result<()> {
     empty_with(w, status, "")
 }
@@ -973,7 +1091,16 @@ mod tests {
 
     fn with_connection(value: Option<&str>) -> Request {
         let headers = value.map(|v| vec![("connection".to_owned(), v.to_owned())]).unwrap_or_default();
-        Request { http10: false, method: "POST".to_owned(), path: "/containers/x/start".to_owned(), api_version: None, query: Vec::new(), headers, body: Vec::new(), awaits_continue: AtomicBool::new(false) }
+        Request { http10: false, method: "POST".to_owned(), path: "/containers/x/start".to_owned(), api_version: None, query: Vec::new(), headers, body: Vec::new(), awaits_continue: AtomicBool::new(false), streamed: Cell::new(Streamed::No) }
+    }
+
+    /// A request as `read_request` reads it off the wire.
+    fn parsed(raw: &str) -> Request {
+        use std::io::Write;
+        let (mut a, b) = UnixStream::pair().unwrap();
+        a.write_all(raw.as_bytes()).unwrap();
+        drop(a);
+        read_request(&mut BufReader::new(b), |_, _| false).unwrap().unwrap()
     }
 
     /// Docker.DotNet sends `Connection: close` on every request and reads a
@@ -992,6 +1119,58 @@ mod tests {
         assert!(!with_connection(None).wants_close());
     }
 
+    /// HTTP/1.0 closes after each response unless it asks to keep the
+    /// connection; HTTP/1.1 keeps it unless it asks to close.
+    #[test]
+    fn the_close_follows_the_http_version_and_header() {
+        let closes = |raw: &str| parsed(raw).wants_close();
+        assert!(closes("POST /v1.44/containers/x/start HTTP/1.1\r\nHost: d\r\nConnection: close\r\n\r\n"));
+        assert!(closes("GET /_ping HTTP/1.1\r\nHost: d\r\nconnection: Upgrade, Close\r\n\r\n"));
+        assert!(closes("POST /containers/x/start HTTP/1.0\r\nHost: d\r\n\r\n"));
+        assert!(closes("GET /_ping HTTP/1.0\r\n\r\n"));
+        assert!(closes("GET /_ping HTTP/1.0\r\nConnection: keep-alive, close\r\n\r\n"));
+        assert!(!closes("GET /_ping HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n"));
+        assert!(!closes("GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n"));
+        assert!(!closes("GET /_ping HTTP/1.1\r\nHost: d\r\nConnection: keep-alive\r\n\r\n"));
+        assert!(!closes("POST /containers/x/attach HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"));
+        // The daemon's own requests keep nothing open, but never ask to close.
+        assert!(!Request::internal("POST", "/containers/create", &[], Vec::new()).wants_close());
+    }
+
+    /// The response to a request whose connection closes says so, as
+    /// Docker's does; a kept-alive one says nothing, and an upgrade or a
+    /// response that already names its Connection is not given a second.
+    #[test]
+    fn a_closing_response_says_connection_close() {
+        let answer = |raw: &str, write: &dyn Fn(&mut Vec<u8>) -> io::Result<()>| {
+            serving(&parsed(raw));
+            let mut out = Vec::new();
+            write(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let close11 = "POST /containers/x/start HTTP/1.1\r\nHost: d\r\nConnection: close\r\n\r\n";
+        let start10 = "POST /containers/x/start HTTP/1.0\r\n\r\n";
+        let kept = "POST /containers/x/start HTTP/1.1\r\nHost: d\r\n\r\n";
+
+        let r = answer(close11, &|w| empty(w, 204));
+        assert!(r.starts_with("HTTP/1.1 204 No Content\r\n") && r.ends_with("Connection: close\r\n\r\n"), "{r}");
+        let r = answer(start10, &|w| empty(w, 204));
+        assert_eq!(r.matches("Connection: close\r\n").count(), 1, "{r}");
+        let r = answer(close11, &|w| json(w, 200, "{}"));
+        assert!(r.contains("Content-Length: 2\r\nConnection: close\r\n\r\n{}"), "{r}");
+        let r = answer(close11, &|w| begin_stream(w, 200, "application/json"));
+        assert!(r.contains("Transfer-Encoding: chunked\r\nConnection: close\r\n"), "{r}");
+        let r = answer(close11, &|w| error_closing(w, 409, "busy"));
+        assert_eq!(r.matches("Connection:").count(), 1, "{r}");
+        let r = answer(close11, &|w| upgrade(w));
+        assert!(r.contains("Connection: Upgrade\r\n") && !r.contains("Connection: close"), "{r}");
+
+        let r = answer(kept, &|w| empty(w, 204));
+        assert!(!r.contains("Connection:"), "{r}");
+        let r = answer(kept, &|w| json(w, 200, "{}"));
+        assert!(!r.contains("Connection:"), "{r}");
+    }
+
     #[test]
     fn repeated_connection_headers_cannot_hide_close() {
         let mut request = with_connection(Some("keep-alive"));
@@ -1003,6 +1182,13 @@ mod tests {
     fn strips_api_version() {
         assert_eq!(strip_version("/v1.47/containers/json"), "/containers/json");
         assert_eq!(strip_version("/_ping"), "/_ping");
+        assert_eq!(parsed("GET /v1.47/info HTTP/1.1\r\n\r\n").api_version.as_deref(), Some("1.47"));
+        assert_eq!(parsed("GET /v1.12/info HTTP/1.1\r\n\r\n").api_version.as_deref(), Some("1.12"));
+        assert_eq!(parsed("GET /info HTTP/1.1\r\n\r\n").api_version, None);
+        assert!(parsed("GET /v1.12/info HTTP/1.1\r\n\r\n").api_version_before(MIN_API_VERSION));
+        assert!(!parsed("GET /v1.24/info HTTP/1.1\r\n\r\n").api_version_before(MIN_API_VERSION));
+        assert!(parsed("GET /v1.41/images/json HTTP/1.1\r\n\r\n").api_version_before("1.43"));
+        assert!(!parsed("GET /images/json HTTP/1.1\r\n\r\n").api_version_before("1.43"));
         assert_eq!(strip_version("/volumes"), "/volumes");
         for path in ["/v1/info", "/v1./info", "/v.47/info", "/v./info", "/v1..47/info", "/v1.47.0/info"] {
             assert_eq!(strip_version(path), "/info");

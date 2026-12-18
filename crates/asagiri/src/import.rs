@@ -1,9 +1,10 @@
 //! Moving to Asagiri from OrbStack or Docker Desktop: images, volumes and
 //! containers, copied through the docker CLI so each engine speaks its own
 //! API. The source is only read: `docker save` for images, `inspect` for
-//! containers, and for a volume a short-lived helper container that mounts
-//! it read-only and is removed after (that keeps file owners, which a copy
-//! through the Finder would lose). Containers arrive stopped.
+//! containers, and for a volume a short-lived GNU tar helper container that
+//! mounts it read-only and is removed after (that keeps file owners and
+//! `user.*` extended attributes, which `docker cp` or a copy through the
+//! Finder would lose). Containers arrive stopped.
 
 use std::io;
 use std::path::PathBuf;
@@ -395,8 +396,10 @@ fn volume_with_cli(ctx: &str, name: &str, owner: &str, force: bool, make_cli: &i
         Ok((source.join().map_err(|_| io::Error::other("source helper wait failed"))??, write?))
     })?;
     let mut failures = Vec::new();
-    for (engine, operation, output) in [(ctx, "read", r), (crate::flavor::CONTEXT.get(), "extract", write)] {
-        if !output.status.success() {
+    let extracted = write.status.success();
+    let read = source_read_ok(r.status, force, extracted);
+    for (engine, operation, output, ok) in [(ctx, "read", r, read), (crate::flavor::CONTEXT.get(), "extract", write, extracted)] {
+        if !ok {
             let mut message = format!("{engine} {operation} helper failed ({})", output.status);
             let stderr = String::from_utf8_lossy(&output.stderr);
             if !stderr.trim().is_empty() { message.push_str(": "); message.push_str(stderr.trim()); }
@@ -408,6 +411,13 @@ fn volume_with_cli(ctx: &str, name: &str, owner: &str, force: bool, make_cli: &i
     }
     inspect_idle_volume(ctx, name, force, make_cli).map(drop).map_err(|e| io::Error::other(format!(
         "volume {name} was copied, but the source is no longer confirmed idle: {e}; stop the source users and inspect the destination before retrying")))
+}
+
+/// Whether the source half of a volume copy succeeded. With `force`, GNU
+/// tar's exit status 1 ("file changed as we read it", given only after the
+/// whole archive was written) is accepted once the extract succeeded (Kiri-485).
+fn source_read_ok(status: std::process::ExitStatus, force: bool, extracted: bool) -> bool {
+    status.success() || (force && extracted && status.code() == Some(1))
 }
 
 /// Docker Desktop inspect may express macOS paths relative to its VM's /host_mnt.
@@ -1043,6 +1053,22 @@ mod tests {
             }
             eprintln!("verified {case}: import did not report success");
         }
+    }
+
+    // Kiri-485: source tar failures fail the import; only `--force` accepts
+    // GNU tar's exit status 1 ("file changed as we read it"), and only once
+    // the extract succeeded. A fatal tar error (2) never passes.
+    #[cfg(unix)]
+    #[test]
+    fn forced_volume_copy_accepts_only_a_changed_file() {
+        use std::os::unix::process::ExitStatusExt;
+        let exit = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        assert!(super::source_read_ok(exit(0), false, true));
+        assert!(!super::source_read_ok(exit(1), false, true));
+        assert!(super::source_read_ok(exit(1), true, true));
+        assert!(!super::source_read_ok(exit(1), true, false));
+        assert!(!super::source_read_ok(exit(2), true, true));
+        assert!(!super::source_read_ok(exit(125), true, true));
     }
 
     #[test]

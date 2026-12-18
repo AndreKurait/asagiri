@@ -13,7 +13,7 @@ use asagiri_proto::{Exited, MAX_OUTPUT_CHUNK, MemoryPressure, Msg, Stats, Stream
 use super::container::{self, NetCtx, Paths, Process};
 use super::net::{self, Bridges, Dhcp};
 use super::roots::Roots;
-use super::{fsnotify, layers, meminfo, sys};
+use super::{fsnotify, layers, meminfo_full, sys};
 
 /// Input held for a process that is not reading yet. The host sends at most
 /// `INPUT_WINDOW` bytes beyond what `InputConsumed` acknowledged, so a
@@ -80,6 +80,8 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
     let uplink_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     // On a Linux host, SIGTERM or SIGINT stops the agent as Shutdown does.
     let term = if host_process { Some(term_signals()?) } else { None };
+    // On a Linux host, its firewall may start, reload or flush after the engine.
+    let firewall = if host_process { net::firewall_events() } else { None };
     let mut bridges = Bridges::default();
     // In the VM, lookups the gateway's resolver fails go through the host.
     let mut dns = super::dns::Dns::default();
@@ -106,12 +108,10 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
     let udp = super::relay::listen_udp()?;
     let pressure = memory_pressure_trigger();
     let mut last_pressure = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    // `docker system df`: measured on a thread, which wakes the loop through
-    // this pipe; the loop sends the `Usage` lines (it is the only writer).
-    let (usage_wake, usage_ring) = usage_pipe()?;
-    let usage_ring = std::sync::Arc::new(usage_ring);
-    let (usage_tx, usage_rx) = std::sync::mpsc::channel::<Vec<String>>();
-    let mut measuring = false;
+    // `docker system df`: measured in a child process (never a thread: see
+    // `usage`), whose pipe the loop polls; the loop sends the `Usage` lines
+    // (it is the only writer).
+    let mut measuring: Option<super::usage::Job> = None;
     let mut relays: Vec<super::relay::Relay> = Vec::new();
     let mut procs = Procs::new();
     let roots = Roots::default();
@@ -151,7 +151,8 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
         fds.push(libc::pollfd { fd: udp.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: pressure.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLPRI, revents: 0 });
         fds.push(libc::pollfd { fd: term.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
-        fds.push(libc::pollfd { fd: usage_wake.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+        fds.push(libc::pollfd { fd: firewall.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
+        fds.push(libc::pollfd { fd: measuring.as_ref().map_or(-1, super::usage::Job::fd), events: libc::POLLIN, revents: 0 });
         for r in &relays {
             r.interest(&mut fds);
         }
@@ -218,8 +219,6 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
             }
         }
 
-        dns.on_timer();
-
         // Output and input first, so a process's last words go out before its exit.
         for pfd in &fds[3..] {
             if pfd.revents == 0 {
@@ -233,12 +232,14 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                 stop_containers(&mut procs, &mut dns, &roots, &mut copy_jobs, &mut volumes, paths);
                 return Ok(());
             }
-            if pfd.fd == usage_wake.as_raw_fd() {
-                let mut sink = [0u8; 16];
-                // SAFETY: reading into a buffer we own from a descriptor we own.
-                while unsafe { libc::read(usage_wake.as_raw_fd(), sink.as_mut_ptr().cast(), sink.len()) } > 0 {}
-                while let Ok(lines) = usage_rx.try_recv() {
-                    measuring = false;
+            if let Some(f) = firewall.as_ref().filter(|f| f.as_raw_fd() == pfd.fd) {
+                net::firewall_changed(f);
+                continue;
+            }
+            if measuring.as_ref().is_some_and(|j| j.fd() == pfd.fd) {
+                // The child is reaped like any other (`reap`).
+                if let Some(lines) = measuring.as_mut().and_then(super::usage::Job::read) {
+                    measuring = None;
                     out.clear();
                     asagiri_proto::encode_usage(&mut out, &lines);
                     conn.write_all(&out)?;
@@ -300,7 +301,7 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                 continue;
             }
             if let Some(l) = host_bound.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
-                while let Some(r) = super::relay::accept_host_bound(l, super::net::HOST_ADDR) {
+                while let Some(r) = super::relay::accept_host_bound(l, super::net::HOST_ADDR, super::net::HOST_RELAY_PORT) {
                     relays.push(r);
                 }
                 continue;
@@ -347,6 +348,10 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
         }
 
         relays.retain(|r| !r.dead);
+
+        // After the replies that arrived with this wake-up were read, so one
+        // that came in just as its wait ran out is not thrown away.
+        dns.on_timer();
 
         if fds[1].revents != 0 {
             drain_signals(&sigfd);
@@ -441,13 +446,13 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                     return Ok(());
                 }
                 Ok(Msg::StatsRequest) => {
-                    let (mem_total_kib, mem_available_kib) = meminfo();
+                    let (mem_total_kib, mem_available_kib, mem_balloon_kib) = meminfo_full();
                     let agent_rss_kib = self_rss_kib();
                     let (mem_stall, oom_kills) = super::cgroup::memory_trouble();
                     let memory = memory_sample(paths, agent_rss_kib);
                     Msg::Stats(Stats { uptime_ns: sys::boottime_ns(), mem_total_kib, mem_available_kib, agent_rss_kib,
                         mem_used_kib: memory.held >> 10, mem_stall, oom_kills,
-                        mem_working_set_kib: memory.working_set >> 10, mem_refaults: memory.refaults })
+                        mem_working_set_kib: memory.working_set >> 10, mem_refaults: memory.refaults, mem_balloon_kib })
                         .encode(&mut out)
                 }
                 Ok(Msg::LayerQuery(digest)) => Msg::LayerStatus(layers::present(&paths.layers, digest)).encode(&mut out),
@@ -468,10 +473,10 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                 Ok(Msg::Run(spec)) => match {
                     // A container that wants the network must not start before the
                     // VM has it: right after boot the DHCP lease can be a few
-                    // hundred milliseconds away.
-                    if spec.flags & (asagiri_proto::run_flags::NET_NONE | asagiri_proto::run_flags::NET_HOST) == 0
-                        && std::time::Instant::now() < uplink_deadline
-                    {
+                    // hundred milliseconds away. Only `--network none` skips it;
+                    // `--network host` shares the VM's network and needs the lease
+                    // too (on a Linux host `dhcp` is None so this is a no-op).
+                    if needs_lease(spec.flags) && std::time::Instant::now() < uplink_deadline {
                         wait_for_lease(&mut dhcp, uplink_deadline);
                     }
                     let join_pid = asagiri_proto::net_opts::values(spec.net.opts, asagiri_proto::net_opts::NETNS).next().and_then(|t| running_pid(&procs, t));
@@ -550,6 +555,13 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                     }
                     continue; // no reply: the exit, if any, is reported as Exited
                 }
+                Ok(Msg::CancelStart { .. }) => {
+                    // This agent answers `Run` only once the container's root
+                    // is in place (`startup::wait`), so no start is ever left
+                    // half-made for this to cancel: a container it names is
+                    // running, and is stopped with `Kill`.
+                    continue; // no reply
+                }
                 Ok(Msg::Remove { id }) => {
                     if !procs.contains_key(id) && container::valid_id(id).is_ok() {
                         roots.remove(id);
@@ -589,14 +601,18 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                 Ok(Msg::UsageQuery) => {
                     // No reply here: replies go in order, and this can take
                     // seconds. The lines follow as a `Usage` message.
-                    if !measuring {
-                        measuring = true;
-                        let (layers, containers, tx, ring) = (paths.layers.clone(), paths.containers.clone(), usage_tx.clone(), usage_ring.clone());
-                        let _ = std::thread::Builder::new().name("usage".into()).spawn(move || {
-                            let _ = tx.send(super::usage::measure(&layers, &containers, Path::new(container::VOLUMES)));
-                            // SAFETY: writing one byte from a buffer we own to a descriptor we own.
-                            unsafe { libc::write(ring.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
-                        });
+                    // One at a time: a query while one runs gets its answer.
+                    if measuring.is_none() {
+                        match super::usage::Job::start(&paths.layers, &paths.containers, Path::new(container::VOLUMES)) {
+                            Ok(job) => measuring = Some(job),
+                            Err(e) => {
+                                // Answered at once, unmeasured, rather than
+                                // left to the daemon's wait.
+                                eprintln!("asagiri-init: system df: {e}");
+                                asagiri_proto::encode_usage(&mut out, &[] as &[String]);
+                                conn.write_all(&out)?;
+                            }
+                        }
                     }
                     continue;
                 }
@@ -626,7 +642,10 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                     continue;
                 }
                 Ok(Msg::RetainLayers(keep)) => {
-                    layers::retain(&paths.layers, keep.iter());
+                    // Any layer currently mounted as a lowerdir of a running
+                    // container or copy job stays until its mount is released.
+                    let mounted = roots.in_use_layers();
+                    layers::retain(&paths.layers, keep.iter().chain(mounted.iter().map(String::as_str)));
                     continue;
                 }
                 Ok(Msg::SetTime(ns)) => {
@@ -691,8 +710,13 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                         // A macvlan or ipvlan network has no gateway address to answer on.
                         let added_route = net::WayOut::of(ifname, n.gateway, v6, plug);
                         let attached = net::attach(&mut bridges, n.bridge, &host_if, pid, num, n.ip, n.prefix, n.gateway, mac, v6, plug).and_then(|link| {
-                            let served = if plug.no_ipv4 || plug.own_link() { Ok(()) } else { dns.serve(n.bridge, n.gateway) }
-                                .and_then(|()| std::fs::File::open(format!("/proc/{pid}/ns/net")).and_then(|ns| dns.serve_in(&ns, pid, owner, n.bridge)));
+                            // A gateway that won't take the listener doesn't
+                            // stop the connect: names answer at 127.0.0.11 in
+                            // the container (dns.rs `serve_or_warn`, Kiri-477).
+                            if !(plug.no_ipv4 || plug.own_link()) {
+                                dns.serve_or_warn(n.bridge, n.gateway);
+                            }
+                            let served = std::fs::File::open(format!("/proc/{pid}/ns/net")).and_then(|ns| dns.serve_in(&ns, pid, owner, n.bridge));
                             let served = served.and_then(|()| match (&added_route, procs.get(id)) {
                                 (Some(way), Some(p)) => net::prioritize_attached_route(pid, &p.run.ways_out, way),
                                 _ => Ok(()),
@@ -776,7 +800,11 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                     Err(e) => Msg::Error(&format!("route: {e}")).encode(&mut out),
                 },
                 Ok(Msg::DnsRename { id, bridge, ip, names }) => {
-                    if procs.get(id).is_some_and(|p| p.run.dns_entries.iter().any(|(b, a)| b == bridge && *a == ip)) {
+                    // Only a live container's own address on one of Asagiri's
+                    // user networks: a frame that raced the container's exit
+                    // or its leaving the network, or that names another's
+                    // address, changes nothing (still answered `Ack`).
+                    if rename_allowed(&procs, id, bridge, ip) {
                         dns.rename(bridge, ip, names);
                     }
                     Msg::Ack.encode(&mut out);
@@ -808,7 +836,10 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                                     run.veths.retain(|v| *v != name);
                                 }
                                 run.ways_out.retain(|w| w.ifname != ifname);
-                                let _ = net::restore_default_routes(pid, &run.ways_out);
+                                // Unplugged already: a route that cannot move is no reason to fail the disconnect.
+                                if let Err(e) = net::restore_default_routes(pid, &run.ways_out) {
+                                    eprintln!("asagiri-init: moving {id}'s default route after a disconnect: {e}");
+                                }
                                 Msg::Ack.encode(&mut out)
                             }
                             Err(e) => Msg::Error(&format!("disconnect: {e}")).encode(&mut out),
@@ -843,7 +874,20 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                     },
                     None => Msg::Error(&format!("container {id} is not running")).encode(&mut out),
                 },
+                Ok(Msg::FsReadLink { id, path }) => match running_rootfs(&procs, id) {
+                    Some(root) => match super::fsview::read_link(&root, path, &mut fs_buf) {
+                        Ok(()) => Msg::FsData(&fs_buf).encode(&mut out),
+                        Err(e) => Msg::Error(&format!("readlink {path}: {e}")).encode(&mut out),
+                    },
+                    None => Msg::Error(&format!("container {id} is not running")).encode(&mut out),
+                },
                 Ok(other) => Msg::Error(&format!("unexpected {other:?}")).encode(&mut out),
+                // A frame the host expects no reply to gets none, decoded
+                // or not: an answer would be read as the next one's reply.
+                Err(e) if asagiri_proto::takes_no_reply(&frame) => {
+                    eprintln!("asagiri-init: dropped a bad no-reply frame: {e:?}");
+                    continue;
+                }
                 Err(e) => Msg::Error(&format!("bad frame: {e:?}")).encode(&mut out),
             }
             conn.write_all(&out)?;
@@ -853,6 +897,13 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
 
 /// A PSI trigger: readable (POLLPRI) when tasks stall on memory for 50 ms
 /// within any 500 ms window. None if the kernel has no PSI.
+/// Whether a container start should wait for the VM's DHCP lease: every
+/// network mode except `--network none`, including `--network host` (which
+/// shares the VM's network and needs its route and upstream DNS).
+fn needs_lease(flags: u32) -> bool {
+    flags & asagiri_proto::run_flags::NET_NONE == 0
+}
+
 /// Runs the DHCP client alone until it has a lease or the startup deadline passes.
 fn wait_for_lease(dhcp: &mut Option<Dhcp>, deadline: std::time::Instant) {
     let Some(d) = dhcp.as_mut() else { return };
@@ -878,7 +929,7 @@ fn wait_for_lease(dhcp: &mut Option<Dhcp>, deadline: std::time::Instant) {
 }
 
 fn pressure_reading() -> Msg<'static> {
-    let (_, mem_available_kib) = meminfo();
+    let (_, mem_available_kib, _) = meminfo_full();
     let (mem_stall, _) = super::cgroup::memory_trouble();
     Msg::MemoryPressure(MemoryPressure { mem_available_kib, mem_stall })
 }
@@ -904,6 +955,15 @@ fn resize(procs: &Procs, id: &str, rows: u16, cols: u16) {
 
 fn running_pid(procs: &Procs, id: &str) -> Option<libc::pid_t> {
     procs.get(id).filter(|p| p.run.container.is_none() && p.exited.is_none()).map(|p| p.run.pid)
+}
+
+/// Whether a `DnsRename` may change names: `ip` on `bridge` is a live
+/// container's own entry, and the bridge is one of Asagiri's user networks.
+fn rename_allowed(procs: &Procs, id: &str, bridge: &str, ip: [u8; 4]) -> bool {
+    bridge.starts_with("asagiri")
+        && bridge != "asagiri0"
+        && ip != [0; 4]
+        && procs.get(id).is_some_and(|p| p.run.container.is_none() && p.exited.is_none() && p.run.dns_entries.iter().any(|(b, a)| b == bridge && *a == ip))
 }
 
 /// The host side of a container's `eth{n}` for n > 0: 15 characters at most.
@@ -1239,6 +1299,44 @@ mod cleanup_tests {
         assert_eq!(procs["new"].exited.unwrap().0, 7);
         assert_eq!(procs["old"].exited.unwrap().0, 0);
     }
+
+    #[test]
+    fn wait_for_lease_runs_for_bridged_and_host_but_not_none() {
+        use asagiri_proto::run_flags;
+        assert!(super::needs_lease(0), "default bridge needs a lease");
+        assert!(super::needs_lease(run_flags::NET_HOST), "host network in the VM shares eth0 and needs a lease");
+        assert!(super::needs_lease(run_flags::NET_HOST | run_flags::REMOVE));
+        assert!(!super::needs_lease(run_flags::NET_NONE), "--network none skips waiting for a lease");
+        assert!(!super::needs_lease(run_flags::NET_NONE | run_flags::REMOVE));
+        // On a Linux host there is no DHCP client; wait_for_lease is an immediate no-op.
+        let mut none = None;
+        let t = std::time::Instant::now();
+        super::wait_for_lease(&mut none, t + std::time::Duration::from_secs(3));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_dns_rename_changes_only_a_live_containers_own_address() {
+        let ip = [10, 5, 0, 2];
+        let mut procs = Procs::new();
+        let mut run = Process::test_process("c1", 100);
+        run.dns_entries.push(("asagiri1".to_owned(), ip));
+        procs.insert("c1".into(), new_proc(run, 0, 0));
+        assert!(rename_allowed(&procs, "c1", "asagiri1", ip));
+        assert!(!rename_allowed(&procs, "c2", "asagiri1", ip), "another container's id");
+        assert!(!rename_allowed(&procs, "c1", "asagiri1", [10, 5, 0, 3]), "another address");
+        assert!(!rename_allowed(&procs, "c1", "asagiri2", ip), "a network it is not on");
+        assert!(!rename_allowed(&procs, "c1", "asagiri0", ip), "the default bridge");
+        assert!(!rename_allowed(&procs, "c1", "eth0", ip), "not one of Asagiri's bridges");
+        let mut run = Process::test_process("c3", 300);
+        run.dns_entries.push(("asagiri1".to_owned(), [0; 4]));
+        procs.insert("c3".into(), new_proc(run, 0, 0));
+        assert!(!rename_allowed(&procs, "c3", "asagiri1", [0; 4]), "no address");
+        // Once it has exited its names are gone with it: a late frame
+        // must not put them back.
+        procs.get_mut("c1").unwrap().exited = Some((0, 0));
+        assert!(!rename_allowed(&procs, "c1", "asagiri1", ip));
+    }
 }
 
 #[cfg(test)]
@@ -1255,13 +1353,4 @@ mod clock_tests {
         assert!(off_by_more(now - 3_600_000_000_000, now, 250_000_000));
         assert!(off_by_more(now + 300_000_000, now, 250_000_000));
     }
-}
-
-/// A non-blocking pipe: (read end the loop polls, write end the thread rings).
-fn usage_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds = [0; 2];
-    // SAFETY: `fds` has room for the two descriptors pipe2 writes.
-    sys::check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } as _, "pipe")?;
-    // SAFETY: pipe2 just opened both; nothing else owns them.
-    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }

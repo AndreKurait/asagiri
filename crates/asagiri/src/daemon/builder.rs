@@ -253,32 +253,58 @@ pub(super) fn start_with_trust(engine: &Engine, key: &str, pending: &std::sync::
     }
     write_config(engine, &id)?;
     engine.start(&id)?;
+    LAST_USE.store(now_secs(), Ordering::Relaxed);
     pending.store(false, Ordering::Release);
     Ok(())
 }
 
 /// Buildx's docker-container driver uses exec/dial-stdio rather than /grpc.
 /// Keep ENSURE until exec_start registers the process, so a CA update cannot
-/// slip between trust admission and the active-exec check.
+/// slip between trust admission and the active-exec check. A builder whose
+/// registry tables are not today's, with nothing else using it, is
+/// restarted with today's first, so a build buildx starts reaches each
+/// registry as a pull does.
 pub fn before_exec(engine: &Engine, exec: &str) -> Result<Option<std::sync::MutexGuard<'static, ()>>, Error> {
     let container = engine.with_exec(exec, |e| e.container_id.clone())?;
     if find(engine).is_none_or(|(id, _)| id != container) { return Ok(None); }
     let guard = ENSURE.lock().unwrap_or_else(|e| e.into_inner());
-    if find(engine).is_none_or(|(id, _)| id != container) {
+    let Some((_, status)) = find(engine).filter(|(id, _)| *id == container) else {
         return Err(Error::Conflict("builder changed before exec admission".into()));
-    }
-    if TRUST_PENDING.load(Ordering::Acquire) {
-        ensure_running_locked(engine, &mut |_| {})?;
+    };
+    // Re-checked under ENSURE: another exec, a build or the idle watch may
+    // have refreshed, stopped or started using the builder meanwhile.
+    if TRUST_PENDING.load(Ordering::Acquire) || restart_now(status == Status::Running, builder_busy(engine, &container), stale_now(engine)) {
+        ensure_running_locked(engine, &mut |_| {}, 0)?;
     }
     Ok(Some(guard))
 }
 
-/// The garbage collector's limits, for buildkitd's next start.
+/// The registries part of buildkitd.toml as the builder's config last had
+/// it, so a registry pulled from inside a listed network, or a bridge
+/// gateway that moved, reaches a running builder at the next build. `None`
+/// until this daemon has written the file: a builder found running then
+/// (left from before the daemon started) may have anything, and is treated
+/// as stale.
+static WRITTEN: Mutex<Option<String>> = Mutex::new(None);
+
+/// Whether a running builder's registry settings are not today's.
+fn is_stale(written: Option<&str>, current: &str) -> bool {
+    written.is_none_or(|w| w != current)
+}
+
+/// The garbage collector's limits and the registries, for buildkitd's next
+/// start. [`WRITTEN`] says so only once the file is in place.
 fn write_config(engine: &Engine, id: &str) -> Result<(), Error> {
     let policy = super::registry_config::snapshot();
-    let config = config_toml(cache_limit(), &super::mirror::config(engine, &policy));
+    let registries = super::mirror::config(engine, &policy);
+    let config = config_toml(cache_limit(), &registries);
     let archive = config_archive(&config, &policy.settings);
-    copy_in(engine, id, "/etc", &mut io::Cursor::new(archive))?;
+    let written = copy_in(engine, id, "/etc", &mut io::Cursor::new(archive));
+    *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()) = written.is_ok().then_some(registries);
+    if let Err(e) = written {
+        crate::diag::warn!("builder config not written", error = format!("{e:?}"));
+        return Err(e);
+    }
     if asagiri_vmm::rosetta_installed() {
         hide_amd64_qemu(engine, id);
     }
@@ -329,7 +355,8 @@ fn trust_update_admission(changed: bool, builds: usize, execs: usize) -> Result<
 /// Applies a changed setting that buildkitd reads from its config (the
 /// registry mirrors): writes the file, and when the builder is running with
 /// no build under way, stops it, so the next build starts it with the new
-/// file. A build in flight keeps the old config until its next start.
+/// file. A build in flight keeps the old config until its next start, and
+/// the builder is left stale for the next build or the idle watch.
 pub fn refresh(engine: &Engine) -> Result<(), Error> {
     // The same lock making, starting and stopping the builder take: a build
     // cannot start while its config is being replaced.
@@ -339,15 +366,110 @@ pub fn refresh(engine: &Engine) -> Result<(), Error> {
 
 fn refresh_locked(engine: &Engine) -> Result<(), Error> {
     let Some((id, status)) = find(engine) else { return Ok(()) };
+    // What a running builder loaded: it keeps that until it stops.
+    let loaded = WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
     write_config(engine, &id)?;
-    if status != Status::Running || BUILDS.load(Ordering::Relaxed) > 0 || engine.running_execs(&id) > 0 {
+    if status != Status::Running {
+        return Ok(());
+    }
+    if builder_busy(engine, &id) {
+        *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
         return Ok(());
     }
     if engine.is_paused(&id) {
         let _ = engine.pause(&id, false);
     }
-    engine.stop(&id, Duration::from_secs(10))?;
+    if let Err(e) = engine.stop(&id, Duration::from_secs(10)) {
+        *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
+        return Err(e);
+    }
     Ok(())
+}
+
+/// Stops a running builder (resumed first, if Asagiri paused it), and only
+/// then writes today's config, into a container nothing runs in: a builder
+/// that would not stop keeps running with what [`WRITTEN`] says it has.
+/// Returns `true` only once the builder has stopped and its config is written.
+fn stop_then_write(engine: &Engine, id: &str) -> bool {
+    stop_then_write_with(
+        engine.is_paused(id),
+        || engine.pause(id, false),
+        || engine.stop(id, Duration::from_secs(10)).map(|_| ()),
+        || write_config(engine, id).is_ok(),
+    )
+}
+
+fn stop_then_write_with(
+    paused: bool,
+    resume: impl FnOnce() -> Result<(), Error>,
+    stop: impl FnOnce() -> Result<(), Error>,
+    write: impl FnOnce() -> bool,
+) -> bool {
+    let (mut resume, mut stop, mut write) = (Some(resume), Some(stop), Some(write));
+    for step in STOP_THEN_WRITE {
+        match step {
+            Step::Resume if paused => {
+                if let Err(e) = resume.take().unwrap()() {
+                    crate::diag::warn!("builder not stopped after a settings change", error = format!("{e:?}"));
+                    return false;
+                }
+            }
+            Step::Resume => {}
+            Step::Stop => {
+                if let Err(e) = stop.take().unwrap()() {
+                    crate::diag::warn!("builder not stopped after a settings change", error = format!("{e:?}"));
+                    return false;
+                }
+            }
+            Step::Write => return write.take().unwrap()(),
+        }
+    }
+    true
+}
+
+/// The steps of [`stop_then_write`], in order.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Step {
+    Resume,
+    Stop,
+    Write,
+}
+const STOP_THEN_WRITE: [Step; 3] = [Step::Resume, Step::Stop, Step::Write];
+
+/// Whether the config the builder runs with is not today's: a registry in
+/// a listed network pulled from, a setting saved while a build ran, or the
+/// mirror's address moved, since it was written.
+fn stale_now(engine: &Engine) -> bool {
+    let current = super::mirror::config(engine, &super::registry_config::snapshot());
+    is_stale(WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).as_deref(), &current)
+}
+
+/// Whether a builder is restarted with today's config now: only one that is
+/// running (or paused idle), with nothing using it, and a config not today's.
+fn restart_now(up: bool, busy: bool, stale: bool) -> bool {
+    up && !busy && stale
+}
+
+/// From the idle watch: a builder whose config is not today's, and that
+/// nothing uses, is stopped with today's config in place, so the next
+/// build, buildx's own included, starts it with that. Skipped while the
+/// builder is being made or started.
+fn refresh_if_stale(engine: &Engine) {
+    let _g = match ENSURE.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    let Some((id, status)) = find(engine) else { return };
+    if restart_now(status == Status::Running, builder_busy(engine, &id), stale_now(engine)) {
+        stop_then_write(engine, &id);
+    }
+}
+
+/// A build through the daemon, or a `buildx` session executing in the
+/// builder, is under way: stopping it now would cut that off.
+fn builder_busy(engine: &Engine, id: &str) -> bool {
+    BUILDS.load(Ordering::Relaxed) > 0 || engine.running_execs(id) > 0
 }
 
 /// BuildKit's x86-64 emulator, which it runs amd64 build steps under when it
@@ -401,22 +523,34 @@ pub fn create_for_buildx(engine: &Engine, req: &Request) -> Option<Result<Value,
 }
 
 /// The builder, made if need be, started and answering. `say` hears what
-/// takes a while (a pull, a start).
+/// takes a while (a pull, a start). The caller holds one [`Busy`].
 fn ensure_running(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<String, Error> {
     if find(engine).is_none() {
         // Before the lock: a pull must not hold the builder up for others.
         ensure_image(engine, say)?;
     }
     let _g = ENSURE.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_running_locked(engine, say)
+    ensure_running_locked(engine, say, 1)
 }
 
-fn ensure_running_locked(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<String, Error> {
+/// Under [`ENSURE`]. `held` is how many of [`BUILDS`] are the caller's own.
+fn ensure_running_locked(engine: &Engine, say: &mut dyn FnMut(&str), held: usize) -> Result<String, Error> {
     let (id, status) = match find(engine) {
         Some(found) => found,
         None => (create(engine, say)?, Status::Created),
     };
-    prepare_trust(&TRUST_PENDING, status == Status::Running, engine.running_execs(&id), || {
+    let mut running = status == Status::Running;
+    // A registry in a listed network pulled from, or a setting saved while
+    // the builder ran: restarted with the new file while no other build
+    // uses it, as buildkitd reads it only when it starts.
+    let others = BUILDS.load(Ordering::Relaxed) > held || engine.running_execs(&id) > 0;
+    if running && restart_now(true, others, stale_now(engine)) {
+        if engine.is_paused(&id) { engine.pause(&id, false)?; }
+        engine.stop(&id, Duration::from_secs(10))?;
+        engine.wait(&id, "not-running")?;
+        running = false;
+    }
+    prepare_trust(&TRUST_PENDING, running, engine.running_execs(&id), || {
         if engine.is_paused(&id) { engine.pause(&id, false)?; }
         engine.stop(&id, Duration::from_secs(10))?;
         engine.wait(&id, "not-running")?;
@@ -428,13 +562,19 @@ fn ensure_running_locked(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<S
     })?;
     if engine.is_paused(&id) { engine.pause(&id, false)?; }
     LAST_USE.store(now_secs(), Ordering::Relaxed);
+    wait_ready(engine, &id)?;
+    Ok(id)
+}
+
+/// Waits for a started builder's buildkitd to answer.
+fn wait_ready(engine: &Engine, id: &str) -> Result<(), Error> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Ok((0, _)) = engine.exec_capture(&id, &["buildctl", "debug", "workers"]) {
-            return Ok(id);
+        if let Ok((0, _)) = engine.exec_capture(id, &["buildctl", "debug", "workers"]) {
+            return Ok(());
         }
         if find(engine).is_none_or(|(_, s)| s != Status::Running) || Instant::now() > deadline {
-            let text: Vec<u8> = engine.logs(&id, false).ok().flatten().map(|l| l.past.tail(Some(5)).flat_map(|r| r.data).collect()).unwrap_or_default();
+            let text: Vec<u8> = engine.logs(id, false).ok().flatten().map(|l| l.past.tail(Some(5)).flat_map(|r| r.data).collect()).unwrap_or_default();
             let text = String::from_utf8_lossy(&text);
             let tail: Vec<&str> = text.lines().collect();
             return Err(Error::Io(io::Error::other(format!("Asagiri's builder (BuildKit) did not start: {}", tail.join(" / ")))));
@@ -479,6 +619,14 @@ pub fn watch(engine: Arc<Engine>) {
             LAST_USE.store(0, Ordering::Relaxed);
             continue;
         };
+        // A registry in a listed network pulled from, or a setting saved
+        // while a build ran: the builder is put on
+        // today's config as soon as nothing uses it, running or paused.
+        if refresh_due(&engine, &id) {
+            refresh_if_stale(&engine);
+            LAST_USE.store(0, Ordering::Relaxed);
+            continue;
+        }
         // Paused already: once something resumes it, it gets a full idle
         // time again (counted from the first look at it running).
         if engine.is_paused(&id) {
@@ -506,6 +654,11 @@ pub fn watch(engine: Arc<Engine>) {
         }
         LAST_USE.store(0, Ordering::Relaxed);
     });
+}
+
+/// Whether the idle watch restarts the builder for its config now.
+fn refresh_due(engine: &Engine, id: &str) -> bool {
+    restart_now(true, builder_busy(engine, id), stale_now(engine))
 }
 
 /// A build in progress, for the idle watch.
@@ -803,20 +956,22 @@ impl Options {
 /// password, identitytoken, …}) as a docker config.json for buildctl.
 fn registry_config(header: &str) -> Option<Vec<u8>> {
     let raw = asagiri_image::b64::decode(header)?;
-    let v: Value = serde_json::from_slice(&raw).ok()?;
+    let servers: std::collections::BTreeMap<String, asagiri_image::registry::LooseCredentials> = serde_json::from_slice(&raw).ok()?;
     let mut auths = serde_json::Map::new();
-    for (server, a) in v.as_object()? {
+    for (server, asagiri_image::registry::LooseCredentials(c)) in servers {
         let mut e = serde_json::Map::new();
-        if let (Some(u), Some(p)) = (a["username"].as_str(), a["password"].as_str()) {
-            e.insert("auth".into(), asagiri_image::b64::encode(format!("{u}:{p}").as_bytes()).into());
-        } else if let Some(t) = a["auth"].as_str().filter(|t| !t.is_empty()) {
-            e.insert("auth".into(), t.into());
+        if !c.password.is_empty() {
+            e.insert("auth".into(), asagiri_image::b64::encode(format!("{}:{}", c.username, c.password).as_bytes()).into());
+        } else if !c.auth.is_empty() {
+            e.insert("auth".into(), c.auth.into());
+        } else if !c.username.is_empty() && c.identity_token.is_empty() {
+            e.insert("auth".into(), asagiri_image::b64::encode(format!("{}:", c.username).as_bytes()).into());
         }
-        if let Some(t) = a["identitytoken"].as_str().filter(|t| !t.is_empty()) {
-            e.insert("identitytoken".into(), t.into());
+        if !c.identity_token.is_empty() {
+            e.insert("identitytoken".into(), c.identity_token.into());
         }
         if !e.is_empty() {
-            auths.insert(server.clone(), Value::Object(e));
+            auths.insert(server, Value::Object(e));
         }
     }
     (!auths.is_empty()).then(|| json!({"auths": auths}).to_string().into_bytes())
@@ -919,6 +1074,7 @@ pub fn build(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r: &mut Bu
     let result = run(req, engine, &mut o, r, &mut out, &probe);
     match result {
         Ok(images) => {
+            engine.prune_layers();
             let id = images[0].config_digest.clone();
             let short: String = id.trim_start_matches("sha256:").chars().take(12).collect();
             out.line(json!({"aux": {"ID": id}}));
@@ -955,7 +1111,7 @@ fn run(req: &Request, engine: &Engine, o: &mut Options, r: &mut BufReader<UnixSt
         }
     })
     .map_err(|e| match e {
-        Error::NotFound(m) | Error::Conflict(m) | Error::BadRequest(m) | Error::Unauthorized(m) => m,
+        Error::NotFound(m) | Error::Conflict(m) | Error::BadRequest(m) | Error::Unauthorized(m) | Error::Forbidden(m) => m,
         Error::Io(e) => e.to_string(),
     })?;
     let dir = format!("{WORK}/{}", super::engine::random_hex(8));
@@ -1110,8 +1266,11 @@ fn failure(tail: &[String], code: i32) -> String {
 /// `POST /build/prune`: BuildKit's prune, if the builder exists (started
 /// for it if stopped). `{CachesDeleted, SpaceReclaimed}`.
 pub fn prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
-    let f = api::filters(req, &["until", "unused-for", "id", "parent", "type", "description", "inuse", "shared", "private"])?;
-    let argv = prune_argv(req, &f)?;
+    // Docker's daemon puts this before every prune error.
+    let argv = prune_filters(req).and_then(|f| prune_argv(req, &f)).map_err(|e| match e {
+        Error::BadRequest(m) => Error::BadRequest(format!("failed to prune build cache: {m}")),
+        e => e,
+    })?;
     if find(engine).is_none() {
         return Ok(json!({"CachesDeleted": [], "SpaceReclaimed": 0}));
     }
@@ -1125,6 +1284,28 @@ pub fn prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
     }
     let (ids, space) = parse_prune(&text);
     Ok(json!({"CachesDeleted": ids, "SpaceReclaimed": space}))
+}
+
+/// The `filters` of `/build/prune`, read as Docker's daemon reads them
+/// (moby builder-next `Prune` and `toBuildkitPruneInfo`): `label` and
+/// `label!` are accepted and ignored, since `docker system prune --filter
+/// label=…` sends them here too; any other key takes one value, and `until`
+/// with `unused-for` is refused.
+fn prune_filters(req: &Request) -> Result<super::filters::Filters, Error> {
+    const ONE: [&str; 9] = ["until", "unused-for", "id", "parent", "type", "description", "inuse", "shared", "private"];
+    let f = api::filters(req, &[&ONE[..], &["label", "label!"]].concat())?;
+    if f.values("until").is_some() && f.values("unused-for").is_some() {
+        return Err(Error::BadRequest(r#"conflicting filters: "until" and "unused-for""#.into()));
+    }
+    for key in ONE {
+        let mut v = f.values(key).unwrap_or_default().to_vec();
+        v.sort();
+        v.dedup();
+        if v.len() > 1 {
+            return Err(Error::BadRequest("filters expect only one value".into()));
+        }
+    }
+    Ok(f)
 }
 
 fn prune_argv(req: &Request, f: &super::filters::Filters) -> Result<Vec<String>, Error> {
@@ -1141,13 +1322,15 @@ fn prune_argv(req: &Request, f: &super::filters::Filters) -> Result<Vec<String>,
             a.extend([flag.to_owned(), v]);
         }
     }
+    // A duration, date or Unix time, as Docker takes it; BuildKit wants the
+    // age, in whole seconds. A cut-off in the future keeps no age limit, as
+    // Docker's negative duration does.
     for key in ["until", "unused-for"] {
-        if let Some(v) = f.values(key).and_then(|v| v.first()) {
-            let ok = v.len() > 1 && v.ends_with(['h', 'm', 's']) && v[..v.len() - 1].bytes().all(|b| b.is_ascii_digit() || b"hms.".contains(&b));
-            if !ok {
-                return Err(Error::BadRequest(format!("{key}: give a duration such as 24h")));
+        if let Some(cut) = super::ops::prune_until(f, key)? {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            if now > cut {
+                a.extend(["--keep-duration".into(), format!("{}s", (now - cut).round().max(1.0) as u64)]);
             }
-            a.extend(["--keep-duration".into(), v.clone()]);
         }
     }
     for (key, as_) in [("id", "id~="), ("parent", "parents=="), ("type", "type=="), ("description", "description==")] {
@@ -1240,6 +1423,92 @@ mod tests {
         admitted_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         connection.join().unwrap();
         assert!(idle_guard().is_some());
+    }
+
+    /// A builder whose config this daemon never wrote, or whose registry
+    /// tables are not today's, is stale.
+    #[test]
+    fn a_builder_whose_config_is_unknown_or_old_is_stale() {
+        let none = "";
+        let some = "[registry.\"registry.lan:5000\"]\n  http = true\n  insecure = true\n";
+        assert!(is_stale(None, none), "never written by this daemon");
+        assert!(is_stale(Some(none), some));
+        assert!(!is_stale(Some(some), some));
+    }
+
+    /// A builder on an old config is restarted only when it is up and
+    /// nothing uses it; and it is stopped before its new config is written,
+    /// so one that will not stop keeps what it is recorded as running with.
+    #[test]
+    fn a_stale_builder_is_restarted_only_when_idle_and_stopped_before_its_config_is_written() {
+        assert!(restart_now(true, false, true));
+        assert!(!restart_now(true, true, true), "a build or a buildx session is under way");
+        assert!(!restart_now(false, false, true), "the next start writes today's config");
+        assert!(!restart_now(true, false, false));
+        let at = |s: Step| STOP_THEN_WRITE.iter().position(|x| *x == s).unwrap();
+        assert!(at(Step::Resume) < at(Step::Stop) && at(Step::Stop) < at(Step::Write), "{STOP_THEN_WRITE:?}");
+    }
+
+    /// The idle watch's restart never writes the config if resuming or
+    /// stopping the builder failed, and says so only once both succeeded.
+    #[test]
+    fn a_stale_builder_is_not_written_when_resume_or_stop_fails() {
+        let err = || Err(Error::Conflict("boom".into()));
+        let steps = std::cell::RefCell::new(Vec::new());
+        assert!(!stop_then_write_with(
+            true,
+            || {
+                steps.borrow_mut().push("resume");
+                err()
+            },
+            || {
+                steps.borrow_mut().push("stop");
+                Ok(())
+            },
+            || {
+                steps.borrow_mut().push("write");
+                true
+            },
+        ));
+        assert_eq!(*steps.borrow(), ["resume"]);
+
+        steps.borrow_mut().clear();
+        assert!(!stop_then_write_with(
+            false,
+            || {
+                steps.borrow_mut().push("resume");
+                Ok(())
+            },
+            || {
+                steps.borrow_mut().push("stop");
+                err()
+            },
+            || {
+                steps.borrow_mut().push("write");
+                true
+            },
+        ));
+        assert_eq!(*steps.borrow(), ["stop"]);
+
+        assert!(!stop_then_write_with(false, || Ok(()), || Ok(()), || false), "config write failed");
+
+        steps.borrow_mut().clear();
+        assert!(stop_then_write_with(
+            true,
+            || {
+                steps.borrow_mut().push("resume");
+                Ok(())
+            },
+            || {
+                steps.borrow_mut().push("stop");
+                Ok(())
+            },
+            || {
+                steps.borrow_mut().push("write");
+                true
+            },
+        ));
+        assert_eq!(*steps.borrow(), ["resume", "stop", "write"]);
     }
 
     /// BuildKit looks the emulator up by name and skips it when it isn't
@@ -1402,6 +1671,65 @@ mod tests {
         assert_eq!(v["auths"]["https://index.docker.io/v1/"]["auth"], asagiri_image::b64::encode(b"u:p"));
         assert_eq!(v["auths"]["ghcr.io"]["identitytoken"], "tok");
         assert!(v["auths"].get("empty").is_none());
+        // Null fields, as docker-java sends them, are empty (#654).
+        let header = asagiri_image::b64::encode(br#"{"r.example":{"username":"u","password":"p","identitytoken":null,"auth":null,"email":null},"nulls":{"username":null,"password":null,"identitytoken":null}}"#);
+        let v: Value = serde_json::from_slice(&registry_config(&header).unwrap()).unwrap();
+        assert_eq!(v["auths"]["r.example"], json!({"auth": asagiri_image::b64::encode(b"u:p")}));
+        assert!(v["auths"].get("nulls").is_none());
+        // A null registry value is skipped, and key case does not matter.
+        let header = asagiri_image::b64::encode(br#"{"gone.example":null,"r.example":{"UserName":"u","Password":"p"}}"#);
+        let v: Value = serde_json::from_slice(&registry_config(&header).unwrap()).unwrap();
+        assert!(v["auths"].get("gone.example").is_none());
+        assert_eq!(v["auths"]["r.example"], json!({"auth": asagiri_image::b64::encode(b"u:p")}));
+    }
+
+    /// What each registry entry becomes, field by field (#654).
+    #[test]
+    fn registry_config_entries() {
+        let entry = |json: &str| -> Value {
+            let header = asagiri_image::b64::encode(format!(r#"{{"r.example":{json},"keep.example":{{"username":"k","password":"kp"}}}}"#).as_bytes());
+            let v: Value = serde_json::from_slice(&registry_config(&header).unwrap()).unwrap();
+            // The other registry is never affected by this one.
+            assert_eq!(v["auths"]["keep.example"], json!({"auth": asagiri_image::b64::encode(b"k:kp")}), "{json}");
+            v["auths"].get("r.example").cloned().unwrap_or(Value::Null)
+        };
+        let auth = |s: &[u8]| json!({"auth": asagiri_image::b64::encode(s)});
+        // No password: an `auth` there is kept.
+        let up = asagiri_image::b64::encode(b"u:p");
+        assert_eq!(entry(&format!(r#"{{"username":"u","password":null,"auth":"{up}"}}"#)), json!({"auth": up}));
+        assert_eq!(entry(&format!(r#"{{"username":"u","auth":"{up}"}}"#)), json!({"auth": up}));
+        // A username beside an identity token is not made into a password sign-in.
+        assert_eq!(entry(r#"{"username":"u","password":null,"identitytoken":"tok"}"#), json!({"identitytoken": "tok"}));
+        assert_eq!(entry(r#"{"username":"u","password":"","identitytoken":"tok"}"#), json!({"identitytoken": "tok"}));
+        // A password with an empty username, and a username with an empty password.
+        assert_eq!(entry(r#"{"username":"","password":"secret"}"#), auth(b":secret"));
+        assert_eq!(entry(r#"{"password":"secret"}"#), auth(b":secret"));
+        assert_eq!(entry(r#"{"username":"u","password":""}"#), auth(b"u:"));
+        // Docker reads a missing or null password the same as an empty one.
+        assert_eq!(entry(r#"{"username":"u"}"#), auth(b"u:"));
+        assert_eq!(entry(r#"{"username":"u","password":null}"#), auth(b"u:"));
+        assert_eq!(entry(r#"{"username":"u","password":"p","identitytoken":"tok"}"#), json!({"auth": up, "identitytoken": "tok"}));
+        // A null after a value leaves it, the same key spelled the same way or not.
+        assert_eq!(entry(r#"{"identitytoken":"tok","identitytoken":null}"#), json!({"identitytoken": "tok"}));
+        assert_eq!(entry(r#"{"username":"u","username":null,"password":"p"}"#), json!({"auth": up}));
+        assert_eq!(entry(r#"{"IdentityToken":"tok","identitytoken":null}"#), json!({"identitytoken": "tok"}));
+        // Later keys win in whatever case, in the order sent.
+        assert_eq!(entry(r#"{"identitytoken":"old","IdentityToken":"new"}"#), json!({"identitytoken": "new"}));
+        assert_eq!(entry(r#"{"IdentityToken":"old","identitytoken":"new"}"#), json!({"identitytoken": "new"}));
+        assert_eq!(entry(r#"{"username":"old","UserName":"u","password":"p"}"#), json!({"auth": up}));
+        assert_eq!(entry(r#"{"UserName":"old","username":"u","password":"p"}"#), json!({"auth": up}));
+        // Unknown fields, nested or not, are skipped; a known one of the wrong type is skipped alone.
+        assert_eq!(entry(r#"{"x":{"y":[{"z":null}]},"username":"u","Email":[1,"a"],"password":"p"}"#), json!({"auth": up}));
+        assert_eq!(entry(r#"{"username":"u","password":"p","identitytoken":1,"auth":{"a":"b"}}"#), json!({"auth": up}));
+        assert_eq!(entry(r#"{"username":"u","username":7,"password":"p"}"#), json!({"auth": up}));
+        // An entry that is not an object is no sign-in, and the rest still is.
+        for other in ["null", "1", "true", r#""u:p""#, "[]", r#"[{"username":"u","password":"p"}]"#, "{}", r#"{"username":"","password":""}"#] {
+            assert_eq!(entry(other), Value::Null, "{other}");
+        }
+        // A config with nothing to sign in with is none, as is one that is not a map.
+        for none in ["{}", "null", "[]", r#""x""#, r#"{"r.example":null}"#] {
+            assert!(registry_config(&asagiri_image::b64::encode(none.as_bytes())).is_none(), "{none}");
+        }
     }
 
     #[test]
@@ -1410,9 +1738,38 @@ mod tests {
         let f = api::filters(&r, &["until", "type"]).unwrap();
         let a = prune_argv(&r, &f).unwrap();
         let has = |pair: &[&str]| a.windows(pair.len()).any(|w| w == pair);
-        assert!(has(&["--all"]) && has(&["--keep-storage", "5000"]) && has(&["--keep-duration", "24h"]) && has(&["--filter", "type==regular"]));
-        let bad = Request::internal("POST", "/build/prune", &[("filters", r#"{"until":["2026-01-01"]}"#)], Vec::new());
-        assert!(prune_argv(&bad, &api::filters(&bad, &["until"]).unwrap()).is_err());
+        assert!(has(&["--all"]) && has(&["--keep-storage", "5000"]) && has(&["--keep-duration", "86400s"]) && has(&["--filter", "type==regular"]), "{a:?}");
+        for bad in [r#"{"until":["yesterday"]}"#, r#"{"until":["1d"]}"#, r#"{"unused-for":["2026-13-01"]}"#] {
+            let bad = Request::internal("POST", "/build/prune", &[("filters", bad)], Vec::new());
+            assert!(prune_argv(&bad, &api::filters(&bad, &["until", "unused-for"]).unwrap()).is_err());
+        }
+        // Docker's daemon takes `label`/`label!` and ignores them; one value per other key.
+        let req = |f: &str| Request::internal("POST", "/build/prune", &[("filters", f)], Vec::new());
+        let argv = |f: &str| prune_filters(&req(f)).and_then(|x| prune_argv(&req(f), &x));
+        assert_eq!(argv(r#"{"label":["a=b"],"label!":["c"]}"#).unwrap(), argv("").unwrap());
+        assert_eq!(argv(r#"{"label":{"a=b":true}}"#).unwrap(), argv("").unwrap());
+        let a = argv(r#"{"label":["a=b"],"until":["24h"],"type":["regular"],"id":["x"],"inuse":[""]}"#).unwrap();
+        assert!(a.windows(2).any(|w| w == ["--keep-duration", "86400s"]) && a.windows(2).any(|w| w == ["--filter", "type==regular"]));
+        assert!(a.windows(2).any(|w| w == ["--filter", "id~=x"]) && a.windows(2).any(|w| w == ["--filter", "inuse"]));
+        assert!(argv(r#"{"type":["regular","regular"]}"#).is_ok());
+        // `until` as a date or Unix time becomes the age BuildKit wants;
+        // one in the future sets no age limit.
+        let age = |f: &str| argv(f).unwrap().windows(2).find(|w| w[0] == "--keep-duration").map(|w| w[1].trim_end_matches('s').parse::<u64>().unwrap());
+        let day = |secs: u64| (secs + 60) / 86_400;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(age(&format!(r#"{{"until":["{}"]}}"#, now - 3 * 86_400)).map(day), Some(3));
+        assert_eq!(age(&format!(r#"{{"until":["{}"]}}"#, super::super::time::rfc3339(UNIX_EPOCH + Duration::from_secs(now - 2 * 86_400)))).map(day), Some(2));
+        assert_eq!(age(r#"{"unused-for":["1h30m"]}"#), Some(5400));
+        assert_eq!(age(r#"{"until":["2999-01-01T00:00:00Z"]}"#), None);
+        let msg = |f: &str| match prune_filters(&req(f)) {
+            Err(Error::BadRequest(m)) => m,
+            other => panic!("{f}: {other:?}"),
+        };
+        assert_eq!(msg(r#"{"type":["regular","source.local"]}"#), "filters expect only one value");
+        assert_eq!(msg(r#"{"until":["1h","2h"]}"#), "filters expect only one value");
+        assert_eq!(msg(r#"{"until":["1h"],"unused-for":["2h"]}"#), r#"conflicting filters: "until" and "unused-for""#);
+        assert_eq!(msg(r#"{"dangling":["true"]}"#), "invalid filter 'dangling'");
+        assert_eq!(msg(r#"{"mutable":[""]}"#), "invalid filter 'mutable'");
         let (ids, space) = parse_prune("{\"ID\":\"a\",\"Size\":10}\n{\"ID\":\"b\",\"Size\":5}\nTotal: 15B\n");
         assert_eq!((ids, space), (vec!["a".to_owned(), "b".to_owned()], 15));
         let rows = du_rows(r#"[{"ID":"x","Mutable":false,"InUse":true,"Size":42,"Parents":["p"],"CreatedAt":"2026-10-30T10:00:00Z","LastUsedAt":null,"UsageCount":3,"Description":"mount / from exec","RecordType":"regular","Shared":false}]"#);

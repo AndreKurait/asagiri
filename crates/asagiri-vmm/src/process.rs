@@ -49,6 +49,20 @@ pub struct Vm {
     closing: Arc<AtomicBool>,
     listeners: Mutex<Vec<std::thread::JoinHandle<()>>>,
     retired: bool,
+    stopped: Arc<Mutex<OnStop>>,
+}
+
+/// See `Vm::on_stop`.
+#[derive(Default)]
+struct OnStop {
+    stopped: bool,
+    hook: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl std::fmt::Debug for OnStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnStop").field("stopped", &self.stopped).field("hook", &self.hook.is_some()).finish()
+    }
 }
 
 fn runtime_directory(root: &Path) -> PathBuf {
@@ -96,6 +110,38 @@ pub type Handler = Box<dyn Fn(VsockStream) + Send + Sync>;
 /// Rosetta is a macOS feature.
 pub fn rosetta_installed() -> bool {
     false
+}
+
+/// Watches the agent process: says when it exits, then runs the hook given
+/// to `Vm::on_stop`. Ends without either once the `Vm` is closing; retirement
+/// and drop run the hook themselves after confirming the exit.
+fn watch(waiter: Arc<Mutex<Child>>, tx: mpsc::Sender<Event>, on_stop: Arc<Mutex<OnStop>>, closing: Arc<AtomicBool>) -> io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name("asa-agent-wait".into()).spawn(move || {
+        while !closing.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(100));
+            let status = waiter.lock().unwrap_or_else(|e| e.into_inner()).try_wait();
+            let event = match status {
+                Ok(Some(s)) => Event::Stopped((!s.success()).then(|| format!("the agent exited: {s}"))),
+                Ok(None) => continue,
+                Err(e) => Event::Stopped(Some(e.to_string())),
+            };
+            let _ = tx.send(event);
+            run_stop_hook(&on_stop);
+            return;
+        }
+    })
+}
+
+/// Marks the agent stopped and runs the hook given to `Vm::on_stop`, once.
+fn run_stop_hook(on_stop: &Mutex<OnStop>) {
+    let hook = {
+        let mut g = on_stop.lock().unwrap_or_else(|e| e.into_inner());
+        g.stopped = true;
+        g.hook.take()
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 impl Vm {
@@ -146,7 +192,7 @@ impl Vm {
         let child = Arc::new(Mutex::new(cmd.spawn().map_err(|e| io::Error::new(e.kind(), format!("starting {}: {e}", cfg.initrd.display())))?));
         // Own the child before any fallible thread creation: Drop must reap
         // it and close every already-created listener on a partial start.
-        let vm = Vm { dir, child, events, closing: Arc::new(AtomicBool::new(false)), listeners: Mutex::new(Vec::new()), retired: false };
+        let vm = Vm { dir, child, events, closing: Arc::new(AtomicBool::new(false)), listeners: Mutex::new(Vec::new()), retired: false, stopped: Arc::new(Mutex::new(OnStop::default())) };
         let (tx, closing) = (sender.clone(), vm.closing.clone());
         let accept = std::thread::Builder::new().name("asa-agent-accep".into()).spawn(move || {
             if let Ok(Some(s)) = accept_until_closed(&control, &closing) {
@@ -154,30 +200,33 @@ impl Vm {
             }
         })?;
         vm.listeners.lock().unwrap_or_else(|e| e.into_inner()).push(accept);
-        let (waiter, tx, closing) = (vm.child.clone(), sender, vm.closing.clone());
-        let wait = std::thread::Builder::new().name("asa-agent-wait".into()).spawn(move || {
-            while !closing.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(100));
-                let status = waiter.lock().unwrap_or_else(|e| e.into_inner()).try_wait();
-                match status {
-                    Ok(Some(s)) => {
-                        let _ = tx.send(Event::Stopped((!s.success()).then(|| format!("the agent exited: {s}"))));
-                        return;
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        let _ = tx.send(Event::Stopped(Some(e.to_string())));
-                        return;
-                    }
-                }
-            }
-        })?;
+        let wait = watch(vm.child.clone(), sender, vm.stopped.clone(), vm.closing.clone())?;
         vm.listeners.lock().unwrap_or_else(|e| e.into_inner()).push(wait);
         Ok(vm)
     }
 
+    /// The folder of the agent's sockets, private to root, where it also
+    /// leaves notes for the engine.
+    pub fn agent_dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn next_event(&self, timeout: Duration) -> Option<Event> {
         self.events.recv_timeout(timeout).ok()
+    }
+
+    /// Runs `hook` once the agent process has exited (at once if it has).
+    /// Its connection can outlive it: a child it started holds a copy until
+    /// it closes it, and one that hung before then kept it open for good,
+    /// so the host never heard the agent was gone.
+    pub fn on_stop(&self, hook: Box<dyn FnOnce() + Send>) {
+        let mut g = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        if g.stopped {
+            drop(g);
+            hook();
+        } else {
+            g.hook = Some(hook);
+        }
     }
 
     pub fn force_stop(&self) {
@@ -202,6 +251,7 @@ impl Vm {
             forced,
         )?;
         self.close_listeners();
+        run_stop_hook(&self.stopped);
         match std::fs::remove_dir_all(&self.dir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -298,6 +348,7 @@ impl Drop for Vm {
         self.force_stop();
         let _ = self.child.lock().unwrap_or_else(|e| e.into_inner()).wait();
         self.close_listeners();
+        run_stop_hook(&self.stopped);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -318,7 +369,7 @@ mod tests {
             let dir = self.0.join(name);
             std::fs::create_dir(&dir).unwrap();
             let (_, events) = mpsc::channel();
-            Vm { dir, child: Arc::new(Mutex::new(child)), events, closing: Arc::new(AtomicBool::new(false)), listeners: Mutex::new(Vec::new()), retired: false }
+            Vm { dir, child: Arc::new(Mutex::new(child)), events, closing: Arc::new(AtomicBool::new(false)), listeners: Mutex::new(Vec::new()), retired: false, stopped: Default::default() }
         }
     }
     impl Drop for Fixture {
@@ -422,6 +473,34 @@ mod tests {
         std::fs::create_dir(&vm.dir).unwrap();
         vm.retire(Duration::ZERO, Duration::from_secs(2)).unwrap();
         assert!(vm.retired);
+    }
+
+    /// The hook runs once the agent process exits, whatever still holds its
+    /// connection; given after the exit, it runs at once.
+    #[test]
+    fn the_stop_hook_runs_when_the_agent_exits() {
+        let child = Arc::new(Mutex::new(Command::new("/bin/sleep").arg("0.3").spawn().unwrap()));
+        let (tx, events) = mpsc::channel();
+        let on_stop = Arc::new(Mutex::new(OnStop::default()));
+        watch(child.clone(), tx, on_stop.clone(), Arc::new(AtomicBool::new(false))).unwrap();
+        let (ran, seen) = mpsc::channel();
+        let vm_like = |hook: Box<dyn FnOnce() + Send>| {
+            let mut g = on_stop.lock().unwrap();
+            assert!(!g.stopped);
+            g.hook = Some(hook);
+        };
+        let t = std::time::Instant::now();
+        let r = ran.clone();
+        vm_like(Box::new(move || r.send(t.elapsed()).unwrap()));
+        let after = seen.recv_timeout(Duration::from_secs(5)).expect("the hook ran");
+        assert!(after >= Duration::from_millis(250), "not before the agent exited: {after:?}");
+        assert!(matches!(events.recv_timeout(Duration::from_secs(1)), Ok(Event::Stopped(None))));
+        // Given after the exit: at once.
+        let fixture = Fixture::new();
+        let mut vm = fixture.vm("late", Command::new("/bin/sh").args(["-c", "true"]).spawn().unwrap());
+        vm.stopped = on_stop;
+        vm.on_stop(Box::new(move || ran.send(Duration::ZERO).unwrap()));
+        assert_eq!(seen.try_recv(), Ok(Duration::ZERO));
     }
 
     #[test]

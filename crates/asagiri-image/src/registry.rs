@@ -154,34 +154,198 @@ pub enum Progress {
     Downloading { digest: String, got: u64, size: u64 },
     LayerDone { digest: String, bytes: u64, cached: bool },
     /// A mirror that did not have the image (or did not answer): the pull
-    /// tries the next mirror, then Docker Hub itself.
+    /// tries the next mirror, then Docker Hub itself. `reason` is the
+    /// mirror's answer made printable: no control characters, 200 at most.
     MirrorFallback { mirror: String, reason: String },
+    /// The image came from this mirror rather than from Docker Hub itself
+    /// (the image records it too, [`Image::mirror`]).
+    FromMirror { mirror: String },
 }
 
 /// What `docker login` saved, as the CLI sends it in `X-Registry-Auth`
 /// (base64url JSON) and in `POST /auth`.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Credentials {
-    #[serde(default, deserialize_with = "null_is_empty")]
     pub username: String,
-    #[serde(default, deserialize_with = "null_is_empty")]
     pub password: String,
     /// `base64(user:password)`, which some clients send instead.
-    #[serde(default, deserialize_with = "null_is_empty")]
     pub auth: String,
-    #[serde(default, deserialize_with = "null_is_empty", rename = "serveraddress")]
     pub server_address: String,
     /// An OAuth refresh token from an earlier login.
-    #[serde(default, deserialize_with = "null_is_empty", rename = "identitytoken")]
     pub identity_token: String,
     /// A bearer token to use as is.
-    #[serde(default, deserialize_with = "null_is_empty", rename = "registrytoken")]
     pub registry_token: String,
 }
 
-/// docker-java sends unused credential fields as explicit nulls.
-fn null_is_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+/// Reads the way Docker reads an AuthConfig: keys match in any case, a JSON
+/// null leaves a field as it was (docker-java sends every field, the unused
+/// ones as null, Kiri-654), and a top-level null is an empty config.
+impl<'de> Deserialize<'de> for Credentials {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(CredentialsVisitor { loose: false })
+    }
+}
+
+/// One entry of the CLI's `X-Registry-Config`, read the way Docker reads it:
+/// an entry that is not an object is empty, and a field of the wrong type is
+/// skipped, leaving the rest of the entry and the other entries as they are.
+#[derive(Debug, Clone, Default)]
+pub struct LooseCredentials(pub Credentials);
+
+impl<'de> Deserialize<'de> for LooseCredentials {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(CredentialsVisitor { loose: true }).map(LooseCredentials)
+    }
+}
+
+/// An AuthConfig key, matched in any ASCII case without copying it.
+#[derive(Clone, Copy)]
+enum Field {
+    Username,
+    Password,
+    Auth,
+    ServerAddress,
+    IdentityToken,
+    RegistryToken,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Field {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = Field;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a field name")
+            }
+            fn visit_str<E>(self, key: &str) -> Result<Field, E> {
+                const NAMES: [(&str, Field); 6] = [
+                    ("username", Field::Username),
+                    ("password", Field::Password),
+                    ("auth", Field::Auth),
+                    ("serveraddress", Field::ServerAddress),
+                    ("identitytoken", Field::IdentityToken),
+                    ("registrytoken", Field::RegistryToken),
+                ];
+                Ok(NAMES.into_iter().find(|(n, _)| n.eq_ignore_ascii_case(key)).map_or(Field::Other, |(_, f)| f))
+            }
+        }
+        d.deserialize_identifier(V)
+    }
+}
+
+/// A field's value when loose: a string is the value, anything else
+/// (null, a number, a bool, an array, an object) leaves the field as it was.
+struct Loose(Option<String>);
+
+impl<'de> Deserialize<'de> for Loose {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Loose;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Loose, E> {
+                Ok(Loose(Some(v.to_owned())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Loose, E> {
+                Ok(Loose(Some(v)))
+            }
+            fn visit_unit<E>(self) -> Result<Loose, E> {
+                Ok(Loose(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Loose, E> {
+                Ok(Loose(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Loose, E> {
+                Ok(Loose(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Loose, E> {
+                Ok(Loose(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Loose, E> {
+                Ok(Loose(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<Loose, A::Error> {
+                while s.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Loose(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<Loose, A::Error> {
+                while m.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Loose(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Reads an AuthConfig object. Strict, as for `X-Registry-Auth` and
+/// `POST /auth`: a value that is neither a string nor null is an error.
+/// Loose, as for an `X-Registry-Config` entry: such a value is skipped, and
+/// an entry that is not an object reads as empty.
+struct CredentialsVisitor {
+    loose: bool,
+}
+
+impl CredentialsVisitor {
+    fn other<E: serde::de::Error>(&self, u: serde::de::Unexpected) -> Result<Credentials, E> {
+        if self.loose { Ok(Credentials::default()) } else { Err(E::invalid_type(u, self)) }
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for CredentialsVisitor {
+    type Value = Credentials;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a registry credentials object")
+    }
+    fn visit_unit<E>(self) -> Result<Credentials, E> {
+        Ok(Credentials::default())
+    }
+    fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Credentials, E> {
+        self.other(serde::de::Unexpected::Bool(v))
+    }
+    fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Credentials, E> {
+        self.other(serde::de::Unexpected::Signed(v))
+    }
+    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Credentials, E> {
+        self.other(serde::de::Unexpected::Unsigned(v))
+    }
+    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Credentials, E> {
+        self.other(serde::de::Unexpected::Float(v))
+    }
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Credentials, E> {
+        self.other(serde::de::Unexpected::Str(v))
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<Credentials, A::Error> {
+        if !self.loose {
+            return Err(serde::de::Error::invalid_type(serde::de::Unexpected::Seq, &self));
+        }
+        while s.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Credentials::default())
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<Credentials, A::Error> {
+        let mut c = Credentials::default();
+        while let Some(key) = m.next_key::<Field>()? {
+            let field = match key {
+                Field::Username => &mut c.username,
+                Field::Password => &mut c.password,
+                Field::Auth => &mut c.auth,
+                Field::ServerAddress => &mut c.server_address,
+                Field::IdentityToken => &mut c.identity_token,
+                Field::RegistryToken => &mut c.registry_token,
+                Field::Other => {
+                    m.next_value::<serde::de::IgnoredAny>()?;
+                    continue;
+                }
+            };
+            let v = if self.loose { m.next_value::<Loose>()?.0 } else { m.next_value::<Option<String>>()? };
+            if let Some(v) = v {
+                *field = v;
+            }
+        }
+        Ok(c)
+    }
 }
 
 impl Credentials {
@@ -278,6 +442,31 @@ fn realm_is_secure(realm: &str, registry: &str) -> bool {
     realm.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
         && crate::reference::is_local(registry)
         && realm.parse::<ureq::http::Uri>().ok().and_then(|u| u.authority().map(|a| a.host().to_owned())).is_some_and(|h| crate::reference::is_local(&h))
+}
+
+/// Whether a response that ended at `final_url` came from the registry at
+/// `base`: the same scheme, host and port, or the same host moved up from
+/// http to https (the default ports 80 to 443, or the same explicit port),
+/// which is the registry upgrading the connection, not handing it to anyone.
+/// A different host, a different port, or https down to http is not
+/// (adapted from Kiri-119: a redirect target's challenge never gets the
+/// registry's credentials).
+fn is_own_origin(final_url: &str, base: &str) -> bool {
+    let (Some(f), Some(b)) = (origin_of(final_url), origin_of(base)) else { return false };
+    f == b || (!b.0 && f.0 && f.1 == b.1 && (f.2 == b.2 || (b.2 == 80 && f.2 == 443)))
+}
+
+/// The scheme (https or not), host and port a URL names, with the default
+/// port of its scheme when it has none.
+fn origin_of(url: &str) -> Option<(bool, String, u16)> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    let https = match uri.scheme_str()?.to_ascii_lowercase().as_str() {
+        "https" => true,
+        "http" => false,
+        _ => return None,
+    };
+    let host = uri.host()?.to_ascii_lowercase();
+    Some((https, host, uri.port_u16().unwrap_or(if https { 443 } else { 80 })))
 }
 
 /// How long an idle connection waits in the pool for the next request.
@@ -583,10 +772,15 @@ impl Client {
 
     /// The references a pull of `name` tries, in order: the configured
     /// mirrors of Docker Hub, then Docker Hub itself. Only Hub is mirrored,
-    /// as with Docker's `registry-mirrors`.
+    /// as with Docker's `registry-mirrors`. A pull signed in to Docker Hub
+    /// asks the mirrors only for its official images (`library/…`, all
+    /// public): any other repository may be the person's private one, whose
+    /// name a mirror must not learn and whose content it must not stand in
+    /// for. Docker asks the mirrors for those too.
     fn targets(&self, name: &Reference) -> Vec<Reference> {
         let mut targets: Vec<Reference> = Vec::new();
-        if name.registry == "docker.io" {
+        let private_maybe = self.credentials.is_some() && !name.repository.starts_with("library/");
+        if name.registry == "docker.io" && !private_maybe {
             for mirror in self.mirrors() {
                 let target = name.via(&mirror.host, mirror.prefix.as_deref());
                 if !targets.contains(&target) {
@@ -647,8 +841,9 @@ impl Client {
     }
 
     /// [`Client::fetch_with`] over an explicit list of references: the first
-    /// that resolves the image is where its layers come from. `name` is the
-    /// reference returned on the image, which is not recorded here.
+    /// that resolves the image and gives all of its layers is where it comes
+    /// from. `name` is the reference returned on the image, which is not
+    /// recorded here.
     fn pull_from(
         &self,
         store: &Store,
@@ -660,34 +855,38 @@ impl Client {
     ) -> Result<Image, Error> {
         let _on = cancel.enter();
         let mut last: Option<Error> = None;
-        let mut resolved: Option<Resolved> = None;
         for target in targets {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
             // A mirror is asked without the user's Docker Hub credentials;
-            // the official registry is asked with them.
-            let anonymous = (target.registry != name.registry).then(|| self.anonymous());
+            // the official registry is asked with them. The layers come from
+            // where the manifest did, asked the same way.
+            let mirror = target.registry != name.registry;
+            let anonymous = mirror.then(|| self.anonymous());
             let client = anonymous.as_ref().unwrap_or(self);
-            match client.resolve(target, platform, cancel) {
-                Ok(r) => {
-                    resolved = Some(r);
-                    break;
+            // A mirror that fails anywhere in the pull (no manifest, a layer
+            // missing or wrong, an image for another platform) hands it to
+            // the next, and Docker Hub last.
+            let pulled = client.resolve(target, platform, cancel).and_then(|r| client.download_layers(store, name, &r, platform, progress, cancel));
+            match pulled {
+                Ok(image) => {
+                    if mirror {
+                        progress(Progress::FromMirror { mirror: target.registry.clone() });
+                    }
+                    return Ok(image);
                 }
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(e) => {
-                    if target.registry != name.registry {
-                        progress(Progress::MirrorFallback { mirror: target.registry.clone(), reason: e.to_string() });
-                    }
+                Err(_) if cancel.is_cancelled() => return Err(Error::Cancelled),
+                Err(e) if mirror => {
+                    progress(Progress::MirrorFallback { mirror: target.registry.clone(), reason: printable(&e.to_string()) });
                     last = Some(e);
                 }
+                Err(e) => return Err(not_found(e, name)),
             }
         }
-        let Some(resolved) = resolved else {
-            let e = last.unwrap_or_else(|| Error::Manifest("no registry to pull from".into()));
-            return Err(not_found(e, name));
-        };
-        self.download_layers(store, name, &resolved, platform, progress, cancel)
+        let e = last.unwrap_or_else(|| Error::Manifest("no registry to pull from".into()));
+        Err(not_found(e, name))
     }
 
     /// Reads the manifest for `r` and picks this platform's: the first half
@@ -764,12 +963,8 @@ impl Client {
             .iter()
             .map(|l| Layer { digest: l.digest.clone(), size: l.size, media_type: l.media_type.clone() })
             .collect();
-        let cached = layers.iter().filter(|l| store.has_blob(&l.digest, l.size)).count();
-        progress(Progress::Resolved { layers: layers.len(), bytes: layers.iter().map(|l| l.size).sum(), cached });
-        for l in &layers {
-            progress(Progress::Layer { digest: l.digest.clone(), size: l.size, cached: store.has_blob(&l.digest, l.size) });
-        }
-
+        // The sizes are the registry's word: a total that overflows is no image.
+        let total = layers.iter().try_fold(0u64, |sum, l| sum.checked_add(l.size)).ok_or_else(|| Error::Manifest("the layers' sizes add up to more than any image".into()))?;
         // Download missing layers in parallel, with a fixed number of workers
         // pulling from a shared queue, the largest first: the pull takes as
         // long as its slowest stream, so the big layer must not start last.
@@ -777,26 +972,46 @@ impl Client {
         queue.sort_by_key(|l| l.size);
         let queue = Mutex::new(queue);
         let first_error: Mutex<Option<Error>> = Mutex::new(None);
+        // Bounded: the manifest declares the size (exactly that many bytes),
+        // and a config is small.
+        let fetch_config = || -> Result<(), Error> {
+            let _on = cancel.enter();
+            if store.has_blob(&config.digest, config.size) {
+                return Ok(());
+            }
+            client.download_with(store, target, &config.digest, crate::store::MAX_CONFIG, Some(config.size), &|_| {}, cancel).map(|_| ())
+        };
+        // A mirror stands in for Docker Hub: an image for another platform
+        // than the one asked is not Hub's answer, and the pull moves on
+        // before any layer is fetched. (From the registry itself it is
+        // kept, as Docker keeps it.)
+        let mirror = (target.registry != name.registry).then(|| target.registry.clone());
+        if mirror.is_some() {
+            fetch_config().map_err(|e| if cancel.is_cancelled() { Error::Cancelled } else { e })?;
+            let cfg: ImageConfig = serde_json::from_slice(&store.read_config(&config.digest)?).map_err(|e| Error::Manifest(e.to_string()))?;
+            if cfg.os.as_deref() != Some(platform.os.as_str()) || cfg.architecture.as_deref() != Some(platform.architecture.as_str()) {
+                return Err(Error::NoPlatform { wanted: platform.to_string(), available: vec![format!("{}/{}", cfg.os.as_deref().unwrap_or_default(), cfg.architecture.as_deref().unwrap_or_default())] });
+            }
+        }
+        // The layers are announced once the pull will fetch them: a mirror
+        // passed over above shows none.
+        let cached = layers.iter().filter(|l| store.has_blob(&l.digest, l.size)).count();
+        progress(Progress::Resolved { layers: layers.len(), bytes: total, cached });
+        for l in &layers {
+            progress(Progress::Layer { digest: l.digest.clone(), size: l.size, cached: store.has_blob(&l.digest, l.size) });
+        }
         std::thread::scope(|s| {
-            // The config, alongside the layers rather than before them: it is
-            // small, and fetching it first cost a round trip to the registry
-            // and one to its CDN before any layer started.
-            s.spawn(|| {
-                let _on = cancel.enter();
-                if store.has_blob(&config.digest, config.size) {
-                    return;
-                }
-                // Bounded: the manifest declares the size, and a config is small.
-                let result = client.download_with(store, target, &config.digest, crate::store::MAX_CONFIG, &|_| {}, cancel).and_then(|got| {
-                    if got != config.size {
-                        return Err(Error::Manifest(format!("config {} is {got} bytes, the manifest says {}", config.digest, config.size)));
+            // From the registry itself the config comes alongside the layers
+            // rather than before them: it is small, and fetching it first
+            // cost a round trip to the registry and one to its CDN before
+            // any layer started.
+            if mirror.is_none() {
+                s.spawn(|| {
+                    if let Err(e) = fetch_config() {
+                        first_error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
                     }
-                    Ok(())
                 });
-                if let Err(e) = result {
-                    first_error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
-                }
-            });
+            }
             for _ in 0..self.settings.max_downloads().min(layers.len()) {
                 s.spawn(|| {
                     let _on = cancel.enter();
@@ -809,8 +1024,11 @@ impl Client {
                         let result = if cached {
                             Ok(layer.size)
                         } else {
+                            // No more than the manifest says (one byte over is
+                            // what tells a longer body from the end), and
+                            // exactly that.
                             let on_bytes = |got| progress(Progress::Downloading { digest: layer.digest.clone(), got, size: layer.size });
-                            client.download_with(store, target, &layer.digest, u64::MAX, &on_bytes, cancel)
+                            client.download_with(store, target, &layer.digest, layer.size.saturating_add(1), Some(layer.size), &on_bytes, cancel)
                         };
                         match result {
                             Ok(bytes) => progress(Progress::LayerDone { digest: layer.digest.clone(), bytes, cached }),
@@ -840,7 +1058,7 @@ impl Client {
             index_digest: index_digest.clone(),
             local_tag: false,
             config_digest: config.digest.clone(),
-            size: layers.iter().map(|l| l.size).sum(),
+            size: total,
             layers,
             platform: platform.to_string(),
             created: cfg.created.unwrap_or_default(),
@@ -853,6 +1071,7 @@ impl Client {
                 user: run.user.unwrap_or_default(),
                 labels: Some(run.labels.unwrap_or_default()),
             },
+            mirror,
         };
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -897,7 +1116,7 @@ impl Client {
     /// Streams one blob into the store, verifying its digest. Returns its size.
     #[cfg(test)]
     fn download(&self, store: &Store, r: &Reference, digest: &str, on_bytes: &dyn Fn(u64)) -> Result<u64, Error> {
-        self.download_with(store, r, digest, u64::MAX, on_bytes, &Cancel::new())
+        self.download_with(store, r, digest, u64::MAX, None, on_bytes, &Cancel::new())
     }
 
     /// Downloads a blob, telling `on_bytes` how much has arrived every
@@ -905,9 +1124,14 @@ impl Client {
     /// or stalls ([`crate::connect::STALL`]) is resumed from where it got to
     /// (a `Range` request; from the start if the server ignores it), as
     /// Docker retries a layer, up to [`BLOB_TRIES`] times in a row without
-    /// progress. Refuses bodies over `max` bytes, and stops (removing what
-    /// it wrote) once `cancel` is.
-    fn download_with(&self, store: &Store, r: &Reference, digest: &str, max: u64, on_bytes: &dyn Fn(u64), cancel: &Cancel) -> Result<u64, Error> {
+    /// progress. Refuses bodies over `max` bytes, and one that is not
+    /// exactly `want` bytes when given (before it goes into the store), and
+    /// stops (removing what it wrote) once `cancel` is.
+    #[allow(clippy::too_many_arguments)]
+    fn download_with(&self, store: &Store, r: &Reference, digest: &str, max: u64, want: Option<u64>, on_bytes: &dyn Fn(u64), cancel: &Cancel) -> Result<u64, Error> {
+        // A declared size bounds the read too: one byte over it is enough
+        // to tell a longer body from the end.
+        let max = want.map_or(max, |w| w.saturating_add(1).min(max));
         let url = format!("{}/v2/{}/blobs/{digest}", self.api_base(r), r.repository);
         let mut out = store.blob_writer(digest)?;
         let mut buf = vec![0u8; 256 * 1024];
@@ -944,6 +1168,9 @@ impl Client {
                 }
             })();
             match result {
+                Ok(()) if want.is_some_and(|w| w != got) => {
+                    return Err(Error::Manifest(format!("{digest} is {got} bytes, the manifest says {}", want.unwrap_or_default())));
+                }
                 Ok(()) => return Ok(out.finish()?),
                 Err(_) if cancel.is_cancelled() => return Err(Error::Cancelled),
                 Err(e) if transient(&e) => {
@@ -1010,7 +1237,14 @@ impl Client {
                 self.credentials.as_ref().filter(|c| !c.registry_token.is_empty()).map(|c| format!("Bearer {}", c.registry_token))
             });
             let rsp = call(header.as_deref())?;
-            if rsp.status().as_u16() == 401 && attempt == 0 {
+            // A 401 from anywhere but the registry's own origin (a storage
+            // host a redirect named) is not the registry asking: its
+            // challenge is not answered with the registry's credentials.
+            let own = {
+                use ureq::ResponseExt;
+                is_own_origin(&rsp.get_uri().to_string(), &self.api_base(r))
+            };
+            if rsp.status().as_u16() == 401 && attempt == 0 && own {
                 let challenge = rsp.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
                 drain(rsp);
                 let (answer, ttl) = self.answer(&challenge, &format!("repository:{}:{actions}", r.repository), &r.registry).map_err(|e| match e {
@@ -1193,8 +1427,15 @@ impl Client {
         let base = self.registry_base(host);
         let url = format!("{base}/v2/");
         let resp = self.agent.get(&url).call()?;
+        let own = {
+            use ureq::ResponseExt;
+            is_own_origin(&resp.get_uri().to_string(), &base)
+        };
         match resp.status().as_u16() {
             200 => Ok(()),
+            // A 401 from another origin (a redirect off the registry) is not
+            // the registry asking: its challenge gets no credentials.
+            401 if !own => Err(Error::Status { url, status: 401, body: "unauthorized: the registry sent the request elsewhere".into() }),
             401 => {
                 let challenge = resp.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
                 if challenge.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("basic")) {
@@ -1308,6 +1549,17 @@ impl Client {
     }
 }
 
+/// Text a remote server sent, safe to print: control characters (a
+/// terminal's escape sequences among them) become spaces, and it is cut at
+/// 200 characters.
+fn printable(text: &str) -> String {
+    let mut out: String = text.chars().take(200).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if text.chars().nth(200).is_some() {
+        out.push('…');
+    }
+    out
+}
+
 /// Parses `Bearer realm="…",service="…",scope="…"`.
 fn parse_challenge(header: &str) -> HashMap<String, String> {
     let rest = header.strip_prefix("Bearer ").unwrap_or(header);
@@ -1384,6 +1636,8 @@ struct Descriptor {
 struct ImageConfig {
     created: Option<String>,
     config: Option<ContainerConfig>,
+    os: Option<String>,
+    architecture: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1470,6 +1724,137 @@ mod tests {
         let only_nulls = crate::b64::encode(r#"{"username":null,"password":null}"#.as_bytes());
         assert!(Credentials::from_header(&only_nulls).is_none());
         assert!(Credentials::from_header("").is_none());
+    }
+
+    /// The header as clients send it: base64 of the JSON, URL-safe and
+    /// unpadded like docker-java and the CLI.
+    fn header(json: &str) -> String {
+        crate::b64::encode(json.as_bytes()).replace('+', "-").replace('/', "_").trim_end_matches('=').to_owned()
+    }
+
+    /// docker-java serialises every field of its AuthConfig, the ones it
+    /// does not use as JSON null; Docker reads null as empty (#654).
+    #[test]
+    fn credentials_read_null_fields_as_empty() {
+        let java = r#"{"username":"me","password":"pw","serveraddress":"registry.example.com","identitytoken":null,"registrytoken":null,"email":null,"stackOrchestrator":null,"auth":null}"#;
+        let c = Credentials::from_header(&header(java)).expect("username and password with null fields");
+        assert_eq!((c.username.as_str(), c.password.as_str(), c.server_address.as_str()), ("me", "pw", "registry.example.com"));
+        assert_eq!(c.basic().as_deref(), Some(format!("Basic {}", crate::b64::encode(b"me:pw")).as_str()));
+        assert!(c.identity_token.is_empty() && c.registry_token.is_empty() && c.auth.is_empty());
+
+        // Every field null: no sign-in, so the pull goes anonymous as before.
+        let all = r#"{"username":null,"password":null,"auth":null,"serveraddress":null,"identitytoken":null,"registrytoken":null,"email":null}"#;
+        assert!(Credentials::from_header(&header(all)).is_none());
+        let c: Credentials = serde_json::from_str(all).expect("POST /auth body with every field null");
+        assert!(c.username.is_empty() && c.server_address.is_empty());
+        // A server address alone, the credential fields null: still no sign-in.
+        let addr = r#"{"serveraddress":"registry.example.com","username":null,"password":null,"auth":null,"identitytoken":null,"registrytoken":null}"#;
+        assert!(Credentials::from_header(&header(addr)).is_none());
+
+        // Docker reads keys in any case, a null after a value leaves it, and a top-level null is empty.
+        let c = Credentials::from_header(&header(r#"{"UserName":"me","PASSWORD":"pw","serverAddress":"r.example","identityToken":"tok","RegistryToken":"rt"}"#)).unwrap();
+        assert_eq!((c.username.as_str(), c.password.as_str(), c.server_address.as_str(), c.identity_token.as_str(), c.registry_token.as_str()), ("me", "pw", "r.example", "tok", "rt"));
+        let c = Credentials::from_header(&header(r#"{"username":"me","username":null,"password":"pw"}"#)).unwrap();
+        assert_eq!(c.username, "me");
+        let c: Credentials = serde_json::from_str("null").expect("top-level null is an empty config");
+        assert!(c.username.is_empty() && c.server_address.is_empty());
+
+        // Only a username and password.
+        let c = Credentials::from_header(&header(r#"{"username":"me","password":"pw"}"#)).unwrap();
+        assert_eq!((c.username.as_str(), c.password.as_str(), c.server_address.as_str()), ("me", "pw", ""));
+
+        // A null server address is empty, and the rest is still used.
+        let c = Credentials::from_header(&header(r#"{"username":"me","password":"pw","serveraddress":null}"#)).unwrap();
+        assert_eq!((c.username.as_str(), c.server_address.as_str()), ("me", ""));
+
+        // identitytoken null beside a password, and a real one with the rest null.
+        let c = Credentials::from_header(&header(r#"{"username":"me","password":"pw","identitytoken":null}"#)).unwrap();
+        assert_eq!((c.username.as_str(), c.identity_token.as_str()), ("me", ""));
+        let c = Credentials::from_header(&header(r#"{"username":null,"password":null,"serveraddress":"ghcr.io","identitytoken":"tok"}"#)).unwrap();
+        assert_eq!((c.username.as_str(), c.identity_token.as_str(), c.server_address.as_str()), ("", "tok", "ghcr.io"));
+        let c = Credentials::from_header(&header(r#"{"username":null,"registrytoken":"bearer-tok","identitytoken":null}"#)).unwrap();
+        assert_eq!(c.registry_token, "bearer-tok");
+
+        // `auth` (base64 user:password) with the username null.
+        let auth = format!(r#"{{"username":null,"password":null,"auth":"{}"}}"#, crate::b64::encode(b"me:pw"));
+        let c = Credentials::from_header(&header(&auth)).unwrap();
+        assert_eq!((c.username.as_str(), c.password.as_str()), ("me", "pw"));
+
+        // Fields Asagiri does not know are ignored, nulls, objects and all.
+        let extra = r#"{"username":"me","password":"pw","email":null,"stackOrchestrator":null,"x":{"y":[1,null]},"n":3}"#;
+        assert_eq!(Credentials::from_header(&header(extra)).unwrap().username, "me");
+    }
+
+    /// Later keys win whatever their case, a null after any spelling leaves
+    /// the value, and near-miss keys are not fields.
+    #[test]
+    fn credentials_keys_in_any_case_last_wins() {
+        let c: Credentials = serde_json::from_str(r#"{"serveraddress":"old","ServerAddress":"new","identitytoken":"old","IDENTITYTOKEN":"new"}"#).unwrap();
+        assert_eq!((c.server_address.as_str(), c.identity_token.as_str()), ("new", "new"));
+        let c: Credentials = serde_json::from_str(r#"{"ServerAddress":"old","serveraddress":"new","IdentityToken":"old","identitytoken":"new"}"#).unwrap();
+        assert_eq!((c.server_address.as_str(), c.identity_token.as_str()), ("new", "new"));
+        let c: Credentials = serde_json::from_str(r#"{"ServerAddress":"addr","serveraddress":null,"IdentityToken":"tok","identitytoken":null,"IDENTITYTOKEN":null}"#).unwrap();
+        assert_eq!((c.server_address.as_str(), c.identity_token.as_str()), ("addr", "tok"));
+        // An empty string is a value, so it clears an earlier one.
+        let c: Credentials = serde_json::from_str(r#"{"serveraddress":"addr","ServerAddress":""}"#).unwrap();
+        assert_eq!(c.server_address, "");
+        let c: Credentials = serde_json::from_str(r#"{"user":"a","usernames":"b","user_name":"c","passwordx":"d","identity_token":"e","serveraddres":"f"}"#).unwrap();
+        assert!(c.username.is_empty() && c.password.is_empty() && c.identity_token.is_empty() && c.server_address.is_empty());
+        let long = format!(r#"{{"{}":"x","username":"me"}}"#, "u".repeat(1 << 16));
+        assert_eq!(serde_json::from_str::<Credentials>(&long).unwrap().username, "me");
+        assert!(Credentials::from_header(&header("null")).is_none());
+    }
+
+    /// Unknown fields are skipped however deep they go; a known field that
+    /// is neither a string nor null, or a config that is not an object, is
+    /// an error, as Docker's decoder says for X-Registry-Auth.
+    #[test]
+    fn credentials_unknown_skipped_wrong_types_refused() {
+        let c: Credentials = serde_json::from_str(r#"{"Email":{"a":[{"b":{"c":[null,1,"s",true]}}]},"username":"me","Extra":[[],{}],"password":"pw"}"#).unwrap();
+        assert_eq!((c.username.as_str(), c.password.as_str()), ("me", "pw"));
+        for bad in [r#"{"username":1}"#, r#"{"Password":true}"#, r#"{"serveraddress":{}}"#, r#"{"IdentityToken":[]}"#, r#"{"auth":1.5}"#, r#"{"registrytoken":-1}"#, r#""me""#, "1", "true", "[]", r#"[{"username":"me"}]"#] {
+            assert!(serde_json::from_str::<Credentials>(bad).is_err(), "{bad}");
+            assert!(Credentials::from_header(&header(bad)).is_none(), "{bad}");
+        }
+    }
+
+    /// An X-Registry-Config entry: what is not an object is empty, and a
+    /// field of the wrong type is skipped, keeping the rest.
+    #[test]
+    fn loose_credentials_skip_what_does_not_fit() {
+        for other in ["null", "1", "-1", "1.5", "true", r#""me""#, "[]", r#"[{"username":"me"}]"#] {
+            let LooseCredentials(c) = serde_json::from_str(other).unwrap_or_else(|e| panic!("{other}: {e}"));
+            assert!(c.username.is_empty() && c.password.is_empty() && c.auth.is_empty(), "{other}");
+        }
+        let LooseCredentials(c) = serde_json::from_str(r#"{"username":"me","username":1,"Password":"pw","password":{"x":[1]},"identitytoken":[],"auth":true,"x":{"y":null}}"#).unwrap();
+        assert_eq!((c.username.as_str(), c.password.as_str(), c.identity_token.as_str(), c.auth.as_str()), ("me", "pw", "", ""));
+        let LooseCredentials(c) = serde_json::from_str(r#"{"identitytoken":"old","IdentityToken":"new","identityToken":null}"#).unwrap();
+        assert_eq!(c.identity_token, "new");
+    }
+
+    #[test]
+    fn credentials_header_reads_every_base64_form() {
+        // This password puts both a '+' and a '/' in the standard encoding, so URL-safe differs.
+        for pad in ["", " ", "  "] {
+            let json = format!(r#"{{"username":"me","password":"x?????>","serveraddress":null,"identitytoken":null}}{pad}"#);
+            let std = crate::b64::encode(json.as_bytes());
+            let url = std.replace('+', "-").replace('/', "_");
+            for form in [std.clone(), std.trim_end_matches('=').to_owned(), url.clone(), url.trim_end_matches('=').to_owned()] {
+                let c = Credentials::from_header(&form).unwrap_or_else(|| panic!("{form}"));
+                assert_eq!((c.username.as_str(), c.password.as_str()), ("me", "x?????>"), "{form}");
+            }
+        }
+        let e = crate::b64::encode(br#"{"username":"me","password":"x?????>","serveraddress":null,"identitytoken":null}"#);
+        assert!(e.contains('+') && e.contains('/'));
+    }
+
+    #[test]
+    fn credentials_header_empty_or_unreadable_is_none() {
+        for bad in ["", "   ", "!!!", "Z", &header("not json"), &header("{"), &header("[]"), &header("null"), &header(r#"{"username":1}"#)] {
+            assert!(Credentials::from_header(bad).is_none(), "{bad:?}");
+        }
+        // Empty strings, as the CLI sends when it sends them, are no sign-in either.
+        assert!(Credentials::from_header(&header(r#"{"username":"","password":"","identitytoken":""}"#)).is_none());
     }
 
     #[test]
@@ -1769,6 +2154,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_the_registrys_own_origin_is_answered_with_credentials() {
+        assert!(is_own_origin("https://r.lan/v2/x/blobs/sha256:1", "https://r.lan"));
+        assert!(is_own_origin("https://R.lan:443/v2/", "https://r.lan"));
+        assert!(is_own_origin("https://r.lan/v2/", "http://r.lan"), "moved up to https");
+        assert!(is_own_origin("https://r.lan:5000/v2/", "http://r.lan:5000"));
+        for (from, base) in [
+            ("https://storage.example.com/blob", "https://r.lan"),
+            ("http://r.lan/v2/", "https://r.lan"),
+            ("https://r.lan:5001/v2/", "https://r.lan:5000"),
+            ("ftp://r.lan/v2/", "ftp://r.lan/v2/"),
+            ("not a url", "https://r.lan"),
+        ] {
+            assert!(!is_own_origin(from, base), "{from} for {base}");
+        }
+    }
+
     /// A registry on loopback serving one blob: `answer` gets each request's
     /// `Range` start (0 without one) and the connection, and writes the reply.
     fn blob_server(answer: impl Fn(u64, &mut std::net::TcpStream) + Send + Sync + 'static) -> (String, std::thread::JoinHandle<Vec<u64>>) {
@@ -1999,7 +2401,7 @@ mod tests {
         let started = Instant::now();
         let result = {
             let _on = cancel.enter();
-            client.download_with(&store, &r, &digest, u64::MAX, &|_| {}, &cancel)
+            client.download_with(&store, &r, &digest, u64::MAX, None, &|_| {}, &cancel)
         };
         assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
@@ -2030,7 +2432,7 @@ mod tests {
         let cancel = Cancel::new();
         let result = {
             let _on = cancel.enter();
-            client.download_with(&store, &r, &digest, u64::MAX, &|_| {}, &cancel)
+            client.download_with(&store, &r, &digest, u64::MAX, None, &|_| {}, &cancel)
         };
         quit(&host);
         let requests = served.join().unwrap();
@@ -2122,7 +2524,7 @@ mod tests {
         result.unwrap();
         assert!(requests.iter().any(|r| r.contains("/manifests/")));
         assert_eq!(requests.iter().filter(|r| r.contains("/blobs/")).count(), 2, "config and layer were both requested");
-        assert!(requests.iter().all(|r| !r.to_ascii_lowercase().contains("\nauthorization:")), "the mirror received credentials");
+        assert!(requests.iter().all(|r| !r.ends_with("(with credentials)")), "the mirror received credentials: {requests:?}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2191,20 +2593,254 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A server on loopback that records each request's head and answers it
+    /// with `reply(head)`, over plain HTTP.
+    fn recording_server(reply: impl Fn(&str) -> String + Send + Sync + 'static) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let reply = std::sync::Arc::new(reply);
+        std::thread::spawn(move || {
+            for sock in listener.incoming().flatten() {
+                let (log, reply) = (log.clone(), reply.clone());
+                std::thread::spawn(move || {
+                    let mut sock = sock;
+                    let _ = sock.set_read_timeout(Some(Duration::from_secs(10)));
+                    let mut head = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && sock.read(&mut b).unwrap_or(0) == 1 {
+                        head.push(b[0]);
+                    }
+                    let head = String::from_utf8_lossy(&head).to_string();
+                    if head.is_empty() {
+                        return;
+                    }
+                    log.lock().unwrap().push(head.clone());
+                    let _ = sock.write_all(reply(&head).as_bytes());
+                    let _ = sock.flush();
+                });
+            }
+        });
+        (host, seen)
+    }
+
+    fn pull_through(mirror: &str, origin: &str, tag: &str) -> (Result<Image, Error>, Vec<Progress>) {
+        let root = std::env::temp_dir().join(format!("asagiri-mirror-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let name = Reference::parse("alpine:3.22").unwrap();
+        let targets = vec![name.via(mirror, None), name.via(origin, None)];
+        let platform = Platform { os: "linux".into(), architecture: "amd64".into(), variant: None };
+        let said = Mutex::new(Vec::new());
+        let result = test_client().pull_from(&store, &name, &targets, &platform, &|p| said.lock().unwrap().push(p), &Cancel::new());
+        let _ = std::fs::remove_dir_all(&root);
+        (result, said.into_inner().unwrap())
+    }
+
+    /// A mirror whose manifest resolves but whose layer is missing, or
+    /// whose image is for another platform than its index says: the pull
+    /// moves on to the next, and the image is the next one's.
+    #[test]
+    fn a_mirror_that_fails_after_the_manifest_hands_the_pull_on() {
+        for (tag, mirror) in [("blob", image_server_with(200, "amd64", None)), ("arch", image_server_with(200, "arm64", Some(b"asagiri registry mirror test layer".to_vec())))] {
+            let (mirror, mirror_seen) = mirror;
+            let (origin, origin_seen) = image_server(200);
+            let (image, said) = pull_through(&mirror, &origin, tag);
+            let image = image.unwrap();
+            // The stand-in for Docker Hub here is a loopback server too, so
+            // the image names it as where it came from.
+            assert_eq!(image.mirror.as_deref(), Some(origin.as_str()), "{tag}: the image is the next one's: {said:?}");
+            assert!(said.iter().any(|p| matches!(p, Progress::MirrorFallback { .. })), "{tag}");
+            if tag == "arch" {
+                // Passed over before any layer: none of its layers is shown.
+                let fallback = said.iter().position(|p| matches!(p, Progress::MirrorFallback { .. })).unwrap();
+                assert!(!said[..fallback].iter().any(|p| matches!(p, Progress::Resolved { .. } | Progress::Layer { .. })), "{said:?}");
+            }
+            quit(&mirror);
+            quit(&origin);
+            assert!(mirror_seen.join().unwrap().iter().any(|p| p.contains("/manifests/")), "{tag}");
+            assert!(origin_seen.join().unwrap().iter().any(|p| p.contains("/blobs/")), "{tag}");
+        }
+    }
+
+    /// An image a mirror served says so: in the image, and as the pull goes.
+    #[test]
+    fn an_image_from_a_mirror_records_the_mirror() {
+        let (mirror, _) = image_server(200);
+        let (origin, _) = image_server(200);
+        let (image, said) = pull_through(&mirror, &origin, "record");
+        assert_eq!(image.unwrap().mirror.as_deref(), Some(mirror.as_str()));
+        assert!(said.iter().any(|p| matches!(p, Progress::FromMirror { mirror: m } if *m == mirror)));
+        quit(&mirror);
+        quit(&origin);
+    }
+
+    /// A layer longer than its manifest says is refused, not written out.
+    #[test]
+    fn a_layer_longer_than_the_manifest_says_is_refused() {
+        let mut long = b"asagiri registry mirror test layer".to_vec();
+        long.extend_from_slice(&[b'x'; 4096]);
+        let (origin, _) = image_server_with(200, "amd64", Some(long));
+        let root = std::env::temp_dir().join(format!("asagiri-long-layer-{}", std::process::id()));
+        let store = Store::open(&root).unwrap();
+        let name = Reference::parse(&format!("{origin}/team/app:1")).unwrap();
+        let platform = Platform { os: "linux".into(), architecture: "amd64".into(), variant: None };
+        assert!(test_client().pull(&store, &name, &platform, &|_| {}).is_err());
+        assert_eq!(std::fs::read_dir(root.join("tmp")).map(|d| d.count()).unwrap_or(0), 0, "nothing is left of it");
+        quit(&origin);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A layer longer than its manifest says, whose digest is the longer
+    /// body's, is refused before it goes into the store, whatever limit the
+    /// read had (here none, and no length header).
+    #[test]
+    fn a_layer_of_the_wrong_length_never_reaches_the_store() {
+        let body = "asagiri registry test layer, one byte longer than declared";
+        let (host, _) = recording_server(move |_| format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len()));
+        let root = std::env::temp_dir().join(format!("asagiri-wrong-length-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let r = Reference::parse(&format!("{host}/team/app:1")).unwrap();
+        let digest = sha256_digest(body.as_bytes());
+        let declared = body.len() as u64 - 1;
+        let got = test_client().download_with(&store, &r, &digest, u64::MAX, Some(declared), &|_| {}, &Cancel::new());
+        assert!(got.is_err(), "{got:?}");
+        assert!(!store.blob_path(&digest).unwrap().exists(), "the blob was not stored");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A blob with a declared size is read no further than one byte past
+    /// it, whatever larger limit the caller gave (a config's is MAX_CONFIG).
+    #[test]
+    fn a_blob_is_read_no_further_than_its_declared_size() {
+        let body = "x".repeat(64 * 1024);
+        let sent = body.clone();
+        let (host, _) = recording_server(move |_| format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{sent}\r\n0\r\n\r\n", sent.len()));
+        let root = std::env::temp_dir().join(format!("asagiri-declared-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let r = Reference::parse(&format!("{host}/team/app:1")).unwrap();
+        let digest = sha256_digest(body.as_bytes());
+        let got = test_client().download_with(&store, &r, &digest, crate::store::MAX_CONFIG, Some(100), &|_| {}, &Cancel::new());
+        let err = format!("{got:?}");
+        assert!(err.contains("BodyExceedsLimit(101)"), "{err}");
+        assert!(!store.blob_path(&digest).unwrap().exists(), "the blob was not stored");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A mirror's image for another platform is turned down from its config,
+    /// before any of its layers is fetched.
+    #[test]
+    fn a_mirror_for_another_platform_is_left_before_its_layers() {
+        let (mirror, mirror_seen) = image_server_with(200, "arm64", Some(b"asagiri registry mirror test layer".to_vec()));
+        let (origin, _) = image_server(200);
+        let (image, _) = pull_through(&mirror, &origin, "platform-first");
+        assert!(image.is_ok());
+        quit(&mirror);
+        quit(&origin);
+        let layer = sha256_digest(b"asagiri registry mirror test layer");
+        let asked = mirror_seen.join().unwrap();
+        assert!(!asked.iter().any(|p| p.contains(&layer)), "{asked:?}");
+    }
+
+    /// Signed in to Docker Hub, a pull asks the mirrors only for official
+    /// images: any other repository may be private.
+    #[test]
+    fn a_signed_in_pull_keeps_its_own_repositories_off_the_mirrors() {
+        let client = Client::new().with_mirrors(vec![Mirror::parse("mirror.example.com").unwrap()]);
+        let signed_in = Client::new().with_mirrors(vec![Mirror::parse("mirror.example.com").unwrap()]).with_credentials(me());
+        let official = Reference::parse("alpine:3.22").unwrap();
+        let own = Reference::parse("someone/private:1").unwrap();
+        assert_eq!(client.targets(&own).len(), 2, "anonymous: the mirror, then Hub");
+        assert_eq!(signed_in.targets(&official).len(), 2);
+        assert_eq!(signed_in.targets(&own), vec![own.clone()], "signed in: Hub only");
+    }
+
+    #[test]
+    fn a_mirrors_answer_is_printed_without_its_control_characters() {
+        assert_eq!(printable("no\x1b[31m red\r\nhere"), "no [31m red  here");
+        let long = "x".repeat(500);
+        assert_eq!(printable(&long).chars().count(), 201);
+    }
+
+    #[test]
+    fn a_mirror_is_never_sent_the_docker_hub_sign_in() {
+        let (mirror, mirror_seen) = image_server(200);
+        let root = std::env::temp_dir().join(format!("asagiri-mirror-creds-{}", std::process::id()));
+        let store = Store::open(&root).unwrap();
+        let name = Reference::parse("alpine:3.22").unwrap();
+        let targets = vec![name.via(&mirror, None), name.clone()];
+        let platform = Platform { os: "linux".into(), architecture: "amd64".into(), variant: None };
+        let signed_in = test_client().with_credentials(Some(Credentials { username: "alice".into(), password: "hub-password".into(), registry_token: "hub-token".into(), ..Default::default() }));
+        let image = signed_in.pull_from(&store, &name, &targets, &platform, &|_| {}, &Cancel::new()).unwrap();
+        assert_eq!(image.name, "alpine:3.22");
+        quit(&mirror);
+        let seen = mirror_seen.join().unwrap();
+        assert!(seen.iter().any(|p| p.contains("/blobs/")), "the layers came from the mirror: {seen:?}");
+        let sent: Vec<&String> = seen.iter().filter(|p| p.ends_with("(with credentials)")).collect();
+        assert!(sent.is_empty(), "the mirror was sent the Docker Hub sign-in: {sent:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A mirror that wants a token, asked by a client signed in to Docker
+    /// Hub: its challenge is answered anonymously, and nothing of the Hub
+    /// sign-in reaches it, the token request included.
+    #[test]
+    fn a_mirrors_token_challenge_is_answered_without_the_hub_sign_in() {
+        let me_host: Arc<std::sync::OnceLock<String>> = Arc::default();
+        let at = me_host.clone();
+        let (mirror, seen) = recording_server(move |head| {
+            let lower = head.to_ascii_lowercase();
+            if head.starts_with("GET /token") {
+                "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"token\":\"mt\"}".into()
+            } else if lower.contains("authorization: bearer mt") {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+            } else {
+                format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"http://{}/token\",service=\"m\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", at.get().unwrap())
+            }
+        });
+        me_host.set(mirror.clone()).unwrap();
+        let root = std::env::temp_dir().join(format!("asagiri-mirror-401-{}", std::process::id()));
+        let store = Store::open(&root).unwrap();
+        let name = Reference::parse("alpine:3.22").unwrap();
+        let platform = Platform { os: "linux".into(), architecture: "amd64".into(), variant: None };
+        let signed_in = test_client().with_credentials(Some(Credentials { username: "alice".into(), password: "hub-password".into(), registry_token: "hub-token".into(), ..Default::default() }));
+        assert!(signed_in.pull_from(&store, &name, &[name.via(&mirror, None)], &platform, &|_| {}, &Cancel::new()).is_err());
+        let heads = seen.lock().unwrap().join("\n").to_ascii_lowercase();
+        assert!(heads.contains("get /token"), "the mirror's challenge was answered: {heads}");
+        let token_request = heads.split("\r\n\r\n").find(|h| h.contains("get /token")).unwrap_or_default().to_owned();
+        assert!(!token_request.contains("authorization"), "{token_request}");
+        assert!(!heads.contains("basic ") && !heads.contains("hub-token") && !heads.contains("alice"), "{heads}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn me() -> Option<Credentials> {
+        Some(Credentials { username: "me".into(), password: "secret".into(), ..Default::default() })
+    }
+
     /// A registry that serves one image under any repository name: an index
     /// with one linux/amd64 manifest, its config and one layer.
     /// `manifest_status` answers a manifest request instead of the image
     /// when it is not 200, for a mirror that does not have it.
     fn image_server(manifest_status: u16) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let layer: Vec<u8> = b"asagiri registry mirror test layer".to_vec();
-        let layer_digest = sha256_digest(&layer);
-        let config: Vec<u8> = br#"{"architecture":"amd64","os":"linux","config":{}}"#.to_vec();
+        image_server_with(manifest_status, "amd64", Some(b"asagiri registry mirror test layer".to_vec()))
+    }
+
+    /// [`image_server`] serving its image for `arch`, and `layer` as the
+    /// layer's bytes: `None` answers 404 for it (a mirror missing a blob).
+    fn image_server_with(manifest_status: u16, arch: &str, layer: Option<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let expected: Vec<u8> = b"asagiri registry mirror test layer".to_vec();
+        let layer_digest = sha256_digest(&expected);
+        let layer_bytes = layer;
+        let config: Vec<u8> = format!(r#"{{"architecture":"{arch}","os":"linux","config":{{}}}}"#).into_bytes();
         let config_digest = sha256_digest(&config);
         let manifest = serde_json::json!({
             "schemaVersion": 2,
             "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
             "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "size": config.len(), "digest": config_digest},
-            "layers": [{"mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip", "size": layer.len(), "digest": layer_digest}],
+            "layers": [{"mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip", "size": expected.len(), "digest": layer_digest}],
         })
         .to_string();
         let manifest_digest = sha256_digest(manifest.as_bytes());
@@ -2231,6 +2867,13 @@ mod tests {
                     continue;
                 };
                 c.set_nonblocking(false).unwrap();
+                // A TLS handshake on this plain-HTTP port is refused at once,
+                // as Go's and nginx's servers refuse it.
+                let mut first = [0u8; 1];
+                if c.peek(&mut first).unwrap_or(0) == 1 && first[0] == 0x16 {
+                    let _ = c.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
                 let mut head = Vec::new();
                 let mut b = [0u8; 1];
                 while !head.ends_with(b"\r\n\r\n") && c.read(&mut b).unwrap_or(0) == 1 {
@@ -2244,7 +2887,13 @@ mod tests {
                     break;
                 }
                 let path = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_string();
-                seen.push(head);
+                // A request that carried credentials is marked, so a test can
+                // tell what a mirror was sent.
+                let authed = head.to_ascii_lowercase().contains("\nauthorization:");
+                // The scheme probe a loopback registry gets is answered, not counted.
+                if path != "/v2/" {
+                    seen.push(if authed { format!("{path} (with credentials)") } else { path.clone() });
+                }
                 let (status, body, kind): (u16, Vec<u8>, &str) = if path == "/v2/" {
                     (200, b"{}".to_vec(), "application/json")
                 } else if let Some(reference) = path.split_once("/manifests/").map(|(_, r)| r) {
@@ -2258,8 +2907,8 @@ mod tests {
                 } else if let Some(digest) = path.split_once("/blobs/").map(|(_, d)| d) {
                     if digest == config_digest {
                         (200, config.clone(), "application/octet-stream")
-                    } else if digest == layer_digest {
-                        (200, layer.clone(), "application/octet-stream")
+                    } else if digest == layer_digest && let Some(bytes) = &layer_bytes {
+                        (200, bytes.clone(), "application/octet-stream")
                     } else {
                         (404, Vec::new(), "application/json")
                     }

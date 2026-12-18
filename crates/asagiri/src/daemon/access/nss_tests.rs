@@ -107,7 +107,7 @@ fn directory_provider_controls_admission_and_revocation() {
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o660)).unwrap();
-    let gate = Gate::new(&socket, OsStr::new(GROUP)).unwrap();
+    let gate = Gate::new(&[socket.as_path()], OsStr::new(GROUP)).unwrap();
     assert_eq!(gate.grant().unwrap(), 1);
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", "daemon::access::nss_tests::directory_peer_client", "--nocapture", "--test-threads=1"])

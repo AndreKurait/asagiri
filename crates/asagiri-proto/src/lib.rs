@@ -28,6 +28,13 @@ pub const HEADER: usize = 6;
 const MAX_LIST_BYTES: usize = MAX_FRAME - HEADER - 4;
 pub const OVERSIZED_REPLY: &str = "guest reply exceeds the 1 MiB frame limit";
 
+/// Largest frame body a sender may emit so the whole frame stays within
+/// `MAX_FRAME`. An `Error` text built from guest- or container-controlled
+/// content is cut to this; otherwise one huge reply overflows `MAX_FRAME`,
+/// the peer rejects the frame, and the whole VM is declared lost and
+/// restarted. List replies are not cut: they go through `bounded_reply`.
+pub const MAX_BODY: usize = MAX_FRAME - HEADER;
+
 /// Largest `Output` chunk; keeps frames well under `MAX_FRAME`.
 pub const MAX_OUTPUT_CHUNK: usize = 64 * 1024;
 /// Stdin bytes the host may have sent a process beyond what the guest has
@@ -62,8 +69,17 @@ pub const ROOT_CLEANUP_PENDING: &str = "container root cleanup is pending";
 /// 17 adds `Started::starting` and `AwaitStart`: an older host would read a
 /// start still filling a new volume as started, and let an exec in before
 /// the container's root is in place.
+/// 18 adds `CancelStart`, which has no reply: an older agent's "unexpected"
+/// error would be taken as the reply to the next request. It also adds
+/// `FsReadLink`, the balloon word in `Stats`, CPU throttling counters in
+/// `ContainerStats`, `--pid` (`run_flags::PID_HOST`, `net_opts::PIDNS`),
+/// `net_opts::DNS_BRIDGE`, the longer `Top` lines and the `MAX_DNS_NAMES`
+/// bound on `DnsRename`.
 /// Upgrade host and guest together.
-pub const PROTOCOL: u16 = 17;
+pub const PROTOCOL: u16 = 18;
+
+/// Most names a `DnsRename` may carry: a name, its aliases and a hostname.
+pub const MAX_DNS_NAMES: usize = 256;
 
 /// Host-only transport to the managed BuildKit service. Containers cannot
 /// create AF_VSOCK sockets, including privileged containers.
@@ -111,6 +127,12 @@ pub enum Msg<'a> {
     /// place now? Answered by `Started` for that container (`starting`
     /// false once it is), or `Error` when it is not running.
     AwaitStart { id: &'a str },
+    /// Host → guest: the container is being stopped or removed while its
+    /// start has not finished. A child still making its root (one that has
+    /// not begun filling a volume) is killed at once, and its start fails;
+    /// one filling a volume is killed as soon as the fill is done. No reply;
+    /// nothing happens to a container whose root is in place.
+    CancelStart { id: &'a str },
     Output { id: &'a str, stream: Stream, data: &'a [u8] },
     Exited(Exited<'a>),
     /// Filesystem teardown brackets the process exit; only this ID must wait.
@@ -146,8 +168,8 @@ pub enum Msg<'a> {
     /// Sent once after connecting. No reply.
     Retain(StrList<'a>),
     /// Host → guest: delete every unpacked layer except these (by blob
-    /// digest), and any left half-written. Sent once after connecting,
-    /// before anything runs. No reply.
+    /// digest), and any left half-written. Sent on connect and after images
+    /// or containers stop referencing layers. No reply.
     RetainLayers(StrList<'a>),
     /// Asks how much disk the guest's layers, containers and volumes use.
     UsageQuery,
@@ -167,8 +189,12 @@ pub enum Msg<'a> {
     /// Host → guest: up to `len` bytes from `offset`. Answered by `FsData` or `Error`.
     FsRead { id: &'a str, path: &'a str, offset: u64, len: u32 },
     FsData(&'a [u8]),
+    /// Host → guest: where a link inside a running container's root points,
+    /// as the link says it. Answered by `FsData` or `Error`.
+    FsReadLink { id: &'a str, path: &'a str },
     /// Guest → host: memory is tight right now (a PSI trigger fired); grow
-    /// the VM's memory. No reply.
+    /// the VM's memory, and carry the readings that go with a memory kill.
+    /// No reply.
     MemoryPressure(MemoryPressure),
     /// Host → guest: delete a named volume's data. No reply.
     RemoveVolume { name: &'a str },
@@ -191,14 +217,17 @@ pub enum Msg<'a> {
     ContainerStats(ContainerStats),
     /// Host → guest: the container's processes. Answered by `Top` or `Error`.
     TopQuery { id: &'a str },
-    /// Tab-separated `uid pid ppid c stime tty time cmd`, one process each.
+    /// Tab-separated `user pid ppid c stime tty time comm stat rss vsz %cpu
+    /// %mem etime-secs time-secs uid f priority nice sz cmd`, one process
+    /// each (cmd last; an older agent sent fewer fields before cmd).
     Top(StrList<'a>),
     /// Host → guest: plug a running container into another bridge network
     /// as `ifname`. Answered by `Ack` or `Error`.
     NetAttach { id: &'a str, ifname: &'a str, net: NetSpec<'a> },
     /// Host → guest: unplug it again. Answered by `Ack` or `Error`.
     NetDetach { id: &'a str, ifname: &'a str, bridge: &'a str, ip: [u8; 4] },
-    /// Host → guest: replace a running endpoint's DNS names. Answered by `Ack`.
+    /// Host → guest: replace a running endpoint's DNS names. Answered by `Ack`
+    /// (an undecodable one by `Error`). `names` has at most `MAX_DNS_NAMES`.
     DnsRename { id: &'a str, bridge: &'a str, ip: [u8; 4], names: StrList<'a> },
     /// Host → guest: the TCP sockets a running container listens on.
     /// Answered by `Listening` or `Error`; an older agent answers `Error`.
@@ -409,6 +438,9 @@ pub struct Stats {
     pub mem_working_set_kib: u64,
     /// Cumulative cgroup file-cache refaults; a rise can indicate reclaim churn.
     pub mem_refaults: u64,
+    /// Pages held by the memory balloon, in KiB (the 10th word, after
+    /// `mem_refaults`). None from an agent or kernel that does not report it.
+    pub mem_balloon_kib: Option<u64>,
 }
 
 /// What the guest knows about its own boot, in nanoseconds of CLOCK_BOOTTIME.
@@ -467,6 +499,9 @@ pub mod run_flags {
     /// program as its child, forwards signals to it, reaps orphans and exits
     /// with the program's status, as tini does for Docker.
     pub const INIT: u32 = 1 << 16;
+    /// `--pid host`: no PID namespace of its own; the container sees the
+    /// VM's processes (on a Linux host, the host's).
+    pub const PID_HOST: u32 = 1 << 17;
 }
 
 /// A container's network, as `Run` carries it.
@@ -492,6 +527,9 @@ pub mod net_opts {
     /// `netns=<container id>`: join that running container's network
     /// namespace instead of getting one (`--network container:<id>`).
     pub const NETNS: &str = "netns";
+    /// `pidns=<container id>`: join that running container's PID namespace
+    /// instead of getting one (`--pid container:<id>`).
+    pub const PIDNS: &str = "pidns";
     /// `mac=02:42:ac:11:00:02`: the container side's MAC address.
     pub const MAC: &str = "mac";
     /// `nameserver=1.1.1.1` (`--dns`): with `DNS_GATEWAY` the gateway's DNS
@@ -539,6 +577,11 @@ pub mod net_opts {
     pub const IPVLAN: &str = "ipvlan";
     /// `ipvlan_flag=bridge`: an ipvlan network's `-o ipvlan_flag`.
     pub const IPVLAN_FLAG: &str = "ipvlan_flag";
+    /// `dnsbridge=asagiri3`, one per network: a user network the container
+    /// joins once it runs (`NetAttach`). Its embedded DNS answers that
+    /// network's names from the start, as Docker's does with every network
+    /// joined before the program runs.
+    pub const DNS_BRIDGE: &str = "dnsbridge";
 
     /// The values given for `key`, in order.
     pub fn values<'a>(opts: super::StrList<'a>, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
@@ -568,7 +611,8 @@ pub struct RunSpec<'a> {
     pub caps: u64,
     /// HostConfig settings applied at start, one per line, tab-separated:
     /// `rlimit res soft hard`, `sysctl ns path value`, `device host
-    /// container perms`, `devrule type major minor perms`, `group name`.
+    /// container perms`, `devrule type major minor perms`, `group name`,
+    /// `masked path…`, `readonly path…`.
     /// Empty from an older daemon.
     pub opts: StrList<'a>,
     pub extra_networks: RunNetworks<'a>,
@@ -651,6 +695,9 @@ pub struct ContainerStats {
     pub tx_packets: u64,
     pub io_read_bytes: u64,
     pub io_write_bytes: u64,
+    pub cpu_periods: u64,
+    pub cpu_throttled_periods: u64,
+    pub cpu_throttled_usec: u64,
 }
 
 fn put_container_stats(o: &mut Vec<u8>, s: &ContainerStats) {
@@ -662,10 +709,13 @@ fn put_container_stats(o: &mut Vec<u8>, s: &ContainerStats) {
     for v in [s.rx_bytes, s.rx_packets, s.tx_bytes, s.tx_packets, s.io_read_bytes, s.io_write_bytes] {
         put_u64(o, v);
     }
+    for v in [s.cpu_periods, s.cpu_throttled_periods, s.cpu_throttled_usec] {
+        put_u64(o, v);
+    }
 }
 
 fn read_container_stats(r: &mut Reader<'_>) -> Result<ContainerStats, DecodeError> {
-    Ok(ContainerStats {
+    let mut stats = ContainerStats {
         read_ns: r.u64()?,
         mem_current: r.u64()?,
         mem_max: r.u64()?,
@@ -682,7 +732,15 @@ fn read_container_stats(r: &mut Reader<'_>) -> Result<ContainerStats, DecodeErro
         tx_packets: r.u64()?,
         io_read_bytes: r.u64()?,
         io_write_bytes: r.u64()?,
-    })
+        ..Default::default()
+    };
+    // Older agents end the message after the block I/O counters.
+    if r.remaining() != 0 {
+        stats.cpu_periods = r.u64()?;
+        stats.cpu_throttled_periods = r.u64()?;
+        stats.cpu_throttled_usec = r.u64()?;
+    }
+    Ok(stats)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -829,6 +887,9 @@ mod kind {
     pub const SET_UPLINK: u16 = 83;
     pub const USAGE_TOO_LARGE: u16 = 84;
     pub const AWAIT_START: u16 = 85;
+    // Kiri numbers these two 80 and 82, which Asagiri already uses.
+    pub const CANCEL_START: u16 = 86;
+    pub const FS_READ_LINK: u16 = 87;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -952,6 +1013,14 @@ fn encode_raw_reply(out: &mut Vec<u8>, kind: u16, count: u32, raw: &[u8]) {
         o.extend_from_slice(raw);
         true
     });
+}
+
+/// Whether `frame` is of a kind the guest answers with no reply
+/// (`CancelStart`): one that doesn't decode is then dropped, not answered
+/// with an `Error` the host would read as the next request's reply.
+/// `DnsRename` is not one: Asagiri's agent answers it with `Ack`.
+pub fn takes_no_reply(frame: &[u8]) -> bool {
+    frame.len() >= HEADER && u16::from_le_bytes([frame[4], frame[5]]) == kind::CANCEL_START
 }
 
 /// Encodes a `Usage` reply from the sender's lines.
@@ -1087,7 +1156,10 @@ impl Msg<'_> {
             Msg::Ping(v) => frame(out, kind::PING, |o| put_u64(o, v)),
             Msg::Pong(v) => frame(out, kind::PONG, |o| put_u64(o, v)),
             Msg::Shutdown => frame(out, kind::SHUTDOWN, |_| {}),
-            Msg::Error(s) => frame(out, kind::ERROR, |o| o.extend_from_slice(s.as_bytes())),
+            Msg::Error(s) => frame(out, kind::ERROR, |o| {
+                let s = &s[..s.floor_char_boundary(MAX_BODY)];
+                o.extend_from_slice(s.as_bytes());
+            }),
             Msg::StartRejected(s) => frame(out, kind::START_REJECTED, |o| o.extend_from_slice(s.as_bytes())),
             Msg::StatsRequest => frame(out, kind::STATS_REQUEST, |_| {}),
             Msg::Stats(st) => frame(out, kind::STATS, |o| {
@@ -1095,6 +1167,9 @@ impl Msg<'_> {
                     st.mem_stall, st.oom_kills, st.mem_working_set_kib, st.mem_refaults] {
                     put_u64(o, v);
                 }
+                // Always emit the 10th word (u64::MAX for None) so any future
+                // trailing fields stay at fixed offsets.
+                put_u64(o, st.mem_balloon_kib.unwrap_or(u64::MAX));
             }),
             Msg::LayerQuery(d) => frame(out, kind::LAYER_QUERY, |o| put_str(o, d)),
             Msg::LayerStatus(have) => frame(out, kind::LAYER_STATUS, |o| o.push(have as u8)),
@@ -1141,6 +1216,7 @@ impl Msg<'_> {
                 }
             }),
             Msg::AwaitStart { id } => frame(out, kind::AWAIT_START, |o| put_str(o, id)),
+            Msg::CancelStart { id } => frame(out, kind::CANCEL_START, |o| put_str(o, id)),
             Msg::Output { id, stream, data } => frame(out, kind::OUTPUT, |o| {
                 put_str(o, id);
                 o.push(stream as u8);
@@ -1204,6 +1280,10 @@ impl Msg<'_> {
                 put_u32(o, len);
             }),
             Msg::FsData(d) => frame(out, kind::FS_DATA, |o| put_bytes(o, d)),
+            Msg::FsReadLink { id, path } => frame(out, kind::FS_READ_LINK, |o| {
+                put_str(o, id);
+                put_str(o, path);
+            }),
             Msg::MemoryPressure(p) => frame(out, kind::MEMORY_PRESSURE, |o| {
                 put_u64(o, p.mem_available_kib);
                 put_u64(o, p.mem_stall);
@@ -1438,6 +1518,12 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
             oom_kills: if r.remaining() >= 8 { r.u64()? } else { 0 },
             mem_working_set_kib: if r.remaining() >= 8 { r.u64()? } else { 0 },
             mem_refaults: if r.remaining() >= 8 { r.u64()? } else { 0 },
+            mem_balloon_kib: if r.remaining() >= 8 {
+                let v = r.u64()?;
+                (v != u64::MAX).then_some(v)
+            } else {
+                None
+            },
         }),
         kind::LAYER_QUERY => Msg::LayerQuery(r.str()?),
         kind::LAYER_STATUS => Msg::LayerStatus(r.u8()? != 0),
@@ -1487,6 +1573,7 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
             starting: r.remaining() >= 1 && r.u8()? != 0,
         },
         kind::AWAIT_START => Msg::AwaitStart { id: r.str()? },
+        kind::CANCEL_START => Msg::CancelStart { id: r.str()? },
         kind::OUTPUT => {
             let id = r.str()?;
             let stream = match r.u8()? {
@@ -1530,6 +1617,7 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
         kind::FS_STAT_REQUEST => Msg::FsStatRequest { id: r.str()?, path: r.str()? },
         kind::FS_STAT => Msg::FsStat(read_entry(&mut r)?),
         kind::FS_LIST_REQUEST => Msg::FsListRequest { id: r.str()?, path: r.str()? },
+        kind::FS_READ_LINK => Msg::FsReadLink { id: r.str()?, path: r.str()? },
         kind::FS_LIST => {
             let count = r.u32()?;
             let start = r.pos;
@@ -1576,11 +1664,18 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
             via: r.take(4)?.try_into().map_err(|_| DecodeError::Truncated)?,
             add: r.u8()? != 0,
         },
-        kind::DNS_RENAME => Msg::DnsRename {
-            id: r.str()?, bridge: r.str()?,
-            ip: r.take(4)?.try_into().map_err(|_| DecodeError::Truncated)?,
-            names: r.list()?,
-        },
+        kind::DNS_RENAME => {
+            let id = r.str()?;
+            let bridge = r.str()?;
+            let ip = r.take(4)?.try_into().map_err(|_| DecodeError::Truncated)?;
+            let names = r.list()?;
+            // The list is bounded, so the guest never reads a frame of
+            // endless names.
+            if names.len() > MAX_DNS_NAMES {
+                return Err(DecodeError::Truncated);
+            }
+            Msg::DnsRename { id, bridge, ip, names }
+        }
         kind::NET_DETACH => Msg::NetDetach { id: r.str()?, ifname: r.str()?, bridge: r.str()?, ip: r.take(4)?.try_into().map_err(|_| DecodeError::Truncated)? },
         kind::UPLINK_QUERY => Msg::UplinkQuery,
         kind::UPLINK => Msg::Uplink { ip: r.take(4)?.try_into().map_err(|_| DecodeError::Truncated)?, gateway: r.take(4)?.try_into().map_err(|_| DecodeError::Truncated)? },
@@ -1669,6 +1764,29 @@ mod tests {
     }
 
     #[test]
+    fn cpu_throttling_stats() {
+        let stats = ContainerStats {
+            cpu_periods: 8,
+            cpu_throttled_periods: 3,
+            cpu_throttled_usec: 1200,
+            ..Default::default()
+        };
+        round(Msg::ContainerStats(stats));
+        // An older agent omits the three trailing throttling words.
+        let mut frame = Vec::new();
+        Msg::ContainerStats(stats).encode(&mut frame);
+        let mut old = frame[..frame.len() - 24].to_vec();
+        let len = (old.len() - 4) as u32;
+        old[..4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(decode(&old).unwrap(), Msg::ContainerStats(ContainerStats::default()));
+        // A truncated trailing section is rejected rather than partially decoded.
+        let mut partial = frame[..frame.len() - 8].to_vec();
+        let len = (partial.len() - 4) as u32;
+        partial[..4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(decode(&partial), Err(DecodeError::Truncated));
+    }
+
+    #[test]
     fn round_trip() {
         round(Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4, bundled_criu_present: true }));
         round(Msg::Ping(7));
@@ -1678,16 +1796,20 @@ mod tests {
         round(Msg::StartRejected("exec: \"/missing\": no such file or directory"));
         round(Msg::StatsRequest);
         let full = Stats { uptime_ns: 5, mem_total_kib: 6, mem_available_kib: 7, agent_rss_kib: 8, mem_used_kib: 9,
-            mem_stall: 9173, oom_kills: 2, mem_working_set_kib: 10, mem_refaults: 42 };
+            mem_stall: 9173, oom_kills: 2, mem_working_set_kib: 10, mem_refaults: 42, mem_balloon_kib: Some(4096) };
         round(Msg::Stats(full));
+        round(Msg::Stats(Stats { mem_balloon_kib: Some(0), ..full }));
+        round(Msg::Stats(Stats { mem_balloon_kib: None, ..full }));
         // Older agents' Stats, without the later words, still decode.
         let mut buf = Vec::new();
         Msg::Stats(full).encode(&mut buf);
-        let no_cache_words = Stats { mem_working_set_kib: 0, mem_refaults: 0, ..full };
-        assert_eq!(decode(&buf[..buf.len() - 16]).unwrap(), Msg::Stats(no_cache_words));
+        let no_balloon = Stats { mem_balloon_kib: None, ..full };
+        assert_eq!(decode(&buf[..buf.len() - 8]).unwrap(), Msg::Stats(no_balloon));
+        let no_cache_words = Stats { mem_working_set_kib: 0, mem_refaults: 0, ..no_balloon };
+        assert_eq!(decode(&buf[..buf.len() - 24]).unwrap(), Msg::Stats(no_cache_words));
         let no_memory_words = Stats { mem_stall: 0, oom_kills: 0, ..no_cache_words };
-        assert_eq!(decode(&buf[..buf.len() - 32]).unwrap(), Msg::Stats(no_memory_words));
-        assert_eq!(decode(&buf[..buf.len() - 40]).unwrap(), Msg::Stats(Stats { mem_used_kib: 0, ..no_memory_words }));
+        assert_eq!(decode(&buf[..buf.len() - 40]).unwrap(), Msg::Stats(no_memory_words));
+        assert_eq!(decode(&buf[..buf.len() - 48]).unwrap(), Msg::Stats(Stats { mem_used_kib: 0, ..no_memory_words }));
         round(Msg::LayerQuery("sha256:ab"));
         round(Msg::LayerStatus(true));
         round(Msg::LayerBegin(LayerBegin { digest: "sha256:ab", media_type: "x+gzip", size: 9 }));
@@ -1706,6 +1828,7 @@ mod tests {
         Msg::Started { id: "c1", pid: 42, starting: false }.encode(&mut normal);
         assert_eq!(normal, old, "a normal start's frame is unchanged");
         round(Msg::AwaitStart { id: "c1" });
+        round(Msg::CancelStart { id: "c1" });
         round(Msg::Output { id: "c1", stream: Stream::Stderr, data: b"hi\n" });
         round(Msg::CleanupPending("c1"));
         round(Msg::CleanupDone("c1"));
@@ -1727,6 +1850,29 @@ mod tests {
     }
 
     #[test]
+    fn stats_none_balloon_keeps_wire_offset() {
+        let base = Stats { uptime_ns: 5, mem_total_kib: 6, mem_available_kib: 7, agent_rss_kib: 8, mem_used_kib: 9, mem_stall: 10, oom_kills: 1,
+            mem_working_set_kib: 11, mem_refaults: 12, mem_balloon_kib: Some(4096) };
+        let absent = Stats { mem_balloon_kib: None, ..base };
+        let mut with_balloon = Vec::new();
+        let mut without_balloon = Vec::new();
+        Msg::Stats(base).encode(&mut with_balloon);
+        Msg::Stats(absent).encode(&mut without_balloon);
+        assert_eq!(without_balloon.len(), with_balloon.len());
+        // Appending a future 11th word must not be decoded into mem_balloon_kib.
+        let mut extended = without_balloon.clone();
+        extended.extend_from_slice(&42u64.to_le_bytes());
+        let len = (extended.len() - 4) as u32;
+        extended[..4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(decode(&extended).unwrap(), Msg::Stats(absent));
+        // An older 9-word agent omitting the 10th word still decodes as None.
+        let mut old = without_balloon[..without_balloon.len() - 8].to_vec();
+        let len = (old.len() - 4) as u32;
+        old[..4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(decode(&old).unwrap(), Msg::Stats(absent));
+    }
+
+    #[test]
     fn run_spec_lists_survive_encoding() {
         let mut buf = Vec::new();
         let net = Net { bridge: "asagiri0", ip: [172, 17, 0, 2], prefix: 16, gateway: [172, 17, 0, 1], extra_hosts: &["1.2.3.4 x"], dns_names: &["web"], opts: &["netns=c0", "nameserver=8.8.8.8"] };
@@ -1738,6 +1884,7 @@ mod tests {
         encode_run(&mut buf, "c1", &["sha256:top", "sha256:base"], &["echo", "hi"], &["A=1"], "/", "", "c1", 3, net, &["/a\t/b\tro"], &limits, 0b101, &["rlimit\t7\t1024\t2048"], &[extra]);
         let Msg::Run(r) = decode(&buf).unwrap() else { panic!() };
         assert_eq!(r.id, "c1");
+        assert_eq!(r.limits, limits);
         assert_eq!(r.layers.iter().collect::<Vec<_>>(), ["sha256:top", "sha256:base"]);
         assert_eq!(r.argv.iter().collect::<Vec<_>>(), ["echo", "hi"]);
         assert_eq!(r.env.len(), 1);
@@ -1765,6 +1912,13 @@ mod tests {
         let mut again = Vec::new();
         Msg::Run(r).encode(&mut again);
         assert_eq!(buf, again);
+    }
+
+    #[test]
+    fn the_protocol_version_covers_cancel_start() {
+        // An agent from before `CancelStart` (Asagiri 18) answers it with an
+        // error that the host would take as the reply to its next request.
+        const { assert!(PROTOCOL >= 18) };
     }
 
     #[test]
@@ -1810,11 +1964,77 @@ mod tests {
     }
 
     #[test]
+    fn dns_rename_survives_encoding() {
+        let mut buf = Vec::new();
+        encode_dns_rename(&mut buf, "c1", "br0", [10, 5, 0, 2], &["web", "alias"]);
+        let Msg::DnsRename { id, bridge, ip, names } = decode(&buf).unwrap() else { panic!("not a dns rename") };
+        assert_eq!((id, bridge, ip), ("c1", "br0", [10, 5, 0, 2]));
+        assert_eq!(names.iter().collect::<Vec<_>>(), ["web", "alias"]);
+        let mut again = Vec::new();
+        Msg::DnsRename { id, bridge, ip, names }.encode(&mut again);
+        assert_eq!(buf, again);
+    }
+
+    #[test]
+    fn dns_rename_with_too_many_names_is_refused() {
+        let names: Vec<String> = (0..=MAX_DNS_NAMES).map(|i| format!("n{i}")).collect();
+        let mut buf = Vec::new();
+        encode_dns_rename(&mut buf, "c1", "asagiri1", [10, 5, 0, 2], &names);
+        assert!(decode(&buf).is_err());
+        let mut buf = Vec::new();
+        encode_dns_rename(&mut buf, "c1", "asagiri1", [10, 5, 0, 2], &names[..MAX_DNS_NAMES]);
+        assert!(decode(&buf).is_ok());
+    }
+
+    /// A `CancelStart` the guest can't decode is still one it answers with
+    /// nothing. A bad `DnsRename` is answered: the host waits for its `Ack`.
+    #[test]
+    fn a_bad_cancel_start_is_known_to_take_no_reply() {
+        let mut buf = Vec::new();
+        Msg::CancelStart { id: "c1" }.encode(&mut buf);
+        buf.truncate(buf.len() - 1);
+        assert!(decode(&buf).is_err());
+        assert!(takes_no_reply(&buf));
+        let names: Vec<String> = (0..=MAX_DNS_NAMES).map(|i| format!("n{i}")).collect();
+        let mut rename = Vec::new();
+        encode_dns_rename(&mut rename, "c1", "asagiri1", [10, 5, 0, 2], &names);
+        assert!(decode(&rename).is_err());
+        assert!(!takes_no_reply(&rename));
+        let mut ping = Vec::new();
+        Msg::Ping(1).encode(&mut ping);
+        assert!(!takes_no_reply(&ping));
+        assert!(!takes_no_reply(&buf[..3]));
+    }
+
+    #[test]
+    fn the_protocol_version_covers_dns_rename() {
+        // An agent from before `DnsRename` (Asagiri 13) answers it with an
+        // error that the host would take as the reply to its next request.
+        const { assert!(PROTOCOL >= 13) };
+    }
+
+    #[test]
+    fn memory_pressure_payload_survives_encoding_and_covers_protocol() {
+        // An agent from before `MemoryPressure`'s payload (Asagiri 15) sends a
+        // bare frame with neither field; the host rejects it on `Hello`.
+        const { assert!(PROTOCOL >= 15) };
+        round(Msg::MemoryPressure(MemoryPressure { mem_available_kib: 0, mem_stall: 0 }));
+        round(Msg::MemoryPressure(MemoryPressure { mem_available_kib: 524_288, mem_stall: 1234 }));
+        let mut bare = Vec::new();
+        frame(&mut bare, kind::MEMORY_PRESSURE, |_| {});
+        assert_eq!(decode(&bare), Err(DecodeError::Truncated));
+        let mut half = Vec::new();
+        frame(&mut half, kind::MEMORY_PRESSURE, |o| put_u64(o, 4096));
+        assert_eq!(decode(&half), Err(DecodeError::Truncated));
+    }
+
+    #[test]
     fn fs_messages_survive_encoding() {
         round(Msg::FsStatRequest { id: "c1", path: "/etc" });
         round(Msg::FsStat(FsEntry { name: "etc", mode: 0o40755, size: 4096, mtime: 1_700_000_000, mtime_nsec: 5, ino: 77 }));
         round(Msg::FsRead { id: "c1", path: "/etc/os-release", offset: 10, len: 4096 });
         round(Msg::FsData(b"NAME=Alpine"));
+        round(Msg::FsReadLink { id: "c1", path: "/usr/bin/X11" });
         round(Msg::MemoryPressure(MemoryPressure { mem_available_kib: 524_288, mem_stall: 1234 }));
         let mut bare = Vec::new();
         frame(&mut bare, kind::MEMORY_PRESSURE, |_| {});
@@ -1870,6 +2090,8 @@ mod tests {
         round(Msg::UplinkQuery);
         round(Msg::SetUplink { ip: [192, 168, 64, 2], prefix: 24, gateway: [192, 168, 64, 1], dns: [192, 168, 64, 1] });
         round(Msg::Uplink { ip: [192, 168, 64, 18], gateway: [192, 168, 64, 1] });
+        round(Msg::SetUplink { ip: [192, 168, 64, 2], prefix: 24, gateway: [192, 168, 64, 1], dns: [192, 168, 64, 1] });
+        round(Msg::SetUplink { ip: [10, 0, 0, 5], prefix: 16, gateway: [10, 0, 0, 1], dns: [0, 0, 0, 0] });
         round(Msg::Ack);
         let mut buf = Vec::new();
         let flags = copy_flags::KEEP_OWNERS | copy_flags::CONTAINER_USER;
@@ -1903,5 +2125,39 @@ mod tests {
         Msg::LayerQuery("sha256:ab").encode(&mut buf);
         buf.truncate(buf.len() - 1);
         assert_eq!(decode(&buf), Err(DecodeError::Truncated));
+    }
+
+    #[test]
+    fn oversized_error_stays_within_max_frame_and_valid_utf8() {
+        let mut buf = Vec::new();
+        let exact = "e".repeat(MAX_BODY);
+        Msg::Error(&exact).encode(&mut buf);
+        assert_eq!(buf.len(), MAX_FRAME);
+        assert_eq!(frame_len(&buf[..4].try_into().unwrap()), Ok(MAX_FRAME));
+        assert_eq!(decode(&buf).unwrap(), Msg::Error(&exact));
+
+        let over = "e".repeat(MAX_BODY + 1);
+        buf.clear();
+        Msg::Error(&over).encode(&mut buf);
+        assert_eq!(buf.len(), MAX_FRAME);
+        assert_eq!(frame_len(&buf[..4].try_into().unwrap()), Ok(MAX_FRAME));
+        assert_eq!(decode(&buf).unwrap(), Msg::Error(&exact));
+
+        for ch in ["é", "🦀"] {
+            for pad in 0..4 {
+                let mut huge = "p".repeat(pad);
+                let reps = (MAX_FRAME + MAX_FRAME / 2) / ch.len();
+                for _ in 0..reps {
+                    huge.push_str(ch);
+                }
+                buf.clear();
+                Msg::Error(&huge).encode(&mut buf);
+                assert!(buf.len() <= MAX_FRAME, "error {ch} pad={pad}: {} > MAX_FRAME", buf.len());
+                assert_eq!(frame_len(&buf[..4].try_into().unwrap()), Ok(buf.len()));
+                let Msg::Error(got) = decode(&buf).unwrap() else { panic!() };
+                assert!(huge.starts_with(got));
+                assert!(got.len() <= MAX_BODY && got.len() >= MAX_BODY - 3);
+            }
+        }
     }
 }

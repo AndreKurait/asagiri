@@ -564,6 +564,211 @@ mod tests {
         let mut buf = [0u8; 1];
         assert!(matches!(c.read(&mut buf), Ok(0) | Err(_)));
     }
+
+    fn assert_closed(conn: &mut TcpStream) {
+        conn.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let mut buf = [0u8; 1];
+        let res = conn.read(&mut buf);
+        assert!(
+            matches!(res, Ok(0))
+                || matches!(res, Err(ref e) if !matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)),
+            "expected closed socket, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn ending_the_relay_closes_its_open_connections() {
+        // dial_side: open proxy socket closes when the frame stream hits EOF.
+        let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let (in_rx, in_tx) = io::pipe().unwrap();
+        let (mut out_rx, out_tx) = io::pipe().unwrap();
+        let in_out: Out = Arc::new(Mutex::new(in_tx));
+        let dial_out: Out = Arc::new(Mutex::new(out_tx));
+        let o = dial_out.clone();
+        let h = std::thread::spawn(move || dial_side(in_rx, &o, move |p| p == port, |_, _| {}));
+
+        send(&in_out, OPEN, 1, &port.to_be_bytes()).unwrap();
+        let (mut conn, _) = proxy.accept().unwrap();
+        conn.write_all(b"x").unwrap();
+        assert_eq!(read_frame(&mut out_rx).unwrap(), Some((DATA, 1, b"x".to_vec())));
+
+        drop(in_out);
+        h.join().unwrap().unwrap();
+        drop(dial_out);
+        assert_closed(&mut conn);
+
+        // listen_side: open client socket closes when the frame stream hits EOF.
+        let (in_rx, in_tx) = io::pipe().unwrap();
+        let (mut out_rx, out_tx) = io::pipe().unwrap();
+        let in_out: Out = Arc::new(Mutex::new(in_tx));
+        let listen_out: Out = Arc::new(Mutex::new(out_tx));
+        let o = listen_out.clone();
+        let h = std::thread::spawn(move || listen_side(in_rx, &o));
+
+        send(&in_out, LISTEN, 0, &port.to_be_bytes()).unwrap();
+        let Some((LISTENING, 0, reply)) = read_frame(&mut out_rx).unwrap() else { panic!("expected LISTENING") };
+        let local = port_of(&reply, 2).unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", local)).unwrap();
+        assert_eq!(read_frame(&mut out_rx).unwrap(), Some((OPEN, 1, port.to_be_bytes().to_vec())));
+        client.write_all(b"y").unwrap();
+        assert_eq!(read_frame(&mut out_rx).unwrap(), Some((DATA, 1, b"y".to_vec())));
+
+        drop(in_out);
+        h.join().unwrap().unwrap();
+        drop(listen_out);
+        assert_closed(&mut client);
+    }
+
+    #[test]
+    fn ending_the_relay_with_a_full_queue_tears_down_without_deadlocking() {
+        let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let (in_rx, in_tx) = io::pipe().unwrap();
+        let (mut out_rx, out_tx) = io::pipe().unwrap();
+        let in_out: Out = Arc::new(Mutex::new(in_tx));
+        let dial_out: Out = Arc::new(Mutex::new(out_tx));
+        let o = dial_out.clone();
+        let h = std::thread::spawn(move || dial_side(in_rx, &o, move |p| p == port, |_, _| {}));
+
+        send(&in_out, OPEN, 1, &port.to_be_bytes()).unwrap();
+        let (mut conn, _) = proxy.accept().unwrap();
+        conn.write_all(b"x").unwrap();
+        assert_eq!(read_frame(&mut out_rx).unwrap(), Some((DATA, 1, b"x".to_vec())));
+
+        // Fill the socket send buffer and the sync_channel(QUEUE) buffer without reading from conn.
+        let chunk = vec![b'a'; CHUNK * 4];
+        for _ in 0..QUEUE {
+            send(&in_out, DATA, 1, &chunk).unwrap();
+        }
+
+        drop(in_out);
+        h.join().unwrap().unwrap();
+        drop(dial_out);
+        // Drain any kernel-buffered bytes and confirm the socket was shut down.
+        conn.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let mut buf = vec![0u8; CHUNK * 4];
+        loop {
+            match conn.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) => {
+                    assert!(
+                        !matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock),
+                        "expected closed socket after full queue EOF, got {e:?}"
+                    );
+                    break;
+                }
+            }
+        }
+
+        // Also verify teardown when all QUEUE slots of sync_channel(QUEUE) are 100% full (TrySendError::Full).
+        let conns = Arc::new(Conns::default());
+        let (_out_rx, out_tx) = io::pipe().unwrap();
+        let out: Out = Arc::new(Mutex::new(out_tx));
+        let (connection, rx) = conns.open(1).unwrap();
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut peer, _) = proxy.accept().unwrap();
+        attach(&conns, &out, connection, rx, client, None);
+        let tx = conns.state().entries.get(&1).unwrap().tx.clone();
+        while tx.try_send(Op::Data(chunk.clone())).is_ok() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(tx.try_send(Op::Data(vec![b'z'])), Err(std::sync::mpsc::TrySendError::Full(_))));
+        drop(tx);
+        conns.close_all();
+        assert!(conns.state().entries.is_empty());
+        assert!(conns.open(2).is_none());
+        peer.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        loop {
+            match peer.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) => {
+                    assert!(!matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock));
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn broken_frame_output_pipe_cleans_up_the_connection() {
+        let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let (in_rx, in_tx) = io::pipe().unwrap();
+        let (mut out_rx, out_tx) = io::pipe().unwrap();
+        let in_out: Out = Arc::new(Mutex::new(in_tx));
+        let dial_out: Out = Arc::new(Mutex::new(out_tx));
+        let o = dial_out.clone();
+        let h = std::thread::spawn(move || dial_side(in_rx, &o, move |p| p == port, |_, _| {}));
+
+        send(&in_out, OPEN, 1, &port.to_be_bytes()).unwrap();
+        let (mut conn, _) = proxy.accept().unwrap();
+        conn.write_all(b"x").unwrap();
+        assert_eq!(read_frame(&mut out_rx).unwrap(), Some((DATA, 1, b"x".to_vec())));
+
+        // Break the output pipe while the input stream stays open.
+        drop(out_rx);
+        let _ = conn.write_all(b"y");
+        assert_closed(&mut conn);
+
+        drop(in_out);
+        h.join().unwrap().unwrap();
+
+        // Direct Conns check: a broken output pipe removes the entry from Conns.
+        let conns = Arc::new(Conns::default());
+        let (out_rx, out_tx) = io::pipe().unwrap();
+        drop(out_rx);
+        let out: Out = Arc::new(Mutex::new(out_tx));
+        let (connection, rx) = conns.open(1).unwrap();
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut peer, _) = proxy.accept().unwrap();
+        attach(&conns, &out, connection, rx, client, None);
+        assert!(conns.state().entries.contains_key(&1));
+        peer.write_all(b"z").unwrap();
+        assert_closed(&mut peer);
+        assert!(conns.state().entries.is_empty());
+    }
+
+    #[test]
+    fn connections_attaching_or_arriving_after_close_all_are_shut_down() {
+        let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let (_out_rx, out_tx) = io::pipe().unwrap();
+        let out: Out = Arc::new(Mutex::new(out_tx));
+
+        // 1. An in-flight connection opened before close_all() that reaches attach() after close_all().
+        let conns = Arc::new(Conns::default());
+        let (connection, rx) = conns.open(1).unwrap();
+        conns.close_all();
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut peer, _) = proxy.accept().unwrap();
+        attach(&conns, &out, connection, rx, client, None);
+        assert_closed(&mut peer);
+        assert!(conns.state().entries.is_empty());
+
+        // 2. A new TCP connection arriving at listen_side's listener after listen_side has torn down.
+        let (in_rx, in_tx) = io::pipe().unwrap();
+        let (mut out_rx, out_tx) = io::pipe().unwrap();
+        let in_out: Out = Arc::new(Mutex::new(in_tx));
+        let listen_out: Out = Arc::new(Mutex::new(out_tx));
+        let o = listen_out.clone();
+        let h = std::thread::spawn(move || listen_side(in_rx, &o));
+
+        send(&in_out, LISTEN, 0, &port.to_be_bytes()).unwrap();
+        let Some((LISTENING, 0, reply)) = read_frame(&mut out_rx).unwrap() else { panic!("expected LISTENING") };
+        let local = port_of(&reply, 2).unwrap();
+
+        drop(in_out);
+        h.join().unwrap().unwrap();
+        drop(listen_out);
+
+        if let Ok(mut late) = TcpStream::connect(("127.0.0.1", local)) {
+            assert_closed(&mut late);
+        }
+        assert!(read_frame(&mut out_rx).unwrap().is_none(), "no OPEN frame emitted after teardown");
+    }
 }
 
 #[cfg(test)]

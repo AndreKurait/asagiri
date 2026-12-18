@@ -15,7 +15,7 @@ pub const REQUEST_WAIT: Duration = Duration::from_secs(2);
 /// before reasons sends it for an engine it could not reach too.
 pub fn message(why: Option<&str>) -> String {
     match why {
-        Some(why) => format!("Asagiri's engine did not start: {why}. Open Asagiri and press Start"),
+        Some(why) => format!("Asagiri's engine did not start: {why}. Run `asagiri start`, or open Asagiri and press Start"),
         None => "Asagiri's engine closed the connection without answering".to_owned(),
     }
 }
@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn a_refusal_says_why_and_what_to_do() {
         let m = message(Some("asagiri daemon exited as it started; see /var/log/asagiri.log"));
-        assert_eq!(m, "Asagiri's engine did not start: asagiri daemon exited as it started; see /var/log/asagiri.log. Open Asagiri and press Start");
+        assert_eq!(m, "Asagiri's engine did not start: asagiri daemon exited as it started; see /var/log/asagiri.log. Run `asagiri start`, or open Asagiri and press Start");
         let (head, body) = split(&refusal(false, &m));
         assert!(head.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{head}");
         assert!(head.contains("Content-Type: application/json") && head.contains("Connection: close"), "{head}");

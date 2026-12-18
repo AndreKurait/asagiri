@@ -21,7 +21,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The most an image config may be: real ones are a few KB.
 pub const MAX_CONFIG: u64 = 16 << 20;
@@ -95,6 +95,10 @@ pub struct Image {
     /// Unix seconds when this image was pulled.
     pub pulled_at: u64,
     pub config: RunConfig,
+    /// The Docker Hub mirror (`host[:port]`) a pull took the image from,
+    /// when it did not come from the registry its name says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
 }
 
 impl Image {
@@ -168,6 +172,45 @@ pub struct Store {
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Taken around a blob's rename into place by a writer that holds it
+/// ([`Ingest::finish_pinned`]) and around a removal's check of the holds
+/// and its delete, so the two never interleave.
+static BLOB_LOCK: Mutex<()> = Mutex::new(());
+
+/// Blobs something in this process is using that an image's removal must
+/// not delete (a save or a push still sending them, a load until its images
+/// are recorded), by path, with how many hold each. One table for the
+/// process, so every `Store` of one folder shares it.
+static PINNED: Mutex<std::collections::BTreeMap<PathBuf, usize>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// A blob kept from deletion until this is dropped ([`Store::pin`]).
+#[derive(Debug)]
+pub struct Pin(Option<PathBuf>);
+
+impl Pin {
+    fn take(path: PathBuf) -> Pin {
+        *PINNED.lock().unwrap_or_else(|e| e.into_inner()).entry(path.clone()).or_insert(0) += 1;
+        Pin(Some(path))
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        let Some(p) = self.0.take() else { return };
+        let mut m = PINNED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&p) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&p);
+            }
+        }
+    }
+}
+
+fn pinned(p: &Path) -> bool {
+    PINNED.lock().unwrap_or_else(|e| e.into_inner()).contains_key(p)
+}
+
 /// Where the program writes error-level lines.
 pub type ErrorLog = fn(&str);
 static ERROR_LOG: OnceLock<ErrorLog> = OnceLock::new();
@@ -182,6 +225,43 @@ fn log_error(message: &str) {
         Some(log) => log(message),
         None => eprintln!("asagiri: {message}"),
     }
+}
+
+/// The name of every image record in an index, damaged or not, including a
+/// record cut short after its name: what a person needs to know was lost.
+/// A record's `name` is its first field, so only a `"name"` right after a
+/// record's `{` (itself after `[` or `,`) counts, not a label called name.
+fn record_names(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let before = |end: usize| text[..end].trim_end().chars().next_back();
+    let mut names = Vec::new();
+    for (at, _) in text.match_indices("\"name\"") {
+        let brace = text[..at].trim_end().len();
+        if before(brace) != Some('{') || !matches!(before(brace - 1), Some('[' | ',')) {
+            continue;
+        }
+        let Some(value) = text[at + 6..].trim_start().strip_prefix(':') else { continue };
+        if let Some(Ok(name)) = serde_json::Deserializer::from_str(value).into_iter::<String>().next() {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The images a damaged index held that are not in `images`.
+fn missing(bytes: &[u8], images: &[Image]) -> Vec<String> {
+    let mut names = record_names(bytes);
+    names.retain(|n| !images.iter().any(|i| &i.name == n));
+    names.dedup();
+    names
+}
+
+/// The copies of damaged indexes kept beside `images.json`, and the images
+/// they name that the index no longer has. See [`Store::index_damage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexDamage {
+    pub copies: Vec<PathBuf>,
+    pub missing: Vec<String>,
 }
 
 /// The filesystem-safe hexadecimal part of a SHA-256 digest.
@@ -370,10 +450,40 @@ impl Store {
                 file.write_all(&bytes)?;
                 file.sync_all()?;
                 self.write_index(&images)?;
-                log_error(&format!("recovered the image index; the original is saved at {}", backup.display()));
+                let lost = missing(&bytes, &images);
+                let lost = if lost.is_empty() {
+                    String::new()
+                } else {
+                    format!("; dropped from the list: {} (their layers are kept while the backup is)", lost.join(", "))
+                };
+                log_error(&format!("recovered the image index; the original is saved at {}{lost}", backup.display()));
                 Ok(images)
             }
         }
+    }
+
+    /// The `images.json.corrupt.*` backups kept beside the index (see
+    /// [`Store::image_index_backups`]), and the images they name that it no
+    /// longer lists; `None` with no backup. While a backup is kept, the
+    /// layers of the images it may still hold are not someone else's to
+    /// delete: the daemon keeps every unpacked layer and says so in
+    /// `docker info`. Removing the backups ends it.
+    pub fn index_damage(&self) -> io::Result<Option<IndexDamage>> {
+        // Read first: a repairable index is backed up by this very read.
+        let images = self.images()?;
+        let copies = self.image_index_backups()?;
+        if copies.is_empty() {
+            return Ok(None);
+        }
+        let mut names = Vec::new();
+        for c in &copies {
+            for n in missing(&fs::read(c).unwrap_or_default(), &images) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+        Ok(Some(IndexDamage { copies, missing: names }))
     }
 
     pub fn find(&self, name: &str) -> io::Result<Option<Image>> {
@@ -453,7 +563,18 @@ impl Store {
         self.write_index(&images)
     }
 
-    /// Removes the image and deletes blobs no remaining image uses.
+    /// Keeps the blob `digest` from deletion while the pin lives. Pin first,
+    /// then check the blob is there: a pin taken after the check could miss
+    /// a removal in between.
+    pub fn pin(&self, digest: &str) -> Pin {
+        match self.blob_path(digest) {
+            Ok(p) => Pin::take(p),
+            Err(_) => Pin(None),
+        }
+    }
+
+    /// Removes the image and deletes blobs no remaining image uses and
+    /// nothing holds ([`Store::pin`]).
     pub fn remove_image(&self, name: &str) -> io::Result<Option<Image>> {
         let _index = self.lock_index()?;
         let mut images = self.read_or_repair_index()?;
@@ -494,10 +615,8 @@ impl Store {
             || images.iter().any(|i| i.referenced_digests().any(|r| r == d));
         for image in removed {
             for d in image.referenced_digests() {
-                if !in_use(d)
-                    && let Ok(path) = self.blob_path(d)
-                {
-                    let _ = fs::remove_file(path);
+                if !in_use(d) {
+                    self.remove_unpinned(d);
                 }
             }
         }
@@ -511,12 +630,34 @@ impl Store {
         for digest in candidates {
             if !retained_blobs.contains(digest)
                 && !images.iter().any(|i| i.referenced_digests().any(|r| r == digest))
-                && let Ok(path) = self.blob_path(digest)
             {
-                let _ = fs::remove_file(path);
+                self.remove_unpinned(digest);
             }
         }
         Ok(())
+    }
+
+    /// Deletes the blob `digest` if no image uses it and nothing holds it,
+    /// as [`Store::remove_image`] deletes the blobs it frees: for a writer
+    /// that put a blob in that nothing came to name.
+    pub fn remove_if_unused(&self, digest: &str) -> io::Result<()> {
+        let _index = self.lock_index()?;
+        let images = self.read_or_repair_index()?;
+        if !images.iter().any(|i| i.referenced_digests().any(|r| r == digest)) {
+            self.remove_unpinned(digest);
+        }
+        Ok(())
+    }
+
+    /// The hold check and the delete under the blob lock, which a writer's
+    /// pin and rename take too ([`Ingest::finish_pinned`]): a blob written
+    /// or found again by a writer between the two is never deleted.
+    fn remove_unpinned(&self, digest: &str) {
+        let Ok(path) = self.blob_path(digest) else { return };
+        let _one = BLOB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !pinned(&path) {
+            let _ = fs::remove_file(path);
+        }
     }
 
     // Called only while the image-index lock is held. Readers see either the
@@ -625,6 +766,20 @@ impl Ingest {
         fs::rename(&self.tmp, self.root.join("blobs/sha256").join(&hex))?;
         Ok((format!("sha256:{hex}"), self.written))
     }
+
+    /// As [`Ingest::finish`], the blob held ([`Store::pin`]) from before
+    /// it is in place: a removal of the last image using a blob of the same
+    /// digest cannot delete it between the rename and the writer recording
+    /// an image that names it (`docker load`).
+    pub fn finish_pinned(mut self) -> io::Result<(String, u64, Pin)> {
+        let hex = hex(&std::mem::take(&mut self.hasher).finalize());
+        self.file.sync_all()?;
+        let dest = self.root.join("blobs/sha256").join(&hex);
+        let _one = BLOB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let pin = Pin::take(dest.clone());
+        fs::rename(&self.tmp, &dest)?;
+        Ok((format!("sha256:{hex}"), self.written, pin))
+    }
 }
 
 impl Drop for Ingest {
@@ -652,7 +807,7 @@ mod tests {
     use super::*;
 
     fn index_image(name: String) -> Image {
-        Image {
+        Image { mirror: None,
             name, digest: format!("sha256:{}", "1".repeat(64)), config_digest: format!("sha256:{}", "2".repeat(64)),
             index_digest: None, local_tag: true, layers: Vec::new(), size: 0, platform: "linux/arm64".into(),
             created: String::new(), pulled_at: 0, config: RunConfig::default(),
@@ -676,7 +831,7 @@ mod tests {
             let (digest, size) = ingest(bytes);
             Layer { digest, size, media_type: "application/vnd.oci.image.layer.v1.tar".into() }
         }).collect();
-        Image {
+        Image { mirror: None,
             name: "registry.example/java:17".into(),
             digest: sha256_digest(format!("manifest-{arch}").as_bytes()),
             index_digest: Some(sha256_digest(b"multiarch-index")),
@@ -1002,7 +1157,7 @@ mod tests {
                     let store = Store::open(root).unwrap();
                     barrier.wait();
                     for version in 0..8 {
-                        store.put_image(Image {
+                        store.put_image(Image { mirror: None,
                             name: format!("writer-{writer}:{version}"),
                             digest: format!("sha256:{writer:064x}"),
                             index_digest: None,
@@ -1023,6 +1178,40 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// A blob something still uses (a save, a push, a load not yet
+    /// recorded) outlives the removal of the image that named it.
+    #[test]
+    fn a_pinned_blob_outlives_the_removal_of_its_image() {
+        let root = std::env::temp_dir().join(format!("asagiri-store-pin-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let mut ingest = store.ingest().unwrap();
+        ingest.write_all(b"a layer a save is sending").unwrap();
+        let (layer, size) = ingest.finish().unwrap();
+        let image = |name: &str| Image { mirror: None,
+            name: name.into(),
+            digest: "sha256:manifest".into(),
+            index_digest: None,
+            local_tag: false,
+            config_digest: format!("sha256:{}", "3".repeat(64)),
+            layers: vec![Layer { digest: layer.clone(), size, media_type: "application/vnd.oci.image.layer.v1.tar".into() }],
+            size,
+            platform: "linux/amd64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: RunConfig::default(),
+        };
+        store.put_image(image("a:1")).unwrap();
+        let pin = store.pin(&layer);
+        store.remove_image("a:1").unwrap();
+        assert!(store.has_blob(&layer, size), "something still holds it");
+        drop(pin);
+        store.put_image(image("b:1")).unwrap();
+        store.remove_image("b:1").unwrap();
+        assert!(!store.has_blob(&layer, size), "no one holds it any more");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn rejects_paths_instead_of_digests() {
         let root = std::env::temp_dir().join(format!("asagiri-store-path-test-{}", std::process::id()));
@@ -1036,7 +1225,7 @@ mod tests {
         assert!(store.blob_writer(&path).is_err());
         assert!(store.read_config(&path).is_err());
 
-        let image = Image {
+        let image = Image { mirror: None,
             name: "malicious:latest".into(),
             digest: "sha256:manifest".into(),
             index_digest: None,
@@ -1061,7 +1250,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("asagiri-store-index-test-{}", std::process::id()));
         let store = Store::open(&root).unwrap();
         let (index, manifest) = (format!("sha256:{}", "1".repeat(64)), format!("sha256:{}", "2".repeat(64)));
-        let image = Image {
+        let image = Image { mirror: None,
             name: format!("kindest/node@{index}"),
             digest: manifest.clone(),
             index_digest: Some(index.clone()),
@@ -1097,7 +1286,7 @@ mod tests {
         let (cfg, cfg_sz) = put(b"{\"os\":\"linux\",\"architecture\":\"amd64\"}");
         let (man, man_sz) = put(b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"}");
         let (idx, idx_sz) = put(b"{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\"}");
-        let img = |name: &str| Image {
+        let img = |name: &str| Image { mirror: None,
             name: name.into(),
             digest: man.clone(),
             index_digest: Some(idx.clone()),
@@ -1124,7 +1313,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("asagiri-store-push-test-{}", std::process::id()));
         let store = Store::open(&root).unwrap();
         let d = |c: &str| format!("sha256:{}", c.repeat(64));
-        let image = |name: &str, config: &str, index: Option<String>| Image {
+        let image = |name: &str, config: &str, index: Option<String>| Image { mirror: None,
             name: name.into(),
             digest: d(config),
             index_digest: index,
@@ -1174,7 +1363,7 @@ mod tests {
     }
 
     fn named(name: &str) -> Image {
-        Image {
+        Image { mirror: None,
             name: name.into(),
             digest: format!("sha256:{}", "1".repeat(64)),
             index_digest: None,
@@ -1257,12 +1446,57 @@ mod tests {
         }
         let path = root.join("images.json");
         let bytes = fs::read(&path).unwrap();
+        assert_eq!(store.index_damage().unwrap(), None, "no copy, no damage");
         let truncated = &bytes[..bytes.len() - 40];
         fs::write(&path, truncated).unwrap();
         assert_eq!(store.images().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        // An index that cannot be read cannot rule out lost images.
+        assert_eq!(store.index_damage().unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(&path).unwrap(), truncated);
         assert!(corrupt_files(&root).is_empty());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The image a repaired index dropped is named while its backup is
+    /// kept, the first time the index is read too, and is no longer missing
+    /// once it is back in the list (upstream's truncated-index assertions,
+    /// on Asagiri's repair of a complete array with a stale tail).
+    #[test]
+    fn index_damage_names_what_a_repaired_index_dropped() {
+        let root = scratch("damage");
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.index_damage().unwrap(), None, "no copy, no damage");
+        let mut torn = serde_json::to_vec(&vec![named("a:1"), named("b:1")]).unwrap();
+        torn.extend_from_slice(br#",{"name":"c:1","digest":"#);
+        fs::write(root.join("images.json"), &torn).unwrap();
+        let damage = store.index_damage().unwrap().unwrap();
+        assert_eq!(names(&store), ["a:1", "b:1"]);
+        assert_eq!(corrupt_files(&root).len(), 1);
+        assert_eq!((damage.copies, damage.missing), (corrupt_files(&root), vec!["c:1".to_owned()]));
+        store.put_image(named("c:1")).unwrap();
+        assert!(store.index_damage().unwrap().unwrap().missing.is_empty());
+        for c in corrupt_files(&root) {
+            fs::remove_file(c).unwrap();
+        }
+        assert_eq!(store.index_damage().unwrap(), None, "removing the copy ends it");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn record_names_are_the_records_own() {
+        let bytes = serde_json::to_vec_pretty(&vec![named("a:1"), named("b:1"), named("c:1")]).unwrap();
+        assert_eq!(record_names(&bytes), ["a:1", "b:1", "c:1"]);
+        // A field inside a record that is called name too is not a record.
+        assert_eq!(record_names(br#"[{"name": "a:1", "config": {"name": "no"}, "x": [1, {"y": 2}]}, {"name":"b:1"}]"#), ["a:1", "b:1"]);
+        let compact = serde_json::to_vec(&vec![named("a:1"), named("b:1")]).unwrap();
+        assert_eq!(record_names(&compact), ["a:1", "b:1"]);
+        // Cut inside the last record, after its name: still named.
+        let at = bytes.windows(9).rposition(|w| w == b"\"digest\":").unwrap();
+        assert_eq!(missing(&bytes[..at], &[named("a:1")]), ["b:1", "c:1"]);
+        // Cut inside the name itself: no half name.
+        let at = bytes.windows(5).rposition(|w| w == b"c:1\",").unwrap() + 1;
+        assert_eq!(record_names(&bytes[..at]), ["a:1", "b:1"]);
     }
 
     // Upstream starts an unreadable index over. Asagiri keeps failing
@@ -1324,7 +1558,7 @@ mod tests {
 
     #[test]
     fn repo_strips_a_tag_but_not_a_port() {
-        let named = |name: &str| Image {
+        let named = |name: &str| Image { mirror: None,
             name: name.into(),
             digest: String::new(),
             index_digest: None,
@@ -1348,7 +1582,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("asagiri-store-labels-test-{}", std::process::id()));
         let store = Store::open(&root).unwrap();
-        let image = Image {
+        let image = Image { mirror: None,
             name: "labelled:1".into(),
             digest: format!("sha256:{}", "1".repeat(64)),
             index_digest: None,

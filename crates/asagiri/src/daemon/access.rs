@@ -34,6 +34,9 @@ use std::time::{Duration, Instant};
 
 /// How often the people still connected are checked again.
 const RECHECK: Duration = Duration::from_secs(2);
+/// Groups with more distinct members than this skip the access list and fall
+/// back to the socket's 0660 group permissions.
+const MAX_ACL_MEMBERS: usize = 512;
 
 /// An account or group record and the buffer its strings live in.
 struct Rec<T> {
@@ -118,12 +121,42 @@ pub fn uid(user: &str) -> io::Result<Option<u32>> {
     Ok(account_by_name(&c_name(user)?)?.map(|a| a.rec.pw_uid))
 }
 
+/// A group's numeric id. An absent group is `NotFound`; a lookup failure
+/// remains an error of its own kind.
+pub fn group_gid(group: &OsStr) -> io::Result<u32> {
+    let name = CString::new(group.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let g = group_by_name(&name)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no group {}", name.to_string_lossy())))?;
+    Ok(g.rec.gr_gid)
+}
+
+/// Resolves an account by name and returns its canonical name from the user
+/// database (which may differ in case or domain suffix for directory accounts).
+pub fn account_name(user: &str) -> io::Result<Option<String>> {
+    let Ok(name) = c_name(user) else { return Ok(None) };
+    let Some(a) = account_by_name(&name)? else { return Ok(None) };
+    if a.rec.pw_name.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: pw_name is a NUL-terminated string in the record's buffer.
+    let canonical = unsafe { CStr::from_ptr(a.rec.pw_name) };
+    canonical
+        .to_str()
+        .map(|s| Some(s.to_owned()))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("non-UTF-8 account name for {user}")))
+}
+
 /// The uids of the names in a group record, sorted. A name with no account
 /// is left out; a lookup that fails fails the whole list, so a slow directory
-/// never shrinks it.
+/// never shrinks it. A group with more than `MAX_ACL_MEMBERS` distinct names
+/// is not looked up at all: `E2BIG`, as `acl_too_large` reads it.
 fn uids_of(group: &libc::group) -> io::Result<Vec<u32>> {
+    let all = names(group);
+    if all.iter().collect::<HashSet<_>>().len() > MAX_ACL_MEMBERS {
+        return Err(io::Error::from_raw_os_error(libc::E2BIG));
+    }
     let mut out = Vec::new();
-    for name in names(group) {
+    for name in all {
         if let Some(a) = account_by_name(name)? {
             out.push(a.rec.pw_uid);
         }
@@ -141,10 +174,15 @@ fn member_uids(group: &CStr) -> io::Result<Vec<u32>> {
 
 /// Gives every member of `group` read-write access to `socket` by name, so a
 /// member just added can use it without signing in again. Returns how many.
+/// A group too large for the list leaves the socket on its plain 0660 mode.
 pub fn grant(socket: &Path, group: &str) -> io::Result<usize> {
-    let uids = member_uids(&c_name(group)?)?;
-    set(socket, &uids)?;
-    Ok(uids.len())
+    let written = member_uids(&c_name(group)?).and_then(|uids| set(socket, &uids).map(|()| uids.len()));
+    if let Err(e) = &written
+        && acl_too_large(e)
+    {
+        let _ = set(socket, &[]);
+    }
+    written
 }
 
 /// The uid at the other end of an accepted connection.
@@ -192,7 +230,8 @@ fn member(uid: u32, group: &CStr) -> io::Result<bool> {
 /// stay connected.
 pub struct Gate {
     group: CString,
-    socket: PathBuf,
+    /// The daemon's socket, and the one containers are given (caller.rs).
+    sockets: Vec<PathBuf>,
     owner: u32,
     open: Mutex<HashMap<u64, (u32, UnixStream)>>,
     next: AtomicU64,
@@ -215,11 +254,11 @@ impl Drop for Seat {
 }
 
 impl Gate {
-    pub fn new(socket: &Path, group: &OsStr) -> io::Result<Arc<Gate>> {
+    pub fn new(sockets: &[&Path], group: &OsStr) -> io::Result<Arc<Gate>> {
         let group = CString::new(group.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         // SAFETY: geteuid cannot fail.
         let owner = unsafe { libc::geteuid() };
-        Ok(Arc::new(Gate { group, socket: socket.to_owned(), owner, open: Mutex::default(), next: AtomicU64::new(0), failing: AtomicBool::new(false), recent: Mutex::default() }))
+        Ok(Arc::new(Gate { group, sockets: sockets.iter().map(|s| s.to_path_buf()).collect(), owner, open: Mutex::default(), next: AtomicU64::new(0), failing: AtomicBool::new(false), recent: Mutex::default() }))
     }
 
     fn name(&self) -> std::borrow::Cow<'_, str> {
@@ -238,6 +277,12 @@ impl Gate {
         let yes = member(uid, &self.group)?;
         self.remember(uid, yes);
         Ok(yes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allowed_for_test(&self, uid: u32) -> io::Result<bool> {
+        self.recent.lock().unwrap_or_else(|e| e.into_inner()).remove(&uid);
+        self.allowed(uid)
     }
 
     fn remember(&self, uid: u32, yes: bool) {
@@ -269,22 +314,38 @@ impl Gate {
             return;
         }
         // Only a list actually written counts: anything else is tried again.
-        let written = group.as_ref().map_or(Ok(Vec::new()), |g| uids_of(&g.rec)).and_then(|uids| set(&self.socket, &uids).map(|()| uids.len()));
+        let written = group.as_ref().map_or(Ok(Vec::new()), |g| uids_of(&g.rec)).and_then(|uids| self.set_all(&uids).map(|()| uids.len()));
         match written {
             Ok(n) => {
                 crate::diag::info!("socket access list written", members = n);
                 *listed = Some(now);
             }
             Err(e) if unsupported(&e) => *listed = Some(now),
+            Err(e) if acl_too_large(&e) => {
+                // Too many members for the list: the socket's 0660 group
+                // lets them in; tried again once the names change.
+                let _ = self.set_all(&[]);
+                crate::diag::warn!("socket access list not written: the group has too many members, new members sign in again first", error = e);
+                *listed = Some(now);
+            }
             Err(e) => crate::diag::warn!("socket access list not written", error = e),
         }
     }
 
     /// Writes the socket's access list for the group's current members.
     pub fn grant(&self) -> io::Result<usize> {
-        let uids = member_uids(&self.group)?;
-        set(&self.socket, &uids)?;
-        Ok(uids.len())
+        let written = member_uids(&self.group).and_then(|uids| self.set_all(&uids).map(|()| uids.len()));
+        if let Err(e) = &written
+            && acl_too_large(e)
+        {
+            let _ = self.set_all(&[]);
+        }
+        written
+    }
+
+    /// Writes each socket's access list.
+    fn set_all(&self, uids: &[u32]) -> io::Result<()> {
+        set_each(&self.sockets, uids, set)
     }
 
     /// Checks a new connection. `None`: refused, and the reason logged.
@@ -386,10 +447,28 @@ pub fn set(socket: &Path, uids: &[u32]) -> io::Result<()> {
     if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// Writes the access list of every one of `sockets` with `set`, each tried
+/// whatever became of the one before; the first error, if any.
+fn set_each(sockets: &[PathBuf], uids: &[u32], set: impl Fn(&Path, &[u32]) -> io::Result<()>) -> io::Result<()> {
+    let mut first = Ok(());
+    for s in sockets {
+        if let Err(e) = set(s, uids) {
+            first = first.and(Err(e));
+        }
+    }
+    first
+}
+
 /// Whether a failure to write the list means this system can't keep one
 /// (a filesystem without ACLs): then only signing in again lets a new member in.
 pub fn unsupported(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::EOPNOTSUPP)
+}
+
+/// Whether a failure to write the list means the member list exceeds the
+/// filesystem's POSIX ACL size limit: fall back to the socket's 0660 group.
+pub fn acl_too_large(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::E2BIG))
 }
 
 /// The kernel's form of an access list (`system.posix_acl_access`): a version,
@@ -426,6 +505,20 @@ fn acl(uids: &[u32]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// One socket's list that cannot be written does not keep the next
+    /// from being written; the error is still reported.
+    #[test]
+    fn every_sockets_list_is_written_when_one_fails() {
+        let sockets = [PathBuf::from("/run/a.sock"), PathBuf::from("/run/b.sock")];
+        let written = Mutex::new(Vec::new());
+        let r = set_each(&sockets, &[1000], |s, _| {
+            written.lock().unwrap().push(s.to_path_buf());
+            if s.ends_with("a.sock") { Err(io::Error::other("no")) } else { Ok(()) }
+        });
+        assert!(r.is_err());
+        assert_eq!(*written.lock().unwrap(), sockets);
+    }
+
     #[test]
     fn acl_lists_each_user_once_in_order_and_not_root() {
         let b = acl(&[1001, 0, 1000, 1001]);
@@ -450,6 +543,23 @@ mod tests {
         assert!(group_member(alice, 1, &group));
         assert!(group_member(c"bob", 100, &group));
         assert!(!group_member(c"bob", 1, &group));
+    }
+
+    /// Groups exceeding MAX_ACL_MEMBERS skip lookups completely and read as
+    /// too large for the list (adapted from upstream's getent batching test).
+    #[test]
+    fn uids_of_caps_oversized_groups() {
+        let owned: Vec<CString> = (0..=MAX_ACL_MEMBERS).map(|i| CString::new(format!("asagiri-no-such-user-{i}")).unwrap()).collect();
+        let mut ptrs: Vec<*mut c_char> = owned.iter().map(|n| n.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect();
+        let group = libc::group {
+            gr_name: c"corp".as_ptr().cast_mut(),
+            gr_passwd: c"x".as_ptr().cast_mut(),
+            gr_gid: 998,
+            gr_mem: ptrs.as_mut_ptr(),
+        };
+        let e = uids_of(&group).unwrap_err();
+        assert!(acl_too_large(&e), "{e}");
+        assert!(!unsupported(&e));
     }
 
     #[test]
@@ -501,7 +611,7 @@ mod tests {
     }
 
     fn gate() -> Arc<Gate> {
-        let mut g = Gate::new(Path::new("/nonexistent"), OsStr::new("asagiri")).unwrap();
+        let mut g = Gate::new(&[Path::new("/nonexistent")], OsStr::new("asagiri")).unwrap();
         Arc::get_mut(&mut g).unwrap().owner = u32::MAX;
         g
     }
@@ -510,7 +620,7 @@ mod tests {
     fn root_and_the_daemons_own_account_need_no_group() {
         let g = gate();
         assert!(g.allowed(0).unwrap());
-        let mut g2 = Gate::new(Path::new("/nonexistent"), OsStr::new("asagiri-no-such-group-x")).unwrap();
+        let mut g2 = Gate::new(&[Path::new("/nonexistent")], OsStr::new("asagiri-no-such-group-x")).unwrap();
         Arc::get_mut(&mut g2).unwrap().owner = 4242;
         assert!(g2.allowed(4242).unwrap());
         assert!(!g2.allowed(4243).unwrap(), "anyone else is looked up");
@@ -594,7 +704,7 @@ mod tests {
         set(&sock, &[65534]).unwrap();
         assert!(try_as(65534));
         let (conn, _) = listener.accept().unwrap();
-        let mut gate = Gate::new(&sock, OsStr::new("root")).unwrap();
+        let mut gate = Gate::new(&[sock.as_path()], OsStr::new("root")).unwrap();
         Arc::get_mut(&mut gate).unwrap().owner = u32::MAX;
         assert!(gate.admit(&conn).is_none(), "nobody is not in root's group");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -623,7 +733,7 @@ mod tests {
         let sock = dir.join("s.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o660)).unwrap();
-        let mut gate = Gate::new(&sock, OsStr::new("asagiritestg")).unwrap();
+        let mut gate = Gate::new(&[sock.as_path()], OsStr::new("asagiritestg")).unwrap();
         Arc::get_mut(&mut gate).unwrap().owner = u32::MAX;
         assert_eq!(gate.grant().unwrap(), 1);
 

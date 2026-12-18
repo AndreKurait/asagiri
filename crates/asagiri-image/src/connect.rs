@@ -43,6 +43,13 @@ pub(crate) fn connector_with(stall: Duration) -> impl Connector<(), Out = impl T
     ().chain(ConnectProxyConnector::default()).chain(HappyConnector { stall }).chain(RustlsConnector::default())
 }
 
+/// TLS without checking the server's certificate: only for the hosts the
+/// registry settings let skip verification ([`crate::RegistrySettings::allows_insecure`]),
+/// as Docker reaches a self-signed registry. Nothing else is built on it.
+pub(crate) fn unverified_tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder().disable_verification(true).build()
+}
+
 /// Certificate exceptions are selected for each actual TLS destination,
 /// including redirects and token servers. They are never an agent-wide
 /// disable switch. The caller creates a new pool when this policy changes.
@@ -57,8 +64,7 @@ pub(crate) fn registry_connector(settings: crate::RegistrySettings) -> impl Conn
         trusted,
         secure: RustlsConnector::default(),
         insecure: RustlsConnector::default(),
-        insecure_config: ureq::Agent::config_builder()
-            .tls_config(ureq::tls::TlsConfig::builder().disable_verification(true).build()).build(),
+        insecure_config: ureq::Agent::config_builder().tls_config(unverified_tls_config()).build(),
     })
 }
 

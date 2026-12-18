@@ -20,8 +20,13 @@ use asagiri_proto::{Stream, run_flags};
 use super::network::Networks;
 use super::vmlink::{Event, VmLink};
 
-/// What a request that needs the VM gets while Asagiri is stopped.
-pub const STOPPED: &str = "Asagiri is stopped: press Start in the Asagiri window to run containers again";
+/// What a request that needs the VM gets while Asagiri is stopped (Stop in
+/// the window, the tray or the menu bar): only Start ends that.
+pub const STOPPED: &str = "Asagiri is stopped: run `asagiri start`, or press Start in the Asagiri window, to run containers again";
+/// What one gets while the daemon shuts down (WSL or Windows stopping it,
+/// a restart, an update): not a Stop, so nothing to press; the next
+/// command reaches the engine that comes up after it (Kiri-93).
+pub const SHUTTING: &str = "Asagiri's engine is shutting down: run the command again in a moment";
 
 /// The file that keeps "stopped" across engine restarts.
 fn stopped_marker() -> Option<std::path::PathBuf> {
@@ -40,14 +45,32 @@ pub fn memory_ceiling() -> u64 {
     (physical_memory() / 2).clamp(2 << 30, 8 << 30)
 }
 
-/// The VM's CPUs: `ASAGIRI_CPUS`, else Settings → Resources, else 2.
+/// The VM's CPUs: `ASAGIRI_CPUS`, else Settings → Resources, else 2. On
+/// Linux there is no VM: containers run on the host's kernel, on every CPU
+/// the engine may use, and that is the count (`docker info` NCPU).
 pub fn vm_cpus() -> usize {
     let max = max_cpus();
+    if cfg!(target_os = "linux") {
+        return max;
+    }
     std::env::var("ASAGIRI_CPUS").ok().and_then(|v| v.parse().ok()).or_else(|| resources()["cpus"].as_u64().map(|c| c as usize)).unwrap_or(2).clamp(1, max)
 }
 
-/// The Mac's CPUs, the most the VM can have.
+/// The Mac's CPUs, the most the VM can have. On Linux the CPUs the engine
+/// may run on, counted as dockerd counts them for NCPU (Go's
+/// runtime.NumCPU: the affinity mask, not a cgroup's CPU quota).
 pub fn max_cpus() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: cpu_set_t is plain data; sched_getaffinity fills it.
+        let n = unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 { libc::CPU_COUNT(&set) } else { 0 }
+        };
+        if n > 0 {
+            return n as usize;
+        }
+    }
     std::thread::available_parallelism().map_or(2, std::num::NonZero::get)
 }
 
@@ -202,6 +225,11 @@ pub struct Spec {
     /// For `inspect`: Docker's `Mounts` entries.
     #[serde(default)]
     pub mount_info: Vec<serde_json::Value>,
+    /// For `inspect`: HostConfig's `Binds`, `Mounts` and `Tmpfs` as create
+    /// gave them, and `Volumes` (Config's, with the image's VOLUME lines).
+    /// Null for a container saved before they were kept (Kiri-610).
+    #[serde(default)]
+    pub mount_request: serde_json::Value,
     /// Named volumes it uses (kept while it exists), and the anonymous ones
     /// created for it (deleted with it on `--rm` or `rm -v`).
     #[serde(default)]
@@ -283,6 +311,28 @@ pub struct Spec {
     /// GroupAdd as given; see [`super::hostopts`].
     #[serde(default)]
     pub host_opts: serde_json::Value,
+    /// `--volumes-from` as given, for inspect; the mounts it brought are in
+    /// `mounts` and `mount_info` with the others.
+    #[serde(default)]
+    pub volumes_from: Vec<String>,
+    /// `--pid`: empty for a PID namespace of its own, `host`, or
+    /// `container:<full id>`.
+    #[serde(default)]
+    pub pid_mode: String,
+}
+
+/// Normalizes an ExposedPorts key (`"53"`, `"53/UDP"`, `"132/sctp"`) to
+/// `"<port>/<lowercase-proto>"`, ignoring port 0 and malformed entries.
+pub(super) fn normalize_exposed_key(key: &str) -> Option<String> {
+    let (port, proto) = key.split_once('/').unwrap_or((key, "tcp"));
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    if port == 0 || proto.is_empty() || !proto.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!("{port}/{}", proto.to_ascii_lowercase()))
 }
 
 /// One `--link name:alias`.
@@ -322,6 +372,17 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// `HostConfig.MemorySwap` as Docker reports it: twice the memory limit
+    /// when only that was given (containers saved before `memory_swap` too).
+    /// The guest gives such a container as much swap again (memory.swap.max).
+    pub fn memory_swap(&self) -> i64 {
+        if self.memory_max > 0 && self.memory_swap == 0 {
+            i64::try_from(self.memory_max).unwrap_or(i64::MAX).saturating_mul(2)
+        } else {
+            self.memory_swap
+        }
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         if self.memory_swap > 0 && (self.memory_max == 0 || (self.memory_swap as u64) < self.memory_max) {
             return Err(Error::BadRequest("MemorySwap requires Memory and must be at least Memory".into()));
@@ -360,6 +421,46 @@ impl Spec {
         self.ipv6_address = endpoint.ipv6_address;
         self.mac_address = endpoint.mac_address;
         self.gw_priority = endpoint.gw_priority;
+    }
+
+    /// Whether `network` (a network's name) is the first network, kept in
+    /// `network_mode`; the API stores the name, but `default` is bridge.
+    pub fn first_network_is(&self, network: &str) -> bool {
+        self.network_mode == network || (network == "bridge" && matches!(self.network_mode.as_str(), "default" | ""))
+    }
+
+    /// Leaves the first network of a container that is not running, as
+    /// `docker network disconnect` does on Docker for any of its networks.
+    /// Asagiri keeps the first network apart (`network_mode`, `aliases`,
+    /// `ipv4_address`, `ipv6_address`, `mac_address`, `gw_priority`) because
+    /// only it gives the default route and the main address, so one of the
+    /// others takes its place, with its own aliases, fixed addresses and MAC:
+    /// none of the left network's settings follow, or a fixed `--ip` would be
+    /// asked for on a network it does not belong to. The one picked is the
+    /// one Docker gives the default route to: the highest gateway priority,
+    /// then a network that reaches outside before an `internal` one (which
+    /// gives no default route), then by name, as libnetwork orders a
+    /// container's endpoints. `internal` says whether a network is internal.
+    /// With no other network it is left with none (`network_detached`), as
+    /// with `--network none`, but it can be connected again.
+    pub fn leave_first_network(&mut self, internal: impl Fn(&str) -> bool) {
+        let next = self
+            .extra_networks
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| b.gw_priority.cmp(&a.gw_priority).then_with(|| internal(&a.name).cmp(&internal(&b.name))).then_with(|| a.name.cmp(&b.name)))
+            .map(|(i, _)| i);
+        match next {
+            Some(i) => {
+                let x = self.extra_networks.remove(i);
+                self.set_primary_endpoint(x);
+                self.network_detached = false;
+            }
+            None => {
+                self.set_primary_endpoint(ExtraNetwork { name: "none".into(), ..Default::default() });
+                self.network_detached = true;
+            }
+        }
     }
 
     /// The guest's `opts` lines for a start or an exec. `net_host`: it runs
@@ -411,7 +512,7 @@ pub type Member = (String, String, Option<[u8; 4]>, Option<[u8; 16]>, String, bo
 
 /// The seccomp security option in effect: the last one given, as with
 /// Docker. `None` is the default profile (no option, or `builtin`).
-fn seccomp_option(options: &[String]) -> Option<&str> {
+pub(super) fn seccomp_option(options: &[String]) -> Option<&str> {
     let value = options.iter().filter_map(|o| o.strip_prefix("seccomp=").or_else(|| o.strip_prefix("seccomp:"))).next_back();
     value.filter(|v| !v.is_empty() && *v != "builtin")
 }
@@ -518,6 +619,52 @@ pub struct ExtraNetwork {
 struct StartGate {
     shut: Mutex<bool>,
     opened: Condvar,
+    /// Set by `Engine::await_start`: a stop, kill or `rm -f` found this start
+    /// stuck (`START_GRACE`, `REMOVE_GRACE`), or Asagiri itself is stopping.
+    /// `VmLink::run` reads it.
+    cancel: std::sync::atomic::AtomicBool,
+    /// Why it was cancelled (`Cancel`), for the start's answer.
+    cancel_by: std::sync::atomic::AtomicU8,
+}
+
+/// Why a start was cancelled (`StartGate::cancel_by`); the larger wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Cancel {
+    /// A stop or kill that waited `START_GRACE` for it, or Asagiri's own
+    /// stop (Stop, the VM's sleep).
+    Stopped = 1,
+    /// `rm -f`, after `REMOVE_GRACE`.
+    Removed = 2,
+}
+
+/// How long a `docker stop` or `kill` that comes while the container is
+/// starting waits for that start, before it takes the start as stuck and
+/// cancels it (see `Engine::await_start`). Docker's waits for as long as
+/// the start takes (its start holds the container's lock throughout); a
+/// healthy start here takes milliseconds, a queue of them a few seconds, and
+/// a start filling a new volume is let finish the fill even when cancelled.
+#[cfg(not(test))]
+const START_GRACE: Duration = Duration::from_secs(10);
+// Tests: wide enough apart that a slow, shared machine can't push one wait
+// into the other's window (300 and 400 ms did, at 436 ms).
+#[cfg(test)]
+const START_GRACE: Duration = Duration::from_secs(2);
+/// The same for `rm -f`, which is expected to be prompt: a stuck start it
+/// cancels sooner, and that start answers with Docker's words for a start
+/// a removal got to first ("marked for removal").
+#[cfg(not(test))]
+const REMOVE_GRACE: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const REMOVE_GRACE: Duration = Duration::from_secs(1);
+
+/// What a cancelled start answers (see `Cancel`), as a 409 each time.
+fn cancelled_start_error(by: Option<Cancel>, id: &str) -> Option<Error> {
+    match by? {
+        // Docker's answer to a start that a removal got to first.
+        Cancel::Removed => Some(Error::Conflict("container is marked for removal and cannot be started".into())),
+        Cancel::Stopped => Some(Error::Conflict(format!("container {} was stopped before it finished starting", &id[..12.min(id.len())]))),
+    }
 }
 
 impl StartGate {
@@ -534,6 +681,28 @@ impl StartGate {
         let mut shut = self.shut.lock().unwrap_or_else(|e| e.into_inner());
         while *shut {
             shut = self.opened.wait(shut).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Waits at most `limit` for the gate to open. True when it is open.
+    fn wait_for(&self, limit: Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        let mut shut = self.shut.lock().unwrap_or_else(|e| e.into_inner());
+        while *shut {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            shut = self.opened.wait_timeout(shut, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        true
+    }
+
+    fn cancelled_by(&self) -> Option<Cancel> {
+        match self.cancel_by.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => None,
+            1 => Some(Cancel::Stopped),
+            _ => Some(Cancel::Removed),
         }
     }
 }
@@ -562,6 +731,10 @@ pub struct Container {
     bind_start_event: u64,
     /// Serializes start with stop/kill/remove through guest creation.
     lifecycle: Arc<Mutex<u64>>,
+    /// Orders the changes to the container's DNS names in the guest: a
+    /// rename, a network joined and one left each read the names and tell
+    /// the guest under it, so none is applied over another's.
+    names_sync: Arc<Mutex<()>>,
     /// See `StartGate`.
     start_gate: Arc<StartGate>,
     pub id: String,
@@ -674,6 +847,22 @@ pub struct Exec {
     /// Its process while running; 0 otherwise.
     pub pid: u32,
     attached: Vec<Sender<(Stream, Vec<u8>)>>,
+}
+
+impl Exec {
+    /// The VM stopped under it. A running exec gets an exit code (255, as its
+    /// container does) before its output stream closes: docker-java
+    /// (Testcontainers' `execInContainer`) inspects the exec as soon as the
+    /// stream ends and fails on a finished exec with a null `ExitCode` (Kiri-551).
+    /// One never started keeps none, as in Docker.
+    fn end_with_vm(&mut self) {
+        if self.running && self.exit_code.is_none() {
+            self.exit_code = Some(255);
+        }
+        self.running = false;
+        self.pid = 0;
+        self.attached.clear();
+    }
 }
 
 /// What `docker logs` reads: the stored part, then (with `follow`) what comes after it.
@@ -818,6 +1007,25 @@ impl Damage {
     }
 }
 
+/// The `docker info` warning for a repaired image list (Kiri-440): where the
+/// damaged copy is, which images it names that the list lost, and that
+/// their unpacked layers are kept until the copy is removed. `Err`: the
+/// list or its folder could not be read, so lost images cannot be ruled out.
+fn image_damage_message(damage: &io::Result<Option<asagiri_image::store::IndexDamage>>, root: &std::path::Path) -> Option<String> {
+    let d = match damage {
+        Ok(None) => return None,
+        Ok(Some(d)) => d,
+        Err(e) => return Some(format!("Asagiri cannot read the image list in {} ({e}), so it cannot tell whether images are missing from it; it keeps every unpacked layer meanwhile.", root.display())),
+    };
+    let copies = d.copies.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ");
+    let (one, kept) = if d.copies.len() == 1 { ("a copy of it is", "the copy is") } else { ("copies are", "the copies are") };
+    let missing = match d.missing.len() {
+        0 => "Every image it names is listed again.".to_owned(),
+        n => format!("{n} image(s) it names are missing from `docker images`: {}. Pulled ones can be pulled again; built or committed ones are in the copy.", d.missing.join(", ")),
+    };
+    Some(format!("The image list was damaged and repaired; {one} kept at {copies}. {missing} Asagiri keeps every unpacked layer until {kept} removed."))
+}
+
 /// Reads `containers.json`. One that does not parse is kept as a
 /// `containers.json.corrupt-*` copy, then replaced in one rename by its
 /// complete leading records, which are what is loaded: the list file is
@@ -904,10 +1112,43 @@ struct State {
     removed: VecDeque<(String, i32)>,
     /// `State.Health` of containers with a healthcheck, by id.
     health: HashMap<String, HealthRun>,
+    /// Unpacked layer digests pinned by in-flight creates (from image lookup
+    /// until the container is inserted into `containers`), with refcounts so
+    /// concurrent `prune_layers` never deletes a layer being unpacked (Kiri-722).
+    pinned_layers: HashMap<String, usize>,
+}
+
+/// Keeps layer digests in `retained_layers` until dropped (see `Engine::pin_layers`).
+pub(super) struct LayerPin<'a> {
+    engine: &'a Engine,
+    digests: Vec<String>,
+}
+
+impl Drop for LayerPin<'_> {
+    fn drop(&mut self) {
+        if self.digests.is_empty() {
+            return;
+        }
+        let mut st = self.engine.lock();
+        for d in &self.digests {
+            if let Some(n) = st.pinned_layers.get_mut(d) {
+                *n -= 1;
+                if *n == 0 {
+                    st.pinned_layers.remove(d);
+                }
+            }
+        }
+    }
 }
 
 /// Set while the daemon shuts down: exits then are not restarts.
 static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What a request that would boot the VM is told, if anything: a Stop
+/// says so, and wins; a shutdown says to try again.
+fn boot_refusal(stopped: bool, shutting_down: bool) -> Option<&'static str> {
+    if stopped { Some(STOPPED) } else if shutting_down { Some(SHUTTING) } else { None }
+}
 
 /// `docker stop`'s default wait, when neither the request nor the container sets one.
 pub const DEFAULT_STOP_TIMEOUT: i64 = 10;
@@ -916,6 +1157,9 @@ pub const DEFAULT_STOP_TIMEOUT: i64 = 10;
 pub fn stop_wait(secs: i64) -> Duration {
     if secs < 0 { Duration::from_secs(365 * 86_400) } else { Duration::from_secs(secs as u64) }
 }
+
+/// One network's DNS names for a renamed container: (bridge, IPv4, names).
+type RenamedDns = (String, [u8; 4], Vec<String>);
 
 pub struct Engine {
     /// Stable for this data directory, including across daemon restarts.
@@ -952,6 +1196,8 @@ pub struct Engine {
     /// Wakes the thread that syncs `containers.json` to disk after a save
     /// (`start_syncer`); none once `shutdown` has stopped it.
     syncer: Mutex<Option<Sender<()>>>,
+    /// Syncs of `containers.json` the syncer thread has made.
+    syncer_syncs: Arc<std::sync::atomic::AtomicU64>,
     /// Why the container list may be missing containers, found by `load`
     /// (or by a save that kept a copy later): what `docker info` warns
     /// about. While any of it holds nothing is deleted for not being in the
@@ -1017,6 +1263,11 @@ pub struct Engine {
     /// Shares of Kubernetes services and pods: the Mac port → its forward
     /// to a cluster address. They go when the cluster does.
     k8s_fwd: Mutex<HashMap<u16, super::ports::Forwards>>,
+    /// Each image's config Labels by config digest, for `docker images` and
+    /// `system df`, so a listing does not read every config from disk.
+    /// Configs are content-addressed, so an entry never goes stale; entries
+    /// of images no longer stored are dropped on the next listing.
+    image_labels: Mutex<HashMap<String, serde_json::Value>>,
 }
 
 /// Keep idle retirement out until layer installation has finished, including
@@ -1083,6 +1334,7 @@ pub enum Error {
     Conflict(String),
     BadRequest(String),
     Unauthorized(String),
+    Forbidden(String),
     Io(io::Error),
 }
 
@@ -1168,6 +1420,7 @@ impl Engine {
             pending_copy: Mutex::new(None),
             on_disk: Mutex::new(None),
             syncer: Mutex::new(None),
+            syncer_syncs: Arc::default(),
             me: OnceLock::new(),
             held_restarts: Mutex::new(Vec::new()),
             power: Mutex::new(()),
@@ -1186,6 +1439,7 @@ impl Engine {
             k8s_lb: Mutex::new(HashMap::new()),
             k8s_routes: Mutex::new(None),
             k8s_fwd: Mutex::new(HashMap::new()),
+            image_labels: Mutex::new(HashMap::new()),
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
         engine.start_syncer();
@@ -1203,6 +1457,22 @@ impl Engine {
     /// Why the container list may be missing containers, for `docker info`.
     pub fn records_damage(&self) -> Vec<String> {
         self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).message(&self.records).into_iter().collect()
+    }
+
+    /// What the agent found wrong with a Linux host, for `docker info`
+    /// (`VmLink::host_warnings`), or a Mac VM uplink fallback failure.
+    pub fn host_warnings(&self) -> Vec<String> {
+        let mut out = self.awake().map(|vm| vm.host_warnings()).unwrap_or_default();
+        if let Some(w) = self.uplink.lock().unwrap_or_else(|e| e.into_inner())["warning"].as_str() {
+            out.push(w.to_owned());
+        }
+        out
+    }
+
+    /// Why unpacked layers may belong to images the image list lost, for
+    /// `docker info`.
+    pub fn image_damage(&self) -> Option<String> {
+        image_damage_message(&self.store.index_damage(), self.store.root())
     }
 
     /// Whether nothing is deleted for not being in the container list.
@@ -1239,8 +1509,8 @@ impl Engine {
         if let Some(vm) = old.as_ref().filter(|vm| !vm.is_lost()) {
             return Ok(vm.clone());
         }
-        if self.is_stopped() || SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(io::Error::other(STOPPED));
+        if let Some(why) = self.boot_refused() {
+            return Err(io::Error::other(why));
         }
         if recovery {
             let mut st = self.lock();
@@ -1262,8 +1532,8 @@ impl Engine {
         // Retained old links are inert; successful retirement has released
         // their VM and completed cleanup before the replacement opens disk.
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if self.is_stopped() || SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(io::Error::other(STOPPED));
+        if let Some(why) = self.boot_refused() {
+            return Err(io::Error::other(why));
         }
         if recovery && !self.lock().containers.values().any(recover_after_vm_loss) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "VM recovery was canceled"));
@@ -1299,7 +1569,8 @@ impl Engine {
         // The engine's API, for containers that mount /var/run/docker.sock
         // (a Linux host's containers mount the daemon's socket itself).
         if cfg!(target_os = "macos") {
-            vm.listen(super::ports::ENGINE_API_PORT, Box::new(super::ports::serve_engine_api))?;
+            let engine = self.me.get().cloned().unwrap_or_default();
+            vm.listen(super::ports::ENGINE_API_PORT, Box::new(move |s| super::ports::serve_engine_api(s, engine.clone())))?;
         }
         // Container lookups the VM's gateway resolver fails, asked of the
         // Mac's own (VM only: a Linux host's agent asks the host's itself).
@@ -1316,15 +1587,11 @@ impl Engine {
             None => crate::diag::warn!("kept every container's files and layers: the container list was damaged"),
         }
         // And every unpacked layer no image or container uses. Skipped if
-        // the image list can't be read, rather than deleting everything.
-        match self.store.images() {
-            _ if keep.is_none() => {}
-            Ok(images) => {
-                let mut layers: std::collections::BTreeSet<String> = images.iter().flat_map(|i| i.layers.iter().map(|l| l.digest.clone())).collect();
-                layers.extend(self.lock().containers.values().flat_map(|c| c.layers.iter().cloned()));
-                vm.retain_layers(&layers.into_iter().collect::<Vec<_>>())?;
-            }
-            Err(e) => crate::diag::warn!("kept every unpacked layer: images unreadable", error = e),
+        // the image list can't be read, rather than deleting everything, and
+        // while a damaged copy of it is kept: images cut from the list may
+        // still be someone's (Kiri-440).
+        if let Some(layers) = self.retained_layers() {
+            vm.retain_layers(&layers)?;
         }
         *self.memory_target.lock().unwrap_or_else(|e| e.into_inner()) =
             super::balloon::Balloon::new(ceiling, std::time::Instant::now());
@@ -1403,7 +1670,7 @@ impl Engine {
     fn vm_restart_candidates(&self) -> Vec<String> {
         let st = self.lock();
         let mut ids: Vec<String> = st.containers.values().filter(|c| recover_after_vm_loss(c)).map(|c| c.id.clone()).collect();
-        ids.sort_by_key(|id| st.containers.get(id).is_some_and(|c| c.spec.network_mode.starts_with("container:") || !c.spec.links.is_empty()));
+        ids.sort_by_key(|id| st.containers.get(id).is_some_and(joins_others));
         ids
     }
 
@@ -1891,6 +2158,12 @@ impl Engine {
         self.stopped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Why the VM may not boot now: Asagiri stopped (STOPPED), or the daemon
+    /// shutting down (SHUTTING). Only a Stop says to press Start.
+    fn boot_refused(&self) -> Option<&'static str> {
+        boot_refusal(self.is_stopped(), SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     /// Stop every container, then let the VM sleep (it wakes on the next
     /// request). The window's Stop is stop_all; restarting the VM is this,
     /// then Start. Neither is a stop by the user, as stopping Docker's daemon
@@ -2039,6 +2312,7 @@ impl Engine {
                     #[cfg(target_os = "macos")]
                     bind_start_event: 0,
                     lifecycle: Arc::new(Mutex::new(0)),
+                    names_sync: Arc::default(),
                     start_gate: Arc::default(),
                     id: s.id.clone(),
                     name: s.name,
@@ -2258,6 +2532,7 @@ impl Engine {
         const SYNC_AT_MOST: Duration = Duration::from_secs(1);
         let (tx, rx) = mpsc::channel::<()>();
         let path = self.records.clone();
+        let syncs = self.syncer_syncs.clone();
         let spawned = std::thread::Builder::new().name("asagiri-sync".into()).spawn(move || {
             while rx.recv().is_ok() {
                 let first = std::time::Instant::now();
@@ -2270,6 +2545,7 @@ impl Engine {
                 if let Err(e) = asagiri_image::jsonfile::sync(&path) {
                     crate::diag::error!("syncing containers to disk failed", error = e);
                 }
+                syncs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         });
         // Without the thread, save() syncs on the caller's thread.
@@ -2369,8 +2645,10 @@ impl Engine {
                 let mut anon = Vec::new();
                 let mut removed_log = None;
                 let mut removed_blobs = Vec::new();
+                let mut removed_layers = Vec::new();
                 if remove {
                     if let Some(c) = st.containers.remove(id) {
+                        removed_layers = c.layers.clone();
                         removed_blobs = std::iter::once(c.spec.image_id.clone()).chain(c.layers).collect();
                         anon = c.spec.anon_volumes;
                         removed_log = Some(c.log);
@@ -2414,6 +2692,16 @@ impl Engine {
                                 let _ = vm.remove_volume(&v);
                             }
                         }
+                    });
+                }
+                // If this `--rm` container was the last holder of layers from
+                // an overwritten image, prune them off the reader thread (Kiri-722).
+                if !removed_layers.is_empty()
+                    && self.has_unlisted_layer(&removed_layers)
+                    && let Some(me) = self.me.get().and_then(Weak::upgrade)
+                {
+                    let _ = std::thread::Builder::new().name("asagiri-layer-gc".into()).spawn(move || {
+                        me.prune_layers();
                     });
                 }
                 self.changed.notify_all();
@@ -2492,11 +2780,7 @@ impl Engine {
                 let delay = restart_backoff(st.vm_crashes.saturating_sub(1));
                 st.vm_recovery_at = st.containers.values().any(recover_after_vm_loss).then(|| std::time::Instant::now() + delay);
                 for e in st.execs.values_mut() {
-                    if e.running {
-                        e.exit_code = Some(255);
-                    }
-                    e.running = false;
-                    e.attached.clear();
+                    e.end_with_vm();
                 }
                 for h in st.health.values_mut() {
                     close_monitor(h);
@@ -2583,6 +2867,10 @@ impl Engine {
     }
 
     fn grow_memory(&self) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        // Take `link` before `memory_target`, matching `start_balloon`.
         let vm = self.awake();
         let mut target = self.memory_target.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(next) = target.pressure(self.ceiling(), std::time::Instant::now()) {
@@ -2760,6 +3048,127 @@ impl Engine {
         }
     }
 
+    /// The config Labels of each of `images`, which must be the whole image
+    /// list (`store.images()`): a config is read from disk only the first
+    /// time it is seen, and entries for images not in the list are dropped.
+    /// An image without labels has `{}`, as Docker's image list and
+    /// `system df` rows show it (image inspect shows `null`).
+    pub fn image_labels(&self, images: &[Image]) -> Vec<serde_json::Value> {
+        let mut cache = self.image_labels.lock().unwrap_or_else(|e| e.into_inner());
+        // Rebuilt from the list each time, which drops removed images.
+        let mut old = std::mem::take(&mut *cache);
+        images
+            .iter()
+            .map(|i| {
+                let digest = &i.config_digest;
+                if let Some(labels) = cache.get(digest) {
+                    return labels.clone();
+                }
+                let labels = match old.remove(digest) {
+                    Some(labels) => labels,
+                    None => {
+                        // Not kept when the config could not be read, so a
+                        // passing read error does not stick.
+                        let Some(cfg) = self.store.read_config(digest).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else {
+                            return serde_json::json!({});
+                        };
+                        match super::api::image_labels_from(&cfg) {
+                            serde_json::Value::Null => serde_json::json!({}),
+                            labels => labels,
+                        }
+                    }
+                };
+                cache.insert(digest.clone(), labels.clone());
+                labels
+            })
+            .collect()
+    }
+
+    /// The IDs of the images that `docker ps --filter ancestor=` values name.
+    pub fn ancestor_ids(&self, values: &[String]) -> io::Result<Vec<String>> {
+        Ok(ancestor_ids(&self.store.images()?, values))
+    }
+
+    /// Keeps `digests` in `retained_layers` until the returned guard drops,
+    /// so a concurrent `prune_layers` cannot delete layers while a container
+    /// is being created from them (Kiri-722).
+    pub(super) fn pin_layers<'a>(&'a self, digests: impl IntoIterator<Item = &'a str>) -> LayerPin<'a> {
+        let digests: Vec<String> = digests.into_iter().map(str::to_owned).collect();
+        if !digests.is_empty() {
+            let mut st = self.lock();
+            for d in &digests {
+                *st.pinned_layers.entry(d.clone()).or_insert(0) += 1;
+            }
+        }
+        LayerPin { engine: self, digests }
+    }
+
+    /// Every layer digest the guest must keep (every image's, every running
+    /// and stopped container's, and every in-flight create's). `None` when
+    /// either list is damaged or unreadable: then nothing is deleted (Kiri-440).
+    fn retained_layers(&self) -> Option<Vec<String>> {
+        if self.keeps_everything() {
+            return None;
+        }
+        let image_damage = self.store.index_damage();
+        if !matches!(image_damage, Ok(None)) {
+            crate::diag::warn!(
+                "kept every unpacked layer: the image list was damaged",
+                detail = image_damage_message(&image_damage, self.store.root()).unwrap_or_default()
+            );
+            return None;
+        }
+        let images = match self.store.images() {
+            Ok(images) => images,
+            Err(e) => {
+                crate::diag::warn!("kept every unpacked layer: images unreadable", error = e);
+                return None;
+            }
+        };
+        let mut layers: std::collections::BTreeSet<String> = images
+            .iter()
+            .flat_map(|i| i.layers.iter().map(|l| l.digest.clone()))
+            .collect();
+        let st = self.lock();
+        layers.extend(st.containers.values().flat_map(|c| c.layers.iter().cloned()));
+        layers.extend(st.pinned_layers.keys().cloned());
+        drop(st);
+        Some(layers.into_iter().collect())
+    }
+
+    /// Whether any digest in `layers` is no longer listed by any image in the
+    /// store: removing a container that held it may now free the unpacked layer.
+    fn has_unlisted_layer(&self, layers: &[String]) -> bool {
+        let Ok(images) = self.store.images() else { return false };
+        layers.iter().any(|d| !images.iter().any(|i| i.layers.iter().any(|l| &l.digest == d)))
+    }
+
+    /// Deletes unpacked layers in the guest that no image, container or
+    /// in-flight create uses any more (Kiri-722). Does not boot a sleeping VM:
+    /// the next boot runs the same pass (`vm_inner`). Waits for the guest
+    /// (`ping`), so an immediate `docker system df` or listing of
+    /// `/var/lib/asagiri/layers` sees the space freed.
+    pub fn prune_layers(&self) {
+        let Some(vm) = self.awake() else { return };
+        if let Err(e) = self.prune_layers_with(|keep| vm.retain_layers(keep).and_then(|()| vm.ping())) {
+            crate::diag::warn!("unpacked layers left for the next boot", error = e);
+        }
+    }
+
+    /// Runs a live `retain_layers` pass that no image preparation overlaps:
+    /// a preparation registers under `waking` (`image_preparation`), so none
+    /// starts while this holds it, and one already under way leaves the pass
+    /// to the next one or the next boot. Layer transfers themselves keep
+    /// their verified admission (`LayerTransfers`).
+    fn prune_layers_with(&self, send: impl FnOnce(&[String]) -> io::Result<()>) -> io::Result<()> {
+        let _waking = self.waking.lock().unwrap_or_else(|e| e.into_inner());
+        if self.lock().image_preparations != 0 {
+            return Ok(());
+        }
+        let Some(keep) = self.retained_layers() else { return Ok(()) };
+        send(&keep)
+    }
+
     /// Sends the guest every layer of these (digest, media type) it doesn't
     /// have unpacked, from the blob store.
     fn ensure_layers<'a>(&self, vm: &VmLink, layers: impl Iterator<Item = (&'a str, &'a str)>, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
@@ -2826,6 +3235,7 @@ impl Engine {
     /// Records a container and makes sure its layers are in the guest, so
     /// `start` has nothing left to do but run it.
     pub fn create(&self, name: Option<String>, spec: Spec, image: &Image) -> Result<String, Error> {
+        let _pin = self.pin_layers(image.layers.iter().map(|l| l.digest.as_str()));
         self.prepare_image(image, &|| false)?;
         let id = random_hex(32);
         let persist = !spec.auto_remove;
@@ -2837,10 +3247,8 @@ impl Engine {
                 if !valid_container_name(&n) {
                     return Err(Error::BadRequest(format!("Invalid container name ({n}), only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed")));
                 }
-                if st.containers.values().any(|c| c.name == n) {
-                    return Err(Error::Conflict(format!(
-                        "Conflict. The container name \"/{n}\" is already in use. You have to remove (or rename) that container to be able to reuse that name."
-                    )));
+                if let Some(c) = st.containers.values().find(|c| c.name == n) {
+                    return Err(name_in_use(&n, &c.id));
                 }
                 n
             }
@@ -2857,6 +3265,7 @@ impl Engine {
                 #[cfg(target_os = "macos")]
                 bind_start_event: 0,
                 lifecycle: Arc::new(Mutex::new(0)),
+                names_sync: Arc::default(),
                 start_gate: Arc::default(),
                 id: id.clone(),
                 name,
@@ -2907,6 +3316,11 @@ impl Engine {
         resolve(&st, key)
     }
 
+    /// The lock that orders a container's DNS name changes (see `names_sync`).
+    fn names_sync(&self, id: &str) -> Option<Arc<Mutex<()>>> {
+        self.lock().containers.get(id).map(|c| c.names_sync.clone())
+    }
+
     fn lifecycle(&self, key: &str) -> Result<Arc<Mutex<u64>>, Error> {
         let st = self.lock();
         let id = resolve(&st, key)?;
@@ -2949,6 +3363,8 @@ impl Engine {
         let prepared = self.vm_inner(reason == Start::VmRecovery);
         let _starting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         if !super::lifecycle_generation::is_current(*_starting, generation) {
+            // Removed meanwhile: "No such container", as on Docker.
+            self.resolve(key)?;
             return Err(Error::Conflict("container start was canceled".into()));
         }
         let vm = match prepared {
@@ -3072,7 +3488,20 @@ impl Engine {
             None => None,
         };
         let mut flags = 0;
-        let net = self.lock_networks().find(&spec.network_mode).cloned();
+        // The network's subnet, checked against the host's once more before
+        // its first container (Kiri-489).
+        let net = {
+            let mut nets = self.lock_networks();
+            match nets.settle(&spec.network_mode) {
+                Ok(()) => nets.find(&spec.network_mode).cloned(),
+                Err(e) => {
+                    drop(nets);
+                    let e = Error::Conflict(e);
+                    self.fail_start(&id, &spec, &e);
+                    return Err(e);
+                }
+            }
+        };
         if let Some(Err(e)) = net.as_ref().map(|n| n.check_mac(&spec.mac_address)) {
             self.fail_start(&id, &spec, &e);
             return Err(Error::Io(io::Error::other(e)));
@@ -3089,7 +3518,12 @@ impl Engine {
         let (bridge, ip, prefix, gateway) = match net.as_ref().map(|n| n.driver.as_str()) {
             Some("host") => {
                 flags |= run_flags::NET_HOST;
-                (String::new(), [0; 4], 0, [0; 4])
+                // Pass the default bridge's gateway and prefix so the VM's
+                // agent can bring up asagiri0 on demand for host-network DNS
+                // before any bridged container starts, while keeping `bridge`
+                // empty so this container is not treated as bridged.
+                let (prefix, gateway) = self.lock_networks().find("bridge").map_or((0, [0; 4]), |b| (b.prefix, b.gateway));
+                (String::new(), [0; 4], prefix, gateway)
             }
             Some("bridge" | "macvlan" | "ipvlan") => {
                 let n = net.as_ref().expect("matched");
@@ -3153,6 +3587,19 @@ impl Engine {
                     flags |= run_flags::DNS_GATEWAY;
                     let name = self.lock().containers.get(&id).map(|c| c.name.clone()).unwrap_or_default();
                     dns_names = endpoint_names(&name, &spec.aliases, &id, &hostname);
+                } else {
+                    // On the default bridge and connected to a user network
+                    // before it started (k3d's load balancer): its other
+                    // networks are plugged in only once it runs, so the
+                    // embedded DNS is its resolver from the start, and answers
+                    // their names from the start, as on Docker, not after the
+                    // program has looked them up (Kiri-449). Its own name is not
+                    // registered on the bridge.
+                    let user = self.user_network_bridges(&spec);
+                    if !user.is_empty() {
+                        flags |= run_flags::DNS_GATEWAY;
+                        net6_opts.extend(user.iter().map(|b| format!("{}={b}", asagiri_proto::net_opts::DNS_BRIDGE)));
+                    }
                 }
                 (n.bridge.clone(), ip, n.prefix, n.gateway)
             }
@@ -3203,17 +3650,10 @@ impl Engine {
                 return Err(e);
             }
         };
+        // `--pid container:<id>`: that container's PID namespace; it has to
+        // be another running container, as with Docker.
         if let Some(donor) = spec.host_opts["PidMode"].as_str().and_then(super::hostopts::pid_donor) {
-            let resolved = {
-                let st = self.lock();
-                resolve(&st, donor).and_then(|target| {
-                    if target == id || st.containers[&target].status != Status::Running {
-                        return Err(Error::Conflict(format!("PID donor {donor} must be another running container")));
-                    }
-                    Ok(target)
-                })
-            };
-            match resolved {
+            match self.pid_container(&id, donor) {
                 Ok(target) => host_opts.push(format!("pid-donor\t{target}")),
                 Err(e) => {
                     self.fail_start(&id, &spec, &e);
@@ -3258,7 +3698,12 @@ impl Engine {
         {
             return Err(e);
         }
-        let started = vm.run(&id, &layers, &argv, &spec.env, &spec.cwd, &spec.user, &hostname, flags, net_args, &spec.mounts, &spec.limits.wire(), spec.caps, &host_opts, &extra_args);
+        let cancelled = || gate.0.cancel.load(std::sync::atomic::Ordering::SeqCst);
+        let started = if cancelled() {
+            Err(io::Error::other("cancelled before it reached the guest"))
+        } else {
+            vm.run(&id, &layers, &argv, &spec.env, &spec.cwd, &spec.user, &hostname, flags, net_args, &spec.mounts, &spec.limits.wire(), spec.caps, &host_opts, &extra_args, &gate.0.cancel)
+        };
         if let Ok(pid) = started
             && let Some(c) = self.lock().containers.get_mut(&id).filter(|c| c.status == Status::Running)
         {
@@ -3269,8 +3714,17 @@ impl Engine {
         // the container as the failure left it, not half-way there.
         if let Err(e) = started {
             crate::diag::warn!("container did not start", id = &id[..12], image = spec.image, error = e);
-            self.fail_start(&id, &spec, &e);
-            return Err(start_error(e));
+            match gate.0.cancelled_by() {
+                // Docker refuses a start that a removal got to first before
+                // the start touches the container: its exit code stays 0,
+                // which is what a waiter on the removed container gets.
+                Some(Cancel::Removed) => self.fail_start_code(&id, &spec, 0, e.to_string()),
+                // A stuck start that a stop or kill ended: its first process
+                // was killed, as the stop or kill would have killed it.
+                Some(Cancel::Stopped) => self.fail_start_code(&id, &spec, 128 + libc::SIGKILL, e.to_string()),
+                None => self.fail_start(&id, &spec, &e),
+            }
+            return Err(cancelled_start_error(gate.0.cancelled_by(), &id).unwrap_or_else(|| start_error(e)));
         }
         // Before anything below, which may itself exec (a health probe),
         // and after the pid is set.
@@ -3348,6 +3802,11 @@ impl Engine {
                 }
                 break;
             }
+            // The guest takes no more of this than the program reads, which
+            // may be never: a stop or kill must not wait behind it for the
+            // container's lock. The process is there to signal now, and its
+            // exit ends this hand-over (its window closes) and the loop.
+            drop(starting.take());
             let _ = vm.input(&id, &early);
         }
         self.health_start(&id);
@@ -3461,6 +3920,13 @@ impl Engine {
         self.emit("network", action, &net.id, attrs, None);
     }
 
+    /// The guest bridges of the container's other networks that are
+    /// user-defined, whose names its embedded DNS resolves.
+    fn user_network_bridges(&self, spec: &Spec) -> Vec<String> {
+        let nets = self.lock_networks();
+        spec.extra_networks.iter().filter_map(|x| nets.find(&x.name).filter(|n| n.driver == "bridge" && !n.builtin() && !n.bridge.is_empty()).map(|n| n.bridge.clone())).collect()
+    }
+
     /// Fixed addresses containers not running ask for on a network: an
     /// automatic address passes over them, so they are free when those start.
     fn wanted_addresses(&self, network: &str) -> Vec<[u8; 4]> {
@@ -3496,6 +3962,20 @@ impl Engine {
             mode = next.spec.network_mode.clone();
         }
         Ok((target, hostname, c.spec.domainname.clone(), mode))
+    }
+
+    /// For `--pid container:<target>`: the target's id. It has to be
+    /// running, as with Docker.
+    fn pid_container(&self, id: &str, target: &str) -> Result<String, Error> {
+        let st = self.lock();
+        let target = resolve(&st, target)?;
+        if target == id {
+            return Err(Error::BadRequest("cannot join own PID namespace".into()));
+        }
+        if st.containers.get(&target).is_none_or(|c| c.status != Status::Running) {
+            return Err(Error::Conflict(format!("cannot join PID of a non running container: {target}")));
+        }
+        Ok(target)
     }
 
     /// `--link` lines for /etc/hosts, as Docker writes them: `ip alias
@@ -3574,6 +4054,12 @@ impl Engine {
     fn fail_start(&self, id: &str, spec: &Spec, err: &dyn std::fmt::Display) {
         let message = err.to_string();
         let code = start_exit_code(&message);
+        self.fail_start_code(id, spec, code, message);
+    }
+
+    /// `fail_start` with the exit code given, and the message the start
+    /// failed with (`start_error`).
+    fn fail_start_code(&self, id: &str, spec: &Spec, code: i32, message: String) {
         let vm = self.link.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(vm) = vm {
             let _ = vm.is_lost();
@@ -3723,6 +4209,14 @@ impl Engine {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn mark_running_for_test(&self, id: &str, ip: [u8; 4]) {
+        let mut st = self.lock();
+        let c = st.containers.get_mut(id).unwrap();
+        c.status = Status::Running;
+        c.ip = Some(ip);
+    }
+
     /// For the Finder view (macOS).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn fs_stat(&self, id: &str, path: &str) -> io::Result<super::vmlink::FileInfo> {
@@ -3739,6 +4233,12 @@ impl Engine {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn fs_read(&self, id: &str, path: &str, offset: u64, len: u32) -> io::Result<Vec<u8>> {
         self.vm()?.fs_read(id, path, offset, len)
+    }
+
+    /// For the Finder view (macOS).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn fs_read_link(&self, id: &str, path: &str) -> io::Result<Vec<u8>> {
+        self.vm()?.fs_read_link(id, path)
     }
 
     /// A stream into the guest relay towards `ip:port`.
@@ -3768,7 +4268,18 @@ impl Engine {
     /// Opens a `docker cp` session with the guest for a container, running
     /// or not: the request frame is sent, the caller does the rest.
     pub fn copy(&self, key: &str, op: u8, path: &str, flags: u32) -> Result<asagiri_vmm::VsockStream, Error> {
-        self.wait_for_start(&self.resolve(key)?);
+        let use_mounts = matches!(op, asagiri_proto::copy_op::IN | asagiri_proto::copy_op::OUT | asagiri_proto::copy_op::STAT);
+        let (self_gate, shared_gates) = {
+            let st = self.lock();
+            let id = resolve(&st, key)?;
+            let c = st.containers.get(&id).expect("resolved");
+            let shared = if use_mounts { shared_volume_gates(&st, &id, &c.spec) } else { Vec::new() };
+            (c.start_gate.clone(), shared)
+        };
+        self_gate.wait();
+        for gate in shared_gates {
+            gate.wait();
+        }
         // Looked up after the wait: a `--rm` start that failed meanwhile has
         // removed the container, and a copy must not then write into a
         // folder made again for a container that no longer exists.
@@ -3778,18 +4289,18 @@ impl Engine {
         // start/remove; an already-open copy stream keeps its existing lifetime.
         let lifecycle = self.lifecycle(key)?;
         let _copying = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let (id, layers, user, mounts, readonly_rootfs) = {
+        let (id, layers, spec) = {
             let st = self.lock();
             let id = resolve(&st, key)?;
             let c = &st.containers[&id];
-            (id.clone(), c.layers.clone(), c.spec.user.clone(), c.spec.mounts.clone(), c.spec.readonly_rootfs)
+            (id.clone(), c.layers.clone(), c.spec.clone())
         };
+        let (mounts, flags) = copy_mounts_and_flags(&spec, op, flags);
         let vm = self.vm()?;
         vm.wait_cleanup(&id)?;
         let stream = vm.connect(asagiri_proto::COPY_PORT)?;
         let mut out = Vec::new();
-        let flags = if readonly_rootfs { flags | asagiri_proto::copy_flags::READONLY_ROOTFS } else { flags };
-        asagiri_proto::encode_copy(&mut out, op, &id, path, flags, &layers, &user, &mounts);
+        asagiri_proto::encode_copy(&mut out, op, &id, path, flags, &layers, &spec.user, &mounts);
         std::io::Write::write_all(&mut std::fs::File::from(stream.fd.try_clone()?), &out)?;
         Ok(stream)
     }
@@ -3940,7 +4451,8 @@ impl Engine {
         loop {
             match st.containers.get(&id) {
                 None => {
-                    let code = st.removed.iter().rev().find(|(r, _)| *r == id).map_or(0, |(_, c)| *c);
+                    // Its first exit is the real one: ids are never reused.
+                    let code = st.removed.iter().find(|(r, _)| *r == id).map_or(0, |(_, c)| *c);
                     return Ok(Some(code));
                 }
                 Some(c) => match condition {
@@ -3959,6 +4471,11 @@ impl Engine {
     }
 
     fn attach_extra(&self, vm: &VmLink, id: &str, extra: &ExtraNetwork) -> Result<(), Error> {
+        // Held from the name read to the network being recorded, so a rename
+        // lands before (and the guest then has the new name) or after (and
+        // renames this network too).
+        let sync = self.names_sync(id);
+        let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         let attachment = self.reserve_attachment(id, extra)?;
         let wire = attachment.wire();
         let net = wire.net;
@@ -3984,7 +4501,11 @@ impl Engine {
     /// Record an attachment before handing it to the guest, so even an
     /// application that exits immediately returns the reserved addresses.
     fn reserve_attachment(&self, id: &str, extra: &ExtraNetwork) -> Result<Attachment, Error> {
-        let net = self.lock_networks().find(&extra.name).cloned().ok_or_else(|| Error::NotFound(format!("network {} not found", extra.name)))?;
+        let net = {
+            let mut nets = self.lock_networks();
+            nets.settle(&extra.name).map_err(Error::Conflict)?;
+            nets.find(&extra.name).cloned().ok_or_else(|| Error::NotFound(format!("network {} not found", extra.name)))?
+        };
         if !matches!(net.driver.as_str(), "bridge" | "macvlan" | "ipvlan") {
             return Err(Error::BadRequest(format!("only bridge, macvlan and ipvlan networks can be connected, not {}", net.driver)));
         }
@@ -4096,7 +4617,7 @@ impl Engine {
                 self.emit_network("connect", &net, &id);
                 return Ok(());
             }
-            if c.spec.network_mode == net.name || c.spec.extra_networks.iter().any(|x| x.name == net.name) {
+            if c.spec.first_network_is(&net.name) || c.spec.extra_networks.iter().any(|x| x.name == net.name) {
                 return Err(Error::Conflict(format!("endpoint with name {} already exists in network {}", c.name, net.name)));
             }
             if !c.spec.network_detached && matches!(c.spec.network_mode.as_str(), "host" | "none") {
@@ -4150,33 +4671,49 @@ impl Engine {
         let id = self.resolve_after_start(key)?;
         let lifecycle = self.lifecycle(&id)?;
         let _disconnecting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        // A rename sees the network gone, or is done before it goes: never
+        // names put back on an address the container has left.
+        let sync = self.names_sync(&id);
+        let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         let net = self.lock_networks().find(network).cloned().ok_or_else(|| Error::NotFound(format!("network {network} not found")))?;
         let endpoint = {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
-            if c.spec.network_mode == net.name {
-                // A created container has no live interfaces or leased addresses.
-                // Its next endpoint supplies the primary interface at first start.
-                if c.status == Status::Created && net.driver == "bridge" {
-                    let next = if c.spec.extra_networks.is_empty() {
-                        c.spec.network_detached = true;
-                        ExtraNetwork { name: "none".into(), ..Default::default() }
-                    } else {
-                        c.spec.extra_networks.remove(0)
-                    };
-                    c.spec.set_primary_endpoint(next);
+            if c.spec.first_network_is(&net.name) && matches!(net.name.as_str(), "host" | "none") {
+                if c.spec.network_detached {
+                    return Err(Error::NotFound(format!("container {} is not connected to network {}", &id[..12], net.name)));
+                }
+                return Err(Error::BadRequest(format!("container cannot be disconnected from {} network", net.name)));
+            }
+            if c.spec.first_network_is(&net.name) {
+                // A container that is not running has no live interfaces or
+                // leased addresses: the next endpoint becomes its primary
+                // interface at its next start.
+                if c.status != Status::Running {
+                    let left = (c.ip.take(), c.ip6.take());
+                    let nets = self.lock_networks();
+                    c.spec.leave_first_network(|name| nets.find(name).is_some_and(|n| n.internal));
+                    drop(nets);
                     drop(st);
+                    // Not running, it holds no address; one left from a run that
+                    // did not hand it back goes back to the pool all the same.
+                    if let Some(ip) = left.0 {
+                        self.release_ip(&net.name, ip);
+                    }
+                    if let Some(a) = left.1 {
+                        self.lock_networks().release6(&net.name, a);
+                    }
                     self.save();
                     self.emit_network("disconnect", &net, &id);
                     return Ok(());
                 }
-                if c.status != Status::Running || net.driver != "bridge" {
+                if net.driver != "bridge" {
                     return Err(Error::BadRequest(format!("Asagiri cannot disconnect a container from its first network ({})", net.name)));
                 }
             } else if !c.spec.extra_networks.iter().any(|x| x.name == net.name) {
                 return Err(Error::NotFound(format!("container {} is not connected to network {}", &id[..12], net.name)));
             }
-            if c.spec.network_mode == net.name {
+            if c.spec.first_network_is(&net.name) {
                 let number = c.extra_ifs.iter().find(|(name, _)| *name == net.name).map_or(0, |(_, n)| *n);
                 Some((number, c.ip.ok_or_else(|| Error::Conflict("primary interface has no live address".into()))?))
             } else {
@@ -4195,7 +4732,7 @@ impl Engine {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
             c.extra_ifs.retain(|(name, _)| *name != net.name);
-            if c.spec.network_mode == net.name {
+            if c.spec.first_network_is(&net.name) {
                 if let Some(fw) = &c.forwards {
                     c.detached_ports = fw.bound.iter().map(|(binding, address, port)| super::ports::Binding {
                         host_ip: address.clone(), host_port: *port, ..binding.clone()
@@ -4403,32 +4940,44 @@ impl Engine {
         if !valid_container_name(new) {
             return Err(Error::BadRequest(format!("Invalid container name ({new}), only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed")));
         }
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
+        // After a start under way: its names are registered in the guest
+        // only once it is done, so a rename in between would be undone by it.
+        let key = self.resolve_after_start(key)?;
+        // A start reads the name and sets the pid under the container's
+        // lifecycle lock, as a stop+start does: held from the name change to
+        // the guest being told, so a start that comes meanwhile registers the
+        // new name, and one under way is done (its pid set) when the names
+        // are read below. Taken before `names_sync`, in the order a
+        // connect's `attach_extra` takes them.
+        let lifecycle = self.lifecycle(&key)?;
         let _renaming = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let updates = {
+        // One change of this container's guest names at a time (a network
+        // joined or left, another rename), each told to the guest in the
+        // order it was made.
+        let sync = self.names_sync(&key).ok_or_else(|| gone(&key))?;
+        let _order = sync.lock().unwrap_or_else(|e| e.into_inner());
+        let id = {
             let mut st = self.lock();
-            if st.containers.values().any(|c| c.name == new && c.id != id) {
-                return Err(Error::Conflict(format!("Conflict. The container name \"/{new}\" is already in use by another container.")));
+            let id = resolve(&st, &key)?;
+            if let Some(c) = st.containers.values().find(|c| c.name == new && c.id != id) {
+                return Err(name_in_use(new, &c.id));
             }
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
             if c.name == new {
                 return Err(Error::Conflict(format!("Renaming a container with the same name as its current name")));
             }
             c.name = new.to_owned();
-            let networks = self.lock_networks();
-            let primary = c.ip.map(|ip| (c.spec.network_mode.as_str(), ip, c.spec.aliases.as_slice()));
-            let extra = c.spec.extra_networks.iter().filter_map(|endpoint| {
-                let (_, ip) = c.extra_ips.iter().find(|(name, _)| *name == endpoint.name)?;
-                Some((endpoint.name.as_str(), *ip, endpoint.aliases.as_slice()))
-            });
-            primary.into_iter().chain(extra).filter_map(|(network, ip, aliases)| {
-                let net = networks.find(network).filter(|net| !net.builtin())?;
-                Some((net.bridge.clone(), ip, endpoint_names(new, aliases, &id, &c.spec.hostname)))
-            }).collect::<Vec<_>>()
+            id
         };
         self.save();
-        if let Some(vm) = self.awake() {
+        // The guest's DNS names are registered when a container starts. A
+        // rename has to replace them too, or the new name never resolves and
+        // the old one keeps answering to the same address.
+        let updates = self.dns_names_after_rename(&id);
+        // No update for a stopped container, and never a VM woken for one.
+        if !updates.is_empty()
+            && let Some(vm) = self.awake()
+        {
             for (bridge, ip, names) in updates {
                 if let Err(error) = vm.dns_rename(&id, &bridge, ip, &names) {
                     crate::diag::warn!("container DNS rename could not reach the guest", id = &id[..12], error = error.to_string());
@@ -4438,6 +4987,29 @@ impl Engine {
         }
         self.emit_container("rename", &id, &[]);
         Ok(())
+    }
+
+    /// The DNS names a running container should answer to after a rename,
+    /// one set per attached user network: (bridge, IPv4, names). The same
+    /// names it was given there at start and on `attach_extra`
+    /// (`endpoint_names`). The default bridge has no embedded DNS and is
+    /// left out.
+    fn dns_names_after_rename(&self, id: &str) -> Vec<RenamedDns> {
+        let st = self.lock();
+        let Some(c) = st.containers.get(id) else { return Vec::new() };
+        if c.pid == 0 {
+            return Vec::new();
+        }
+        let networks = self.lock_networks();
+        let primary = c.ip.map(|ip| (c.spec.network_mode.as_str(), ip, c.spec.aliases.as_slice()));
+        let extra = c.spec.extra_networks.iter().filter_map(|endpoint| {
+            let (_, ip) = c.extra_ips.iter().find(|(name, _)| *name == endpoint.name)?;
+            Some((endpoint.name.as_str(), *ip, endpoint.aliases.as_slice()))
+        });
+        primary.into_iter().chain(extra).filter_map(|(network, ip, aliases)| {
+            let net = networks.find(network).filter(|net| !net.builtin())?;
+            Some((net.bridge.clone(), ip, endpoint_names(&c.name, aliases, &c.id, &c.spec.hostname)))
+        }).collect()
     }
 
     /// Pauses an idle BuildKit container, and resumes it at once if an exec
@@ -4460,6 +5032,9 @@ impl Engine {
     /// `docker stop`. False when there was nothing to stop: the container
     /// was not running and its restart policy was not about to start it.
     pub fn stop(&self, key: &str, timeout: Duration) -> Result<bool, Error> {
+        // A start under way ends first, or is cancelled when stuck
+        // (`await_start`).
+        let ended_start = self.await_start(key, START_GRACE, Cancel::Stopped);
         let lifecycle = self.lifecycle(key)?;
         let mut stopping = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
@@ -4467,7 +5042,9 @@ impl Engine {
         self.thaw_for_signal(&id);
         let cancelled = self.mark_stopped(&id);
         if !self.wait_started(&id) {
-            return Ok(cancelled);
+            // A start this stop ended is something it stopped: 204, not
+            // "already stopped" (304).
+            return Ok(cancelled || ended_start);
         }
         // A start accepted since the mark above took it away again, and the
         // restart policy would bring back what this stop is about to end.
@@ -4552,7 +5129,58 @@ impl Engine {
         st.containers.get(id).is_some_and(|c| c.status == Status::Running)
     }
 
+    /// A `docker stop`, `kill` or `rm -f` that comes while the container is
+    /// starting waits for that start, as Docker's does (its start holds the
+    /// container's lock throughout, and its stop, kill and removal take it):
+    /// the start answers as it would have (204 once the process runs), and
+    /// the signal then reaches the process. Before, a kill sent now found no
+    /// process in the guest and was dropped; then (Kiri-621) the three cancelled
+    /// the start, which answered 409 where Docker answers 204, after inspect
+    /// had already shown the container running.
+    ///
+    /// A start that has not finished after `limit` is taken as stuck (its
+    /// first process never got its root in place) and cancelled
+    /// (`cancel_gate`): it holds the container's lifecycle lock until the
+    /// guest says the root is in place, so without this the stop, kill or
+    /// removal would queue behind it for good. True when it was cancelled.
+    fn await_start(&self, key: &str, limit: Duration, by: Cancel) -> bool {
+        let (id, gate) = {
+            let st = self.lock();
+            let Ok(id) = resolve(&st, key) else { return false };
+            let gate = st.containers[&id].start_gate.clone();
+            (id, gate)
+        };
+        if gate.wait_for(limit) {
+            return false;
+        }
+        crate::diag::warn!("start not finished; cancelled", id = &id[..12], by = format!("{by:?}"), waited_ms = limit.as_millis());
+        self.cancel_gate(&id, &gate, by)
+    }
+
+    /// Cancels the start that shut `gate`, if it is still under way. That
+    /// start holds the container's lifecycle lock until the guest says its
+    /// root is in place, which a child stuck before then never does; so
+    /// before waiting for that lock, the start is told
+    /// (`StartGate::cancel`, which its wait reads) and so is the guest
+    /// (`Msg::CancelStart`): a child still making its root is killed, the
+    /// start fails, and the lock is free. A child filling a volume is left
+    /// to finish (a slow fill is no reason to fail), then killed; a child
+    /// whose root is in place is not touched, and its start goes on.
+    fn cancel_gate(&self, id: &str, gate: &StartGate, by: Cancel) -> bool {
+        if !gate.is_shut() {
+            return false;
+        }
+        gate.cancel_by.fetch_max(by as u8, std::sync::atomic::Ordering::SeqCst);
+        gate.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Never boots a VM: a start under way has one.
+        if let Some(vm) = self.awake() {
+            let _ = vm.cancel_start(id);
+        }
+        true
+    }
+
     pub fn kill(&self, key: &str, signal: u32) -> Result<(), Error> {
+        let cancelled = self.await_start(key, START_GRACE, Cancel::Stopped);
         let lifecycle = self.lifecycle(key)?;
         let mut killing = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
@@ -4564,6 +5192,10 @@ impl Engine {
                 *killing = super::lifecycle_advance::advance(*killing);
                 self.mark_stopped(&id);
                 self.save();
+                return Ok(());
+            }
+            if cancelled {
+                // Its start was under way, and ended because of this kill.
                 return Ok(());
             }
             return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
@@ -4601,6 +5233,9 @@ impl Engine {
     }
 
     pub fn remove(&self, key: &str, force: bool, with_volumes: bool) -> Result<(), Error> {
+        if force {
+            self.await_start(key, REMOVE_GRACE, Cancel::Removed);
+        }
         let lifecycle = self.lifecycle(key)?;
         let mut removing = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
@@ -4666,13 +5301,21 @@ impl Engine {
             self.emit_container_with("destroy", &id, &c.spec.image, attrs, &[]);
         }
         self.changed.notify_all();
-        let anon = removed.as_ref().map(|c| c.spec.anon_volumes.clone()).unwrap_or_default();
+        let anon = self.unshared(removed.as_ref().map(|c| c.spec.anon_volumes.clone()).unwrap_or_default());
         if let Some(c) = &removed {
             lock_log(&c.log).remove();
             self.release_image_blobs(&std::iter::once(c.spec.image_id.clone()).chain(c.layers.iter().cloned()).collect::<Vec<_>>());
         }
         if removed.as_ref().is_some_and(|c| !c.spec.auto_remove) {
             self.save();
+        }
+        // If this container was the last holder of layers from an
+        // overwritten or removed image, reclaim them in the guest (Kiri-722).
+        if let Some(c) = &removed
+            && !c.layers.is_empty()
+            && self.has_unlisted_layer(&c.layers)
+        {
+            self.prune_layers();
         }
         if with_volumes {
             for v in anon {
@@ -4737,6 +5380,15 @@ impl Engine {
     }
 
     /// Forgets a volume and deletes its data in the guest.
+    /// The anonymous volumes of a removed container that no other container
+    /// uses: one made with `--volumes-from` keeps them, as in Docker.
+    fn unshared(&self, anon: Vec<String>) -> Vec<String> {
+        if anon.is_empty() {
+            return anon;
+        }
+        anon.into_iter().filter(|v| self.volume_users(v).is_empty()).collect()
+    }
+
     fn delete_volume_data(&self, name: &str) {
         if self.forget_volume(name) {
             if let Ok(vm) = self.vm() {
@@ -5177,6 +5829,9 @@ mod hosts_tests {
     }
 }
 
+/// The `--dns` servers a container uses, as with Docker.
+const MAX_DNS_SERVERS: usize = 3;
+
 /// A Docker event in Asagiri's log: containers and images coming and going,
 /// with name, image and exit code; never labels (they can hold anything).
 /// A BuildKit container's exec is a build session (`docker build`).
@@ -5190,7 +5845,25 @@ fn net_opts(spec: &Spec, joined: Option<&str>, domainname: &str) -> Vec<String> 
     if !spec.mac_address.is_empty() {
         opts.push(format!("{}={}", k::MAC, spec.mac_address));
     }
-    opts.extend(spec.dns.iter().map(|d| format!("{}={d}", k::NAMESERVER)));
+    // The embedded DNS asks the first three IPv4 `--dns` servers, as Docker
+    // does: later IPv4 ones are left out. IPv6 ones (for resolv.conf, which
+    // the embedded DNS doesn't ask) don't take an IPv4 server's place, and
+    // are bounded to three as well.
+    let is_v4 = |d: &&String| d.parse::<std::net::Ipv4Addr>().is_ok();
+    let v4 = spec.dns.iter().filter(is_v4).count();
+    let other = spec.dns.len() - v4;
+    if v4 > MAX_DNS_SERVERS || other > MAX_DNS_SERVERS {
+        crate::diag::warn!("more than three IPv4 or other --dns servers: only the first three of each are used", given = spec.dns.len());
+    }
+    let (mut kept4, mut kept_other) = (0, 0);
+    for d in &spec.dns {
+        let kept = if is_v4(&d) { &mut kept4 } else { &mut kept_other };
+        if *kept == MAX_DNS_SERVERS {
+            continue;
+        }
+        *kept += 1;
+        opts.push(format!("{}={d}", k::NAMESERVER));
+    }
     opts.extend(spec.dns_search.iter().map(|d| format!("{}={d}", k::SEARCH)));
     opts.extend(spec.dns_options.iter().map(|d| format!("{}={d}", k::OPTION)));
     if !domainname.is_empty() {
@@ -5256,10 +5929,13 @@ fn comes_back(c: &Container) -> bool {
     (policy == "always" || (policy == "unless-stopped" && !c.stopped_by_user)) && !c.spec.auto_remove
 }
 
-/// Containers that join another's network or link to others start after
-/// those, as Docker orders them.
+/// Containers that join another's network or PID namespace, or link to
+/// others, start after those, as Docker orders them.
 fn joins_others(c: &Container) -> bool {
-    c.spec.network_mode.starts_with("container:") || !c.spec.links.is_empty()
+    c.spec.network_mode.starts_with("container:")
+        || c.spec.pid_mode.starts_with("container:")
+        || c.spec.host_opts["PidMode"].as_str().and_then(super::hostopts::pid_donor).is_some()
+        || !c.spec.links.is_empty()
 }
 
 /// What a container event carries: labels, then name and image.
@@ -5370,11 +6046,22 @@ fn own_name(d: &str) -> &str {
     d.strip_suffix(".asagiri.localhost").or_else(|| d.strip_suffix(".asagiri.local")).unwrap_or(d)
 }
 
-/// Docker's container-name rule: non-empty, `[a-zA-Z0-9_.-]` only. A name
-/// is a DNS label on user networks and part of `<name>.asagiri.localhost`, so
-/// it must not carry spaces, slashes or control characters.
+/// Docker's container-name rule: `[a-zA-Z0-9][a-zA-Z0-9_.-]*`. A name is a
+/// DNS label on user networks and part of `<name>.asagiri.localhost`, so it
+/// must not carry spaces, slashes or control characters, nor start with a
+/// dot, dash or underscore.
 pub(super) fn valid_container_name(n: &str) -> bool {
-    !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    n.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+/// Docker's words for a name another container has, on create and rename,
+/// naming that container. Clients match on them: Testcontainers retries its
+/// shared reaper's create only when the message says "already in use by",
+/// so without it parallel test packages fail on a reaper another one made.
+fn name_in_use(name: &str, holder: &str) -> Error {
+    Error::Conflict(format!(
+        "Conflict. The container name \"/{name}\" is already in use by container \"{holder}\". You have to remove (or rename) that container to be able to reuse that name."
+    ))
 }
 
 /// The image `name` means: a name, an ID, or `name@digest` and
@@ -5403,6 +6090,37 @@ fn image_named(images: Vec<Image>, name: &str) -> Option<Image> {
     if matches.any(|image| image.config_digest != first.config_digest) { None } else { Some(first) }
 }
 
+/// The image each `ancestor` filter value names, as Docker resolves it: a
+/// name (`alpine` is `alpine:latest`, not every tag of it), a reference, or
+/// an ID or ID prefix of any length, with or without `sha256:`. A value that
+/// names no image adds nothing, so it matches no container, as in Docker
+/// (Kiri-442).
+fn ancestor_ids(images: &[Image], values: &[String]) -> Vec<String> {
+    let by_id = |v: &str| {
+        let hex = v.strip_prefix("sha256:").unwrap_or(v);
+        let is_id = !hex.is_empty() && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        images.iter().find(|i| is_id && i.config_digest.strip_prefix("sha256:").is_some_and(|h| h.starts_with(hex))).cloned()
+    };
+    values.iter().filter_map(|v| image_named(images.to_vec(), v).or_else(|| by_id(v))).map(|i| i.config_digest).collect()
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    /// A daemon shutting down (WSL or Windows stopping it, a restart) is
+    /// not a Stop: it says to try again, never to press Start (Kiri-93). A
+    /// Stop says what ends it, from the command line too.
+    #[test]
+    fn only_a_stop_says_to_start() {
+        assert_eq!(super::boot_refusal(false, false), None);
+        let shutting = super::boot_refusal(false, true).unwrap();
+        assert!(!shutting.contains("Start") && !shutting.contains("stopped"), "{shutting}");
+        assert!(shutting.contains("again"), "{shutting}");
+        assert_eq!(super::boot_refusal(true, false), Some(super::STOPPED));
+        assert_eq!(super::boot_refusal(true, true), Some(super::STOPPED));
+        assert!(super::STOPPED.starts_with("Asagiri is stopped") && super::STOPPED.contains("`asagiri start`"), "{}", super::STOPPED);
+    }
+}
+
 #[cfg(test)]
 mod image_lookup_tests {
     use asagiri_image::{Image, RunConfig};
@@ -5411,7 +6129,7 @@ mod image_lookup_tests {
     const ARM64: &str = "sha256:6a3345f517a7df05185c648f83d18d464f2a94ea4a69eaee39b7e1de02611e59";
 
     fn image(name: &str, index: Option<&str>) -> Image {
-        Image {
+        Image { mirror: None,
             name: name.into(),
             digest: ARM64.into(),
             index_digest: index.map(str::to_owned),
@@ -5514,6 +6232,40 @@ mod image_lookup_tests {
         assert_eq!(pulled.repo_digest(), Some(format!("alpine@{ARM64}")));
         assert!(found(&[pulled], &format!("alpine:3@{ARM64}")));
     }
+
+    #[test]
+    fn the_ancestor_filter_names_one_image_like_docker() {
+        // Kiri-442: `alpine` is `alpine:latest`, not every tag of alpine.
+        let with_id = |name: &str, c: char| Image { config_digest: format!("sha256:{}", c.to_string().repeat(64)), ..image(name, None) };
+        let images = [with_id("alpine:latest", 'a'), with_id("alpine:3.21", 'b'), with_id("web:1", 'c')];
+        let ids = |v: &str| super::ancestor_ids(&images, &[v.to_owned()]);
+        let latest = vec![format!("sha256:{}", "a".repeat(64))];
+        for v in ["alpine", "alpine:latest", "library/alpine", "docker.io/library/alpine:latest", "aaaa", "sha256:aaaaaaaaaaaa", &latest[0]] {
+            assert_eq!(ids(v), latest, "{v}");
+        }
+        assert_eq!(ids("alpine:3.21"), vec![format!("sha256:{}", "b".repeat(64))]);
+        // Not a pattern, and nothing for a name no image has.
+        for v in ["alp*", "alpine:*", "nosuchimage", "AAAA", ""] {
+            assert!(ids(v).is_empty(), "{v}");
+        }
+        // Values OR together.
+        assert_eq!(super::ancestor_ids(&images, &["web:1".into(), "alpine:3.21".into()]).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod name_in_use_tests {
+    #[test]
+    fn a_taken_name_says_which_container_has_it_as_docker_does() {
+        let id = "4f1c".repeat(16);
+        let super::Error::Conflict(m) = super::name_in_use("reaper_1", &id) else { panic!("not a conflict") };
+        assert_eq!(
+            m,
+            format!("Conflict. The container name \"/reaper_1\" is already in use by container \"{id}\". You have to remove (or rename) that container to be able to reuse that name.")
+        );
+        // What Testcontainers for Go matches before it retries its reaper.
+        assert!(m.contains("The container name \"/reaper_1\" is already in use by "));
+    }
 }
 
 #[cfg(test)]
@@ -5547,9 +6299,26 @@ fn start_error(e: io::Error) -> Error {
     }
 }
 
+/// Mounts and flags carried on a guest `Copy` frame. Archive ops (`IN`, `OUT`,
+/// `STAT`) carry the container's mounts (with refreshed bind sources) and
+/// `READONLY_ROOTFS` for `IN`; `EXPORT`, `DIFF` and `COMMIT` operate on the
+/// container's rootfs/layer alone, without mounts.
+fn copy_mounts_and_flags(spec: &Spec, op: u8, flags: u32) -> (Vec<String>, u32) {
+    if !matches!(op, asagiri_proto::copy_op::IN | asagiri_proto::copy_op::OUT | asagiri_proto::copy_op::STAT) {
+        return (Vec::new(), flags);
+    }
+    let mounts = super::api::fresh_bind_sources(&spec.mounts, &spec.mount_info);
+    let flags = if op == asagiri_proto::copy_op::IN && spec.readonly_rootfs {
+        flags | asagiri_proto::copy_flags::READONLY_ROOTFS
+    } else {
+        flags
+    };
+    (mounts, flags)
+}
+
 fn error_text(e: &Error) -> String {
     match e {
-        Error::NotFound(m) | Error::Conflict(m) | Error::BadRequest(m) | Error::Unauthorized(m) => m.clone(),
+        Error::NotFound(m) | Error::Conflict(m) | Error::BadRequest(m) | Error::Unauthorized(m) | Error::Forbidden(m) => m.clone(),
         Error::Io(e) => e.to_string(),
     }
 }
@@ -5889,7 +6658,7 @@ mod vm_recovery_tests {
             use std::io::{Read, Write};
             let (mut client, server) = std::os::unix::net::UnixStream::pair().unwrap();
             let api_engine = Arc::clone(&engine);
-            let handler = std::thread::spawn(move || super::super::api::serve(server, api_engine));
+            let handler = std::thread::spawn(move || super::super::api::serve(server, api_engine, super::super::caller::Caller::Host));
             write!(client, "GET /exec/{exec_id}/json HTTP/1.0\r\n\r\n").unwrap();
             client.shutdown(std::net::Shutdown::Write).unwrap();
             client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -6006,11 +6775,228 @@ mod vm_recovery_tests {
         engine.shutdown();
     }
 
+    /// A start whose child never says its root is in place holds the
+    /// container's lifecycle lock for as long as it waits. `kill` and
+    /// `stop` wait `START_GRACE` for it, `rm -f` `REMOVE_GRACE`
+    /// (`await_start`), then cancel it, instead of queueing behind it for
+    /// good. The start here is modelled as `VmLink::run`'s wait: it ends,
+    /// failed, once it sees the cancel.
+    #[test]
+    fn rm_kill_and_stop_cancel_a_start_that_never_finishes() {
+        let dir = std::env::temp_dir().join(format!("asagiri-cancel-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        // No real VM: the start below stands in for the guest's answers.
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        for op in ["rm -f", "kill", "kill TERM", "stop"] {
+            let spec: Spec = serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            })).unwrap();
+            let id = engine.create(Some(format!("stuck-{}", op.replace(' ', ""))), spec.clone(), &image).unwrap();
+            let (why, reason) = std::sync::mpsc::channel();
+            // Claimed as start_on_vm claims it: Running, gate shut, the
+            // lifecycle lock held across the wait.
+            let lifecycle = engine.lifecycle(&id).unwrap();
+            let (held, holding) = std::sync::mpsc::channel();
+            let start = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let _starting = lifecycle.lock().unwrap();
+                    let (gate, guard) = {
+                        let mut st = engine.lock();
+                        let c = st.containers.get_mut(&id).unwrap();
+                        c.status = Status::Running;
+                        let guard = c.begin_start();
+                        (c.start_gate.clone(), guard)
+                    };
+                    held.send(()).unwrap();
+                    // The guest never says the root is in place; only a
+                    // cancel ends the wait, as a failed start.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while !gate.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                        assert!(std::time::Instant::now() < deadline, "{op}: never cancelled");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    why.send(gate.cancelled_by()).unwrap();
+                    engine.fail_start(&id, &spec, &"cancelled");
+                    drop(guard);
+                })
+            };
+            holding.recv().unwrap();
+            let t = std::time::Instant::now();
+            let (done, finished) = std::sync::mpsc::channel();
+            let worker = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let r = match op {
+                        "rm -f" => engine.remove(&id, true, false),
+                        "kill" => engine.kill(&id, libc::SIGKILL as u32),
+                        "kill TERM" => engine.kill(&id, libc::SIGTERM as u32),
+                        // The stop ended the start: 204, not 304.
+                        _ => engine.stop(&id, Duration::from_secs(1)).and_then(|stopped| if stopped { Ok(()) } else { Err(Error::Conflict("answered 304".into())) }),
+                    };
+                    done.send(r.map_err(|e| format!("{e:?}"))).unwrap();
+                })
+            };
+            let got = finished.recv_timeout(START_GRACE * 3);
+            let took = t.elapsed();
+            start.join().unwrap();
+            worker.join().unwrap();
+            assert_eq!(got, Ok(Ok(())), "{op} of a container whose start never finishes");
+            match op {
+                "rm -f" => {
+                    assert!(took >= REMOVE_GRACE && took < START_GRACE, "rm -f waits for the start, briefly: {took:?}");
+                    assert_eq!(reason.recv().unwrap(), Some(Cancel::Removed));
+                }
+                _ => {
+                    assert!(took >= START_GRACE, "{op} waits for the start first: {took:?}");
+                    assert_eq!(reason.recv().unwrap(), Some(Cancel::Stopped), "{op}");
+                }
+            }
+            let st = engine.lock();
+            match op {
+                "rm -f" => assert!(!st.containers.contains_key(&id), "removed"),
+                _ => assert_eq!(st.containers[&id].status, Status::Exited, "{op}: no longer running"),
+            }
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A `kill` (any signal), `stop` or `rm -f` that comes while a healthy
+    /// start is under way waits for it, as Docker's does: the start is not
+    /// cancelled (it answers 204), and the signal goes to the process once
+    /// the guest has it. Before, the kill was dropped (no process yet), then
+    /// (Kiri-621) all three cancelled the start, which answered 409. The start is modelled:
+    /// the guest has the process after 150 ms (gate opened, pid set), and
+    /// the process exits once a stop or kill reaches it.
+    #[test]
+    fn a_stop_or_kill_during_a_healthy_start_waits_for_it() {
+        let dir = std::env::temp_dir().join(format!("asagiri-signal-during-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        // No real VM: the threads below stand in for the guest.
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        let start_takes = Duration::from_millis(150);
+        assert!(start_takes < REMOVE_GRACE && REMOVE_GRACE < START_GRACE);
+        for op in ["kill", "kill TERM", "kill USR1", "stop", "rm -f"] {
+            let spec: Spec = serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            })).unwrap();
+            let id = engine.create(Some(format!("healthy-{}", op.replace(' ', ""))), spec, &image).unwrap();
+            let lifecycle = engine.lifecycle(&id).unwrap();
+            let (held, holding) = std::sync::mpsc::channel();
+            let start = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let starting = lifecycle.lock().unwrap();
+                    let (gate, guard) = {
+                        let mut st = engine.lock();
+                        let c = st.containers.get_mut(&id).unwrap();
+                        c.status = Status::Running;
+                        let guard = c.begin_start();
+                        (c.start_gate.clone(), guard)
+                    };
+                    held.send(()).unwrap();
+                    std::thread::sleep(start_takes);
+                    let cancelled = gate.cancel.load(std::sync::atomic::Ordering::SeqCst);
+                    // The guest has the process: the pid is set, the gate
+                    // opens, the lifecycle lock goes.
+                    engine.lock().containers.get_mut(&id).unwrap().pid = 42;
+                    let started_at = std::time::Instant::now();
+                    drop(guard);
+                    drop(starting);
+                    (cancelled, started_at)
+                })
+            };
+            holding.recv().unwrap();
+            // The process: it exits once a stop or a kill that ends it is
+            // recorded (both mark the container stopped by the user).
+            let exits = op != "kill USR1";
+            let process = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + if exits { Duration::from_secs(5) } else { Duration::from_millis(500) };
+                    let mut st = engine.lock();
+                    while !st.containers[&id].stopped_by_user {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        if left.is_zero() {
+                            return;
+                        }
+                        st = engine.changed.wait_timeout(st, left).unwrap().0;
+                    }
+                    let c = st.containers.get_mut(&id).unwrap();
+                    c.status = Status::Exited;
+                    c.exit_code = 137;
+                    c.exits += 1;
+                    drop(st);
+                    engine.changed.notify_all();
+                })
+            };
+            let r = match op {
+                "kill" => engine.kill(&id, libc::SIGKILL as u32),
+                "kill TERM" => engine.kill(&id, libc::SIGTERM as u32),
+                "kill USR1" => engine.kill(&id, libc::SIGUSR1 as u32),
+                "rm -f" => engine.remove(&id, true, false),
+                _ => engine.stop(&id, Duration::from_secs(1)).map(drop),
+            };
+            let answered = std::time::Instant::now();
+            let (cancelled, started_at) = start.join().unwrap();
+            process.join().unwrap();
+            assert!(r.is_ok(), "{op}: {r:?}");
+            assert!(!cancelled, "{op} must not cancel a start that finishes");
+            assert!(answered >= started_at, "{op} answered before the start finished");
+            let st = engine.lock();
+            if op == "rm -f" {
+                assert!(!st.containers.contains_key(&id), "removed once it had started");
+                continue;
+            }
+            let c = &st.containers[&id];
+            match exits {
+                true => assert_eq!((c.status, c.exit_code), (Status::Exited, 137), "{op}: delivered once the process existed"),
+                false => assert_eq!(c.status, Status::Running, "{op}: a signal that does not end it"),
+            }
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a cancelled start answers: Docker's own words for a start that
+    /// a removal got to first; a 409 for a stuck start that a stop or kill
+    /// ended; nothing special for a start that was not cancelled.
+    #[test]
+    fn a_cancelled_start_answers_as_docker_does() {
+        let id = "0123456789abcdef0123";
+        let msg = |by| match cancelled_start_error(by, id) {
+            Some(Error::Conflict(m)) => Some(m),
+            other => other.map(|e| format!("not a 409: {e:?}")),
+        };
+        assert_eq!(msg(Some(Cancel::Removed)).as_deref(), Some("container is marked for removal and cannot be started"));
+        assert_eq!(msg(Some(Cancel::Stopped)).as_deref(), Some("container 0123456789ab was stopped before it finished starting"));
+        assert_eq!(msg(None), None);
+        // A removal and a stop both cancelling: the removal's answer.
+        let gate = StartGate::default();
+        gate.cancel_by.fetch_max(Cancel::Stopped as u8, std::sync::atomic::Ordering::SeqCst);
+        gate.cancel_by.fetch_max(Cancel::Removed as u8, std::sync::atomic::Ordering::SeqCst);
+        gate.cancel_by.fetch_max(Cancel::Stopped as u8, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(gate.cancelled_by(), Some(Cancel::Removed));
+    }
+
     #[test]
     fn a_policy_start_waits_while_asagiri_stops() {
         let dir = std::env::temp_dir().join(format!("asagiri-vm-parking-{}", std::process::id()));
         let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -6057,7 +7043,7 @@ mod vm_recovery_tests {
         let engine = Engine::boot(store).unwrap();
         // Prevent any real VM boot: this test supplies the guest events.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -6285,6 +7271,44 @@ mod net_opts_tests {
         .unwrap();
         assert!(super::net_opts(&old, None, "").is_empty());
     }
+
+    /// The cap on `--dns` servers counts IPv4 ones: IPv6 servers ahead of
+    /// them don't push an IPv4 server out, and a fourth IPv4 one is left out.
+    #[test]
+    fn the_first_three_ipv4_dns_servers_are_kept() {
+        let spec: super::Spec = serde_json::from_value(serde_json::json!({
+            "image": "alpine", "image_id": "sha256:x", "entrypoint": [], "cmd": ["sh"], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "bridge", "labels": {},
+            "dns": ["2001:db8::1", "2001:db8::2", "2001:db8::3", "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"],
+        }))
+        .unwrap();
+        assert_eq!(
+            super::net_opts(&spec, None, ""),
+            [
+                "nameserver=2001:db8::1",
+                "nameserver=2001:db8::2",
+                "nameserver=2001:db8::3",
+                "nameserver=10.0.0.1",
+                "nameserver=10.0.0.2",
+                "nameserver=10.0.0.3"
+            ]
+        );
+    }
+
+    /// IPv6 `--dns` entries are bounded to three as well.
+    #[test]
+    fn at_most_three_ipv6_dns_servers_are_kept() {
+        let spec: super::Spec = serde_json::from_value(serde_json::json!({
+            "image": "alpine", "image_id": "sha256:x", "entrypoint": [], "cmd": ["sh"], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "bridge", "labels": {},
+            "dns": ["2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4", "10.0.0.1"],
+        }))
+        .unwrap();
+        assert_eq!(
+            super::net_opts(&spec, None, ""),
+            ["nameserver=2001:db8::1", "nameserver=2001:db8::2", "nameserver=2001:db8::3", "nameserver=10.0.0.1"]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -6358,7 +7382,7 @@ mod records_integrity_tests {
         let _cleanup = Cleanup(root.clone());
         let engine = Engine::boot(Store::open(&root).unwrap()).unwrap();
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "records:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true,
             config_digest: "sha256:test".into(), layers: Vec::new(), size: 0, platform: "linux/arm64".into(),
             created: String::new(), pulled_at: 0, config: Default::default(),
@@ -6459,7 +7483,7 @@ mod image_loading_tests {
         let (mut client, server) = UnixStream::pair().unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let serving = engine.clone();
-        let worker = std::thread::spawn(move || super::super::api::serve(server, serving));
+        let worker = std::thread::spawn(move || super::super::api::serve(server, serving, super::super::caller::Caller::Host));
         write!(client, "POST /v1.47/images/load HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", archive.len()).unwrap();
         client.write_all(&archive).unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
@@ -6565,7 +7589,7 @@ mod start_exit_tests {
         // No saved policy or real guest: starting must take the production
         // failed-boot path, without touching another engine's runtime.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/amd64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -6724,7 +7748,7 @@ mod inspect_start_tests {
         let engine = Engine::boot(Store::open(&root).unwrap()).unwrap();
         // An isolated metadata engine: this test cannot boot a guest.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/amd64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -6768,7 +7792,7 @@ mod inspect_start_tests {
         let (ready_tx, ready_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             ready_tx.send(()).unwrap();
-            super::super::api::serve(server, serving)
+            super::super::api::serve(server, serving, super::super::caller::Caller::Host)
         });
         ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         write!(client, "GET /v1.47/containers/starting/json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
@@ -6891,7 +7915,7 @@ mod builder_trust_tests {
         // Match the existing synthetic engine tests: no restart records,
         // no real guest, and any attempted guest boot is disabled.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -6977,7 +8001,7 @@ mod records_tests {
     use std::path::Path;
 
     fn image() -> Image {
-        Image {
+        Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         }
@@ -7067,6 +8091,25 @@ mod records_tests {
     /// One message, true in each state, listing the copies once, never
     /// advising to put a list back, and saying how the engine itself is
     /// restarted here.
+    /// A repaired image list is shown in `docker info` with its copy and the
+    /// images it lost (Kiri-440).
+    #[test]
+    fn a_repaired_image_list_is_a_warning() {
+        use asagiri_image::store::IndexDamage;
+        let root = std::path::Path::new("/s");
+        assert_eq!(image_damage_message(&Ok(None), root), None);
+        let one = Ok(Some(IndexDamage { copies: vec!["/s/images.json.corrupt-1-0".into()], missing: vec!["local/img:1".into(), "web:2".into()] }));
+        let m = image_damage_message(&one, root).unwrap();
+        for want in ["image list was damaged", "a copy of it is kept at /s/images.json.corrupt-1-0", "2 image(s)", "local/img:1, web:2", "keeps every unpacked layer until the copy is removed"] {
+            assert!(m.contains(want), "{want:?} in {m}");
+        }
+        let back = Ok(Some(IndexDamage { copies: vec!["/s/a".into(), "/s/b".into()], missing: Vec::new() }));
+        let m = image_damage_message(&back, root).unwrap();
+        assert!(m.contains("copies are kept at /s/a, /s/b") && m.contains("listed again") && m.contains("until the copies are removed"), "{m}");
+        let unlistable = Err(io::Error::other("denied"));
+        assert!(image_damage_message(&unlistable, root).unwrap().contains("cannot read the image list in /s (denied)"));
+    }
+
     #[test]
     fn the_warning_says_what_happened_and_what_ends_it() {
         let records = Path::new("/s/containers.json");
@@ -7315,21 +8358,66 @@ mod records_tests {
 }
 
 #[cfg(test)]
-mod save_speed_tests {
+mod image_labels_cache_tests {
     use super::*;
 
-    /// Many saves back to back from several threads (a compose up, a burst
-    /// of exits) cost about what writing the file costs: syncing it to disk
-    /// must not make each save wait. On a Mac's disk a sync takes 5 ms or
-    /// more, so a save that waits for one is many times slower than the
-    /// write itself.
+    fn put(store: &Store, name: &str, labels: serde_json::Value) -> String {
+        let cfg = serde_json::json!({"created": "2026-11-16T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Labels": labels}});
+        let mut w = store.ingest().unwrap();
+        io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        store.put_image(asagiri_image::archive::from_config(name.into(), &digest, &cfg, Vec::new())).unwrap();
+        digest
+    }
+
+    /// A listing reads each image's config once; later ones use what was
+    /// read, a removed image's entry goes, and a new image is read.
     #[test]
-    fn back_to_back_saves_stay_close_to_the_unsynced_write() {
+    fn image_labels_are_read_once_and_follow_the_image_list() {
+        let root = std::env::temp_dir().join(format!("asagiri-label-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let a = put(&store, "demo:a", serde_json::json!({"k": "a"}));
+        put(&store, "demo:b", serde_json::json!({}));
+        let engine = Engine::boot(store).unwrap();
+        let labels = |e: &Engine| e.image_labels(&e.store.images().unwrap());
+        assert_eq!(labels(&engine), vec![serde_json::json!({"k": "a"}), serde_json::json!({})]);
+
+        // Read from memory now: gone from disk, the labels are still there.
+        std::fs::remove_file(engine.store.blob_path(&a).unwrap()).unwrap();
+        assert_eq!(labels(&engine)[0], serde_json::json!({"k": "a"}));
+
+        engine.store.remove_image("demo:a").unwrap();
+        let c = put(&engine.store, "demo:c", serde_json::json!({"k": "c"}));
+        assert_eq!(labels(&engine), vec![serde_json::json!({}), serde_json::json!({"k": "c"})]);
+        let cache = engine.image_labels.lock().unwrap();
+        assert!(!cache.contains_key(&a), "a removed image's labels are dropped");
+        assert!(cache.contains_key(&c));
+        drop(cache);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod save_speed_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// Many saves back to back from several threads (a compose up, a burst
+    /// of exits) never wait for the disk: no save syncs the file itself
+    /// (an fsync, 5 ms or more on a Mac's disk, so a save that waits for one
+    /// is many times slower than the write), and the syncer thread syncs
+    /// once per quiet moment, at most once a second during the burst, not
+    /// once per save. Counted, not timed, so neither a busy machine nor a
+    /// disk where syncing is free (tmpfs) changes the answer.
+    #[test]
+    fn back_to_back_saves_leave_syncing_to_the_syncer() {
         let root = std::env::temp_dir().join(format!("asagiri-save-speed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let engine = Engine::boot(Store::open(&root).unwrap()).unwrap();
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -7341,28 +8429,38 @@ mod save_speed_tests {
             })).unwrap();
             engine.create(Some(format!("speed{i}")), spec, &image).unwrap();
         }
-        let (threads, each) = (8, 100);
-        // The same number of plain writes of the same file: temp file, rename.
-        let bytes = std::fs::read(root.join("containers.json")).unwrap();
-        let plain = root.join("plain.json");
-        let t = std::time::Instant::now();
-        for _ in 0..threads * each {
-            let tmp = root.join("plain.json.tmp");
-            std::fs::write(&tmp, &bytes).unwrap();
-            std::fs::rename(&tmp, &plain).unwrap();
-        }
-        let unsynced = t.elapsed();
-        let t = std::time::Instant::now();
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| (0..each).for_each(|_| engine.save()));
+        // The creates' own sync, once it has happened: the burst starts quiet.
+        let quiet = |n: u64| {
+            let t = std::time::Instant::now();
+            while engine.syncer_syncs.load(Ordering::SeqCst) == n && t.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(10));
             }
+            engine.syncer_syncs.load(Ordering::SeqCst)
+        };
+        let before = quiet(0);
+        let (threads, each) = (8, 100);
+        let t = std::time::Instant::now();
+        let inline: Vec<u64> = std::thread::scope(|s| {
+            let saving: Vec<_> = (0..threads)
+                .map(|_| {
+                    s.spawn(|| {
+                        let start = asagiri_image::jsonfile::syncs_here();
+                        (0..each).for_each(|_| engine.save());
+                        asagiri_image::jsonfile::syncs_here() - start
+                    })
+                })
+                .collect();
+            saving.into_iter().map(|h| h.join().unwrap()).collect()
         });
-        let saves = t.elapsed();
-        eprintln!("{} saves from {threads} threads: {saves:?}; the same writes unsynced: {unsynced:?}", threads * each);
-        // Loose, for other tests' disk work running alongside: waiting for
-        // a sync per save is 30 to 40 times the unsynced write on a Mac.
-        assert!(saves < unsynced * 8 + Duration::from_millis(500), "{saves:?} for saves against {unsynced:?} unsynced");
+        let took = t.elapsed();
+        let during = engine.syncer_syncs.load(Ordering::SeqCst) - before;
+        eprintln!("{} saves from {threads} threads in {took:?}: synced by the saves {inline:?}, by the syncer {during}", threads * each);
+        assert!(inline.iter().all(|&n| n == 0), "saves synced the file themselves: {inline:?} syncs per thread");
+        // At most one a second while saves keep coming (`SYNC_AT_MOST`), one
+        // more for a gap, however slow a busy machine makes the burst.
+        assert!(during <= took.as_secs() + 2, "the syncer synced {during} times during {} saves in {took:?}", threads * each);
+        // And the last save is made durable soon after the burst.
+        assert!(quiet(before + during) > before + during, "the syncer never synced after the burst");
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -7414,7 +8512,7 @@ mod start_wait_tests {
         let _ = std::fs::remove_dir_all(&dir);
         let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -7426,6 +8524,26 @@ mod start_wait_tests {
         let id = engine.create(Some(name.into()), spec, &image).unwrap();
         engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
         (engine, id, dir)
+    }
+
+    /// `--pid container:` needs a running target other than itself, as
+    /// with Docker, and such a container starts after the others.
+    #[test]
+    fn pid_container_must_be_another_running_one() {
+        let (engine, target, dir) = engine("pid-target");
+        assert_eq!(engine.pid_container("me", "pid-target").unwrap(), target);
+        assert!(matches!(engine.pid_container(&target, &target), Err(Error::BadRequest(m)) if m == "cannot join own PID namespace"));
+        assert!(matches!(engine.pid_container("me", "nosuch"), Err(Error::NotFound(_))));
+        let mut st = engine.lock();
+        let c = st.containers.get_mut(&target).unwrap();
+        assert!(!joins_others(c));
+        c.spec.pid_mode = "container:x".into();
+        assert!(joins_others(c), "starts after the one it joins");
+        c.status = Status::Exited;
+        drop(st);
+        assert!(matches!(engine.pid_container("me", &target), Err(Error::Conflict(m)) if m == format!("cannot join PID of a non running container: {target}")));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn shut(engine: &Engine, id: &str) -> StartGuard {
@@ -7493,6 +8611,32 @@ mod start_wait_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn copy_mounts_and_flags_scope_mounts_and_readonly_rootfs() {
+        let (engine, id, dir) = engine("copy-mounts");
+        let mut s = engine.lock().containers[&id].spec.clone();
+        s.mounts = vec![
+            "/var/lib/asagiri/volumes/pg/_data\t/var/lib/postgresql/data\tcreate,copyup".into(),
+            "tmpfs\t/tmp\ttmpfs,noexec,nosuid,nodev".into(),
+        ];
+        s.readonly_rootfs = true;
+        let (mounts, flags) = copy_mounts_and_flags(&s, asagiri_proto::copy_op::IN, asagiri_proto::copy_flags::CHUNKED);
+        assert_eq!(mounts, s.mounts);
+        assert_eq!(flags, asagiri_proto::copy_flags::CHUNKED | asagiri_proto::copy_flags::READONLY_ROOTFS);
+        for op in [asagiri_proto::copy_op::OUT, asagiri_proto::copy_op::STAT] {
+            let (mounts, flags) = copy_mounts_and_flags(&s, op, 0);
+            assert_eq!(mounts, s.mounts);
+            assert_eq!(flags, 0);
+        }
+        for op in [asagiri_proto::copy_op::EXPORT, asagiri_proto::copy_op::DIFF, asagiri_proto::copy_op::COMMIT] {
+            let (mounts, flags) = copy_mounts_and_flags(&s, op, 0);
+            assert!(mounts.is_empty(), "op {op} must not mount volumes/binds");
+            assert_eq!(flags, 0);
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The exit of a container whose start waited for its root can be
     /// reported before the start ends: it is then not made live (the next
     /// run's early input would go straight to a guest with no process for
@@ -7529,6 +8673,38 @@ mod start_wait_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An exec's output stream ends only once its exit code is recorded: on
+    /// its exit, and when the VM stops under it. docker-java inspects the exec
+    /// as soon as the stream closes and needs `ExitCode` then (Kiri-551).
+    #[test]
+    fn an_exec_has_its_exit_code_when_its_stream_ends() {
+        let (engine, id, dir) = engine("exec-exit");
+        let exec = |argv: &str| engine.exec_create(&id, ExecConfig { console_size: None, argv: vec![argv.into()], env: Vec::new(), cwd: "/".into(), user: String::new(), tty: false, stdin: false, privileged: false, internal: true }).unwrap();
+        let attach = |exec_id: &str| {
+            let (tx, rx) = mpsc::channel();
+            let mut st = engine.lock();
+            let e = st.execs.get_mut(exec_id).unwrap();
+            e.running = true;
+            e.attached.push(tx);
+            rx
+        };
+        let state = |exec_id: &str| engine.with_exec(exec_id, |e| (e.running, e.exit_code)).unwrap();
+        let (exited, lost, never) = (exec("exited"), exec("lost"), exec("never"));
+        assert_eq!(state(&never), (false, None), "an exec not started has no exit code, as in Docker");
+        let rx = attach(&exited);
+        engine.on_event(Event::Exited { id: &exited, code: 3, oom: false });
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "its stream ended");
+        assert_eq!(state(&exited), (false, Some(3)));
+        let rx = attach(&lost);
+        engine.on_event(Event::Lost);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "its stream ended with the VM");
+        assert_eq!(state(&lost), (false, Some(255)));
+        assert_eq!(state(&exited), (false, Some(3)), "a finished exec keeps its own code");
+        assert_eq!(state(&never), (false, None));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A container removed while a call waited for its start (a `--rm` one
     /// whose start failed, or that exited before the start returned) is
     /// not found by that call. It must not abort the daemon.
@@ -7552,6 +8728,44 @@ mod start_wait_tests {
             drop(guard);
             let r = calling.join().unwrap_or_else(|_| panic!("{what} panicked"));
             assert!(matches!(r, Err(Error::NotFound(_))), "{what}: {r:?}");
+            drop(engine);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// `docker rm -f` of a running `--rm` container: its exit, reported while
+    /// the rm waits for the kill, removes it and notes its code. The rm must
+    /// not note a second one (0, with no container left to read), or a
+    /// `docker run --rm` waiting on it exits 0, not 137. A code the container
+    /// exited with by itself as the kill landed (3) is kept the same way; a
+    /// container without `--rm` is removed by the rm, with its code.
+    #[test]
+    fn a_force_remove_keeps_the_exit_code_of_a_container_that_removed_itself() {
+        for (auto_remove, code) in [(true, 137), (true, 3), (false, 137)] {
+            let (engine, id, dir) = engine(&format!("rm-code-{auto_remove}-{code}"));
+            engine.lock().containers.get_mut(&id).unwrap().spec.auto_remove = auto_remove;
+            let waiters: Vec<_> = ["removed", "next-exit", "not-running"]
+                .into_iter()
+                .map(|cond| {
+                    let (engine, id) = (engine.clone(), id.clone());
+                    (cond, std::thread::spawn(move || engine.wait(&id, cond)))
+                })
+                .collect();
+            let removing = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || engine.remove(&id, true, false))
+            };
+            // The rm now waits for the exit of what it killed.
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!removing.is_finished(), "the rm did not wait for the exit");
+            engine.on_event(Event::Exited { id: &id, code, oom: false });
+            let r = removing.join().unwrap();
+            assert!(r.is_ok(), "rm -f: {r:?}");
+            let notes: Vec<i32> = engine.lock().removed.iter().filter(|(r, _)| *r == id).map(|(_, c)| *c).collect();
+            assert_eq!(notes, [code], "--rm {auto_remove}: one removal, with its real exit code");
+            for (cond, w) in waiters {
+                assert_eq!(w.join().unwrap().unwrap(), code, "wait {cond}, --rm {auto_remove}");
+            }
             drop(engine);
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -7620,7 +8834,7 @@ mod start_wait_tests {
     /// C fills v1 for a long time; B uses v2; A uses both.
     fn three(name: &str) -> (Arc<Engine>, [String; 3], PathBuf) {
         let (engine, c, dir) = engine(name);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -7776,6 +8990,662 @@ mod start_wait_tests {
         engine.stopped.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(engine.refuse_waited_start(&id, &spec, Start::Restart, false, || false).is_none());
         assert!(engine.lock().containers[&id].status == Status::Running);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod leave_first_network_tests {
+    use super::*;
+    use super::super::network::{parse_ipam, Settings};
+
+    /// An engine that never boots a VM, with one created (not running)
+    /// container on the default bridge, and user networks `names`
+    /// (`internal` ones as such), each on its own /24.
+    fn engine(name: &str, nets: &[(&str, bool)]) -> (Arc<Engine>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("asagiri-leave-first-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        for (i, (net, internal)) in nets.iter().enumerate() {
+            let ipam = parse_ipam(&serde_json::json!({"Config": [{"Subnet": format!("10.98.{i}.0/24")}]})).unwrap();
+            engine.lock_networks().create(net, Settings { ipam, internal: *internal, ..Default::default() }).unwrap();
+        }
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "30"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "bridge", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        })).unwrap();
+        let id = engine.create(Some("probe".into()), spec, &image).unwrap();
+        (engine, id, dir)
+    }
+
+    fn spec(engine: &Engine, id: &str) -> Spec {
+        engine.lock().containers[id].spec.clone()
+    }
+
+    fn connect(engine: &Engine, net: &str, id: &str, aliases: &[&str], ip: &str) {
+        engine.connect(net, id, aliases.iter().map(|a| (*a).to_owned()).collect(), ip.into(), String::new(), String::new(), 0).unwrap();
+    }
+
+    fn done(engine: Arc<Engine>, dir: PathBuf) {
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The names a rename puts in the guest: the container's own, its
+    /// aliases on each network and its short ID (`endpoint_names`), and
+    /// nothing for a stopped container or the default bridge.
+    #[test]
+    fn a_rename_names_each_network_with_its_aliases_and_address_kind() {
+        let (engine, id, dir) = engine("rename", &[("front", false), ("back6", false)]);
+        connect(&engine, "front", &id, &["web"], "");
+        connect(&engine, "back6", &id, &["api"], "");
+        // Stopped: nothing to tell the guest.
+        engine.rename(&id, "first").unwrap();
+        assert!(engine.dns_names_after_rename(&id).is_empty());
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.pid = 4242;
+            c.status = Status::Running;
+            c.ip = None;
+            c.extra_ips = vec![("front".to_owned(), [10, 98, 0, 5]), ("back6".to_owned(), [10, 98, 1, 5])];
+            c.extra_ip6s = vec![("back6".to_owned(), [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])];
+        }
+        engine.lock_networks().find_mut("back6").unwrap().no_ipv4 = true;
+        engine.rename(&id, "second").unwrap();
+        let mut sent = engine.dns_names_after_rename(&id);
+        sent.sort_by(|a, b| a.0.cmp(&b.0));
+        let short = engine.lock().containers[&id].short_id().to_owned();
+        let bridge_of = |n: &str| engine.lock_networks().find(n).unwrap().bridge.clone();
+        assert_eq!(sent.len(), 2);
+        let front = sent.iter().find(|u| u.0 == bridge_of("front")).unwrap();
+        assert_eq!((front.1, front.2.clone()), ([10, 98, 0, 5], vec!["second".to_owned(), "web".to_owned(), short.clone()]));
+        let back = sent.iter().find(|u| u.0 == bridge_of("back6")).unwrap();
+        assert_eq!((back.1, back.2.clone()), ([10, 98, 1, 5], vec!["second".to_owned(), "api".to_owned(), short]));
+        done(engine, dir);
+    }
+
+    /// On its first network a rename names the container as its start did:
+    /// its name, aliases, short ID and hostname (`endpoint_names`). The
+    /// default bridge has no embedded DNS and gets nothing.
+    #[test]
+    fn a_rename_names_the_first_network_with_aliases_and_hostname() {
+        let (engine, id, dir) = engine("rename-first", &[("front", false)]);
+        let short = engine.lock().containers[&id].short_id().to_owned();
+        let bridge = engine.lock_networks().find("front").unwrap().bridge.clone();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.pid = 4242;
+            c.status = Status::Running;
+            c.ip = Some([10, 98, 0, 7]);
+            c.spec.network_mode = "front".into();
+            c.spec.aliases = vec!["db".into()];
+        }
+        engine.rename(&id, "first").unwrap();
+        assert_eq!(engine.dns_names_after_rename(&id), [(bridge.clone(), [10, 98, 0, 7], vec!["first".to_owned(), "db".to_owned(), short.clone()])]);
+        engine.lock().containers.get_mut(&id).unwrap().spec.hostname = "box".into();
+        engine.rename(&id, "second").unwrap();
+        assert_eq!(engine.dns_names_after_rename(&id), [(bridge, [10, 98, 0, 7], vec!["second".to_owned(), "db".to_owned(), short, "box".to_owned()])]);
+        engine.lock().containers.get_mut(&id).unwrap().spec.network_mode = "bridge".into();
+        assert!(engine.dns_names_after_rename(&id).is_empty(), "nothing for the default bridge");
+        done(engine, dir);
+    }
+
+    /// A rename waits for the container's lifecycle lock, which a start holds
+    /// from reading the name until its pid is set (and a stop, kill or
+    /// remove holds too): a start never registers the name a rename replaced.
+    #[test]
+    fn a_rename_waits_for_a_start_or_stop_under_way() {
+        let (engine, id, dir) = engine("order-life", &[]);
+        let lifecycle = engine.lifecycle(&id).unwrap();
+        let held = lifecycle.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (e2, id2) = (engine.clone(), id.clone());
+        let t = std::thread::spawn(move || {
+            e2.rename(&id2, "later").unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "renamed while a start held the lifecycle");
+        assert_eq!(engine.lock().containers[&id].name, "probe");
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(5)).expect("renamed once the start was done");
+        t.join().unwrap();
+        assert_eq!(engine.lock().containers[&id].name, "later");
+        done(engine, dir);
+    }
+
+    /// A rename waits for a change of the same container's guest names under
+    /// way (a network joined or left), and for a start: it is never told to
+    /// the guest in the middle of one, or over it.
+    #[test]
+    fn a_rename_waits_for_the_names_change_under_way() {
+        let (engine, id, dir) = engine("order", &[]);
+        let sync = engine.names_sync(&id).unwrap();
+        let held = sync.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (e2, id2) = (engine.clone(), id.clone());
+        let t = std::thread::spawn(move || {
+            e2.rename(&id2, "later").unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "renamed while a names change held the order");
+        assert_eq!(engine.lock().containers[&id].name, "probe");
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(5)).expect("renamed once the change was done");
+        t.join().unwrap();
+        assert_eq!(engine.lock().containers[&id].name, "later");
+        done(engine, dir);
+    }
+
+    /// A container name starts with a letter or digit, as Docker's does.
+    #[test]
+    fn a_container_name_starts_with_a_letter_or_digit() {
+        for ok in ["a", "db", "0db", "my_db-1.x", "DB"] {
+            assert!(valid_container_name(ok), "{ok}");
+        }
+        for bad in ["", ".db", "-db", "_db", "d b", "d/b", "dé"] {
+            assert!(!valid_container_name(bad), "{bad}");
+        }
+        let (engine, id, dir) = engine("badname", &[]);
+        assert!(matches!(engine.rename(&id, "_x"), Err(Error::BadRequest(_))));
+        done(engine, dir);
+    }
+
+    /// The .NET Aspire sequence: created on bridge, connected to a session
+    /// network, disconnected from bridge. The session network becomes its
+    /// first, with its own aliases, and the record on disk agrees.
+    #[test]
+    fn leaving_the_first_network_makes_the_other_one_first() {
+        let (engine, id, dir) = engine("one", &[("probe-net", false)]);
+        connect(&engine, "probe-net", &id, &["web"], "");
+        let (_, events) = engine.subscribe();
+        engine.disconnect("bridge", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "probe-net");
+        assert_eq!(s.aliases, ["web"]);
+        assert!(s.extra_networks.is_empty(), "{:?}", s.extra_networks);
+        assert!(!s.network_detached);
+        let sent: Vec<_> = events.try_iter().filter(|e| e["Type"] == "network").map(|e| (e["Action"].as_str().unwrap().to_owned(), e["Actor"]["Attributes"]["name"].as_str().unwrap().to_owned())).collect();
+        assert_eq!(sent, [("disconnect".to_owned(), "bridge".to_owned())]);
+        let saved: Vec<Saved> = serde_json::from_slice(&std::fs::read(&engine.records).unwrap()).unwrap();
+        assert_eq!(saved.iter().find(|c| c.id == id).unwrap().spec.network_mode, "probe-net");
+        // It is no longer on bridge.
+        assert!(matches!(engine.disconnect("bridge", &id), Err(Error::NotFound(_))));
+        done(engine, dir);
+    }
+
+    /// With two others, the next first is the one Docker gives the default
+    /// route to: one that reaches outside before an internal one, then by
+    /// name, whatever the order they were connected in. The other stays an
+    /// extra network with its settings.
+    #[test]
+    fn with_two_others_the_first_by_name_that_reaches_outside_takes_its_place() {
+        let (engine, id, dir) = engine("two", &[("zeta", false), ("alpha", true), ("beta", false)]);
+        connect(&engine, "zeta", &id, &["z"], "10.98.0.7");
+        connect(&engine, "alpha", &id, &["a"], "");
+        connect(&engine, "beta", &id, &["b"], "10.98.2.9");
+        engine.disconnect("bridge", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "beta", "alpha is internal; beta comes before zeta");
+        assert_eq!((s.aliases.as_slice(), s.ipv4_address.as_str()), (&["b".to_owned()][..], "10.98.2.9"));
+        assert_eq!(s.extra_networks.iter().map(|x| (x.name.as_str(), x.ipv4_address.as_str())).collect::<Vec<_>>(), [("zeta", "10.98.0.7"), ("alpha", "")]);
+        // Leaving that one too: zeta reaches outside, alpha does not.
+        engine.disconnect("beta", &id).unwrap();
+        assert_eq!(spec(&engine, &id).network_mode, "zeta");
+        engine.disconnect("zeta", &id).unwrap();
+        assert_eq!(spec(&engine, &id).network_mode, "alpha", "an internal network when it is the only one left");
+        done(engine, dir);
+    }
+
+    /// Leaving the only network leaves none, as `--network none`: inspect
+    /// shows no networks, a start gives it no network, and it can be
+    /// connected again, to what then becomes its first network.
+    #[test]
+    fn leaving_the_only_network_leaves_none_and_it_can_join_again() {
+        let (engine, id, dir) = engine("only", &[("probe-net", false)]);
+        engine.disconnect("bridge", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "none");
+        assert!(s.network_detached && s.extra_networks.is_empty());
+        assert!(matches!(engine.disconnect("bridge", &id), Err(Error::NotFound(_))));
+        assert!(matches!(engine.disconnect("none", &id), Err(Error::NotFound(_))), "it is on no network, not on none");
+        connect(&engine, "probe-net", &id, &["web"], "10.98.0.5");
+        let s = spec(&engine, &id);
+        assert_eq!((s.network_mode.as_str(), s.ipv4_address.as_str(), s.aliases.as_slice()), ("probe-net", "10.98.0.5", &["web".to_owned()][..]));
+        assert!(!s.network_detached && s.extra_networks.is_empty());
+        // And back on the bridge it left, as an extra network.
+        connect(&engine, "bridge", &id, &[], "");
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "probe-net");
+        assert_eq!(s.extra_networks.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["bridge"]);
+        done(engine, dir);
+    }
+
+    /// `--network none` stays as it was: no disconnect from none, no connect.
+    #[test]
+    fn a_none_container_is_unchanged() {
+        let (engine, id, dir) = engine("none", &[("probe-net", false)]);
+        engine.lock().containers.get_mut(&id).unwrap().spec.network_mode = "none".into();
+        assert!(matches!(engine.disconnect("none", &id), Err(Error::BadRequest(_))));
+        assert!(matches!(engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new(), 0), Err(Error::BadRequest(_))));
+        assert_eq!(spec(&engine, &id).network_mode, "none");
+        done(engine, dir);
+    }
+
+    /// A fixed `--ip`, `--ip6` and `--mac-address` belong to the network
+    /// they were given for: none of them follows the container to the
+    /// next one, the address is no longer kept free for it, and an address
+    /// a run left behind goes back to the pool, so the network can go.
+    #[test]
+    fn a_fixed_address_on_the_left_network_is_released_and_not_carried_over() {
+        let (engine, id, dir) = engine("fixed", &[("left", false), ("kept", false)]);
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.spec.network_mode = "left".into();
+            c.spec.ipv4_address = "10.98.0.50".into();
+            c.spec.ipv6_address = "fd00::50".into();
+            c.spec.mac_address = "02:42:0a:62:00:32".into();
+            c.spec.aliases = vec!["old".into()];
+            // As if a run had not handed it back.
+            c.ip = Some([10, 98, 0, 50]);
+        }
+        engine.lock_networks().reserve("left", [10, 98, 0, 50]).unwrap();
+        assert_eq!(engine.wanted_addresses("left"), [[10, 98, 0, 50]]);
+        connect(&engine, "kept", &id, &[], "");
+        engine.disconnect("left", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "kept");
+        assert_eq!((s.ipv4_address.as_str(), s.ipv6_address.as_str(), s.mac_address.as_str()), ("", "", ""));
+        assert!(s.aliases.is_empty());
+        assert!(engine.wanted_addresses("left").is_empty());
+        assert!(engine.wanted_addresses("kept").is_empty());
+        assert_eq!(engine.lock().containers[&id].ip, None);
+        engine.lock_networks().reserve("left", [10, 98, 0, 50]).expect("the address went back to the pool");
+        engine.lock_networks().release("left", [10, 98, 0, 50]);
+        engine.lock_networks().remove("left").expect("the left network can be removed");
+        done(engine, dir);
+    }
+
+    /// Reconnecting to the network it left puts it back as an extra
+    /// network: the one that took its place stays first.
+    #[test]
+    fn reconnecting_to_the_left_network() {
+        let (engine, id, dir) = engine("again", &[("probe-net", false)]);
+        connect(&engine, "probe-net", &id, &[], "");
+        engine.disconnect("bridge", &id).unwrap();
+        connect(&engine, "bridge", &id, &[], "");
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "probe-net");
+        assert_eq!(s.extra_networks.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["bridge"]);
+        assert!(matches!(engine.connect("bridge", &id, Vec::new(), String::new(), String::new(), String::new(), 0), Err(Error::Conflict(_))));
+        done(engine, dir);
+    }
+
+    /// A running container leaves its first network only through the
+    /// guest (Asagiri detaches the live bridge endpoint): one with no live
+    /// address there is refused and nothing changes.
+    #[test]
+    fn a_running_container_without_a_live_address_is_refused() {
+        let (engine, id, dir) = engine("running", &[("probe-net", false)]);
+        connect(&engine, "probe-net", &id, &[], "");
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        let r = engine.disconnect("bridge", &id);
+        assert!(matches!(&r, Err(Error::Conflict(_))), "{r:?}");
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "bridge");
+        assert_eq!(s.extra_networks.len(), 1);
+        done(engine, dir);
+    }
+
+    /// Records saved before a container could leave all its networks load,
+    /// as on a network.
+    #[test]
+    fn old_records_load() {
+        let s: Spec = serde_json::from_value(serde_json::json!({
+            "image": "alpine", "image_id": "sha256:x", "entrypoint": [], "cmd": ["sh"], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "bridge", "labels": {},
+        }))
+        .unwrap();
+        assert!(!s.network_detached);
+    }
+}
+
+#[cfg(test)]
+mod layer_gc_tests {
+    use super::*;
+
+    fn hex_digest(c: &str) -> String {
+        format!("sha256:{}", c.repeat(64))
+    }
+
+    fn test_image(name: &str, cfg: &str, layers: &[&str]) -> Image {
+        Image {
+            mirror: None,
+            name: name.into(),
+            digest: hex_digest(cfg),
+            index_digest: None,
+            local_tag: false,
+            config_digest: hex_digest(cfg),
+            layers: layers
+                .iter()
+                .map(|d| asagiri_image::Layer { digest: (*d).into(), size: 1024, media_type: "application/vnd.oci.image.layer.v1.tar".into() })
+                .collect(),
+            size: layers.len() as u64 * 1024,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        }
+    }
+
+    fn insert_container(engine: &Engine, id: &str, image_id: &str, layers: Vec<String>, status: Status) {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "demo:1", "image_id": image_id, "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+        }))
+        .unwrap();
+        let mut st = engine.lock();
+        st.containers.insert(
+            id.into(),
+            Container {
+                lifecycle: Arc::new(Mutex::new(0)),
+                names_sync: Arc::default(),
+                start_gate: Arc::default(),
+                id: id.into(),
+                name: format!("c-{id}"),
+                layers,
+                spec,
+                created: SystemTime::now(),
+                status,
+                started: None,
+                finished: None,
+                exit_code: 0,
+                oom_killed: false,
+                vm_stopped: false,
+                stopped_by_user: false,
+                restart_count: 0,
+                restart_pending: false,
+                exits: 0,
+                size: None,
+                ip: None,
+                pid: 0,
+                forwards: None,
+                live: false,
+                early_input: Vec::new(),
+                early_close: false,
+                start_owed: false,
+                paused: false,
+                extra_ips: Vec::new(),
+                extra_ifs: Vec::new(),
+                ip6: None,
+                extra_ip6s: Vec::new(),
+                log: Arc::new(Mutex::new(super::super::logfile::Log::new(
+                    super::super::logfile::dir(engine.store.root(), id),
+                    &Default::default(),
+                ))),
+                attached: Vec::new(),
+            },
+        );
+    }
+
+    /// Live layer GC keeps layers referenced by remaining images, running
+    /// containers, stopped containers and in-flight creates, while dropping
+    /// layers only a removed or overwritten image used (Kiri-722).
+    #[test]
+    fn retained_layers_keeps_images_containers_and_in_flight_pins() {
+        let root = std::env::temp_dir().join(format!("asagiri-layer-gc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+
+        let (shared, only_a, only_b, stopped_l, running_l, inflight_l) =
+            (hex_digest("1"), hex_digest("2"), hex_digest("3"), hex_digest("4"), hex_digest("5"), hex_digest("6"));
+        engine.store.put_image(test_image("a:1", "a", &[&shared, &only_a])).unwrap();
+        engine.store.put_image(test_image("b:1", "b", &[&shared, &only_b])).unwrap();
+        insert_container(&engine, "stopped1", &hex_digest("c"), vec![stopped_l.clone()], Status::Exited);
+        insert_container(&engine, "running1", &hex_digest("d"), vec![running_l.clone()], Status::Running);
+
+        // Removing a:1 drops only_a, while shared stays for b:1 and container layers stay.
+        engine.store.remove_image("a:1").unwrap();
+        let mut sent = Vec::new();
+        engine.prune_layers_with(|keep| {
+            sent = keep.to_vec();
+            Ok(())
+        }).unwrap();
+        let mut want = vec![shared.clone(), only_b.clone(), stopped_l.clone(), running_l.clone()];
+        want.sort();
+        assert_eq!(sent, want);
+
+        // An in-flight create pins its layers across prune_layers even if the
+        // image disappears before the container is inserted, and overlapping
+        // pins are reference-counted.
+        let p1 = engine.pin_layers([inflight_l.as_str()]);
+        let p2 = engine.pin_layers([inflight_l.as_str()]);
+        assert!(engine.retained_layers().unwrap().contains(&inflight_l));
+        drop(p1);
+        assert!(engine.retained_layers().unwrap().contains(&inflight_l), "second pin still holds it");
+        drop(p2);
+        assert!(!engine.retained_layers().unwrap().contains(&inflight_l), "gone once last pin drops");
+
+        // has_unlisted_layer detects when removing a container frees a layer
+        // whose image was already overwritten or removed, and stays false for
+        // layers still in store.images().
+        assert!(!engine.has_unlisted_layer(&[shared.clone(), only_b.clone()]));
+        assert!(engine.has_unlisted_layer(&[shared.clone(), stopped_l.clone()]));
+
+        // Removing the stopped container drops stopped_l from the retained set.
+        engine.remove("stopped1", false, false).unwrap();
+        assert!(!engine.retained_layers().unwrap().contains(&stopped_l));
+        assert!(engine.retained_layers().unwrap().contains(&running_l));
+
+        // Overwriting b:1 drops only_b immediately from the retained set.
+        let fresh = hex_digest("7");
+        engine.store.put_image(test_image("b:1", "e", &[&shared, &fresh])).unwrap();
+        let kept = engine.retained_layers().unwrap();
+        assert!(!kept.contains(&only_b));
+        assert!(kept.contains(&shared) && kept.contains(&fresh) && kept.contains(&running_l));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Neither live GC nor boot-time GC deletes any layer while either
+    /// `containers.json` or `images.json` has a `.corrupt-*` copy (Kiri-440, Kiri-722).
+    #[test]
+    fn prune_layers_skips_when_records_or_images_are_damaged() {
+        let root = std::env::temp_dir().join(format!("asagiri-layer-gc-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("containers.json.corrupt-1-0"), b"[").unwrap();
+        let engine = boot_without_vm(&root);
+        assert!(engine.retained_layers().is_none(), "damaged containers.json must keep every layer");
+        let mut called = false;
+        engine.prune_layers_with(|_| {
+            called = true;
+            Ok(())
+        }).unwrap();
+        assert!(!called);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let root2 = std::env::temp_dir().join(format!("asagiri-layer-gc-imgdmg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root2);
+        std::fs::create_dir_all(&root2).unwrap();
+        std::fs::write(root2.join("images.json.corrupt-1-0"), b"[").unwrap();
+        let engine2 = boot_without_vm(&root2);
+        assert!(engine2.retained_layers().is_none(), "damaged images.json must keep every layer");
+        let mut called2 = false;
+        engine2.prune_layers_with(|_| {
+            called2 = true;
+            Ok(())
+        }).unwrap();
+        assert!(!called2);
+        drop(engine2);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod cpu_tests {
+    /// The CPUs `Cpus_allowed_list` of /proc/self/status lists.
+    fn allowed() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let list = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap().trim().to_owned();
+        list.split(',')
+            .map(|r| match r.split_once('-') {
+                Some((a, b)) => b.parse::<usize>().unwrap() - a.parse::<usize>().unwrap() + 1,
+                None => 1,
+            })
+            .sum()
+    }
+
+    /// On Linux there is no VM: `docker info`'s NCPU is the CPUs the engine
+    /// may run on, as dockerd counts them (Go's runtime.NumCPU, the affinity
+    /// mask), not the Mac VM's default of 2.
+    #[test]
+    fn on_linux_the_engine_has_the_cpus_it_may_run_on() {
+        assert_eq!(super::vm_cpus(), allowed());
+    }
+}
+
+#[cfg(test)]
+mod exit_log_tests {
+    use super::*;
+
+    fn engine_with_container(name: &str) -> (Arc<Engine>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("asagiri-exit-log-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let image = Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            local_tag: true,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        }))
+        .unwrap();
+        let id = engine.create(Some(name.into()), spec, &image).unwrap();
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        (engine, id, dir)
+    }
+
+    #[test]
+    fn kernel_oom_logs_memory_readings_relieves_balloon_and_clears_stopping_op() {
+        let (engine, id, dir) = engine_with_container("oom");
+        let ceiling = engine.ceiling();
+        let shrunk = ceiling / 2;
+        engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()).target = shrunk;
+        // Pressure carries MemAvailable (KiB) and PSI full avg10.
+        engine.on_event(Event::Pressure { mem_available_kib: 64 * 1024, mem_stall: 842 });
+        assert_eq!(engine.mem_available_kib.load(std::sync::atomic::Ordering::Relaxed), 64 * 1024);
+        assert_eq!(engine.memory_stall.load(std::sync::atomic::Ordering::Relaxed), 842);
+        // Set target below ceiling again so we directly verify `relieve_memory` on OOM.
+        engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()).target = shrunk;
+        // Even if a stopping op was recorded earlier, kernel OOM wins and still
+        // consumes the stale op entry.
+        {
+            let _op = crate::diag::enter_op("restartvm-1234".into());
+            engine.note_stopping_op(&[id.as_str()]);
+        }
+        // No VM is awake here: `relieve_memory` reports only what the balloon
+        // device acknowledged, so there is nothing to report or relieve.
+        let expected_balloon = None;
+        assert_eq!(
+            engine.classify_exit(&id, "oom", 137, true),
+            Some(ExitLog::MemoryKill {
+                name: "oom".into(),
+                exit_code: 137,
+                mem_available_mib: 64,
+                psi_full_avg10: 842,
+                balloon: expected_balloon,
+            })
+        );
+        let after_target = engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()).target;
+        assert_eq!(after_target, shrunk, "without an awake VM there is no balloon to touch");
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty(), "OOM exit cleared stopping_ops");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn op_stop_attributes_to_op_while_ordinary_sigkill_is_not_misattributed() {
+        let (engine, id, dir) = engine_with_container("ops");
+        // Asagiri-initiated stops under `restartvm-...` and `k8s-...` attribute to that op.
+        for (op, expected_kind) in [("restartvm-a1b2", "restartvm"), ("k8s-c3d4", "k8s"), ("k8sset-e5f6", "k8sset")] {
+            {
+                let _guard = crate::diag::enter_op(op.into());
+                engine.note_stopping_op(&[id.as_str()]);
+            }
+            assert_eq!(
+                engine.classify_exit(&id, "ops", 137, false),
+                Some(ExitLog::OpStop { kind: expected_kind.into(), name: "ops".into(), exit_code: 137, op: op.into() })
+            );
+            assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        }
+        // Ordinary SIGKILL (exit 137, oom_killed = false, no op): neither OOM nor op stop.
+        assert_eq!(engine.classify_exit(&id, "ops", 137, false), None);
+
+        // A stale op from an earlier stop is cleared when a later stop arrives with no op.
+        {
+            let _guard = crate::diag::enter_op("restartvm-9999".into());
+            engine.note_stopping_op(&[id.as_str()]);
+        }
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id));
+        engine.note_stopping_op(&[id.as_str()]);
+        assert_eq!(engine.classify_exit(&id, "ops", 137, false), None);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stopping_ops_are_cleaned_up_on_exit_destroy_and_vm_loss() {
+        // 1. Real kill under an op + Event::Exited cleans up stopping_ops.
+        let (engine, id, dir) = engine_with_container("cleanup-exit");
+        {
+            let _op = crate::diag::enter_op("k8sset-1111".into());
+            engine.kill(&id, libc::SIGTERM as u32).unwrap();
+        }
+        assert_eq!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(String::as_str), Some("k8sset-1111"));
+        engine.on_event(Event::Exited { id: &id, code: 143, oom: false });
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+
+        // 2. Destroying a stopped container with a stale op cleans it up.
+        {
+            let _op = crate::diag::enter_op("restartvm-2222".into());
+            engine.note_stopping_op(&[id.as_str()]);
+        }
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id));
+        engine.remove(&id, false, false).unwrap();
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+
+        // 3. VM loss clears every tracked op.
+        {
+            let _op = crate::diag::enter_op("restartvm-3333".into());
+            engine.note_stopping_op(&["orphan-a", "orphan-b"]);
+        }
+        assert_eq!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).len(), 2);
+        engine.on_event(Event::Lost);
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
     }

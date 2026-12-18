@@ -78,7 +78,7 @@ if [ -d /run/systemd/system ]; then
   cat > /etc/systemd/system/asagiri.service <<UNIT
 [Unit]
 Description=Asagiri container engine
-After=network-online.target
+After=network-online.target docker.service
 [Service]
 ExecStart=/usr/local/bin/asagiri daemon
 Environment=HOME=/var/lib/asagiri-daemon

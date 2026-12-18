@@ -25,8 +25,9 @@
 //! connections that come meanwhile (see `Starter`). A connection it still
 //! cannot reach is closed with the reason as the CLOSE's data, which
 //! asagiri-win tells the docker client; a asagiri-win from before this ignores
-//! CLOSE's data. A stopped engine still runs and answers ("Asagiri is
-//! stopped"), so it is never started here.
+//! CLOSE's data. Each start and how it went is also told to asagiri-win
+//! (NOTE) for its own log. A stopped engine still runs and answers ("Asagiri
+//! is stopped"), so it is never started here.
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -51,7 +52,12 @@ const CLOSE: u8 = 4;
 /// Credit back: the data is how many bytes of this connection the sender
 /// of the ACK has handed on (u32 BE). For connection 0, the bridge's hello.
 const ACK: u8 = 5;
-/// Liveness probe on the bridge control connection.
+/// From the bridge, on connection 0: a line of what it did to reach the
+/// engine (a start and how it went), in UTF-8, for asagiri-win's own log, so
+/// a wake shows in asagiri-win.log and not only in /var/log/asagiri.log. A
+/// asagiri-win from before this drops it: it has no connection 0.
+const NOTE: u8 = 6;
+/// On connection 0, from asagiri-win: answered with the same, at once.
 const PING: u8 = 7;
 
 /// The largest frame either side accepts. Both send at most 64 KiB of
@@ -98,8 +104,19 @@ pub fn run(args: &[String]) -> io::Result<()> {
         None => crate::daemon::socket_path()?,
     };
     let out: Out = Arc::new(Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout())));
-    let starter = Arc::new(Starter::new(socket, Box::new(start_engine), PathBuf::from(LOG)));
+    let mut starter = Starter::new(socket, Box::new(start_engine), PathBuf::from(LOG));
+    starter.tell = Some(teller(out.clone()));
+    let starter = Arc::new(starter);
     serve(BufReader::with_capacity(64 * 1024, io::stdin()), &out, &starter)
+}
+
+/// Tells asagiri-win a line for its log (NOTE). Best effort: a asagiri-win that
+/// has gone has nobody to tell.
+fn teller(out: Out) -> Box<dyn Fn(&str) + Send + Sync> {
+    Box::new(move |msg: &str| {
+        let msg = msg.as_bytes();
+        let _ = send(&out, NOTE, 0, &msg[..msg.len().min(4096)]);
+    })
 }
 
 /// One connection, as the frame reader sees it.
@@ -285,6 +302,8 @@ struct Starter {
     start: Box<dyn Fn(Instant) -> Result<StartOutcome, String> + Send + Sync>,
     /// Where starts and their outcomes are logged.
     log: PathBuf,
+    /// Also told each of those lines: asagiri-win, over NOTE frames.
+    tell: Option<Box<dyn Fn(&str) + Send + Sync>>,
     /// The most one start takes (START_LIMIT).
     limit: Duration,
     state: Mutex<StartState>,
@@ -308,7 +327,7 @@ struct StartState {
 
 impl Starter {
     fn new(socket: PathBuf, start: Box<dyn Fn(Instant) -> Result<StartOutcome, String> + Send + Sync>, log: PathBuf) -> Starter {
-        Starter { socket, start, log, limit: START_LIMIT, state: Mutex::new(StartState { backoff: RETRY_AFTER, ..StartState::default() }), cv: Condvar::new() }
+        Starter { socket, start, log, tell: None, limit: START_LIMIT, state: Mutex::new(StartState { backoff: RETRY_AFTER, ..StartState::default() }), cv: Condvar::new() }
     }
 
     /// A connection to the daemon, or why there is none.
@@ -406,12 +425,16 @@ impl Starter {
         st.backoff = RETRY_AFTER;
     }
 
-    /// One line in the log, as the daemon's are stamped (UTC, to the ms).
+    /// One line in the log, as the daemon's are stamped (UTC, to the ms),
+    /// and the same told to asagiri-win for asagiri-win.log.
     fn note(&self, msg: &str) {
         let t = crate::daemon::time::rfc3339(SystemTime::now());
         let line = format!("{}Z asagiri bridge: {msg}\n", t.get(..23).unwrap_or(&t));
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.log) {
             let _ = f.write_all(line.as_bytes());
+        }
+        if let Some(tell) = &self.tell {
+            tell(msg);
         }
     }
 }
@@ -656,7 +679,7 @@ mod tests {
         while done.len() < n {
             let (kind, id, data) = read_frame(from_bridge).unwrap().expect("the bridge ended");
             match kind {
-                ACK => {}
+                ACK | NOTE => {}
                 DATA => got.entry(id).or_default().extend_from_slice(&data),
                 EOF => {
                     done.insert(id, Ok(got.remove(&id).unwrap_or_default()));
@@ -711,6 +734,34 @@ mod tests {
         frame(&mut to_bridge, EOF, 5, &[]);
         assert_eq!(outcomes(&mut from_bridge, 1)[&5], Ok(b"again".to_vec()));
         assert_eq!(starts.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each start and how it went is told to asagiri-win too, as NOTE frames
+    /// on connection 0, for asagiri-win.log (#93: a wake left no trace there).
+    #[test]
+    fn starts_are_told_to_asagiri_win() {
+        let dir = temp("tell");
+        let sock = dir.join("d.sock");
+        let s = sock.clone();
+        let mut starter = Starter::new(
+            sock,
+            Box::new(move |_| {
+                echo_daemon(&s);
+                Ok(StartOutcome::SocketCreated)
+            }),
+            dir.join("log"),
+        );
+        let (output, mut from_bridge) = UnixStream::pair().unwrap();
+        starter.tell = Some(teller(Arc::new(Mutex::new(output))));
+        assert!(starter.connect().is_ok());
+        let mut notes = Vec::new();
+        for _ in 0..2 {
+            let (kind, id, data) = read_frame(&mut from_bridge).unwrap().unwrap();
+            assert_eq!((kind, id), (NOTE, 0));
+            notes.push(String::from_utf8(data).unwrap());
+        }
+        assert_eq!(notes, ["engine not answering on its socket; starting it", "engine started"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

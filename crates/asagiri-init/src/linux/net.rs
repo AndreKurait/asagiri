@@ -6,6 +6,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
+use super::firewall;
 use super::netlink::{self, Netlink};
 use super::sys;
 
@@ -209,8 +210,64 @@ pub fn host_uplink() -> io::Result<()> {
     // let containers reach the real machine's 127.0.0.1 services. host.docker
     // .internal maps to the bridge gateway instead (write_etc_files).
     let _ = HOST_UPLINK_INDEX.set(index);
+    let uplink6 = std::fs::read_to_string("/proc/net/ipv6_route").ok().and_then(|r| default_route6_iface(&r));
+    firewall::set_uplinks(iface.clone(), uplink6.unwrap_or(iface));
+    through_firewall(firewall::Why::Start);
     install_nat(Nat { uplink: index, redirect: false, dnat: Vec::new(), gateway: [0; 4] })
 }
+
+/// The interface of the IPv6 default route in /proc/net/ipv6_route (dest
+/// `::/0`), but not `lo`, which holds the unreachable default.
+fn default_route6_iface(routes: &str) -> Option<String> {
+    routes.lines().find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        (f.len() == 10 && f[0].bytes().all(|b| b == b'0') && f[1] == "00" && f[9] != "lo").then(|| f[9].to_owned())
+    })
+}
+
+/// Linux host: a socket that hears of every nf_tables change, so a firewall
+/// started, reloaded or flushed after the engine (Docker's, ufw, firewalld,
+/// nftables.service) is brought in line at once. None if the kernel refuses it.
+pub fn firewall_events() -> Option<OwnedFd> {
+    netlink::nftables_events().inspect_err(|e| eprintln!("asagiri-init: not watching the host's firewall: {e}")).ok()
+}
+
+/// `firewall_events` heard of a change: reads it and brings the host's
+/// firewall, and Asagiri's own tables, in line.
+pub fn firewall_changed(events: &OwnedFd) {
+    netlink::drain(events);
+    through_firewall(firewall::Why::Event);
+}
+
+/// `firewall::sync`, with Asagiri's own tables built again as last built when
+/// it asks: a flush of the whole ruleset (`nft flush ruleset`, as
+/// nftables.service runs it) took them, and containers had no masquerade,
+/// no published ports and no forward filter keeping the LAN off their
+/// unpublished ports; or the forward chain's firewalld guard changed.
+fn through_firewall(why: firewall::Why) {
+    firewall::sync(why, |[v4, v6]| {
+        // Built before (`refresh_nat` takes the lock itself).
+        let built = NAT.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if v4
+            && built
+            && let Err(e) = refresh_nat()
+        {
+            eprintln!("asagiri-init: NAT: {e}");
+        }
+        let nat6 = NAT6.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if v6
+            && !nat6.0.is_empty()
+            && let Err(e) = netlink::install_nat6(&nat6.0, &nat6.1, &nat6.2)
+        {
+            eprintln!("asagiri-init: IPv6 NAT: {e}");
+        }
+    });
+}
+
+/// What Asagiri's IPv6 table was last built from (`install_nat6`), to build it
+/// again after a flush.
+#[allow(clippy::type_complexity)]
+static NAT6: std::sync::Mutex<(Vec<([u8; 16], u8)>, Vec<String>, Vec<String>)> = std::sync::Mutex::new((Vec::new(), Vec::new(), Vec::new()));
 
 /// What Asagiri's IPv4 table was last built from, so it can be rebuilt when a
 /// bridge comes or goes (the forward filter has a rule per bridge).
@@ -275,14 +332,45 @@ fn refresh_nat() -> io::Result<()> {
 /// DNS forwarder is (10.255.255.254, on `lo`). Containers on a bridge can't
 /// count on such a resolver: under WSL a third of the queries from a
 /// container's namespace go unanswered, while the host's own are fine. Their
-/// queries then go through the agent's resolver, which asks it from the
-/// host's side. Loopback stubs also require this, including addresses not
-/// individually listed by getifaddrs (systemd-resolved and Docker's DNS).
+/// queries then go through the agent's resolver, at the bridge's gateway
+/// (container.rs embedded_address), which asks it from the host's side.
+/// Loopback stubs also require this, including addresses not individually
+/// listed by getifaddrs (systemd-resolved and Docker's DNS).
 pub fn local_resolver(servers: &[[u8; 4]]) -> bool {
-    !servers.is_empty() && {
-        let local = local_addrs();
-        servers.iter().any(|s| s[0] == 127 || local.contains(s))
+    !servers.is_empty() && local_resolver_among(servers, &local_addrs())
+}
+
+/// `local_resolver`, given this machine's addresses.
+pub fn local_resolver_among(servers: &[[u8; 4]], local: &[[u8; 4]]) -> bool {
+    servers.iter().any(|s| s[0] == 127 || local.contains(s))
+}
+
+/// The IPv4 address of interface `name`, if it has one: a bridge's gateway.
+pub fn bridge_ipv4(name: &str) -> Option<[u8; 4]> {
+    if name.is_empty() || name.len() >= libc::IFNAMSIZ || name.contains('\0') {
+        return None;
     }
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: all-zero is a valid `ifreq`; `ifr_name` gets an ASCII name shorter than IFNAMSIZ.
+    let mut ifr: libc::ifreq = unsafe { std::mem::zeroed() };
+    for (dst, &src) in ifr.ifr_name.iter_mut().zip(name.as_bytes()) {
+        *dst = src as libc::c_char;
+    }
+    // SAFETY: `SIOCGIFADDR` fills `ifr_ifru.ifru_addr` with an `AF_INET` `sockaddr` for `ifr_name`.
+    let rc = unsafe { libc::ioctl(fd, libc::SIOCGIFADDR as _, &mut ifr) };
+    unsafe { libc::close(fd) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: `SIOCGIFADDR` initialized `ifru_addr`; in `sockaddr_in`, `sa_data[2..6]` is `sin_addr`.
+    let addr = unsafe { ifr.ifr_ifru.ifru_addr };
+    (i32::from(addr.sa_family) == libc::AF_INET).then(|| {
+        let d = addr.sa_data;
+        [d[2] as u8, d[3] as u8, d[4] as u8, d[5] as u8]
+    })
 }
 
 /// This machine's IPv4 addresses but loopback, what `fib daddr type local`
@@ -600,21 +688,50 @@ pub struct Bridges {
     made: HashMap<String, (i32, Option<[u8; 4]>, u8, Bridge6)>,
 }
 
+/// What `Bridges::ensure` needs to do for a bridge given its cached state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BridgePlan {
+    /// Already up with everything asked for.
+    Reuse(i32),
+    /// Already up with the same IPv4 gateway/prefix; add IPv6 in place so
+    /// existing sockets and containers on the bridge are not disrupted.
+    AddV6(i32),
+    /// A different subnet took the bridge name: tear down and recreate.
+    Recreate,
+    /// Not created yet.
+    Create,
+}
+
 impl Bridges {
+    fn plan(&self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, want6: Bridge6) -> BridgePlan {
+        match self.made.get(name) {
+            Some(&(i, g, p, b6)) if (g, p) == (gateway, prefix) => match (b6, want6) {
+                (None, None) => BridgePlan::Reuse(i),
+                (None, Some(_)) => BridgePlan::AddV6(i),
+                // Already has IPv6 (e.g. a later container with IPv6 disabled,
+                // or a host-network caller that only needs IPv4): keep it.
+                (Some(_), None) => BridgePlan::Reuse(i),
+                (Some(a), Some(b)) if a == b => BridgePlan::Reuse(i),
+                (Some(_), Some(_)) => BridgePlan::Recreate,
+            },
+            Some(_) => BridgePlan::Recreate,
+            None => BridgePlan::Create,
+        }
+    }
+
     /// Creates the bridge (once) with its gateway address (and IPv6 one)
     /// and brings it up, with its rules in Asagiri's tables. All or nothing: on
     /// an error the bridge is gone again and not recorded, so the next
     /// container tries afresh rather than starting with half the rules.
     pub fn ensure(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>) -> io::Result<i32> {
         let want6 = v6.map(|v| (v.gateway, v.prefix));
-        match self.made.get(name) {
-            Some(&(i, g, p, b6)) if (g, p, b6) == (gateway, prefix, want6) => return Ok(i),
+        match self.plan(name, gateway, prefix, want6) {
+            BridgePlan::Reuse(i) => return Ok(i),
+            BridgePlan::AddV6(i) => return self.add_v6(name, i, gateway, prefix, v6.expect("AddV6 requires v6")),
             // The network was removed and its bridge name reused for one
             // with another subnet: start the bridge afresh.
-            Some(_) => {
-                self.remove(name);
-            }
-            None => {}
+            BridgePlan::Recreate => self.remove(name),
+            BridgePlan::Create => {}
         }
         let mut created = false;
         let r = self.bring_up(name, gateway, prefix, v6, &mut created);
@@ -631,6 +748,17 @@ impl Bridges {
             }
         }
         r
+    }
+
+    fn add_v6(&mut self, name: &str, index: i32, gateway: Option<[u8; 4]>, prefix: u8, v: Ip6) -> io::Result<i32> {
+        let mut nl = Netlink::open(libc::NETLINK_ROUTE)?;
+        netlink::add_address6(&mut nl, index, v.gateway, v.prefix)?;
+        self.made.insert(name.to_owned(), (index, gateway, prefix, Some((v.gateway, v.prefix))));
+        if let Err(e) = self.update_v6(Some(v)) {
+            self.made.insert(name.to_owned(), (index, gateway, prefix, None));
+            return Err(e);
+        }
+        Ok(index)
     }
 
     fn bring_up(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>, created: &mut bool) -> io::Result<i32> {
@@ -658,6 +786,9 @@ impl Bridges {
             // DNATed from 127.0.0.1, so the bridge needs no `route_localnet`;
             // an older engine set it on bridges that may still exist.
             let _ = sys::write_file(&format!("/proc/sys/net/ipv4/conf/{name}/route_localnet"), "0");
+            // A firewall started after the engine, in iptables-legacy
+            // (which makes no nf_tables event) too.
+            through_firewall(firewall::Why::Bridge);
         }
         // The forward filter's rule for this bridge.
         refresh_nat()?;
@@ -729,6 +860,9 @@ impl Bridges {
         }
         let apart = APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let r = netlink::install_nat6(&subnets, &names, &apart);
+        if r.is_ok() {
+            *NAT6.lock().unwrap_or_else(|e| e.into_inner()) = (subnets.clone(), names.clone(), apart);
+        }
         if subnets.is_empty() {
             let _ = ipv6_forwarding(false);
         }
@@ -836,6 +970,7 @@ pub fn remove_host_network() {
     }
     let _ = netlink::install_nat6(&[], &[], &[]);
     let _ = ipv6_forwarding(false);
+    through_firewall(firewall::Why::Stop);
 }
 
 /// Gives a freshly cloned container its network: a veth pair whose peer
@@ -1338,6 +1473,53 @@ mod tests {
         assert!(dhcp.apply_static(ip, 24, gateway, gateway).unwrap());
         assert_eq!(dhcp.lease.unwrap().gateway, gateway);
     }
+
+    #[test]
+    fn the_ipv6_uplink_is_the_default_routes_interface() {
+        let routes = "\
+fd00000000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000002 00000000 00000003    wlan0
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo
+";
+        assert_eq!(default_route6_iface(routes).as_deref(), Some("wlan0"));
+        // Only the unreachable default on lo: no IPv6 uplink.
+        assert_eq!(default_route6_iface(&routes.lines().skip(2).collect::<Vec<_>>().join("\n")), None);
+    }
+
+    #[test]
+    fn bridge_ipv4_reads_an_interfaces_address() {
+        assert_eq!(bridge_ipv4("lo"), Some([127, 0, 0, 1]));
+        assert_eq!(bridge_ipv4("asagiri-no-such-if"), None);
+    }
+
+    #[test]
+    fn bridges_ensure_is_idempotent_and_adds_ipv6_in_place() {
+        let gw4 = [172, 17, 0, 1];
+        let gw6 = [0xfd, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1];
+        let other6 = [0xfd, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1];
+        let v6 = Ip6 { ip: gw6, prefix: 64, gateway: gw6 };
+
+        let mut bridges = Bridges::default();
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 16, None), BridgePlan::Create);
+
+        // Once asagiri0 is brought up IPv4-only (e.g. by host-network DNS on a fresh VM),
+        // a repeat ensure reuses it without touching netlink, and a later IPv6 attach
+        // upgrades it in place rather than tearing it down.
+        bridges.made.insert("asagiri0".into(), (42, Some(gw4), 16, None));
+        assert_eq!(bridges.ensure("asagiri0", Some(gw4), 16, None).unwrap(), 42);
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 16, Some((gw6, 64))), BridgePlan::AddV6(42));
+        assert_eq!(bridges.plan("asagiri0", Some([172, 18, 0, 1]), 16, None), BridgePlan::Recreate);
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 24, None), BridgePlan::Recreate);
+        assert_eq!(bridges.plan("asagiri0", None, 16, Some((gw6, 64))), BridgePlan::Recreate);
+
+        // Once IPv6 is configured on asagiri0, both matching IPv6 callers and IPv4-only
+        // callers reuse the existing bridge; a different IPv6 subnet recreates it.
+        bridges.made.insert("asagiri0".into(), (42, Some(gw4), 16, Some((gw6, 64))));
+        assert_eq!(bridges.ensure("asagiri0", Some(gw4), 16, Some(v6)).unwrap(), 42);
+        assert_eq!(bridges.ensure("asagiri0", Some(gw4), 16, None).unwrap(), 42);
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 16, Some((other6, 64))), BridgePlan::Recreate);
+    }
+
     fn test_dhcp() -> Dhcp {
         let (r, _w) = sys::pipe().unwrap();
         Dhcp { sock: r, index: 2, mac: [2, 0, 0, 0, 0, 1], xid: 1, state: DhcpState::Discovering, next_send: Instant::now() + Duration::from_secs(1), attempt: 1, lease: None }

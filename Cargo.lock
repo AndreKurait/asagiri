@@ -73,6 +73,7 @@ dependencies = [
  "rpassword",
  "rustls",
  "rustls-platform-verifier",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2",

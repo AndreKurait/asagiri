@@ -16,6 +16,8 @@ const ENTRY: [(usize, usize); 4] = [(100, 108), (108, 116), (116, 124), (136, 14
 /// devmajor and devminor, which it reads for a device of a ustar or GNU
 /// header only.
 const DEVICE: [(usize, usize); 2] = [(329, 337), (337, 345)];
+/// realsize, which it reads for a GNU sparse header only.
+const REALSIZE: [(usize, usize); 1] = [(483, 495)];
 
 /// Passes a tar stream through, writing each empty number of a header as 0
 /// and making that header's checksum again. Only a header whose checksum is
@@ -34,8 +36,9 @@ pub struct GoNumbers<R> {
     data: u64,
     /// A GNU sparse extension block comes next.
     sparse_ext: bool,
-    /// The data of the PAX `x` entry being read.
-    pax: Option<Vec<u8>>,
+    /// The data of the PAX `x` entry being read, and how many unpadded bytes
+    /// of it remain (tar-rs skips the block padding after it).
+    pax: Option<(Vec<u8>, u64)>,
     /// The size a PAX `x` entry gave the entry after it.
     pax_size: Option<u64>,
     passthrough: bool,
@@ -75,11 +78,14 @@ impl<R: Read> GoNumbers<R> {
         let gnu = &h[257..263] == b"ustar " && &h[263..265] == b" \0";
         let kind = h[156];
         let extension = matches!(kind, b'L' | b'K' | b'x' | b'g');
+        let continues = (ustar || gnu) && matches!(kind, b'L' | b'K' | b'x');
         let device = (ustar || gnu) && matches!(kind, b'3' | b'4');
+        let sparse = gnu && kind == b'S';
         let entry: &[(usize, usize)] = if extension { &[] } else { &ENTRY };
         let devices: &[(usize, usize)] = if device { &DEVICE } else { &[] };
+        let realsize: &[(usize, usize)] = if sparse { &REALSIZE } else { &[] };
         let mut changed = false;
-        for &(a, b) in std::iter::once(&SIZE).chain(entry).chain(devices) {
+        for &(a, b) in std::iter::once(&SIZE).chain(entry).chain(devices).chain(realsize) {
             if h[a..b].iter().all(|&c| c == 0 || c == b' ') {
                 h[a..b - 1].fill(b'0');
                 h[b - 1] = 0;
@@ -95,13 +101,16 @@ impl<R: Read> GoNumbers<R> {
             self.passthrough = true;
             return;
         };
-        if !extension && let Some(pax) = self.pax_size.take() {
+        if !continues
+            && let Some(pax) = self.pax_size.take()
+            && !extension
+        {
             size = pax;
         }
-        self.sparse_ext = kind == b'S' && gnu && h[482] == 1;
+        self.sparse_ext = sparse && h[482] == 1;
         self.data = size.div_ceil(BLOCK as u64).saturating_mul(BLOCK as u64);
         if kind == b'x' && (ustar || gnu) {
-            self.pax = Some(Vec::new());
+            self.pax = Some((Vec::new(), size));
             self.end_of_data();
         }
     }
@@ -109,7 +118,7 @@ impl<R: Read> GoNumbers<R> {
     /// An entry's data has all gone: a PAX entry's records take effect.
     fn end_of_data(&mut self) {
         if self.data == 0
-            && let Some(pax) = self.pax.take()
+            && let Some((pax, _)) = self.pax.take()
         {
             self.pax_size = pax_size(&pax);
         }
@@ -142,8 +151,10 @@ impl<R: Read> Read for GoNumbers<R> {
                 if n == 0 {
                     return Ok(0);
                 }
-                if let Some(pax) = &mut self.pax {
-                    pax.extend_from_slice(&buf[..n]);
+                if let Some((pax, left)) = &mut self.pax {
+                    let take = (n as u64).min(*left) as usize;
+                    pax.extend_from_slice(&buf[..take]);
+                    *left -= take as u64;
                 }
                 self.data -= n as u64;
                 self.end_of_data();
@@ -179,18 +190,21 @@ fn number(field: &[u8]) -> Option<u64> {
 }
 
 /// The `size` record of PAX extension data, the first one, as tar-rs takes it.
-fn pax_size(mut data: &[u8]) -> Option<u64> {
-    while let Some(space) = data.iter().position(|&b| b == b' ') {
-        let len: usize = std::str::from_utf8(&data[..space]).ok()?.parse().ok()?;
-        if len <= space || len > data.len() {
+fn pax_size(data: &[u8]) -> Option<u64> {
+    for line in data.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            break;
+        }
+        let space = line.iter().position(|&b| b == b' ')?;
+        let len: usize = std::str::from_utf8(&line[..space]).ok()?.parse().ok()?;
+        if line.len() + 1 != len {
             return None;
         }
-        let record = &data[space + 1..len];
-        let record = record.strip_suffix(b"\n").unwrap_or(record);
-        if let Some(value) = record.strip_prefix(b"size=") {
-            return std::str::from_utf8(value).ok()?.parse().ok();
+        let rest = &line[space + 1..];
+        let eq = rest.iter().position(|&b| b == b'=')?;
+        if &rest[..eq] == b"size" {
+            return std::str::from_utf8(&rest[eq + 1..]).ok()?.parse().ok();
         }
-        data = &data[len..];
     }
     None
 }
@@ -311,5 +325,237 @@ mod tests {
         assert_eq!(pax_size(b"12 size=600\n11 size=10\n"), Some(600));
         assert_eq!(pax_size(b"28 mtime=1768240195.7895585\n\0\0\0"), None);
         assert_eq!(pax_size(b"99 size=1\n"), None);
+        assert_eq!(pax_size(b"11 size=512"), None, "missing trailing newline");
+        assert_eq!(pax_size(b"24 comment=a\n12 size=512\n"), None, "embedded newline breaks line length");
+        assert_eq!(pax_size(b"11 foobar!\n12 size=512\n"), None, "record without '=' aborts parsing");
+    }
+
+    /// A reader that yields at most `step` bytes at a time, and `Interrupted`
+    /// every other call, as a decompressor or pipe may.
+    struct Trickle<'a> {
+        bytes: &'a [u8],
+        step: usize,
+        tick: usize,
+    }
+
+    impl Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.tick += 1;
+            if self.tick.is_multiple_of(2) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let n = buf.len().min(self.step).min(self.bytes.len());
+            buf[..n].copy_from_slice(&self.bytes[..n]);
+            self.bytes = &self.bytes[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn short_reads_and_interrupted_reads_stay_in_sync() {
+        let raw = archive(true);
+        let mut expected = Vec::new();
+        GoNumbers::new(&raw[..]).read_to_end(&mut expected).unwrap();
+
+        for step in [1, 7, 73, 511, 512, 513] {
+            let mut r = GoNumbers::new(Trickle { bytes: &raw, step, tick: 0 });
+            let mut got = Vec::new();
+            let mut chunk = vec![0u8; step];
+            loop {
+                match r.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => got.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => panic!("step {step}: {e}"),
+                }
+            }
+            assert_eq!(got, expected, "step {step}");
+        }
+    }
+
+    #[test]
+    fn pax_size_tracks_tar_rs_across_global_longname_and_padding() {
+        let mut fake = header("fake", tar::EntryType::Directory, 0);
+        blank(&mut fake);
+        let mut real = header("after", tar::EntryType::Directory, 0);
+        blank(&mut real);
+
+        // 1. PAX `x` followed by GNU `L` longname: `x`'s size=512 still applies
+        //    to the regular file after `L`, so its 512-byte payload (a blank-number
+        //    header) is left untouched, while `real` after it is mended.
+        let mut b = tar::Builder::new(Vec::new());
+        b.append_pax_extensions([("size", &b"512"[..])]).unwrap();
+        let long = format!("dir/{}", "l".repeat(120));
+        let mut lhdr = tar::Header::new_gnu();
+        lhdr.set_entry_type(tar::EntryType::GNULongName);
+        lhdr.set_size(long.len() as u64 + 1);
+        lhdr.set_cksum();
+        let mut ldata = long.clone().into_bytes();
+        ldata.push(0);
+        b.append(&lhdr, &ldata[..]).unwrap();
+        let mut bytes = b.into_inner().unwrap();
+        bytes.truncate(bytes.len() - 2 * BLOCK);
+        bytes.extend_from_slice(header("short", tar::EntryType::Regular, 0).as_bytes());
+        let payload_at = bytes.len();
+        bytes.extend_from_slice(fake.as_bytes());
+        bytes.extend_from_slice(real.as_bytes());
+        bytes.extend_from_slice(&[0u8; 2 * BLOCK]);
+
+        let mut out = Vec::new();
+        GoNumbers::new(&bytes[..]).read_to_end(&mut out).unwrap();
+        assert_eq!(&out[payload_at..payload_at + BLOCK], fake.as_bytes(), "file payload after PAX x + GNU L must not be touched");
+        let got = entries(&bytes).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0, long);
+        assert_eq!(got[0].2, fake.as_bytes());
+        assert_eq!(got[1].0, "after");
+
+        // 2. PAX `x` (size=512) followed by PAX global `g` (size=0): tar-rs
+        //    yields `g` and drops `x`'s pax_extensions, so the next entry
+        //    ("zero", header size=0) has 0 bytes of data, and `real` right
+        //    after it is a header that must be mended.
+        let mut b = tar::Builder::new(Vec::new());
+        b.append_pax_extensions([("size", &b"512"[..])]).unwrap();
+        let mut bytes = b.into_inner().unwrap();
+        bytes.truncate(bytes.len() - 2 * BLOCK);
+        let mut g = header("pax_global", tar::EntryType::XGlobalHeader, 0);
+        g.set_cksum();
+        bytes.extend_from_slice(g.as_bytes());
+        bytes.extend_from_slice(header("zero", tar::EntryType::Regular, 0).as_bytes());
+        bytes.extend_from_slice(real.as_bytes());
+        bytes.extend_from_slice(&[0u8; 2 * BLOCK]);
+
+        let got = entries(&bytes).unwrap();
+        assert_eq!(got.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["pax_global", "zero", "after"]);
+
+        // 3. PAX `x` whose unpadded size is 11 ("11 foo=bar\n"), with
+        //    "12 size=512\n" hidden in the 512-byte block padding after byte 11:
+        //    tar-rs reads only 11 bytes of `x`, so "zero" has size 0 and `real`
+        //    right after it is a header that must be mended.
+        let mut x = tar::Header::new_ustar();
+        x.set_entry_type(tar::EntryType::XHeader);
+        x.set_size(11);
+        x.set_cksum();
+        let mut xblock = [0u8; BLOCK];
+        xblock[..23].copy_from_slice(b"11 foo=bar\n12 size=512\n");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(x.as_bytes());
+        bytes.extend_from_slice(&xblock);
+        bytes.extend_from_slice(header("zero", tar::EntryType::Regular, 0).as_bytes());
+        bytes.extend_from_slice(real.as_bytes());
+        bytes.extend_from_slice(&[0u8; 2 * BLOCK]);
+
+        let got = entries(&bytes).unwrap();
+        assert_eq!(got.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["zero", "after"]);
+    }
+
+    #[test]
+    fn base256_size_and_symlink_with_nonzero_size_keep_payload_untouched() {
+        let mut fake = header("fake", tar::EntryType::Directory, 0);
+        blank(&mut fake);
+        let mut real = header("after", tar::EntryType::Directory, 0);
+        blank(&mut real);
+
+        // 1. Regular file with GNU base-256 size = 512 holding `fake` as data.
+        let mut h256 = header("big", tar::EntryType::Regular, 0);
+        h256.as_mut_bytes()[124..136].copy_from_slice(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]);
+        h256.set_cksum();
+
+        // 2. Symlink (`2`) with non-zero size = 512: tar-rs advances `self.next`
+        //    past the 512-byte data block (`fake`), so GoNumbers must treat it
+        //    as data and not mutate it, then mend `real` after it.
+        let mut sym = header("sym", tar::EntryType::Symlink, 512);
+        sym.set_link_name("target").unwrap();
+        sym.set_cksum();
+
+        // 3. Character device (`3`) with empty mode, uid, gid, size, mtime,
+        //    devmajor and devminor.
+        let mut chr = header("null", tar::EntryType::Char, 0);
+        {
+            let b = chr.as_mut_bytes();
+            b[100..148].fill(0);
+            b[329..345].fill(0);
+            let sum = format!("{:06o}\0 ", checksum(b));
+            b[148..156].copy_from_slice(sum.as_bytes());
+        }
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(h256.as_bytes());
+        let p1 = bytes.len();
+        bytes.extend_from_slice(fake.as_bytes());
+        bytes.extend_from_slice(sym.as_bytes());
+        let p2 = bytes.len();
+        bytes.extend_from_slice(fake.as_bytes());
+        bytes.extend_from_slice(chr.as_bytes());
+        bytes.extend_from_slice(real.as_bytes());
+        bytes.extend_from_slice(&[0u8; 2 * BLOCK]);
+
+        let mut out = Vec::new();
+        GoNumbers::new(&bytes[..]).read_to_end(&mut out).unwrap();
+        assert_eq!(&out[p1..p1 + BLOCK], fake.as_bytes(), "base-256 file payload must not be mutated");
+        assert_eq!(&out[p2..p2 + BLOCK], fake.as_bytes(), "symlink skipped data block must not be mutated");
+
+        let mut a = tar::Archive::new(GoNumbers::new(&bytes[..]));
+        let mut names = Vec::new();
+        for e in a.entries().unwrap() {
+            let e = e.unwrap();
+            if e.header().entry_type().is_character_special() {
+                assert_eq!(e.header().device_major().unwrap(), Some(0));
+                assert_eq!(e.header().device_minor().unwrap(), Some(0));
+            }
+            names.push(e.path().unwrap().to_string_lossy().into_owned());
+        }
+        assert_eq!(names, ["big", "sym", "null", "after"]);
+    }
+
+    #[test]
+    fn gnu_sparse_extended_headers_and_data_stay_in_sync() {
+        let mut fake = header("fake", tar::EntryType::Directory, 0);
+        blank(&mut fake);
+        let mut real = header("after", tar::EntryType::Directory, 0);
+        blank(&mut real);
+
+        // GNU sparse header ('S') with isextended = 1 (offset 482), two
+        // GnuExtSparseHeader blocks (first with offset 504 = 1, second with 0),
+        // and 1 block (512 bytes) of sparse data holding `fake`.
+        let mut sp = tar::Header::new_gnu();
+        sp.set_path("sparse.bin").unwrap();
+        sp.set_entry_type(tar::EntryType::GNUSparse);
+        sp.set_mode(0o644);
+        sp.set_uid(0);
+        sp.set_gid(0);
+        sp.set_mtime(1);
+        sp.set_size(512);
+        {
+            let gnu = sp.as_gnu_mut().unwrap();
+            gnu.sparse[0].set_offset(0);
+            gnu.sparse[0].set_length(512);
+            gnu.set_is_extended(true);
+            gnu.set_real_size(512);
+        }
+        sp.set_cksum();
+
+        let mut ext1 = [0u8; BLOCK];
+        ext1[504] = 1;
+        let ext2 = [0u8; BLOCK];
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(sp.as_bytes());
+        bytes.extend_from_slice(&ext1);
+        bytes.extend_from_slice(&ext2);
+        let payload_at = bytes.len();
+        bytes.extend_from_slice(fake.as_bytes());
+        bytes.extend_from_slice(real.as_bytes());
+        bytes.extend_from_slice(&[0u8; 2 * BLOCK]);
+
+        let mut out = Vec::new();
+        GoNumbers::new(&bytes[..]).read_to_end(&mut out).unwrap();
+        assert_eq!(&out[payload_at..payload_at + BLOCK], fake.as_bytes(), "sparse file payload must not be mutated");
+
+        let got = entries(&bytes).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0, "sparse.bin");
+        assert_eq!(got[0].2, fake.as_bytes());
+        assert_eq!(got[1].0, "after");
     }
 }

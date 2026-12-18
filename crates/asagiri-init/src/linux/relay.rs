@@ -416,9 +416,12 @@ pub const HOST_VSOCK_PORT: u32 = 1026;
 
 /// Accepts one redirected connection, finds the port the container meant,
 /// dials the Mac and returns a relay between the two. Only connections that
-/// were redirected from `host_addr` are relayed: one made to the listener
-/// directly (from the LAN, on a Linux host) would reach the host's loopback.
-pub fn accept_host_bound(listener: &OwnedFd, host_addr: [u8; 4]) -> Option<Relay> {
+/// were redirected from `host_addr`, or from 127.0.0.1 on another port (a
+/// port published on the Mac's loopback, which only the VM's own output
+/// chain redirects), are relayed: one made to the listener directly (from
+/// the LAN, or from a `--network host` container dialling `127.0.0.1:relay_port`)
+/// would reach the host's loopback.
+pub fn accept_host_bound(listener: &OwnedFd, host_addr: [u8; 4], relay_port: u16) -> Option<Relay> {
     // SAFETY: accept4 on a listening socket we own; the fd is owned immediately.
     let fd = unsafe { libc::accept4(listener.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) };
     if fd < 0 {
@@ -434,10 +437,11 @@ pub fn accept_host_bound(listener: &OwnedFd, host_addr: [u8; 4]) -> Option<Relay
         if libc::getsockopt(client.as_raw_fd(), libc::SOL_IP, SO_ORIGINAL_DST, (&mut dst as *mut libc::sockaddr_in).cast(), &mut len) != 0 {
             return Some(Relay::dead_one(client));
         }
-        if dst.sin_addr.s_addr != u32::from_ne_bytes(host_addr) {
+        let dst_port = u16::from_be(dst.sin_port);
+        if !redirected_from(dst.sin_addr.s_addr.to_ne_bytes(), dst_port, host_addr, relay_port) {
             return Some(Relay::dead_one(client));
         }
-        u16::from_be(dst.sin_port)
+        dst_port
     };
     let Ok(host) = dial_host(HOST_VSOCK_PORT) else { return Some(Relay::dead_one(client)) };
     // The Mac connects to its own loopback: services bound to 127.0.0.1 work.
@@ -463,6 +467,15 @@ pub fn accept_host_bound(listener: &OwnedFd, host_addr: [u8; 4]) -> Option<Relay
     })
 }
 
+/// Whether a host-bound connection's original destination is one the
+/// redirect rules send to the relay: the host's reserved address, or the
+/// VM's loopback on another port (published ports only, see
+/// `loopback_published_rule`; `relay_port` itself on 127.0.0.1 is
+/// indistinguishable from a direct, non-redirected connection).
+fn redirected_from(dst: [u8; 4], dst_port: u16, host_addr: [u8; 4], relay_port: u16) -> bool {
+    dst == host_addr || (dst == super::netlink::LOOPBACK && dst_port != relay_port)
+}
+
 fn dial_host(port: u32) -> io::Result<OwnedFd> {
     super::transport::dial(port)
 }
@@ -477,6 +490,15 @@ impl Relay {
 /// SSH agent forwarding: containers that mount this socket reach the Mac's
 /// SSH agent. Each connection is relayed over vsock; keys never leave the Mac.
 pub const SSH_AGENT_SOCK: &str = "/run/host-services/ssh-auth.sock";
+/// The same socket on a Linux host: under Asagiri's own runtime directory, not
+/// the host's /run/host-services, which Docker Desktop for Linux also uses
+/// for its docker.proxy.sock. Creating that directory root 0700 stopped
+/// Docker Desktop from starting (Kiri #420), so on a host process the agent
+/// never creates or chmods it. The engine names `SSH_AGENT_SOCK` in the
+/// mount line on every host; this upstream name is accepted beside it, never
+/// instead of it. Both map to where the agent listens, its private runtime
+/// directory on a Linux host (`ssh_agent_path`).
+pub const HOST_SSH_AGENT_SOCK: &str = "/run/asagiri/host-services/ssh-auth.sock";
 pub const SSH_VSOCK_PORT: u32 = 1027;
 
 /// Host-process sockets live in the current agent's private runtime directory.
@@ -488,16 +510,83 @@ pub fn listen_ssh_agent() -> io::Result<OwnedFd> {
     let host_dir = super::transport::host_dir().map(PathBuf::as_path);
     let path = ssh_agent_path(host_dir);
     if host_dir.is_none() {
-        let dir = path.parent().expect("the guest socket has a parent");
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        let _ = std::fs::remove_file(&path);
+        let path = path.to_str().expect("the guest socket path is UTF-8");
+        return listen_ssh_agent_at(path);
     }
+    // On a Linux host the socket lives in the agent's own private runtime
+    // directory, which the engine made for it: never created or chmodded here.
     let sock = UnixListener::bind(&path)?;
     sock.set_nonblocking(true)?;
     // Any user in a container explicitly given the mount may use it.
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777))?;
     Ok(sock.into())
+}
+
+fn listen_ssh_agent_at(sock_path: &str) -> io::Result<OwnedFd> {
+    use std::os::unix::fs::DirBuilderExt;
+    let (dir, sock_name) = match sock_path.rsplit_once('/') {
+        Some((d, name)) if !name.is_empty() => (if d.is_empty() { "/" } else { d }, name),
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid socket path: {sock_path}"))),
+    };
+    if let Some((parent, _)) = dir.rsplit_once('/')
+        && !parent.is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    // SAFETY: plain unix socket setup against a directory fd opened with O_NOFOLLOW; fds are owned immediately.
+    unsafe {
+        // The socket below is 0777 for any user in a container. This
+        // directory is the agent's own (the VM's /run/host-services; on a
+        // Linux host the agent's private runtime directory is used instead,
+        // see `listen_ssh_agent`), so only root, which bind-mounts the socket
+        // into containers, may reach it by path.
+        // Opened with O_DIRECTORY | O_NOFOLLOW before unlinking or binding so
+        // a symlink there is refused without touching its target.
+        let dir_c = std::ffi::CString::new(dir).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in directory path"))?;
+        let sock_c = std::ffi::CString::new(sock_name).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in socket name"))?;
+        let dfd = sys::check(
+            libc::open(dir_c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) as _,
+            &format!("open {dir}"),
+        )?;
+        let dfd = OwnedFd::from_raw_fd(dfd as RawFd);
+        if libc::geteuid() == 0 {
+            sys::check(libc::fchown(dfd.as_raw_fd(), 0, 0) as _, &format!("chown {dir}"))?;
+        }
+        sys::check(libc::fchmod(dfd.as_raw_fd(), 0o700) as _, &format!("chmod {dir}"))?;
+        if libc::unlinkat(dfd.as_raw_fd(), sock_c.as_ptr(), 0) != 0 {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ENOENT) {
+                return Err(e);
+            }
+        }
+        let mut a: libc::sockaddr_un = std::mem::zeroed();
+        a.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        if sock_path.len() >= a.sun_path.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("socket path too long: {sock_path}")));
+        }
+        let proc_dir = format!("/proc/self/fd/{}", dfd.as_raw_fd());
+        let proc_sock = format!("{proc_dir}/{sock_name}");
+        let bind_path = if proc_sock.len() < a.sun_path.len() && std::path::Path::new(&proc_dir).exists() {
+            proc_sock.as_str()
+        } else {
+            sock_path
+        };
+        for (d, s) in a.sun_path.iter_mut().zip(bind_path.bytes()) {
+            *d = s as libc::c_char;
+        }
+        let fd = sys::check(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) as _, "socket")?;
+        let sock = OwnedFd::from_raw_fd(fd as RawFd);
+        sys::check(libc::bind(sock.as_raw_fd(), (&a as *const libc::sockaddr_un).cast(), std::mem::size_of::<libc::sockaddr_un>() as u32) as _, "bind")?;
+        // Any user in a container may use it, as with Docker Desktop.
+        sys::check(libc::fchmodat(dfd.as_raw_fd(), sock_c.as_ptr(), 0o777, 0) as _, &format!("chmod {sock_path}"))?;
+        sys::check(libc::listen(sock.as_raw_fd(), 64) as _, "listen")?;
+        Ok(sock)
+    }
 }
 
 pub fn accept_ssh_agent(listener: &OwnedFd) -> Option<Relay> {
@@ -563,6 +652,23 @@ pub fn accept_engine(listener: &OwnedFd) -> Option<Relay> {
 mod tests {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+    /// The host relay takes connections redirected from the host's address
+    /// and from the VM's loopback on another port (published ports), never
+    /// direct connections to the relay's own port or other addresses.
+    #[test]
+    fn the_host_relay_takes_the_host_address_and_loopback() {
+        let host = [198, 19, 248, 254];
+        let relay = 1026;
+        assert!(super::redirected_from(host, 8080, host, relay));
+        assert!(super::redirected_from(host, relay, host, relay));
+        assert!(super::redirected_from([127, 0, 0, 1], 5999, host, relay));
+        assert!(!super::redirected_from([127, 0, 0, 1], relay, host, relay), "direct loopback connection to the relay");
+        for other in [[192, 168, 64, 2], [172, 17, 0, 1], [127, 0, 0, 2], [0, 0, 0, 0]] {
+            assert!(!super::redirected_from(other, 5999, host, relay), "{other:?}");
+            assert!(!super::redirected_from(other, relay, host, relay), "{other:?}");
+        }
+    }
+
     #[test]
     fn buildkit_relay_pins_a_socket_and_refuses_files_and_symlinks() {
         use std::io::{Read, Write};
@@ -605,5 +711,53 @@ mod tests {
         // No room for a frame: not read, and not taken for EOF.
         let full = buf.len() + 4;
         assert_eq!(super::read_frame_into(r.as_raw_fd(), &mut buf, full).unwrap(), 1);
+    }
+
+    #[test]
+    fn ssh_agent_socket_stays_out_of_the_host_run_host_services() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        // In the VM the socket is the VM's own /run/host-services; on a Linux
+        // host it moves into the agent's private runtime directory, so Docker
+        // Desktop for Linux keeps its docker.proxy.sock there (#420).
+        assert_eq!(super::ssh_agent_path(None), std::path::Path::new("/run/host-services/ssh-auth.sock"));
+        let agent_dir = std::path::Path::new("/run/asagiri/agent");
+        assert_eq!(super::ssh_agent_path(Some(agent_dir)), agent_dir.join("ssh-auth.sock"));
+
+        let root = std::path::PathBuf::from(format!("/tmp/asagiri-ssh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sock = root.join("asagiri/host-services/ssh-auth.sock");
+        let sock_str = sock.to_str().unwrap();
+        let listener = super::listen_ssh_agent_at(sock_str).unwrap();
+        assert!(!root.join("host-services").exists(), "sibling host-services must not be created");
+        let dir_mode = std::fs::metadata(root.join("asagiri/host-services")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "parent directory must be 0700 so unprivileged host users cannot traverse it");
+        let meta = std::fs::symlink_metadata(&sock).unwrap();
+        assert!(meta.file_type().is_socket());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o777);
+        drop(listener);
+
+        // An existing broader directory is tightened to 0700 and a stale socket is replaced.
+        std::fs::set_permissions(root.join("asagiri/host-services"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let listener = super::listen_ssh_agent_at(sock_str).unwrap();
+        let dir_mode = std::fs::metadata(root.join("asagiri/host-services")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        drop(listener);
+
+        // A symlink at the host-services directory is refused without chmodding
+        // its target or unlinking an existing file inside it.
+        std::fs::remove_dir_all(root.join("asagiri/host-services")).unwrap();
+        let victim = root.join("victim");
+        std::fs::create_dir(&victim).unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let canary = victim.join("ssh-auth.sock");
+        std::fs::write(&canary, b"keep").unwrap();
+        std::os::unix::fs::symlink(&victim, root.join("asagiri/host-services")).unwrap();
+        assert!(super::listen_ssh_agent_at(sock_str).is_err());
+        assert_eq!(std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read(&canary).unwrap(), b"keep", "symlink target contents must not be unlinked");
+
+        let long = format!("{}/{}", root.display(), "a".repeat(120));
+        assert_eq!(super::listen_ssh_agent_at(&long).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

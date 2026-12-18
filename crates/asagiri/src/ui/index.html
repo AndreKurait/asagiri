@@ -917,8 +917,8 @@ tr[data-rowopen] .sel, .sel { cursor: text; -webkit-user-select: text; user-sele
 .ctx-prog i { display: block; height: 100%; background: var(--blue); transition: width .4s; }
 #ctxcard .row-end { display: flex; justify-content: space-between; gap: 8px; }
 #ctxcard .x { position: absolute; top: 10px; inset-inline-end: 10px; border: 0; background: none; color: var(--faint); cursor: pointer; }
-/* The update card: bottom right, above the status bar. */
-.updcard { position: fixed; inset-inline-end: 16px; bottom: 36px; width: min(352px, calc(100% - 32px)); box-sizing: border-box; padding: 16px; display: grid; gap: 14px; z-index: 6;
+/* The update card: bottom right, above the status bar; in a narrow window no wider than the window, its buttons wrap. */
+.updcard { position: fixed; inset-inline-end: 16px; bottom: 36px; width: min(352px, calc(100vw - 32px)); box-sizing: border-box; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; z-index: 6;
            background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 36px rgba(0, 0, 0, .45); }
 .updcard .head { display: flex; gap: 12px; align-items: flex-start; }
 .updcard .ic { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--blue-light); background: color-mix(in srgb, var(--blue) 18%, transparent); }
@@ -3639,9 +3639,10 @@ function runCommand(cmd) {
 
 function finishExec(e) {
   const out = termEl.querySelector("#term-out");
-  const block = out.querySelector("[data-pending]");
+  // The reply names the command it ran, so it finds its own block.
+  const block = [...out.querySelectorAll("[data-pending]")].find((b) => b.dataset.pending === e.cmd);
   const probe = e.cmd === ui.detail.term.probed;
-  if (probe ? ui.detail.term.history.length !== 0 : !block || block.dataset.pending !== e.cmd) return;
+  if (probe ? ui.detail.term.history.length !== 0 : !block) return;
   // Split off what the shell reported (user, host, directory) and keep it for the prompt.
   let output = e.output.replace(/\r\n/g, "\n");
   const at = output.lastIndexOf(PS1_MARK);
@@ -3725,7 +3726,9 @@ function renderDetail() {
   const content = $("content");
   let body = $("dbody");
   const keepTerminal = d.tab === "terminal" && running && body?.parentNode === content && termEl.parentNode === body;
-  if (keepTerminal) {
+  // The same container's Logs tab, already drawn: its bar stays, so Find in logs keeps its focus and caret.
+  const keepLogs = d.tab === "logs" && body?.parentNode === content && body.dataset.logs === c.Id && logEl.parentNode === body;
+  if (keepTerminal || keepLogs) {
     // Replacing the detail body disconnects the prompt and drops its focus.
     while (content.firstChild !== body) content.firstChild.remove();
     body.insertAdjacentHTML("beforebegin", heading);
@@ -3739,7 +3742,9 @@ function renderDetail() {
     body.innerHTML = overview(c, d.info);
     if (running) { body.prepend(statsEl); if (!statsEl.childElementCount) drawStats(); }
   }
+  else if (d.tab === "logs" && keepLogs) logCount();
   else if (d.tab === "logs") {
+    body.dataset.logs = c.Id;
     const levels = [["", tr("All levels")], ["error", tr("Error")], ["warn", tr("Warn")], ["info", tr("Info")], ["debug", tr("Debug")]];
     body.innerHTML = `<div class="logbar"><input class="field" id="log-filter" placeholder="${tr("Find in logs")}" spellcheck="false" value="${esc(d.logFilter)}">
       <select id="log-level" aria-label="${tr("Level")}">${levels.map(([v, l]) => `<option value="${v}"${d.logLevel === v ? " selected" : ""}>${l}</option>`).join("")}</select>
@@ -5096,6 +5101,8 @@ function sortBy(items, view, keys) {
   });
 }
 const match = (...fields) => !ui.filter || fields.some((f) => String(f || "").toLowerCase().includes(ui.filter.toLowerCase()));
+const matchContainer = (c) => match(c.Names[0], c.Image) ||
+  (c.Ports || []).some((p) => match(p.PublicPort, p.PrivatePort));
 // The tab is said too, when it narrows the list as well.
 function noMatch() {
   const tab = LISTS[ui.view]?.tabs?.find(([k]) => k === tabOf(ui.view))?.[1];
@@ -8495,7 +8502,9 @@ window.asagiri = {
       case "share": case "shares": case "shareaccount": case "sharelogin": case "shareusage": case "sharetunnels": case "sharetraffic": shEvent(e); break;
       case "builds": {
         const b = ui.bl;
-        b.items = e.builds || b.items || []; b.error = e.error || "";
+        // Two builders can share one BuildKit (asagiri and asagiri-build): its builds come once per builder, and are one build.
+        const seen = new Set();
+        b.items = (e.builds || b.items || []).filter((x) => !seen.has(x.id) && seen.add(x.id)); b.error = e.error || "";
         const sel = b.sel && b.items.find((x) => x.id === b.sel.id);
         if (!sel && b.items.length) pickBuild(b.items[0]);
         else if (sel && (sel.status === "Running" || sel.status !== b.sel.status)) { b.sel = sel; send("build", { name: sel.builder, id: sel.id }); }
@@ -10627,8 +10636,7 @@ const BUILTIN_NETS = new Set(["bridge", "host", "none"]);
 const LISTS = {
   containers: {
     // The containers of no Compose project: a project's are in Compose, where its file says what runs.
-    all: () => ui.containers.filter((c) => !c.Labels?.["com.docker.compose.project"]), key: (c) => c.Id, name: cname, hit: (c) => match(c.Names[0], c.Image,
-      ...(c.Ports || []).flatMap((p) => [p.PublicPort, p.PrivatePort])), noun: "containers",
+    all: () => ui.containers.filter((c) => !c.Labels?.["com.docker.compose.project"]), key: (c) => c.Id, name: cname, hit: matchContainer, noun: "containers",
     state: ctrState,
     tabs: [["running", "Running", "moss"], ["stopped", "Stopped", ""], ["failed", "Failed", "red", true]],
     junk: { state: "failed", label: (n) => tr("Clear {n} failed", { n }), what: "failed containers",
@@ -10672,7 +10680,7 @@ const LISTS = {
   services: { all: () => k8s.services, key: (s) => `${s.ns}/${s.name}`, name: (s) => s.name, hit: (s) => match(s.name, s.ns, s.type), noun: "services" },
   // Compose: its projects' containers, as Containers has them, with no boxes (no Delete: the file says what runs).
   compose: {
-    all: () => ui.containers.filter(cmpOf), key: (c) => c.Id, name: cname, hit: (c) => match(c.Names[0], c.Image, cmpOf(c)), noun: "containers",
+    all: () => ui.containers.filter(cmpOf), key: (c) => c.Id, name: cname, hit: (c) => matchContainer(c) || match(cmpOf(c)), noun: "containers",
     state: ctrState, tabs: [["running", "Running", "moss"], ["stopped", "Stopped", ""], ["failed", "Failed", "red", true]],
     shown: (c) => !ui.collapsed.has(cmpOf(c)),
     // Open project first; one opened from its file and never started is only taken off the list.

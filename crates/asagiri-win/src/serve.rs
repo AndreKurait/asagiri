@@ -1,12 +1,12 @@
 //! Accepts docker clients on the pipe and carries them over the bridge.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,8 @@ const EOF: u8 = 3;
 const CLOSE: u8 = 4;
 /// Credit back: how many bytes of this connection the ACK's sender has
 /// handed on (u32 BE). For connection 0, the bridge's hello: it does flow
-/// control (crates/asagiri/src/bridge.rs says how).
+/// control (crates/asagiri/src/bridge.rs says how), and with 1 as its data it
+/// answers PING.
 const ACK: u8 = 5;
 /// From the bridge, on connection 0: a line of what it did to reach the
 /// engine (started it, and how that went), for this side's log.
@@ -123,7 +124,7 @@ fn refuse(pipe: &Pipe, head: bool, message: &str) -> bool {
     }
     pipe.flush();
     let _ = pipe.write(&[]);
-    true
+    !pipe.is_aborted()
 }
 
 /// `refuse`, for a client whose request has not been read: read first, as
@@ -244,14 +245,770 @@ fn docker_engine(hub: &Arc<Hub>) {
             }
         };
         say(format!("serving {DOCKER_ENGINE} as well (no other engine has it)"));
-        serve_while_free(DOCKER_ENGINE, first, other_engine, |pipe| {
+        let mut new = NewEngines::default();
+        serve_while_free(DOCKER_ENGINE, first, move || Ok(new.find()), |pipe| {
             let hub = hub.clone();
-            thread::spawn(move || {
-                serve_shared(&hub, pipe.clone());
-                pipe.flush();
-            });
+            thread::spawn(move || serve_shared(&hub, pipe));
         });
     }
+}
+
+/// How often Asagiri looks for another engine while it serves docker_engine.
+/// Docker Desktop's backend creates the pipe about 0.4 s after Docker
+/// Desktop starts, and gives up if an instance of Asagiri's is open then.
+const ENGINE_CHECK: Duration = Duration::from_millis(100);
+/// How many fast ticks between PID-reuse scans (200 ms, within Docker
+/// Desktop's ~0.4 s pipe-creation window).
+const REUSE_CHECK_EVERY: u8 = 2;
+/// How many fast ticks between periodic full snapshots.
+const FULL_SNAPSHOT_EVERY: u8 = 50;
+const INITIAL_PIDS: usize = 4096;
+const MAX_PIDS: usize = 65536;
+const SYSTEM_SID: &str = "S-1-5-18";
+const ADMINS_SID: &str = "S-1-5-32-544";
+const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x0000_2000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Created {
+    At(u64),
+    Denied,
+    Gone,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProcessInfo {
+    /// Opened and inspected: an optional trusted engine under Program Files
+    /// along with the process creation time when readable.
+    Known { engine: Option<&'static str>, created: Option<u64> },
+    /// Access denied: owner must be verified for this PID via SCM or WTS.
+    Denied,
+    /// Exited or a minimal kernel process with no executable path.
+    Gone,
+}
+
+/// Process inspection callbacks, allowing `NewEngines` to be tested directly.
+trait EngineProbe {
+    fn list_pids(&mut self, buf: &mut [u32]) -> Option<usize>;
+    fn inspect(&mut self, pid: u32) -> ProcessInfo;
+    fn created(&mut self, pid: u32) -> Created;
+    fn check_denied(&mut self, pids: &[u32]) -> Option<&'static str>;
+    fn check_services(&mut self) -> Option<&'static str>;
+    fn snapshot(&mut self) -> Option<&'static str>;
+}
+
+#[derive(Default)]
+struct WinProbe {
+    seen_services: HashSet<(u32, String)>,
+}
+
+impl EngineProbe for WinProbe {
+    fn list_pids(&mut self, buf: &mut [u32]) -> Option<usize> {
+        k32_enum_pids(buf)
+    }
+
+    fn inspect(&mut self, pid: u32) -> ProcessInfo {
+        inspect_process(pid)
+    }
+
+    fn created(&mut self, pid: u32) -> Created {
+        process_created(pid)
+    }
+
+    fn check_denied(&mut self, pids: &[u32]) -> Option<&'static str> {
+        check_denied_pids(pids)
+    }
+
+    fn check_services(&mut self) -> Option<&'static str> {
+        service_engine_for_pids(None, Some(&mut self.seen_services))
+    }
+
+    fn snapshot(&mut self) -> Option<&'static str> {
+        // A snapshot that fails finds nothing here: the watcher keeps
+        // serving, as it does when its check fails.
+        other_engine().ok().flatten()
+    }
+}
+
+/// Lists running PIDs into `pids`, growing the buffer up to `MAX_PIDS` when
+/// full before returning `None` so callers can fall back cleanly.
+fn enum_pids_with(pids: &mut Vec<u32>, mut list: impl FnMut(&mut [u32]) -> Option<usize>) -> Option<usize> {
+    if pids.len() < INITIAL_PIDS {
+        pids.resize(INITIAL_PIDS, 0);
+    }
+    loop {
+        let count = list(pids)?;
+        if count < pids.len() {
+            return Some(count);
+        }
+        if pids.len() >= MAX_PIDS {
+            return None;
+        }
+        let next = (pids.len() * 2).min(MAX_PIDS);
+        pids.resize(next, 0);
+    }
+}
+
+fn k32_enum_pids(buf: &mut [u32]) -> Option<usize> {
+    use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
+    let mut bytes = 0u32;
+    let cap_bytes = std::mem::size_of_val(buf) as u32;
+    // SAFETY: `buf` holds `buf.len()` u32s (`cap_bytes` bytes).
+    let listed = unsafe { K32EnumProcesses(buf.as_mut_ptr(), cap_bytes, &mut bytes) } != 0;
+    listed.then_some(bytes as usize / std::mem::size_of::<u32>())
+}
+
+/// Finds another engine among the processes started since it last looked.
+/// Listing PIDs takes about 0.06 ms, so the watcher runs every 100 ms and
+/// inspects only new PIDs (and checks creation times every 200 ms for PID
+/// reuse). Only processes under Program Files owned by this user, SYSTEM, or
+/// Administrators at medium integrity or above count; unreadable PIDs are
+/// verified per PID as SYSTEM services or Session 0 SYSTEM processes via SCM
+/// and WTS.
+#[derive(Default)]
+struct NewEngines {
+    started: bool,
+    reuse_ticks: u8,
+    full_ticks: u8,
+    pids: Vec<u32>,
+    seen: HashMap<u32, Option<u64>>,
+    next: HashMap<u32, Option<u64>>,
+    probe: WinProbe,
+}
+
+impl NewEngines {
+    fn find(&mut self) -> Option<&'static str> {
+        let mut probe = std::mem::take(&mut self.probe);
+        let found = self.find_with(&mut probe);
+        self.probe = probe;
+        found
+    }
+
+    fn find_with(&mut self, probe: &mut impl EngineProbe) -> Option<&'static str> {
+        let mut pids = std::mem::take(&mut self.pids);
+        let found = match enum_pids_with(&mut pids, |buf| probe.list_pids(buf)) {
+            Some(count) => self.scan(&pids[..count], probe),
+            None => probe.snapshot(),
+        };
+        self.pids = pids;
+        found
+    }
+
+    fn scan(&mut self, pids: &[u32], probe: &mut impl EngineProbe) -> Option<&'static str> {
+        if !self.started {
+            self.started = true;
+            self.seen.clear();
+            for &p in pids {
+                let created = match probe.created(p) {
+                    Created::At(t) => Some(t),
+                    Created::Denied | Created::Gone => None,
+                };
+                self.seen.insert(p, created);
+            }
+            // Snapshot taken after recording `seen`: a process started during
+            // the snapshot is caught either here or on the next tick.
+            return probe.snapshot();
+        }
+        self.reuse_ticks = (self.reuse_ticks + 1) % REUSE_CHECK_EVERY;
+        self.full_ticks = (self.full_ticks + 1) % FULL_SNAPSHOT_EVERY;
+        let check_reuse = self.reuse_ticks == 0;
+        self.next.clear();
+        let mut found = None;
+        let mut denied = Vec::new();
+        let mut had_unreadable = false;
+        for &p in pids {
+            if let Some(&prev_created) = self.seen.get(&p) {
+                if !check_reuse || found.is_some() {
+                    self.next.insert(p, prev_created);
+                    continue;
+                }
+                match probe.created(p) {
+                    Created::At(t) if prev_created == Some(t) => {
+                        self.next.insert(p, Some(t));
+                    }
+                    Created::At(_) => match probe.inspect(p) {
+                        ProcessInfo::Known { engine, created } => {
+                            found = engine;
+                            self.next.insert(p, created);
+                        }
+                        ProcessInfo::Denied => {
+                            denied.push(p);
+                            self.next.insert(p, None);
+                        }
+                        ProcessInfo::Gone => {}
+                    },
+                    Created::Denied => {
+                        if prev_created.is_some() {
+                            denied.push(p);
+                        } else {
+                            had_unreadable = true;
+                        }
+                        self.next.insert(p, None);
+                    }
+                    Created::Gone => {}
+                }
+            } else if found.is_none() {
+                match probe.inspect(p) {
+                    ProcessInfo::Known { engine, created } => {
+                        found = engine;
+                        self.next.insert(p, created);
+                    }
+                    ProcessInfo::Denied => {
+                        denied.push(p);
+                        self.next.insert(p, None);
+                    }
+                    ProcessInfo::Gone => {}
+                }
+            } else {
+                self.next.insert(p, None);
+            }
+        }
+        std::mem::swap(&mut self.seen, &mut self.next);
+        if found.is_some() {
+            return found;
+        }
+        if !denied.is_empty()
+            && let Some(engine) = probe.check_denied(&denied)
+        {
+            return Some(engine);
+        }
+        if check_reuse && had_unreadable
+            && let Some(engine) = probe.check_services()
+        {
+            return Some(engine);
+        }
+        if self.full_ticks == 0 && had_unreadable {
+            return probe.snapshot();
+        }
+        None
+    }
+}
+
+/// Strips a `\\?\` extended-length prefix only when followed by a drive path.
+fn strip_win32_prefix(path: &str) -> &str {
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+            return rest;
+        }
+    }
+    path
+}
+
+/// Matches `path` only when it lies inside one of `roots` (Program Files) with
+/// no `..` components and its file name is in `OTHER_ENGINES`.
+fn engine_at_path(path: &str, roots: &[String]) -> Option<&'static str> {
+    let norm = strip_win32_prefix(path).replace('/', "\\");
+    if norm.split('\\').any(|c| c == "..") {
+        return None;
+    }
+    let norm_lower = norm.to_lowercase();
+    let under_root = roots.iter().any(|root| {
+        let r = strip_win32_prefix(root).replace('/', "\\");
+        let r = r.trim_end_matches('\\');
+        if r.is_empty() {
+            return false;
+        }
+        let mut prefix = r.to_lowercase();
+        prefix.push('\\');
+        norm_lower.starts_with(&prefix)
+    });
+    if !under_root {
+        return None;
+    }
+    let file = norm.rsplit('\\').next()?;
+    engine_named(file)
+}
+
+/// Extracts the executable path from a Windows service's `lpBinaryPathName`.
+fn service_binary_path(cmd: &str) -> Option<&str> {
+    let s = cmd.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let path = &rest[..end];
+        return (!path.is_empty()).then_some(path);
+    }
+    let lower = s.to_ascii_lowercase();
+    let mut offset = 0;
+    while let Some(rel) = lower[offset..].find(".exe") {
+        let end = offset + rel + 4;
+        if end == s.len() || s.as_bytes()[end].is_ascii_whitespace() {
+            return Some(&s[..end]);
+        }
+        offset = end;
+    }
+    let end = s.find(char::is_whitespace).unwrap_or(s.len());
+    (!s[..end].is_empty()).then_some(&s[..end])
+}
+
+/// Whether a service's configured start account is LocalSystem (`SYSTEM`).
+fn is_system_service_account(account: &str) -> bool {
+    let a = account.trim();
+    a.eq_ignore_ascii_case("LocalSystem")
+        || a.eq_ignore_ascii_case(r".\LocalSystem")
+        || a.eq_ignore_ascii_case(r"NT AUTHORITY\LocalSystem")
+        || a.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
+}
+
+/// Whether an opened process token belongs to this user, SYSTEM, or elevated
+/// Administrators at Medium integrity or above.
+fn is_trusted_token(user_sid: &str, owner_sid: Option<&str>, integrity_rid: u32, current_user_sid: Option<&str>) -> bool {
+    if integrity_rid < SECURITY_MANDATORY_MEDIUM_RID {
+        return false;
+    }
+    if current_user_sid.is_some_and(|me| user_sid.eq_ignore_ascii_case(me)) {
+        return true;
+    }
+    user_sid.eq_ignore_ascii_case(SYSTEM_SID) || owner_sid.is_some_and(|o| o.eq_ignore_ascii_case(ADMINS_SID))
+}
+
+/// Whether a WTS entry's owner SID and session belong to SYSTEM in Session 0.
+fn is_trusted_wts_owner(user_sid: &str, session_id: u32) -> bool {
+    user_sid.eq_ignore_ascii_case(SYSTEM_SID) && session_id == 0
+}
+
+/// Reads a NUL-terminated UTF-16 string pointer, returning None when null.
+///
+/// # Safety
+/// `ptr` must be null or point to a valid NUL-terminated UTF-16 string.
+unsafe fn wide_to_string(ptr: *const u16) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: caller guarantees `ptr` points to a NUL-terminated UTF-16 string.
+    unsafe {
+        let mut n = 0usize;
+        while *ptr.add(n) != 0 {
+            n += 1;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, n)))
+    }
+}
+
+/// Trusted Program Files install directories from the Windows shell API.
+fn program_files_dirs() -> &'static [String] {
+    static DIRS: OnceLock<Vec<String>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath};
+        let mut dirs = Vec::new();
+        for id in [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86] {
+            let mut ptr: windows_sys::core::PWSTR = std::ptr::null_mut();
+            // SAFETY: known folder GUIDs; `ptr` is freed with `CoTaskMemFree`.
+            let hr = unsafe { SHGetKnownFolderPath(id, 0, 0, &mut ptr) };
+            if hr == 0 && !ptr.is_null() {
+                // SAFETY: `SHGetKnownFolderPath` returned a NUL-terminated path.
+                if let Some(s) = unsafe { wide_to_string(ptr) }
+                    && !s.is_empty()
+                    && !dirs.iter().any(|d: &String| d.eq_ignore_ascii_case(&s))
+                {
+                    dirs.push(s);
+                }
+                // SAFETY: allocated by `SHGetKnownFolderPath`.
+                unsafe { CoTaskMemFree(ptr.cast()) };
+            }
+        }
+        dirs
+    })
+}
+
+fn current_user_sid_cached() -> Option<&'static str> {
+    static SID: OnceLock<Option<String>> = OnceLock::new();
+    SID.get_or_init(crate::pipe::current_user_sid).as_deref()
+}
+
+/// Reads the creation time of an already-opened process handle as a 64-bit
+/// FILETIME.
+///
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
+unsafe fn handle_created_at(h: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let mut creation = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut exit = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut kernel = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut user = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: caller guarantees `h` is a valid process handle.
+    if unsafe { GetProcessTimes(h, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return None;
+    }
+    Some(((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64))
+}
+
+fn process_created(pid: u32) -> Created {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: opens, reads times from, and closes `h` in this function.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h == 0 {
+            return if GetLastError() == ERROR_ACCESS_DENIED { Created::Denied } else { Created::Gone };
+        }
+        let created = handle_created_at(h);
+        CloseHandle(h);
+        match created {
+            Some(t) => Created::At(t),
+            None => Created::Gone,
+        }
+    }
+}
+
+/// Reads the full Win32 executable path of `h`, growing the buffer for long paths.
+///
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
+unsafe fn handle_image_path(h: windows_sys::Win32::Foundation::HANDLE) -> Result<String, u32> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER};
+    use windows_sys::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+    let mut cap = 1024usize;
+    loop {
+        let mut buf = vec![0u16; cap];
+        let mut len = buf.len() as u32;
+        // SAFETY: `h` is valid; `buf` holds `len` UTF-16 code units.
+        if unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } != 0 {
+            let n = (len as usize).min(buf.len());
+            return Ok(String::from_utf16_lossy(&buf[..n]));
+        }
+        // SAFETY: reads this thread's last Win32 error.
+        let err = unsafe { GetLastError() };
+        if err == ERROR_INSUFFICIENT_BUFFER && cap < 32768 {
+            cap = (cap * 2).min(32768);
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+/// Queries a variable-sized `GetTokenInformation` structure into an aligned buffer.
+///
+/// # Safety
+/// `token` must be a valid token handle opened with `TOKEN_QUERY`.
+unsafe fn token_info(token: windows_sys::Win32::Foundation::HANDLE, class: i32) -> Option<Vec<usize>> {
+    use windows_sys::Win32::Security::GetTokenInformation;
+    let mut len = 0u32;
+    // SAFETY: size query with null output buffer.
+    unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut len) };
+    if len == 0 {
+        return None;
+    }
+    let words = (len as usize).div_ceil(std::mem::size_of::<usize>());
+    let mut buf = vec![0usize; words];
+    let cap = (words * std::mem::size_of::<usize>()) as u32;
+    // SAFETY: `buf` is usize-aligned and holds `cap >= len` bytes.
+    let ok = unsafe { GetTokenInformation(token, class, buf.as_mut_ptr().cast(), cap, &mut len) } != 0;
+    ok.then_some(buf)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenTrust {
+    Trusted,
+    Untrusted,
+    Denied,
+    Gone,
+}
+
+/// Verifies `h`'s token owner/user SID and integrity level.
+///
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
+unsafe fn check_process_token(h: windows_sys::Win32::Foundation::HANDLE) -> TokenTrust {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, TokenIntegrityLevel, TokenOwner, TokenUser, TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    // SAFETY: opens, queries, and closes `token` within this block.
+    unsafe {
+        let mut token: HANDLE = 0;
+        if OpenProcessToken(h, TOKEN_QUERY, &mut token) == 0 {
+            return if GetLastError() == ERROR_ACCESS_DENIED { TokenTrust::Denied } else { TokenTrust::Gone };
+        }
+        let user_buf = token_info(token, TokenUser);
+        let owner_buf = token_info(token, TokenOwner);
+        let il_buf = token_info(token, TokenIntegrityLevel);
+        CloseHandle(token);
+
+        let Some(user_buf) = user_buf else { return TokenTrust::Untrusted };
+        let user = &*(user_buf.as_ptr() as *const TOKEN_USER);
+        let Some(user_sid) = crate::pipe::sid_to_string(user.User.Sid) else { return TokenTrust::Untrusted };
+
+        let owner_sid = owner_buf.as_ref().and_then(|b| {
+            let owner = &*(b.as_ptr() as *const TOKEN_OWNER);
+            crate::pipe::sid_to_string(owner.Owner)
+        });
+
+        let Some(il_buf) = il_buf else { return TokenTrust::Untrusted };
+        let label = &*(il_buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        if label.Label.Sid.is_null() {
+            return TokenTrust::Untrusted;
+        }
+        let count_ptr = GetSidSubAuthorityCount(label.Label.Sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return TokenTrust::Untrusted;
+        }
+        let rid_ptr = GetSidSubAuthority(label.Label.Sid, (*count_ptr - 1) as u32);
+        if rid_ptr.is_null() {
+            return TokenTrust::Untrusted;
+        }
+        let rid = *rid_ptr;
+
+        if is_trusted_token(&user_sid, owner_sid.as_deref(), rid, current_user_sid_cached()) {
+            TokenTrust::Trusted
+        } else {
+            TokenTrust::Untrusted
+        }
+    }
+}
+
+/// Resolves the token check result for an opened Program Files engine process.
+/// When token access is denied, only a process verified as SYSTEM in Session 0
+/// matches; non-SYSTEM processes are treated as untrusted rather than routed to
+/// a filename-only fallback.
+fn resolve_engine_token(engine: &'static str, created: Option<u64>, trust: TokenTrust, is_system_session0: impl FnOnce() -> bool) -> ProcessInfo {
+    match trust {
+        TokenTrust::Trusted => ProcessInfo::Known { engine: Some(engine), created },
+        TokenTrust::Untrusted => ProcessInfo::Known { engine: None, created },
+        TokenTrust::Denied => ProcessInfo::Known { engine: is_system_session0().then_some(engine), created },
+        TokenTrust::Gone => ProcessInfo::Gone,
+    }
+}
+
+/// Inspects `pid`: checks Program Files path and, when the executable name
+/// matches `OTHER_ENGINES`, checks token owner and integrity level.
+fn inspect_process(pid: u32) -> ProcessInfo {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: handle opened, queried, and closed within this function.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h == 0 {
+            return if GetLastError() == ERROR_ACCESS_DENIED { ProcessInfo::Denied } else { ProcessInfo::Gone };
+        }
+        let created = handle_created_at(h);
+        let info = match handle_image_path(h) {
+            Ok(path) => match engine_at_path(&path, program_files_dirs()) {
+                Some(engine) => resolve_engine_token(engine, created, check_process_token(h), || {
+                    let targets = HashSet::from([pid]);
+                    service_engine_for_pids(Some(&targets), None).is_some() || is_wts_system_session0(pid)
+                }),
+                None => ProcessInfo::Known { engine: None, created },
+            },
+            Err(err) if err == ERROR_ACCESS_DENIED => ProcessInfo::Denied,
+            Err(_) => ProcessInfo::Gone,
+        };
+        CloseHandle(h);
+        info
+    }
+}
+
+/// Outcome of one `EnumServicesStatusExW` call.
+enum ServiceEnumStep {
+    /// All active services fit in the buffer (`count` entries written).
+    Done(u32),
+    /// Buffer too small; `remaining` is `pcbBytesNeeded` for entries that did
+    /// not fit (only the remaining bytes when `cap > 0`).
+    MoreData { remaining: u32 },
+    /// Enumeration failed with an error other than `ERROR_MORE_DATA`.
+    Error,
+}
+
+/// Allocates and fills an aligned buffer via `EnumServicesStatusExW`, growing
+/// capacity by `cap + remaining` on `ERROR_MORE_DATA` so services added
+/// mid-enumeration do not shrink the buffer on retry.
+fn enum_services_with(mut call: impl FnMut(&mut [usize], u32) -> ServiceEnumStep) -> Option<(Vec<usize>, u32)> {
+    let mut size = match call(&mut [], 0) {
+        ServiceEnumStep::MoreData { remaining } if remaining > 0 => remaining as usize,
+        _ => return None,
+    };
+    let mut buf: Vec<usize> = Vec::new();
+    for _ in 0..4 {
+        let words = size.div_ceil(std::mem::size_of::<usize>());
+        let Ok(cap) = u32::try_from(words.saturating_mul(std::mem::size_of::<usize>())) else {
+            return None;
+        };
+        buf.resize(words, 0);
+        match call(&mut buf, cap) {
+            ServiceEnumStep::Done(count) => return (count > 0).then_some((buf, count)),
+            ServiceEnumStep::MoreData { remaining } if remaining > 0 => {
+                size = (cap as usize).saturating_add(remaining as usize);
+            }
+            ServiceEnumStep::MoreData { .. } | ServiceEnumStep::Error => return None,
+        }
+    }
+    None
+}
+
+/// Checks active Win32 services via the Service Control Manager, matching only
+/// `LocalSystem` services whose executable lies under Program Files and is in
+/// `OTHER_ENGINES`. When `target_pids` is `Some`, checks only those PIDs.
+fn service_engine_for_pids(target_pids: Option<&HashSet<u32>>, seen_services: Option<&mut HashSet<(u32, String)>>) -> Option<&'static str> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA};
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW, QueryServiceConfigW, ENUM_SERVICE_STATUS_PROCESSW, QUERY_SERVICE_CONFIGW, SC_ENUM_PROCESS_INFO,
+        SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACTIVE, SERVICE_QUERY_CONFIG, SERVICE_WIN32,
+    };
+    // SAFETY: SCM and service handles are checked and closed; buffers are
+    // usize-aligned and sized from the length queries.
+    unsafe {
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
+        if scm == 0 {
+            return None;
+        }
+        let Some((buf, count)) = enum_services_with(|buf, cap| {
+            let mut needed = 0u32;
+            let mut count = 0u32;
+            let mut resume = 0u32;
+            let ptr = if cap == 0 { std::ptr::null_mut() } else { buf.as_mut_ptr().cast() };
+            if EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, ptr, cap, &mut needed, &mut count, &mut resume, std::ptr::null()) != 0 {
+                ServiceEnumStep::Done(count)
+            } else if GetLastError() == ERROR_MORE_DATA {
+                ServiceEnumStep::MoreData { remaining: needed }
+            } else {
+                ServiceEnumStep::Error
+            }
+        }) else {
+            CloseServiceHandle(scm);
+            return None;
+        };
+        let entries = std::slice::from_raw_parts(buf.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW, count as usize);
+        let mut next_seen = seen_services.is_some().then(HashSet::new);
+        let mut found = None;
+        for e in entries {
+            let pid = e.ServiceStatusProcess.dwProcessId;
+            if pid == 0 {
+                continue;
+            }
+            if let Some(targets) = target_pids
+                && !targets.contains(&pid)
+            {
+                continue;
+            }
+            let Some(name) = wide_to_string(e.lpServiceName) else { continue };
+            if let Some(next) = next_seen.as_mut() {
+                next.insert((pid, name.clone()));
+            }
+            if let Some(seen) = seen_services.as_deref()
+                && seen.contains(&(pid, name))
+            {
+                continue;
+            }
+            let svc = OpenServiceW(scm, e.lpServiceName, SERVICE_QUERY_CONFIG);
+            if svc == 0 {
+                continue;
+            }
+            let mut qn = 0u32;
+            QueryServiceConfigW(svc, std::ptr::null_mut(), 0, &mut qn);
+            if qn > 0 && GetLastError() == ERROR_INSUFFICIENT_BUFFER {
+                let words = (qn as usize).div_ceil(std::mem::size_of::<usize>());
+                let mut qbuf = vec![0usize; words];
+                let qcap = (words * std::mem::size_of::<usize>()) as u32;
+                if QueryServiceConfigW(svc, qbuf.as_mut_ptr().cast(), qcap, &mut qn) != 0 {
+                    let cfg = &*(qbuf.as_ptr() as *const QUERY_SERVICE_CONFIGW);
+                    if let (Some(account), Some(bin)) = (wide_to_string(cfg.lpServiceStartName), wide_to_string(cfg.lpBinaryPathName))
+                        && is_system_service_account(&account)
+                        && let Some(exe) = service_binary_path(&bin)
+                        && let Some(engine) = engine_at_path(exe, program_files_dirs())
+                    {
+                        found = Some(engine);
+                    }
+                }
+            }
+            CloseServiceHandle(svc);
+            if found.is_some() {
+                break;
+            }
+        }
+        if found.is_none()
+            && let (Some(seen), Some(next)) = (seen_services, next_seen)
+        {
+            *seen = next;
+        }
+        CloseServiceHandle(scm);
+        found
+    }
+}
+
+/// Enumerates WTS process entries across all sessions, passing them to `f`
+/// and freeing the returned buffer before returning.
+fn with_wts_processes<R>(f: impl FnOnce(&[windows_sys::Win32::System::RemoteDesktop::WTS_PROCESS_INFOW]) -> R) -> Option<R> {
+    use windows_sys::Win32::System::RemoteDesktop::{WTSEnumerateProcessesExW, WTSFreeMemoryExW, WTSTypeProcessInfoLevel0, WTS_CURRENT_SERVER_HANDLE, WTS_PROCESS_INFOW};
+    // WTS_ANY_SESSION = (DWORD)-2 in wtsapi32.h.
+    const WTS_ANY_SESSION: u32 = u32::MAX - 1;
+    struct WtsMem(*mut std::ffi::c_void, u32);
+    impl Drop for WtsMem {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was allocated by `WTSEnumerateProcessesExW` at level 0 with `self.1` entries.
+            unsafe { WTSFreeMemoryExW(WTSTypeProcessInfoLevel0, self.0, self.1) };
+        }
+    }
+    let mut level = 0u32;
+    let mut ptr: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: queries level-0 process entries across all sessions and guards
+    // the returned block with `WtsMem` so it is freed on return or unwind.
+    unsafe {
+        if WTSEnumerateProcessesExW(WTS_CURRENT_SERVER_HANDLE, &mut level, WTS_ANY_SESSION, &mut ptr, &mut count) == 0 || ptr.is_null() {
+            return None;
+        }
+        let _guard = WtsMem(ptr.cast(), count);
+        let entries = std::slice::from_raw_parts(ptr as *const WTS_PROCESS_INFOW, count as usize);
+        Some(f(entries))
+    }
+}
+
+/// Checks whether `pid` belongs to SYSTEM in Session 0 via WTS.
+fn is_wts_system_session0(pid: u32) -> bool {
+    with_wts_processes(|entries| {
+        entries.iter().any(|e| {
+            if e.ProcessId != pid {
+                return false;
+            }
+            // SAFETY: `pUserSid` is null or a valid SID within the WTS buffer.
+            let Some(sid) = (unsafe { crate::pipe::sid_to_string(e.pUserSid) }) else { return false };
+            is_trusted_wts_owner(&sid, e.SessionId)
+        })
+    })
+    .unwrap_or(false)
+}
+
+/// Checks specific denied PIDs via WTS, requiring a verified non-null owner
+/// SID belonging to SYSTEM in Session 0.
+fn wts_engine_for_pids(target_pids: &HashSet<u32>) -> Option<&'static str> {
+    with_wts_processes(|entries| {
+        for e in entries {
+            if !target_pids.contains(&e.ProcessId) {
+                continue;
+            }
+            // SAFETY: WTS entry pointers remain valid until `with_wts_processes` drops its guard.
+            let Some(name) = (unsafe { wide_to_string(e.pProcessName) }) else { continue };
+            let Some(engine) = engine_named(&name) else { continue };
+            // SAFETY: `pUserSid` is null or a valid SID within the WTS buffer.
+            let Some(sid) = (unsafe { crate::pipe::sid_to_string(e.pUserSid) }) else { continue };
+            if is_trusted_wts_owner(&sid, e.SessionId) {
+                return Some(engine);
+            }
+        }
+        None
+    })
+    .flatten()
+}
+
+/// Verifies unreadable PIDs by checking those exact PIDs against active SYSTEM
+/// services under Program Files and against Session 0 SYSTEM processes via WTS.
+fn check_denied_pids(pids: &[u32]) -> Option<&'static str> {
+    if pids.is_empty() {
+        return None;
+    }
+    let targets: HashSet<u32> = pids.iter().copied().collect();
+    service_engine_for_pids(Some(&targets), None).or_else(|| wts_engine_for_pids(&targets))
+}
+
+/// The one of OTHER_ENGINES an executable's file name is.
+fn engine_named(file: &str) -> Option<&'static str> {
+    OTHER_ENGINES.iter().copied().find(|o| o.eq_ignore_ascii_case(file))
 }
 
 /// Accepts shared-pipe clients until another engine starts. Kiri PR #430
@@ -277,7 +1034,7 @@ fn serve_while_free(
                 }
                 return;
             }
-            thread::sleep(Duration::from_millis(250));
+            thread::sleep(ENGINE_CHECK);
         });
         let mut pipe = first;
         loop {
@@ -314,10 +1071,14 @@ fn serve_while_free(
     });
 }
 
-/// The first of OTHER_ENGINES that is running.
-fn other_engine() -> io::Result<Option<&'static str>> {
+/// Enumerates running PIDs via a ToolHelp snapshot when `K32EnumProcesses`
+/// fails. An error when the snapshot cannot be taken or read to its end, so
+/// a caller that cannot tell whether another engine runs does not claim
+/// docker_engine.
+fn toolhelp_pids() -> io::Result<Vec<u32>> {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut pids = Vec::new();
     // SAFETY: a process snapshot read entry by entry into a zeroed,
     // correctly sized PROCESSENTRY32W, and closed once.
     unsafe {
@@ -331,18 +1092,36 @@ fn other_engine() -> io::Result<Option<&'static str>> {
         let result = loop {
             if !more {
                 let error = io::Error::last_os_error();
-                break if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(None) } else { Err(error) };
+                break if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(()) } else { Err(error) };
             }
-            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-            if let Some(engine) = OTHER_ENGINES.iter().copied().find(|o| o.eq_ignore_ascii_case(&name)) {
-                break Ok(Some(engine));
-            }
+            pids.push(e.th32ProcessID);
             more = Process32NextW(snap, &mut e) != 0;
         };
         CloseHandle(snap);
-        result
+        result.map(|()| pids)
     }
+}
+
+/// The first verified process of OTHER_ENGINES that is running. An error
+/// when the running processes cannot be listed.
+fn other_engine() -> io::Result<Option<&'static str>> {
+    let mut pids = Vec::new();
+    let pid_list = match enum_pids_with(&mut pids, k32_enum_pids) {
+        Some(n) => {
+            pids.truncate(n);
+            pids
+        }
+        None => toolhelp_pids()?,
+    };
+    let mut denied = Vec::new();
+    for pid in pid_list {
+        match inspect_process(pid) {
+            ProcessInfo::Known { engine: Some(e), .. } => return Ok(Some(e)),
+            ProcessInfo::Denied => denied.push(pid),
+            ProcessInfo::Known { engine: None, .. } | ProcessInfo::Gone => {}
+        }
+    }
+    Ok(check_denied_pids(&denied))
 }
 
 /// The processes named `name` that `parent` started.
@@ -427,7 +1206,7 @@ impl Window {
     fn take(&self, n: usize, alive: impl Fn() -> bool) -> bool {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         while s.0 >= WINDOW && !s.1 {
-            let (g, t) = self.cv.wait_timeout(s, Duration::from_millis(500)).unwrap_or_else(PoisonError::into_inner);
+            let (g, t) = self.cv.wait_timeout(s, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
             s = g;
             if t.timed_out() && !alive() {
                 return false;
@@ -741,10 +1520,10 @@ impl Bridge {
         }
     }
 
-    /// Whether it has said hello, waiting until it is `grace` old.
-    fn hello_within(&self, grace: Duration) -> bool {
+    /// Whether it has said hello, waiting until it is `grace` old or `stop`.
+    fn hello_within(&self, grace: Duration, stop: impl Fn() -> bool) -> bool {
         while !self.credit.load(Ordering::SeqCst) {
-            if self.dead.load(Ordering::SeqCst) || self.started.elapsed() > grace {
+            if stop() || self.dead.load(Ordering::SeqCst) || self.started.elapsed() > grace {
                 return false;
             }
             thread::sleep(Duration::from_millis(5));
@@ -756,9 +1535,9 @@ impl Bridge {
     /// (waited for while it has only just started), and when it has been
     /// quiet, it answers a PING now. An engine from before PING is taken at
     /// its hello.
-    fn answers(self: &Arc<Self>, limits: &Limits) -> Answer {
+    fn answers(self: &Arc<Self>, limits: &Limits, stop: impl Fn() -> bool) -> Answer {
         while !self.credit.load(Ordering::SeqCst) {
-            if self.dead.load(Ordering::SeqCst) {
+            if stop() || self.dead.load(Ordering::SeqCst) {
                 return Answer::Gone;
             }
             if self.started.elapsed() > limits.hello {
@@ -776,7 +1555,7 @@ impl Bridge {
         thread::spawn(move || b.send(PING, 0, &[]));
         let began = Instant::now();
         while self.heard.load(Ordering::SeqCst) < asked {
-            if self.dead.load(Ordering::SeqCst) {
+            if stop() || self.dead.load(Ordering::SeqCst) {
                 return Answer::Gone;
             }
             if began.elapsed() > limits.ping {
@@ -810,6 +1589,17 @@ impl Bridge {
 
 }
 
+/// Flushes a server pipe before its last `Arc<Pipe>` is dropped: shared
+/// (docker_engine) instances do not flush on drop, and a handover's abort
+/// ends a flush that is still waiting on the client.
+struct FlushOnDrop(Arc<Pipe>);
+
+impl Drop for FlushOnDrop {
+    fn drop(&mut self) {
+        self.0.flush();
+    }
+}
+
 /// One docker client: its requests go over the bridge, on this thread, and
 /// the replies come back on another.
 fn serve(hub: &Hub, pipe: Pipe) {
@@ -817,15 +1607,17 @@ fn serve(hub: &Hub, pipe: Pipe) {
 }
 
 fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
+    let flush = FlushOnDrop(pipe);
+    let pipe = &flush.0;
     if crate::storage::bridge_paused() {
-        if refuse_new(&pipe, "Asagiri is moving its data to another folder: try again when Settings → Storage says it's done") {
-            linger(&pipe);
+        if refuse_new(pipe, "Asagiri is moving its data to another folder: try again when Settings → Storage says it's done") {
+            linger(pipe);
         }
         return;
     }
     if let Some(missing) = crate::storage::unavailable() {
-        if refuse_new(&pipe, &crate::storage::unavailable_message(&missing)) {
-            linger(&pipe);
+        if refuse_new(pipe, &crate::storage::unavailable_message(&missing)) {
+            linger(pipe);
         }
         return;
     }
@@ -855,13 +1647,13 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
             Ok(b) => b,
             Err(e) => {
                 let answered = if e.kind() == io::ErrorKind::NotConnected {
-                    setup_pending() && refuse_new(&pipe, SETUP_UNFINISHED)
+                    setup_pending() && refuse_new(pipe, SETUP_UNFINISHED)
                 } else {
                     log(&format!("bridge: {e}"));
-                    refuse_new(&pipe, &message(Some(&format!("WSL did not start Asagiri's Linux ({e})"))))
+                    refuse_new(pipe, &message(Some(&format!("WSL did not start Asagiri's Linux ({e})"))))
                 };
                 if answered {
-                    linger(&pipe);
+                    linger(pipe);
                 }
                 return;
             }
@@ -872,19 +1664,25 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
         // client is told too, without waiting as long again.
         let age = bridge.started.elapsed();
         if let Some(why) = hub.told_silent()
-            && !bridge.hello_within(hub.limits.told_grace)
+            && !bridge.hello_within(hub.limits.told_grace, || pipe.is_aborted())
         {
+            if pipe.is_aborted() {
+                return;
+            }
             if age > hub.limits.told_grace {
                 bridge.kill("it was started while WSL was not answering, and has said nothing");
                 continue;
             }
-            if refuse_new(&pipe, &message(Some(&why))) {
-                linger(&pipe);
+            if refuse_new(pipe, &message(Some(&why))) {
+                linger(pipe);
             }
             return;
         }
-        if let Answer::No(why) = bridge.answers(&hub.limits) {
+        if let Answer::No(why) = bridge.answers(&hub.limits, || pipe.is_aborted()) {
             bridge.kill(&why);
+        }
+        if pipe.is_aborted() {
+            return;
         }
         // Ended for saying nothing, here or by another connection that
         // waited on it too: not one that dies as it starts, so the next is
@@ -901,15 +1699,12 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
                 }
                 *told = Some((Instant::now(), why.clone()));
                 drop(told);
-                if refuse_new(&pipe, &message(Some(&why))) {
-                    linger(&pipe);
+                if refuse_new(pipe, &message(Some(&why))) {
+                    linger(pipe);
                 }
                 return;
             }
             continue;
-        }
-        if pipe.is_aborted() {
-            return;
         }
         let id = hub.next_id.fetch_add(1, Ordering::SeqCst);
         // The client's input waits for the bridge's credit (the daemon holds
@@ -936,12 +1731,18 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
         bridge.conns.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
         if gave_up(dying_since.elapsed()) {
             log(&format!("bridge: kept stopping as soon as it started, for {} s; told the docker client", BRIDGE_WAIT.as_secs()));
-            if refuse_new(&pipe, &message(Some("Asagiri's Linux in WSL kept stopping as the command came in"))) {
-                linger(&pipe);
+            if refuse_new(pipe, &message(Some("Asagiri's Linux in WSL kept stopping as the command came in"))) {
+                linger(pipe);
             }
             return;
         }
-        thread::sleep(BRIDGE_RETRY);
+        let retry_until = Instant::now() + BRIDGE_RETRY;
+        while Instant::now() < retry_until {
+            if pipe.is_aborted() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     };
     // Whether the client's request has come, and is a HEAD: a refusal
     // waits for it (see `refuse_new`).
@@ -969,15 +1770,50 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
     };
     // Gone before a word: nothing for a refusal to wait for.
     request.set(false);
-    let _ = bridge.send(end, id, &[]);
+    let end = if pipe.is_aborted() { CLOSE } else { end };
+    if end == CLOSE {
+        // Drop the reply channel before joining `writer`: a frozen or
+        // credit-stalled bridge may never send CLOSE back, and no further
+        // replies can be written to this client.
+        if let Some(c) = bridge.conns.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
+            c.close();
+        }
+        pipe.cancel();
+    } else if !bridge.dead.load(Ordering::SeqCst) {
+        // Send EOF off the client thread so a full bridge input pipe cannot
+        // hold this instance open during a handover.
+        let b = bridge.clone();
+        let _ = thread::Builder::new().spawn(move || {
+            let _ = b.send(EOF, id, &[]);
+        });
+    }
     let replies_ended = writer.join().unwrap_or(false);
-    if end == EOF && replies_ended {
-        linger(&pipe);
+    let aborted = pipe.is_aborted();
+    if end == EOF && replies_ended && !aborted {
+        linger(pipe);
     }
-    if let Some(c) = bridge.conns.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
-        c.close();
-    }
+    let removed = if end != CLOSE {
+        if let Some(c) = bridge.conns.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
+            c.close();
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let send_close = end == CLOSE || ((aborted || !replies_ended) && removed);
+    // Flush (unless aborted), then close this side's reference to the pipe
+    // before notifying the bridge so a stalled bridge never blocks a
+    // handover.
+    drop(flush);
     bridge.end_if_unused();
+    if send_close && !bridge.dead.load(Ordering::SeqCst) {
+        let b = bridge.clone();
+        let _ = thread::Builder::new().spawn(move || {
+            let _ = b.send(CLOSE, id, &[]);
+        });
+    }
 }
 
 /// Whether a connection whose bridge keeps dying as it starts has waited
@@ -994,16 +1830,22 @@ fn gave_up(waited: Duration) -> bool {
 fn to_client(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, credit: Option<(u32, &Bridge, &Window)>, request: &Arrival, told: impl Fn(Option<&str>)) -> bool {
     let mut done = 0usize;
     let mut answered = false;
-    while !pipe.is_aborted() {
-        let reply = match rx.recv_timeout(Duration::from_millis(250)) {
+    loop {
+        if pipe.is_aborted() {
+            break;
+        }
+        let reply = match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(reply) => reply,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        if pipe.is_aborted() {
+            break;
+        }
         match reply {
             Reply::Data(d) => {
                 if pipe.write(&d).is_err() {
-                    return false;
+                    break;
                 }
                 if !answered {
                     told(None);
@@ -1022,7 +1864,7 @@ fn to_client(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, credit: Op
             // it; behind data it is merged away and the client waits on.
             Reply::Eof => {
                 pipe.flush();
-                return pipe.write(&[]).is_ok();
+                return !pipe.is_aborted() && pipe.write(&[]).is_ok();
             }
             // Closed before a word: the bridge could not reach the engine
             // (and says why), the daemon closed it unanswered (no reason),
@@ -1032,7 +1874,7 @@ fn to_client(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, credit: Op
                 let message = message(why.as_deref());
                 if refuse(pipe, request.head(REQUEST_WAIT), &message) {
                     told(Some(&message));
-                    return true;
+                    return !pipe.is_aborted();
                 }
                 break;
             }
@@ -1113,6 +1955,8 @@ pub fn log(msg: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     #[test]
     fn shared_pipe_handoff_releases_idle_listener() {
         use super::*;
@@ -1304,6 +2148,9 @@ try {
         assert_eq!(super::read_frame(&mut r).unwrap(), None);
     }
 
+    /// A bridge that dies as it starts (WSL coming back after Windows
+    /// slept) is started again for about BRIDGE_WAIT, not given up on
+    /// after three tries within milliseconds.
     #[test]
     fn a_dying_bridge_is_retried_for_a_bounded_while() {
         use std::time::Duration;
@@ -1478,7 +2325,7 @@ try {
         let (hub, started) = hub(|_| silent().0);
         let (reply, took) = request(&hub);
         assert!(reply.starts_with("HTTP/1.1 503 ") && reply.contains("WSL is not answering"), "{reply}");
-        assert!(reply.contains("Open Asagiri and press Start"), "{reply}");
+        assert!(reply.contains("asagiri start"), "{reply}");
         assert_eq!(started.load(Ordering::SeqCst), 2);
         assert!(took < Duration::from_secs(8), "{took:?}");
         // docker's next request for the same command is told at once,
@@ -1536,7 +2383,7 @@ try {
         let b = Bridge::over(Box::new(std::io::sink()), output, Box::new(Stub { killed: Arc::default(), output: None }));
         out.write_all(&header(ACK, 0, 0)).unwrap();
         std::thread::sleep(limits().quiet * 3);
-        assert_eq!(b.answers(&limits()), Answer::Yes);
+        assert_eq!(b.answers(&limits(), || false), Answer::Yes);
     }
 
     /// The engine in WSL was replaced: the bridge run from the old one is
@@ -1571,5 +2418,895 @@ try {
         // 4 GiB claimed, nothing behind it: an error at once, not an allocation.
         let huge = super::header(super::DATA, 7, u32::MAX as usize);
         assert_eq!(super::read_frame(&mut &huge[..]).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn engines_are_known_by_file_name() {
+        let super::ProcessInfo::Known { engine, created } = super::inspect_process(std::process::id()) else {
+            panic!("could not inspect current process");
+        };
+        assert_eq!(engine, None);
+        assert!(created.is_some());
+        assert_eq!(super::engine_named("docker desktop.EXE"), Some("Docker Desktop.exe"));
+        assert_eq!(super::engine_named("docker.exe"), None);
+        // This test's process is not new to a second look.
+        let mut new = super::NewEngines::default();
+        new.find();
+        assert!(new.seen.contains_key(&std::process::id()));
+    }
+
+    /// Another engine can create the pipe as its first instance soon after
+    /// it starts, though a client of Asagiri's is connected and never closes.
+    #[test]
+    fn hands_the_pipe_back_with_a_client_connected() {
+        let name = format!(r"\\.\pipe\asagiri-test-handover-{}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let other = Arc::new(AtomicBool::new(false));
+        let (n, o) = (name.clone(), other.clone());
+        // Served as serve_shared does: reading until the pipe ends.
+        let server = thread::spawn(move || {
+            super::serve_while_free(
+                &n,
+                first,
+                move || Ok(o.load(Ordering::SeqCst).then_some("test engine")),
+                |p: Arc<Pipe>| {
+                    thread::spawn(move || {
+                        let mut buf = [0u8; 64];
+                        while p.read(&mut buf).is_ok_and(|n| n > 0) {}
+                    });
+                },
+            )
+        });
+        let client = Pipe::open(&name).unwrap();
+        client.write(b"GET /events").unwrap();
+        thread::sleep(Duration::from_millis(300));
+        other.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let theirs = loop {
+            match Pipe::create(&name, true) {
+                Ok(p) => break p,
+                Err(e) => {
+                    assert!(started.elapsed() < Duration::from_secs(1), "{name} still in use 1 s after the handover: {e}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        server.join().unwrap();
+        drop((theirs, client));
+    }
+
+    /// With no client connected, the handover completes well before another
+    /// engine creates its first pipe instance.
+    #[test]
+    fn hands_the_pipe_back_promptly_with_no_client() {
+        let name = format!(r"\\.\pipe\asagiri-test-handover-idle-{}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let other = Arc::new(AtomicBool::new(false));
+        let (n, o) = (name.clone(), other.clone());
+        let server = thread::spawn(move || {
+            super::serve_while_free(
+                &n,
+                first,
+                move || Ok(o.load(Ordering::SeqCst).then_some("test engine")),
+                |_p: Arc<Pipe>| {},
+            )
+        });
+        // Past the first watcher check, so we measure the polling interval.
+        thread::sleep(Duration::from_millis(200));
+        other.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let theirs = loop {
+            match Pipe::create(&name, true) {
+                Ok(p) => break p,
+                Err(e) => {
+                    assert!(started.elapsed() < Duration::from_millis(500), "{name} still in use 500 ms after the handover: {e}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        server.join().unwrap();
+        drop(theirs);
+    }
+
+    /// Real `serve_shared` with a streaming client (`docker events`-style):
+    /// even when the server has written unread bytes to the pipe and the
+    /// bridge never answers CLOSE, handover disconnects and closes the
+    /// instance without blocking on FlushFileBuffers or the bridge.
+    #[test]
+    fn hands_the_pipe_back_with_a_streaming_client_and_unread_reply() {
+        let (output, mut out) = std::io::pipe().unwrap();
+        let (mut input, to_bridge) = std::io::pipe().unwrap();
+        let killed = Arc::new(AtomicBool::new(false));
+        let held = out.try_clone().unwrap();
+        let replied = Arc::new(AtomicBool::new(false));
+        let rep = replied.clone();
+        thread::spawn(move || {
+            let mut say = |kind, id, data: &[u8]| {
+                let _ = out.write_all(&header(kind, id, data.len()));
+                let _ = out.write_all(data);
+            };
+            say(ACK, 0, &[1]);
+            while let Ok(Some((kind, id, _))) = read_frame(&mut input) {
+                match kind {
+                    PING => say(PING, 0, &[]),
+                    // Reply with headers and stay silent forever (ignoring CLOSE).
+                    DATA => {
+                        say(DATA, id, b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n");
+                        rep.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let b = Bridge::over(Box::new(to_bridge), output, Box::new(Stub { killed, output: Some(held) }));
+        let (hub, _) = hub(move |_| b.clone());
+        let name = format!(r"\\.\pipe\asagiri-test-handover-stream-{}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let other = Arc::new(AtomicBool::new(false));
+        let (h, n, o) = (hub.clone(), name.clone(), other.clone());
+        let server = thread::spawn(move || {
+            super::serve_while_free(
+                &n,
+                first,
+                move || Ok(o.load(Ordering::SeqCst).then_some("test engine")),
+                move |p| {
+                    let h = h.clone();
+                    thread::spawn(move || super::serve_shared(&h, p));
+                },
+            )
+        });
+        let client = Pipe::open(&name).unwrap();
+        client.write(b"GET /events HTTP/1.1\r\nHost: asagiri\r\n\r\n").unwrap();
+        // Wait until the bridge wrote the reply (buffered in the pipe, unread by client).
+        let wait = Instant::now();
+        while !replied.load(Ordering::SeqCst) {
+            assert!(wait.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(100));
+        other.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let theirs = loop {
+            match Pipe::create(&name, true) {
+                Ok(p) => break p,
+                Err(e) => {
+                    assert!(started.elapsed() < Duration::from_secs(1), "{name} still in use 1 s after the handover: {e}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        server.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "handover took {:?}", started.elapsed());
+        drop((theirs, client));
+    }
+
+    /// A client connected while a bridge has not yet said hello still lets
+    /// go of the pipe on handover, without waiting for HELLO_WAIT.
+    #[test]
+    fn hands_the_pipe_back_while_client_waits_for_bridge() {
+        let cfg = Config { distro: Some("test".into()), pipe: String::new(), socket: String::new(), asagiri: String::new() };
+        let slow = Limits { hello: Duration::from_secs(10), ..limits() };
+        let hub = Arc::new(Hub::new(cfg, Box::new(|_| Ok(silent().0)), slow));
+        let name = format!(r"\\.\pipe\asagiri-test-handover-wait-{}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let other = Arc::new(AtomicBool::new(false));
+        let (h, n, o) = (hub.clone(), name.clone(), other.clone());
+        let server = thread::spawn(move || {
+            super::serve_while_free(
+                &n,
+                first,
+                move || Ok(o.load(Ordering::SeqCst).then_some("test engine")),
+                move |p| {
+                    let h = h.clone();
+                    thread::spawn(move || super::serve_shared(&h, p));
+                },
+            )
+        });
+        let client = Pipe::open(&name).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        other.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let theirs = loop {
+            match Pipe::create(&name, true) {
+                Ok(p) => break p,
+                Err(e) => {
+                    assert!(started.elapsed() < Duration::from_secs(1), "{name} still in use 1 s after the handover: {e}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        server.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "handover waited on bridge: {:?}", started.elapsed());
+        drop((theirs, client));
+    }
+
+    /// A half-closed streaming client (write end closed via empty message,
+    /// e.g. `docker logs -f` or `docker run -i < NUL`) still releases the pipe
+    /// promptly on handover and notifies the bridge with CLOSE.
+    #[test]
+    fn hands_the_pipe_back_with_a_half_closed_streaming_client() {
+        let (output, mut out) = std::io::pipe().unwrap();
+        let (mut input, to_bridge) = std::io::pipe().unwrap();
+        let killed = Arc::new(AtomicBool::new(false));
+        let held = out.try_clone().unwrap();
+        let saw_eof = Arc::new(AtomicBool::new(false));
+        let saw_close = Arc::new(AtomicBool::new(false));
+        let (eof_flag, close_flag) = (saw_eof.clone(), saw_close.clone());
+        thread::spawn(move || {
+            let mut say = |kind, id, data: &[u8]| {
+                let _ = out.write_all(&header(kind, id, data.len()));
+                let _ = out.write_all(data);
+            };
+            say(ACK, 0, &[1]);
+            while let Ok(Some((kind, id, _))) = read_frame(&mut input) {
+                match kind {
+                    PING => say(PING, 0, &[]),
+                    DATA => {
+                        say(DATA, id, b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n");
+                    }
+                    EOF => {
+                        eof_flag.store(true, Ordering::SeqCst);
+                    }
+                    super::CLOSE => {
+                        close_flag.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let b = Bridge::over(Box::new(to_bridge), output, Box::new(Stub { killed, output: Some(held) }));
+        let (hub, _) = hub(move |_| b.clone());
+        let name = format!(r"\\.\pipe\asagiri-test-handover-halfclose-{}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let other = Arc::new(AtomicBool::new(false));
+        let (h, n, o) = (hub.clone(), name.clone(), other.clone());
+        let server = thread::spawn(move || {
+            super::serve_while_free(
+                &n,
+                first,
+                move || Ok(o.load(Ordering::SeqCst).then_some("test engine")),
+                move |p| {
+                    let h = h.clone();
+                    thread::spawn(move || super::serve_shared(&h, p));
+                },
+            )
+        });
+        let client = Pipe::open(&name).unwrap();
+        client.write(b"GET /logs?follow=1 HTTP/1.1\r\nHost: asagiri\r\n\r\n").unwrap();
+        // Half-close client write end (go-winio CloseWrite): reader exits with EOF.
+        client.write(&[]).unwrap();
+        let wait = Instant::now();
+        while !saw_eof.load(Ordering::SeqCst) {
+            assert!(wait.elapsed() < Duration::from_secs(5), "bridge did not see client EOF");
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(100));
+        other.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let theirs = loop {
+            match Pipe::create(&name, true) {
+                Ok(p) => break p,
+                Err(e) => {
+                    assert!(started.elapsed() < Duration::from_secs(1), "{name} still in use 1 s after handover: {e}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        server.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "handover took {:?}", started.elapsed());
+        let wait_close = Instant::now();
+        while !saw_close.load(Ordering::SeqCst) {
+            assert!(wait_close.elapsed() < Duration::from_secs(2), "bridge did not receive CLOSE for aborted half-closed client");
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop((theirs, client));
+    }
+
+    /// A writer whose writes block whenever `gate` is set, standing in for a
+    /// bridge whose stdin pipe buffer is full.
+    struct BlockingWriter {
+        inner: std::io::PipeWriter,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl Write for BlockingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let (lock, cv) = &*self.gate;
+            let mut blocked = lock.lock().unwrap();
+            while *blocked {
+                blocked = cv.wait(blocked).unwrap();
+            }
+            drop(blocked);
+            self.inner.write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    /// Handover releases the pipe and ActiveGuard without waiting on a bridge
+    /// whose stdin is blocked.
+    #[test]
+    fn hands_the_pipe_back_when_bridge_input_is_blocked() {
+        let (output, mut out) = std::io::pipe().unwrap();
+        let (mut input, to_bridge) = std::io::pipe().unwrap();
+        let killed = Arc::new(AtomicBool::new(false));
+        let held = out.try_clone().unwrap();
+        let saw_data = Arc::new(AtomicBool::new(false));
+        let data_flag = saw_data.clone();
+        thread::spawn(move || {
+            let mut say = |kind, id, data: &[u8]| {
+                let _ = out.write_all(&header(kind, id, data.len()));
+                let _ = out.write_all(data);
+            };
+            say(ACK, 0, &[1]);
+            while let Ok(Some((kind, id, _))) = read_frame(&mut input) {
+                match kind {
+                    PING => say(PING, 0, &[]),
+                    DATA => {
+                        say(DATA, id, b"HTTP/1.1 200 OK\r\n\r\n");
+                        data_flag.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let writer = BlockingWriter { inner: to_bridge, gate: gate.clone() };
+        let b = Bridge::over(Box::new(writer), output, Box::new(Stub { killed, output: Some(held) }));
+        let (hub, _) = hub(move |_| b.clone());
+        let name = format!(r"\\.\pipe\asagiri-test-handover-blocked-bridge-{}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let other = Arc::new(AtomicBool::new(false));
+        let (h, n, o) = (hub.clone(), name.clone(), other.clone());
+        let server = thread::spawn(move || {
+            super::serve_while_free(
+                &n,
+                first,
+                move || Ok(o.load(Ordering::SeqCst).then_some("test engine")),
+                move |p| {
+                    let h = h.clone();
+                    thread::spawn(move || super::serve_shared(&h, p));
+                },
+            )
+        });
+        let client = Pipe::open(&name).unwrap();
+        client.write(b"GET /events HTTP/1.1\r\nHost: asagiri\r\n\r\n").unwrap();
+        let wait = Instant::now();
+        while !saw_data.load(Ordering::SeqCst) {
+            assert!(wait.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Freeze bridge writes before handover triggers CLOSE.
+        *gate.0.lock().unwrap() = true;
+        other.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let theirs = loop {
+            match Pipe::create(&name, true) {
+                Ok(p) => break p,
+                Err(e) => {
+                    assert!(started.elapsed() < Duration::from_secs(1), "{name} still in use 1 s after handover with blocked bridge: {e}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        server.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "handover waited on blocked bridge: {:?}", started.elapsed());
+        // Release the blocked writer so the detached CLOSE sender can finish.
+        *gate.0.lock().unwrap() = false;
+        gate.1.notify_all();
+        drop((theirs, client));
+    }
+
+    /// Dropping a shared (docker_engine) server `Pipe` does not block in
+    /// `FlushFileBuffers` when a client has not read what was written.
+    /// Asagiri's own pipe flushes on drop; only handoff instances skip it.
+    #[test]
+    fn pipe_drop_does_not_block_on_unread_data() {
+        let name = format!(r"\\.\pipe\asagiri-test-drop-nonblock-{}", std::process::id());
+        let server = Pipe::create_handoff(&name, true).unwrap();
+        let client = Pipe::open(&name).unwrap();
+        server.connect().unwrap();
+        server.write(b"unread payload").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            drop(server);
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(1)).expect("Pipe::drop blocked waiting for unread data");
+        drop(client);
+    }
+
+    /// When a client handler has finished its reply and is flushing unread data
+    /// to a stalled client, handover can still reach the `Arc<Pipe>` and cancel
+    /// the in-flight flush.
+    #[test]
+    fn hands_the_pipe_back_while_flushing_unread_reply() {
+        let (output, mut out) = std::io::pipe().unwrap();
+        let (mut input, to_bridge) = std::io::pipe().unwrap();
+        let killed = Arc::new(AtomicBool::new(false));
+        let held = out.try_clone().unwrap();
+        let sent_close = Arc::new(AtomicBool::new(false));
+        let sc = sent_close.clone();
+        thread::spawn(move || {
+            let mut say = |kind, id, data: &[u8]| {
+                let _ = out.write_all(&header(kind, id, data.len()));
+                let _ = out.write_all(data);
+            };
+            say(ACK, 0, &[1]);
+            while let Ok(Some((kind, id, _))) = read_frame(&mut input) {
+                match kind {
+                    PING => say(PING, 0, &[]),
+                    DATA => {
+                        // Send reply followed by CLOSE (not EOF): writer exits
+                        // immediately and handler enters FlushOnDrop while data
+                        // is still unread in the pipe buffer.
+                        say(DATA, id, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                        say(super::CLOSE, id, &[]);
+                        sc.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let b = Bridge::over(Box::new(to_bridge), output, Box::new(Stub { killed, output: Some(held) }));
+        let (hub, _) = hub(move |_| b.clone());
+        let name = format!(r"\\.\pipe\asagiri-test-handover-flush-{}", std::process::id());
+        let first = Pipe::create_handoff(&name, true).unwrap();
+        let other = Arc::new(AtomicBool::new(false));
+        let (h, n, o) = (hub.clone(), name.clone(), other.clone());
+        let server = thread::spawn(move || {
+            super::serve_while_free(
+                &n,
+                first,
+                move || Ok(o.load(Ordering::SeqCst).then_some("test engine")),
+                move |p| {
+                    let h = h.clone();
+                    thread::spawn(move || super::serve_shared(&h, p));
+                },
+            )
+        });
+        let client = Pipe::open(&name).unwrap();
+        client.write(b"GET /info HTTP/1.1\r\nHost: asagiri\r\n\r\n").unwrap();
+        let wait = Instant::now();
+        while !sent_close.load(Ordering::SeqCst) {
+            assert!(wait.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Let writer exit and serve_shared block inside FlushOnDrop::drop.
+        thread::sleep(Duration::from_millis(200));
+        other.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let theirs = loop {
+            match Pipe::create(&name, true) {
+                Ok(p) => break p,
+                Err(e) => {
+                    assert!(started.elapsed() < Duration::from_secs(1), "{name} still in use 1 s after handover during flush: {e}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        server.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "handover stalled in flush: {:?}", started.elapsed());
+        drop((theirs, client));
+    }
+
+    /// Without a handover, `FlushOnDrop` still flushes a reply followed by
+    /// CLOSE (no EOF) so a slightly slow client receives the full body.
+    #[test]
+    fn normal_reply_without_eof_flushes_before_close() {
+        let (output, mut out) = std::io::pipe().unwrap();
+        let (mut input, to_bridge) = std::io::pipe().unwrap();
+        let killed = Arc::new(AtomicBool::new(false));
+        let held = out.try_clone().unwrap();
+        thread::spawn(move || {
+            let mut say = |kind, id, data: &[u8]| {
+                let _ = out.write_all(&header(kind, id, data.len()));
+                let _ = out.write_all(data);
+            };
+            say(ACK, 0, &[1]);
+            while let Ok(Some((kind, id, _))) = read_frame(&mut input) {
+                if kind == DATA {
+                    say(DATA, id, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+                    say(super::CLOSE, id, &[]);
+                }
+            }
+        });
+        let b = Bridge::over(Box::new(to_bridge), output, Box::new(Stub { killed, output: Some(held) }));
+        let (hub, _) = hub(move |_| b.clone());
+        let name = format!(r"\\.\pipe\asagiri-test-flush-deliver-{}", std::process::id());
+        let server = Pipe::create(&name, true).unwrap();
+        let h = hub.clone();
+        let srv = thread::spawn(move || {
+            server.connect().unwrap();
+            super::serve(&h, server);
+        });
+        let client = Pipe::open(&name).unwrap();
+        client.write(b"GET /info HTTP/1.1\r\nHost: asagiri\r\n\r\n").unwrap();
+        // Pause so the server finishes writing and enters FlushOnDrop before we read.
+        thread::sleep(Duration::from_millis(100));
+        let mut reply = Vec::new();
+        let _ = (&client).read_to_end(&mut reply);
+        srv.join().unwrap();
+        assert_eq!(String::from_utf8_lossy(&reply), "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+    }
+
+    struct MockProbe {
+        pids: Vec<u32>,
+        fail_list: bool,
+        list_calls: usize,
+        inspect: Box<dyn FnMut(u32) -> super::ProcessInfo>,
+        created: Box<dyn FnMut(u32) -> super::Created>,
+        denied_calls: Vec<Vec<u32>>,
+        denied_result: Option<&'static str>,
+        service_calls: usize,
+        service_result: Option<&'static str>,
+        snapshot_calls: usize,
+        snapshot_result: Option<&'static str>,
+    }
+
+    impl MockProbe {
+        fn new(pids: Vec<u32>) -> Self {
+            Self {
+                pids,
+                fail_list: false,
+                list_calls: 0,
+                inspect: Box::new(|_| super::ProcessInfo::Known { engine: None, created: Some(1) }),
+                created: Box::new(|p| super::Created::At(p as u64)),
+                denied_calls: Vec::new(),
+                denied_result: None,
+                service_calls: 0,
+                service_result: None,
+                snapshot_calls: 0,
+                snapshot_result: None,
+            }
+        }
+    }
+
+    impl super::EngineProbe for MockProbe {
+        fn list_pids(&mut self, buf: &mut [u32]) -> Option<usize> {
+            self.list_calls += 1;
+            if self.fail_list {
+                return None;
+            }
+            let n = self.pids.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.pids[..n]);
+            Some(n)
+        }
+
+        fn inspect(&mut self, pid: u32) -> super::ProcessInfo {
+            (self.inspect)(pid)
+        }
+
+        fn created(&mut self, pid: u32) -> super::Created {
+            (self.created)(pid)
+        }
+
+        fn check_denied(&mut self, pids: &[u32]) -> Option<&'static str> {
+            self.denied_calls.push(pids.to_vec());
+            self.denied_result
+        }
+
+        fn check_services(&mut self) -> Option<&'static str> {
+            self.service_calls += 1;
+            self.service_result
+        }
+
+        fn snapshot(&mut self) -> Option<&'static str> {
+            self.snapshot_calls += 1;
+            self.snapshot_result
+        }
+    }
+
+    /// Engine matching requires a Program Files install path and a trusted
+    /// token owner/integrity level (and trusted session/owner for WTS and SCM).
+    #[test]
+    fn engine_detection_requires_program_files_and_trusted_owner() {
+        let roots = vec![r"C:\Program Files".to_owned(), r"C:\Program Files (x86)".to_owned()];
+        // Trusted Program Files paths match.
+        assert_eq!(super::engine_at_path(r"C:\Program Files\Docker\Docker\Docker Desktop.exe", &roots), Some("Docker Desktop.exe"));
+        assert_eq!(super::engine_at_path(r"c:\program files\docker\dockerd.exe", &roots), Some("dockerd.exe"));
+        assert_eq!(super::engine_at_path(r"\\?\C:\Program Files\Docker\Docker\resources\com.docker.backend.exe", &roots), Some("com.docker.backend.exe"));
+        assert_eq!(super::engine_at_path(r"C:\Program Files (x86)\Rancher Desktop\Rancher Desktop.exe", &roots), Some("Rancher Desktop.exe"));
+        // Non-Program-Files, prefix-lookalike, traversal, UNC, and non-engine paths do not match.
+        assert_eq!(super::engine_at_path(r"C:\Users\other\dockerd.exe", &roots), None);
+        assert_eq!(super::engine_at_path(r"C:\Temp\Docker Desktop.exe", &roots), None);
+        assert_eq!(super::engine_at_path(r"C:\Program Files Evil\Docker Desktop.exe", &roots), None);
+        assert_eq!(super::engine_at_path(r"C:\Program Files\..\Users\other\dockerd.exe", &roots), None);
+        assert_eq!(super::engine_at_path(r"\\server\share\Program Files\Docker\dockerd.exe", &roots), None);
+        assert_eq!(super::engine_at_path(r"\\?\UNC\server\share\Program Files\Docker\dockerd.exe", &roots), None);
+        assert_eq!(super::engine_at_path(r"C:\Program Files\Docker\docker.exe", &roots), None);
+
+        // Token trust: current user, SYSTEM, or elevated Administrators at >= Medium IL.
+        let me = Some("S-1-5-21-1-2-3-1000");
+        let other = "S-1-5-21-1-2-3-1001";
+        assert!(super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x2000, me));
+        assert!(super::is_trusted_token("S-1-5-21-1-2-3-1000", Some(super::ADMINS_SID), 0x3000, me));
+        assert!(super::is_trusted_token(super::SYSTEM_SID, Some(super::SYSTEM_SID), 0x4000, me));
+        assert!(super::is_trusted_token(other, Some(super::ADMINS_SID), 0x3000, me));
+        assert!(!super::is_trusted_token(other, Some(other), 0x2000, me));
+        assert!(!super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x1000, me));
+        assert!(!super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x0000, me));
+        assert!(!super::is_trusted_token("S-1-5-19", Some("S-1-5-19"), 0x4000, me));
+
+        // WTS owner/session trust: only SYSTEM in Session 0.
+        assert!(super::is_trusted_wts_owner(super::SYSTEM_SID, 0));
+        assert!(!super::is_trusted_wts_owner(super::SYSTEM_SID, 1));
+        assert!(!super::is_trusted_wts_owner("S-1-5-21-1-2-3-1000", 0));
+        assert!(!super::is_trusted_wts_owner("S-1-5-21-1-2-3-1000", 1));
+        assert!(!super::is_trusted_wts_owner(other, 1));
+        assert!(!super::is_trusted_wts_owner(other, 2));
+
+        // SCM service command-line and account parsing.
+        assert_eq!(super::service_binary_path(r#""C:\Program Files\Docker\dockerd.exe" --run-service"#), Some(r"C:\Program Files\Docker\dockerd.exe"));
+        assert_eq!(super::service_binary_path(r"C:\Program Files\Docker\dockerd.exe --run-service"), Some(r"C:\Program Files\Docker\dockerd.exe"));
+        assert_eq!(super::service_binary_path(r"C:\Program Files\Other\wrap.exe C:\Program Files\Docker\dockerd.exe"), Some(r"C:\Program Files\Other\wrap.exe"));
+        assert_eq!(super::service_binary_path(r#""C:\Program Files\Docker\dockerd.exe"#), None);
+        assert!(super::is_system_service_account("LocalSystem"));
+        assert!(super::is_system_service_account(r"NT AUTHORITY\SYSTEM"));
+        assert!(!super::is_system_service_account(r".\otheruser"));
+
+        // Live Windows queries succeed in this process.
+        assert!(!super::program_files_dirs().is_empty());
+        assert!(super::current_user_sid_cached().is_some());
+    }
+
+    /// Unreadable same-user processes and non-SYSTEM processes with denied
+    /// token access never match through WTS filename fallback.
+    #[test]
+    fn unreadable_user_process_and_denied_token_do_not_match() {
+        let me = super::current_user_sid_cached().expect("current user SID");
+        assert!(!super::is_trusted_wts_owner(me, 0));
+        assert!(!super::is_trusted_wts_owner(me, 1));
+        assert!(!super::is_trusted_wts_owner(super::ADMINS_SID, 0));
+        assert!(!super::is_trusted_wts_owner("S-1-5-19", 0));
+        assert!(!super::is_trusted_wts_owner("S-1-5-20", 0));
+        assert!(super::is_trusted_wts_owner(super::SYSTEM_SID, 0));
+        assert!(!super::is_trusted_wts_owner(super::SYSTEM_SID, 1));
+        assert!(!super::is_wts_system_session0(std::process::id()));
+
+        // TokenTrust::Denied for a non-SYSTEM process is treated as untrusted
+        // rather than ProcessInfo::Denied (no routing to WTS fallback).
+        assert_eq!(
+            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Denied, || false),
+            super::ProcessInfo::Known { engine: None, created: Some(42) },
+        );
+        assert_eq!(
+            super::resolve_engine_token("dockerd.exe", Some(42), super::TokenTrust::Denied, || true),
+            super::ProcessInfo::Known { engine: Some("dockerd.exe"), created: Some(42) },
+        );
+        assert_eq!(
+            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Trusted, || unreachable!()),
+            super::ProcessInfo::Known { engine: Some("Docker Desktop.exe"), created: Some(42) },
+        );
+        assert_eq!(
+            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Untrusted, || unreachable!()),
+            super::ProcessInfo::Known { engine: None, created: Some(42) },
+        );
+        assert_eq!(
+            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Gone, || unreachable!()),
+            super::ProcessInfo::Gone,
+        );
+
+        // NewEngines does not route a non-SYSTEM denied-token process to check_denied.
+        let mut new = super::NewEngines::default();
+        let mut probe = MockProbe::new(vec![10]);
+        assert_eq!(new.find_with(&mut probe), None);
+        probe.pids = vec![10, 77];
+        probe.inspect = Box::new(|p| {
+            assert_eq!(p, 77);
+            super::resolve_engine_token("Docker Desktop.exe", Some(770), super::TokenTrust::Denied, || false)
+        });
+        probe.denied_result = Some("Docker Desktop.exe");
+        assert_eq!(new.find_with(&mut probe), None);
+        assert!(probe.denied_calls.is_empty());
+        assert_eq!(new.seen.get(&77), Some(&Some(770)));
+    }
+
+    /// Unreadable new PIDs are checked per PID via `check_denied` (owner check)
+    /// rather than triggering a global name-only snapshot.
+    #[test]
+    fn denied_fallback_checks_only_denied_pid_owner() {
+        let mut new = super::NewEngines::default();
+        let mut probe = MockProbe::new(vec![10, 20]);
+        // Initial scan seeds `seen` and takes one initial snapshot.
+        assert_eq!(new.find_with(&mut probe), None);
+        assert_eq!(probe.snapshot_calls, 1);
+
+        // Unchanged PIDs on fast tick do not inspect or take snapshots.
+        probe.inspect = Box::new(|_| unreachable!());
+        assert_eq!(new.find_with(&mut probe), None);
+        assert_eq!(probe.snapshot_calls, 1);
+        assert!(probe.denied_calls.is_empty());
+
+        // An exited new PID does not trigger denied checks or snapshots.
+        probe.pids = vec![10, 20, 30];
+        probe.inspect = Box::new(|_| super::ProcessInfo::Gone);
+        assert_eq!(new.find_with(&mut probe), None);
+        assert_eq!(probe.snapshot_calls, 1);
+        assert!(probe.denied_calls.is_empty());
+
+        // A new unreadable PID whose owner is not trusted does not hand back.
+        probe.pids = vec![10, 20, 50];
+        probe.created = Box::new(|p| if p >= 50 { super::Created::Denied } else { super::Created::At(p as u64) });
+        probe.inspect = Box::new(|p| if p == 50 { super::ProcessInfo::Denied } else { unreachable!() });
+        probe.denied_result = None;
+        assert_eq!(new.find_with(&mut probe), None);
+        assert_eq!(probe.denied_calls, vec![vec![50]]);
+        assert_eq!(probe.snapshot_calls, 1);
+
+        // A new unreadable PID whose owner is verified (e.g. SYSTEM dockerd.exe) matches.
+        probe.pids = vec![10, 20, 50, 60];
+        probe.inspect = Box::new(|p| if p == 60 { super::ProcessInfo::Denied } else { unreachable!() });
+        probe.denied_result = Some("dockerd.exe");
+        assert_eq!(new.find_with(&mut probe), Some("dockerd.exe"));
+        assert_eq!(probe.denied_calls, vec![vec![50], vec![60]]);
+        assert_eq!(probe.snapshot_calls, 1);
+    }
+
+    /// When running processes exceed the initial 4096-entry PID buffer,
+    /// `NewEngines` grows the buffer up to `MAX_PIDS` and retries instead of
+    /// permanently falling back to `other_engine()`.
+    #[test]
+    fn new_engines_grows_pid_buffer_before_falling_back() {
+        let mut new = super::NewEngines::default();
+        let pids: Vec<u32> = (1..=5000).collect();
+        let mut probe = MockProbe::new(pids.clone());
+        assert_eq!(new.find_with(&mut probe), None);
+        // 4096 filled on first call, grew to 8192 and succeeded on second call.
+        assert_eq!(probe.list_calls, 2);
+        assert_eq!(new.pids.len(), 8192);
+        assert_eq!(new.seen.len(), 5000);
+        assert_eq!(probe.snapshot_calls, 1);
+
+        // Next tick reuses the 8192 buffer in a single call and detects a new PID.
+        probe.pids.push(5001);
+        probe.inspect = Box::new(|p| {
+            assert_eq!(p, 5001);
+            super::ProcessInfo::Known { engine: Some("Docker Desktop.exe"), created: Some(99) }
+        });
+        assert_eq!(new.find_with(&mut probe), Some("Docker Desktop.exe"));
+        assert_eq!(probe.list_calls, 3);
+        assert_eq!(probe.snapshot_calls, 1);
+
+        // Filling even MAX_PIDS cleanly falls back to snapshot.
+        let mut buf = Vec::new();
+        let mut calls = 0usize;
+        let res = super::enum_pids_with(&mut buf, |b| {
+            calls += 1;
+            Some(b.len())
+        });
+        assert_eq!(res, None);
+        assert_eq!(buf.len(), super::MAX_PIDS);
+        assert_eq!(calls, 5); // 4096 -> 8192 -> 16384 -> 32768 -> 65536
+    }
+
+    /// A new engine process that reuses an already-seen PID is detected within
+    /// `REUSE_CHECK_EVERY` ticks (well inside Docker Desktop's ~0.4 s window).
+    #[test]
+    fn new_engines_detects_reused_pid_within_handover_window() {
+        assert!(super::ENGINE_CHECK * u32::from(super::REUSE_CHECK_EVERY) <= Duration::from_millis(300));
+
+        // Case 1: readable PID 10 reused with a newer creation time.
+        let mut new = super::NewEngines::default();
+        let mut probe = MockProbe::new(vec![10, 20]);
+        probe.created = Box::new(|p| super::Created::At(100 + p as u64));
+        assert_eq!(new.find_with(&mut probe), None);
+
+        // PID 10 exits and Docker Desktop reuses PID 10 in the same tick.
+        probe.created = Box::new(|p| if p == 10 { super::Created::At(999) } else { super::Created::At(100 + p as u64) });
+        probe.inspect = Box::new(|p| {
+            if p == 10 {
+                super::ProcessInfo::Known { engine: Some("Docker Desktop.exe"), created: Some(999) }
+            } else {
+                super::ProcessInfo::Known { engine: None, created: Some(100 + p as u64) }
+            }
+        });
+        let mut found = None;
+        for _ in 0..super::REUSE_CHECK_EVERY {
+            found = new.find_with(&mut probe);
+            if found.is_some() {
+                break;
+            }
+        }
+        assert_eq!(found, Some("Docker Desktop.exe"));
+
+        // Case 2: readable PID 20 reused by an unreadable SYSTEM engine service.
+        let mut new2 = super::NewEngines::default();
+        let mut probe2 = MockProbe::new(vec![10, 20]);
+        probe2.created = Box::new(|p| super::Created::At(100 + p as u64));
+        assert_eq!(new2.find_with(&mut probe2), None);
+
+        probe2.created = Box::new(|p| if p == 20 { super::Created::Denied } else { super::Created::At(100 + p as u64) });
+        probe2.denied_result = Some("dockerd.exe");
+        let mut found2 = None;
+        for _ in 0..super::REUSE_CHECK_EVERY {
+            found2 = new2.find_with(&mut probe2);
+            if found2.is_some() {
+                break;
+            }
+        }
+        assert_eq!(found2, Some("dockerd.exe"));
+        assert_eq!(probe2.denied_calls, vec![vec![20]]);
+
+        // Case 3: unreadable PID 30 reused by an active SYSTEM service detected via check_services.
+        let mut new3 = super::NewEngines::default();
+        let mut probe3 = MockProbe::new(vec![30]);
+        probe3.created = Box::new(|_| super::Created::Denied);
+        assert_eq!(new3.find_with(&mut probe3), None);
+        probe3.service_result = Some("dockerd.exe");
+        let mut found3 = None;
+        for _ in 0..super::REUSE_CHECK_EVERY {
+            found3 = new3.find_with(&mut probe3);
+            if found3.is_some() {
+                break;
+            }
+        }
+        assert_eq!(found3, Some("dockerd.exe"));
+        assert_eq!(probe3.service_calls, 1);
+    }
+
+    /// When a new service starts between the initial `EnumServicesStatusExW`
+    /// size query and the fill call, `pcbBytesNeeded` reports only the
+    /// remaining bytes that did not fit; retrying must grow the buffer by
+    /// `cap + remaining` rather than shrinking it to the remainder.
+    #[test]
+    fn enum_services_grows_buffer_on_more_data() {
+        // Initial query reports 4096 bytes; a new service starts before the
+        // first fill so total active services now need 4352 bytes (17 entries
+        // of 256 bytes). On a partial fill, EnumServicesStatusExW sets
+        // pcbBytesNeeded to only the unwritten remainder (total - written).
+        let entry_size = 256u32;
+        let mut caps = Vec::new();
+        let mut total = 4096u32;
+        let res = super::enum_services_with(|_buf, cap| {
+            caps.push(cap);
+            if cap == 0 {
+                let initial = total;
+                total = 4352;
+                return super::ServiceEnumStep::MoreData { remaining: initial };
+            }
+            if cap >= total {
+                return super::ServiceEnumStep::Done(total / entry_size);
+            }
+            let written = (cap / entry_size) * entry_size;
+            super::ServiceEnumStep::MoreData { remaining: total - written }
+        });
+        let (buf, count) = res.expect("enumeration should succeed after growing buffer");
+        assert_eq!(count, 17);
+        assert!(buf.len() * std::mem::size_of::<usize>() >= 4352);
+        assert_eq!(caps, vec![0, 4096, 4352]);
+
+        // Sequential growth across two mid-enumeration service starts also converges.
+        let mut caps2 = Vec::new();
+        let mut step = 0usize;
+        let res2 = super::enum_services_with(|_buf, cap| {
+            caps2.push(cap);
+            step += 1;
+            let total = match step {
+                1 => 1024u32,
+                2 => 1200u32,
+                _ => 1400u32,
+            };
+            if cap == 0 {
+                return super::ServiceEnumStep::MoreData { remaining: total };
+            }
+            if cap >= total {
+                return super::ServiceEnumStep::Done(5);
+            }
+            let written = (cap / 200) * 200;
+            super::ServiceEnumStep::MoreData { remaining: total - written }
+        });
+        assert_eq!(res2.map(|(_, c)| c), Some(5));
+        assert!(caps2.windows(2).all(|w| w[1] > w[0]), "buffer capacities did not grow: {caps2:?}");
+
+        // Non-ERROR_MORE_DATA failures and empty results return None cleanly.
+        assert!(super::enum_services_with(|_, _| super::ServiceEnumStep::Error).is_none());
+        assert!(super::enum_services_with(|_, cap| if cap == 0 { super::ServiceEnumStep::MoreData { remaining: 64 } } else { super::ServiceEnumStep::Done(0) }).is_none());
+
+        // Live SCM enumeration runs cleanly against the current PID (not a service).
+        let mine = std::collections::HashSet::from([std::process::id()]);
+        assert_eq!(super::service_engine_for_pids(Some(&mine), None), None);
     }
 }

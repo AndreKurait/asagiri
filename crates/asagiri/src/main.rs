@@ -42,6 +42,9 @@ mod daemon;
 mod diag;
 #[cfg(any(unix, windows))]
 mod docker;
+// `asagiri domains`: the container-domain routers' ports (Windows: in WSL).
+#[cfg(unix)]
+mod domains_cli;
 mod flavor;
 mod images;
 #[cfg(any(unix, windows))]
@@ -78,6 +81,7 @@ mod run;
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod scan;
+// `asagiri scan`: vulnerability scanning from the terminal (Windows: in WSL).
 #[cfg(unix)]
 mod cliscan;
 #[cfg(target_os = "macos")]
@@ -95,24 +99,26 @@ mod ui;
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod tools;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod update;
 
 const USAGE: &str = "\
 usage: asagiri COMMAND          docker's commands, on Asagiri: asagiri run, ps, exec,
                              logs, stop, rm, images, pull, build, compose…
+       asagiri start                 start Asagiri after a Stop (the window's Start)
        asagiri daemon
        asagiri bridge [--socket PATH]   (WSL2: the end of asagiri-win.exe)
        asagiri ui [--start] [--view containers|images|volumes|networks]
        asagiri setup [--use] [--no-agent] | asagiri setup --uninstall
        asagiri build-with [docker|asagiri]   which builder docker build uses
+       asagiri domains [set [--http N] [--https N] | reset]   the *.asagiri.local routers' ports
        asagiri scan [--json] [--history] IMAGE   Scan a local image or list its saved reports
        asagiri registry-mirror list | add ADDRESS | remove ADDRESS   Docker Hub mirrors
        asagiri config [show] | set JSON | set -   Registry and transfer settings
        asagiri mcp [enable|disable|allow-changes on|off|status|config]   local AI integration
        asagiri web [--port PORT]   local browser; set a password with asagiri web password
        asagiri web enable|disable|allow-changes on|off|status
-       asagiri update [--check]
+       asagiri update [--check]      update Asagiri (with a container: docker's update)
        asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]
        asagiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)
        asagiri diag firewall   (Linux: inspect bridge forwarding; no changes)
@@ -210,8 +216,16 @@ fn main() -> ExitCode {
         // `asagiri 3000`: share a port straight away.
         #[cfg(any(unix, windows))]
         Some(a) if share::is_shorthand(a) => share::run(&args),
+        // Bare: the window's Start (`asagiri start NAME` is docker's start).
+        #[cfg(unix)]
+        Some("start") if args.len() == 1 => engine_start(),
+        // On Windows, by the `asagiri` in WSL, once asagiri-start has the daemon up.
+        #[cfg(windows)]
+        Some("start") if args.len() == 1 => wsl::run(&args),
         #[cfg(unix)]
         Some("build-with") => buildwith::cli(&args[1..]),
+        #[cfg(unix)]
+        Some("domains") => domains_cli::run(&args[1..]),
         #[cfg(unix)]
         Some("scan") => cliscan::run(&args[1..]),
         #[cfg(unix)]
@@ -226,8 +240,8 @@ fn main() -> ExitCode {
         Some("usb") => usb::run(&args[1..]),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some("import") => import::run(&args[1..]),
-        #[cfg(target_os = "macos")]
-        Some("update") => update::run(&args[1..]),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some("update") if !docker::is_container_update(&args[1..]) => update::run(&args[1..]),
         #[cfg(unix)]
         Some("diag") => diag::run(&args[1..]),
         // Opening Asagiri.app: set up on first launch, then the window.
@@ -294,6 +308,23 @@ fn window(args: &[String]) -> std::io::Result<()> {
     Err(std::process::Command::new(WINDOW).args(args).exec())
 }
 
+/// `asagiri start`: Asagiri on again after a Stop (the window's, the tray's or
+/// the menu bar's), as the window's Start does; the containers Stop held
+/// come back. On an engine that wasn't stopped it only wakes the VM.
+#[cfg(unix)]
+fn engine_start() -> std::io::Result<()> {
+    if !client::alive() {
+        return Err(std::io::Error::other("Asagiri's engine isn't running. Open Asagiri, or start it with `asagiri daemon`"));
+    }
+    let r = client::request("POST", "/asagiri/wake", None)?;
+    // 404: a Linux host's engine, which has no VM to wake and no Stop.
+    if !r.ok() && r.status != 404 {
+        return Err(std::io::Error::other(r.error()));
+    }
+    println!("Asagiri is started");
+    Ok(())
+}
+
 #[cfg(not(unix))]
 fn engine_version_check() {}
 
@@ -310,5 +341,16 @@ fn engine_version_check() {
     if engine != me && engine != "0.0.0" {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "asagiri".into());
         eprintln!("asagiri: this asagiri ({exe}) is {me}, but the engine runs {engine}. Restart the engine to use one version (Asagiri → Restart engine), or remove the older asagiri.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::USAGE;
+
+    #[test]
+    fn usage_lists_scan_command() {
+        assert!(USAGE.contains("asagiri scan [--json] [--history] IMAGE"));
+        assert!(!USAGE.ends_with('\n'));
     }
 }

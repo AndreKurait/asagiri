@@ -1361,7 +1361,7 @@
   "Turn off engine": "Isključi motor",
   "Turn on Asagiri's in Settings → Kubernetes instead of starting a copy.": "Umesto pokretanja kopije, uključite Asagirijev u Podešavanja → Kubernetes.",
   "Turn on Kubernetes": "Uključi Kubernetes",
-  "Turn on Virtual Machine Platform": "Uključi Virtual Machine Platform",
+  "Turn on WSL's Windows components": "Uključi Windows komponente za WSL",
   "Turn security off for local use": "Isključi bezbednost za lokalnu upotrebu",
   "Type": "Tip",
   "Type one, or generate it": "Unesite je ili je generišite",

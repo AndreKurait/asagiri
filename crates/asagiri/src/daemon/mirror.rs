@@ -157,27 +157,72 @@ fn add_mirror(registries: &mut Vec<(String, Vec<String>)>, registry: &str, mirro
     }
 }
 
+/// The registries buildkitd.toml has tables for: Docker Hub, and each one
+/// an image in the store came from (not this machine's), or came from
+/// since the engine started, so removing a registry's last image leaves
+/// builds from it as they were.
+pub fn registry_names(engine: &Engine) -> Vec<String> {
+    let mut names = Vec::new();
+    for i in engine.store.images().unwrap_or_default() {
+        if let Ok(r) = Reference::parse(&i.name)
+            && !names.contains(&r.registry)
+            && !asagiri_image::reference::is_local(&r.registry)
+        {
+            names.push(r.registry);
+        }
+    }
+    remembered(names)
+}
+
+/// Registries the store's images have named since the engine started: a
+/// few dozen at most, bounded all the same.
+static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+const MAX_SEEN: usize = 256;
+
+/// `now` (the store's registries) with those [`SEEN`] before, Docker Hub
+/// first; `now` is remembered too.
+fn remembered(now: Vec<String>) -> Vec<String> {
+    remembered_in(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), now)
+}
+
+/// [`remembered`] with `seen` as the memory. Every registry in `now` is
+/// always in the answer; past [`MAX_SEEN`] the oldest of those no longer
+/// in the store are forgotten. Docker Hub is always there, and takes no
+/// place in the memory.
+fn remembered_in(seen: &mut Vec<String>, now: Vec<String>) -> Vec<String> {
+    for r in &now {
+        if r != "docker.io" && !seen.contains(r) {
+            seen.push(r.clone());
+        }
+    }
+    while seen.len() > MAX_SEEN {
+        let Some(i) = seen.iter().position(|r| !now.contains(r)) else { break };
+        seen.remove(i);
+    }
+    let mut names = vec!["docker.io".to_owned()];
+    names.extend(seen.iter().cloned());
+    names
+}
+
 pub fn config(engine: &Engine, configured: &super::registry_config::Config) -> String {
     // One table per registry: BuildKit refuses a buildkitd.toml that names
     // one twice, and Asagiri's own mirror and Settings' may both cover Hub.
     let mut registries: Vec<(String, Vec<String>)> = Vec::new();
     let mut http: Vec<String> = Vec::new();
+    let names = registry_names(engine);
     if let Some(port) = LISTENING.get().copied().flatten() {
         let host = format!("{}:{port}", mirror_host(&engine.lock_net()));
         let token = token();
-        let mut names = vec!["docker.io".to_owned()];
-        for i in engine.store.images().unwrap_or_default() {
-            if let Ok(r) = Reference::parse(&i.name)
-                && !names.contains(&r.registry)
-                && !asagiri_image::reference::is_local(&r.registry)
-            {
-                names.push(r.registry);
-            }
-        }
-        for name in names {
-            add_mirror(&mut registries, &name, format!("{host}/{token}/{name}"));
+        for name in &names {
+            add_mirror(&mut registries, name, format!("{host}/{token}/{name}"));
         }
         http.push(host);
+    } else {
+        // BuildKit has no network form: a listed network reaches builds
+        // through the registries the store names inside it.
+        for name in names.into_iter().filter(|n| configured.settings.allows_insecure(n)) {
+            registries.push((name, Vec::new()));
+        }
     }
     // Settings → Registry mirrors: Docker Hub only, as Docker's are. They
     // come after Asagiri's own mirror, which serves images built or loaded
@@ -388,6 +433,40 @@ fn lookup(store: &asagiri_image::Store, path: &str, token: &str) -> Option<Found
 mod tests {
     use super::*;
 
+    /// A registry the store named once keeps its builder table after its
+    /// last image is removed: the builder is not restarted without it.
+    #[test]
+    fn a_registry_seen_once_keeps_its_builder_table() {
+        let first = remembered(vec!["10.77.0.9:5000".into(), "docker.io".into()]);
+        assert_eq!(first[0], "docker.io");
+        assert_eq!(first.iter().filter(|r| *r == "docker.io").count(), 1);
+        let later = remembered(Vec::new());
+        assert!(later.contains(&"10.77.0.9:5000".to_owned()), "{later:?}");
+        // A listed network reaches builds through the registries the store
+        // names inside it, in one table each.
+        let settings = asagiri_image::RegistrySettings::new(&["10.0.0.0/8".into()], 4, 5).unwrap();
+        let config = render_config(vec![("10.77.0.9:5000".into(), Vec::new()), ("ghcr.io".into(), Vec::new())], vec![], &settings);
+        assert_eq!(config.matches("[registry.\"10.77.0.9:5000\"]").count(), 1);
+        assert_eq!(config.matches("insecure = true").count(), 1);
+    }
+
+    /// However many registries were seen before, every one the store names
+    /// now has its table; the oldest gone from the store make room.
+    #[test]
+    fn a_full_memory_still_takes_the_stores_registries() {
+        let mut seen = Vec::new();
+        // One image at a time, each removed before the next is pulled.
+        for i in 0..MAX_SEEN + 40 {
+            remembered_in(&mut seen, vec![format!("old-{i}.lan:5000")]);
+        }
+        assert_eq!(seen.len(), MAX_SEEN);
+        let names = remembered_in(&mut seen, vec!["docker.io".into(), "new.lan:5000".into()]);
+        assert!(names.contains(&"new.lan:5000".to_owned()), "the new registry has its table");
+        assert_eq!(names.iter().filter(|n| *n == "docker.io").count(), 1);
+        assert!(seen.len() <= MAX_SEEN && !seen.contains(&"docker.io".to_owned()));
+        assert!(!seen.contains(&"old-40.lan:5000".to_owned()) && seen.contains(&format!("old-{}.lan:5000", MAX_SEEN + 39)), "the oldest went");
+    }
+
     #[test]
     fn custom_ca_tables_keep_https_verification_and_bind_certificate_bytes() {
         let ca = include_str!("../../../asagiri-image/tests/fixtures/registry-ca/ca.pem");
@@ -443,11 +522,15 @@ mod tests {
         // Pulled: its digest is its manifest's, so a registry has it.
         let pulled = Image { name: "alpine:3.20".into(), digest: "sha256:manifest".into(), local_tag: false, ..made_here() };
         assert!(!serve_tag(&pulled));
-        // Built or loaded here: nothing else can serve it, platform or not.
+        // Pulled through a configured Docker Hub mirror (#119) or from a multi-arch index.
+        let mirrored = Image { mirror: Some("mirror.lan:5000".into()), index_digest: Some("sha256:index".into()), ..pulled.clone() };
+        assert!(!serve_tag(&mirrored));
+        // Built, loaded or committed here: nothing else can serve it, platform or not.
         assert!(serve_tag(&made_here()));
         // Tagged into another repository (docker tag alpine:3.20 mybase:dev):
         // that name is not in any registry, so the mirror answers for it.
         assert!(serve_tag(&Image { name: "mybase:dev".into(), ..made_here() }));
+        assert!(serve_tag(&pulled.tagged("mybase:dev".into())));
     }
 
     #[test]
@@ -471,6 +554,74 @@ mod tests {
         assert!(serve_tag(&local));
     }
 
+    #[test]
+    fn lookup_skips_published_tags_but_serves_local_tags_digests_and_blobs() {
+        let dir = std::env::temp_dir().join(format!("asagiri-mirror-lookup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = asagiri_image::Store::open(&dir).unwrap();
+        let write_blob = |bytes: &[u8]| {
+            let mut w = store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let cfg = json!({"architecture": "amd64", "os": "linux", "config": {}});
+        let (cfg_digest, _) = write_blob(&serde_json::to_vec(&cfg).unwrap());
+        let (layer_digest, layer_size) = write_blob(b"layer-bytes");
+        let layers = vec![asagiri_image::Layer { digest: layer_digest.clone(), size: layer_size, media_type: "application/vnd.oci.image.layer.v1.tar+gzip".into() }];
+
+        // 1. Registry-pulled image (also when pulled via a #119 mirror): tag
+        // lookup returns None (404) so BuildKit falls through to the configured
+        // mirror or upstream registry, while digest and blob lookups still hit
+        // the local store so cached layers are not re-downloaded.
+        let pulled = Image {
+            name: "alpine:3.20".into(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            index_digest: Some(format!("sha256:{}", "b".repeat(64))),
+            mirror: Some("mirror.lan:5000".into()),
+            local_tag: false,
+            ..asagiri_image::archive::from_config("alpine:3.20".into(), &cfg_digest, &cfg, layers.clone())
+        };
+        let (_, pulled_manifest_digest) = manifest(&store, &pulled).unwrap();
+        store.put_image(pulled.clone()).unwrap();
+
+        assert!(lookup(&store, "/v2/tok/docker.io/library/alpine/manifests/3.20", "tok").is_none());
+        assert!(matches!(
+            lookup(&store, &format!("/v2/tok/docker.io/library/alpine/manifests/{pulled_manifest_digest}"), "tok"),
+            Some(Found::Manifest(_, _, d)) if d == pulled_manifest_digest
+        ));
+        assert!(matches!(
+            lookup(&store, &format!("/v2/tok/docker.io/library/alpine/blobs/{layer_digest}"), "tok"),
+            Some(Found::Blob(_, d)) if d == layer_digest
+        ));
+        assert!(matches!(
+            lookup(&store, &format!("/v2/tok/docker.io/library/alpine/blobs/{cfg_digest}"), "tok"),
+            Some(Found::Blob(_, d)) if d == cfg_digest
+        ));
+        // Another repository cannot read alpine's blobs.
+        assert!(lookup(&store, &format!("/v2/tok/docker.io/library/other/blobs/{layer_digest}"), "tok").is_none());
+
+        // 2. Retagged into a local repository (`docker tag alpine:3.20 mybase:dev`):
+        // served by tag and by blob under the new repository.
+        store.put_image(pulled.tagged("mybase:dev".into())).unwrap();
+        assert!(matches!(
+            lookup(&store, "/v2/tok/docker.io/library/mybase/manifests/dev", "tok"),
+            Some(Found::Manifest(_, _, d)) if d == pulled_manifest_digest
+        ));
+        assert!(matches!(
+            lookup(&store, &format!("/v2/tok/docker.io/library/mybase/blobs/{layer_digest}"), "tok"),
+            Some(Found::Blob(_, d)) if d == layer_digest
+        ));
+
+        // 3. Built, loaded or committed here: served by tag until pushed to a registry.
+        let local = asagiri_image::archive::from_config("localhost:5000/myapp:dev".into(), &cfg_digest, &cfg, layers);
+        store.put_image(local).unwrap();
+        assert!(matches!(lookup(&store, "/v2/tok/localhost:5000/myapp/manifests/dev", "tok"), Some(Found::Manifest(..))));
+        store.set_pushed("localhost:5000/myapp:dev", &cfg_digest, &format!("sha256:{}", "c".repeat(64))).unwrap();
+        assert!(lookup(&store, "/v2/tok/localhost:5000/myapp/manifests/dev", "tok").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An image built here: no registry has it.
     fn made_here() -> Image {
         let config_digest = "sha256:config".to_owned();
@@ -486,6 +637,7 @@ mod tests {
             created: String::new(),
             pulled_at: 0,
             config: asagiri_image::RunConfig::default(),
+            mirror: None,
         }
     }
 

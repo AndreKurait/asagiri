@@ -1361,7 +1361,7 @@
   "Turn off engine": "Mühərriki söndür",
   "Turn on Asagiri's in Settings → Kubernetes instead of starting a copy.": "Nüsxə başlatmaq əvəzinə Tənzimləmələr → Kubernetes bölməsindən Asagiri-nin öz klasterini açın.",
   "Turn on Kubernetes": "Kubernetes-i aç",
-  "Turn on Virtual Machine Platform": "Virtual Maşın Platformasını aktivləşdir",
+  "Turn on WSL's Windows components": "WSL-in Windows komponentlərini aktivləşdir",
   "Turn security off for local use": "Yerli istifadə üçün təhlükəsizliyi söndür",
   "Type": "Növ",
   "Type one, or generate it": "Birini yazın və ya yaradın",

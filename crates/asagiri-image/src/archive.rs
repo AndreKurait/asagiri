@@ -321,6 +321,25 @@ fn load_oci(store: &Store, files: &HashMap<String, (String, u64)>, index: &[u8],
     Ok(loaded)
 }
 
+/// Holds every blob `images` name ([`Store::pin`]) and checks each is
+/// there, for a save or a push: an image removed while it is still being
+/// sent (another client's `rmi` of it or of an image sharing its blobs, a
+/// slow reader) must not lose a blob under it. Pinned first, then checked,
+/// so a removal in between is seen. A caller that streams calls this before
+/// it starts, so a missing blob is an error reply, not a cut archive.
+pub fn hold(store: &Store, images: &[Image]) -> io::Result<Vec<crate::store::Pin>> {
+    let mut pins = Vec::new();
+    for i in images {
+        for d in std::iter::once(&i.config_digest).chain(i.layers.iter().map(|l| &l.digest)) {
+            pins.push(store.pin(d));
+            if !store.blob_path(d)?.is_file() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, format!("not found: blob {d} of {}", i.name)));
+            }
+        }
+    }
+    Ok(pins)
+}
+
 /// Writes `images` as one archive `docker load` reads back.
 pub fn save(store: &Store, images: &[Image], out: impl Write) -> io::Result<()> {
     prepare_save(store, images)?.write(out)
@@ -427,7 +446,7 @@ pub fn from_config(name: String, config_digest: &str, config: &Value, layers: Ve
     // A config that names no architecture was made for this machine.
     let host = crate::registry::Platform::host_linux();
     let arch = config["architecture"].as_str().unwrap_or(&host.architecture);
-    Image {
+    Image { mirror: None,
         name,
         // Loaded images have no registry manifest; the config names them.
         digest: config_digest.to_owned(),

@@ -21,6 +21,9 @@ struct Root {
     remove: bool,
     discard_when_idle: bool,
     retired: Option<bool>,
+    /// Unpacked layer hex digests mounted as lowerdirs for this root, kept
+    /// safe from live `RetainLayers` until the mount goes away.
+    layers: Vec<String>,
 }
 
 #[derive(Default)]
@@ -68,10 +71,12 @@ impl Roots {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, asagiri_proto::ROOT_CLEANUP_PENDING));
         }
         let mounted = state.entries.get(id).is_some_and(|root| root.mounted);
+        let mut lowers = None;
         if let Some(layers) = layers.filter(|_| !mounted) {
             // Do not count a failed mount as a lease. An existing upper-only
             // reader, if any, keeps its own lease unchanged.
             container::mount_rootfs(paths, id, layers)?;
+            lowers = Some(layers.iter().filter_map(|d| super::layers::hex(d).ok().map(str::to_owned)).collect());
         }
         if layers.is_none() {
             // A created container may be diffed or committed before its first
@@ -80,6 +85,7 @@ impl Roots {
         }
         let root = state.entries.entry(id.to_owned()).or_default();
         root.mounted |= layers.is_some();
+        if let Some(lowers) = lowers { root.layers = lowers; }
         root.users += 1;
         Ok(paths.containers.join(id).join(if layers.is_some() { "rootfs" } else { "upper" }))
     }
@@ -218,5 +224,36 @@ impl Roots {
 
     pub fn unfinished(&self) -> Vec<String> {
         self.0.borrow().entries.keys().cloned().collect()
+    }
+
+    /// Layer hex digests currently held by any overlay mount, including an
+    /// idle one kept for the next start and one whose unmount worker has not
+    /// been reaped yet.
+    pub fn in_use_layers(&self) -> Vec<String> {
+        self.0.borrow().entries.values().filter(|r| r.mounted).flat_map(|r| r.layers.iter().cloned()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_use_layers_tracks_mounted_roots_until_release() {
+        let roots = Roots::default();
+        let h1 = "a".repeat(64);
+        let h2 = "b".repeat(64);
+        assert!(roots.in_use_layers().is_empty());
+        roots.0.borrow_mut().entries.insert("a".into(), Root { users: 1, mounted: true, layers: vec![h1.clone(), h2.clone()], ..Root::default() });
+        assert_eq!(roots.in_use_layers(), vec![h1.clone(), h2.clone()]);
+        // The last user leaves the overlay idle but mounted: its layers stay.
+        roots.0.borrow_mut().entries.get_mut("a").unwrap().users = 0;
+        assert_eq!(roots.in_use_layers(), vec![h1, h2]);
+        // The unmount worker was reaped: nothing holds them any more.
+        roots.0.borrow_mut().entries.get_mut("a").unwrap().mounted = false;
+        assert!(roots.in_use_layers().is_empty());
+        // An upper-only lease (diff/commit) mounts no lowerdirs.
+        roots.0.borrow_mut().entries.insert("b".into(), Root { users: 1, ..Root::default() });
+        assert!(roots.in_use_layers().is_empty());
     }
 }

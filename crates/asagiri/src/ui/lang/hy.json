@@ -1361,7 +1361,7 @@
   "Turn off engine": "Անջատել շարժիչը",
   "Turn on Asagiri's in Settings → Kubernetes instead of starting a copy.": "Պատճեն գործարկելու փոխարեն միացրեք Asagiri-ի կլաստերը՝ «Կարգավորումներ» → «Kubernetes» բաժնում։",
   "Turn on Kubernetes": "Միացնել Kubernetes-ը",
-  "Turn on Virtual Machine Platform": "Միացնել վիրտուալ մեքենաների հարթակը (Virtual Machine Platform)",
+  "Turn on WSL's Windows components": "Միացնել WSL-ի Windows բաղադրիչները",
   "Turn security off for local use": "Անջատել պաշտպանությունը տեղային օգտագործման համար",
   "Type": "Տեսակ",
   "Type one, or generate it": "Մուտքագրեք կամ ստեղծեք այն",

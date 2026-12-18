@@ -4,13 +4,16 @@
 //! private namespace containing the agent's shared root), so links resolve
 //! inside the container and nothing outside it is reachable.
 
+use std::error::Error as StdError;
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use asagiri_proto::{COPY_PORT, CopySpec, FsEntry, Msg, copy_flags, copy_op};
+use asagiri_proto::{COPY_PORT, CopySpec, FsEntry, Msg, StrList, copy_flags, copy_op};
 
 use super::container::{self, Paths};
 use super::sys;
@@ -34,6 +37,11 @@ fn die_with_parent(parent: libc::pid_t) {
     }
 }
 
+/// Set in a worker that entered a stopped container's root: it mounted only
+/// the persistent volumes and binds, so the container's tmpfs mounts are not
+/// there for `copy_in` to write into.
+static STOPPED_WORKER: AtomicBool = AtomicBool::new(false);
+
 /// Metadata-only and upload replies are held until the private mount is
 /// released. Download/export bytes stream directly, with EOF held by the
 /// agent's broker until the worker has been reaped.
@@ -55,6 +63,7 @@ fn archive_job(conn: &mut fs::File, spec: &CopySpec<'_>) -> io::Result<Vec<u8>> 
 /// Copy mounts belong only to the worker. The overlay already belongs to the
 /// agent and is shared with every copy and start holding a lease on this ID.
 fn enter_stopped(spec: &CopySpec<'_>, paths: &Paths) -> io::Result<()> {
+    STOPPED_WORKER.store(true, Ordering::Relaxed);
     // SAFETY: unshare changes only this worker's mount namespace.
     sys::check(unsafe { libc::unshare(libc::CLONE_NEWNS) } as _, "unshare")?;
     sys::remount(c"/", libc::MS_REC | libc::MS_PRIVATE)?;
@@ -82,6 +91,171 @@ fn enter_stopped(spec: &CopySpec<'_>, paths: &Paths) -> io::Result<()> {
     Ok(())
 }
 
+/// A mount active in the container's root view, used by `copy_in` to refuse
+/// writes into read-only mounts and to overwrite bind-mounted files in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MountAccess {
+    target: PathBuf,
+    ro: bool,
+    tmpfs: bool,
+}
+
+/// Normalizes an absolute mount target path (`"/data/"` → `"/data"`, `"/"` stays `"/"`).
+fn clean_mount_target(target: &str) -> String {
+    let parts: Vec<&str> = target.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
+    format!("/{}", parts.join("/"))
+}
+
+/// Pure parsing of `CopySpec::mounts` (no filesystem I/O): validates each line
+/// and sorts parent-first, matching `container::parse_mounts`.
+fn parse_mount_access(list: StrList<'_>) -> io::Result<Vec<MountAccess>> {
+    let mut out = Vec::with_capacity(list.len());
+    for m in list.iter() {
+        let f: Vec<&str> = m.split('\t').collect();
+        if f.len() != 3 && f.len() != 7 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount {m:?}")));
+        }
+        let (given_target, words) = (f[1], f[2]);
+        if !given_target.starts_with('/') || given_target.split('/').any(|c| c == "..") {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount target {given_target}")));
+        }
+        let flags: Vec<&str> = words.split(',').filter(|w| !w.is_empty()).collect();
+        let tmpfs = flags.contains(&"tmpfs");
+        let ro = if tmpfs { container::tmpfs_flags(&flags) & libc::MS_RDONLY != 0 } else { flags.contains(&"ro") };
+        out.push(MountAccess { target: PathBuf::from(clean_mount_target(given_target)), ro, tmpfs });
+    }
+    out.sort_by_key(|m| m.target.components().count());
+    Ok(out)
+}
+
+/// Resolves each mount's target inside the container chroot so symlinks in
+/// mount target paths (e.g. `/var/run/cfg` → `/run/cfg`) match canonicalized
+/// destination paths.
+fn resolve_mount_targets(access: &mut [MountAccess]) {
+    for m in access {
+        if let Ok(real) = fs::canonicalize(&m.target) {
+            m.target = real;
+        }
+    }
+}
+
+/// Refuses writes when the innermost mount containing `canonical_path` is
+/// read-only, or when `canonical_path` is outside every mount and the
+/// container has `--read-only`.
+fn check_writable(canonical_path: &Path, mounts: &[MountAccess], readonly_rootfs: bool) -> io::Result<()> {
+    let innermost = mounts
+        .iter()
+        .filter(|m| canonical_path == m.target || canonical_path.starts_with(&m.target))
+        .max_by_key(|m| m.target.components().count());
+    match innermost {
+        Some(m) if m.ro => Err(io::Error::new(io::ErrorKind::PermissionDenied, "forbidden: mounted volume is marked read-only")),
+        Some(_) => Ok(()),
+        None if readonly_rootfs => Err(io::Error::new(io::ErrorKind::PermissionDenied, "forbidden: container rootfs is marked read-only")),
+        None => Ok(()),
+    }
+}
+
+/// Resolves a tar entry's target path under `canonical_dest`, following
+/// existing symlinks in parent components (inside the container chroot) while
+/// keeping the final component unfollowed (since unpacking replaces a final
+/// symlink rather than writing through it).
+fn resolve_entry_target(canonical_dest: &Path, entry_path: &Path) -> PathBuf {
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for c in entry_path.components() {
+        match c {
+            std::path::Component::Normal(p) => parts.push(p),
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::CurDir | std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
+        }
+    }
+    let Some((last, parents)) = parts.split_last() else {
+        return canonical_dest.to_path_buf();
+    };
+    let mut cur = canonical_dest.to_path_buf();
+    let mut exists = true;
+    for part in parents {
+        cur.push(part);
+        if exists {
+            match fs::canonicalize(&cur) {
+                Ok(real) => cur = real,
+                Err(_) => exists = false,
+            }
+        }
+    }
+    cur.push(last);
+    cur
+}
+
+fn is_erofs(e: &io::Error) -> bool {
+    if e.raw_os_error() == Some(libc::EROFS) {
+        return true;
+    }
+    let mut cur: Option<&(dyn StdError + 'static)> = e.source();
+    while let Some(src) = cur {
+        if src.downcast_ref::<io::Error>().is_some_and(|ioe| ioe.raw_os_error() == Some(libc::EROFS)) {
+            return true;
+        }
+        cur = src.source();
+    }
+    false
+}
+
+fn map_erofs(e: io::Error, path: &Path, mounts: &[MountAccess], readonly_rootfs: bool) -> io::Error {
+    if !is_erofs(&e) {
+        return e;
+    }
+    match check_writable(path, mounts, readonly_rootfs) {
+        Err(ro) => ro,
+        Ok(()) => io::Error::new(io::ErrorKind::PermissionDenied, "forbidden: mounted volume is marked read-only"),
+    }
+}
+
+/// Overwrites an existing bind-mounted regular file in place: `unlink(2)` on a
+/// file bind mount fails with `EBUSY`, so `tar::Entry::unpack_in` cannot
+/// replace it by remove-and-recreate.
+fn unpack_mount_file<R: Read>(entry: &mut tar::Entry<'_, R>, target: &Path, owner: Option<(libc::uid_t, libc::gid_t)>, keep_owners: bool) -> io::Result<()> {
+    let c = sys::cstr(target)?;
+    // SAFETY: valid NUL-terminated path; O_NOFOLLOW never follows a symlink,
+    // and O_NONBLOCK avoids blocking if a FIFO was swapped in.
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fresh descriptor owned only here.
+    let mut file = fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    // SAFETY: plain zeroed stat filled from our own descriptor.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    sys::check(unsafe { libc::fstat(file.as_raw_fd(), &mut st) } as _, "fstat")?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "mount target is not a regular file"));
+    }
+    // SAFETY: valid regular-file descriptor we own.
+    sys::check(unsafe { libc::ftruncate(file.as_raw_fd(), 0) } as _, "ftruncate")?;
+    io::copy(entry, &mut file)?;
+    if let Some((uid, gid)) = owner {
+        // SAFETY: valid descriptor we own.
+        sys::check(unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } as _, "fchown")?;
+    } else if keep_owners && let (Ok(uid), Ok(gid)) = (entry.header().uid(), entry.header().gid()) {
+        // SAFETY: valid descriptor we own; best-effort like tar::Archive.
+        unsafe { libc::fchown(file.as_raw_fd(), uid as libc::uid_t, gid as libc::gid_t) };
+    }
+    if let Ok(mode) = entry.header().mode() {
+        // SAFETY: valid descriptor we own.
+        sys::check(unsafe { libc::fchmod(file.as_raw_fd(), (mode & 0o7777) as libc::mode_t) } as _, "fchmod")?;
+    }
+    if let Ok(mtime) = entry.header().mtime() {
+        let times = [
+            libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+            libc::timespec { tv_sec: mtime as _, tv_nsec: 0 },
+        ];
+        // SAFETY: valid descriptor and 2-element timespec array.
+        unsafe { libc::futimens(file.as_raw_fd(), times.as_ptr()) };
+    }
+    Ok(())
+}
+
 /// Unpacks the archive that follows into `spec.path`, a directory.
 fn copy_in(conn: &mut fs::File, spec: &CopySpec<'_>) -> io::Result<()> {
     let dest = std::path::Path::new(spec.path);
@@ -100,9 +274,18 @@ fn copy_in(conn: &mut fs::File, spec: &CopySpec<'_>) -> io::Result<()> {
         let resolved = fs::canonicalize(dest)?;
         let on_volume = spec.mounts.iter().filter_map(|m| m.split('\t').nth(1))
             .filter_map(|target| fs::canonicalize(target).ok()).any(|target| resolved.starts_with(target));
-        let message = if on_volume { "mounted volume is marked read-only" } else { "container rootfs is marked read-only" };
+        let message = if on_volume { "forbidden: mounted volume is marked read-only" } else { "forbidden: container rootfs is marked read-only" };
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
     }
+    let canonical_dest = fs::canonicalize(dest)?;
+    let readonly_rootfs = spec.flags & copy_flags::READONLY_ROOTFS != 0;
+    // The mounts as this worker sees them: a stopped container's tmpfs
+    // mounts were not mounted for the copy.
+    let mut mounts = parse_mount_access(spec.mounts)?;
+    if STOPPED_WORKER.load(Ordering::Relaxed) {
+        mounts.retain(|m| !m.tmpfs);
+    }
+    resolve_mount_targets(&mut mounts);
     // Resolve before extracting anything. Like Docker, an empty Config.User
     // leaves archive ownership unchanged even when copyUIDGID is true.
     let owner = if spec.flags & copy_flags::CONTAINER_USER != 0 && !spec.user.is_empty() {
@@ -112,44 +295,7 @@ fn copy_in(conn: &mut fs::File, spec: &CopySpec<'_>) -> io::Result<()> {
     };
     let source: Box<dyn Read + '_> = if spec.flags & copy_flags::CHUNKED != 0 { Box::new(Chunks::new(&mut *conn)) } else { Box::new(&mut *conn) };
     let mut reader = BufReader::with_capacity(256 * 1024, source);
-    {
-        let mut directory_times = Vec::new();
-        let mut archive = tar::Archive::new(&mut reader);
-        archive.set_preserve_permissions(true);
-        archive.set_preserve_mtime(true);
-        archive.set_preserve_ownerships(owner.is_none() && spec.flags & copy_flags::KEEP_OWNERS != 0);
-        archive.set_unpack_xattrs(false);
-        archive.set_overwrite(true);
-        for entry in archive.entries()? {
-            let mut entry = entry?;
-            let target = copy_target(dest, &entry.path()?);
-            let kind = entry.header().entry_type();
-            // A "." directory header describes the extraction root. Docker
-            // leaves that existing directory's ownership and metadata alone.
-            if kind.is_dir() && target.as_deref() == Some(dest) {
-                continue;
-            }
-            let mtime = if kind.is_dir() { Some(entry.header().mtime()?) } else { None };
-            if let Some(target) = &target {
-                prepare_copy_target(dest, target, kind, spec.flags & copy_flags::NO_OVERWRITE_DIR_NON_DIR != 0)?;
-            }
-            if entry.unpack_in(dest)? {
-                if let Some(target) = target {
-                    if let Some(owner) = owner {
-                        chown_entry(&target, kind, owner)?;
-                    }
-                    if let Some(mtime) = mtime {
-                        directory_times.push(DirectoryTime::capture(target, mtime)?);
-                    }
-                }
-            }
-        }
-        // Creating children changes their parents' mtimes. Restore directory
-        // headers after extraction, without following a later replacement link.
-        for directory in directory_times {
-            directory.restore()?;
-        }
-    }
+    unpack_in(&mut reader, dest, &canonical_dest, spec.flags, owner, &mounts, readonly_rootfs)?;
     // The archive's trailing padding: read it so the host's writes complete.
     io::copy(&mut reader, &mut io::sink())?;
     Ok(())
@@ -251,6 +397,77 @@ fn chown_entry(path: &std::path::Path, kind: tar::EntryType, owner: (libc::uid_t
     // share their target's mode and have already been created by tar.
     if !metadata.file_type().is_symlink() && !kind.is_hard_link() {
         fs::set_permissions(path, metadata.permissions())?;
+    }
+    Ok(())
+}
+
+fn unpack_in(
+    reader: impl Read,
+    dest: &std::path::Path,
+    canonical_dest: &std::path::Path,
+    flags: u32,
+    owner: Option<(libc::uid_t, libc::gid_t)>,
+    mounts: &[MountAccess],
+    readonly_rootfs: bool,
+) -> io::Result<()> {
+    let keep_owners = owner.is_none() && flags & copy_flags::KEEP_OWNERS != 0;
+    let mut directory_times = Vec::new();
+    let mut archive = tar::Archive::new(reader);
+    archive.set_preserve_permissions(true);
+    archive.set_preserve_mtime(true);
+    archive.set_preserve_ownerships(keep_owners);
+    archive.set_unpack_xattrs(false);
+    archive.set_overwrite(true);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let target = copy_target(dest, &path);
+        let kind = entry.header().entry_type();
+        // A "." directory header describes the extraction root. Docker
+        // leaves that existing directory's ownership and metadata alone.
+        if kind.is_dir() && target.as_deref() == Some(dest) {
+            continue;
+        }
+        let check_path = if !kind.is_pax_global_extensions() && !kind.is_pax_local_extensions() {
+            let resolved = resolve_entry_target(canonical_dest, &path);
+            check_writable(&resolved, mounts, readonly_rootfs)?;
+            Some(resolved)
+        } else {
+            None
+        };
+        if let Some(ref resolved) = check_path
+            && kind.is_file()
+            && mounts.iter().any(|m| m.target == *resolved)
+            && fs::symlink_metadata(resolved).is_ok_and(|m| m.file_type().is_file())
+        {
+            unpack_mount_file(&mut entry, resolved, owner, keep_owners).map_err(|e| map_erofs(e, resolved, mounts, readonly_rootfs))?;
+            continue;
+        }
+        let mtime = if kind.is_dir() { Some(entry.header().mtime()?) } else { None };
+        let target_for_err = check_path.as_deref().unwrap_or(canonical_dest);
+        if let Some(target) = &target {
+            prepare_copy_target(dest, target, kind, flags & copy_flags::NO_OVERWRITE_DIR_NON_DIR != 0)
+                .map_err(|e| map_erofs(e, target_for_err, mounts, readonly_rootfs))?;
+        }
+        if entry.unpack_in(dest).map_err(|e| map_erofs(e, target_for_err, mounts, readonly_rootfs))? {
+            if let Some(target) = target
+                && !kind.is_pax_global_extensions()
+            {
+                if let Some(owner) = owner {
+                    chown_entry(&target, kind, owner)?;
+                }
+                if let Some(mtime) = mtime {
+                    directory_times.push(DirectoryTime::capture(target, mtime)?);
+                }
+                // `docker cp` and the classic build's context keep a time of 0.
+                super::layers::keep_zero_time(dest, &path, entry.header())?;
+            }
+        }
+    }
+    // Creating children changes their parents' mtimes. Restore directory
+    // headers after extraction, without following a later replacement link.
+    for directory in directory_times {
+        directory.restore()?;
     }
     Ok(())
 }
@@ -544,7 +761,26 @@ fn at_marker(rel: &std::path::Path) -> bool {
 /// Once the container has written to it, or changed its mode or owner, it
 /// is a change like any other.
 fn is_marker(rel: &std::path::Path, m: &fs::Metadata) -> bool {
-    at_marker(rel) && m.is_file() && m.len() == 0 && m.mode() & 0o7777 == 0o755 && m.uid() == 0 && m.gid() == 0
+    is_marker_attr(rel, m.file_type().is_file(), m.len(), m.mode(), m.uid(), m.gid())
+}
+
+fn is_marker_attr(rel: &std::path::Path, is_file: bool, len: u64, mode: u32, uid: u32, gid: u32) -> bool {
+    at_marker(rel) && is_file && len == 0 && mode & 0o7777 == 0o755 && uid == 0 && gid == 0
+}
+
+fn in_lower_layers(lowers: &[OwnedFd], rel: &std::path::Path) -> bool {
+    for l in lowers {
+        let Some(rel) = rel.to_str() else { continue };
+        let Ok(fd) = super::fsview::open_in(l.as_raw_fd(), rel, libc::O_PATH | libc::O_NOFOLLOW) else { continue };
+        // SAFETY: fstat into a zeroed stat on a descriptor we own.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+            continue;
+        }
+        let whiteout = st.st_mode & libc::S_IFMT == libc::S_IFCHR && st.st_rdev == 0;
+        return !whiteout;
+    }
+    false
 }
 
 /// `docker diff` and `docker commit`, from the writable layer.
@@ -566,35 +802,31 @@ fn layer_job(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::Res
             (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
         })
         .collect();
+    let in_lower = |rel: &std::path::Path| in_lower_layers(&lowers, rel);
     // A running container writes its upper layer while we walk it, and could
     // swap a directory for a link to `/` between our look and our read
     // (`docker diff`, `commit --pause=false`). Inside a chroot of the layer
     // that link leads back into the layer, as `enter` does for the others.
-    let c = sys::cstr(&paths.containers.join(spec.id).join("upper"))?;
-    // SAFETY: valid NUL-terminated paths.
-    unsafe {
-        sys::check(libc::chroot(c.as_ptr()) as _, "chroot")?;
-        sys::check(libc::chdir(c"/".as_ptr()) as _, "chdir")?;
-    }
-    let in_lower = |rel: &std::path::Path| {
-        for l in &lowers {
-            let Some(rel) = rel.to_str() else { continue };
-            let Ok(fd) = super::fsview::open_in(l.as_raw_fd(), rel, libc::O_PATH | libc::O_NOFOLLOW) else { continue };
-            // SAFETY: fstat into a zeroed stat on a descriptor we own.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
-                continue;
-            }
-            let whiteout = st.st_mode & libc::S_IFMT == libc::S_IFCHR && st.st_rdev == 0;
-            return !whiteout;
+    let layer = paths.containers.join(spec.id).join("upper");
+    // A container that never started has no writable layer yet: nothing
+    // changed, and there is nothing to enter (the walk below must not run
+    // on this process's own root).
+    let fresh = matches!(fs::symlink_metadata(&layer), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    if !fresh {
+        let c = sys::cstr(&layer)?;
+        // SAFETY: valid NUL-terminated paths.
+        unsafe {
+            sys::check(libc::chroot(c.as_ptr()) as _, "chroot")?;
+            sys::check(libc::chdir(c"/".as_ptr()) as _, "chdir")?;
         }
-        false
-    };
+    }
     let upper = std::path::PathBuf::from("/");
-    require_complete_upper(&upper)?;
+    if !fresh {
+        require_complete_upper(&upper)?;
+    }
     // Every path in the writable layer, parents first.
     let mut entries: Vec<(std::path::PathBuf, fs::Metadata)> = Vec::new();
-    let mut stack = vec![std::path::PathBuf::new()];
+    let mut stack = if fresh { Vec::new() } else { vec![std::path::PathBuf::new()] };
     while let Some(rel) = stack.pop() {
         let dir = upper.join(&rel);
         let Ok(list) = fs::read_dir(&dir) else { continue };
@@ -918,7 +1150,7 @@ mod tests {
             assert_eq!(clean(path), cleaned, "{path}");
             assert_eq!(base(cleaned), name, "{path}");
         }
-        for (path, name) in [("/t/dir/sub/..", ".."), ("/t/dir/sub/../", ".."), ("/t/dir/.", "."), ("/t/dir/", "dir"), ("/", "/"), ("//", "/")] {
+        for (path, name) in [("/t/dir/sub/..", ".."), ("/t/dir/sub/../", ".."), ("/t/dir/.", "."), ("/t/dir/", "dir"), ("/", "/"), ("//", "/"), ("/..", "..")] {
             assert_eq!(base(path), name, "{path}");
         }
     }
@@ -999,5 +1231,252 @@ mod tests {
         let wire = [&5u32.to_le_bytes()[..], b"ab"].concat();
         let err = Chunks::new(&wire[..]).read_to_end(&mut Vec::new()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn unpack_in_keeps_owners_and_does_not_chown_symlink_targets() {
+        // SAFETY: a plain getter.
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("skipped: needs root to keep owners");
+            return;
+        }
+        let dest = std::env::temp_dir().join(format!("asagiri-copy-owners-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dest);
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("target"), b"stay").unwrap();
+        std::os::unix::fs::symlink("target", dest.join("replaced")).unwrap();
+
+        let mut b = tar::Builder::new(Vec::new());
+        let h = |kind: tar::EntryType, size: u64, mode: u32| {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(kind);
+            h.set_size(size);
+            h.set_mode(mode);
+            h.set_uid(1234);
+            h.set_gid(1235);
+            h.set_mtime(1_700_000_000);
+            h.set_cksum();
+            h
+        };
+        b.append_data(&mut h(tar::EntryType::Directory, 0, 0o750), "dir", &[][..]).unwrap();
+        b.append_data(&mut h(tar::EntryType::Regular, 3, 0o600), "dir/owned.pem", &b"key"[..]).unwrap();
+        b.append_link(&mut h(tar::EntryType::Symlink, 0, 0o777), "link", "target").unwrap();
+        b.append_data(&mut h(tar::EntryType::Regular, 3, 0o640), "replaced", &b"new"[..]).unwrap();
+        let bytes = b.into_inner().unwrap();
+
+        unpack_in(&bytes[..], &dest, &dest, copy_flags::KEEP_OWNERS, None, &[], false).unwrap();
+
+        let meta = |p: &str| fs::symlink_metadata(dest.join(p)).unwrap();
+        let dir = meta("dir");
+        assert_eq!((dir.uid(), dir.gid(), dir.mode() & 0o777), (1234, 1235, 0o750));
+        let pem = meta("dir/owned.pem");
+        assert_eq!((pem.uid(), pem.gid(), pem.mode() & 0o777), (1234, 1235, 0o600));
+        assert_eq!(fs::read(dest.join("dir/owned.pem")).unwrap(), b"key");
+        let link = meta("link");
+        assert!(link.file_type().is_symlink());
+        assert_eq!((link.uid(), link.gid()), (1234, 1235));
+        let replaced = meta("replaced");
+        assert!(replaced.file_type().is_file());
+        assert_eq!((replaced.uid(), replaced.gid(), replaced.mode() & 0o777), (1234, 1235, 0o640));
+        assert_eq!(fs::read(dest.join("replaced")).unwrap(), b"new");
+        let target = meta("target");
+        assert_eq!((target.uid(), target.gid()), (0, 0));
+        assert_eq!(fs::read(dest.join("target")).unwrap(), b"stay");
+
+        unpack_in(&bytes[..], &dest, &dest, copy_flags::KEEP_OWNERS, Some((2375, 2376)), &[], false).unwrap();
+        assert_eq!((meta("dir").uid(), meta("dir").gid()), (2375, 2376));
+        assert_eq!((meta("dir/owned.pem").uid(), meta("dir/owned.pem").gid(), meta("dir/owned.pem").mode() & 0o777), (2375, 2376, 0o600));
+        assert_eq!((meta("link").uid(), meta("link").gid()), (2375, 2376));
+        assert_eq!((meta("target").uid(), meta("target").gid()), (0, 0));
+
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn only_an_untouched_root_marker_is_skipped_by_diff_and_commit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let p = std::path::Path::new;
+        assert!(is_marker_attr(p(".dockerenv"), true, 0, 0o100755, 0, 0));
+        assert!(!is_marker_attr(p("sub/.dockerenv"), true, 0, 0o100755, 0, 0));
+        assert!(!is_marker_attr(p("added"), true, 0, 0o100755, 0, 0));
+        assert!(!is_marker_attr(p(".dockerenv"), false, 0, 0o120755, 0, 0));
+        assert!(!is_marker_attr(p(".dockerenv"), true, 2, 0o100755, 0, 0));
+        // `chmod 600 /.dockerenv`, `rm && touch` (0644), or special mode bits.
+        assert!(!is_marker_attr(p(".dockerenv"), true, 0, 0o100600, 0, 0));
+        assert!(!is_marker_attr(p(".dockerenv"), true, 0, 0o100644, 0, 0));
+        assert!(!is_marker_attr(p(".dockerenv"), true, 0, 0o101755, 0, 0));
+        assert!(!is_marker_attr(p(".dockerenv"), true, 0, 0o104755, 0, 0));
+        // `chown 1000:1000 /.dockerenv` (or uid-only / gid-only changes).
+        assert!(!is_marker_attr(p(".dockerenv"), true, 0, 0o100755, 1000, 0));
+        assert!(!is_marker_attr(p(".dockerenv"), true, 0, 0o100755, 0, 1000));
+        assert!(!is_marker_attr(p(".dockerenv"), true, 0, 0o100755, 1000, 1000));
+
+        let base = std::env::temp_dir().join(format!("asagiri-copy-marker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("sub")).unwrap();
+        let meta = |rel: &str| fs::symlink_metadata(base.join(rel)).unwrap();
+
+        fs::write(base.join(".dockerenv"), b"").unwrap();
+        fs::set_permissions(base.join(".dockerenv"), fs::Permissions::from_mode(0o755)).unwrap();
+        let m = meta(".dockerenv");
+        assert_eq!(is_marker(p(".dockerenv"), &m), m.uid() == 0 && m.gid() == 0);
+        assert!(!is_marker(p("sub/.dockerenv"), &m));
+        assert!(!is_marker(p("added"), &m));
+
+        fs::set_permissions(base.join(".dockerenv"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!is_marker(p(".dockerenv"), &meta(".dockerenv")));
+
+        fs::set_permissions(base.join(".dockerenv"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(base.join(".dockerenv"), b"hi").unwrap();
+        assert!(!is_marker(p(".dockerenv"), &meta(".dockerenv")));
+
+        fs::remove_file(base.join(".dockerenv")).unwrap();
+        std::os::unix::fs::symlink("/outside", base.join(".dockerenv")).unwrap();
+        assert!(!is_marker(p(".dockerenv"), &meta(".dockerenv")));
+
+        fs::remove_file(base.join(".dockerenv")).unwrap();
+        fs::create_dir(base.join(".dockerenv")).unwrap();
+        assert!(!is_marker(p(".dockerenv"), &meta(".dockerenv")));
+
+        // Truncating an image-provided `/.dockerenv` to 0 bytes leaves an empty
+        // `0755 0:0` file in `upper`, which must not be skipped when a lower
+        // layer already has `/.dockerenv`.
+        let lower_clean = base.join("lower-clean");
+        let lower_image = base.join("lower-image");
+        fs::create_dir_all(&lower_clean).unwrap();
+        fs::create_dir_all(&lower_image).unwrap();
+        fs::write(lower_image.join(".dockerenv"), b"from-image\n").unwrap();
+        let open_dir = |dir: &std::path::Path| {
+            let c = sys::cstr(dir).unwrap();
+            // SAFETY: plain open of a temp directory we just created.
+            let fd = unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+            assert!(fd >= 0);
+            // SAFETY: fresh descriptor.
+            unsafe { OwnedFd::from_raw_fd(fd) }
+        };
+        let clean_lowers = [open_dir(&lower_clean)];
+        let image_lowers = [open_dir(&lower_image)];
+        assert!(!in_lower_layers(&clean_lowers, p(".dockerenv")));
+        assert!(in_lower_layers(&image_lowers, p(".dockerenv")));
+        let skip = |lowers: &[OwnedFd]| is_marker_attr(p(".dockerenv"), true, 0, 0o100755, 0, 0) && !in_lower_layers(lowers, p(".dockerenv"));
+        assert!(skip(&clean_lowers));
+        assert!(!skip(&image_lowers));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_mount_access_sorts_parents_first_and_tracks_ro_and_tmpfs() {
+        let mut buf = Vec::new();
+        asagiri_proto::encode_copy(
+            &mut buf,
+            copy_op::IN,
+            "c1",
+            "/",
+            0,
+            &["sha256:a"],
+            "",
+            &[
+                "/v/sub\t/app/sub/\tro",
+                "/v/app\t/app\tcreate,copyup",
+                "tmpfs\t/tmp\ttmpfs,noexec,ro",
+                "tmpfs\t/run\ttmpfs,ro,rw",
+            ],
+        );
+        let Msg::Copy(spec) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+        let got = parse_mount_access(spec.mounts).unwrap();
+        assert_eq!(
+            got,
+            [
+                MountAccess { target: PathBuf::from("/app"), ro: false, tmpfs: false },
+                MountAccess { target: PathBuf::from("/tmp"), ro: true, tmpfs: true },
+                MountAccess { target: PathBuf::from("/run"), ro: false, tmpfs: true },
+                MountAccess { target: PathBuf::from("/app/sub"), ro: true, tmpfs: false },
+            ]
+        );
+        let mut bad = Vec::new();
+        asagiri_proto::encode_copy(&mut bad, copy_op::IN, "c1", "/", 0, &[], "", &["/src\t../escape\tro"]);
+        let Msg::Copy(bad_spec) = asagiri_proto::decode(&bad).unwrap() else { panic!() };
+        assert!(parse_mount_access(bad_spec.mounts).is_err());
+    }
+
+    #[test]
+    fn check_writable_enforces_innermost_mount_and_readonly_rootfs() {
+        let m = |target: &str, ro: bool| MountAccess { target: PathBuf::from(target), ro, tmpfs: false };
+        let mounts = [m("/app", false), m("/app/ro", true), m("/app/ro/rw", false), m("/ro", true)];
+        let err = |p: &str, ro_root: bool| check_writable(Path::new(p), &mounts, ro_root).unwrap_err().to_string();
+
+        assert_eq!(err("/ro", false), "forbidden: mounted volume is marked read-only");
+        assert_eq!(err("/ro/sub/f", false), "forbidden: mounted volume is marked read-only");
+        assert_eq!(err("/app/ro", false), "forbidden: mounted volume is marked read-only");
+        assert_eq!(err("/app/ro/file", false), "forbidden: mounted volume is marked read-only");
+        // Component boundary: `/app/ro2` is under `/app` (rw), not `/app/ro`.
+        assert!(check_writable(Path::new("/app/ro2/file"), &mounts, true).is_ok());
+        // Writable nested mount inside a read-only mount succeeds.
+        assert!(check_writable(Path::new("/app/ro/rw"), &mounts, true).is_ok());
+        assert!(check_writable(Path::new("/app/ro/rw/x"), &mounts, true).is_ok());
+        // Path outside every mount: refused iff `--read-only`.
+        assert!(check_writable(Path::new("/etc"), &mounts, false).is_ok());
+        assert_eq!(err("/etc", true), "forbidden: container rootfs is marked read-only");
+        // Writable mount on a `--read-only` rootfs succeeds.
+        assert!(check_writable(Path::new("/app/file"), &mounts, true).is_ok());
+        // `:ro` mount on a `--read-only` rootfs reports the mounted volume error.
+        assert_eq!(err("/ro/x", true), "forbidden: mounted volume is marked read-only");
+    }
+
+    #[test]
+    fn unpack_in_refuses_ro_mounts_and_overwrites_file_mounts_in_place() {
+        let base = std::env::temp_dir().join(format!("asagiri-copy-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("root");
+        fs::create_dir_all(root.join("ro")).unwrap();
+        fs::create_dir_all(root.join("rw")).unwrap();
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/app.conf"), b"old").unwrap();
+        fs::write(root.join("etc/ro.conf"), b"stay").unwrap();
+        std::os::unix::fs::symlink(root.join("etc"), root.join("rw/to_etc")).unwrap();
+        let canonical_root = fs::canonicalize(&root).unwrap();
+        let mounts = [
+            MountAccess { target: canonical_root.join("ro"), ro: true, tmpfs: false },
+            MountAccess { target: canonical_root.join("rw"), ro: false, tmpfs: false },
+            MountAccess { target: canonical_root.join("etc/app.conf"), ro: false, tmpfs: false },
+            MountAccess { target: canonical_root.join("etc/ro.conf"), ro: true, tmpfs: false },
+        ];
+        let tar_file = |name: &str, data: &[u8]| {
+            let mut b = tar::Builder::new(Vec::new());
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_size(data.len() as u64);
+            h.set_mode(0o640);
+            h.set_mtime(0);
+            h.set_cksum();
+            b.append_data(&mut h, name, data).unwrap();
+            b.into_inner().unwrap()
+        };
+
+        // Entry targeting a `:ro` file bind mount is refused before writing.
+        let bytes = tar_file("ro.conf", b"pwn");
+        let err = unpack_in(&bytes[..], &canonical_root.join("etc"), &canonical_root.join("etc"), 0, None, &mounts, false).unwrap_err();
+        assert_eq!(err.to_string(), "forbidden: mounted volume is marked read-only");
+        assert_eq!(fs::read(canonical_root.join("etc/ro.conf")).unwrap(), b"stay");
+
+        // Entry escaping a `:rw` volume through a symlink to a `--read-only` rootfs is refused.
+        let bytes = tar_file("to_etc/pwn", b"bad");
+        let err = unpack_in(&bytes[..], &canonical_root.join("rw"), &canonical_root.join("rw"), 0, None, &mounts, true).unwrap_err();
+        assert_eq!(err.to_string(), "forbidden: container rootfs is marked read-only");
+        assert!(!canonical_root.join("etc/pwn").exists());
+
+        // Entry targeting a `:rw` file bind mount overwrites in place (keeping inode and zero mtime).
+        let before_ino = fs::symlink_metadata(canonical_root.join("etc/app.conf")).unwrap().ino();
+        let bytes = tar_file("app.conf", b"updated");
+        unpack_in(&bytes[..], &canonical_root.join("etc"), &canonical_root.join("etc"), 0, None, &mounts, false).unwrap();
+        let after = fs::symlink_metadata(canonical_root.join("etc/app.conf")).unwrap();
+        assert_eq!(after.ino(), before_ino, "file bind mount must be overwritten in place, not unlinked");
+        assert_eq!(fs::read(canonical_root.join("etc/app.conf")).unwrap(), b"updated");
+        assert_eq!(after.mtime(), 0);
+        assert_eq!(after.mode() & 0o777, 0o640);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

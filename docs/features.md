@@ -29,7 +29,12 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   The host kernel's `kernel.io_uring_disabled` setting is a separate
   restriction. Container security options leave these restrictions in place.
 - **Networking**: a default bridge, user networks with DNS by name and
-  alias, `network connect`/`disconnect`, `--network host|none`, `-p`/`-P`
+  alias, `network connect`/`disconnect` (as with Docker, a container can
+  leave any of its networks, its first one too: another of its networks
+  then gives its default route, and with none left it has no network, as
+  with `--network none`; a running container leaves a first network of the
+  bridge driver in place, and is stopped first to leave one of another
+  driver), `--network host|none`, `-p`/`-P`
   (TCP and UDP) on Linux and Mac interfaces (`-p 127.0.0.1:8080:80`
   keeps a port local; Windows bindings are inside WSL, as described below), `--add-host`, `host.docker.internal`
   ([Mac loopback services](mac-host-loopback.md)),
@@ -47,7 +52,10 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   `dev.asagiri.domain=api.myapp` label picks a container's own names; HTTPS too
   (`https://<name>.asagiri.local`), with Asagiri's own certificate authority in
   `~/.asagiri/tls`, whose name constraints allow only `*.asagiri.local` and
-  `*.asagiri.localhost` (Settings → Domains → HTTPS asks macOS to trust it)
+  `*.asagiri.localhost` (Settings → Domains → HTTPS asks macOS to trust it).
+  The routers' ports from the terminal: `asagiri domains` shows them,
+  `asagiri domains set --http 8080 --https 8443` moves them with no restart,
+  `asagiri domains reset` puts back 80 and 443
 - **Storage**: named and anonymous volumes, bind mounts of Mac paths
   (virtiofs), `--tmpfs`, `--mount`, `volume` commands; local volumes that bind
   a folder (`driver_opts: {type: none, o: bind, device: /path}`). Mac bind sources in

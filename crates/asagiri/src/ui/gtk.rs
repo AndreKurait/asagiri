@@ -9,6 +9,7 @@
 //! tray instead. Either way the engine is a system service and keeps running.
 
 use std::cell::RefCell;
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
 use std::sync::mpsc;
 
@@ -114,7 +115,7 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
 }
 
 /// Turns off WebKit's `PropagateDamagingInformation`. With it on and no GPU
-/// compositing (see `run`), WebKitGTK 2.54 hands GTK only each frame's
+/// compositing (see `run`), WebKitGTK 2.52 and 2.54 hand GTK only each frame's
 /// repainted rectangles, and GTK 3 clears the rest of the view to the
 /// window's own background: hover a row and the main pane goes blank,
 /// leaving only the strip and the status bar. An opaque view background
@@ -126,19 +127,6 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
 /// looked up at run time: on an older WebKit, or one without the feature,
 /// this does nothing.
 fn whole_frames(settings: &webkit2gtk::Settings) {
-    use std::ffi::{CStr, c_char, c_int, c_void};
-    type AllFeatures = unsafe extern "C" fn() -> *mut c_void;
-    type ListLen = unsafe extern "C" fn(*mut c_void) -> usize;
-    type ListGet = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
-    type Identifier = unsafe extern "C" fn(*mut c_void) -> *const c_char;
-    type SetEnabled = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int);
-    type Unref = unsafe extern "C" fn(*mut c_void);
-
-    fn sym(name: &CStr) -> Option<*mut c_void> {
-        // SAFETY: a lookup by name in the already-loaded WebKit.
-        let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-        (!p.is_null()).then_some(p)
-    }
     let (Some(all), Some(len), Some(get), Some(id), Some(set), Some(unref)) = (
         sym(c"webkit_settings_get_all_features"),
         sym(c"webkit_feature_list_get_length"),
@@ -152,27 +140,63 @@ fn whole_frames(settings: &webkit2gtk::Settings) {
     // SAFETY: the symbols have the signatures WebKitGTK 2.42 documents; the
     // list is ours until unref, and its features live as long as it does.
     unsafe {
-        let (all, len, get, id, set, unref) = (
-            std::mem::transmute::<*mut c_void, AllFeatures>(all),
-            std::mem::transmute::<*mut c_void, ListLen>(len),
-            std::mem::transmute::<*mut c_void, ListGet>(get),
-            std::mem::transmute::<*mut c_void, Identifier>(id),
-            std::mem::transmute::<*mut c_void, SetEnabled>(set),
-            std::mem::transmute::<*mut c_void, Unref>(unref),
-        );
-        let list = all();
-        if list.is_null() {
-            return;
-        }
-        for i in 0..len(list) {
-            let feature = get(list, i);
-            let name = id(feature);
-            if !name.is_null() && CStr::from_ptr(name) == c"PropagateDamagingInformation" {
-                set(settings.as_ptr().cast(), feature, 0);
-            }
-        }
-        unref(list);
+        let api = FeatureApi {
+            all: std::mem::transmute::<*mut c_void, AllFeatures>(all),
+            len: std::mem::transmute::<*mut c_void, ListLen>(len),
+            get: std::mem::transmute::<*mut c_void, ListGet>(get),
+            id: std::mem::transmute::<*mut c_void, Identifier>(id),
+            set: std::mem::transmute::<*mut c_void, SetEnabled>(set),
+            unref: std::mem::transmute::<*mut c_void, Unref>(unref),
+        };
+        api.disable_damage_propagation(settings.as_ptr().cast());
     }
+}
+
+type AllFeatures = unsafe extern "C" fn() -> *mut c_void;
+type ListLen = unsafe extern "C" fn(*mut c_void) -> usize;
+type ListGet = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
+type Identifier = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+type SetEnabled = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int);
+type Unref = unsafe extern "C" fn(*mut c_void);
+
+struct FeatureApi {
+    all: AllFeatures,
+    len: ListLen,
+    get: ListGet,
+    id: Identifier,
+    set: SetEnabled,
+    unref: Unref,
+}
+
+impl FeatureApi {
+    /// # Safety
+    /// `self` must hold functions matching WebKitGTK 2.42's `WebKitFeatureList`
+    /// C ABI, and `settings` must be a valid `WebKitSettings *` for `self.set`.
+    unsafe fn disable_damage_propagation(&self, settings: *mut c_void) {
+        // SAFETY: caller guarantees the function pointers and settings pointer.
+        unsafe {
+            let list = (self.all)();
+            if list.is_null() {
+                return;
+            }
+            for i in 0..(self.len)(list) {
+                let feature = (self.get)(list, i);
+                if !feature.is_null() {
+                    let name = (self.id)(feature);
+                    if !name.is_null() && CStr::from_ptr(name) == c"PropagateDamagingInformation" {
+                        (self.set)(settings, feature, 0);
+                    }
+                }
+            }
+            (self.unref)(list);
+        }
+    }
+}
+
+fn sym(name: &CStr) -> Option<*mut c_void> {
+    // SAFETY: a lookup by name in the already-loaded process symbols.
+    let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    (!p.is_null()).then_some(p)
 }
 
 fn icon() -> Option<Pixbuf> {
@@ -375,4 +399,115 @@ pub(super) fn font_families(mono: bool) -> Vec<String> {
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{FeatureApi, sym};
+
+    #[test]
+    fn sym_finds_loaded_symbols_and_rejects_missing_ones() {
+        assert!(sym(c"dlsym").is_some());
+        assert!(sym(c"webkit_no_such_symbol_in_asagiri").is_none());
+    }
+
+    #[test]
+    fn disable_damage_propagation_toggles_only_matching_feature_and_unrefs_list() {
+        static UNREFS: AtomicUsize = AtomicUsize::new(0);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LAST_SETTINGS: AtomicUsize = AtomicUsize::new(0);
+        static LAST_FEATURE: AtomicUsize = AtomicUsize::new(0);
+        static LAST_ENABLED: AtomicUsize = AtomicUsize::new(99);
+
+        unsafe extern "C" fn all() -> *mut c_void {
+            0x1000 as *mut c_void
+        }
+        unsafe extern "C" fn len(list: *mut c_void) -> usize {
+            assert_eq!(list, 0x1000 as *mut c_void);
+            4
+        }
+        unsafe extern "C" fn get(list: *mut c_void, idx: usize) -> *mut c_void {
+            assert_eq!(list, 0x1000 as *mut c_void);
+            match idx {
+                0 => ptr::null_mut(),
+                1 => 0x2001 as *mut c_void,
+                2 => 0x2002 as *mut c_void,
+                3 => 0x2003 as *mut c_void,
+                _ => unreachable!(),
+            }
+        }
+        unsafe extern "C" fn id(feature: *mut c_void) -> *const c_char {
+            match feature as usize {
+                0x2001 => ptr::null(),
+                0x2002 => c"AcceleratedCompositing".as_ptr(),
+                0x2003 => c"PropagateDamagingInformation".as_ptr(),
+                _ => unreachable!(),
+            }
+        }
+        unsafe extern "C" fn set(settings: *mut c_void, feature: *mut c_void, enabled: c_int) {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            LAST_SETTINGS.store(settings as usize, Ordering::SeqCst);
+            LAST_FEATURE.store(feature as usize, Ordering::SeqCst);
+            LAST_ENABLED.store(enabled as usize, Ordering::SeqCst);
+        }
+        unsafe extern "C" fn unref(list: *mut c_void) {
+            assert_eq!(list, 0x1000 as *mut c_void);
+            UNREFS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let api = FeatureApi {
+            all,
+            len,
+            get,
+            id,
+            set,
+            unref,
+        };
+        // SAFETY: the test callbacks above expect these sentinel pointers.
+        unsafe { api.disable_damage_propagation(0x9000 as *mut c_void) };
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(LAST_SETTINGS.load(Ordering::SeqCst), 0x9000);
+        assert_eq!(LAST_FEATURE.load(Ordering::SeqCst), 0x2003);
+        assert_eq!(LAST_ENABLED.load(Ordering::SeqCst), 0);
+        assert_eq!(UNREFS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn disable_damage_propagation_ignores_null_feature_list() {
+        static UNREFS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn all() -> *mut c_void {
+            ptr::null_mut()
+        }
+        unsafe extern "C" fn len(_: *mut c_void) -> usize {
+            unreachable!()
+        }
+        unsafe extern "C" fn get(_: *mut c_void, _: usize) -> *mut c_void {
+            unreachable!()
+        }
+        unsafe extern "C" fn id(_: *mut c_void) -> *const c_char {
+            unreachable!()
+        }
+        unsafe extern "C" fn set(_: *mut c_void, _: *mut c_void, _: c_int) {
+            unreachable!()
+        }
+        unsafe extern "C" fn unref(_: *mut c_void) {
+            UNREFS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let api = FeatureApi {
+            all,
+            len,
+            get,
+            id,
+            set,
+            unref,
+        };
+        // SAFETY: `all` returns null so no pointer is dereferenced.
+        unsafe { api.disable_damage_propagation(ptr::null_mut()) };
+        assert_eq!(UNREFS.load(Ordering::SeqCst), 0);
+    }
 }
