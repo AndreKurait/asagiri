@@ -84,8 +84,10 @@ struct Saved {
     components_on_at: Option<u64>,
     /// Why setup last stopped, kept so a restart of Asagiri doesn't lose it.
     last_error: Option<String>,
-    /// Why the first-run image could not be pulled. A blocked Docker Hub
+    /// Why the first-run test container did not pass. A blocked Docker Hub
     /// does not trap setup; failures to run a pulled image still stop it.
+    /// Either way a resumed setup repeats the test; only a test that said
+    /// hello clears it.
     test_error: Option<String>,
 }
 
@@ -743,15 +745,14 @@ fn engine() -> io::Result<()> {
             for l in text.lines().map(str::trim).filter(|l| !l.is_empty()).take(20) {
                 crate::serve::log(&format!("setup engine: docker: {l}"));
             }
-            return Err(io::Error::other(test_failure(&text, false)));
+            let why = test_failure(&text, false);
+            remember_test(Some(why.clone()));
+            return Err(io::Error::other(why));
         }
         let why = test_failure(&text, true);
         log_line(&why);
         task(2, "error", &why);
-        update(|s| s.test_error = Some(why.clone()));
-        let mut s = saved();
-        s.test_error = Some(why);
-        save(&s);
+        remember_test(Some(why));
         return tools();
     }
     let out = quiet(&docker().to_string_lossy()).args(["--host", &host, "run", "--pull=never", "--rm", "alpine", "echo", "hello"]).output()?;
@@ -764,15 +765,24 @@ fn engine() -> io::Result<()> {
         for l in text.lines().map(str::trim).filter(|l| !l.is_empty()).take(20) {
             crate::serve::log(&format!("setup engine: docker: {l}"));
         }
-        return Err(io::Error::other(test_failure(&text, false)));
+        let why = test_failure(&text, false);
+        remember_test(Some(why.clone()));
+        return Err(io::Error::other(why));
     } else {
         task(2, "done", "hello");
-        update(|s| s.test_error = None);
-        let mut s = saved();
-        s.test_error = None;
-        save(&s);
+        remember_test(None);
     }
     tools()
+}
+
+/// How the test container went, kept for a setup resumed later: with the
+/// engine still answering, a test that failed is run again, not taken as
+/// passed (`resume_step`), and the ready page does not say it said hello.
+fn remember_test(failure: Option<String>) {
+    update(|s| s.test_error = failure.clone());
+    let mut s = saved();
+    s.test_error = failure;
+    save(&s);
 }
 
 /// Whether docker printed the engine's refusal to run on a cgroup v1 or
@@ -1068,6 +1078,26 @@ mod tests {
             let pull = format!("Using default tag: latest\nError response from daemon: {why}\n");
             assert!(super::unsupported_cgroups(&pull));
             assert_eq!(super::test_failure(&pull, false), format!("the test container did not run: {}", why.trim_end_matches('.')));
+        }
+    }
+
+    /// A test container that did not run is remembered: setup reopened while
+    /// the engine still answers /_ping runs the test again instead of going
+    /// on to the ready page, until a test says hello.
+    #[test]
+    fn a_failed_test_run_is_repeated_on_resume() {
+        use super::{resume_step, Saved};
+        let installed = vec!["asagiri".to_owned()];
+        for text in [
+            "Using default tag: latest\nError response from daemon: Asagiri needs cgroup v2 at /sys/fs/cgroup (this machine has cgroup v1 or a hybrid tree there)\n",
+            "docker: Error response from daemon: no space left on device.\n",
+        ] {
+            let failed = Saved { distro: Some("asagiri".into()), test_error: Some(super::test_failure(text, false)), ..Saved::default() };
+            let kept: Saved = serde_json::from_slice(&serde_json::to_vec_pretty(&failed).unwrap()).unwrap();
+            assert_eq!(kept.test_error, failed.test_error);
+            assert_eq!(resume_step(&kept, true, |_| true, || false, || installed.clone(), || true), "engine");
+            let passed = Saved { test_error: None, ..kept };
+            assert_eq!(resume_step(&passed, true, |_| true, || false, || installed.clone(), || true), "tools");
         }
     }
 }
