@@ -49,6 +49,20 @@ concurrent Bake builds, host-gateway, cancellation and builder preference
 migration. These checks run for platform CI and both Linux release
 architectures. They do not establish native Mac VM or Windows WSL behavior.
 
+### Windows Defender probe
+
+On pull requests and manual runs, the Windows platform job ends with
+`scripts/ci/windows-defender-scan.ps1 -Probe` on the binaries it just built.
+It shows ahead of a release whether Defender on the hosted runner works the
+way the release scan needs
+([release qualification](release-qualification.md#windows-defender-and-authenticode)).
+It removes the Defender exclusions that cover the scanned paths, checks that
+Defender detects the EICAR control file, and scans each file. It prints the
+full JSON record to the step log after `Microsoft Defender probe record:` and
+adds a "Microsoft Defender probe" table to the job summary. Every problem
+becomes a `::warning::` annotation. The step always exits 0, has a 5-minute
+timeout and `continue-on-error`, so it never decides the Windows check.
+
 ### Cache service choice
 
 | Option | Fit for this repository |
