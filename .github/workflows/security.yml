@@ -112,6 +112,7 @@ jobs:
           python3 tests/ci-performance.py
           python3 tests/ci-pages.py
           python3 tests/ci-change-scope.py
+          python3 tests/ci-windows-defender.py
       - name: Audit workflows with zizmor
         if: ${{ !cancelled() }}
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
