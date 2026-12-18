@@ -2,74 +2,278 @@
 # The MSI and launchers are not Authenticode signed, so Defender judges them
 # by content alone. The build fails if Defender reports a threat in the MSI,
 # the zip or any bundled file, or if Defender is unavailable: a release is
-# never shown as scanned when it was not. The JSON record keeps the engine
-# and signature versions, and each file's SHA-256, Authenticode status and
-# scan result.
+# never shown as scanned when it was not. Before the real scans, Defender must
+# detect the EICAR test file, written beside (never inside) the scanned
+# directories, so that a clean result means the files were examined. On these
+# disposable runners an exclusion that covers the scanned paths is removed
+# first. The JSON record keeps the engine and signature versions, the running
+# mode, the exclusions and archive-scanning setting, the control result, and
+# each file's SHA-256, Authenticode status and scan result.
+#
+# -Probe -ProbePath DIR runs the same checks on DIR for pull requests. It is
+# evidence, not a gate: it prints the record, adds a table to the job summary,
+# reports every problem as a warning and always exits 0.
+[CmdletBinding(DefaultParameterSetName = 'Release')]
 param(
-  [Parameter(Mandatory)] [string] $Packages,
-  [Parameter(Mandatory)] [string] $Bundle,
-  [Parameter(Mandatory)] [string] $Output
+  [Parameter(Mandatory, ParameterSetName = 'Release')] [string] $Packages,
+  [Parameter(Mandatory, ParameterSetName = 'Release')] [string] $Bundle,
+  [Parameter(Mandatory, ParameterSetName = 'Release')]
+  [Parameter(ParameterSetName = 'Probe')] [string] $Output,
+  [Parameter(ParameterSetName = 'Probe')] [switch] $Probe,
+  [Parameter(Mandatory, ParameterSetName = 'Probe')] [string] $ProbePath
 )
 $ErrorActionPreference = 'Stop'
 # Exit codes are checked explicitly below.
 $PSNativeCommandUseErrorActionPreference = $false
-
-$updateError = $null
-try { Update-MpSignature } catch {
-  $updateError = "$_"
-  Write-Warning "Defender signature update failed; scanning with the installed signatures: $updateError"
-}
-$status = Get-MpComputerStatus
-$status | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AMEngineVersion,
-  AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-Host
-if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) {
-  Write-Host "::error::Microsoft Defender is unavailable (AMServiceEnabled=$($status.AMServiceEnabled), AntivirusEnabled=$($status.AntivirusEnabled)); the packages were not scanned"
-  throw 'Microsoft Defender is unavailable'
-}
+$probing = $PSCmdlet.ParameterSetName -eq 'Probe'
 $scanner = Join-Path $env:ProgramFiles 'Windows Defender/MpCmdRun.exe'
+# The EICAR antivirus test file. It is assembled at run time so that no file
+# in the repository holds the string that scanners detect.
+$eicar = 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' + 'EICAR-STANDARD-' + 'ANTIVIRUS-TEST-FILE!$H+H*'
+$warnings = [System.Collections.Generic.List[string]]::new()
+$record = [ordered]@{
+  mode = if ($probing) { 'probe' } else { 'release' }
+  engine = $null
+  signatures = $null
+  signatures_updated = $null
+  signature_update_error = $null
+  signature_update_seconds = $null
+  service_enabled = $null
+  antivirus_enabled = $null
+  running_mode = $null
+  real_time_protection = $null
+  preferences_error = $null
+  archive_scanning_disabled = $null
+  exclusions = $null
+  exclusions_removed = @()
+  exclusion_removal_error = $null
+  exclusions_after = $null
+  control = $null
+  files = @()
+}
 
-$bundleRoot = (Resolve-Path $Bundle).Path
-$files = @(Get-ChildItem $Packages -File | ForEach-Object { @{ Name = "packages/$($_.Name)"; Path = $_.FullName } }) +
-  @(Get-ChildItem $bundleRoot -File -Recurse | ForEach-Object {
-    @{ Name = "bundle/" + [IO.Path]::GetRelativePath($bundleRoot, $_.FullName).Replace('\', '/'); Path = $_.FullName }
+# A release stops at the first problem; the probe reports it and goes on.
+function Write-Problem([string] $Message) {
+  if ($probing) {
+    Write-Host "::warning::$Message"
+    $warnings.Add($Message)
+  } else {
+    Write-Host "::error::$Message"
+  }
+}
+function Stop-Scan([string] $Message) {
+  Write-Problem $Message
+  if (-not $probing) { throw $Message }
+}
+
+function Join-Values($Values) {
+  $items = @($Values | Where-Object { $_ })
+  if ($items.Count) { $items -join ', ' } else { 'none' }
+}
+
+# A path as a directory prefix ending in a separator, or $null for an
+# exclusion that is not a plain rooted path (a wildcard or a bare name).
+function Get-Root([string] $Path) {
+  try {
+    $expanded = [Environment]::ExpandEnvironmentVariables($Path)
+    if (-not $expanded -or $expanded -match '[*?]' -or -not [IO.Path]::IsPathRooted($expanded)) { return $null }
+    return [IO.Path]::GetFullPath($expanded).TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar
+  } catch {
+    return $null
+  }
+}
+
+function Save-Record {
+  if (-not $Output) { return }
+  New-Item -ItemType Directory -Force (Split-Path $Output) | Out-Null
+  ConvertTo-Json -InputObject $record -Depth 5 | Set-Content -Encoding utf8 $Output
+}
+
+function Invoke-DefenderScan {
+  $updateStarted = Get-Date
+  try { Update-MpSignature } catch {
+    $record.signature_update_error = "$_"
+    Write-Warning "Defender signature update failed; scanning with the installed signatures: $_"
+  }
+  $record.signature_update_seconds = [math]::Round(((Get-Date) - $updateStarted).TotalSeconds, 1)
+  $status = Get-MpComputerStatus
+  $status | Select-Object AMServiceEnabled, AntivirusEnabled, AMRunningMode, RealTimeProtectionEnabled, AMEngineVersion,
+    AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-Host
+  $record.engine = $status.AMEngineVersion
+  $record.signatures = $status.AntivirusSignatureVersion
+  $record.signatures_updated = if ($status.AntivirusSignatureLastUpdated) { $status.AntivirusSignatureLastUpdated.ToUniversalTime().ToString('o') } else { $null }
+  $record.service_enabled = $status.AMServiceEnabled
+  $record.antivirus_enabled = $status.AntivirusEnabled
+  $record.running_mode = $status.AMRunningMode
+  $record.real_time_protection = $status.RealTimeProtectionEnabled
+  if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) {
+    Stop-Scan "Microsoft Defender is unavailable (AMServiceEnabled=$($status.AMServiceEnabled), AntivirusEnabled=$($status.AntivirusEnabled)); the packages were not scanned"
+  }
+
+  if ($probing) {
+    $probeRoot = (Resolve-Path $ProbePath).Path
+    $roots = @($probeRoot)
+    $files = @(Get-ChildItem $probeRoot -File -Recurse | ForEach-Object {
+      @{ Name = "probe/" + [IO.Path]::GetRelativePath($probeRoot, $_.FullName).Replace('\', '/'); Path = $_.FullName }
+    })
+    if (-not $files) { Stop-Scan "Nothing to scan in $ProbePath" }
+  } else {
+    $packagesRoot = (Resolve-Path $Packages).Path
+    $bundleRoot = (Resolve-Path $Bundle).Path
+    $roots = @($packagesRoot, $bundleRoot)
+    $files = @(Get-ChildItem $packagesRoot -File | ForEach-Object { @{ Name = "packages/$($_.Name)"; Path = $_.FullName } }) +
+      @(Get-ChildItem $bundleRoot -File -Recurse | ForEach-Object {
+        @{ Name = "bundle/" + [IO.Path]::GetRelativePath($bundleRoot, $_.FullName).Replace('\', '/'); Path = $_.FullName }
+      })
+    foreach ($required in @('packages/*.msi', 'packages/*.zip', 'bundle/asagiri-win.exe', 'bundle/bin/asagiri.exe')) {
+      if (-not ($files | Where-Object { $_.Name -like $required })) {
+        Stop-Scan "Nothing to scan matches $required"
+      }
+    }
+  }
+
+  # The control goes beside the first scanned directory, on the same drive
+  # and under the same exclusions, but never into an uploaded directory.
+  $scannedRoots = @($roots | ForEach-Object { Get-Root $_ })
+  $controlName = "defender-control-$([guid]::NewGuid().ToString('N'))"
+  $controlParent = Split-Path -Parent ($roots[0])
+  $controlRoot = if ($controlParent) { Join-Path $controlParent $controlName } else { $null }
+  $controlPrefix = if ($controlRoot) { Get-Root $controlRoot } else { $null }
+  if (-not $controlPrefix -or @($scannedRoots | Where-Object { $controlPrefix.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count) {
+    $controlRoot = Join-Path ([IO.Path]::GetTempPath()) $controlName
+    $controlPrefix = Get-Root $controlRoot
+  }
+
+  # Hosted images exclude whole drives from scanning. An exclusion would make
+  # every scan below come back clean without examining anything, so remove
+  # the ones that cover these paths; the runner is discarded after the job.
+  try { $preferences = Get-MpPreference } catch {
+    $preferences = $null
+    $record.preferences_error = "$_"
+    Write-Warning "Could not read the Defender preferences: $_"
+  }
+  if ($preferences) { $record.archive_scanning_disabled = $preferences.DisableArchiveScanning }
+  $before = @(if ($preferences) { $preferences.ExclusionPath | Where-Object { $_ } })
+  $record.exclusions = $before
+  $record.exclusions_after = $before
+  $checked = @($scannedRoots) + @($controlPrefix)
+  $covering = @(foreach ($exclusion in $before) {
+    $prefix = Get-Root $exclusion
+    if ($prefix -and @($checked | Where-Object { $_ -and $_.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }).Count) { $exclusion }
   })
-foreach ($required in @('packages/*.msi', 'packages/*.zip', 'bundle/asagiri-win.exe', 'bundle/bin/asagiri.exe')) {
-  if (-not ($files | Where-Object { $_.Name -like $required })) {
-    Write-Host "::error::Nothing to scan matches $required"
-    throw "Nothing to scan matches $required"
+  if ($covering.Count) {
+    Write-Host "Removing the Defender exclusions that cover the scanned files on this disposable runner: $($covering -join ', ')"
+    try {
+      Remove-MpPreference -ExclusionPath $covering
+      $record.exclusions_removed = $covering
+    } catch {
+      $record.exclusion_removal_error = "$_"
+      Write-Warning "Could not remove the Defender exclusions $($covering -join ', '): $_"
+    }
+    try { $record.exclusions_after = @((Get-MpPreference).ExclusionPath | Where-Object { $_ }) } catch { $record.exclusions_after = $null }
+  }
+
+  # Positive control: MpCmdRun exits 2 for a detected threat.
+  $control = [ordered]@{ file = $null; defender_exit = $null; detected = $false; error = $null }
+  $record.control = $control
+  try {
+    New-Item -ItemType Directory -Force $controlRoot | Out-Null
+    $controlFile = Join-Path $controlRoot 'eicar-control.txt'
+    $control.file = $controlFile
+    [IO.File]::WriteAllText($controlFile, $eicar, [Text.Encoding]::ASCII)
+    Write-Host "Scanning the EICAR control file $controlFile"
+    & $scanner -Scan -ScanType 3 -File $controlFile -DisableRemediation | Out-Host
+    $controlExit = $LASTEXITCODE
+    $control.defender_exit = $controlExit
+    $control.detected = $controlExit -eq 2
+  } catch {
+    $control.error = "$_"
+  } finally {
+    Remove-Item -LiteralPath $controlRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path -LiteralPath $controlRoot) { Write-Warning "Could not remove the control directory $controlRoot" }
+  if (-not $control.detected) {
+    $reason = if ($control.error) { $control.error } else { "MpCmdRun exit $($control.defender_exit)" }
+    $message = "Microsoft Defender did not detect the EICAR control file ($reason; exclusions: $(Join-Values $record.exclusions_after)); a clean scan would not show that the files were examined"
+    if (-not $probing) { Save-Record }
+    Stop-Scan $message
+  }
+
+  $results = foreach ($file in $files) {
+    Write-Host "Scanning $($file.Name)"
+    & $scanner -Scan -ScanType 3 -File $file.Path -DisableRemediation | Out-Host
+    $code = $LASTEXITCODE
+    # Not every bundled file is a signable format; record why, without failing.
+    try { $signature = "$((Get-AuthenticodeSignature $file.Path).Status)" } catch { $signature = "unavailable: $_" }
+    [ordered]@{
+      file = $file.Name
+      sha256 = (Get-FileHash $file.Path -Algorithm SHA256).Hash.ToLower()
+      authenticode = $signature
+      defender_exit = $code
+    }
+  }
+  $record.files = @($results)
+  Save-Record
+
+  # MpCmdRun exits 2 when it finds a threat (remediation is disabled, so the
+  # file stays in place for inspection); any other non-zero code is a failed scan.
+  $threats = @($results | Where-Object { $_.defender_exit -eq 2 })
+  $failed = @($results | Where-Object { $_.defender_exit -ne 0 -and $_.defender_exit -ne 2 })
+  foreach ($result in $threats) { Write-Problem "Microsoft Defender reported a threat in $($result.file) ($($result.sha256))" }
+  foreach ($result in $failed) { Write-Problem "Microsoft Defender could not scan $($result.file) (MpCmdRun exit $($result.defender_exit))" }
+  if (($threats -or $failed) -and -not $probing) {
+    throw "Defender scan failed: $($threats.Count) threat(s), $($failed.Count) failed scan(s) in $($results.Count) files; see $Output"
+  }
+  if (-not $warnings.Count) {
+    Write-Host "Microsoft Defender $($status.AMEngineVersion), signatures $($status.AntivirusSignatureVersion): no threats in $($results.Count) files"
   }
 }
 
-$results = foreach ($file in $files) {
-  Write-Host "Scanning $($file.Name)"
-  & $scanner -Scan -ScanType 3 -File $file.Path -DisableRemediation | Out-Host
-  $code = $LASTEXITCODE
-  # Not every bundled file is a signable format; record why, without failing.
-  try { $signature = "$((Get-AuthenticodeSignature $file.Path).Status)" } catch { $signature = "unavailable: $_" }
-  [ordered]@{
-    file = $file.Name
-    sha256 = (Get-FileHash $file.Path -Algorithm SHA256).Hash.ToLower()
-    authenticode = $signature
-    defender_exit = $code
+function Get-ProbeSummary {
+  $control = $record.control
+  $controlText = 'not run'
+  if ($control -and $control.detected) { $controlText = "detected (MpCmdRun exit $($control.defender_exit))" }
+  elseif ($control -and $control.error) { $controlText = "not detected: $($control.error)" }
+  elseif ($control) { $controlText = "not detected (MpCmdRun exit $($control.defender_exit))" }
+  $codes = @($record.files | ForEach-Object { $_.defender_exit })
+  $scanText = if ($codes.Count) {
+    "$($codes.Count) files, MpCmdRun exit codes: " + ((@($codes | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" })) -join ', ')
+  } else { 'no files scanned' }
+  $removedText = if ($record.exclusion_removal_error) { "removal failed: $($record.exclusion_removal_error)" } else { Join-Values $record.exclusions_removed }
+  $updateText = if ($record.signature_update_error) { "failed after $($record.signature_update_seconds) s: $($record.signature_update_error)" } else { "$($record.signature_update_seconds) s" }
+  $rows = [ordered]@{
+    'Defender service, antivirus' = "$($record.service_enabled), $($record.antivirus_enabled)"
+    'Running mode' = "$($record.running_mode)"
+    'Real-time protection' = "$($record.real_time_protection)"
+    'Engine, signatures' = "$($record.engine), $($record.signatures) (updated $($record.signatures_updated))"
+    'Signature update' = $updateText
+    'Exclusions found' = Join-Values $record.exclusions
+    'Exclusions removed' = $removedText
+    'Exclusions left' = Join-Values $record.exclusions_after
+    'Archive scanning disabled' = "$($record.archive_scanning_disabled)"
+    'EICAR control' = $controlText
+    'Probe scan' = $scanText
+    'Warnings' = Join-Values $warnings
   }
+  $lines = @('### Microsoft Defender probe', '', '| Check | Result |', '| --- | --- |')
+  foreach ($row in $rows.GetEnumerator()) {
+    $value = ([string]$row.Value).Replace('|', '\|').Replace("`r", ' ').Replace("`n", ' ')
+    $lines += "| $($row.Key) | $value |"
+  }
+  $lines + ''
 }
-New-Item -ItemType Directory -Force (Split-Path $Output) | Out-Null
-[ordered]@{
-  engine = $status.AMEngineVersion
-  signatures = $status.AntivirusSignatureVersion
-  signatures_updated = if ($status.AntivirusSignatureLastUpdated) { $status.AntivirusSignatureLastUpdated.ToUniversalTime().ToString('o') } else { $null }
-  signature_update_error = $updateError
-  real_time_protection = $status.RealTimeProtectionEnabled
-  files = @($results)
-} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $Output
 
-# MpCmdRun exits 2 when it finds a threat (remediation is disabled, so the
-# file stays in place for inspection); any other non-zero code is a failed scan.
-$threats = @($results | Where-Object { $_.defender_exit -eq 2 })
-$failed = @($results | Where-Object { $_.defender_exit -ne 0 -and $_.defender_exit -ne 2 })
-foreach ($result in $threats) { Write-Host "::error::Microsoft Defender reported a threat in $($result.file) ($($result.sha256))" }
-foreach ($result in $failed) { Write-Host "::error::Microsoft Defender could not scan $($result.file) (MpCmdRun exit $($result.defender_exit))" }
-if ($threats -or $failed) {
-  throw "Defender scan failed: $($threats.Count) threat(s), $($failed.Count) failed scan(s) in $($results.Count) files; see $Output"
+if (-not $probing) {
+  Invoke-DefenderScan
+  exit 0
 }
-Write-Host "Microsoft Defender $($status.AMEngineVersion), signatures $($status.AntivirusSignatureVersion): no threats in $($results.Count) files"
+try { Invoke-DefenderScan } catch { Write-Problem "The Microsoft Defender probe stopped early: $_" }
+try {
+  Write-Host 'Microsoft Defender probe record:'
+  Write-Host (ConvertTo-Json -InputObject $record -Depth 5)
+  Save-Record
+  if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value (Get-ProbeSummary) -Encoding utf8 }
+} catch {
+  Write-Host "::warning::The Microsoft Defender probe could not report its record: $_"
+}
+exit 0

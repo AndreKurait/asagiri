@@ -25,12 +25,25 @@ Every release build now scans its Windows packages. On `windows-2025`, both
 Windows package jobs update Defender's signatures, record the engine and
 signature versions and the real-time protection state, and scan the MSI, the
 zip and every bundled file with `MpCmdRun -Scan -ScanType 3
--DisableRemediation` (`scripts/ci/windows-defender-scan.ps1`). The job fails on
-a detection, on a failed scan, or when the Defender service is unavailable. A
-`defender-scan-<arch>` artifact keeps the versions and each file's SHA-256,
-signature status and scan result; the release assets do not change. This
-step has been tested only against a stub Defender so far; its first real run
-is the next release build.
+-DisableRemediation` (`scripts/ci/windows-defender-scan.ps1`). Before those
+scans, Defender must detect the EICAR test file. The script assembles it at
+run time, writes it beside the scanned directories (never inside them, so it
+is not uploaded) and removes it afterwards. Hosted runner images can exclude
+whole drives from scanning, which would make every scan come back clean
+without examining anything, so on these disposable runners the script first
+removes any Defender exclusion that covers the scanned paths and records that
+it did. The job fails on a detection, on a failed scan, when the control is not
+detected, or when the Defender service is unavailable. A `defender-scan-<arch>`
+artifact keeps the versions, the running mode, the exclusions found and
+removed, whether archive scanning is disabled, the control result and each
+file's SHA-256, signature status and scan result; the release assets do not
+change.
+
+The release step itself runs only in Release packaging, so its first real run
+is the next release build. Pull requests run the same script with `-Probe` in
+the Windows platform job ([CI](ci.md#windows-defender-probe)); the probe
+reports and never fails, so a passing pull request does not mean Defender
+detected the control there. Read its job summary.
 
 Earlier one-off checks of the published v0.1.14 files found no detection: an
 on-demand scan on Windows Server 2025 x64 (signatures 1.463.418.0,
