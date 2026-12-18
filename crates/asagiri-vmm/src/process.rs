@@ -98,6 +98,20 @@ pub fn rosetta_installed() -> bool {
     false
 }
 
+/// Why the agent cannot start on a hybrid cgroup tree, and how to fix it.
+/// Asagiri refuses that layout rather than run without the limits a
+/// container asks for. Stock WSL 2 (a "microsoft" kernel, as
+/// daemon/binds.rs tells it) mounts it so; elsewhere it is a boot setting.
+/// The first sentence is what Windows setup recognises; keep it.
+fn hybrid_cgroup_message(osrelease: &str) -> String {
+    let fix = if osrelease.to_ascii_lowercase().contains("microsoft") {
+        "On WSL, add `kernelCommandLine = cgroup_no_v1=all` under `[wsl2]` in %UserProfile%\\.wslconfig, then run `wsl --shutdown` (this applies to every WSL distro)"
+    } else {
+        "Boot this host with the unified cgroup v2 hierarchy: add `systemd.unified_cgroup_hierarchy=1` (or `cgroup_no_v1=all`) to the kernel command line"
+    };
+    format!("Asagiri needs cgroup v2 at /sys/fs/cgroup; this host has a hybrid hierarchy with v2 at /sys/fs/cgroup/unified. {fix}.")
+}
+
 impl Vm {
     /// Containers need root on a Linux host (namespaces, cgroups, netlink).
     pub fn is_supported() -> bool {
@@ -110,8 +124,8 @@ impl Vm {
         // needs it at the root and exits before it can report why over its socket.
         let cgroup = Path::new("/sys/fs/cgroup");
         if !cgroup.join("cgroup.controllers").exists() && cgroup.join("unified/cgroup.controllers").is_file() {
-            return Err(io::Error::new(io::ErrorKind::Unsupported,
-                "Asagiri needs cgroup v2 at /sys/fs/cgroup; this host has a hybrid hierarchy with v2 at /sys/fs/cgroup/unified"));
+            let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+            return Err(io::Error::new(io::ErrorKind::Unsupported, hybrid_cgroup_message(&release)));
         }
         // The agent's sockets take root commands, so their folder must be
         // root's alone: /run, not an inherited XDG_RUNTIME_DIR (`sudo -E`
@@ -325,6 +339,17 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn the_hybrid_cgroup_error_says_how_to_fix_it() {
+        const FIRST: &str = "Asagiri needs cgroup v2 at /sys/fs/cgroup; this host has a hybrid hierarchy with v2 at /sys/fs/cgroup/unified. ";
+        let wsl = hybrid_cgroup_message("5.15.167.4-microsoft-standard-WSL2\n");
+        assert_eq!(wsl, format!("{FIRST}On WSL, add `kernelCommandLine = cgroup_no_v1=all` under `[wsl2]` in %UserProfile%\\.wslconfig, then run `wsl --shutdown` (this applies to every WSL distro)."));
+        let linux = hybrid_cgroup_message("5.10.0-28-arm64\n");
+        assert!(linux.starts_with(FIRST), "{linux}");
+        assert!(linux.contains("systemd.unified_cgroup_hierarchy=1") && !linux.contains("wsl"), "{linux}");
+        assert!(hybrid_cgroup_message("").starts_with(FIRST));
     }
 
     #[test]
