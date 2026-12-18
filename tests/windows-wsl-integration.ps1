@@ -5,6 +5,8 @@ $PSNativeCommandUseErrorActionPreference = $true
 $distro = 'Development138'
 $image = 'docker:28-cli'
 & $Docker pull $image
+# Directory times in a docker import archive survive the WSL 2 engine's layer unpack (#78).
+python "$PSScriptRoot/import-directory-times.py" - $image --docker $Docker
 $id = (& $Docker create $image docker --version).Trim()
 try { & $Docker export --output "$Root\development.tar" $id } finally { & $Docker rm $id }
 wsl.exe --import $distro "$Root\development" "$Root\development.tar" --version 2

@@ -67,6 +67,7 @@ if [ "$suite" != clients ] && [ "$suite" != kind ]; then
   timed reference/image-order python3 "$src/tests/image-order.py" /var/run/docker.sock --reference-docker || exit 2
   timed reference/top-arguments python3 "$src/tests/top-arguments.py" /var/run/docker.sock alpine:3.21 --reference-docker || exit 2
   timed reference/top-oversized-reply python3 "$src/tests/top-oversized-reply.py" /var/run/docker.sock alpine:3.21 --reference-docker || exit 2
+  timed reference/import-directory-times python3 "$src/tests/import-directory-times.py" /var/run/docker.sock alpine:3.21 || exit 2
   timed reference/api-compatibility python3 "$src/tests/api-compatibility.py" /var/run/docker.sock alpine:3.21 --reference-docker || exit 2
   timed reference/healthchecks python3 "$src/tests/healthchecks.py" /var/run/docker.sock alpine:3.21 --reference-docker \
     --output "$compose_evidence/health-docker.json" || exit 2
@@ -234,7 +235,7 @@ for img in busybox:stable alpine:3.21; do
   run bind-inotify "$img"
   run start-exec-readiness "$img"
 done
-for t in empty-response-status lifecycle-status client-command-compatibility user-resolution session-isolation reported-runtime-regressions archive-permissions archive-stopped-mounts archive-upload-ownership archive-configured-user archive-overwrite archive-directory-times http-body-framing archive-directory-contents \
+for t in empty-response-status lifecycle-status client-command-compatibility user-resolution session-isolation reported-runtime-regressions archive-permissions archive-stopped-mounts archive-upload-ownership archive-configured-user archive-overwrite archive-directory-times import-directory-times http-body-framing archive-directory-contents \
   resource-limits restart-policy interactive-attach attach-http encoded-api-paths log-readiness; do
   run "$t" alpine:3.21
 done
