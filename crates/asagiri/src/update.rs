@@ -29,7 +29,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
 
 #[path = "update_feed.rs"]
+// A Linux build without the window has no caller of `configured`.
+#[cfg_attr(all(target_os = "linux", not(feature = "window")), allow(dead_code))]
 mod feed;
+#[cfg(any(target_os = "macos", feature = "window"))]
 pub use feed::configured;
 #[cfg(target_os = "macos")]
 mod archive;
