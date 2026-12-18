@@ -700,7 +700,8 @@ fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
             "Size": i.size,
             "SharedSize": -1,
             "VirtualSize": i.size,
-            "Labels": labels,
+            // `{}` for none here, where inspect shows `null`, as Docker does.
+            "Labels": if labels.is_null() { json!({}) } else { labels.clone() },
             "Containers": -1,
             // Not Docker's: when this image arrived here, for the window.
             "Pulled": i.pulled_at,
@@ -7372,8 +7373,11 @@ mod network_option_tests {
         assert_eq!(negated.as_array().unwrap().len(), 1);
         assert_eq!(negated[0]["RepoTags"], json!(["demo:plain"]));
 
+        // A command of its own: the image has none, and a create without one
+        // is refused ("No command specified").
         let body = json!({
             "Image": "demo:labeled",
+            "Cmd": ["true"],
             "Labels": {"keep": "container", "extra": "1"},
             "HostConfig": {"NetworkMode": "none"}
         });
