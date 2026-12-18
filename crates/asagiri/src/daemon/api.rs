@@ -128,15 +128,20 @@ pub(super) fn error(w: &mut UnixStream, e: Error) -> io::Result<()> {
 }
 
 pub(super) fn error_with(w: &mut UnixStream, e: Error, extra: &str) -> io::Result<()> {
-    let (status, message) = match e {
+    let (status, message) = status_of(e);
+    http::respond_with(w, status, "application/json", extra, json!({"message": message}).to_string().as_bytes())
+}
+
+/// The status and message Docker answers an engine error with.
+fn status_of(e: Error) -> (u16, String) {
+    match e {
         Error::NotFound(m) => (404, m),
         Error::Conflict(m) => (409, m),
         Error::BadRequest(m) => (400, m),
         Error::Unauthorized(m) => (401, m),
         Error::Forbidden(m) => (403, m),
         Error::Io(e) => (500, e.to_string()),
-    };
-    http::respond_with(w, status, "application/json", extra, json!({"message": message}).to_string().as_bytes())
+    }
 }
 
 /// Asagiri's own endpoints (`/asagiri/…`) that change something and that a
@@ -1662,7 +1667,7 @@ fn port_bindings(body: &Value, image_cfg: &Value) -> Result<Vec<super::ports::Bi
             exposed.extend(m.keys().cloned());
         }
         for key in exposed {
-            let Ok((container_port, proto)) = parse(key) else { continue };
+            let Ok((container_port, proto)) = parse(&key) else { continue };
             if !out.iter().any(|b| b.container_port == container_port && b.proto == proto) {
                 out.push(super::ports::Binding { container_port, proto, host_ip: String::new(), host_port: 0 });
             }
