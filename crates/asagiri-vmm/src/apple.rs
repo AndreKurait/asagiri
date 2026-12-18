@@ -547,7 +547,8 @@ fn build(cfg: Config, queue: &DispatchQueue, events: Sender<Event>) -> io::Resul
         let mut shares = Vec::new();
         if let Some(s) = &cfg.share {
             // Named directories under one tag: the guest gets /Users,
-            // /Volumes and /private, not the disk they sit on.
+            // /Volumes, /private and the others named, not the disk they
+            // sit on.
             let mut names: Vec<Retained<NSString>> = Vec::with_capacity(s.dirs.len());
             let mut dirs: Vec<Retained<VZSharedDirectory>> = Vec::with_capacity(s.dirs.len());
             for d in &s.dirs {

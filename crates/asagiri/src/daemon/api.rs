@@ -5055,6 +5055,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Every folder a bind may name from the Mac is under a folder the guest
+    /// is given: the guest finds the source at /mnt/mac plus its Mac path.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_mac_bind_folder_reaches_the_guest() {
+        for share in MAC_SHARES {
+            let real = std::fs::canonicalize(share).unwrap_or_else(|_| share.into());
+            let top = real.components().nth(1).and_then(|c| c.as_os_str().to_str()).unwrap_or_default().to_owned();
+            assert!(crate::guest::MAC_SHARE_FOLDERS.contains(&top.as_str()), "{share} resolves to {} outside the guest's share", real.display());
+            if std::path::Path::new(share).exists() {
+                assert!(crate::guest::mac_share_dirs().iter().any(|d| d.name == top), "{share}: /{top} is not shared");
+            }
+        }
+    }
+
     /// The active database can resolve into /private, while macOS's fallback
     /// database stays under /usr/share. Both are real host files.
     #[cfg(target_os = "macos")]
