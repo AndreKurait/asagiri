@@ -476,7 +476,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         ("POST", "/images/load") => return image_load(req, engine, w, r),
         ("GET", "/images/get") => {
             let names: Vec<String> = req.queries("names").map(str::to_owned).collect();
-            return image_save(engine, &names, w);
+            return image_save(req, engine, &names, w);
         }
         ("POST", "/containers/create") => {
             if let Some(made) = super::builder::create_for_buildx(engine, req) {
@@ -505,7 +505,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             }
         } else if let Some(name) = rest.strip_suffix("/get") {
             if m == "GET" {
-                return image_save(engine, &[name.to_owned()], w);
+                return image_save(req, engine, &[name.to_owned()], w);
             }
         } else if let Some(name) = rest.strip_suffix("/push") {
             if m == "POST" {
@@ -1549,13 +1549,42 @@ fn drain_rejected_load(w: &UnixStream, r: &mut BufReader<UnixStream>) {
     }
 }
 
-/// `docker save`: the named images as one archive.
-fn image_save(engine: &Engine, names: &[String], w: &mut UnixStream) -> io::Result<Next> {
+/// The platforms `docker save --platform` asks for: each `platform` value as
+/// [`parse_load_platform`] reads it, or a JSON array of them. An empty array
+/// or a value that names no platform is a 400.
+fn save_platforms(req: &Request) -> Result<Vec<Platform>, Error> {
+    let mut out = Vec::new();
+    for raw in req.queries("platform").filter(|value| !value.is_empty()) {
+        let bad = || Error::BadRequest(format!("invalid platform: {raw}"));
+        if raw.trim_start().starts_with('[') {
+            let list: Vec<Value> = serde_json::from_str(raw).map_err(|_| bad())?;
+            if list.is_empty() {
+                return Err(bad());
+            }
+            for item in list {
+                let text = item.as_str().map_or_else(|| item.to_string(), str::to_owned);
+                out.push(parse_load_platform(&text).ok_or_else(bad)?);
+            }
+        } else {
+            out.push(parse_load_platform(raw).ok_or_else(bad)?);
+        }
+    }
+    Ok(out)
+}
+
+/// `docker save`: the named images as one archive. `docker save --platform`
+/// (API 1.48) sends each platform as `docker load` does; only the stored
+/// image of a requested platform is saved.
+fn image_save(req: &Request, engine: &Engine, names: &[String], w: &mut UnixStream) -> io::Result<Next> {
+    let platforms = match save_platforms(req) {
+        Ok(platforms) => platforms,
+        Err(e) => return reply(w, Err(e), 200),
+    };
     let mut images = Vec::new();
     let mut _lookup_pins = Vec::new();
     let mut _layer_pins = Vec::new();
     for n in names {
-        match engine.image_pinned_with_layers(n) {
+        match engine.image_pinned_with_layers_for_platforms(n, &platforms) {
             Ok(Some((i, pins, layer_pin))) => {
                 images.push(i);
                 _lookup_pins.extend(pins);
@@ -10142,6 +10171,126 @@ mod tests {
         let (ans, imgs) = post("oci-bad-plat", "?platform=%2F", &tagged_tar);
         assert!(ans.starts_with("HTTP/1.1 400") && ans.contains("invalid platform"), "{ans}");
         assert!(imgs.is_empty());
+    }
+
+    #[test]
+    fn save_filters_by_platform_and_reports_api_1_48() {
+        use std::io::{Read, Write};
+        use crate::dockerctx::sha256_hex;
+
+        let mut ver_client = {
+            let (root, engine) = engine_in("save-ver", false);
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let served = std::thread::spawn({
+                let engine = engine.clone();
+                move || serve(server, engine, Caller::Host)
+            });
+            write!(client, "GET /version HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).unwrap();
+            served.join().unwrap().unwrap();
+            drop(engine);
+            let _ = std::fs::remove_dir_all(root);
+            answer
+        };
+        assert!(ver_client.contains("\"ApiVersion\":\"1.48\""), "{ver_client}");
+        ver_client.clear();
+
+        let (root, engine) = engine_in("save-platform", false);
+        let tar_bytes = {
+            let mut b = tar::Builder::new(Vec::new());
+            let mut add = |path: &str, bytes: &[u8]| {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(bytes.len() as u64);
+                h.set_mode(0o644);
+                h.set_cksum();
+                b.append_data(&mut h, path, bytes).unwrap();
+            };
+            let config = serde_json::to_vec(&json!({
+                "architecture": "amd64",
+                "os": "linux",
+                "config": {},
+                "rootfs": {"type": "layers", "diff_ids": []}
+            }))
+            .unwrap();
+            let cfg_digest = format!("sha256:{}", sha256_hex(&config));
+            let manifest = serde_json::to_vec(&json!({
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "size": config.len(), "digest": cfg_digest},
+                "layers": []
+            }))
+            .unwrap();
+            let man_digest = format!("sha256:{}", sha256_hex(&manifest));
+            add(&format!("blobs/sha256/{}", cfg_digest.strip_prefix("sha256:").unwrap()), &config);
+            add(&format!("blobs/sha256/{}", man_digest.strip_prefix("sha256:").unwrap()), &manifest);
+            add("oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#);
+            add(
+                "index.json",
+                &serde_json::to_vec(&json!({
+                    "schemaVersion": 2,
+                    "manifests": [{
+                        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                        "size": manifest.len(),
+                        "digest": man_digest,
+                        "platform": {"architecture": "amd64", "os": "linux"},
+                        "annotations": {"org.opencontainers.image.ref.name": "demo/save:1"}
+                    }]
+                }))
+                .unwrap(),
+            );
+            b.into_inner().unwrap()
+        };
+
+        // Load as linux/amd64. A load that succeeds keeps its connection
+        // open, so the request asks to close it or read_to_string would wait.
+        let (mut c_load, s_load) = UnixStream::pair().unwrap();
+        let t_load = std::thread::spawn({
+            let engine = engine.clone();
+            move || serve(s_load, engine, Caller::Host)
+        });
+        write!(
+            c_load,
+            "POST /v1.48/images/load?platform=linux%2Famd64 HTTP/1.1\r\nHost: docker\r\nConnection: close\r\nContent-Type: application/x-tar\r\nContent-Length: {}\r\n\r\n",
+            tar_bytes.len()
+        )
+        .unwrap();
+        c_load.write_all(&tar_bytes).unwrap();
+        let mut load_ans = String::new();
+        c_load.read_to_string(&mut load_ans).unwrap();
+        t_load.join().unwrap().unwrap();
+        assert!(load_ans.starts_with("HTTP/1.1 200"), "{load_ans}");
+
+        let get_save = |path: &str| {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let served = std::thread::spawn({
+                let engine = engine.clone();
+                move || serve(server, engine, Caller::Host)
+            });
+            write!(client, "GET {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n").unwrap();
+            let mut raw = Vec::new();
+            client.read_to_end(&mut raw).unwrap();
+            served.join().unwrap().unwrap();
+            String::from_utf8_lossy(&raw).into_owned()
+        };
+
+        let ok_str = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=linux%2Famd64");
+        assert!(ok_str.starts_with("HTTP/1.1 200"), "{ok_str}");
+
+        let ok_json = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=%7B%22architecture%22%3A%22amd64%22%2C%22os%22%3A%22linux%22%7D");
+        assert!(ok_json.starts_with("HTTP/1.1 200"), "{ok_json}");
+
+        let miss = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=linux%2Fs390x");
+        assert!(miss.starts_with("HTTP/1.1 404"), "{miss}");
+
+        let bad = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=%2F");
+        assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
+
+        let empty_arr = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=%5B%5D");
+        assert!(empty_arr.starts_with("HTTP/1.1 400"), "{empty_arr}");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Every damaged gzip is a 400, including the ones Docker 29 accepts

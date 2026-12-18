@@ -5781,8 +5781,30 @@ impl Engine {
         &self,
         name: &str,
     ) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>, LayerPin<'_>)>> {
+        self.image_pinned_with_layers_for_platforms(name, &[])
+    }
+
+    pub(super) fn image_pinned_with_layers_for_platforms(
+        &self,
+        name: &str,
+        platforms: &[asagiri_image::Platform],
+    ) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>, LayerPin<'_>)>> {
         self.store.with_images(|images| {
-            let image = image_named(images.to_vec(), name)?;
+            let image = if platforms.is_empty() {
+                image_named(images.to_vec(), name)?
+            } else {
+                let matching: Vec<Image> = images
+                    .iter()
+                    // The store keeps `os/arch` only, so a requested variant
+                    // (`linux/arm64/v8`) is not compared.
+                    .filter(|i| {
+                        asagiri_image::Platform::parse(&i.platform)
+                            .is_some_and(|ip| platforms.iter().any(|p| p.os == ip.os && p.architecture == ip.architecture))
+                    })
+                    .cloned()
+                    .collect();
+                image_named(matching, name)?
+            };
             let pins = self.store.hold_image(&image);
             let layer_pin = self.pin_layers(image.layers.iter().map(|l| l.digest.as_str()));
             Some((image, pins, layer_pin))
