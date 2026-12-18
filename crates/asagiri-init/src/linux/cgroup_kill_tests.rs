@@ -272,6 +272,12 @@ mod live {
             ("procs-fifo", "cgroup.procs", true, true),
         ] {
             let path = f.group(name);
+            // Kernels before 5.14 have no cgroup.kill to overmount (the
+            // fallback is for them); both cgroup.procs cases still run there.
+            if control == "cgroup.kill" && !path.join(control).try_exists().unwrap() {
+                eprintln!("no cgroup.kill on this kernel: overmounted cgroup.kill case not run");
+                continue;
+            }
             let victim = f.spawn(&path);
             let source = scratch.0.join(name);
             let contents = f.children[outside].pid().to_string();

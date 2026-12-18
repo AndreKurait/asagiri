@@ -1,5 +1,16 @@
 # Issue #115 seccomp precedence verification
 
+## Current state (2026-12-18)
+
+The candidate described below is merged: commit `765a22d9` ("Respect conditional seccomp rule precedence") landed
+in PR #542, merge `41b547ca890cbdb62bdcd8e067fb634354b6daa2`. On that merge, the "Linux runtime conformance" job of
+[Platform builds run 49367871789](https://github.com/AndreKurait/asagiri/actions/runs/49367871789/job/151941379015)
+logged "8 seccomp scenarios passed" for `busybox:stable` and for `alpine:3.21`. No release tag in the team's
+clone contains `765a22d9`, so no published release is claimed. A custom profile was not exercised on the macOS
+guest or on WSL 2. The text below is the original record; its "no merge or release revision yet" sentence
+describes the state before the merge.
+
+
 The candidate is a working-tree change on Asagiri `652ed1df42604de881bfa70be9dd2466059409d2` (merge of #537, `RELEASE_VERSION` 0.1.18). The original compiler blob `1685b84405219251f336cd26f8cdbad63bbb68b2` matches the earlier failing checkout. The candidate has no merge or release revision yet.
 
 ## Upstream applicability

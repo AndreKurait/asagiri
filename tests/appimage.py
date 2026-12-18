@@ -77,6 +77,25 @@ try:
             assert digest(installed) == digest(path), name
         record["binaries"] = {name: digest(path) for name, path in expected.items()}
         run("desktop-file-validate", str(app / "asagiri.desktop"))
+        # Desktop integration (adapted from Kiri-1415): the bundled entry, a
+        # 256x256 PNG .DirIcon and hicolor icons that AppRun puts on XDG_DATA_DIRS.
+        bundled_entry = app / "usr/share/applications/asagiri.desktop"
+        assert bundled_entry.read_bytes() == (app / "asagiri.desktop").read_bytes()
+        run("desktop-file-validate", str(bundled_entry))
+        assert (app / ".DirIcon").is_symlink() and os.readlink(app / ".DirIcon") == "asagiri.png"
+        assert not (app / "asagiri.png").is_symlink()
+        assert digest(app / "asagiri.png") == digest(root / "brand/icon/png/asagiri-app-icon-256.png")
+        dir_icon = (app / ".DirIcon").read_bytes()
+        assert dir_icon[:8] == b"\x89PNG\r\n\x1a\n" and dir_icon[12:16] == b"IHDR"
+        assert struct.unpack_from(">II", dir_icon, 16) == (256, 256)
+        hicolor = app / "usr/share/icons/hicolor"
+        for size in (16, 32, 64, 128, 256, 512):
+            icon = hicolor / f"{size}x{size}/apps/asagiri.png"
+            assert icon.is_file() and not icon.is_symlink(), icon
+            assert digest(icon) == digest(root / f"brand/icon/png/asagiri-app-icon-{size}.png"), icon
+            assert struct.unpack_from(">II", icon.read_bytes(), 16) == (size, size), icon
+        assert digest(hicolor / "scalable/apps/asagiri.svg") == digest(root / "brand/icon/asagiri-app-icon.svg")
+        record["desktop_integration"] = {".DirIcon": "asagiri.png", "hicolor_png_sizes": [16, 32, 64, 128, 256, 512]}
         for name in ("LICENSE", "NOTICE"):
             assert digest(app / "usr/share/doc/asagiri" / name) == digest(root / name)
         bundled = app / "usr/share/doc/asagiri/appimage-runtime"
@@ -212,6 +231,8 @@ try:
                 assert gui_appdir.parent == Path("/tmp") and gui_appdir.name.startswith("asagiri-appimage-")
                 identity = gui_appdir.lstat()
                 assert identity.st_uid == 0 and stat.S_IMODE(identity.st_mode) == 0o700
+                data_dirs = os.fsdecode(environment[b"XDG_DATA_DIRS"]).split(":")
+                assert data_dirs[0] == str(gui_appdir / "usr/share") and len(data_dirs) > 1, data_dirs
                 assert run(str(image), "--version", env=env).decode().strip() == expected_version
                 after = gui_appdir.lstat()
                 assert (after.st_dev, after.st_ino) == (identity.st_dev, identity.st_ino)

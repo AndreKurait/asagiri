@@ -491,7 +491,7 @@ fn mount_cgroup2(root: &std::path::Path) -> io::Result<()> {
     match empty {
         Ok(true) => mount(c"cgroup2", c"/sys/fs/cgroup", c"cgroup2", libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None)
             .map_err(|e| io::Error::new(e.kind(), format!("/sys/fs/cgroup has no cgroup tree (ip netns exec remounts /sys) and mounting cgroup2 there failed: {e}"))),
-        Ok(false) => Err(io::Error::new(io::ErrorKind::Unsupported, "Asagiri needs cgroup v2 at /sys/fs/cgroup (this machine has cgroup v1 or a hybrid tree there)")),
+        Ok(false) => Err(io::Error::new(io::ErrorKind::Unsupported, "Asagiri needs cgroup v2 at /sys/fs/cgroup (this machine has cgroup v1 or a hybrid tree there); boot with the unified hierarchy, `systemd.unified_cgroup_hierarchy=1` or `cgroup_no_v1=all` on the kernel command line (on WSL: `kernelCommandLine = cgroup_no_v1=all` under `[wsl2]` in .wslconfig, then `wsl --shutdown`)")),
         Err(e) => Err(io::Error::new(e.kind(), format!("/sys/fs/cgroup: {e}; Asagiri needs cgroup v2 mounted there"))),
     }
 }

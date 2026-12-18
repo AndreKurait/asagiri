@@ -359,6 +359,8 @@ mod tests {
             (json!({"UTSMode": "host"}), "--uts=host"),
             (json!({"CgroupnsMode": "host"}), "--cgroupns=host"),
             (json!({"Runtime": "nvidia"}), "--runtime=nvidia"),
+            // gVisor is not planned (#191): the guest runs asagiri-init only.
+            (json!({"Runtime": "runsc"}), "Asagiri does not support --runtime=runsc"),
             (json!({"Isolation": "hyperv"}), "--isolation=hyperv"),
             (json!({"VolumesFrom": [17]}), "VolumesFrom entries must be strings"),
             (json!({"StorageOpt": {"size": "1G"}}), "--storage-opt"),

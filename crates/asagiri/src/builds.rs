@@ -448,18 +448,53 @@ fn builder_with(preferences: PreferenceErrors) -> io::Result<bool> {
 /// The docker context named CONTEXT, pointing at Asagiri's socket, made when
 /// missing. It is only made, never made current: which engine plain docker
 /// uses stays the user's choice.
-/// On Windows, setup (asagiri.ps1) makes the context, on the pipe.
+/// On Windows setup (asagiri.ps1) makes it on the pipe, but Docker's own
+/// configuration can lose it (uninstalling Docker Desktop removes ~/.docker):
+/// made again here, as the dashboard does when Asagiri is chosen.
 #[cfg(not(unix))]
 fn ensure_context(docker: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
-    let mut command = Command::new(docker);
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    let result = command.args(["context", "inspect", CONTEXT.get(), "--format", "{{.Endpoints.docker.Host}}"]).stderr(Stdio::null()).output()?;
+    let docker = docker.as_ref();
     let endpoint = format!("npipe://{}", crate::client::pipe().replace('\\', "/"));
-    if result.status.success() && String::from_utf8_lossy(&result.stdout).trim() == endpoint {
-        Ok(())
-    } else {
-        Err(io::Error::other("Asagiri's Docker context does not point to its named pipe; run Asagiri setup"))
-    }
+    pipe_context(CONTEXT.get(), &endpoint, |args| {
+        let mut command = Command::new(docker);
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let out = command.args(args).stdin(Stdio::null()).output()?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(io::Error::other(String::from_utf8_lossy(&out.stderr).into_owned()))
+        }
+    })
+}
+
+/// [`ensure_context`] on Windows, with `run` running docker. Each call names
+/// the built-in default context: a current context whose metadata is gone
+/// would otherwise fail the call before it looks at the store.
+#[cfg(any(not(unix), test))]
+fn pipe_context(name: &str, endpoint: &str, run: impl Fn(&[&str]) -> io::Result<String>) -> io::Result<()> {
+    let inspect = ["--context", "default", "context", "inspect", name, "--format", "{{.Endpoints.docker.Host}}"];
+    let host = match run(&inspect) {
+        Ok(host) => host,
+        Err(_) => {
+            let host = format!("host={endpoint}");
+            let made = run(&["--context", "default", "context", "create", name, "--description", "Asagiri (WSL2)", "--docker", &host]);
+            match made {
+                Ok(_) => return Ok(()),
+                // Another Docker client may have made it since.
+                Err(e) => run(&inspect).map_err(|_| io::Error::other(failure("docker context create failed", e.to_string().as_bytes())))?,
+            }
+        }
+    };
+    let host = host.trim();
+    if same_pipe(host, endpoint) { Ok(()) } else { Err(io::Error::other(format!("Docker context {name} points to another engine ({host})"))) }
+}
+
+/// Docker accepts a local pipe as npipe://./pipe/x or npipe:////./pipe/x,
+/// with either slash, in any case.
+#[cfg(any(not(unix), test))]
+fn same_pipe(host: &str, endpoint: &str) -> bool {
+    let path = |s: &str| s.trim().replace('\\', "/").to_ascii_lowercase().strip_prefix("npipe://").map(|p| p.trim_start_matches('/').to_owned());
+    path(host).is_some_and(|host| path(endpoint) == Some(host))
 }
 
 #[cfg(unix)]
@@ -611,6 +646,54 @@ mod tests {
         assert_eq!(unbase64("YnVpbGRpbmcK"), b"building\n");
         assert_eq!(unbase64("YQ=="), b"a");
         assert_eq!(unbase64("YWI="), b"ab");
+    }
+
+    /// Kiri-45: Docker's configuration lost the context (Docker Desktop
+    /// uninstalled). Windows makes it again, never makes it current, and
+    /// leaves one pointing at another engine alone.
+    #[test]
+    fn windows_context_is_made_when_missing() {
+        use std::cell::RefCell;
+        let pipe = "npipe:////./pipe/asagiri";
+        let inspect = ["--context", "default", "context", "inspect", "asagiri", "--format", "{{.Endpoints.docker.Host}}"];
+        let create = ["--context", "default", "context", "create", "asagiri", "--description", "Asagiri (WSL2)", "--docker", "host=npipe:////./pipe/asagiri"];
+        // Missing: made once, on the pipe.
+        let calls = RefCell::new(Vec::new());
+        pipe_context("asagiri", pipe, |args| {
+            calls.borrow_mut().push(args.join(" "));
+            if args == inspect { Err(io::Error::other("context \"asagiri\": context not found")) } else { Ok(String::new()) }
+        }).unwrap();
+        assert_eq!(*calls.borrow(), [inspect.join(" "), create.join(" ")]);
+        assert!(calls.borrow().iter().all(|c| !c.contains(" use ")));
+        // There, in any spelling of the pipe: nothing made.
+        for host in ["npipe:////./pipe/asagiri\n", "npipe://./pipe/asagiri", "npipe:\\\\.\\pipe\\asagiri", "NPIPE:////./PIPE/Asagiri"] {
+            pipe_context("asagiri", pipe, |args| { assert_eq!(args, inspect); Ok(host.to_owned()) }).unwrap();
+        }
+        // Pointing elsewhere: an error naming it, nothing made.
+        let err = pipe_context("asagiri", pipe, |args| { assert_eq!(args, inspect); Ok("npipe:////./pipe/docker_engine".to_owned()) }).unwrap_err();
+        assert_eq!(err.to_string(), "Docker context asagiri points to another engine (npipe:////./pipe/docker_engine)");
+        // Made by another client meanwhile: fine; else create's own words.
+        for there in [true, false] {
+            let inspected = RefCell::new(0);
+            let result = pipe_context("asagiri", pipe, |args| {
+                if args == inspect {
+                    *inspected.borrow_mut() += 1;
+                    return if *inspected.borrow() == 2 && there { Ok(pipe.to_owned()) } else { Err(io::Error::other("not found")) };
+                }
+                assert_eq!(args, create);
+                Err(io::Error::other("ERROR: context \"asagiri\" already exists\n"))
+            });
+            assert_eq!(*inspected.borrow(), 2);
+            if there { result.unwrap() } else { assert_eq!(result.unwrap_err().to_string(), "docker context create failed: context \"asagiri\" already exists") }
+        }
+    }
+
+    #[test]
+    fn same_pipe_needs_the_same_pipe() {
+        assert!(same_pipe("npipe://./pipe/asagiri-dev", "npipe:////./pipe/asagiri-dev"));
+        assert!(!same_pipe("npipe:////./pipe/asagiri", "npipe:////./pipe/asagiri-dev"));
+        assert!(!same_pipe("unix:///var/run/docker.sock", "npipe:////./pipe/asagiri"));
+        assert!(!same_pipe("", "npipe:////./pipe/asagiri"));
     }
 
     #[test]

@@ -101,6 +101,29 @@ using the package manager for an existing package installation. For an engine
 installed through AppImage onboarding, stop the service and explicitly replace
 both installed executables together when updating.
 
+The AppImage carries no zsync update information, so AppImageUpdate and similar
+tools cannot update it. Download each release and check it against the
+release's `SHA256SUMS` and attestations.
+
+The AppImage includes a 256×256 PNG `.DirIcon`, hicolor icons, and a copy of
+`asagiri.desktop` under `usr/share`. When AppRun opens the window, it adds
+that directory to `XDG_DATA_DIRS` so docks and window switchers can find the
+icon. Nothing is written to `~/.local/share`. For a menu entry, use an
+AppImage integration tool or install the distribution package.
+
+Known limitation: the window uses the host's WebKitGTK. In an openSUSE
+Tumbleweed aarch64 virtual machine with WebKitGTK 2.54.2, the distribution's
+JavaScriptCore library crashed with SIGILL, so the dashboard stayed blank or
+stopped responding. A plain Python GI `evaluate("6*7")` crashes the same way
+without Asagiri ([issue #132](https://github.com/AndreKurait/asagiri/issues/132)).
+The CLI and the FUSE launch still work there. The fix has to come from the
+distribution's WebKitGTK package. It has not been checked on physical aarch64
+hardware.
+
+No Flatpak is provided. The engine runs as a root systemd service that the
+onboarding prompt installs through pkexec, which does not fit the Flatpak
+sandbox. Upstream Kiri does not build a Flatpak either.
+
 `appimage.sh` builds and checks a native AppImage from source using the pinned
 Rust/Debian container. `NATIVE_BIN` must contain this commit's GNU engine,
 static agent, `SHA256SUMS` and `SOURCE_COMMIT`, as produced by
