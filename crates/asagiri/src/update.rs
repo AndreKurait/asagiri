@@ -35,7 +35,9 @@ pub use feed::configured;
 mod archive;
 #[cfg(target_os = "macos")]
 mod process;
-#[cfg(test)]
+// macOS only, as before this module was built on Linux: the fixtures run
+// scripts from /tmp, which CI's Linux container mounts noexec.
+#[cfg(all(test, target_os = "macos"))]
 #[path = "../../asagiri-win/src/update/wsl.rs"]
 mod wsl_scripts;
 /// The biggest download accepted (the app is about 60 MB packed).
