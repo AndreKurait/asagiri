@@ -10221,8 +10221,9 @@ mod network_option_tests {
 
         // 2. Minimum valid NanoCpus (0.01 CPU = 10_000_000) and Docker inspect parity.
         let min_id = create_hc(json!({"NanoCpus": 10_000_000})).unwrap()["Id"].as_str().unwrap().to_owned();
-        let min_wire = engine.with(&min_id, |c| c.spec.limits.wire()).unwrap();
-        assert_eq!((min_wire.cpu_quota, min_wire.cpu_period), (1_000, 100_000));
+        // Asagiri's wire Limits borrow the container (cpuset strings).
+        let min_wire = engine.with(&min_id, |c| { let w = c.spec.limits.wire(); (w.cpu_quota, w.cpu_period) }).unwrap();
+        assert_eq!(min_wire, (1_000, 100_000));
 
         let cpus_id = create_hc(json!({"NanoCpus": 500_000_000})).unwrap()["Id"].as_str().unwrap().to_owned();
         let hc_cpus = &super::container_inspect(&engine, &cpus_id).unwrap()["HostConfig"];
@@ -11767,14 +11768,14 @@ mod leave_first_network_tests {
         let nid = engine.create(Some("from-none".into()), none_spec, &image).unwrap();
         assert_eq!(names(&container_inspect(&engine, &nid).unwrap()["NetworkSettings"]["Networks"]), ["none"]);
         assert_eq!(engine.network_members("none").len(), 1);
-        assert!(matches!(engine.connect("probe-net", &nid, Vec::new(), String::new(), String::new(), String::new()), Err(Error::BadRequest(_))));
+        assert!(matches!(engine.connect("probe-net", &nid, Vec::new(), String::new(), String::new(), String::new(), 0), Err(Error::BadRequest(_))));
 
         engine.disconnect("none", &nid).unwrap();
         assert!(names(&container_inspect(&engine, &nid).unwrap()["NetworkSettings"]["Networks"]).is_empty());
         assert!(engine.network_members("none").is_empty());
         assert!(matches!(engine.disconnect("none", &nid), Err(Error::NotFound(_))));
 
-        engine.connect("probe-net", &nid, vec!["joined".into()], String::new(), String::new(), String::new()).unwrap();
+        engine.connect("probe-net", &nid, vec!["joined".into()], String::new(), String::new(), String::new(), 0).unwrap();
         let inspected = container_inspect(&engine, &nid).unwrap();
         assert_eq!(inspected["HostConfig"]["NetworkMode"], "probe-net");
         assert_eq!(names(&inspected["NetworkSettings"]["Networks"]), ["probe-net"]);

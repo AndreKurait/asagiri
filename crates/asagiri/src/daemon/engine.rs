@@ -10854,9 +10854,7 @@ mod image_loading_tests {
             let mut writer = source.ingest().unwrap();
             writer.write_all(&[0u8; 1024]).unwrap();
             let (digest, size) = writer.finish().unwrap();
-            layers.push(asagiri_image::Layer {
-                digest, size, media_type: "application/vnd.oci.image.layer.v1.tar".into(),
-            });
+            layers.push(asagiri_image::Layer::new(digest, size, "application/vnd.oci.image.layer.v1.tar".into()));
         }
         let config = serde_json::json!({
             "os": "linux", "architecture": "amd64", "config": {},
@@ -12242,7 +12240,7 @@ mod start_wait_tests {
             let mut st = engine.lock();
             let c = st.containers.get_mut(&id).unwrap();
             c.status = Status::Exited;
-            c.spec.limits = orig_limits;
+            c.spec.limits = orig_limits.clone();
             c.spec.restart = orig_restart.clone();
         }
         engine.save();
@@ -12257,22 +12255,22 @@ mod start_wait_tests {
         let new_restart = RestartPolicy { name: "always".into(), max_retries: 0 };
 
         // `engine` is running without a VM (`stopped == true`), so `vm()?.update(...)` fails.
-        let err = engine.update(&id, new_limits, Some(new_restart.clone())).unwrap_err();
+        let err = engine.update(&id, new_limits.clone(), Some(new_restart.clone())).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "expected Io error from failed guest update, got {err:?}");
-        assert_eq!(engine.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart.clone()));
+        assert_eq!(engine.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (orig_limits.clone(), orig_restart.clone()));
         assert!(events.try_iter().all(|e| e["Action"] != "update"), "failed update must not emit an update event");
 
         // `containers.json` on disk is byte-for-byte untouched and reloads with the original limits.
         assert_eq!(std::fs::read(dir.join("containers.json")).unwrap(), saved_bytes);
         let reloaded = boot_without_vm(&dir);
-        assert_eq!(reloaded.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart));
+        assert_eq!(reloaded.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart));
         drop(reloaded);
 
         // Once stopped, `update` needs no guest call and persists cleanly.
         engine.set_status(&id, Status::Exited);
-        engine.update(&id, new_limits, Some(new_restart.clone())).unwrap();
+        engine.update(&id, new_limits.clone(), Some(new_restart.clone())).unwrap();
         let reloaded = boot_without_vm(&dir);
-        assert_eq!(reloaded.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (new_limits, new_restart));
+        assert_eq!(reloaded.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (new_limits, new_restart));
         drop(reloaded);
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
@@ -12836,6 +12834,7 @@ mod leave_first_network_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         };
         let child_spec: Spec = serde_json::from_value(serde_json::json!({
@@ -13036,6 +13035,7 @@ mod internal_port_isolation_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         }
     }
@@ -15847,6 +15847,7 @@ mod disk_dirty_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         }
     }

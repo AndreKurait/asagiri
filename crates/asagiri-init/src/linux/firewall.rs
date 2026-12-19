@@ -1221,6 +1221,7 @@ mod tests {
                 [0; 4],
                 &["asagiri7".to_owned()],
                 &[],
+                &[],
                 None,
                 0,
                 &[],
