@@ -959,7 +959,8 @@ fn validate_cri_rel_log_path(raw: &str) -> Result<(), Status> {
         return Err(invalid(format!("log_path {raw:?}: must be a relative path")));
     }
     let p = std::path::Path::new(raw);
-    if p.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir | std::path::Component::RootDir)) {
+    // `components` drops an interior or trailing `.`, so look at the text too.
+    if raw.split('/').any(|s| s == ".") || p.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir | std::path::Component::RootDir)) {
         return Err(invalid(format!("log_path {raw:?}: . and .. segments are refused")));
     }
     Ok(())
@@ -2245,6 +2246,16 @@ mod tests {
         for bad in ["-1", "+1000", "4294967295", "4294967296", "99999999999999999999"] {
             let sc = pb::LinuxContainerSecurityContext { run_as_username: bad.into(), ..Default::default() };
             assert!(user(Some(&sc), "").is_err(), "run_as_username {bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn log_paths_refuse_every_dot_segment() {
+        for bad in ["a/./b", "a/.", "./a", "."] {
+            assert!(validate_cri_rel_log_path(bad).is_err(), "log_path {bad:?} must be refused");
+        }
+        for good in ["c/0.log", "a//b", ".hidden/0.log", "a/..b"] {
+            assert!(validate_cri_rel_log_path(good).is_ok(), "log_path {good:?} must be taken");
         }
     }
 
