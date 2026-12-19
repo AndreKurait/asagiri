@@ -938,6 +938,33 @@ pub fn endpoint_names(name: &str, aliases: &[String], id: &str, hostname: &str) 
 /// asked for, whether it is running).
 pub type Member = (String, String, Option<[u8; 4]>, Option<[u8; 16]>, String, bool);
 
+/// Every capability the guest's kernel has (CAP_CHECKPOINT_RESTORE, 40, is
+/// the last), as a mask.
+const ALL_CAPS: u64 = (1u64 << 41) - 1;
+
+/// The capabilities an exec starts from, as Docker gives them: a container
+/// created `--privileged` has them all; any other has its own set (0 is the
+/// guest's default set). `exec --privileged` is the PRIVILEGED flag, which
+/// gives all of them in the guest whatever this says.
+fn container_exec_caps(privileged: bool, caps: u64) -> u64 {
+    if privileged { ALL_CAPS } else { caps }
+}
+
+/// An exec's own capabilities (a CRI exec's), only ever fewer than the
+/// container's; none asked for keeps the container's. Bit 63 says "none".
+fn exec_caps(container: u64, asked: Option<u64>) -> u64 {
+    match asked {
+        None => container,
+        Some(c) => {
+            let base = if container == 0 { super::api::default_caps_mask() } else { container };
+            match c & base & !(1u64 << 63) {
+                0 => 1u64 << 63,
+                k => k,
+            }
+        }
+    }
+}
+
 /// The seccomp security option in effect: the last one given, as with
 /// Docker. `None` is the default profile (no option, or `builtin`).
 pub(super) fn seccomp_option(options: &[String]) -> Option<&str> {
@@ -961,6 +988,32 @@ pub(super) fn seccomp_lines(options: &[String]) -> Result<Vec<String>, Error> {
         return Err(invalid("the profile must be a JSON object".into()));
     }
     Ok(vec![format!("seccomp\t{value}")])
+}
+
+#[cfg(test)]
+mod exec_caps_tests {
+    use super::*;
+
+    /// Docker's three cases (lead s3b answer 3): an exec into a container
+    /// created --privileged has all its capabilities; `exec --privileged`
+    /// is the PRIVILEGED flag (all of them in the guest); a plain exec into
+    /// any other container has exactly that container's set, as on main.
+    #[test]
+    fn an_exec_has_its_containers_capabilities_and_a_privileged_container_has_all() {
+        assert_eq!(container_exec_caps(true, 0), ALL_CAPS);
+        assert_eq!(ALL_CAPS.count_ones(), 41, "CAP_CHOWN (0) to CAP_CHECKPOINT_RESTORE (40)");
+        assert_eq!(exec_caps(container_exec_caps(true, 0), None), ALL_CAPS);
+        // Not privileged: the container's own set, or 0 for the guest's default.
+        let chown_only = 1u64 << 0;
+        assert_eq!(exec_caps(container_exec_caps(false, chown_only), None), chown_only);
+        assert_eq!(exec_caps(container_exec_caps(false, 0), None), 0);
+        // A CRI exec's own set stays within the container's.
+        let sys_admin = 1u64 << 21;
+        assert_eq!(exec_caps(container_exec_caps(true, 0), Some(sys_admin)), sys_admin);
+        assert_eq!(exec_caps(container_exec_caps(false, chown_only), Some(sys_admin)), 1u64 << 63, "none");
+        assert_eq!(exec_caps(container_exec_caps(false, 0), Some(sys_admin)), 1u64 << 63, "SYS_ADMIN is not in the default set");
+        assert_eq!(super::super::api::default_caps_mask() & sys_admin, 0);
+    }
 }
 
 #[cfg(test)]
@@ -9972,14 +10025,12 @@ impl Engine {
             // Subscribe before the process exists, so no output is missed.
             e.attached.push(tx);
             let config = e.config.clone();
-            // The container's own set, as before the CRI port: an exec that
-            // is not privileged gets no more capabilities than it did (lead
-            // s3b answer 3), so a privileged container's exec without
-            // --privileged keeps the guest's default set (its spec keeps none).
+            // Docker's rule: an exec has its container's capabilities, and a
+            // container created --privileged has them all.
             let (security, caps) = st
                 .containers
                 .get(&container_id)
-                .map(|c| (c.spec.security_flags() & !run_flags::READONLY_ROOTFS, c.spec.caps))
+                .map(|c| (c.spec.security_flags() & !run_flags::READONLY_ROOTFS, container_exec_caps(c.spec.privileged, c.spec.caps)))
                 .unwrap_or_default();
             exec_security = (security, caps, opts);
             let mut env = st.containers.get(&container_id).map(|c| c.spec.env.clone()).unwrap_or_default();
@@ -10013,17 +10064,7 @@ impl Engine {
         if config.report {
             flags |= run_flags::REPORT;
         }
-        // An exec's own capabilities, only ever fewer than the container's.
-        let caps = match config.caps {
-            None => exec_security.1,
-            Some(c) => {
-                let base = if exec_security.1 == 0 { super::api::default_caps_mask() } else { exec_security.1 };
-                match c & base & !(1u64 << 63) {
-                    0 => 1u64 << 63,
-                    k => k,
-                }
-            }
-        };
+        let caps = exec_caps(exec_security.1, config.caps);
         let console = config.console_size;
         self.wait_for_start(&container_id);
         if self.lock().containers.get(&container_id).is_some_and(|c| c.paused && is_builder(c))

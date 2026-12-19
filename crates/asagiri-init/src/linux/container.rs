@@ -6255,6 +6255,27 @@ mod tests {
     /// (see `child_fds`): each one it uses must be among them, for a plain
     /// start with stdin, one with a terminal, one that joins another
     /// container's network and one whose network and sysctls it waits for.
+    /// An exec's capabilities are what the daemon sends, in Docker's three
+    /// cases (lead s3b answer 3): every bit from a container created
+    /// --privileged, all of them for `exec --privileged` (the PRIVILEGED
+    /// flag: no bounding-set drop, every capability kept), and otherwise the
+    /// container's own set (0: Docker's default set).
+    #[test]
+    fn an_exec_gets_the_capabilities_the_daemon_sends() {
+        let exec = |flags: u32, caps: u64| {
+            let mut buf = Vec::new();
+            asagiri_proto::encode_exec(&mut buf, "c1", "e1", &["sh"], &[], "/", "", flags, caps, &[]);
+            let Ok(asagiri_proto::Msg::Exec(e)) = asagiri_proto::decode(&buf) else { panic!() };
+            let p = super::prepare(e.argv, e.env, e.cwd, e.user, None, e.flags, e.caps).unwrap();
+            (p.privileged, p.caps)
+        };
+        let all = (1u64 << 41) - 1;
+        assert_eq!(exec(0, all), (false, all), "an exec into a privileged container keeps every capability");
+        assert!(exec(asagiri_proto::run_flags::PRIVILEGED, 0).0, "exec --privileged");
+        assert_eq!(exec(0, 0), (false, super::default_caps()), "a plain exec into a container with Docker's default set");
+        assert_eq!(exec(0, 1), (false, 1), "a plain exec into a container with its own set");
+    }
+
     #[test]
     fn a_container_child_keeps_every_descriptor_it_uses() {
         use super::{ChildStdio, child_fds, sys};
