@@ -1845,51 +1845,22 @@ mod tests {
         }
 
         let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("asagiri-forge-fd-{}", random_hex(6).unwrap()));
+        // Beside the test binary: the mock runs, and /tmp may be noexec (the
+        // Linux CI's --tmpfs /tmp is).
+        let tmp = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-forge-fd-{}", random_hex(6).unwrap()));
         fs::create_dir_all(&tmp).unwrap();
 
+        // The worker is this test binary's mock_forge_worker (the Linux CI's
+        // Alpine image has no python3); the script answers `version --json`.
         let mock_bin = tmp.join("mock-asagiri-forge");
-        let worker_py = r#"#!/usr/bin/env python3
-import json, os, socket, struct, sys
-args = sys.argv[1:]
-if args == ["version", "--json"]:
-    print(json.dumps({"name": "asagiri-forge", "version": "0.9.9", "protocol": 1}))
-    sys.exit(0)
-sock_path = args[args.index("--socket") + 1]
-try:
-    os.unlink(sock_path)
-except FileNotFoundError:
-    pass
-srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-srv.bind(sock_path)
-srv.listen(8)
-running = True
-while running:
-    conn, _ = srv.accept()
-    with conn:
-        while True:
-            hdr = conn.recv(4)
-            if len(hdr) < 4:
-                break
-            (n,) = struct.unpack("<I", hdr)
-            buf = b""
-            while len(buf) < n:
-                chunk = conn.recv(n - len(buf))
-                if not chunk:
-                    break
-                buf += chunk
-            msg = json.loads(buf.decode())
-            op = msg.get("op")
-            if op == "ping":
-                rep = json.dumps({"ok": True, "protocol": 1, "version": "0.9.9"}).encode()
-                conn.sendall(struct.pack("<I", len(rep)) + rep)
-            elif op == "shutdown":
-                rep = json.dumps({"ok": True}).encode()
-                conn.sendall(struct.pack("<I", len(rep)) + rep)
-                running = False
-                break
-"#;
-        fs::write(&mock_bin, worker_py).unwrap();
+        let worker_sh = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = version ]; then echo '{{\"name\":\"asagiri-forge\",\"version\":\"0.9.9\",\"protocol\":1}}'; exit 0; fi\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = --socket ] && sock=$2; shift; done\n\
+             ASAGIRI_TEST_MOCK_FORGE_SOCKET=\"$sock\" exec '{}' --exact forge_mgr::tests::mock_forge_worker --test-threads=1\n",
+            std::env::current_exe().unwrap().display()
+        );
+        fs::write(&mock_bin, worker_sh).unwrap();
         fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
         // Create a raw TCP listener deliberately stripped of FD_CLOEXEC.
