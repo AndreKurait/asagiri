@@ -1,0 +1,10 @@
+    while i < bytes.len()
+        invariant
+            0 <= i <= bytes@.len(),
+            i % 3 == 0 || i == bytes@.len(),
+            out@.len() == 4 * ((i + 2) / 3),
+            forall|j: int| 0 <= j < out@.len() ==> #[trigger] out@[j] as int == out_byte(bytes@, j),
+            forall|j: int| 0 <= j < out@.len() ==> #[trigger] out@[j] < 128,
+            forall|v: int| 0 <= v < 64 ==> #[trigger] A@[v] as int == sym(v),
+        decreases bytes@.len() - i,
+    {
