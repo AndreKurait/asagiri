@@ -33,9 +33,11 @@ use std::time::{Duration, Instant};
 use super::sys;
 
 mod framed_reply;
+mod response_matches;
 mod wait_ms;
 
 use framed_reply::framed_reply;
+use response_matches::response_matches_question;
 use wait_ms::wait_ms_nanos;
 
 const TTL: u32 = 600;
@@ -1648,7 +1650,7 @@ fn tcp_bound(ip: [u8; 4], port: u16) -> io::Result<OwnedFd> {
 }
 
 fn response_matches(msg: &[u8], pending: &Pending) -> bool {
-    msg.get(2).is_some_and(|flags| flags & 0x80 != 0) && msg.get(12..12 + pending.question.len()).is_some_and(|question| question == pending.question)
+    response_matches_question(msg, &pending.question)
 }
 
 /// Whether a DNS reply carries an A record in `198.18.0.0/15` (RFC 2544
