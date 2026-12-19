@@ -64,6 +64,16 @@
       "name": "no-trim-at-start",
       "before": "        start += 1;",
       "after": "        break;"
+    },
+    {
+      "name": "review-range-from-word-start",
+      "before": "Some((start, end))",
+      "after": "Some((0, end))"
+    },
+    {
+      "name": "review-refuse-digits",
+      "before": "b'A'..=b'Z' | b'0'..=b'9') }",
+      "after": "b'A'..=b'Z') }"
     }
   ],
   "retired_tests": []

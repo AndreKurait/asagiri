@@ -46,6 +46,16 @@
       "name": "skip-a-byte",
       "before": "        index += 1;",
       "after": "        index += 2;"
+    },
+    {
+      "name": "review-refuse-sixteen",
+      "before": "id.len() > 16",
+      "after": "id.len() >= 16"
+    },
+    {
+      "name": "review-bad-byte-accepts",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
     }
   ],
   "retired_tests": [

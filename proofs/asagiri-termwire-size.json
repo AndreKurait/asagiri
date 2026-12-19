@@ -43,6 +43,16 @@
       "name": "swapped",
       "before": "(cols as u16, rows as u16)",
       "after": "(rows as u16, cols as u16)"
+    },
+    {
+      "name": "review-low-cols-to-default",
+      "before": "    let cols = match cols {\n        MIN_SIDE..=MAX_SIDE => cols,\n        0..MIN_SIDE => MIN_SIDE,",
+      "after": "    let cols = match cols {\n        MIN_SIDE..=MAX_SIDE => cols,\n        0..MIN_SIDE => 80,"
+    },
+    {
+      "name": "review-rows-take-cols",
+      "before": "MIN_SIDE..=MAX_SIDE => rows,",
+      "after": "MIN_SIDE..=MAX_SIDE => cols,"
     }
   ],
   "retired_tests": []

@@ -30,7 +30,11 @@ use serde_json::{Value, json};
 
 use super::logins;
 
+// The paths are spelled out: asagiri-win includes this file with #[path],
+// and its children are then looked for beside it, not in weblogin/.
+#[path = "weblogin/device_code_range.rs"]
 mod device_code_range;
+#[path = "weblogin/valid_profile_bytes.rs"]
 mod valid_profile_bytes;
 
 use device_code_range::device_code_range;

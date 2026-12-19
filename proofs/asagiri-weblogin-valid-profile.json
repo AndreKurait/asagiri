@@ -47,6 +47,16 @@
       "name": "start-past-first",
       "before": "let mut index = 0usize;",
       "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-dash-checked-at-end",
+      "before": "p[0] == b'-'",
+      "after": "p[p.len() - 1] == b'-'"
+    },
+    {
+      "name": "review-refuse-plus",
+      "before": " | b'@' | b'+')",
+      "after": " | b'@')"
     }
   ],
   "retired_tests": [
