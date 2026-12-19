@@ -5931,10 +5931,20 @@ fn needs_owner(fd: RawFd, uid: libc::uid_t) -> io::Result<bool> {
     }
 }
 
+mod chown_errno_refused;
+use chown_errno_refused::chown_errno_refused;
+
+// The errno values the proved chown check uses are the ones `libc` compiles.
+const _: () = {
+    assert!(chown_errno_refused::EINVAL == libc::EINVAL);
+    assert!(chown_errno_refused::EPERM == libc::EPERM);
+    assert!(chown_errno_refused::EROFS == libc::EROFS);
+};
+
 /// The `fchown` errors runc lets a start through with: EINVAL (the group
 /// isn't mapped), EPERM (the owner isn't mapped), EROFS (read-only).
 fn chown_refused(e: &io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(libc::EINVAL | libc::EPERM | libc::EROFS))
+    chown_errno_refused(e.raw_os_error())
 }
 
 /// A USER that names no entry, worded as Docker and BuildKit's executor
