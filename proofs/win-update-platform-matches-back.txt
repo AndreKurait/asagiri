@@ -1,0 +1,13 @@
+    proof {
+        trim_end_bounds(template@, start as int, end as int);
+    }
+    while more && stop > start
+        invariant
+            end == semicolon(template@, 0),
+            end <= template@.len(),
+            start == part_start(template@),
+            0 <= start <= stop <= end,
+            trim_end(template@, start as int, stop as int) == part_end(template@),
+            !more ==> stop == part_end(template@),
+        decreases stop - start + if more { 1int } else { 0int },
+    {

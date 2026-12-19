@@ -55,11 +55,13 @@ pub(crate) mod feed;
 mod feed_url;
 mod msi_name;
 mod msi_url;
+mod platform_part;
 mod wsl;
 
 use feed_url::{FeedUrl, check_feed_url};
 use msi_name::valid_msi_name;
 use msi_url::{MsiUrl, msi_url_name};
+use platform_part::platform_part_matches;
 
 /// Where an unsigned build that cannot verify an update sends the user.
 #[cfg(windows)]
@@ -249,7 +251,7 @@ fn verify_ed25519_with_key(pubkey_hex: &str, release: &Release) -> io::Result<()
 /// Whether an MSI's Template summary property (`Arm64;1033`, `x64;1033`:
 /// the platform `wix build -arch` set, then the languages) is for `arch`.
 fn platform_matches(template: &str, arch: &str) -> bool {
-    template.split(';').next().is_some_and(|p| p.trim().eq_ignore_ascii_case(arch))
+    platform_part_matches(template.as_bytes(), arch.as_bytes())
 }
 
 fn staged_version_in(dir: &Path, current: &str) -> Option<String> {
@@ -1606,15 +1608,6 @@ mod tests {
         let e = super::verify_msi_trust(&exe, &file, &Release::default()).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(e.to_string().contains(super::RELEASES_URL), "{e}");
-    }
-
-    #[test]
-    fn only_this_platforms_installer() {
-        assert!(super::platform_matches("x64;1033", "x64"));
-        assert!(super::platform_matches("Arm64;1033", "arm64"));
-        assert!(!super::platform_matches("x64;1033", "arm64"));
-        assert!(!super::platform_matches("Arm64;1033", "x64"));
-        assert!(!super::platform_matches("Intel;1033", "x64"));
     }
 
     #[test]

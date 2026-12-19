@@ -1,0 +1,15 @@
+    proof {
+        semicolon_facts(template@, 0);
+    }
+    while index < arch.len()
+        invariant
+            start == part_start(template@),
+            stop == part_end(template@),
+            0 <= start <= stop <= template@.len(),
+            stop - start == arch@.len(),
+            stop <= semicolon(template@, 0) <= template@.len(),
+            forall|k: int| 0 <= k < semicolon(template@, 0) ==> #[trigger] template@[k] != b';',
+            0 <= index <= arch@.len(),
+            forall|k: int| 0 <= k < index ==> lower(#[trigger] template@[start + k]) == lower(arch@[k]),
+        decreases arch@.len() - index,
+    {
