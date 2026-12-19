@@ -139,10 +139,8 @@ pub const KEEPER_ROOT: &str = "/run/asagiri-keeper";
 /// daemon (or the daemon-down CLI stop path) to authorize `Attach` (R4).
 pub const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
-/// Whether `id` is a valid 64-character hex pod identifier.
-pub fn is_valid_pod_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
+mod is_valid_pod_id;
+pub use is_valid_pod_id::is_valid_pod_id;
 
 /// Identity and layout written atomically to `/run/asagiri-keeper/<pod-id>/keeper`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -380,14 +378,8 @@ impl core::fmt::Display for ProtocolMismatch {
     }
 }
 
-/// How a layer blob is packed, decided strictly from its own magic bytes and
-/// never from a manifest's declared media type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum LayerFormat {
-    Gzip,
-    Zstd,
-    Tar,
-}
+mod layer_unpack_cap;
+pub use layer_unpack_cap::{LAYER_UNPACK_MAX, LayerFormat, layer_unpack_cap};
 
 impl LayerFormat {
     /// Sniffs the format from `head` (the blob's first 4 bytes, or fewer if shorter).
@@ -413,47 +405,8 @@ impl LayerFormat {
     }
 }
 
-/// Maximum unpacked size of any single layer (64 GiB).
-pub const LAYER_UNPACK_MAX: u64 = 64 << 30;
-
 /// Maximum total unpacked size across all layers of an image (64 GiB).
 pub const MAX_IMAGE_UNPACK_BYTES: u64 = 64 << 30;
-
-/// Maximum bytes a layer of `format` may unpack to given `compressed` bytes read so far:
-/// - `Gzip`: `2048 * read` clamped to `[1 GiB, 64 GiB]`
-/// - `Zstd`: `32768 * read` clamped to `[1 GiB, 64 GiB]`
-/// - `Tar`: `read` (capped at `64 GiB`)
-pub const fn layer_unpack_cap(format: LayerFormat, compressed: u64) -> u64 {
-    match format {
-        LayerFormat::Gzip => {
-            let scaled = compressed.saturating_mul(2048);
-            if scaled < (1 << 30) {
-                1 << 30
-            } else if scaled > LAYER_UNPACK_MAX {
-                LAYER_UNPACK_MAX
-            } else {
-                scaled
-            }
-        }
-        LayerFormat::Zstd => {
-            let scaled = compressed.saturating_mul(32768);
-            if scaled < (1 << 30) {
-                1 << 30
-            } else if scaled > LAYER_UNPACK_MAX {
-                LAYER_UNPACK_MAX
-            } else {
-                scaled
-            }
-        }
-        LayerFormat::Tar => {
-            if compressed > LAYER_UNPACK_MAX {
-                LAYER_UNPACK_MAX
-            } else {
-                compressed
-            }
-        }
-    }
-}
 
 /// Tracks compressed bytes read vs decompressed tar bytes produced against [`layer_unpack_cap`].
 #[derive(Debug)]
@@ -1667,15 +1620,27 @@ pub fn keeper_frame_len(len_prefix: &[u8; 4]) -> Result<usize, DecodeError> {
 
 /// Wraps an already-encoded plain protocol frame (`len | kind | payload`) into
 /// a keeper frame (`len+8 | kind | call_id: u64 LE | payload`).
+///
+/// An `Error` frame is cut to [`MAX_BODY`] for plain links, 8 bytes more than
+/// a keeper frame can carry; its text is cut again at a character boundary so
+/// the keeper frame stays within `MAX_FRAME` and the peer does not drop the
+/// link over an oversized error.
 pub fn wrap_keeper_frame(call_id: u64, plain_frame: &[u8], out: &mut Vec<u8>) {
     debug_assert!(plain_frame.len() >= HEADER);
-    let body_len = (plain_frame.len() - 4 + 8) as u32;
+    let mut end = plain_frame.len();
+    if end > MAX_FRAME - 8 && plain_frame[4..6] == kind::ERROR.to_le_bytes() {
+        end = MAX_FRAME - 8;
+        while end > HEADER && plain_frame[end] & 0xc0 == 0x80 {
+            end -= 1;
+        }
+    }
+    let body_len = (end - 4 + 8) as u32;
     out.clear();
-    out.reserve(plain_frame.len() + 8);
+    out.reserve(end + 8);
     out.extend_from_slice(&body_len.to_le_bytes());
     out.extend_from_slice(&plain_frame[4..6]);
     out.extend_from_slice(&call_id.to_le_bytes());
-    out.extend_from_slice(&plain_frame[6..]);
+    out.extend_from_slice(&plain_frame[6..end]);
 }
 
 /// Encodes `msg` directly as a keeper frame with `call_id`.
@@ -2291,6 +2256,9 @@ impl Msg<'_> {
     }
 }
 
+mod reader_take;
+use reader_take::take_bytes;
+
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -2298,8 +2266,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
-        let end = self.pos.checked_add(n).ok_or(DecodeError::Truncated)?;
-        let s = self.buf.get(self.pos..end).ok_or(DecodeError::Truncated)?;
+        let (s, end) = take_bytes(self.buf, self.pos, n).ok_or(DecodeError::Truncated)?;
         self.pos = end;
         Ok(s)
     }
@@ -3217,16 +3184,6 @@ mod tests {
         assert_eq!(LayerFormat::sniff(&[0x60, 0x2a, 0x4d, 0x18]), Tar);
         assert_eq!(LayerFormat::sniff(b"etc/"), Tar);
 
-        assert_eq!(layer_unpack_cap(Gzip, 0), 1 << 30);
-        assert_eq!(layer_unpack_cap(Gzip, 1 << 20), 2 << 30);
-        assert_eq!(layer_unpack_cap(Zstd, 0), 1 << 30);
-        assert_eq!(layer_unpack_cap(Zstd, 64 << 10), 2 << 30);
-        assert_eq!(layer_unpack_cap(Tar, 0), 0);
-        assert_eq!(layer_unpack_cap(Tar, 5 << 30), 5 << 30);
-        for f in [Gzip, Zstd, Tar] {
-            assert_eq!(layer_unpack_cap(f, u64::MAX), LAYER_UNPACK_MAX);
-        }
-
         fn double(read: u64) -> u64 {
             read * 2
         }
@@ -3471,9 +3428,6 @@ mod tests {
         assert_eq!(KeeperRecord::parse(&encoded.replace("pid=4242", "pid=0")), None, "pid 0 must fail");
         assert_eq!(KeeperRecord::parse(&encoded.replace(&pod_id, "short")), None, "non-64-hex pod_id must fail");
         assert_eq!(KeeperRecord::parse(&encoded.replace("/kubepods/burstable/pod1", "/kubepods\x00bad")), None, "control char must fail");
-        assert!(!is_valid_pod_id("not-hex"));
-        assert!(!is_valid_pod_id(&"a".repeat(63)));
-        assert!(is_valid_pod_id(&pod_id));
     }
 
     #[test]
@@ -3529,6 +3483,40 @@ mod tests {
         // Resume round-trips with call_id.
         encode_keeper_msg(101, Msg::Resume, &mut wire);
         assert_eq!(decode_keeper_frame(&wire, &mut scratch).unwrap(), (101, Msg::Resume));
+    }
+
+    #[test]
+    fn oversized_keeper_error_stays_within_max_frame() {
+        // `Msg::Error` fills a plain frame up to MAX_FRAME; the keeper frame's
+        // call id must not push it past the limit the peer enforces.
+        let mut plain = Vec::new();
+        let mut wire = Vec::new();
+        let mut scratch = Vec::new();
+        for ch in ["e", "é", "🦀"] {
+            for pad in 0..4 {
+                let mut huge = "p".repeat(pad);
+                while huge.len() < MAX_FRAME + 16 {
+                    huge.push_str(ch);
+                }
+                plain.clear();
+                Msg::Error(&huge).encode(&mut plain);
+                wrap_keeper_frame(9, &plain, &mut wire);
+                assert!(wire.len() <= MAX_FRAME, "error {ch} pad={pad}: {} > MAX_FRAME", wire.len());
+                assert_eq!(keeper_frame_len(&wire[..4].try_into().unwrap()), Ok(wire.len()));
+                let (call_id, msg) = decode_keeper_frame(&wire, &mut scratch).unwrap();
+                assert_eq!(call_id, 9);
+                let Msg::Error(got) = msg else { panic!("expected an Error reply") };
+                assert!(huge.starts_with(got));
+                assert!(got.len() + KEEPER_HEADER + 3 >= MAX_FRAME, "cut too far: {}", got.len());
+            }
+        }
+
+        // An error that already fits is wrapped unchanged.
+        plain.clear();
+        Msg::Error("short").encode(&mut plain);
+        wrap_keeper_frame(9, &plain, &mut wire);
+        assert_eq!(wire.len(), plain.len() + 8);
+        assert_eq!(decode_keeper_frame(&wire, &mut scratch).unwrap(), (9, Msg::Error("short")));
     }
 
     #[test]
