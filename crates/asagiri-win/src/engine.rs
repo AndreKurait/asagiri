@@ -43,9 +43,11 @@ mod weblogin;
 #[path = "../../asagiri/src/ui/storage_prune.rs"]
 mod storage_prune_seq;
 // Pure decisions proved for every input with Verus (proofs/win-engine-*).
+mod notes_url_bytes_ok;
 mod roots_need_sending;
 mod unanswered_state;
 
+use notes_url_bytes_ok::notes_url_bytes_ok;
 use roots_need_sending::roots_need_sending;
 use unanswered_state::unanswered_state;
 
@@ -3215,8 +3217,7 @@ fn start_with_stalled_pipe_dispatches_next_command() {
 /// What's new's Read more: the feed names the page, so only one of
 /// Asagiri's releases on GitHub is opened.
 fn notes_url_ok(url: &str) -> bool {
-    url.strip_prefix("https://github.com/AndreKurait/asagiri/releases/")
-        .is_some_and(|rest| !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b)))
+    notes_url_bytes_ok(url.as_bytes())
 }
 
 #[cfg(test)]
@@ -3293,29 +3294,6 @@ mod menu_tests {
 
 #[cfg(test)]
 mod notes_url_tests {
-    use super::notes_url_ok;
-
-    #[test]
-    fn only_asagiri_releases_open() {
-        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/tag/v0.1.18"));
-        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/"));
-        for bad in [
-            "https://github.com/other/repo",
-            "https://github.com/AndreKurait/asagiri/issues/1",
-            "https://github.com/AndreKurait/asagiri-other/releases/x",
-            "https://github.com/AndreKurait/asagiri/releases/../../../other/repo",
-            "https://github.com.evil.example/AndreKurait/asagiri/releases/",
-            "http://github.com/AndreKurait/asagiri/releases/x",
-            "https://github.com/AndreKurait/asagiri/releases/x?y",
-            "https://github.com/AndreKurait/asagiri/releases/@x",
-            "https://runkiri.com/blog/asagiri-0-3-0/",
-            "https://github.com/libracoder/kiri/releases/tag/v0.3.0",
-            "https://github.com/libracoder/kiri-forge",
-        ] {
-            assert!(!notes_url_ok(bad), "{bad}");
-        }
-    }
-
     #[test]
     fn idempotent_stop_accepts_304_and_404_while_start_keeps_404_error() {
         use super::{client::Response, expect_done};
