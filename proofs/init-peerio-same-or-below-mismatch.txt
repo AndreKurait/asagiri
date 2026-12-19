@@ -1,0 +1,5 @@
+        if client[index] != init[index] {
+            proof {
+                the_two_statements_agree(client@, init@);
+                assert(client@.subrange(0, init@.len() as int)[index as int] == client@[index as int]);
+            }

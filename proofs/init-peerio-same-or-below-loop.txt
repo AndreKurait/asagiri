@@ -1,0 +1,7 @@
+    while index < init.len()
+        invariant
+            0 <= index <= init@.len(),
+            init@.len() <= client@.len(),
+            forall|k: int| 0 <= k < index ==> client@[k] == init@[k],
+        decreases init@.len() - index,
+    {
