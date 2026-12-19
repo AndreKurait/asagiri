@@ -952,6 +952,7 @@ const NFT_MSG_NEWTABLE: u16 = 0;
 const NFT_MSG_DELTABLE: u16 = 2;
 const NFT_MSG_NEWCHAIN: u16 = 3;
 const NFT_MSG_NEWRULE: u16 = 6;
+const NFT_MSG_DELRULE: u16 = 8;
 
 /// `msgs` as one nf_tables batch: applied whole, or not at all.
 fn batch(msgs: Vec<Msg>) -> Vec<Msg> {
