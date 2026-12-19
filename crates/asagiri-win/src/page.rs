@@ -20,6 +20,7 @@
 //! the host with 404; nothing is written to disk, and the address exists
 //! only inside this webview, so no other program or web page can reach it.
 
+mod navigation;
 // PAGE_URL is spelled `&'static str` there: Verus refuses the elided form.
 #[allow(clippy::redundant_static_lifetimes)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -42,9 +43,10 @@ pub const NOT_FOUND_HEADERS: &str = "Cache-Control: no-store";
 /// Whether the window may go to `uri`. Only the page; and the error page,
 /// which NavigateToString starts as `about:blank` or a `data:` address,
 /// only when the host itself is showing it (`string_load`). Anything else
-/// (a dropped link, a slip in the page) is cancelled.
+/// (a dropped link, a slip in the page) is cancelled. Proved for every
+/// address in page/navigation.rs.
 pub fn may_navigate(uri: &str, string_load: bool) -> bool {
-    uri == PAGE_URL || (string_load && (uri.is_empty() || uri == "about:blank" || uri.starts_with("data:")))
+    navigation::may_navigate(uri, PAGE_URL, string_load)
 }
 
 /// Whether a web message came from the page (and not from the error page
@@ -96,15 +98,12 @@ mod tests {
         assert!(PAGE_URL.starts_with("https://"), "a secure context");
     }
 
+    // Every address: proofs/win-page-may-navigate.rs. What stays is that
+    // the wrapper passes PAGE_URL and `string_load` through.
     #[test]
-    fn navigation_stays_on_the_page() {
+    fn navigation_and_messages_use_the_page_address() {
         assert!(may_navigate(PAGE_URL, false));
-        for uri in ["https://example.com/", "http://asagiri.invalid/", "https://asagiri.invalid/x", "file:///C:/Windows/win.ini", "data:text/html,<script>1</script>", "about:blank", "", "javascript:1"] {
-            assert!(!may_navigate(uri, false), "{uri}");
-        }
-        // The error page, shown by the host itself.
-        assert!(may_navigate("about:blank", true) && may_navigate("data:text/html;charset=utf-8,x", true));
-        assert!(!may_navigate("https://example.com/", true));
+        assert!(!may_navigate("about:blank", false) && may_navigate("about:blank", true));
         assert!(from_page(PAGE_URL) && !from_page("about:blank") && !from_page("https://example.com/"));
     }
 
