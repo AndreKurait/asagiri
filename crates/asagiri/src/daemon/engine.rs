@@ -275,7 +275,7 @@ pub fn shared_nat_for(env: Option<&str>, configured: Option<bool>) -> bool {
 
 /// Whether the macOS VM attaches `VZNATNetworkDeviceAttachment` (`ASAGIRI_SHARED_NAT`,
 /// else `vm.json`'s `shared_nat`, else `true`). Setting this to `false` avoids
-/// starting macOS `InternetSharing` (#383, #350).
+/// starting macOS `InternetSharing` (Kiri-383, Kiri-350).
 pub fn shared_nat() -> bool {
     if !cfg!(target_os = "macos") {
         return false;

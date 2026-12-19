@@ -3156,7 +3156,7 @@ t seccomp-keyctl "not permitted" bash -c "$D run --rm alpine sh -c 'apk add -q k
 t seccomp-unconfined "userns-ok" $D run --rm --security-opt seccomp=unconfined alpine unshare -U echo userns-ok
 t seccomp-profiles "8 seccomp scenarios passed" python3 "$(dirname "$0")/seccomp-profiles.py" "$SOCK" alpine
 # seccomp=unconfined / seccomp:unconfined warns that Asagiri's host boundary
-# (io_uring and vsock sockets) stays in place, while default containers do not (#516).
+# (io_uring and vsock sockets) stays in place, while default containers do not (Kiri-516).
 t seccomp-unconfined-warns "io_uring and vsock sockets stay blocked" $D run --rm --security-opt seccomp=unconfined alpine true
 t seccomp-unconfined-colon-warns "io_uring and vsock sockets stay blocked" $D run --rm --security-opt seccomp:unconfined alpine true
 t seccomp-unconfined-api-warnings "io_uring and vsock sockets stay blocked" bash -c "out=\$(curl -s --unix-socket $SQ -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"],\"HostConfig\":{\"SecurityOpt\":[\"seccomp=unconfined\"]}}' http://d/containers/create); id=\$(printf '%s' \"\$out\" | sed -n 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\1/p'); [ -n \"\$id\" ] && $D rm -f \"\$id\" >/dev/null 2>&1; printf '%s\n' \"\$out\""

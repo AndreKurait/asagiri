@@ -177,7 +177,7 @@ t memory-limit "67108864" "docker run --rm --memory 64m alpine cat /sys/fs/cgrou
 t workdir-made-inside-root "outside 0" "find /sys/fs/cgroup /var/lib/asagiri /run -name asagiri-wd-probe -exec rmdir {} + 2>/dev/null; for n in \$(seq 3 25); do for p in asagiri-wd-probe ../asagiri-wd-probe; do docker run --rm -w /proc/self/fd/\$n/\$p alpine true >/dev/null 2>&1; done; done; echo outside \$(find /sys/fs/cgroup /var/lib/asagiri /run -name asagiri-wd-probe 2>/dev/null | wc -l)"
 t seccomp "Seccomp:	2" "docker run --rm alpine grep Seccomp: /proc/self/status"
 # seccomp=unconfined / seccomp:unconfined warns that Asagiri's host boundary
-# (io_uring and vsock sockets) stays in place (#516).
+# (io_uring and vsock sockets) stays in place (Kiri-516).
 t seccomp-unconfined-warns "io_uring and vsock sockets stay blocked" "docker run --rm --security-opt seccomp=unconfined alpine unshare -U echo userns-ok"
 t seccomp-unconfined-colon-warns "io_uring and vsock sockets stay blocked" "docker run --rm --security-opt seccomp:unconfined alpine true"
 t seccomp-unconfined-api-warnings "io_uring and vsock sockets stay blocked" "out=\$(curl -s --unix-socket /run/asagiri/docker.sock -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"],\"HostConfig\":{\"SecurityOpt\":[\"seccomp=unconfined\"]}}' http://d/containers/create); id=\$(printf '%s' \"\$out\" | sed -n 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\\1/p'); [ -n \"\$id\" ] && docker rm -f \"\$id\" >/dev/null 2>&1; printf '%s\n' \"\$out\""
