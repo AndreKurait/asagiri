@@ -3521,7 +3521,8 @@ mod tests {
         let mut plain = Vec::new();
         let mut wire = Vec::new();
         let mut scratch = Vec::new();
-        let encoders: [fn(&mut Vec<u8>, &[String]); 6] = [
+        type Encoder = fn(&mut Vec<u8>, &[String]);
+        let encoders: [Encoder; 6] = [
             encode_top,
             encode_inventory,
             encode_usage,
