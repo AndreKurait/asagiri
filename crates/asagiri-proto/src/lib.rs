@@ -378,14 +378,8 @@ impl core::fmt::Display for ProtocolMismatch {
     }
 }
 
-/// How a layer blob is packed, decided strictly from its own magic bytes and
-/// never from a manifest's declared media type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum LayerFormat {
-    Gzip,
-    Zstd,
-    Tar,
-}
+mod layer_unpack_cap;
+pub use layer_unpack_cap::{LAYER_UNPACK_MAX, LayerFormat, layer_unpack_cap};
 
 impl LayerFormat {
     /// Sniffs the format from `head` (the blob's first 4 bytes, or fewer if shorter).
@@ -411,47 +405,8 @@ impl LayerFormat {
     }
 }
 
-/// Maximum unpacked size of any single layer (64 GiB).
-pub const LAYER_UNPACK_MAX: u64 = 64 << 30;
-
 /// Maximum total unpacked size across all layers of an image (64 GiB).
 pub const MAX_IMAGE_UNPACK_BYTES: u64 = 64 << 30;
-
-/// Maximum bytes a layer of `format` may unpack to given `compressed` bytes read so far:
-/// - `Gzip`: `2048 * read` clamped to `[1 GiB, 64 GiB]`
-/// - `Zstd`: `32768 * read` clamped to `[1 GiB, 64 GiB]`
-/// - `Tar`: `read` (capped at `64 GiB`)
-pub const fn layer_unpack_cap(format: LayerFormat, compressed: u64) -> u64 {
-    match format {
-        LayerFormat::Gzip => {
-            let scaled = compressed.saturating_mul(2048);
-            if scaled < (1 << 30) {
-                1 << 30
-            } else if scaled > LAYER_UNPACK_MAX {
-                LAYER_UNPACK_MAX
-            } else {
-                scaled
-            }
-        }
-        LayerFormat::Zstd => {
-            let scaled = compressed.saturating_mul(32768);
-            if scaled < (1 << 30) {
-                1 << 30
-            } else if scaled > LAYER_UNPACK_MAX {
-                LAYER_UNPACK_MAX
-            } else {
-                scaled
-            }
-        }
-        LayerFormat::Tar => {
-            if compressed > LAYER_UNPACK_MAX {
-                LAYER_UNPACK_MAX
-            } else {
-                compressed
-            }
-        }
-    }
-}
 
 /// Tracks compressed bytes read vs decompressed tar bytes produced against [`layer_unpack_cap`].
 #[derive(Debug)]
@@ -3214,16 +3169,6 @@ mod tests {
         assert_eq!(LayerFormat::sniff(&[0x5f, 0x2a, 0x4d, 0x18]), Zstd);
         assert_eq!(LayerFormat::sniff(&[0x60, 0x2a, 0x4d, 0x18]), Tar);
         assert_eq!(LayerFormat::sniff(b"etc/"), Tar);
-
-        assert_eq!(layer_unpack_cap(Gzip, 0), 1 << 30);
-        assert_eq!(layer_unpack_cap(Gzip, 1 << 20), 2 << 30);
-        assert_eq!(layer_unpack_cap(Zstd, 0), 1 << 30);
-        assert_eq!(layer_unpack_cap(Zstd, 64 << 10), 2 << 30);
-        assert_eq!(layer_unpack_cap(Tar, 0), 0);
-        assert_eq!(layer_unpack_cap(Tar, 5 << 30), 5 << 30);
-        for f in [Gzip, Zstd, Tar] {
-            assert_eq!(layer_unpack_cap(f, u64::MAX), LAYER_UNPACK_MAX);
-        }
 
         fn double(read: u64) -> u64 {
             read * 2
