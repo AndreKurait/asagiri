@@ -132,7 +132,9 @@ impl Reference {
     /// `owner/app:1`, `ghcr.io/o/r:tag`.
     pub fn short(&self) -> String {
         let repo = if self.registry == DOCKER_HUB {
-            self.repository.strip_prefix("library/").unwrap_or(&self.repository).to_owned()
+            // As Docker's FamiliarName: `library/` goes only from an official
+            // image's one-part name; `library/a/b` would read back as `a/b`.
+            self.repository.strip_prefix("library/").filter(|rest| !rest.contains('/')).unwrap_or(&self.repository).to_owned()
         } else {
             format!("{}/{}", self.registry, self.repository)
         };
@@ -257,6 +259,14 @@ mod tests {
         for s in ["alpine:latest", "bitnami/redis:7", "ghcr.io/o/r:v1"] {
             assert_eq!(Reference::parse(s).unwrap().short(), s);
         }
+    }
+
+    #[test]
+    fn library_is_dropped_only_from_an_official_name() {
+        let nested = Reference::parse("docker.io/library/a/b:1").unwrap();
+        assert_eq!(nested.short(), "library/a/b:1");
+        assert_eq!(Reference::parse(&nested.short()).unwrap(), nested);
+        assert_ne!(nested.short(), Reference::parse("a/b:1").unwrap().short());
     }
 
     #[test]
