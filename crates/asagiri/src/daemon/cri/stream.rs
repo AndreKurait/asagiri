@@ -25,9 +25,11 @@ use super::{containers, store, ws, NS};
 use crate::daemon::containerd::{tasks, Ctx};
 
 mod flags_problem;
+mod pending_error_fits;
 mod resize_dims;
 
 use flags_problem::{flags_problem, FlagProblem};
+use pending_error_fits::{pending_error_fits, MAX_PENDING_ERRORS};
 use resize_dims::resize_dims;
 
 const MAX_TOKENS: usize = 1000;
@@ -830,14 +832,12 @@ fn spdy_remote(ctx: &Arc<Ctx>, req: Req, mut r: Box<dyn Read + Send>, w: Box<dyn
     Ok(())
 }
 
-/// Error streams waiting for their data stream, at most, per connection.
-const MAX_PENDING_ERRORS: usize = 2 * MAX_FORWARDS;
-/// The longest port-forward `requestid` kept.
-const MAX_REQUEST_ID: usize = 64;
+// At most two error streams wait per port-forward stream of a connection.
+const _: () = assert!(MAX_PENDING_ERRORS == 2 * MAX_FORWARDS);
 
 /// Whether an error stream for `rid` may be kept waiting.
 fn error_stream_fits(errors: &HashMap<String, u32>, rid: &str) -> bool {
-    rid.len() <= MAX_REQUEST_ID && (errors.contains_key(rid) || errors.len() < MAX_PENDING_ERRORS)
+    pending_error_fits(rid.len(), errors.contains_key(rid), errors.len())
 }
 
 /// Per-stream outbound write buffer cap for port-forward (4 MiB): large enough
@@ -1180,7 +1180,7 @@ mod tests {
         }
         assert!(!error_stream_fits(&errors, "one-more"), "the errors map grows without bound");
         assert!(error_stream_fits(&errors, "0"), "a known request id is replaced, not refused");
-        assert!(!error_stream_fits(&HashMap::new(), &"r".repeat(MAX_REQUEST_ID + 1)));
+        assert!(!error_stream_fits(&HashMap::new(), &"r".repeat(pending_error_fits::MAX_REQUEST_ID + 1)));
     }
 
     #[test]
