@@ -1175,14 +1175,58 @@ if [ "$SYS" != mac ]; then
   HTTP_LO_PID=$!
 fi
 sleep 0.7
+# Datagrams to host.docker.internal reach the same loopback server as TCP:
+# the VM relays UDP too, and answers each client from the address it dialled.
+python3 -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("'"$HTTP_BIND"'", 18994))
+for _ in range(4):
+    d, a = s.recvfrom(1024)
+    s.sendto(b"udp " + d, a)
+s.close()
+' >/dev/null 2>&1 &
+UDP_PID=$!
+sleep 0.3
 if [ "$SYS" = mac ] && [ "${ASAGIRI_HOST_LOOPBACK:-}" = off ]; then
   t host-loopback-off "refused 198.19.248.254" $D run --rm alpine sh -c 'r=refused; wget -qO- -T 5 http://host.docker.internal:18999/ >/dev/null 2>&1 && r=reached; echo "$r $(getent hosts host.docker.internal | cut -d" " -f1)"'
   t host-loopback-off-gateway "refused" $D run --rm --add-host mac:host-gateway alpine sh -c 'wget -qO- -T 5 http://mac:18999/ >/dev/null 2>&1 && echo reached || echo refused'
   t host-loopback-off-hostnet "refused" $D run --rm --network host alpine sh -c 'wget -qO- -T 5 http://host.docker.internal:18999/ >/dev/null 2>&1 && echo reached || echo refused'
+  # Off for UDP as it is for TCP: the datagram opens no session and nothing answers.
+  t host-loopback-off-udp "timeout" $D run --rm python:3.13-alpine python3 -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3)
+s.connect(("host.docker.internal", 18994))
+try:
+    s.send(b"ping")
+    s.recv(100)
+    print("answered")
+except TimeoutError:
+    print("timeout")
+'
 else
   t host-internal "Directory listing" $D run --rm alpine wget -qO- http://host.docker.internal:18999/
   t host-gateway "Directory listing" $D run --rm --add-host mac:host-gateway alpine wget -qO- http://mac:18999/
   t host-internal-hostnet "Directory listing" $D run --rm --network host alpine wget -qO- http://host.docker.internal:18999/
+  # A bridged container's datagram (taken by tproxy) and the VM's own (redirected), answered from the host's address.
+  UDP_SENDS='
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(5)
+s.connect(("host.docker.internal", 18994))
+s.send(b"ping")
+d, a = s.recvfrom(100)
+print(d.decode(), a[0])
+'
+  # The UDP relay is opt-in: the daemon must run with ASAGIRI_HOST_UDP=on.
+  if [ "${ASAGIRI_HOST_UDP:-}" = on ]; then
+    only mac t host-internal-udp "udp ping 198.19.248.254" $D run --rm python:3.13-alpine python3 -c "$UDP_SENDS"
+    only mac t host-internal-udp-hostnet "udp ping 198.19.248.254" $D run --rm --network host python:3.13-alpine python3 -c "$UDP_SENDS"
+  else
+    skip host-internal-udp "needs ASAGIRI_HOST_UDP=on"
+    skip host-internal-udp-hostnet "needs ASAGIRI_HOST_UDP=on"
+  fi
   # #1077: When a host server sends an EOF-delimited response (no Content-Length)
   # and closes first while the container client keeps its write half open, every
   # connection must see clean EOF promptly without leaking daemon fds or threads.
@@ -1229,6 +1273,14 @@ s.close()
   kill "$HCLOSE_PID" 2>/dev/null || true
   wait "$HCLOSE_PID" 2>/dev/null || true
 fi
+# The guest's relay worker raises its soft descriptor limit to the hard one:
+# a half-closed session whose peer never sends its own FIN otherwise holds two
+# descriptors each until RLIMIT_NOFILE is spent, and every outbound TCP in the VM
+# is reset when the worker cannot dial the host for a new connection.
+only mac t relay-worker-nofile "nofile=raised" $D run --rm --network host --pid host --privileged busybox:1.37 sh -c '
+  pid=$(ps | grep asagiri-relay | grep -v grep | awk "{print \$1}" | head -1)
+  [ -z "$pid" ] && { echo "asagiri-relay missing"; exit 1; }
+  grep "Max open files" /proc/$pid/limits | awk "{print (\$4 == \$5 ? \"nofile=raised\" : \"nofile=soft=\" \$4 \" hard=\" \$5)}"'
 # More than the kernel's 128 inotify instances for one user, as parallel .NET
 # test hosts need (#1454). On a Linux host the limit is the host's own.
 only mac t inotify-instances "held=1500" $D run --rm alpine sh -c '
@@ -1266,7 +1318,7 @@ if [ "$SYS" = wsl ] && [ "$($D run --rm alpine getent hosts host.docker.internal
 else
   only linux,wsl t host-internal-not-loopback "Connection refused" $D run --rm alpine wget -qO- -T 3 http://host.docker.internal:18998/
 fi
-kill "$HTTP_PID" ${HTTP_GW_PID:+"$HTTP_GW_PID"} ${HTTP_LO_PID:+"$HTTP_LO_PID"}; rm -rf "$HTTP_DIR"
+kill "$HTTP_PID" "$UDP_PID" ${HTTP_GW_PID:+"$HTTP_GW_PID"} ${HTTP_LO_PID:+"$HTTP_LO_PID"}; rm -rf "$HTTP_DIR"
 
 section "container domains"
 if [ -z "$FEATURE" ]; then
@@ -3135,6 +3187,29 @@ except PermissionError:
     print(f"landlock-ok (ABI {abi})")
 else:
     raise RuntimeError("Landlock did not deny file access")
+'
+# Asagiri's bundled macOS kernel must have process_vm_readv/writev (Kiri-1305):
+# seccomp user-notify supervisors and debuggers read a process's memory with them.
+only mac t cross-memory-attach "cma-ok" $D run --rm --network none python:3.13-alpine python -c '
+import ctypes, os
+
+libc = ctypes.CDLL(None, use_errno=True)
+
+class iovec(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
+
+def call(fn, local, remote):
+    l = iovec(ctypes.addressof(local), 5)
+    r = iovec(ctypes.addressof(remote), 5)
+    if fn(os.getpid(), ctypes.byref(l), 1, ctypes.byref(r), 1, 0) != 5:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+src, dst = ctypes.create_string_buffer(b"hello"), ctypes.create_string_buffer(5)
+call(libc.process_vm_readv, dst, src)
+call(libc.process_vm_writev, ctypes.create_string_buffer(b"world"), dst)
+assert dst.raw == b"world", dst.raw
+print("cma-ok")
 '
 t seccomp-unconfined-io-uring-blocked "-1 1" $D run --rm --security-opt seccomp=unconfined python:3.13-alpine python -c 'import ctypes; libc = ctypes.CDLL(None, use_errno=True); r = libc.syscall(425, 1, ctypes.create_string_buffer(120)); print(r, ctypes.get_errno())'
 t seccomp-privileged-boundary "Seccomp:	2" $D run --rm --privileged alpine grep Seccomp: /proc/self/status

@@ -351,8 +351,11 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
         for (key, value) in map {
             let value = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
             let (ns, path) = sysctl_for(key, net_host, ipc_host, uts_host)?;
-            if value.contains(['\t', '\n']) {
+            if value.contains(['\t', '\n']) || (ns == "vm" && !value.trim().parse::<i32>().is_ok_and(|v| v >= 0)) {
                 return Err(format!("invalid value for sysctl {key:?}"));
+            }
+            if ns == "vm" && value.trim().parse::<i64>().is_ok_and(|v| v > VM_WIDE_MAX) {
+                return Err(vm_wide_too_large(key));
             }
             out.push(format!("sysctl\t{ns}\t{path}\t{value}"));
         }
@@ -678,9 +681,27 @@ pub fn ipv6_disabled(opts: &Value, ifname: &str) -> Option<bool> {
     state
 }
 
-/// Which namespace a sysctl belongs to (`net`, `ipc` or `uts`) and its path
-/// under /proc/sys, or runc's error for one that is not namespaced: those
-/// would change the whole VM (or, on Linux, the host).
+/// The socket buffer sizes the kernel keeps once for every network namespace,
+/// so a container cannot write them in its own (Kiri-1288). The guest raises
+/// them for the whole VM instead, never lowering them, and refuses them on a
+/// Linux host, where they are the host's own.
+const VM_WIDE: [&str; 4] = ["net.core.rmem_default", "net.core.rmem_max", "net.core.wmem_default", "net.core.wmem_max"];
+
+/// The highest value a container may raise a [`VM_WIDE`] key to: 64 MiB.
+/// The raise is the whole VM's and is never undone while the VM runs, so one
+/// container must not be able to set every other socket's buffer limit to
+/// whatever it likes. The guest checks the same bound (`VM_WIDE_MAX` in
+/// asagiri-init's hostopts.rs).
+const VM_WIDE_MAX: i64 = 67_108_864;
+
+/// The error for a [`VM_WIDE`] value above [`VM_WIDE_MAX`], naming the bound.
+fn vm_wide_too_large(key: &str) -> String {
+    format!("sysctl {key:?} is above Asagiri's limit of {VM_WIDE_MAX} (64 MiB): it is raised for the whole VM, so a container may ask for at most that")
+}
+
+/// Which namespace a sysctl belongs to (`net`, `ipc` or `uts`, or `vm` for
+/// [`VM_WIDE`]) and its path under /proc/sys, or runc's error for one that is
+/// not namespaced: those would change the whole VM (or, on Linux, the host).
 fn sysctl_for(key: &str, net_host: bool, ipc_host: bool, uts_host: bool) -> Result<(&'static str, String), String> {
     let name = key.replace('/', ".");
     let path = if key.contains('/') { key.to_owned() } else { key.replace('.', "/") };
@@ -706,6 +727,9 @@ fn sysctl_for(key: &str, net_host: bool, ipc_host: bool, uts_host: bool) -> Resu
     if name.starts_with("net.") {
         if net_host {
             return Err(format!("sysctl {name:?} not allowed in host network namespace"));
+        }
+        if VM_WIDE.contains(&name.as_str()) {
+            return Ok(("vm", name.replace('.', "/")));
         }
         return Ok(("net", path));
     }
@@ -901,6 +925,35 @@ mod tests {
         // kernel.sem's value has spaces; numbers given as numbers still work.
         assert_eq!(guest_lines(&json!({"Sysctls": {"kernel.sem": "250 32000 100 128"}}), false).unwrap()[1], "sysctl\tipc\tkernel/sem\t250 32000 100 128");
         assert_eq!(guest_lines(&json!({"Sysctls": {"net.core.somaxconn": 1024}}), false).unwrap()[1], "sysctl\tnet\tnet/core/somaxconn\t1024");
+    }
+
+    #[test]
+    fn socket_buffer_sizes_go_to_the_whole_vm() {
+        // Kiri-1288: the kernel has one of each for every network namespace.
+        let line = |k: &str, v: serde_json::Value, net_host| guest_lines(&json!({"Sysctls": {k: v}}), net_host).map(|l| l[1].clone());
+        assert_eq!(line("net.core.rmem_max", json!("7500000"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_max\t7500000");
+        assert_eq!(line("net.core.wmem_max", json!(7500000), false).unwrap(), "sysctl\tvm\tnet/core/wmem_max\t7500000");
+        assert_eq!(line("net/core/rmem_default", json!("262144"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_default\t262144");
+        assert_eq!(line("net.core.wmem_default", json!("262144"), false).unwrap(), "sysctl\tvm\tnet/core/wmem_default\t262144");
+        assert_eq!(line("net/core.rmem_max", json!("1"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_max\t1");
+        assert_eq!(line("net.core.rmem_max", json!("7500000"), true).unwrap_err(), "sysctl \"net.core.rmem_max\" not allowed in host network namespace");
+        for bad in ["", "big", "-1", "1.5", "2147483648"] {
+            assert_eq!(line("net.core.rmem_max", json!(bad), false).unwrap_err(), "invalid value for sysctl \"net.core.rmem_max\"", "{bad}");
+        }
+        // Capped at 64 MiB: the raise is the whole VM's. The bound itself is taken.
+        assert_eq!(line("net.core.rmem_max", json!("67108864"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_max\t67108864");
+        for key in ["net.core.rmem_max", "net.core.wmem_max", "net.core.rmem_default", "net/core/wmem_default"] {
+            for too_big in [json!("67108865"), json!(134217728), json!(" 2147483647 ")] {
+                assert_eq!(
+                    line(key, too_big.clone(), false).unwrap_err(),
+                    format!("sysctl {key:?} is above Asagiri's limit of 67108864 (64 MiB): it is raised for the whole VM, so a container may ask for at most that"),
+                    "{key} {too_big}"
+                );
+            }
+        }
+        // Their neighbours are the container's own, as before.
+        assert_eq!(line("net.core.somaxconn", json!("1024"), false).unwrap(), "sysctl\tnet\tnet/core/somaxconn\t1024");
+        assert_eq!(line("net.core.rmem_max_extra", json!("1"), false).unwrap(), "sysctl\tnet\tnet/core/rmem_max_extra\t1");
     }
 
     #[test]

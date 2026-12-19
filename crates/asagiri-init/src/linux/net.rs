@@ -634,7 +634,8 @@ fn install_nat_with_fallbacks(
 
 /// Builds Asagiri's IPv4 table from `nat` and the bridges made so far, and
 /// keeps `nat` for `refresh_nat`. In the VM (`nat.redirect`), also installs
-/// the IPv6 `::1` loopback redirect and input guard on a best-effort basis.
+/// the IPv6 `::1` loopback redirect and input guard on a best-effort basis,
+/// and, once, the policy routing UDP for the host address needs.
 fn install_nat(nat: Nat) -> io::Result<()> {
     let bridges = MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let apart = APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -649,46 +650,78 @@ fn install_nat(nat: Nat) -> io::Result<()> {
         (internal, masq)
     };
     let allow_prerouting_dnat = nat.redirect || !firewall::forwarding_blocked();
-    let r = install_nat_with_fallbacks(
-        nat.redirect,
-        any_addr,
-        &bridge_subnets,
-        &NO_FIB4,
-        &NO_MASQ4,
-        &MODPROBED_MASQ,
-        local_addrs,
-        || in_init_netns() && firewall::try_modprobe("nft_masq"),
-        firewall::sync_nat_masquerade,
-        |local, subnets| {
-            netlink::install_nat_full(
-                nat.uplink,
-                HOST_ADDR,
-                HOST_RELAY_PORT,
-                nat.redirect,
-                &nat.dnat,
-                nat.gateway,
-                &bridges,
-                &apart,
-                &internal,
-                local,
-                EGRESS_RELAY_PORT,
-                &egress,
-                &skip,
-                wsl_host,
-                subnets,
-                allow_prerouting_dnat,
-            )
-        },
-    );
+    let attempt = || {
+        install_nat_with_fallbacks(
+            nat.redirect,
+            any_addr,
+            &bridge_subnets,
+            &NO_FIB4,
+            &NO_MASQ4,
+            &MODPROBED_MASQ,
+            local_addrs,
+            || in_init_netns() && firewall::try_modprobe("nft_masq"),
+            firewall::sync_nat_masquerade,
+            |local, subnets| {
+                netlink::install_nat_full(
+                    nat.uplink,
+                    HOST_ADDR,
+                    HOST_RELAY_PORT,
+                    nat.redirect,
+                    &nat.dnat,
+                    nat.gateway,
+                    &bridges,
+                    &apart,
+                    &internal,
+                    local,
+                    EGRESS_RELAY_PORT,
+                    &egress,
+                    &skip,
+                    wsl_host,
+                    subnets,
+                    allow_prerouting_dnat,
+                )
+            },
+        )
+    };
+    let r = match attempt() {
+        // The kernel has no nft_tproxy, and the `tproxy` rule takes the
+        // whole table with it (ENOENT, as a missing nft_fib or nft_masq
+        // does): built again without it.
+        Err(e) if nat.redirect && netlink::host_udp_taken() && e.raw_os_error() == Some(libc::ENOENT) => {
+            eprintln!("asagiri-init: no tproxy in this kernel; UDP to the host's address goes unanswered, as before");
+            netlink::disable_tproxy();
+            attempt()
+        }
+        r => r,
+    };
     if r.is_ok() {
         let redirect = nat.redirect;
         *NAT.lock().unwrap_or_else(|e| e.into_inner()) = Some(nat);
+        if redirect {
+            install_tproxy_routing();
+        }
         if redirect || !internal.is_empty() {
             let nat6 = NAT6.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let _ = refresh_nat6(&nat6.0, &nat6.1);
         }
     }
     r
+}
+
+/// `netlink::install_tproxy_routing` once per agent: the policy rule and the
+/// local route of the tproxy rule for UDP to the host address. They stay in
+/// place while Asagiri's table is rebuilt. Without them marked datagrams are
+/// forwarded to the uplink instead of delivered to the agent.
+static TPROXY_ROUTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn install_tproxy_routing() {
+    if TPROXY_ROUTING.load(std::sync::atomic::Ordering::Relaxed) || !netlink::host_udp_taken() {
+        return;
+    }
+    match netlink::install_tproxy_routing() {
+        Ok(()) => TPROXY_ROUTING.store(true, std::sync::atomic::Ordering::Relaxed),
+        Err(e) => eprintln!("asagiri-init: no local route for the datagrams the tproxy rule marks; UDP to the host's address goes unanswered: {e}"),
+    }
 }
 
 /// Rebuilds Asagiri's IPv4 table as last built, for the bridges there are now.
@@ -808,6 +841,78 @@ pub fn unpublish(dnat: &[netlink::Dnat]) -> io::Result<()> {
     install_nat(Nat { uplink: index, redirect: false, dnat: dnat.to_vec(), gateway: [0; 4] })
 }
 
+/// Counts sysfs `rx-*` queues exposed for `iface`.
+pub(crate) fn rx_queue_count(iface: &str) -> usize {
+    let queues_dir = std::path::PathBuf::from(format!("/sys/class/net/{iface}/queues"));
+    let Ok(entries) = std::fs::read_dir(&queues_dir) else { return 0 };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("rx-")))
+        .count()
+}
+
+/// Formats a Linux sysfs `rps_cpus` hex bitmask from actual `online_cpus` IDs.
+/// With >= 4 online CPUs, excludes the first online CPU (dedicated to
+/// `virtio-net` hardirq/NAPI polling) so the remaining CPUs handle `NET_RX`
+/// softirq work; with 2-3 CPUs, includes all online CPUs so steering still fans
+/// out across multiple cores.
+fn format_rps_cpu_mask(online_cpus: &[usize]) -> Option<String> {
+    if online_cpus.len() <= 1 {
+        return None;
+    }
+    let selected = if online_cpus.len() >= 4 { &online_cpus[1..] } else { online_cpus };
+    let max_cpu = *selected.iter().max()?;
+    let words = max_cpu / 32 + 1;
+    let mut chunks = vec![0u32; words];
+    for &cpu in selected {
+        chunks[cpu / 32] |= 1u32 << (cpu % 32);
+    }
+    let mut out = String::new();
+    for &bits in chunks.iter().rev() {
+        if out.is_empty() {
+            out.push_str(&format!("{bits:x}"));
+        } else {
+            out.push_str(&format!(",{bits:08x}"));
+        }
+    }
+    Some(out)
+}
+
+/// Enables Receive Packet Steering (RPS) on the VM's uplink interface so Apple
+/// Virtualization.framework's single-queue `virtio-net` spreads `NET_RX`
+/// softirq work across vCPUs instead of pinning it onto CPU 0. When >= 4 CPUs
+/// isolate CPU 0 from `rps_cpus`, RFS (`rps_flow_cnt`) is intentionally left
+/// disabled so Linux's RFS lookup cannot steer packets back onto CPU 0.
+/// Only a single-queue uplink is steered: a multiqueue card already spreads
+/// receive work by queue, and its per-queue IRQs are left alone as well.
+/// Best-effort: silently skipped if the kernel omits `CONFIG_RPS`.
+fn configure_uplink_rps(iface: &str) {
+    const RFS_FLOW_ENTRIES: u64 = 32_768;
+    let cpus = super::online_cpu_ids();
+    let Some(mask) = format_rps_cpu_mask(&cpus) else { return };
+    let queues_dir = std::path::PathBuf::from(format!("/sys/class/net/{iface}/queues"));
+    let Ok(entries) = std::fs::read_dir(&queues_dir) else { return };
+    let rx_queues: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rx-")))
+        .collect();
+    if rx_queues.len() != 1 {
+        return;
+    }
+    let enable_rfs = cpus.len() < 4;
+    if enable_rfs {
+        sys::raise_sysctl_min(std::path::Path::new("/proc/sys/net/core/rps_sock_flow_entries"), RFS_FLOW_ENTRIES);
+    }
+    let per_queue = (RFS_FLOW_ENTRIES / rx_queues.len() as u64).max(1).to_string();
+    for q in rx_queues {
+        let _ = std::fs::write(q.join("rps_cpus"), &mask);
+        if enable_rfs {
+            let _ = std::fs::write(q.join("rps_flow_cnt"), &per_queue);
+        }
+    }
+}
+
 /// Brings the uplink up and returns a DHCP client for it, or None if the VM
 /// has no network card (shared NAT disabled: installs the VM nftables table
 /// and a fallback default route on `lo` so host-network and bridged containers
@@ -832,6 +937,7 @@ pub fn uplink() -> io::Result<Option<Dhcp>> {
             // The Mac relay uses vsock, so it must remain reachable without DHCP
             // or a default route. This /32 stays inside the VM's loopback.
             netlink::add_loopback_route(&mut nl, HOST_ADDR)?;
+            configure_uplink_rps(UPLINK);
             install_nat(Nat { uplink: index, redirect: true, dnat: Vec::new(), gateway: [0; 4] })?;
             let _ = VM_UPLINK_INDEX.set(index);
             Ok(Some(Dhcp::start(index)?))
@@ -2408,5 +2514,20 @@ mod tests {
             assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
             assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "netns child failed: {status:#x}");
         }
+    }
+
+    #[test]
+    fn rps_cpu_mask_formats_single_and_multi_word_cpumasks() {
+        let seq = |n: usize| (0..n).collect::<Vec<_>>();
+        assert_eq!(format_rps_cpu_mask(&[]), None);
+        assert_eq!(format_rps_cpu_mask(&[0]), None);
+        assert_eq!(format_rps_cpu_mask(&seq(2)).as_deref(), Some("3"));
+        assert_eq!(format_rps_cpu_mask(&seq(3)).as_deref(), Some("7"));
+        assert_eq!(format_rps_cpu_mask(&seq(4)).as_deref(), Some("e"));
+        assert_eq!(format_rps_cpu_mask(&seq(8)).as_deref(), Some("fe"));
+        assert_eq!(format_rps_cpu_mask(&[0, 2, 4, 6]).as_deref(), Some("54"));
+        assert_eq!(format_rps_cpu_mask(&seq(32)).as_deref(), Some("fffffffe"));
+        assert_eq!(format_rps_cpu_mask(&seq(33)).as_deref(), Some("1,fffffffe"));
+        assert_eq!(format_rps_cpu_mask(&seq(64)).as_deref(), Some("ffffffff,fffffffe"));
     }
 }

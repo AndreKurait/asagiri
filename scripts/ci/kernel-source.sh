@@ -11,6 +11,9 @@ case $out in
 esac
 kver=$(sed -n 's/^KVER="${KVER:-\([^}]*\)}"/\1/p' guest/kernel/build.sh)
 [ -n "$kver" ] || { echo "could not read KVER from guest/kernel/build.sh" >&2; exit 1; }
+# The kernel tarball's SHA-256, pinned beside KVER in guest/kernel/build.sh.
+ksha=$(sed -n 's/^KSHA256="${KSHA256:-\([0-9a-f]\{64\}\)}"/\1/p' guest/kernel/build.sh)
+[ -n "$ksha" ] || { echo "could not read KSHA256 from guest/kernel/build.sh" >&2; exit 1; }
 
 pin_ver() {
   sed -n "s/^pub const $1: (&str, &str) = (\"\([^\"]*\)\", \"\([0-9a-f]\{64\}\)\");$/\1/p" crates/asagiri/src/cli_pins.rs
@@ -39,6 +42,7 @@ umaj=${uver%.*}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 3 "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$kver.tar.xz" -o "$tmp/linux.tar.xz"
+check_sha256 "$tmp/linux.tar.xz" "$ksha"
 tar -xJf "$tmp/linux.tar.xz" -C "$tmp"
 rm -f "$tmp/linux.tar.xz"
 

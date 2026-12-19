@@ -44,7 +44,8 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   driver), `--network host|none`, `-p`/`-P`
   (TCP and UDP) on Linux and Mac interfaces (`-p 127.0.0.1:8080:80`
   keeps a port local; Windows bindings are inside WSL, as described below), `--add-host`, `host.docker.internal`
-  (on a Mac it reaches the Mac's own 127.0.0.1 and ::1, see
+  (on a Mac it reaches the Mac's own 127.0.0.1 and ::1 over TCP, and over UDP
+  too with `ASAGIRI_HOST_UDP=on` in the daemon's environment, see
   [Mac loopback services](mac-host-loopback.md); for untrusted workloads such
   as CI jobs, `ASAGIRI_HOST_LOOPBACK=off` in the daemon's environment turns
   that off, and only Asagiri's build mirror stays reachable there),
@@ -319,6 +320,20 @@ To trust a private certificate authority for your share server only, set `ASAGIR
   awake while it runs: `caffeinate -s` in a terminal (on power), or turn on
   "Prevent automatic sleeping when the display is off" in System Settings
   (Battery › Options on a laptop, Energy on a desktop Mac).
+
+- **`--sysctl net.core.rmem_max` and its three neighbours apply to the
+  whole VM.** Linux keeps `net.core.rmem_max`, `net.core.wmem_max`,
+  `net.core.rmem_default` and `net.core.wmem_default` once for every
+  network namespace, so no container can have its own. In the VM (Mac)
+  Asagiri raises the VM's value to the one a container asks for, as Caddy
+  and other QUIC servers need, and never lowers it: every container then
+  gets the highest value any container asked for, until the VM restarts.
+  A container may ask for at most 67108864 (64 MiB); a higher value is
+  refused when the container is created, with an error that names the limit.
+  On Linux, and on Windows where the engine runs in its WSL distro, there
+  is no VM of Asagiri's own: these are the host's (or WSL's) limits, so
+  Asagiri refuses them with an error that says so; set them there with
+  `sysctl -w` instead. As with Docker, they are refused with `--network host`.
 
 - **`host-gateway` requires the built-in Docker driver.** Use
   `asagiri build --add-host name:host-gateway .` after setup, or explicitly

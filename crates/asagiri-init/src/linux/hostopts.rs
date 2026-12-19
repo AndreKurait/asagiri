@@ -25,7 +25,22 @@ pub enum Ns {
     Net,
     Ipc,
     Uts,
+    /// One of [`VM_WIDE`]: the agent's own, for the whole VM.
+    Vm,
 }
+
+/// The socket buffer sizes the kernel keeps once for every network namespace
+/// (`net.core.{r,w}mem_{default,max}`): written in a container's namespace
+/// they fail with "permission denied" (Kiri-1288). In the VM the agent raises
+/// them for every container, as Caddy and other QUIC servers ask; it never
+/// lowers them, so one container cannot shrink another's buffers. On a Linux
+/// host they are the host's own limits and are refused.
+pub const VM_WIDE: [&str; 4] = ["net/core/rmem_default", "net/core/rmem_max", "net/core/wmem_default", "net/core/wmem_max"];
+
+/// The highest value a container may raise a [`VM_WIDE`] key to: 64 MiB, the
+/// daemon's bound too (`VM_WIDE_MAX` in daemon/hostopts.rs). The raise is the
+/// whole VM's and stays until the VM restarts.
+pub const VM_WIDE_MAX: u64 = 67_108_864;
 
 #[derive(Debug)]
 pub struct Sysctl {
@@ -217,13 +232,30 @@ pub fn parse(list: StrList<'_>) -> io::Result<HostOpts> {
                     "net" => Ns::Net,
                     "ipc" => Ns::Ipc,
                     "uts" => Ns::Uts,
+                    "vm" => Ns::Vm,
                     _ => return Err(bad(line)),
                 };
                 let first = path.split('/').next().unwrap_or("");
                 let allowed = match ns {
                     Ns::Net => first == "net",
-                    Ns::Ipc => (first == "kernel" && path.split('/').count() == 2) || path.starts_with("fs/mqueue/"),
+                    // The IPC-namespaced keys only, as the daemon's list in
+                    // daemon/hostopts.rs: other `kernel/*` keys (core_pattern,
+                    // modprobe) are not namespaced and would change the VM.
+                    Ns::Ipc => {
+                        matches!(
+                            *path,
+                            "kernel/msgmax"
+                                | "kernel/msgmnb"
+                                | "kernel/msgmni"
+                                | "kernel/sem"
+                                | "kernel/shmall"
+                                | "kernel/shmmax"
+                                | "kernel/shmmni"
+                                | "kernel/shm_rmid_forced"
+                        ) || path.starts_with("fs/mqueue/")
+                    }
                     Ns::Uts => *path == "kernel/domainname",
+                    Ns::Vm => VM_WIDE.contains(path),
                 };
                 if !allowed || path.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
                     return Err(bad(line));
@@ -596,7 +628,7 @@ thread_local! {
 
 fn own_ns_entry(ns: Ns) -> io::Result<(std::os::fd::RawFd, (u64, u64))> {
     let (slot, name) = match ns {
-        Ns::Net => (0, "net"),
+        Ns::Net | Ns::Vm => (0, "net"),
         Ns::Ipc => (1, "ipc"),
         Ns::Uts => (2, "uts"),
     };
@@ -618,6 +650,7 @@ fn own_ns_entry(ns: Ns) -> io::Result<(std::os::fd::RawFd, (u64, u64))> {
 /// /proc/sys shows the calling task's network, IPC and UTS namespace, so
 /// the agent joins the one each key belongs to, writes, and comes back.
 /// Runs after the network is set up, so per-interface keys (eth0) exist.
+/// [`VM_WIDE`] keys are written where the agent is, with [`raise_vm_wide`].
 pub fn apply_sysctls(pid: libc::pid_t, netns: Option<&fs::File>, sysctls: &[Sysctl]) -> io::Result<()> {
     let mut i = 0;
     while i < sysctls.len() {
@@ -626,8 +659,15 @@ pub fn apply_sysctls(pid: libc::pid_t, netns: Option<&fs::File>, sysctls: &[Sysc
         while end < sysctls.len() && sysctls[end].ns == ns {
             end += 1;
         }
+        if ns == Ns::Vm {
+            for s in &sysctls[i..end] {
+                raise_vm_wide(Path::new("/proc/sys"), s, super::transport::is_host_process())?;
+            }
+            i = end;
+            continue;
+        }
         let (name, kind) = match ns {
-            Ns::Net => ("net", libc::CLONE_NEWNET),
+            Ns::Net | Ns::Vm => ("net", libc::CLONE_NEWNET),
             Ns::Ipc => ("ipc", libc::CLONE_NEWIPC),
             Ns::Uts => ("uts", libc::CLONE_NEWUTS),
         };
@@ -667,6 +707,36 @@ pub fn apply_sysctls(pid: libc::pid_t, netns: Option<&fs::File>, sysctls: &[Sysc
         i = end;
     }
     Ok(())
+}
+
+/// Raises one of [`VM_WIDE`] under `proc_sys` to the container's value, or
+/// leaves it where it is when it is already as high: the value is the whole
+/// VM's, and lowering it would shrink every other container's buffers. One
+/// at a time, so two starts cannot both read the old value. `host_process`:
+/// the agent runs on a Linux host, whose own limit this is: refused.
+pub fn raise_vm_wide(proc_sys: &Path, s: &Sysctl, host_process: bool) -> io::Result<()> {
+    static RAISING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let key = s.path.replace('/', ".");
+    if host_process {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("sysctl {key:?} is not in a separate kernel namespace: it is the Linux host's own limit for every network namespace; set it on the host instead"),
+        ));
+    }
+    let want: u64 = s.value.trim().parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid value for sysctl {key:?}")))?;
+    if want > VM_WIDE_MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("sysctl {key:?} is above Asagiri's limit of {VM_WIDE_MAX} (64 MiB): it is raised for the whole VM, so a container may ask for at most that"),
+        ));
+    }
+    let path = proc_sys.join(&s.path);
+    let _one = RAISING.lock().unwrap_or_else(|e| e.into_inner());
+    let now = fs::read_to_string(&path).map_err(|e| io::Error::new(e.kind(), format!("read sysctl key {key}: {}", errno_text(&e))))?;
+    if now.trim().parse::<u64>().is_ok_and(|now| now >= want) {
+        return Ok(());
+    }
+    fs::write(&path, want.to_string()).map_err(|e| io::Error::new(e.kind(), format!("write sysctl key {key}: {}", errno_text(&e))))
 }
 
 /// The limits the engine's agent sets on itself as it starts, before it
@@ -993,6 +1063,9 @@ mod tests {
             "sysctl\tnet\tkernel/core_pattern\t|x",
             "sysctl\tipc\tkernel/../x\t1",
             "sysctl\tuts\tkernel/hostname\tx",
+            "sysctl\tvm\tnet/core/somaxconn\t1",
+            "sysctl\tvm\tkernel/shmmax\t1",
+            "sysctl\tvm\tnet/core/../core/rmem_max\t1",
             "rlimit\t99\t1\t1",
             "device\tdev\t/x\trwm",
             "cgroupns",
@@ -1029,6 +1102,58 @@ mod tests {
         let buf = list(&["cgroup_parent\t/kubepods/burstable/pod1/"]);
         let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
         assert_eq!(parse(l).unwrap().cgroup_parent.as_deref(), Some("/kubepods/burstable/pod1"));
+    }
+
+    #[test]
+    fn socket_buffer_sizes_are_raised_for_the_whole_vm() {
+        // Kiri-1288: net.core.rmem_max and its three neighbours are not per
+        // network namespace, so they are written where the agent is.
+        let buf = list(&["sysctl\tvm\tnet/core/rmem_max\t7500000", "sysctl\tnet\tnet/core/somaxconn\t1024"]);
+        let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+        let o = parse(l).unwrap();
+        assert_eq!((o.sysctls[0].ns, o.sysctls[0].path.as_str()), (Ns::Vm, "net/core/rmem_max"));
+        assert_eq!(o.sysctls[1].ns, Ns::Net);
+        for path in VM_WIDE {
+            let buf = list(&[format!("sysctl\tvm\t{path}\t1").as_str()]);
+            let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+            assert_eq!(parse(l).unwrap().sysctls[0].ns, Ns::Vm, "{path}");
+        }
+
+        let root = std::env::temp_dir().join(format!("asagiri-vm-sysctl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("net/core")).unwrap();
+        let file = root.join("net/core/rmem_max");
+        let s = |v: &str| Sysctl { ns: Ns::Vm, path: "net/core/rmem_max".into(), value: v.into() };
+        fs::write(&file, "212992\n").unwrap();
+        raise_vm_wide(&root, &s("7500000"), false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "7500000");
+        // A lower value leaves the VM's as it is: another container asked for it.
+        raise_vm_wide(&root, &s("4194304"), false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "7500000");
+        assert_eq!(raise_vm_wide(&root, &s("lots"), false).unwrap_err().to_string(), "invalid value for sysctl \"net.core.rmem_max\"");
+        // Capped at 64 MiB, as the daemon caps it: above that, refused and nothing written.
+        let e = raise_vm_wide(&root, &s("67108865"), false).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            e.to_string(),
+            "sysctl \"net.core.rmem_max\" is above Asagiri's limit of 67108864 (64 MiB): it is raised for the whole VM, so a container may ask for at most that"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "7500000");
+        raise_vm_wide(&root, &s("67108864"), false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "67108864", "the bound itself is taken");
+        // A VM value already above the bound (set on the VM by hand) is never lowered.
+        fs::write(&file, "100000000\n").unwrap();
+        raise_vm_wide(&root, &s("67108864"), false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "100000000\n");
+        fs::write(&file, "7500000").unwrap();
+        // On a Linux host the value is the host's own: refused, nothing written.
+        let e = raise_vm_wide(&root, &s("9000000"), true).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "sysctl \"net.core.rmem_max\" is not in a separate kernel namespace: it is the Linux host's own limit for every network namespace; set it on the host instead"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "7500000");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1163,6 +1288,36 @@ mod tests {
             let buf = list(&[bad_line]);
             let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
             assert!(parse(l).is_err(), "{bad_line:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn ipc_sysctls_allow_only_ipc_namespaced_keys() {
+        for ok in [
+            "sysctl\tipc\tkernel/msgmax\t8192",
+            "sysctl\tipc\tkernel/msgmnb\t16384",
+            "sysctl\tipc\tkernel/msgmni\t32000",
+            "sysctl\tipc\tkernel/sem\t250 32000 32 128",
+            "sysctl\tipc\tkernel/shmall\t4294967296",
+            "sysctl\tipc\tkernel/shmmax\t68719476736",
+            "sysctl\tipc\tkernel/shmmni\t4096",
+            "sysctl\tipc\tkernel/shm_rmid_forced\t1",
+            "sysctl\tipc\tfs/mqueue/msg_max\t10",
+        ] {
+            let buf = list(&[ok]);
+            let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+            assert!(parse(l).is_ok(), "{ok}");
+        }
+        for bad in [
+            "sysctl\tipc\tkernel/core_pattern\t|/bin/sh",
+            "sysctl\tipc\tkernel/modprobe\t/tmp/x",
+            "sysctl\tipc\tkernel/poweroff_cmd\t/tmp/x",
+            "sysctl\tipc\tkernel/sysrq\t1",
+            "sysctl\tipc\tkernel/hostname\tx",
+        ] {
+            let buf = list(&[bad]);
+            let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+            assert!(parse(l).is_err(), "{bad}");
         }
     }
 }

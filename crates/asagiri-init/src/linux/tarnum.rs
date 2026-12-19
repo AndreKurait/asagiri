@@ -10,6 +10,12 @@ use std::rc::Rc;
 
 const BLOCK: usize = 512;
 
+/// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
+/// `archive/tar` (Docker's reader) bounds it: a tiny compressed layer whose
+/// PAX header claims gigabytes would otherwise be buffered whole in
+/// `asagiri-init`, which runs as PID 1 in the VM.
+const MAX_PAX_SIZE: u64 = 1 << 20;
+
 /// Shared slot receiving the unmodified raw PAX `'x'` payload for each unpacked
 /// archive entry so `layers::entry_xattrs` can parse length-prefixed binary
 /// `SCHILY.xattr.*` values containing `0x0a` (#1068).
@@ -181,11 +187,11 @@ impl<R: Read> GoNumbers<R> {
         Ok(())
     }
 
-    fn header(&mut self) {
+    fn header(&mut self) -> io::Result<()> {
         let h = &mut self.block;
         if h.iter().all(|&b| b == 0) || Some(checksum(h)) != octal(&h[148..156]) {
             self.passthrough = true;
-            return;
+            return Ok(());
         }
         let ustar = &h[257..263] == b"ustar\0" && &h[263..265] == b"00";
         let gnu = &h[257..263] == b"ustar " && &h[263..265] == b" \0";
@@ -218,7 +224,7 @@ impl<R: Read> GoNumbers<R> {
 
         let Some(mut size) = number(&h[SIZE.0..SIZE.1]) else {
             self.passthrough = true;
-            return;
+            return Ok(());
         };
         if !continues {
             let raw_pax = self.pending_raw_pax.take();
@@ -234,9 +240,16 @@ impl<R: Read> GoNumbers<R> {
         self.sparse_ext = sparse && h[482] == 1;
         self.data = size.div_ceil(BLOCK as u64).saturating_mul(BLOCK as u64);
         if kind == b'x' && (ustar || gnu) {
+            if size > MAX_PAX_SIZE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("PAX extended header exceeds maximum size ({size} > {MAX_PAX_SIZE})"),
+                ));
+            }
             self.pax = Some(PaxCapture::new(size));
             self.end_of_data();
         }
+        Ok(())
     }
 
     /// An entry's data has all gone: a PAX entry's records take effect.
@@ -286,7 +299,7 @@ impl<R: Read> Read for GoNumbers<R> {
             }
             self.next_block()?;
             if !self.passthrough {
-                self.header();
+                self.header()?;
             }
         }
     }
@@ -882,5 +895,18 @@ mod tests {
         ] {
             assert!(pax_xattrs(bad, |_| true).is_err(), "expected error for {bad:?}");
         }
+    }
+
+    #[test]
+    fn oversized_pax_header_is_rejected_without_allocating() {
+        let mut x = tar::Header::new_ustar();
+        x.set_entry_type(tar::EntryType::XHeader);
+        x.set_size(MAX_PAX_SIZE + 1);
+        x.set_cksum();
+        let stream = x.as_bytes().chain(io::repeat(0));
+        let mut r = GoNumbers::new(stream);
+        let mut buf = [0u8; 512];
+        let err = r.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

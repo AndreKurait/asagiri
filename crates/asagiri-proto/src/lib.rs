@@ -782,6 +782,14 @@ pub const BUILD_SSH_PORT: u32 = 1043;
 /// setting). Kiri numbers it 1037, which is Asagiri's `DNS_RELAY_PORT`.
 pub const CONTAINERD_API_PORT: u32 = 1044;
 
+/// vsock port of the host's relay for UDP sent to `host.docker.internal`.
+/// The agent opens one connection per client address, sends `ip[4] port[2]`
+/// (127.0.0.1 and a port of the Mac's loopback), then datagrams both ways
+/// framed `u16 len | bytes`, as for a published UDP port's sessions. The
+/// daemon listens on it only with `ASAGIRI_HOST_UDP=on` (off by default).
+/// Kiri numbers it 1042, which is Asagiri's `BUILDKIT_PORT`.
+pub const HOST_UDP_PORT: u32 = 1045;
+
 pub mod crilog;
 pub mod layertar;
 
