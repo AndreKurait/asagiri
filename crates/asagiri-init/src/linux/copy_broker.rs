@@ -125,8 +125,8 @@ impl<'a> Broker<'a> {
             if worker.exited.is_none() {
                 if let Phase::Pending(request) = &worker.phase {
                     match grant(self.roots, paths, request, &view) {
-                        Ok(Some((reply, id, preparing))) => {
-                            worker.lease = Some(id);
+                        Ok(Some((reply, lease, preparing))) => {
+                            worker.lease = lease;
                             worker.preparing = preparing;
                             worker.phase = Phase::Grant(reply);
                         }
@@ -253,7 +253,10 @@ impl Worker {
     }
 }
 
-fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> View) -> io::Result<Option<(Grant, String, bool)>> {
+/// The grant for a worker's request, the container whose root lease it
+/// took (none for task IO, which takes none), and whether it prepares a
+/// stopped container's root.
+fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> View) -> io::Result<Option<(Grant, Option<String>, bool)>> {
     let spec = match asagiri_proto::decode(request) {
         Ok(Msg::Copy(spec)) => spec,
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid root request")),
@@ -264,6 +267,15 @@ fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> V
     }
     let view = view(spec.id);
     if matches!(view, View::Cleaning) || roots.cleaning(spec.id) { return Ok(None); }
+    // Task IO for a containerd client in a running container (`peerio`):
+    // opened in that client's own root, through its /proc entry, so no
+    // root lease is taken. The worker is told the container's init pid.
+    if spec.op == copy_op::PEER_OPEN {
+        return match view {
+            View::Running(pid) => Ok(Some((Grant::Text(format!("peer {pid}").into_bytes()), None, false))),
+            _ => Err(io::Error::new(io::ErrorKind::NotFound, format!("container {} is not running", spec.id))),
+        };
+    }
     // `asagiri import`'s writable layer (`copy_op::UPPER`) may only go in
     // while nothing has the container's overlay mounted: it neither runs nor
     // has its root mounted for a copy. Asked before the upper is held.
@@ -298,7 +310,7 @@ fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> V
     match result {
         Ok(grant) => {
             if preparing { roots.begin_copy(); }
-            Ok(Some((grant, spec.id.to_owned(), preparing)))
+            Ok(Some((grant, Some(spec.id.to_owned()), preparing)))
         }
         Err(error) => { roots.release(spec.id); Err(error) }
     }
@@ -333,6 +345,11 @@ fn job(client: OwnedFd, control: OwnedFd, paths: &Paths) -> io::Result<()> {
         send(control.as_raw_fd(), &request)?;
         let grant = sys::recv_fd(control.as_raw_fd())?;
         match grant {
+            sys::Received::Message(ref message) if message.starts_with("peer ") => {
+                let pid: libc::pid_t = message["peer ".len()..].parse().map_err(|_| io::Error::other("invalid task IO grant"))?;
+                super::super::peerio::serve(&mut conn, &spec, &[(spec.id, pid)])?;
+                Ok(Vec::new())
+            }
             sys::Received::Message(ref message) if message == "upper" => {
                 super::layer_job(&mut conn, &spec, paths)?;
                 Ok(Vec::new())

@@ -981,7 +981,13 @@ fn relink_cli_plugins_in(docker_dir: &Path, old: &Path, new: &Path) -> io::Resul
     }
     let old_plugins = old.join("cli/cli-plugins");
     let new_plugins = new.join("cli/cli-plugins");
-    let _ = clean_asagiri_plugin_dirs_in_config(&docker_dir.join("config.json"), None, &[old_plugins, new_plugins])?;
+    if new_plugins.is_dir() {
+        let system_dirs: Vec<&Path> = SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
+        let mut sink = io::sink();
+        setup_cli_plugins_in(docker_dir, &new_plugins, &[old_plugins, new_plugins.clone()], &system_dirs, &mut sink)?;
+    } else {
+        let _ = clean_asagiri_plugin_dirs_in_config(&docker_dir.join("config.json"), None, &[old_plugins, new_plugins])?;
+    }
     Ok(())
 }
 
@@ -1013,6 +1019,7 @@ fn is_asagiri_forge_target(target: &Path, state_dir: Option<&Path>) -> bool {
 }
 
 const FORGE_CLI_NAMES: &[&str] = &["asagiri-forge", "kfg"];
+const CRED_HELPER_NAMES: &[&str] = &["docker-credential-osxkeychain"];
 
 fn ensure_forge_cli_link_one(ours: &Path, name: &str, app_asagiri: &Path, state_dir: Option<&Path>) {
     let forge_link = ours.join(name);
@@ -1041,6 +1048,12 @@ fn ensure_forge_cli_link(ours: &Path, app_asagiri: &Path, state_dir: Option<&Pat
     }
 }
 
+fn ensure_cred_helper_link(ours: &Path, app_asagiri: &Path, state_dir: Option<&Path>) {
+    for &name in CRED_HELPER_NAMES {
+        ensure_forge_cli_link_one(ours, name, app_asagiri, state_dir);
+    }
+}
+
 /// Links `asagiri` and the app's `docker` into `~/.asagiri/bin`, puts that
 /// directory on PATH, links Asagiri's Compose and buildx plugins into
 /// `~/.docker/cli-plugins` only where no plugin of that name is already found,
@@ -1059,6 +1072,7 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(&app_asagiri, &asagiri)?;
     let state = home().ok().map(|h| h.join(crate::flavor::STATE.get()));
     ensure_forge_cli_link(&ours, &app_asagiri, state.as_deref());
+    ensure_cred_helper_link(&ours, &app_asagiri, state.as_deref());
     let brew_linked = !dev() && homebrew_links_this_app(&app_asagiri);
     // Asagiri Dev's commands are run by path: ~/.asagiri-dev/bin/asagiri.
     // When Homebrew's cask `binary` stanza already links `asagiri` on PATH to
@@ -1093,8 +1107,7 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     default_context()?;
     let plugins = bin.join("cli-plugins");
     let extra_asagiri = extra_asagiri_plugin_dirs();
-    let sys_bufs = system_plugin_dirs(std::env::var_os("HOMEBREW_PREFIX").as_deref());
-    let system_dirs: Vec<&Path> = sys_bufs.iter().map(PathBuf::as_path).collect();
+    let system_dirs: Vec<&Path> = SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
     setup_cli_plugins_in(&docker_dir()?, &plugins, &extra_asagiri, &system_dirs, &mut io::stdout())?;
     if brew_linked || home().is_ok_and(|h| no_profiles_file(&h).exists()) {
         println!("docker and asagiri commands: {}", ours.display());
@@ -1109,33 +1122,19 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
 const CLI_PLUGINS: [&str; 2] = ["docker-compose", "docker-buildx"];
 
 /// The standard system directories the Docker CLI searches for plugins on
-/// Unix (`cli-plugins/manager/manager_unix.go` in docker/cli, Apple Silicon
-/// Homebrew `/opt/homebrew/lib/docker/cli-plugins`, and NixOS profiles), after
-/// `cliPluginsExtraDirs` and `~/.docker/cli-plugins` (#1054, #1150).
-const SYSTEM_PLUGIN_DIRS: [&str; 8] = [
-    "/opt/homebrew/lib/docker/cli-plugins",
-    "/run/current-system/sw/libexec/docker/cli-plugins",
-    "/run/current-system/sw/lib/docker/cli-plugins",
-    "/nix/var/nix/profiles/default/libexec/docker/cli-plugins",
+/// Unix (`cli-plugins/manager/manager_unix.go` in docker/cli), after
+/// `cliPluginsExtraDirs` and `~/.docker/cli-plugins` (#1054, #1309).
+///
+/// Non-default directories such as `/opt/homebrew/lib/docker/cli-plugins`
+/// (or `$HOMEBREW_PREFIX/lib/docker/cli-plugins`) are intentionally omitted:
+/// upstream `docker` does not search them unless the user lists them in
+/// `cliPluginsExtraDirs`, which `setup_cli_plugins_in` already honours.
+const SYSTEM_PLUGIN_DIRS: [&str; 4] = [
     "/usr/local/lib/docker/cli-plugins",
     "/usr/local/libexec/docker/cli-plugins",
     "/usr/lib/docker/cli-plugins",
     "/usr/libexec/docker/cli-plugins",
 ];
-
-fn system_plugin_dirs(homebrew_prefix: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
-    let mut out = Vec::with_capacity(SYSTEM_PLUGIN_DIRS.len() + 1);
-    if let Some(prefix) = homebrew_prefix.filter(|p| !p.is_empty()) {
-        out.push(PathBuf::from(prefix).join("lib/docker/cli-plugins"));
-    }
-    for dir in SYSTEM_PLUGIN_DIRS {
-        let p = PathBuf::from(dir);
-        if !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out
-}
 
 fn extra_asagiri_plugin_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -2159,7 +2158,7 @@ fn uninstall() -> io::Result<()> {
     let _ = std::fs::remove_file(bin_dir()?.join("docker"));
     let _ = std::fs::remove_file(bin_dir()?.join("asagiri"));
     let state = home().ok().map(|h| h.join(crate::flavor::STATE.get()));
-    for &name in FORGE_CLI_NAMES {
+    for &name in FORGE_CLI_NAMES.iter().chain(CRED_HELPER_NAMES.iter()) {
         let forge_link = bin_dir()?.join(name);
         if let Ok(meta) = std::fs::symlink_metadata(&forge_link)
             && meta.file_type().is_symlink()
@@ -2741,6 +2740,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn ensure_cred_helper_link_installs_multicall_and_preserves_external() {
+        let d = scratch("cred-helper-link");
+        let ours = d.join("bin");
+        let state = d.join(".asagiri");
+        let app_asagiri = d.join("Applications/Asagiri.app/Contents/MacOS/asagiri");
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::create_dir_all(app_asagiri.parent().unwrap()).unwrap();
+        std::fs::write(&app_asagiri, "").unwrap();
+
+        super::ensure_cred_helper_link(&ours, &app_asagiri, Some(&state));
+        let link = ours.join("docker-credential-osxkeychain");
+        assert_eq!(std::fs::read_link(&link).unwrap(), app_asagiri);
+
+        // External standalone credential helper symlink (e.g. Homebrew) is preserved.
+        let ext = std::path::PathBuf::from("/opt/homebrew/bin/docker-credential-osxkeychain");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&ext, &link).unwrap();
+        super::ensure_cred_helper_link(&ours, &app_asagiri, Some(&state));
+        assert_eq!(std::fs::read_link(&link).unwrap(), ext);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn make_fake_plugins(dir: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir).unwrap();
@@ -3233,35 +3255,11 @@ mod tests {
     }
 
     #[test]
-    fn apple_silicon_homebrew_plugins_and_brew_services_login_toggle_never_create_duplicate_plist() {
-        // 1. Default system plugin search list covers Apple Silicon Homebrew (`/opt/homebrew/lib/docker/cli-plugins`),
-        //    NixOS `/run/current-system/sw/libexec/docker/cli-plugins`, and custom `$HOMEBREW_PREFIX`.
-        let default_dirs = super::system_plugin_dirs(None);
-        assert!(default_dirs.contains(&std::path::PathBuf::from("/opt/homebrew/lib/docker/cli-plugins")));
-        assert!(default_dirs.contains(&std::path::PathBuf::from("/run/current-system/sw/libexec/docker/cli-plugins")));
-        let custom_dirs = super::system_plugin_dirs(Some(std::ffi::OsStr::new("/Volumes/Brew")));
-        assert_eq!(custom_dirs[0], std::path::PathBuf::from("/Volumes/Brew/lib/docker/cli-plugins"));
-
+    fn brew_services_login_toggle_never_create_duplicate_plist() {
         let d = scratch("brew-login-1134");
-        let docker_dir = d.join(".docker");
-        let asagiri_plugins = d.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
-        let arm_brew_plugins = d.join("opt/homebrew/lib/docker/cli-plugins");
-        make_fake_plugins(&asagiri_plugins);
-        std::fs::create_dir_all(&arm_brew_plugins).unwrap();
-        std::fs::write(arm_brew_plugins.join("docker-compose"), "#!/bin/sh\n").unwrap();
-        let mut out = Vec::new();
-        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[arm_brew_plugins.as_path()], &mut out).unwrap();
-        assert!(
-            docker_dir.join("cli-plugins/docker-compose").symlink_metadata().is_err(),
-            "asagiri setup must not shadow /opt/homebrew/lib/docker/cli-plugins/docker-compose"
-        );
-        assert_eq!(
-            std::fs::read_link(docker_dir.join("cli-plugins/docker-buildx")).unwrap(),
-            asagiri_plugins.join("docker-buildx")
-        );
 
-        // 2. Active `brew services run asagiri` (`homebrew.mxcl.asagiri.plist` absent on disk, stale `dev.asagiri.daemon.plist` present):
-        //    toggling start-at-login removes the stale duplicate and returns `Ok(())` without writing `dev.asagiri.daemon.plist`.
+        // Active `brew services run asagiri` (`homebrew.mxcl.asagiri.plist` absent on disk, stale `dev.asagiri.daemon.plist` present):
+        // toggling start-at-login removes the stale duplicate and returns `Ok(())` without writing `dev.asagiri.daemon.plist`.
         let launch_agents = d.join("Library/LaunchAgents");
         std::fs::create_dir_all(&launch_agents).unwrap();
         let brew_plist = launch_agents.join("homebrew.mxcl.asagiri.plist");
@@ -3273,8 +3271,8 @@ mod tests {
         assert!(!dup_plist.exists(), "stale dev.asagiri.daemon.plist must be removed");
         assert!(!brew_plist.exists(), "absent homebrew.mxcl.asagiri.plist must not be fabricated");
 
-        // 3. `homebrew.mxcl.asagiri.plist` present without `<key>RunAtLoad</key>`: inserts `<key>RunAtLoad</key>` cleanly
-        //    and flips it back and forth without ever creating `dev.asagiri.daemon.plist`.
+        // `homebrew.mxcl.asagiri.plist` present without `<key>RunAtLoad</key>`: inserts `<key>RunAtLoad</key>` cleanly
+        // and flips it back and forth without ever creating `dev.asagiri.daemon.plist`.
         let minimal_brew = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>homebrew.mxcl.asagiri</string>\n</dict>\n</plist>\n";
         std::fs::write(&brew_plist, minimal_brew).unwrap();
         super::set_homebrew_start_at_login_at(&brew_plist, &dup_plist, || {}, false).unwrap();
@@ -3286,6 +3284,115 @@ mod tests {
         let after_on = std::fs::read_to_string(&brew_plist).unwrap();
         assert_eq!(super::plist_run_at_load(&after_on), Some(true), "{after_on}");
         assert!(!dup_plist.exists());
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // #1309: upstream docker/cli does not search Homebrew or NixOS plugin
+    // paths unless listed in cliPluginsExtraDirs. Treating them as system
+    // plugin dirs skipped linking Asagiri's plugins into ~/.docker/cli-plugins
+    // while removing Asagiri's cliPluginsExtraDirs entry, breaking `docker compose`.
+    #[test]
+    fn unconfigured_homebrew_plugin_dir_does_not_suppress_asagiri_plugin_link() {
+        use std::path::Path;
+
+        assert_eq!(
+            super::SYSTEM_PLUGIN_DIRS,
+            [
+                "/usr/local/lib/docker/cli-plugins",
+                "/usr/local/libexec/docker/cli-plugins",
+                "/usr/lib/docker/cli-plugins",
+                "/usr/libexec/docker/cli-plugins",
+            ]
+        );
+        assert!(!super::SYSTEM_PLUGIN_DIRS.contains(&"/opt/homebrew/lib/docker/cli-plugins"));
+        assert!(!super::SYSTEM_PLUGIN_DIRS.contains(&"/run/current-system/sw/libexec/docker/cli-plugins"));
+
+        let d = scratch("unconfigured-brew-1309");
+        let asagiri_plugins = d.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&asagiri_plugins);
+        let brew_plugins = d.join("opt/homebrew/lib/docker/cli-plugins");
+        std::fs::create_dir_all(&brew_plugins).unwrap();
+        std::fs::write(brew_plugins.join("docker-compose"), "#!/bin/sh\n").unwrap();
+
+        // 1. Upgrading from 0.3.0 with an unconfigured Homebrew docker-compose on disk:
+        //    removing Asagiri's cliPluginsExtraDirs entry still symlinks both Asagiri plugins.
+        let docker_1 = d.join("upgrade/.docker");
+        std::fs::create_dir_all(&docker_1).unwrap();
+        let cfg_1 = docker_1.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_1,
+            &serde_json::json!({
+                "cliPluginsExtraDirs": [asagiri_plugins.to_string_lossy()],
+            }),
+        )
+        .unwrap();
+        let sys_dirs: Vec<&Path> = super::SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
+        let mut out_1 = Vec::new();
+        super::setup_cli_plugins_in(&docker_1, &asagiri_plugins, &[], &sys_dirs, &mut out_1).unwrap();
+        assert!(crate::dockerctx::read_json(&cfg_1).unwrap().get("cliPluginsExtraDirs").is_none());
+        assert_eq!(
+            std::fs::read_link(docker_1.join("cli-plugins/docker-compose")).unwrap(),
+            asagiri_plugins.join("docker-compose")
+        );
+        assert_eq!(
+            std::fs::read_link(docker_1.join("cli-plugins/docker-buildx")).unwrap(),
+            asagiri_plugins.join("docker-buildx")
+        );
+
+        // 2. When the user configured the Homebrew dir in cliPluginsExtraDirs, keep
+        //    that entry and do not shadow docker-compose in ~/.docker/cli-plugins (#1042).
+        let docker_2 = d.join("configured/.docker");
+        std::fs::create_dir_all(&docker_2).unwrap();
+        let cfg_2 = docker_2.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_2,
+            &serde_json::json!({
+                "cliPluginsExtraDirs": [
+                    brew_plugins.to_string_lossy(),
+                    asagiri_plugins.to_string_lossy(),
+                ],
+            }),
+        )
+        .unwrap();
+        let mut out_2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_2, &asagiri_plugins, &[], &sys_dirs, &mut out_2).unwrap();
+        assert_eq!(
+            crate::dockerctx::read_json(&cfg_2).unwrap()["cliPluginsExtraDirs"],
+            serde_json::json!([brew_plugins.to_string_lossy()])
+        );
+        assert!(docker_2.join("cli-plugins/docker-compose").symlink_metadata().is_err());
+        assert_eq!(
+            std::fs::read_link(docker_2.join("cli-plugins/docker-buildx")).unwrap(),
+            asagiri_plugins.join("docker-buildx")
+        );
+
+        // 3. Asagiri Lite storage move from a legacy cliPluginsExtraDirs-only config:
+        //    relink_cli_plugins_in drops the old Asagiri dir and links both plugins from new.
+        let docker_3 = d.join("relink-lite/.docker");
+        std::fs::create_dir_all(&docker_3).unwrap();
+        let old = d.join("old-store");
+        let new = d.join("new-store");
+        let new_plugins = new.join("cli/cli-plugins");
+        make_fake_plugins(&new_plugins);
+        let cfg_3 = docker_3.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_3,
+            &serde_json::json!({
+                "cliPluginsExtraDirs": [old.join("cli/cli-plugins").to_string_lossy()],
+            }),
+        )
+        .unwrap();
+        super::relink_cli_plugins_in(&docker_3, &old, &new).unwrap();
+        assert!(crate::dockerctx::read_json(&cfg_3).unwrap().get("cliPluginsExtraDirs").is_none());
+        assert_eq!(
+            std::fs::read_link(docker_3.join("cli-plugins/docker-compose")).unwrap(),
+            new_plugins.join("docker-compose")
+        );
+        assert_eq!(
+            std::fs::read_link(docker_3.join("cli-plugins/docker-buildx")).unwrap(),
+            new_plugins.join("docker-buildx")
+        );
 
         let _ = std::fs::remove_dir_all(&d);
     }

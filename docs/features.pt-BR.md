@@ -4,7 +4,7 @@ O que o Asagiri suporta hoje, pelo contexto Docker `asagiri`.
 
 ## Plataformas
 
-Macs com Apple silicon e Intel (macOS 14+), Windows 10 e 11 (x86-64 e Arm, via WSL 2) e Linux (.deb e .rpm, testado no Ubuntu e no Fedora).
+Macs com Apple silicon e Intel (macOS 12.3+), Windows 10 e 11 (x86-64 e Arm, via WSL 2) e Linux (.deb e .rpm, testado no Ubuntu e no Fedora).
 
 ## O que funciona
 

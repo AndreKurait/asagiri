@@ -25,6 +25,54 @@ trap {
   "ERROR $why"
   exit 1
 }
+# asagiri-forge.exe and kfg.exe are multicall copies of asagiri.exe. `asagiri setup`
+# (ensure_windows_forge_exe) makes them hard links of it, and Copy-Item onto a
+# hard link of its own source fails ("being used by another process" in
+# Windows PowerShell 5.1), which ended step 4 with "installing the Docker tools
+# failed" (#1293). Remove the destination first so the copy is always fresh.
+# BEGIN Copy-Multicall
+function Copy-Multicall([string]$Source, [string]$Destination) {
+  $srcFull = [IO.Path]::GetFullPath($Source)
+  $dstFull = [IO.Path]::GetFullPath($Destination)
+  if ($srcFull -ieq $dstFull) {
+    throw "Copy-Multicall source and destination are the same path: $dstFull"
+  }
+  $srcItem = Get-Item -LiteralPath $srcFull -Force
+  if ($srcItem.PSIsContainer -or ($srcItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "Copy-Multicall source is not a regular file: $srcFull"
+  }
+  $dstItem = Get-Item -LiteralPath $dstFull -Force -ErrorAction SilentlyContinue
+  if ($null -ne $dstItem) {
+    if ($dstItem.PSIsContainer -or ($dstItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw "Copy-Multicall destination is not a regular file: $dstFull"
+    }
+  }
+  $parent = Split-Path -Parent $dstFull
+  $tmp = Join-Path $parent (".$([IO.Path]::GetFileName($dstFull)).tmp.$PID.$([guid]::NewGuid().ToString('N'))")
+  $clearedRo = $false
+  try {
+    Copy-Item -LiteralPath $srcFull -Destination $tmp -Force
+    if ($null -ne $dstItem) {
+      if ($dstItem.Attributes -band [IO.FileAttributes]::ReadOnly) {
+        $dstItem.Attributes = $dstItem.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+        $clearedRo = $true
+      }
+      [IO.File]::Replace($tmp, $dstFull, [NullString]::Value, $true)
+      $clearedRo = $false
+    } else {
+      [IO.File]::Move($tmp, $dstFull)
+    }
+  } finally {
+    if ($clearedRo) {
+      $cur = Get-Item -LiteralPath $dstFull -Force -ErrorAction SilentlyContinue
+      if ($null -ne $cur) { $cur.Attributes = $cur.Attributes -bor [IO.FileAttributes]::ReadOnly }
+    }
+    if (Test-Path -LiteralPath $tmp) {
+      Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+# END Copy-Multicall
 $dir = Join-Path $env:LOCALAPPDATA "Asagiri"
 $bin = Join-Path $dir "bin"
 $plugins = Join-Path $bin "cli-plugins"
@@ -48,7 +96,7 @@ foreach ($alias in "asagiri-forge.exe", "kfg.exe") {
   $aliasPath = Join-Path $bin $alias
   if ((Test-Path -LiteralPath $aliasPath -PathType Leaf) -and
       (Get-FileHash -LiteralPath $aliasPath).Hash -eq (Get-FileHash -LiteralPath (Join-Path $bin "asagiri.exe")).Hash) { continue }
-  Copy-Item -LiteralPath (Join-Path $bin "asagiri.exe") -Destination $aliasPath -Force
+  Copy-Multicall (Join-Path $bin "asagiri.exe") $aliasPath
 }
 # Asagiri's bin last on this user's PATH: a docker CLI already installed keeps
 # winning. Through the registry so the value keeps its kind (REG_EXPAND_SZ)

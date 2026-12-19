@@ -8,7 +8,7 @@
 //! a browser could read as another host.
 
 /// Asagiri's own pages, opened as they are written.
-const EXACT: [&str; 11] = [
+const EXACT: [&str; 12] = [
     "https://andrekurait.github.io/asagiri",
     "https://andrekurait.github.io/asagiri/",
     "https://github.com/AndreKurait",
@@ -16,6 +16,7 @@ const EXACT: [&str; 11] = [
     "https://github.com/AndreKurait/asagiri/releases",
     "https://github.com/AndreKurait/asagiri/issues/new",
     "https://github.com/AndreKurait/asagiri/blob/main/docs/sharing.md",
+    "https://github.com/AndreKurait/asagiri/blob/main/api/plugins.md",
     "https://github.com/anchore/grype",
     "https://github.com/login/device",
     "https://login.docker.com/activate",
@@ -123,6 +124,7 @@ mod tests {
             "https://github.com/AndreKurait/asagiri/releases",
             "https://github.com/AndreKurait/asagiri/issues/new",
             "https://github.com/AndreKurait/asagiri/blob/main/docs/sharing.md",
+            "https://github.com/AndreKurait/asagiri/blob/main/api/plugins.md",
             "https://github.com/anchore/grype",
             "https://github.com/login/device",
             "https://login.docker.com/activate",
@@ -201,6 +203,9 @@ mod tests {
             // Kiri's pages are not Asagiri's.
             "https://runkiri.com",
             "https://github.com/libracoder/kiri",
+            "https://runkiri.com/forum",
+            "https://runkiri.com/plugins/cf",
+            "https://developer.runkiri.com/plugins/",
             "https://docs.docker.com/go/",
             "https://docs.docker.com/go/x?y",
             "https://docs.docker.com/go/x@y",

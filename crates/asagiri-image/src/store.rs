@@ -3,7 +3,8 @@
 //! Layout under the data directory:
 //!
 //! ```text
-//! blobs/sha256/<hex>     compressed layers and configs, exactly as the registry served them
+//! blobs/sha256/<hex>     compressed layers, configs, manifests and indexes,
+//!                        exactly as the registry served them
 //! images.json            the image index
 //! images.lock            held while the index is read, changed and rewritten
 //! tmp/                   in-flight downloads, renamed into blobs/ once verified
@@ -40,11 +41,16 @@ pub struct Layer {
     pub diff_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpacked_bytes: Option<u64>,
+    /// The repository a pull took the layer from (`docker.io/library/alpine`),
+    /// kept through `docker tag`: where its blob can be fetched again once
+    /// Asagiri has dropped it (#1424). None for a layer built or loaded here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl Layer {
     pub fn new(digest: String, size: u64, media_type: String) -> Self {
-        Self { digest, size, media_type, diff_id: None, unpacked_bytes: None }
+        Self { digest, size, media_type, diff_id: None, unpacked_bytes: None, source: None }
     }
 }
 
@@ -317,6 +323,13 @@ fn pinned(p: &Path) -> bool {
     PINNED.lock().unwrap_or_else(|e| e.into_inner()).contains_key(p)
 }
 
+/// What holds blobs besides Docker's images, per store folder: the daemon's
+/// containerd namespaces (crates/asagiri/src/daemon/gc.rs). Given the blobs a
+/// removal is about to delete, it answers the ones it holds; those stay, and
+/// its collector deletes them once nothing holds them.
+pub type Keeper = std::sync::Arc<dyn Fn(&[String]) -> std::collections::HashSet<String> + Send + Sync>;
+static KEEPERS: Mutex<std::collections::BTreeMap<PathBuf, Keeper>> = Mutex::new(std::collections::BTreeMap::new());
+
 /// Where the program writes error-level lines.
 pub type ErrorLog = fn(&str);
 static ERROR_LOG: OnceLock<ErrorLog> = OnceLock::new();
@@ -524,6 +537,15 @@ impl Store {
                     fs::hard_link(self.blob_path(digest)?, stage.0.blob_path(digest)?)?;
                 }
             }
+            // The manifest a pull stored, when it is still here: save and push
+            // send it as is, so the image keeps the registry's digest.
+            if image.digest != image.config_digest
+                && linked.insert(&image.digest)
+                && let Ok(source) = self.blob_path(&image.digest)
+                && source.is_file()
+            {
+                fs::hard_link(source, stage.0.blob_path(&image.digest)?)?;
+            }
         }
         Ok(stage)
     }
@@ -539,6 +561,95 @@ impl Store {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("image config {digest} is {len} bytes; the limit is {MAX_CONFIG}")));
         }
         std::fs::read(path)
+    }
+
+    /// A manifest or index, read whole for parsing; refused over
+    /// [`crate::oci::MAX_MANIFEST`].
+    pub fn read_manifest(&self, digest: &str) -> io::Result<Vec<u8>> {
+        let path = self.blob_path(digest)?;
+        let len = fs::metadata(&path)?.len();
+        if len > crate::oci::MAX_MANIFEST {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("manifest {digest} is {len} bytes; the limit is {}", crate::oci::MAX_MANIFEST)));
+        }
+        fs::read(path)
+    }
+
+    /// Stores `bytes` under their digest (a manifest, a config). Returns the digest.
+    pub fn put_blob(&self, bytes: &[u8]) -> io::Result<String> {
+        let digest = sha256_digest(bytes);
+        if self.has_blob(&digest, bytes.len() as u64) {
+            self.touch(&digest);
+            return Ok(digest);
+        }
+        let mut w = self.blob_writer(&digest)?;
+        w.write_all(bytes)?;
+        w.finish()?;
+        Ok(digest)
+    }
+
+    /// Marks a blob as just used, so a collection that starts while a pull
+    /// is still putting its image together does not take it (the collector
+    /// keeps unreferenced blobs newer than the oldest job in flight).
+    pub fn touch(&self, digest: &str) {
+        if let Ok(p) = self.blob_path(digest)
+            // Read-only: committed blobs are 0444, and setting the time
+            // needs only ownership.
+            && let Ok(f) = File::open(p)
+        {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+    }
+
+    /// The size of a stored blob, if it is there.
+    pub fn blob_size(&self, digest: &str) -> Option<u64> {
+        fs::metadata(self.blob_path(digest).ok()?).ok().map(|m| m.len())
+    }
+
+    /// Every blob's digest, with its size and modification time.
+    pub fn blobs(&self) -> io::Result<Vec<(String, u64, std::time::SystemTime)>> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(self.root.join("blobs/sha256"))? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let digest = format!("sha256:{name}");
+            if digest_hex(&digest).is_err() {
+                continue;
+            }
+            let m = e.metadata()?;
+            if m.is_file() {
+                out.push((digest, m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Deletes one blob unless something in this process holds it
+    /// ([`Store::pin`]), and what the store keeps about it. Only the daemon's
+    /// collector calls this, for blobs no image and no namespace names.
+    /// Whether it was deleted.
+    pub fn delete_blob(&self, digest: &str) -> bool {
+        if !self.remove_unpinned(digest) {
+            return false;
+        }
+        let deleted = [digest.to_owned()];
+        self.forget_diff_ids(&deleted);
+        crate::compress::forget_gzip_meta(&self.root, &deleted);
+        true
+    }
+
+    /// Registers what else holds this folder's blobs (see [`Keeper`]):
+    /// from then on a removal leaves the blobs it holds.
+    pub fn set_keeper(&self, keeper: Keeper) {
+        KEEPERS.lock().unwrap_or_else(|e| e.into_inner()).insert(self.root.clone(), keeper);
+    }
+
+    /// The blobs of `digests` that the registered [`Keeper`] holds.
+    fn kept_elsewhere(&self, digests: &[String]) -> std::collections::HashSet<String> {
+        if digests.is_empty() {
+            return Default::default();
+        }
+        let keeper = KEEPERS.lock().unwrap_or_else(|e| e.into_inner()).get(&self.root).cloned();
+        keeper.map(|k| k(digests)).unwrap_or_default()
     }
 
     pub fn blob_path(&self, digest: &str) -> io::Result<PathBuf> {
@@ -1439,7 +1550,7 @@ impl Store {
     }
 
     /// Removes the image and deletes blobs no remaining image uses and
-    /// nothing holds ([`Store::pin`]).
+    /// nothing holds ([`Store::pin`], a containerd namespace: [`Keeper`]).
     pub fn remove_image(&self, name: &str) -> io::Result<Option<Image>> {
         let _index = self.lock_index()?;
         let mut images = self.read_or_repair_index()?;
@@ -1475,18 +1586,24 @@ impl Store {
     }
 
     /// Deletes the blobs of `removed` that no image in `images` uses, no
-    /// container retains and nothing holds ([`Store::pin`]), and forgets
-    /// their diff_ids. The image-index lock remains held until shared blobs
-    /// are accounted for, once `images` is written.
+    /// container retains and nothing holds ([`Store::pin`], a containerd
+    /// namespace: [`Keeper`]), and forgets their diff_ids. The image-index
+    /// lock remains held until shared blobs are accounted for, once `images`
+    /// is written.
     fn delete_unused_image_blobs(&self, removed: &[Image], images: &[Image], retained_blobs: &[String]) {
         let in_use = |d: &str| retained_blobs.iter().any(|used| used == d)
             || images.iter().any(|i| i.referenced_digests().any(|r| r == d));
+        let mut unused: Vec<String> = Vec::new();
+        for d in removed.iter().flat_map(Image::referenced_digests) {
+            if !in_use(d) && !unused.iter().any(|u| u == d) {
+                unused.push(d.to_owned());
+            }
+        }
+        let held = self.kept_elsewhere(&unused);
         let mut deleted = Vec::new();
-        for image in removed {
-            for d in image.referenced_digests() {
-                if !in_use(d) && self.remove_unpinned(d) {
-                    deleted.push(d.to_owned());
-                }
+        for d in unused.into_iter().filter(|d| !held.contains(d)) {
+            if self.remove_unpinned(&d) {
+                deleted.push(d);
             }
         }
         self.forget_diff_ids(&deleted);
@@ -1498,9 +1615,11 @@ impl Store {
     pub fn release_blobs(&self, candidates: &[String], retained_blobs: &[String]) -> io::Result<()> {
         let _index = self.lock_index()?;
         let images = self.read_or_repair_index()?;
+        let held = self.kept_elsewhere(candidates);
         let mut deleted = Vec::new();
         for digest in candidates {
             if !retained_blobs.contains(digest)
+                && !held.contains(digest)
                 && !images.iter().any(|i| i.referenced_digests().any(|r| r == digest))
                 && self.remove_unpinned(digest)
             {
@@ -1517,7 +1636,7 @@ impl Store {
     pub fn remove_if_unused(&self, digest: &str) -> io::Result<()> {
         let _index = self.lock_index()?;
         let images = self.read_or_repair_index()?;
-        if !images.iter().any(|i| i.referenced_digests().any(|r| r == digest)) && self.remove_unpinned(digest) {
+        if !images.iter().any(|i| i.referenced_digests().any(|r| r == digest)) && self.kept_elsewhere(&[digest.to_owned()]).is_empty() && self.remove_unpinned(digest) {
             let deleted = [digest.to_owned()];
             self.forget_diff_ids(&deleted);
             crate::compress::forget_gzip_meta(&self.root, &deleted);

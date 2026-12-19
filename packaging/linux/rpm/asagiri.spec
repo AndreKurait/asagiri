@@ -127,6 +127,20 @@ getent group asagiri >/dev/null || groupadd --system asagiri
 exit 0
 
 %post
+# Label asagiri and asagiri-init as container_runtime_exec_t on SELinux hosts with
+# container-selinux so systemd launches asagiri.service in container_runtime_t
+# (matching containerd, crio, runc, and podman and permitting spc_t transitions
+# for privileged pods). Guarded so installroots or hosts without container-selinux
+# never fail.
+if [ -e /sys/fs/selinux/enforce ]; then
+  if command -v semanage >/dev/null 2>&1; then
+    (semanage fcontext -a -t container_runtime_exec_t '/usr/bin/asagiri(-init)?' 2>/dev/null \
+      || semanage fcontext -m -t container_runtime_exec_t '/usr/bin/asagiri(-init)?' 2>/dev/null) || :
+    restorecon -F /usr/bin/asagiri /usr/bin/asagiri-init >/dev/null 2>&1 || :
+  elif command -v chcon >/dev/null 2>&1; then
+    chcon -t container_runtime_exec_t /usr/bin/asagiri /usr/bin/asagiri-init >/dev/null 2>&1 || :
+  fi
+fi
 # NetworkManager reads conf.d when it starts or is told to: without this,
 # asagiri.conf there would wait for the next boot. Guarded so installroots and
 # containers without a live NetworkManager don't block on D-Bus.
@@ -138,11 +152,28 @@ if [ -d /run/systemd/system ]; then
   # Not started or enabled: it starts when someone sets Asagiri up (the window's
   # Allow access, or `asagiri host-access`). An upgrade ($1 >= 2) leaves a
   # running engine alone: it keeps the old binary until it restarts, which
-  # stops its containers.
+  # stops its containers. In node mode, check keeper protocols too: with the
+  # same protocol a restart keeps running pods in their keepers; after a
+  # protocol bump, print drain steps instead (design.md K11 / Piece 3p).
   if [ "$1" -ge 2 ] && systemctl is-active -q asagiri.service; then
-    echo "Asagiri is upgraded. The engine keeps running the old version until it restarts:"
-    echo "  sudo systemctl restart asagiri   (running containers stop; those with a restart policy start again)"
-    echo "or open Asagiri and choose Restart engine. The next boot starts the new one either way."
+    if grep -Eq '^[[:space:]]*node[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)' /etc/asagiri/cri.toml 2>/dev/null; then
+      if /usr/bin/asagiri keeper check >/dev/null 2>&1; then
+        rm -f /run/asagiri-keeper/upgrade-pending 2>/dev/null || :
+        echo "Asagiri is upgraded (node mode, compatible keeper protocol). The engine keeps running the old version until it restarts:"
+        echo "  sudo systemctl restart asagiri   (pods stay running in their keepers)"
+      else
+        echo "Asagiri is upgraded, but running pod keepers use a different protocol."
+        echo "Leaving the existing Asagiri running so pods stay up. Drain this node, then restart keepers:"
+        echo "  kubectl drain <node> --ignore-daemonsets"
+        echo "  sudo asagiri keeper restart"
+        mkdir -p /run/asagiri-keeper 2>/dev/null || :
+        printf 'upgrade_pending=1\n' > /run/asagiri-keeper/upgrade-pending 2>/dev/null || :
+      fi
+    else
+      echo "Asagiri is upgraded. The engine keeps running the old version until it restarts:"
+      echo "  sudo systemctl restart asagiri   (running containers stop; those with a restart policy start again)"
+      echo "or open Asagiri and choose Restart engine. The next boot starts the new one either way."
+    fi
   fi
 fi
 # A `asagiri` before /usr/bin on PATH runs instead of this package's.
@@ -177,6 +208,11 @@ exit 0
 
 %preun
 if [ "$1" -eq 0 ]; then
+  # Full package removal only ($1 == 0): stop pod keepers cleanly (with CNI DEL)
+  # before stopping asagiri.service. Upgrades ($1 >= 1) never stop keepers.
+  if [ -x /usr/bin/asagiri ]; then
+    /usr/bin/asagiri keeper stop >/dev/null 2>&1 || :
+  fi
   if [ -d /run/systemd/system ]; then
     systemctl disable --now asagiri.service >/dev/null 2>&1 || :
   fi
@@ -261,6 +297,9 @@ if [ "$1" -eq 0 ]; then
   fi
 fi
 if [ "$1" -eq 0 ]; then
+  if [ -e /sys/fs/selinux/enforce ] && command -v semanage >/dev/null 2>&1; then
+    semanage fcontext -d '/usr/bin/asagiri(-init)?' >/dev/null 2>&1 || :
+  fi
   echo "Asagiri is removed; its images, containers and volumes stay in /var/lib/asagiri"
 fi
 exit 0

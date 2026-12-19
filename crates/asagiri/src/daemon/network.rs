@@ -943,6 +943,31 @@ impl Networks {
         Ok(networks)
     }
 
+    /// Re-picks the default bridge (`asagiri0`) from the configured pool when no
+    /// container is using it: called on engine sleep/restart and when Windows'
+    /// host network list arrives after startup in WSL2.
+    pub fn refresh_default_bridge(&mut self) -> Option<([u8; 4], u8)> {
+        self.refresh_default_bridge_with(super::pool::custom(), &routes_of(&avoided()))
+    }
+
+    fn refresh_default_bridge_with(&mut self, pool: Option<([u8; 4], u8)>, routes: &[(u32, u32)]) -> Option<([u8; 4], u8)> {
+        if self.in_use("bridge") {
+            return None;
+        }
+        let taken: Vec<([u8; 4], u8)> = self.list.iter().filter(|n| !n.bridge.is_empty() && n.name != "bridge").map(|n| (n.subnet, n.prefix)).collect();
+        let (subnet, prefix) = pick_default_bridge(pool, &taken, routes)?;
+        let b = self.find_mut("bridge")?;
+        if (b.subnet, b.prefix) == (subnet, prefix) {
+            return None;
+        }
+        let was = b.subnet_str();
+        b.subnet = subnet;
+        b.prefix = prefix;
+        b.gateway = [subnet[0], subnet[1], subnet[2], 1];
+        crate::diag::info!("default bridge moved", from = was, to = b.subnet_str());
+        Some((subnet, prefix))
+    }
+
     /// Before a network's first container: its subnet checked against the
     /// host's once more (`Network::settle`), as the host may have taken it
     /// since it was chosen. Bridges are made at a network's first container,
@@ -1048,10 +1073,15 @@ impl Networks {
                 ((ipam.subnet, ipam.prefix), ipam.gateway.unwrap_or(first))
             }
             None => {
-                let subnet = free_subnet(&taken, false).ok_or_else(|| match super::pool::custom() {
-                    Some(pool) => format!("no free subnet left in the container address pool {} (Settings → Network → Container addresses)", super::pool::cidr(pool)),
-                    None => "no free subnet left".to_owned(),
-                })?;
+                // IPv6-only networks (`--ipv4=false --ipv6`) only need an
+                // internal IPv4 identifier for guest DNS/MAC bookkeeping, so
+                // an exhausted custom IPv4 pool falls back to Docker's range.
+                let subnet = free_subnet(&taken, false)
+                    .or_else(|| s.no_ipv4.then(|| pick(None, &taken, false, &[])).flatten())
+                    .ok_or_else(|| match super::pool::custom() {
+                        Some(pool) => format!("no free subnet left in the container address pool {} (Settings → Network → Container addresses)", super::pool::cidr(pool)),
+                        None => "no free subnet left".to_owned(),
+                    })?;
                 let mut gateway = subnet.0;
                 gateway[3] = 1;
                 (subnet, if own_link { [0; 4] } else { gateway })
@@ -1191,16 +1221,20 @@ impl Networks {
 
 /// The default bridge's subnet, or an error when the whole pool is taken:
 /// falling back to 172.17.0.0/16 anyway would hand out a subnet the host
-/// already routes (#489), so the daemon fails to start loudly instead. With
-/// a pool of its own (Settings) that has no room, Docker's addresses first.
+/// already routes (#489), so the daemon fails to start loudly instead.
+/// With a pool of its own (Settings → Network → Container addresses),
+/// takes the pool's first free block; if that pool has no room, falls back
+/// to Docker's pool (still avoiding host routes and interfaces).
+fn pick_default_bridge(pool: Option<([u8; 4], u8)>, taken: &[([u8; 4], u8)], routes: &[(u32, u32)]) -> Option<([u8; 4], u8)> {
+    pick(pool, taken, true, routes).or_else(|| {
+        let p = pool?;
+        crate::diag::warn!("no room for the default bridge in the container address pool: it keeps Docker's addresses", pool = super::pool::cidr(p));
+        pick(None, taken, true, routes)
+    })
+}
+
 fn default_bridge_subnet(taken: &[([u8; 4], u8)], host: &[HostNet]) -> io::Result<([u8; 4], u8)> {
-    free_subnet_with(taken, true, host)
-        .or_else(|| {
-            let pool = super::pool::custom()?;
-            crate::diag::warn!("no room for the default bridge in the container address pool: it keeps Docker's addresses", pool = super::pool::cidr(pool));
-            pick(None, taken, true, &routes_of(host))
-        })
-        .ok_or_else(|| io::Error::other(NO_FREE_SUBNET))
+    pick_default_bridge(super::pool::custom(), taken, &routes_of(host)).ok_or_else(|| io::Error::other(NO_FREE_SUBNET))
 }
 
 const NO_FREE_SUBNET: &str = "no free subnet for the default bridge: 172.17.0.0/16 … 172.31.0.0/16 and 10.89.0.0/24 … 10.89.255.0/24 are all routed on this host or used by another network";
@@ -1223,7 +1257,7 @@ fn avoided() -> Vec<HostNet> {
 /// This computer's interfaces and Windows' networks (pool.rs), as host
 /// networks to keep clear of.
 fn computer_networks() -> Vec<HostNet> {
-    super::pool::avoid().into_iter().map(|(net, mask)| HostNet { net, mask, dev: "this computer's network".into(), saved: false }).collect()
+    super::pool::avoid().into_iter().map(|(net, mask)| HostNet { net, mask, addr: net.to_be_bytes(), dev: "this computer's network".into(), saved: false }).collect()
 }
 
 /// (network, mask) of each, as `pick` compares them.
@@ -1245,7 +1279,7 @@ fn free_subnet_with(taken: &[([u8; 4], u8)], default_bridge: bool, host: &[HostN
 /// free.
 fn pick(pool: Option<([u8; 4], u8)>, taken: &[([u8; 4], u8)], default_bridge: bool, routes: &[(u32, u32)]) -> Option<([u8; 4], u8)> {
     let free = |(s, p): &([u8; 4], u8)| {
-        let (net, mask) = (u32::from_be_bytes(*s), u32::MAX << (32 - p));
+        let (net, mask) = (u32::from_be_bytes(*s), mask4(*p));
         !taken.iter().any(|t| overlaps(*t, (*s, *p))) && !routes.iter().any(|(rn, rm)| (net & rm) == *rn || (rn & mask) == net)
     };
     let Some(pool) = pool else {
@@ -1632,6 +1666,30 @@ mod tests {
         assert!(net.check_static([10, 6, 0, 3]).is_err());
         assert_eq!(n.allocate_avoiding("tiny", &[]), Some([10, 6, 0, 2]));
         assert_eq!(n.allocate_avoiding("tiny", &[]), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refresh_default_bridge_moves_when_idle_and_skips_windows_vpn() {
+        let (mut n, dir) = nets();
+        // Idle bridge moves into the configured pool on sleep/wake restart.
+        assert_eq!(n.refresh_default_bridge_with(Some(([10, 200, 0, 0], 16)), &[]), Some(([10, 200, 0, 0], 24)));
+        assert_eq!(n.find("bridge").unwrap().subnet_str(), "10.200.0.0/24");
+        assert_eq!(n.find("bridge").unwrap().gateway, [10, 200, 0, 1]);
+
+        // Windows VPN arriving after startup moves an idle bridge off the colliding block.
+        let win_vpn = [(u32::from_be_bytes([10, 200, 0, 0]), u32::MAX << 8)];
+        assert_eq!(n.refresh_default_bridge_with(Some(([10, 200, 0, 0], 16)), &win_vpn), Some(([10, 200, 1, 0], 24)));
+        assert_eq!(n.find("bridge").unwrap().subnet_str(), "10.200.1.0/24");
+
+        // While a container is running on bridge, refresh leaves it untouched.
+        let ip = n.allocate_avoiding("bridge", &[]).unwrap();
+        assert_eq!(n.refresh_default_bridge_with(Some(([10, 210, 0, 0], 16)), &[]), None);
+        assert_eq!(n.find("bridge").unwrap().subnet_str(), "10.200.1.0/24");
+
+        // Once the container stops, refresh moves bridge into the new pool.
+        n.release("bridge", ip);
+        assert_eq!(n.refresh_default_bridge_with(Some(([10, 210, 0, 0], 16)), &[]), Some(([10, 210, 0, 0], 24)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -47,6 +47,8 @@ mod hostrelay;
 mod cli_pins;
 #[cfg(any(unix, windows))]
 mod client;
+#[cfg(any(target_os = "macos", test))]
+mod credhelper;
 #[cfg(unix)]
 mod wsl_paths;
 #[cfg(unix)]
@@ -110,6 +112,16 @@ mod k8s;
 mod kubeconfig;
 #[cfg(unix)]
 mod machine;
+// `asagiri node enable | disable`: a Linux host as a Kubernetes node.
+#[cfg(any(unix, windows))]
+mod node;
+// `asagiri keeper list | check | stop | restart`: per-pod keeper management (Pieces 3s-2, 3v-2).
+#[cfg(any(unix, windows))]
+mod keeper_cli;
+#[cfg(unix)]
+mod addresses_cli;
+#[cfg(unix)]
+mod proxy_cli;
 #[cfg(unix)]
 mod registry_mirror;
 #[cfg(unix)]
@@ -119,6 +131,7 @@ mod run;
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod scan;
+mod plugins;
 // `asagiri scan`: vulnerability scanning from the terminal (Windows: in WSL).
 #[cfg(unix)]
 mod cliscan;
@@ -180,7 +193,10 @@ const USAGE_LINES: &[&str] = &[
     "       asagiri forge [check | update | ARGS...]   Forge (asagiri-forge) updates and standalone CLI",
     "       asagiri domains [set [--http N] [--https N] | reset]   the *.asagiri.local routers' ports",
     "       asagiri storage [status | reclaim]   storage location, disk usage, and reclaiming VM disk space",
+    "       asagiri proxy [status | set ... | system | off | import PATH | example]   proxy settings (proxy.json)",
+    "       asagiri addresses [status | set CIDR | reset]   container network address pool (addresses.json)",
     "       asagiri scan [--json] [--history] IMAGE   Scan a local image or list its saved reports",
+    "       asagiri plugin ls | install PATH | rm | on | off | show | set | activity | check | new | NAME CMD",
     "       asagiri registry-mirror list | add ADDRESS | remove ADDRESS   Docker Hub mirrors",
     "       asagiri config [show] | set JSON | set -   Registry and transfer settings",
     #[cfg(any(unix, windows))]
@@ -204,6 +220,8 @@ const USAGE_LINES: &[&str] = &[
     "       asagiri k8s start [--use] | stop | status | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
     "       asagiri usb [list] | attach DEVICE | detach DEVICE   USB devices for containers, beta (Mac: pass through to the VM)",
     "       asagiri machine create NAME [--distro D] | list | shell NAME | stop | delete NAME",
+    #[cfg(target_os = "linux")]
+    "       asagiri node enable [--yes] | disable [--yes]   Asagiri as a Kubernetes node's runtime (systemd hosts)",
     #[cfg(target_os = "macos")]
     "       asagiri vm [status | set --shared-nat on|off]   VM networking (off avoids macOS InternetSharing)",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -312,15 +330,24 @@ enum Command<'a> {
     #[cfg(unix)]
     Storage(&'a [String]),
     #[cfg(unix)]
+    Proxy(&'a [String]),
+    #[cfg(unix)]
+    Addresses(&'a [String]),
+    #[cfg(unix)]
     RegistryMirror(&'a [String]),
     #[cfg(unix)]
     Config(&'a [String]),
     #[cfg(unix)]
     Scan(&'a [String]),
+    Plugin(&'a [String]),
     #[cfg(unix)]
     K8s(&'a [String]),
     #[cfg(unix)]
     Machine(&'a [String]),
+    #[cfg(any(unix, windows))]
+    Node(&'a [String]),
+    #[cfg(any(unix, windows))]
+    Keeper(&'a [String]),
     #[cfg(unix)]
     Usb(&'a [String]),
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -402,15 +429,24 @@ impl<'a> Command<'a> {
             #[cfg(unix)]
             Some("storage") => Some(Command::Storage(&args[1..])),
             #[cfg(unix)]
+            Some("proxy") => Some(Command::Proxy(&args[1..])),
+            #[cfg(unix)]
+            Some("addresses") => Some(Command::Addresses(&args[1..])),
+            #[cfg(unix)]
             Some("registry-mirror") => Some(Command::RegistryMirror(&args[1..])),
             #[cfg(unix)]
             Some("config") => Some(Command::Config(&args[1..])),
             #[cfg(unix)]
             Some("scan") => Some(Command::Scan(&args[1..])),
+            Some("plugin") => Some(Command::Plugin(&args[1..])),
             #[cfg(unix)]
             Some("k8s") => Some(Command::K8s(&args[1..])),
             #[cfg(unix)]
             Some("machine") => Some(Command::Machine(&args[1..])),
+            #[cfg(any(unix, windows))]
+            Some("node") => Some(Command::Node(&args[1..])),
+            #[cfg(any(unix, windows))]
+            Some("keeper") => Some(Command::Keeper(&args[1..])),
             #[cfg(unix)]
             Some("usb") => Some(Command::Usb(&args[1..])),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -487,6 +523,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     flavor::init();
+    #[cfg(target_os = "macos")]
+    if credhelper::multicall_name(raw_args.first().map(String::as_str)).is_some() {
+        let helper_args = raw_args.get(1..).unwrap_or(&[]);
+        return credhelper::run_cli(helper_args);
+    }
     if let Some(prog) = forge_prog {
         let forge_args = raw_args.get(1..).unwrap_or(&[]);
         #[cfg(unix)]
@@ -644,7 +685,12 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         Some(Command::Setup(rest)) => setup_win::run(rest),
         #[cfg(any(unix, windows))]
-        Some(Command::Share(rest)) => share::run(rest),
+        // A plugin's way to share (`asagiri share web --FLAG`), or Asagiri Share.
+        Some(Command::Share(rest)) => {
+            #[cfg(unix)]
+            daemon::raise_open_files();
+            plugins::share_cli::run_if_plugin(rest).unwrap_or_else(|| share::run(rest).map(|()| plugins::share_cli::help(rest)))
+        }
         #[cfg(unix)]
         Some(Command::Start(rest)) => {
             if !rest.is_empty() {
@@ -667,7 +713,12 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         Some(Command::Storage(rest)) => storage_cli::run(rest),
         #[cfg(unix)]
+        Some(Command::Proxy(rest)) => proxy_cli::run(rest),
+        #[cfg(unix)]
+        Some(Command::Addresses(rest)) => addresses_cli::run(rest),
+        #[cfg(unix)]
         Some(Command::Scan(rest)) => cliscan::run(rest),
+        Some(Command::Plugin(rest)) => std::process::exit(plugins::cli::run(rest)),
         #[cfg(unix)]
         Some(Command::RegistryMirror(rest)) => registry_mirror::run(rest),
         #[cfg(unix)]
@@ -676,6 +727,10 @@ fn main() -> ExitCode {
         Some(Command::K8s(rest)) => k8s::run(rest),
         #[cfg(unix)]
         Some(Command::Machine(rest)) => machine::run(rest),
+        #[cfg(any(unix, windows))]
+        Some(Command::Node(rest)) => node::run(rest),
+        #[cfg(any(unix, windows))]
+        Some(Command::Keeper(rest)) => keeper_cli::run(rest),
         #[cfg(unix)]
         Some(Command::Usb(rest)) => usb::run(rest),
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -692,7 +747,11 @@ fn main() -> ExitCode {
                 println!("{UI_USAGE}");
                 Ok(())
             }
-            Ok(Some((start, view))) => ui::run(start, view),
+            Ok(Some((start, view))) => {
+                #[cfg(unix)]
+                daemon::raise_open_files();
+                ui::run(start, view)
+            }
             Err(e) => Err(e),
         },
         // The headless engine uses the package's separate window build.
@@ -733,6 +792,7 @@ fn main() -> ExitCode {
         // Opening Asagiri.app: set up on first launch, then the window.
         #[cfg(target_os = "macos")]
         None if app_launch => {
+            daemon::raise_open_files();
             setup::first_launch();
             ui::run(true, None)
         }
@@ -746,8 +806,19 @@ fn main() -> ExitCode {
 
 /// Where the `asagiri` package puts the window: the same command built with
 /// GTK and WebKitGTK (packaging/linux/build.sh).
-#[cfg(all(target_os = "linux", not(feature = "window")))]
+#[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
 const WINDOW: &str = "/usr/lib/asagiri/asagiri-window";
+
+#[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
+fn window_binary(appdir: Option<&std::path::Path>) -> std::path::PathBuf {
+    if let Some(dir) = appdir {
+        let bundled = dir.join("usr/bin/asagiri-window");
+        if bundled.exists() {
+            return bundled;
+        }
+    }
+    std::path::PathBuf::from(WINDOW)
+}
 
 /// Parses `LD_TRACE_LOADED_OBJECTS=1` stdout for dynamic libraries reported as
 /// `=> not found`, trimming whitespace and deduplicating in first-seen order.
@@ -769,6 +840,12 @@ fn missing_shared_libs(trace: &str) -> Vec<String> {
 }
 
 #[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
+fn missing_window_binary_message() -> &'static str {
+    "this Asagiri has no window. It comes with the asagiri package for x86-64 (Debian, Ubuntu, Fedora); \
+     asagiri-lite and the ARM packages are the engine and CLI only"
+}
+
+#[cfg(any(all(target_os = "linux", not(feature = "window")), test))]
 fn missing_window_libs_message(missing: &[String]) -> String {
     format!(
         "Asagiri's window needs GTK 3 and WebKitGTK 4.1 (missing: {}). \
@@ -782,13 +859,11 @@ fn missing_window_libs_message(missing: &[String]) -> String {
 #[cfg(all(target_os = "linux", not(feature = "window")))]
 fn window(args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    if !std::path::Path::new(WINDOW).exists() {
-        return Err(std::io::Error::other(
-            "this Asagiri has no window. It comes with the asagiri package for x86-64 (Debian, Ubuntu, Fedora); \
-             asagiri-lite and the ARM packages are the engine and CLI only",
-        ));
+    let bin = window_binary(hostaccess::appdir().as_deref());
+    if !bin.exists() {
+        return Err(std::io::Error::other(missing_window_binary_message()));
     }
-    if let Ok(out) = std::process::Command::new(WINDOW)
+    if let Ok(out) = std::process::Command::new(&bin)
         .env("LD_TRACE_LOADED_OBJECTS", "1")
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
@@ -799,7 +874,7 @@ fn window(args: &[String]) -> std::io::Result<()> {
             return Err(std::io::Error::other(missing_window_libs_message(&missing)));
         }
     }
-    let mut cmd = std::process::Command::new(WINDOW);
+    let mut cmd = std::process::Command::new(&bin);
     cmd.args(args);
     fontconfig::apply_if_bypassed(&mut cmd);
     // exec returns only when it failed.
@@ -853,7 +928,7 @@ mod tests {
     fn usage_lists_only_commands_for_this_os() {
         let help = usage();
         let cmds = advertised_subcommands(&help);
-        for common in ["COMMAND", "start", "engine", "doctor", "domains", "storage", "registry-mirror", "config", "scan", "diag", "PORT", "share", "k8s", "usb", "machine"] {
+        for common in ["COMMAND", "start", "engine", "doctor", "domains", "storage", "proxy", "addresses", "registry-mirror", "config", "scan", "diag", "PORT", "share", "k8s", "usb", "machine"] {
             assert!(cmds.contains(&common), "help missing `{common}`:\n{help}");
         }
         assert!(help.contains("asagiri storage [status | reclaim]"), "help missing `asagiri storage`:\n{help}");
@@ -1083,6 +1158,10 @@ mod tests {
             &["doctor"],
             &["storage"],
             &["storage", "reclaim"],
+            &["proxy"],
+            &["proxy", "set"],
+            &["addresses"],
+            &["addresses", "set"],
             &["scan"],
             &["k8s"],
             &["k8s", "set"],
@@ -1240,5 +1319,30 @@ mod tests {
         ] {
             assert!(super::missing_shared_libs(junk).is_empty(), "unexpected match for {junk:?}");
         }
+    }
+
+    #[test]
+    fn missing_window_binary_names_the_package_with_the_window() {
+        // Asagiri keeps one Linux package with the window (no separate asagiri-ui package).
+        let msg = super::missing_window_binary_message();
+        assert!(msg.contains("has no window"), "{msg}");
+        assert!(msg.contains("the asagiri package for x86-64"), "{msg}");
+        assert!(msg.contains("asagiri-lite"), "{msg}");
+        assert!(!msg.contains("asagiri-ui"), "{msg}");
+    }
+
+    #[test]
+    fn window_binary_prefers_appdir_window_when_present() {
+        let dir = std::env::temp_dir().join(format!("asagiri-window-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(super::window_binary(None), std::path::PathBuf::from(super::WINDOW));
+        assert_eq!(super::window_binary(Some(&dir)), std::path::PathBuf::from(super::WINDOW));
+
+        let bundled = dir.join("usr/bin/asagiri-window");
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"window").unwrap();
+        assert_eq!(super::window_binary(Some(&dir)), bundled);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

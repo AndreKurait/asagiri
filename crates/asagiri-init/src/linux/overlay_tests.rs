@@ -55,7 +55,7 @@ fn child(name: &str) -> bool {
 fn many_layers_use_one_mount_and_keep_copyup_data() {
     if !child("many_layers_use_one_mount_and_keep_copyup_data") { return; }
     let scratch = Scratch::new();
-    let paths = Paths { layers: scratch.0.join("layers"), containers: scratch.0.join("containers"), cgroup: scratch.0.join("cgroup") };
+    let paths = Paths { layers: scratch.0.join("layers"), containers: scratch.0.join("containers"), cgroup: scratch.0.join("cgroup"), cgroup_root: PathBuf::from("/sys/fs/cgroup"), run_dir: PathBuf::from("/run/asagiri"), record_extra_cgroups: false };
     fs::create_dir_all(&paths.layers).unwrap();
     let mut digests = Vec::new();
     for number in 0..120 {

@@ -7,12 +7,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use asagiri_proto::StrList;
 use super::container::{self, Paths};
 use super::removal::Removals;
+use super::sys;
 
 #[derive(Default)]
 struct Root {
@@ -290,6 +291,138 @@ impl Roots {
     }
 }
 
+// Keeper-side roots (CRI node mode). A pod keeper is its own process
+// (`--keeper <id>`), so it cannot share the agent's `Roots`; it keeps this
+// per-process table of its pod's roots, keyed by `<containers>/<id>`, and
+// does the mounting and unmounting in forked roots helpers.
+
+#[derive(Debug, Default, PartialEq)]
+struct KeeperRoot {
+    users: u32,
+    /// Removed (`docker rm`, `--rm`) while in use: its files go with the
+    /// last user.
+    remove: bool,
+    /// SELinux `context=` mount label active on this overlay mount.
+    mount_label: Option<String>,
+}
+
+/// What letting go of a root leaves to do.
+#[derive(Debug, PartialEq)]
+enum Left {
+    InUse,
+    Unmount { remove: bool },
+}
+
+#[derive(Default)]
+struct Table(HashMap<PathBuf, KeeperRoot>);
+
+impl Table {
+    /// True when this user must mount (or remount with a newly requested SELinux `mount_label`).
+    fn take(&mut self, base: &Path, _layers: &[&str], mount_label: Option<&str>) -> bool {
+        let r = self.0.entry(base.to_owned()).or_default();
+        r.users += 1;
+        if r.users == 1 {
+            r.mount_label = mount_label.map(str::to_owned);
+            true
+        } else if mount_label.is_some() && r.mount_label.as_deref() != mount_label {
+            r.mount_label = mount_label.map(str::to_owned);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Undoes a `take` whose mount failed.
+    fn forget(&mut self, base: &Path) {
+        if let Some(r) = self.0.get_mut(base) {
+            r.users = r.users.saturating_sub(1);
+            if r.users == 0 && !r.remove {
+                self.0.remove(base);
+            }
+        }
+    }
+
+    fn give(&mut self, base: &Path) -> Option<Left> {
+        let r = self.0.get_mut(base)?;
+        r.users = r.users.saturating_sub(1);
+        if r.users > 0 {
+            return Some(Left::InUse);
+        }
+        let remove = r.remove;
+        self.0.remove(base);
+        Some(Left::Unmount { remove })
+    }
+
+    /// True when nobody uses it and its files can go now.
+    fn doom(&mut self, base: &Path) -> bool {
+        match self.0.get_mut(base) {
+            Some(r) if r.users > 0 => {
+                r.remove = true;
+                false
+            }
+            _ => {
+                self.0.remove(base);
+                true
+            }
+        }
+    }
+}
+
+thread_local! {
+    static TABLE: RefCell<Table> = RefCell::new(Table::default());
+}
+
+/// Non-blocking table reservation for keeper-side roots helpers (Piece 3o-1).
+/// Returns `true` when the helper must mount (or remount with a new SELinux
+/// label), and `false` when the root is already mounted. Performs no disk I/O.
+pub fn reserve(base: &Path, layers: &[&str], mount_label: Option<&str>) -> bool {
+    TABLE.with_borrow_mut(|t| t.take(base, layers, mount_label))
+}
+
+/// Undoes a [`reserve`] whose helper mount failed. Performs no disk I/O.
+pub fn forget(base: &Path) {
+    TABLE.with_borrow_mut(|t| t.forget(base));
+}
+
+/// Non-blocking release for keeper-side roots helpers (Piece 3o-1).
+/// Returns `Some(remove)` when the last user released the root and a roots
+/// helper must unmount it (and delete its files if `remove` is true).
+pub fn give_deferred(base: &Path) -> Option<bool> {
+    match TABLE.with_borrow_mut(|t| t.give(base)) {
+        Some(Left::Unmount { remove }) => Some(remove),
+        None | Some(Left::InUse) => None,
+    }
+}
+
+/// Non-blocking removal mark for keeper-side roots helpers (Piece 3o-1).
+/// Returns `true` when nobody currently uses the root so a roots helper can
+/// unmount and remove it immediately; returns `false` when in use (deferred
+/// until the last user releases it).
+pub fn doom_deferred(base: &Path) -> bool {
+    TABLE.with_borrow_mut(|t| t.doom(base))
+}
+
+/// Unmounts at once when nothing holds the mount, so the next mount of the
+/// same layer never overlaps one still being let go; lazily otherwise. Also
+/// unmounts the root's ID-mapped `id-layers` view when there is one.
+pub(super) fn unmount(rootfs: &Path) {
+    let Ok(t) = sys::cstr(rootfs) else { return };
+    // SAFETY: `t` is a valid NUL-terminated string.
+    if unsafe { libc::umount2(t.as_ptr(), 0) } != 0 {
+        let _ = sys::umount_lazy(rootfs);
+    }
+    if let Some(base) = rootfs.parent() {
+        let id_layers = base.join("id-layers");
+        if id_layers.exists() {
+            if let Ok(c) = sys::cstr(&id_layers)
+                && unsafe { libc::umount2(c.as_ptr(), 0) } != 0
+            {
+                let _ = sys::umount_lazy(&id_layers);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +458,47 @@ mod tests {
         let unlabeled = Root { mounted: true, ..Root::default() };
         assert!(!unlabeled.needs_relabel(None));
         assert!(unlabeled.needs_relabel(Some(lbl)));
+    }
+
+    #[test]
+    fn keeper_roots_first_user_mounts_and_the_last_unmounts() {
+        let (mut t, a) = (Table::default(), Path::new("/c/a"));
+        assert!(t.take(a, &[], None), "the container starts: it mounts");
+        assert!(!t.take(a, &[], None), "a copy meanwhile uses the same mount");
+        assert_eq!(t.give(a), Some(Left::InUse), "the copy ends: still running");
+        assert_eq!(t.give(a), Some(Left::Unmount { remove: false }), "the container exits");
+        assert_eq!(t.give(a), None, "nothing left to let go");
+        assert!(t.take(a, &[], None), "a later start mounts again");
+    }
+
+    #[test]
+    fn keeper_roots_removed_in_use_go_with_their_last_user() {
+        let (mut t, a) = (Table::default(), Path::new("/c/a"));
+        assert!(t.doom(a), "not in use: removed now");
+        t.take(a, &[], None);
+        t.take(a, &[], None);
+        assert!(!t.doom(a));
+        assert_eq!(t.give(a), Some(Left::InUse));
+        assert_eq!(t.give(a), Some(Left::Unmount { remove: true }));
+    }
+
+    #[test]
+    fn keeper_roots_failed_mount_is_not_counted() {
+        let (mut t, a) = (Table::default(), Path::new("/c/a"));
+        assert!(t.take(a, &[], None));
+        t.forget(a);
+        assert!(t.take(a, &[], None), "the next user mounts");
+    }
+
+    #[test]
+    fn keeper_roots_newly_requested_selinux_label_mounts_again() {
+        let (mut t, a) = (Table::default(), Path::new("/c/a"));
+        let lbl = "system_u:object_r:container_file_t:s0:c1,c2";
+        assert!(t.take(a, &[], Some(lbl)));
+        assert!(!t.take(a, &[], None), "an unlabeled user (docker cp) shares the labeled mount");
+        assert_eq!(t.give(a), Some(Left::InUse));
+        assert_eq!(t.give(a), Some(Left::Unmount { remove: false }));
+        assert!(t.take(a, &[], None), "mounted unlabeled first");
+        assert!(t.take(a, &[], Some(lbl)), "then acquired with a label: remounts");
     }
 }

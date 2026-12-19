@@ -808,14 +808,6 @@ pub fn unpublish(dnat: &[netlink::Dnat]) -> io::Result<()> {
     install_nat(Nat { uplink: index, redirect: false, dnat: dnat.to_vec(), gateway: [0; 4] })
 }
 
-/// Raises a numeric sysctl file to at least `min`, ignoring missing entries.
-fn raise_sysctl_min(path: &std::path::Path, min: u64) {
-    let Ok(raw) = std::fs::read_to_string(path) else { return };
-    if raw.trim().parse::<u64>().is_ok_and(|cur| cur < min) {
-        let _ = std::fs::write(path, min.to_string());
-    }
-}
-
 /// Brings the uplink up and returns a DHCP client for it, or None if the VM
 /// has no network card (shared NAT disabled: installs the VM nftables table
 /// and a fallback default route on `lo` so host-network and bridged containers
@@ -831,7 +823,7 @@ pub fn uplink() -> io::Result<Option<Dhcp>> {
     // a user network), and raise `nf_conntrack_max` for sustained load (#509).
     let _ = sys::write_file("/proc/sys/net/bridge/bridge-nf-call-iptables", "0");
     let _ = sys::write_file("/proc/sys/net/bridge/bridge-nf-call-ip6tables", "0");
-    raise_sysctl_min(std::path::Path::new("/proc/sys/net/netfilter/nf_conntrack_max"), 262_144);
+    sys::raise_sysctl_min(std::path::Path::new("/proc/sys/net/netfilter/nf_conntrack_max"), 262_144);
     match netlink::index_of(UPLINK) {
         Ok(index) => {
             let mut nl = Netlink::open(libc::NETLINK_ROUTE)?;
@@ -873,7 +865,7 @@ static VM_UPLINK_INDEX: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 /// redirects stay.
 pub fn publish_vm(dnat: &[netlink::Dnat], gateway: [u8; 4]) -> io::Result<()> {
     let index = *VM_UPLINK_INDEX.get().ok_or_else(|| io::Error::other("no uplink"))?;
-    if index == 0 && dnat.iter().any(|d| d.host_ip != netlink::LOOPBACK) {
+    if index == 0 && dnat.iter().any(|d| d.host_ip != netlink::LOOPBACK && d.host_ip != [0; 4]) {
         return Err(io::Error::other("no uplink"));
     }
     install_nat(Nat { uplink: index, redirect: true, dnat: dnat.to_vec(), gateway })
@@ -1451,7 +1443,10 @@ fn macvlan_parent(nl: &mut Netlink, name: &str) -> io::Result<i32> {
 /// Linux host, stopping: removes the bridges this agent brought up (only
 /// those: another engine's may share the network namespace) and Asagiri's
 /// nftables table, so nothing of the engine is left in the host's network.
-pub fn remove_host_network() {
+/// When `preserve_ipv6_forwarding` is true (node mode, Piece 3f-2 / p9),
+/// `net.ipv6.conf.all.forwarding` is left untouched because CNI plugins and
+/// running pods rely on it across agent restarts.
+pub fn remove_host_network(preserve_ipv6_forwarding: bool) {
     if !HOST_NETNS_CLAIMED.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
@@ -1472,7 +1467,9 @@ pub fn remove_host_network() {
     if NO_MASQ4.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = firewall::sync_nat_masquerade(&[]);
     }
-    let _ = ipv6_forwarding(false);
+    if !preserve_ipv6_forwarding {
+        let _ = ipv6_forwarding(false);
+    }
     through_firewall(firewall::Why::Stop);
 }
 
@@ -2040,21 +2037,6 @@ mod tests {
         let defaults = vec!["eth0".to_owned(), "tailscale0".to_owned(), "vmbr0".to_owned()];
         assert_eq!(collect_foreign_bridges(&dir, &defaults), vec!["br-1234", "docker0", "virbr0"]);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn raise_sysctl_min_raises_only_below_threshold() {
-        let path = std::env::temp_dir().join(format!("asagiri-net-sysctl-{}", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        raise_sysctl_min(&path, 262_144);
-        assert!(!path.exists());
-        std::fs::write(&path, "65536\n").unwrap();
-        raise_sysctl_min(&path, 262_144);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "262144");
-        std::fs::write(&path, "524288\n").unwrap();
-        raise_sysctl_min(&path, 262_144);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "524288\n");
-        let _ = std::fs::remove_file(&path);
     }
 
     /// An isolated network's bridge has no IPv4 address (#1001): no gateway

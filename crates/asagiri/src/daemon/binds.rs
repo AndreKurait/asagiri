@@ -580,7 +580,16 @@ pub fn real(p: &str) -> Option<Real> {
 pub fn engine_socket(src: &str) -> Option<String> {
     let own = super::socket_path().ok()?;
     let own = own.to_string_lossy();
-    engine_socket_for(src, &own, real)
+    if let Some(s) = engine_socket_for(src, &own, real) {
+        return Some(s);
+    }
+    // containerd's socket is mapped only while Asagiri serves containerd's
+    // API (off by default, forced on in node mode).
+    if !super::containerd::listening() {
+        return None;
+    }
+    let ctrd = super::containerd::socket_path().ok()?;
+    containerd_socket_for(src, &ctrd.to_string_lossy(), |p| Path::new(p).exists())
 }
 
 /// [`engine_socket`] for a create request that arrived from `wsl_distro`:
@@ -602,6 +611,36 @@ pub fn engine_socket_for_distro(src: &str, wsl_distro: Option<&str>) -> Option<S
         }
     }
     engine_socket(src)
+}
+
+/// Whether a bind of `src` is of containerd's socket (see `engine_socket`).
+pub fn is_containerd_socket(src: &str) -> bool {
+    super::containerd::listening() && super::containerd::socket_path().is_ok_and(|own| containerd_socket_for(src, &own.to_string_lossy(), |p| Path::new(p).exists()).is_some())
+}
+
+/// containerd's socket in the VM, relayed by the agent to the daemon with
+/// the client container's identity (crates/asagiri-init/src/linux/peerio.rs).
+#[cfg(target_os = "macos")]
+const VM_CONTAINERD_SOCK: &str = "/run/host-services/containerd.sock";
+
+/// The paths clients mean as "containerd" when they mount it.
+const CONTAINERD_SOCKS: &[&str] = &["/run/containerd/containerd.sock", "/var/run/containerd/containerd.sock"];
+
+/// The same for containerd's API (DESIGN.md 3.9): on a Mac the VM's relay;
+/// on a Linux host Asagiri's own socket, only while no containerd has one at
+/// containerd's path. The daemon tells a container's clients apart by
+/// their cgroup, so their paths are read in their own root.
+fn containerd_socket_for(src: &str, own: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let src = clean(src);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = exists;
+        (CONTAINERD_SOCKS.contains(&src.as_str()) || src == own).then(|| VM_CONTAINERD_SOCK.to_owned())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (CONTAINERD_SOCKS.contains(&src.as_str()) && !exists(&src)).then(|| own.to_owned())
+    }
 }
 
 /// [`engine_socket`], with `resolve` giving where a path that exists
@@ -918,6 +957,11 @@ mod tests {
             assert_eq!(engine_socket_for("/tmp/l//../asagiri/docker.sock", own, raw).as_deref(), given);
         }
         assert_eq!(engine_socket_for("/srv/app.sock", "/x/docker.sock", none), None);
+        let own = "/home/me/.asagiri/run/cri.sock";
+        let want = if cfg!(target_os = "macos") { "/run/host-services/containerd.sock" } else { own };
+        assert_eq!(containerd_socket_for("/run/containerd/containerd.sock", own, |_: &str| false).as_deref(), Some(want));
+        assert_eq!(containerd_socket_for("/run/containerd//containerd.sock", own, |_: &str| false).as_deref(), Some(want));
+        assert_eq!(containerd_socket_for("/run/containerd/other.sock", own, |_: &str| false), None);
         assert_eq!(engine_socket_for("/srv/app.sock", "/x/docker.sock", &itself), None);
     }
 

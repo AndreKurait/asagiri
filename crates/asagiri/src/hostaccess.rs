@@ -35,12 +35,12 @@ fn find_in(dirs: &[&Path], name: &str) -> Option<PathBuf> {
     dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-fn find_tool(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_tool(name: &str) -> Option<PathBuf> {
     let dirs: Vec<&Path> = SYSTEM_DIRS.iter().map(Path::new).collect();
     find_in(&dirs, name)
 }
 
-fn tool_cmd(program: &Path) -> Command {
+pub(crate) fn tool_cmd(program: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear().env("PATH", SAFE_PATH).env("LC_ALL", "C");
     cmd
@@ -345,7 +345,7 @@ fn answers(timeout: Duration) -> bool {
     crate::client::probe_at(Path::new(SOCKET), "/_ping", timeout).is_ok_and(|r| r.ok() && r.body == b"OK")
 }
 
-fn must(cmd: &mut Command, what: &str) -> io::Result<()> {
+pub(crate) fn must(cmd: &mut Command, what: &str) -> io::Result<()> {
     let status = cmd.status().map_err(|e| io::Error::other(format!("{what}: {e}")))?;
     if status.success() { Ok(()) } else { Err(io::Error::other(format!("{what} failed ({status})"))) }
 }
@@ -604,5 +604,25 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("KCanon349") && !err.contains("kcanon349@corp.example"), "got: {err}");
+    }
+
+    #[test]
+    fn appdir_requires_executable_inside_appdir() {
+        let dir = make_temp_dir("appdir");
+        let appdir = dir.join("mount");
+        let other = dir.join("other");
+        std::fs::create_dir_all(appdir.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let exe_in = write_script(&appdir.join("usr/bin"), "asagiri", "#!/bin/sh\n");
+        let exe_out = write_script(&other, "asagiri", "#!/bin/sh\n");
+
+        assert_eq!(appdir_for(&appdir, &exe_in), Some(std::fs::canonicalize(&appdir).unwrap()));
+        assert_eq!(appdir_for(&appdir, &exe_out), None);
+        assert_eq!(appdir_for(Path::new(""), &exe_in), None);
+        assert_eq!(appdir_for(Path::new("/"), &exe_in), None);
+        assert_eq!(appdir_for(Path::new("relative/appdir"), &exe_in), None);
+        assert_eq!(appdir_for(&exe_in, &exe_in), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13,7 +13,9 @@ pub mod diffid;
 #[doc(hidden)]
 pub mod fault;
 pub mod jsonfile;
+pub mod layout;
 pub mod mirror;
+pub mod oci;
 mod proc;
 pub mod reference;
 pub mod registry;

@@ -14,7 +14,7 @@ impl Fixture {
     fn new() -> Self {
         let base = std::env::temp_dir().join(format!("asagiri-volume-owner-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
-        let paths = Paths { layers: base.join("layers"), containers: base.join("containers"), cgroup: base.join("cgroup") };
+        let paths = Paths { layers: base.join("layers"), containers: base.join("containers"), cgroup: base.join("cgroup"), cgroup_root: PathBuf::from("/sys/fs/cgroup"), run_dir: PathBuf::from("/run/asagiri"), record_extra_cgroups: false };
         fs::create_dir(&paths.layers).unwrap();
         let lower = paths.layers.join(format!("{:064x}", 1));
         fs::create_dir(&lower).unwrap();

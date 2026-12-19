@@ -110,6 +110,12 @@ pub mod setup {
 
     pub fn set_start_at_login(on: bool) -> io::Result<()> {
         let dir = config_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
+        if let Some(appimage) = std::env::var_os("APPIMAGE")
+            .filter(|v| !v.is_empty() && crate::hostaccess::appdir().is_some())
+        {
+            let exec = crate::ui::format_desktop_exec(std::path::Path::new(&appimage));
+            return crate::ui::set_linux_autostart_exec(&dir, on, &exec);
+        }
         crate::ui::set_linux_autostart_at(&dir, on)
     }
 
@@ -122,7 +128,6 @@ pub mod update {
     use std::sync::atomic::AtomicBool;
 
     const BY_APT: &str = "on Linux, Asagiri updates with your other packages (apt or dnf)";
-
     /// Linux's package manager or an explicit AppImage replacement owns updates.
     pub fn configured() -> bool {
         false
@@ -343,23 +348,58 @@ pub mod onboarding {
         pkexec_host_access(&["--restart"])
     }
 
+    pub(super) fn host_access_command_args(
+        appdir_present: bool,
+        appimage: Option<&std::ffi::OsStr>,
+        extract_and_run: bool,
+        asagiri: &Path,
+        flags: &[&str],
+        user: &str,
+    ) -> (std::path::PathBuf, Vec<std::ffi::OsString>) {
+        if appdir_present
+            && let Some(image) = appimage
+            && !image.is_empty()
+        {
+            let mut args = Vec::new();
+            if extract_and_run {
+                args.push(std::ffi::OsString::from("--appimage-extract-and-run"));
+            }
+            args.push(std::ffi::OsString::from("host-access"));
+            args.extend(flags.iter().map(std::ffi::OsString::from));
+            args.push(std::ffi::OsString::from(user));
+            return (std::path::PathBuf::from(image), args);
+        }
+        let mut args = vec![std::ffi::OsString::from("host-access")];
+        args.extend(flags.iter().map(std::ffi::OsString::from));
+        args.push(std::ffi::OsString::from(user));
+        (asagiri.to_path_buf(), args)
+    }
+
     fn pkexec_host_access(flags: &[&str]) -> io::Result<()> {
         let user = user();
-        if which("pkexec").is_none() {
-            return Err(io::Error::other(format!("this system has no pkexec to ask for your password: in a terminal, run  sudo asagiri host-access {}{user}", flags.iter().map(|f| format!("{f} ")).collect::<String>())));
-        }
         // A user's FUSE mount need not be accessible to root. Start the original
         // AppImage; its bundled runtime creates a fresh root-owned extraction
         // after authorization, without trusting the user's temporary directory.
-        let mut command = Command::new("pkexec");
-        match std::env::var_os("APPIMAGE").filter(|_| crate::hostaccess::appdir().is_some()) {
-            Some(appimage) => {
-                // Keep this independent of the running window's extraction.
-                command.arg(appimage).arg("--appimage-extract-and-run");
-            }
-            None => { command.arg(asagiri_bin()); }
+        // Always extract: keep this independent of the running window's extraction.
+        let in_appimage = crate::hostaccess::appdir().is_some();
+        let (prog, args) = host_access_command_args(
+            in_appimage,
+            std::env::var_os("APPIMAGE").as_deref(),
+            true,
+            &asagiri_bin(),
+            flags,
+            &user,
+        );
+        if which("pkexec").is_none() {
+            let cmdline: Vec<_> = std::iter::once(prog.to_string_lossy().into_owned())
+                .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
+                .collect();
+            return Err(io::Error::other(format!(
+                "this system has no pkexec to ask for your password: in a terminal, run  sudo {}",
+                cmdline.join(" ")
+            )));
         }
-        let out = command.arg("host-access").args(flags).arg(&user).stdin(Stdio::null()).output()?;
+        let out = Command::new("pkexec").arg(&prog).args(&args).stdin(Stdio::null()).output()?;
         match out.status.code() {
             Some(0) | Some(10) => Ok(()),
             // pkexec: 126 the dialog was dismissed or the password refused, 127 not allowed.
@@ -462,5 +502,25 @@ mod tests {
         let e = sock_event("/var/run/docker.sock", &Endpoint::Taken("/run/podman/podman.sock".into()), "unix:///run/asagiri/docker.sock", false);
         assert_eq!((e["owner"].as_str(), e["engine"].as_str(), e["take"].as_bool()), (Some("other"), Some("Podman"), Some(false)));
         let _ = setup::docker_socket();
+    }
+
+    #[test]
+    fn pkexec_args_use_appimage_when_inside_appdir() {
+        use std::ffi::{OsStr, OsString};
+        use std::path::{Path, PathBuf};
+
+        let asagiri = Path::new("/usr/bin/asagiri");
+        let appimage = OsStr::new("/home/alice/Asagiri-0.3.2-x86_64.AppImage");
+        let (prog, args) = super::onboarding::host_access_command_args(true, Some(appimage), false, asagiri, &["--restart"], "alice");
+        assert_eq!(prog, PathBuf::from(appimage));
+        assert_eq!(args, vec![OsString::from("host-access"), OsString::from("--restart"), OsString::from("alice")]);
+
+        let (prog, args) = super::onboarding::host_access_command_args(true, Some(appimage), true, asagiri, &[], "alice");
+        assert_eq!(prog, PathBuf::from(appimage));
+        assert_eq!(args, vec![OsString::from("--appimage-extract-and-run"), OsString::from("host-access"), OsString::from("alice")]);
+
+        let (prog, args) = super::onboarding::host_access_command_args(false, Some(appimage), false, asagiri, &[], "alice");
+        assert_eq!(prog, PathBuf::from(asagiri));
+        assert_eq!(args, vec![OsString::from("host-access"), OsString::from("alice")]);
     }
 }

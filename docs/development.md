@@ -66,7 +66,7 @@ docker --context asagiri run --rm alpine echo hello
 docker buildx create --name asagiri-build --driver docker-container \
   --driver-opt default-load=true --use asagiri    # for docker build
 ./target/release/asagiri bench         # Asagiri vs OrbStack vs Docker Desktop
-SOAK=600 tests/e2e.sh               # every check, then 600 runs watching for leaks
+E2E_USE_DOT_ASAGIRI=1 SOAK=600 tests/e2e.sh   # every check, then 600 runs watching for leaks
 ```
 
 Docker's commands also work as `asagiri` commands, always on Asagiri whatever

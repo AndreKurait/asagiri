@@ -87,6 +87,9 @@ mod linux {
             layers: fixture.0.join("layers"),
             containers: fixture.0.join("containers"),
             cgroup: fixture.0.join("cgroup"),
+            cgroup_root: std::path::PathBuf::from("/sys/fs/cgroup"),
+            run_dir: std::path::PathBuf::from("/run/asagiri"),
+            record_extra_cgroups: false,
         };
         std::fs::create_dir(&paths.containers).unwrap();
         let base = paths.containers.join("victim");

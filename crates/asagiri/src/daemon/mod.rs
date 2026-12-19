@@ -21,13 +21,22 @@ mod caller;
 mod wsl_sockets;
 mod builder;
 mod buildkit;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod cgroups;
+pub(crate) mod cni;
+mod containerd;
+pub(crate) mod cri;
 pub mod dns;
 pub mod tls;
 pub mod proxy;
 mod detach;
 pub(crate) mod domains;
 pub(crate) mod engine;
+mod events;
+mod filter;
 mod filters;
+mod gc;
+mod ingest;
 mod health;
 mod health_transition;
 mod hostetc;
@@ -36,10 +45,13 @@ mod hostetc;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod hostroots;
 mod hostopts;
+pub(crate) mod keeperlink;
+pub(crate) mod keepers;
+mod spec;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod localtime;
 pub(crate) mod mirror;
-mod http;
+pub(crate) mod http;
 mod http_number;
 mod storage;
 mod treecopy;
@@ -49,14 +61,20 @@ mod lifecycle_advance;
 mod lifecycle_generation;
 mod layer_transfers;
 mod logfile;
+mod manifests;
+mod meta;
 mod names;
+pub mod pipedial;
 mod nativebuild;
+#[cfg(target_os = "linux")]
+pub(crate) mod netns;
 mod network;
 #[cfg(target_os = "macos")]
 pub(crate) mod nfs;
 mod ops;
 mod top;
-mod pool;
+pub mod peer;
+pub(crate) mod pool;
 pub(crate) mod ports;
 mod pulls;
 mod registry_mirrors;
@@ -168,6 +186,23 @@ fn connection_limit(value: Option<&str>) -> io::Result<usize> {
     Err(io::Error::new(io::ErrorKind::InvalidInput, "ASAGIRI_MAX_CONNECTIONS must be an integer from 1 to 4096"))
 }
 
+/// Whether the daemon serves containerd's API and the CRI (cri.sock, its
+/// vsock relay from the VM, the manifest refetch at start): off unless
+/// `ASAGIRI_CONTAINERD_API=1`, and always on for a Kubernetes node.
+pub(crate) fn containerd_api_enabled() -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::node::node_mode() {
+        return true;
+    }
+    containerd_api_setting(std::env::var_os("ASAGIRI_CONTAINERD_API").as_deref())
+}
+
+/// Only the exact value `1` turns it on, as asagiri-win and the guest's
+/// `asagiri.containerd_api=1` read it, so the three never disagree.
+fn containerd_api_setting(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn ensure_linux_root(euid: u32) -> io::Result<()> {
     if euid != 0 {
@@ -243,6 +278,25 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     };
     // Each pool ([`host_open_conns`], [`container_open_conns`]) admits this many.
     let _ = MAX_OPEN_CONNS.set(max_open_conns);
+    // A cri.toml it cannot read, or a node's unit with controllers in its
+    // own cgroup: exit 78, which node.conf keeps systemd from retrying.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = crate::node::check_at_start() {
+        diag::error!("engine did not start", error = &e);
+        std::process::exit(crate::node::EX_CONFIG);
+    }
+    // Piece 3v-1 (design.md K11): in node mode, refuse to start against any
+    // live keeper speaking a different KEEPER_PROTOCOL (exit 78 so systemd
+    // RestartPreventExitStatus=78 stops retry loops).
+    #[cfg(target_os = "linux")]
+    if crate::node::node_mode()
+        && let Err(mismatch) = keepers::check_all_protocols(&keepers::default_root())
+    {
+        let msg = mismatch.to_string();
+        eprintln!("asagiri: {msg}");
+        diag::error!("keeper protocol mismatch", error = &msg);
+        std::process::exit(crate::node::EX_CONFIG);
+    }
     let t0 = Instant::now();
     raise_open_files();
     // SIGINT/SIGTERM shut down cleanly: power the guest off, remove the socket.
@@ -299,9 +353,6 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     {
         diag::warn!("could not repair /etc/localtime", error = e);
     }
-    if let Some(ref msg) = rofs::check_daemon_storage(None) {
-        diag::error!("storage filesystem is read-only", detail = msg);
-    }
     // On a Linux host the daemon runs as root; `ASAGIRI_SOCKET_GROUP=asagiri`
     // lets that group's users in, as the docker group does for dockerd.
     // Without an explicit group, root's service socket on Linux uses ordinary
@@ -319,22 +370,35 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     if let Some(uid) = sudo_uid {
         access::grant_uid(&[socket.as_path()], uid);
     }
-    let root = match asagiri_image::Store::default_root() {
-        Ok(root) => root,
-        Err(error) => {
-            let Some(missing) = asagiri_image::storage::unavailable(&error).map(PathBuf::from) else { return Err(error) };
-            diag::warn!("waiting for storage drive", folder = missing.display());
-            let (cancel, cancelled) = std::sync::mpsc::channel();
-            std::thread::Builder::new().name("asagiri-signals".into()).spawn(move || {
-                let mut sig = 0;
-                // SAFETY: the set contains signals blocked before the listener started.
-                unsafe { libc::sigwait(&set, &mut sig) };
-                let _ = std::fs::remove_file(socket);
-                let _ = cancel.send(());
-                std::process::exit(0);
-            })?;
-            serve_listener(listener, move |conn| storage::serve_unavailable(conn, &missing), #[cfg(target_os = "linux")] gate, #[cfg(target_os = "linux")] None, cancelled, host_open_conns().clone());
-            return Ok(());
+    asagiri_image::store::set_error_log(|message| diag::error!("image store", detail = message));
+    let observed_root = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+    let (root, store) = match store_before_serving(enrich_rofs, observed_root.clone()) {
+        Ok(store) => store,
+        Err(e) => {
+            if let Some(missing) = asagiri_image::storage::unavailable(&e).map(PathBuf::from) {
+                return unavailable(listener, socket, set, missing, false, #[cfg(target_os = "linux")] gate);
+            }
+            // A data folder on a drive that is gone, asleep or waiting for
+            // macOS consent does not fail its open(2): it waits in the kernel,
+            // and the daemon hung there before it could log or answer (#1369).
+            // Serve what Settings -> Storage needs to offer Retry or Reset
+            // without touching the potentially blocked filesystem on this thread.
+            if e.kind() == io::ErrorKind::TimedOut {
+                let folder = observed_root
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+                    .or_else(|| std::env::var_os("ASAGIRI_DATA_DIR").map(PathBuf::from))
+                    .or_else(|| asagiri_image::Store::os_default_root().ok())
+                    .unwrap_or_default();
+                diag::error!(
+                    "Asagiri's data folder did not answer: the engine waits for it, or for Settings -> Storage",
+                    folder = folder.display(),
+                    error = e
+                );
+                return unavailable(listener, socket, set, folder, true, #[cfg(target_os = "linux")] gate);
+            }
+            return Err(e);
         }
     };
     #[cfg(target_os = "linux")]
@@ -364,19 +428,8 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     }
     registry_config::initialize()?;
     asagiri_image::set_registry_settings_source(registry_config::image_settings);
-    asagiri_image::store::set_error_log(|message| diag::error!("image store", detail = message));
-    let store = asagiri_image::Store::open(&root).map_err(|e| enrich_rofs(e, Some(&root)))?;
-    // With the native builder switched on, the store's checks are on from
-    // the start, and what a crash, a kill or a full disk left half-written
-    // goes before anything can use it (`Store::check` says exactly what it
-    // deletes). Switched off, start-up is what it was before the builder.
-    if nativebuild::enabled(None) {
-        store.use_native_checks();
-        let checked = Instant::now();
-        match store.check() {
-            Ok(repairs) => diag::info!("image store checked", ms = checked.elapsed().as_millis(), repairs = repairs.len()),
-            Err(e) => diag::warn!("image store not checked", error = e),
-        }
+    if let Some(ref msg) = rofs::check_daemon_storage(Some(&root)) {
+        diag::error!("storage filesystem is read-only", detail = msg);
     }
     // Before any container starts (the boot restarts some): on a Linux host
     // with AppArmor, Asagiri's profile is loaded now, once; with SELinux, its
@@ -388,6 +441,11 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     selinux::init();
     mirror::init_listener();
+    // The opt-in HVF backend (`ASAGIRI_VMM=hvf`) maps the guest gateway to
+    // this Mac's loopback: it refuses the container-domain router ports, as
+    // the host.docker.internal relay does (ports::host_bound_allowed).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    asagiri_vmm::hvf::net::set_gateway_port_refused(domains::routes);
     let engine = engine::Engine::boot(store)
         .map_err(|e| enrich_rofs(e, Some(&root)))
         .inspect_err(|e| diag::error!("engine did not start", error = e))?;
@@ -411,6 +469,39 @@ pub fn run(_args: &[String]) -> io::Result<()> {
         hostroots::load();
         let _ = asagiri_image::roots::trusted();
     });
+    // containerd's API and the CRI, on a socket beside docker.sock, only
+    // when switched on ([`containerd_api_enabled`]). The Docker API does not
+    // depend on it: if it cannot start, say so and go on.
+    #[cfg(target_os = "linux")]
+    if crate::node::node_mode()
+        && let Err(e) = crate::guest::pin_agent_binary()
+    {
+        diag::warn!("pinning asagiri-init descriptor", error = e);
+    }
+    let containerd_api = containerd_api_enabled();
+    let ctrd_socket = if !containerd_api {
+        None
+    } else {
+        match containerd::start(engine.clone()) {
+            Ok(path) => {
+                diag::info!("containerd API", socket = format!("unix://{}", path.display()));
+                Some(path)
+            }
+            Err(e) => {
+                diag::warn!("containerd API off", error = e);
+                None
+            }
+        }
+    };
+    // One collector for Docker's images and containerd's namespaces: a
+    // blob a namespace holds outlives Docker's removal of its image.
+    engine.store.set_keeper(gc::keeper(&engine));
+    gc::start(engine.clone());
+    // Images pulled before manifests were kept get theirs in the background
+    // (for containerd's API, so only when it is on).
+    if containerd_api {
+        manifests::start(engine.clone());
+    }
     // The managed BuildKit stops itself when builds have been idle a while.
     builder::watch(engine.clone());
     // What builds of an engine that stopped mid-build left (spools, staged
@@ -426,6 +517,9 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     }
     // A Kubernetes node the engine restarted gets its kubectl context.
     crate::k8s::sync_at_start();
+    // Log the daemon's proxy.json path and active proxy (and any problems in it)
+    // so `systemctl restart asagiri` / `journalctl -u asagiri` shows what is in use.
+    proxy::log_startup();
     // Asagiri Dev leaves *.asagiri.local and ports 80 and 443 to the installed
     // Asagiri, unless given ports of its own (Settings → Domains, or
     // ASAGIRI_HTTP_PORT and ASAGIRI_HTTPS_PORT).
@@ -499,6 +593,16 @@ pub fn run(_args: &[String]) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         wsl_sockets::cleanup();
         crate::forge_mgr::shutdown_worker();
+        if let Some(s) = &ctrd_socket {
+            let _ = std::fs::remove_file(s);
+        }
+        #[cfg(target_os = "linux")]
+        if crate::node::node_mode() {
+            on_signal.detach();
+        } else {
+            on_signal.shutdown();
+        }
+        #[cfg(not(target_os = "linux"))]
         on_signal.shutdown();
         // Give the guest a moment to power off before the VM is released.
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -783,6 +887,131 @@ fn serve_connection_in(
     if let Err(e) = spawned {
         diag::error!("cannot start a connection thread", error = e);
     }
+}
+
+/// How long the image store may take to open and answer a read-only index
+/// probe at start-up before the daemon serves the unavailable page instead.
+/// Generous for a real store on a slow drive; an open(2) stuck in the kernel
+/// never finishes by itself (#1369).
+pub(super) const STORE_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Non-mutating read probe of the store's `images.json`: exercises the exact
+/// `File::open` / `read` path that hangs under a blocked volume or macOS TCC
+/// wait (#1369) without acquiring `INDEX_LOCK` or rewriting a corrupt index.
+fn probe_store_index(root: &std::path::Path) -> io::Result<()> {
+    match std::fs::read(root.join("images.json")) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Opens the image store and runs its start-up check, returning it with its
+/// root.
+///
+/// The fast, non-mutating part (resolving the root, opening the store, and
+/// reading `images.json`) runs on a worker thread bounded by
+/// [`STORE_OPEN_TIMEOUT`] so an `open(2)` stuck in the kernel on an external
+/// drive or macOS consent wait drops to the unavailable page instead of
+/// hanging silently (#1369). `Store::check()` runs only after that probe
+/// succeeds, unbounded, so a detached check can never mutate the store while
+/// Retry or Reset is offered.
+fn store_before_serving(
+    enrich_rofs: impl Fn(io::Error, Option<&std::path::Path>) -> io::Error + Send + 'static,
+    observed_root: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
+) -> io::Result<(PathBuf, asagiri_image::Store)> {
+    let (root, store) = wait_bounded(STORE_OPEN_TIMEOUT, move || {
+        // Record the candidate data folder before `Store::default_root()` stats
+        // any custom-storage marker on an external volume, so a timeout during
+        // marker lookup still reports the exact chosen path (#1369).
+        if let Some(env_dir) = std::env::var_os("ASAGIRI_DATA_DIR") {
+            *observed_root.lock().unwrap_or_else(|p| p.into_inner()) = Some(PathBuf::from(env_dir));
+        } else if let Ok(Some(choice)) = asagiri_image::storage::read() {
+            *observed_root.lock().unwrap_or_else(|p| p.into_inner()) = Some(choice.path);
+        } else if let Ok(default) = asagiri_image::Store::os_default_root() {
+            *observed_root.lock().unwrap_or_else(|p| p.into_inner()) = Some(default);
+        }
+        let root = asagiri_image::Store::default_root()?;
+        *observed_root.lock().unwrap_or_else(|p| p.into_inner()) = Some(root.clone());
+        let store = asagiri_image::Store::open(&root).map_err(|e| enrich_rofs(e, Some(&root)))?;
+        // A hung open(2)/read(2) on an external volume blocks this worker until
+        // `wait_bounded` times out (#1369), and a filesystem-returned ETIMEDOUT
+        // routes to the same timed-out recovery page; other immediate errors
+        // (such as permission denial) stay non-fatal warnings like `Store::check`.
+        if let Err(e) = probe_store_index(&root) {
+            if e.kind() == io::ErrorKind::TimedOut {
+                return Err(e);
+            }
+            diag::warn!(
+                "image store index probe failed",
+                folder = root.display(),
+                error = enrich_rofs(e, Some(&root))
+            );
+        }
+        Ok((root, store))
+    })?;
+    // With the native builder switched on, the store's checks are on from
+    // the start, and what a crash, a kill or a full disk left half-written
+    // goes before anything can use it (`Store::check` says exactly what it
+    // deletes). Switched off, start-up is what it was before the builder.
+    if nativebuild::enabled(None) {
+        store.use_native_checks();
+        let checked = Instant::now();
+        match store.check() {
+            Ok(repairs) => diag::info!("image store checked", ms = checked.elapsed().as_millis(), repairs = repairs.len()),
+            Err(e) => diag::warn!("image store not checked", error = e),
+        }
+    }
+    Ok((root, store))
+}
+
+/// Runs `wait` on a dedicated thread and returns `io::ErrorKind::TimedOut` if
+/// `timeout` elapses before it finishes, or `io::ErrorKind::Other` if the
+/// worker panics (#1369).
+pub(super) fn wait_bounded<T: Send + 'static>(timeout: Duration, wait: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("asagiri-startup".into()).spawn(move || {
+        let _ = tx.send(wait());
+    })?;
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(io::Error::new(io::ErrorKind::TimedOut, format!("no answer in {} s", timeout.as_secs())))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(io::Error::other("image store startup probe failed"))
+        }
+    }
+}
+
+/// The data folder chosen in Settings → Storage isn't there (its drive
+/// isn't connected), or did not answer within [`STORE_OPEN_TIMEOUT`]
+/// (`timed_out`): no empty store is made in its place, and the daemon
+/// stays up rather than exiting (launchd and systemd would only start it
+/// again and again), answering what Settings → Storage needs to say so
+/// and offer Retry or Reset to default (storage::serve_unavailable,
+/// storage::serve_timed_out).
+fn unavailable(
+    listener: UnixListener,
+    socket: PathBuf,
+    set: libc::sigset_t,
+    missing: PathBuf,
+    timed_out: bool,
+    #[cfg(target_os = "linux")] gate: Option<std::sync::Arc<access::Gate>>,
+) -> io::Result<()> {
+    diag::warn!("waiting for storage drive", folder = missing.display());
+    let (cancel, cancelled) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("asagiri-signals".into()).spawn(move || {
+        let mut sig = 0;
+        // SAFETY: the set contains signals blocked before the listener started.
+        unsafe { libc::sigwait(&set, &mut sig) };
+        let _ = std::fs::remove_file(socket);
+        let _ = cancel.send(());
+        std::process::exit(0);
+    })?;
+    let serve = move |conn: UnixStream| if timed_out { storage::serve_timed_out(conn, &missing) } else { storage::serve_unavailable(conn, &missing) };
+    serve_listener(listener, serve, #[cfg(target_os = "linux")] gate, #[cfg(target_os = "linux")] None, cancelled, host_open_conns().clone());
+    Ok(())
 }
 
 /// When the app this daemon runs from is deleted (appwatch.rs): docker
@@ -1095,6 +1324,34 @@ mod tests {
         let docker = group_id(std::ffi::OsStr::new("docker")).unwrap();
         assert_eq!((meta.uid(), meta.gid(), meta.mode() & 0o777), (0, docker.unwrap_or(0), 0o660));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The bounded start-up wait passes a quick answer through, preserves its
+    /// error, distinguishes a worker panic from a timeout, and gives up on a
+    /// call stuck in the kernel (#1369). Also verifies `probe_store_index` is
+    /// strictly non-mutating even when `images.json` is missing or corrupt.
+    #[test]
+    fn wait_bounded_gives_up_on_a_stuck_call() {
+        assert_eq!(wait_bounded(Duration::from_secs(5), || Ok(7)).unwrap(), 7);
+        let failed: io::Result<()> = wait_bounded(Duration::from_secs(5), || Err(io::Error::other("nope")));
+        assert_eq!(failed.unwrap_err().to_string(), "nope");
+        let stuck = wait_bounded(Duration::from_millis(10), || {
+            std::thread::sleep(Duration::from_millis(100));
+            Ok(())
+        });
+        assert_eq!(stuck.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let panicked: io::Result<()> = wait_bounded(Duration::from_secs(5), || panic!("boom"));
+        assert_eq!(panicked.unwrap_err().kind(), io::ErrorKind::Other);
+
+        let dir = std::env::temp_dir().join(format!("asagiri-probe-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(probe_store_index(&dir).is_ok(), "missing images.json is fine");
+        let idx = dir.join("images.json");
+        std::fs::write(&idx, b"{not valid json").unwrap();
+        assert!(probe_store_index(&dir).is_ok(), "corrupt images.json must not fail or be rewritten by probe");
+        assert_eq!(std::fs::read(&idx).unwrap(), b"{not valid json");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1552,5 +1809,19 @@ mod connection_limit_tests {
         for value in ["", "0", "4097", "-1", "+1", " 256", "256 ", "unlimited", "184467440737095516160"] {
             assert_eq!(connection_limit(Some(value)).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
         }
+    }
+}
+
+#[cfg(test)]
+mod containerd_api_tests {
+    use super::containerd_api_setting;
+
+    #[test]
+    fn containerd_api_is_off_unless_switched_on() {
+        assert!(!containerd_api_setting(None));
+        for value in ["", "0", "false", "no", "off", "2", "true", "yes", "on", " 1", "1 "] {
+            assert!(!containerd_api_setting(Some(std::ffi::OsStr::new(value))), "{value:?}");
+        }
+        assert!(containerd_api_setting(Some(std::ffi::OsStr::new("1"))));
     }
 }

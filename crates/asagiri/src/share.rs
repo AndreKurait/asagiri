@@ -1114,13 +1114,16 @@ fn port_or_addr(arg: &str) -> Option<Target> {
 
 /// The first published TCP port of a container, as Docker's inspect JSON
 /// describes it; lowest container port first.
-fn published_port(inspect: &Value) -> Option<String> {
+fn published_port(inspect: &Value, want: Option<u16>) -> Option<String> {
     let ports = inspect["NetworkSettings"]["Ports"].as_object()?;
     let mut found: Vec<(u16, String)> = Vec::new();
     for (key, bindings) in ports {
         let Some(cport) = key.strip_suffix("/tcp").and_then(|p| p.parse::<u16>().ok()) else { continue };
         for b in bindings.as_array().into_iter().flatten() {
             let Some(hport) = b["HostPort"].as_str().filter(|p| !p.is_empty()) else { continue };
+            if want.is_some_and(|w| hport.parse::<u16>().ok() != Some(w)) {
+                continue;
+            }
             let host = match b["HostIp"].as_str().unwrap_or("") {
                 "" | "0.0.0.0" | "::" => "localhost".to_owned(),
                 ip if ip.contains(':') => format!("[{ip}]"),
@@ -1144,15 +1147,16 @@ pub fn resolve(arg: &str) -> io::Result<Target> {
 /// [`resolve`] with the container lookup supplied: `inspect` answers the
 /// engine's `GET /containers/{name}/json`, `Ok(None)` when there is no such
 /// container. The windows (Mac and Windows) look containers up through
-/// their own clients.
+/// their own clients. A container is shared on `port`, one of the host ports
+/// it publishes (the Share picker's choice), or its first when None.
 #[cfg_attr(not(unix), allow(dead_code))]
 #[cfg_attr(target_os = "linux", cfg(feature = "window"))]
-pub fn resolve_via(arg: &str, inspect: impl FnOnce(&str) -> io::Result<Option<Value>>) -> io::Result<Target> {
+pub fn resolve_port_via(arg: &str, port: Option<u16>, inspect: impl FnOnce(&str) -> io::Result<Option<Value>>) -> io::Result<Target> {
     if let Some(t) = port_or_addr(arg) {
         return Ok(t);
     }
     match inspect(arg)? {
-        Some(c) => container_from(arg, &c),
+        Some(c) => container_from(arg, &c, port),
         None => Err(io::Error::other(format!("no port or container named `{arg}`"))),
     }
 }
@@ -1169,24 +1173,25 @@ fn container_target(arg: &str) -> io::Result<Target> {
     if !r.ok() {
         return Err(io::Error::other(r.error()));
     }
-    container_from(arg, &r.json())
+    container_from(arg, &r.json(), None)
 }
 
 /// A running container's published port as a target, from its inspect JSON.
 #[cfg_attr(not(unix), allow(dead_code))]
-fn container_from(arg: &str, c: &Value) -> io::Result<Target> {
+fn container_from(arg: &str, c: &Value, port: Option<u16>) -> io::Result<Target> {
     let name = c["Name"].as_str().unwrap_or(arg).trim_start_matches('/').to_owned();
     if c["State"]["Running"].as_bool() != Some(true) {
         return Err(io::Error::other(format!("container `{name}` isn't running; start it with `asagiri start {name}`")));
     }
-    let addr = published_port(c).ok_or_else(|| {
-        io::Error::other(format!("container `{name}` publishes no ports; run it with -p (for example `asagiri run -p 8080:80 …`) or share a port number"))
+    let addr = published_port(c, port).ok_or_else(|| match port {
+        Some(p) if published_port(c, None).is_some() => io::Error::other(format!("container `{name}` doesn't publish port {p}")),
+        _ => io::Error::other(format!("container `{name}` publishes no ports; run it with -p (for example `asagiri run -p 8080:80 …`) or share a port number")),
     })?;
     Ok(Target { display: format!("{name} ({addr})"), label: name, addr })
 }
 
 /// `asagiri share` on Windows has no client of the engine; Asagiri's window there
-/// looks containers up through [`resolve_via`].
+/// looks containers up through [`resolve_port_via`].
 #[cfg(windows)]
 fn container_target(arg: &str) -> io::Result<Target> {
     Err(io::Error::other(format!("`{arg}` isn't a port; container names are not supported by `asagiri share` on Windows yet")))
@@ -1665,7 +1670,7 @@ struct Lanes {
 /// One connection's queue of `Chunk` frames, written by its own thread.
 struct Lane {
     tx: mpsc::SyncSender<Vec<u8>>,
-    queued: AtomicUsize,
+    queued: Arc<AtomicUsize>,
 }
 
 /// Frames a lane's queue holds before a sender waits.
@@ -1689,10 +1694,41 @@ impl Lanes {
         (0..list.len()).map(|i| &list[(start + i) % list.len()]).min_by_key(|l| l.queued.load(Ordering::Relaxed)).cloned()
     }
 
+    /// Starts a writer thread for a lane and registers it unless `end()` has
+    /// already run. The writer thread holds only `queued` (never `Arc<Lane>`,
+    /// which owns `tx`), so `end()` drops the sole sender and lets every writer
+    /// thread and its captured socket exit immediately instead of leaking.
+    fn add(&self, write: impl Fn(&[u8]) -> io::Result<()> + Send + 'static, on_error: impl Fn() + Send + 'static) {
+        if self.over.load(Ordering::Acquire) {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(LANE_QUEUE);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let lane = Arc::new(Lane { tx, queued: queued.clone() });
+        let spawned = std::thread::Builder::new().name("share-lane-out".into()).spawn(move || {
+            while let Ok(f) = rx.recv() {
+                let r = write(&f);
+                queued.fetch_sub(f.len(), Ordering::Relaxed);
+                if r.is_err() {
+                    on_error();
+                    break;
+                }
+            }
+        });
+        if spawned.is_ok() {
+            let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.over.load(Ordering::Acquire) {
+                list.push(lane);
+            }
+        }
+    }
+
     fn end(&self) {
+        let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut socks = self.socks.lock().unwrap_or_else(PoisonError::into_inner);
         self.over.store(true, Ordering::Release);
-        self.list.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        for s in self.socks.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+        list.clear();
+        for s in socks.drain(..) {
             let _ = s.shutdown(Shutdown::Both);
         }
     }
@@ -2109,22 +2145,12 @@ impl Session {
 
     /// Starts a writer thread for a lane that writes with `write`, and adds it.
     fn add_lane(self: &Arc<Self>, write: impl Fn(&[u8]) -> io::Result<()> + Send + 'static) {
-        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(LANE_QUEUE);
-        let lane = Arc::new(Lane { tx, queued: AtomicUsize::new(0) });
-        let (sess, me) = (self.clone(), lane.clone());
-        let spawned = std::thread::Builder::new().name("share-lane-out".into()).spawn(move || {
-            while let Ok(f) = rx.recv() {
-                let r = write(&f);
-                me.queued.fetch_sub(f.len(), Ordering::Relaxed);
-                if r.is_err() {
-                    sess.lost_lane();
-                    break;
-                }
+        let sess = Arc::downgrade(self);
+        self.lanes.add(write, move || {
+            if let Some(s) = sess.upgrade() {
+                s.lost_lane();
             }
         });
-        if spawned.is_ok() && !self.lanes.over.load(Ordering::Acquire) {
-            self.lanes.list.lock().unwrap_or_else(PoisonError::into_inner).push(lane);
-        }
     }
 
     /// After a `Welcome` that allows lanes: the first connection becomes a
@@ -2146,10 +2172,13 @@ impl Session {
     fn run_lane(self: Arc<Self>, key: &str) {
         let Ok((sock, conn)) = dial(&self.srv, proto::ALPN) else { return };
         let (Ok(mut reader), Ok(keep)) = (sock.try_clone(), sock.try_clone()) else { return };
-        if self.lanes.over.load(Ordering::Acquire) {
-            return;
+        {
+            let mut socks = self.lanes.socks.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.lanes.over.load(Ordering::Acquire) {
+                return;
+            }
+            socks.push(keep);
         }
-        self.lanes.socks.lock().unwrap_or_else(PoisonError::into_inner).push(keep);
         let _ = reader.set_read_timeout(Some(IDLE));
         let conn = Arc::new((Mutex::new(conn), sock));
         let mut join = Vec::new();
@@ -3123,6 +3152,7 @@ fn read_loop(sess: &Arc<Session>, reader: &mut TcpStream, welcomed: &mut Option<
 
 const USAGE: &str = "\
 usage: asagiri share PORT | HOST:PORT | CONTAINER [NAME | --name NAME] [--auth USER:PASS|PASSCODE] [--no-reserve] [--json]
+       asagiri share CONTAINER | PORT --FLAG [OPTIONS] [--json]   share on a way a plugin adds
        asagiri share reserve NAME     ask to keep NAME on your server for yourself
        asagiri share names            your reserved names, and requests waiting for review
        asagiri share release NAME     give a reserved name up, or withdraw a request
@@ -3137,30 +3167,36 @@ and your plan has a slot left, it's asked for first; --no-reserve uses it only a
 address. --auth requires HTTP Basic Auth (`USER:PASS`, or a passcode alone with
 any username) before forwarding to your service. --json prints
 each event as a line of JSON (`event`: connecting, live, request, notice,
-reconnecting or ended), for programs that run a share.";
+reconnecting or ended), for programs that run a share.
+
+A plugin that adds a way to share gives it a flag: `asagiri share web --FLAG`
+shares container web that way, and its options are flags too (`--OPTION VALUE`,
+or one of an option's choices alone). `asagiri share --help` lists the flags your
+plugins add. Plugins share containers, so a PORT must be one a running
+container publishes. Ctrl+C stops the share.";
 
 #[derive(Debug, Clone, Copy)]
-struct Paint {
+pub(crate) struct Paint {
     on: bool,
 }
 
 impl Paint {
-    fn new() -> Paint {
+    pub(crate) fn new() -> Paint {
         Paint { on: io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() }
     }
 
-    fn wrap(&self, code: &str, s: &str) -> String {
+    pub(crate) fn wrap(&self, code: &str, s: &str) -> String {
         if self.on { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_owned() }
     }
 
     /// Asagiri's dawn coral, #F2684A.
-    fn accent(&self, s: &str) -> String {
+    pub(crate) fn accent(&self, s: &str) -> String {
         self.wrap("38;2;224;180;32", s)
     }
-    fn bold(&self, s: &str) -> String {
+    pub(crate) fn bold(&self, s: &str) -> String {
         self.wrap("1", s)
     }
-    fn dim(&self, s: &str) -> String {
+    pub(crate) fn dim(&self, s: &str) -> String {
         self.wrap("2", s)
     }
     fn status(&self, code: u16) -> String {
@@ -3830,8 +3866,12 @@ mod tests {
             "53/udp": [{"HostIp": "", "HostPort": "5353"}],
             "9000/tcp": null,
         }}});
-        assert_eq!(published_port(&inspect).as_deref(), Some("localhost:8080"));
-        assert_eq!(published_port(&json!({"NetworkSettings": {"Ports": {"80/tcp": null}}})), None);
+        assert_eq!(published_port(&inspect, None).as_deref(), Some("localhost:8080"));
+        // The Share picker's port: the one asked for, or none.
+        assert_eq!(published_port(&inspect, Some(8443)).as_deref(), Some("127.0.0.1:8443"));
+        assert_eq!(published_port(&inspect, Some(5353)), None, "udp isn't shared");
+        assert_eq!(published_port(&inspect, Some(9999)), None);
+        assert_eq!(published_port(&json!({"NetworkSettings": {"Ports": {"80/tcp": null}}}), None), None);
     }
 
     #[test]
@@ -4604,5 +4644,61 @@ mod tests {
         edge.send_msg(Msg::Close { stream: 3 });
         let (r3, _) = edge.read_stream_to_end(3);
         assert!(std::str::from_utf8(&r3).unwrap().starts_with("HTTP/1.1 200 OK"));
+    }
+
+    #[test]
+    fn share_lanes_end_drops_senders_exits_writer_threads_and_releases_resources() {
+        struct DropGuard(Arc<AtomicUsize>);
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        let lanes = Lanes::default();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let writes = Arc::new(AtomicUsize::new(0));
+
+        // 16 lanes (matching a live multi-lane share session): each closure owns a
+        // DropGuard just like a live lane owns its Arc<(Mutex<ClientConnection>, TcpStream)>.
+        for _ in 0..16 {
+            let guard = DropGuard(dropped.clone());
+            let w = writes.clone();
+            lanes.add(
+                move |_bytes| {
+                    let _keep = &guard;
+                    w.fetch_add(1, Ordering::AcqRel);
+                    Ok(())
+                },
+                || {},
+            );
+        }
+        for _ in 0..16 {
+            assert!(lanes.pick().unwrap().send(b"hello".to_vec()));
+        }
+
+        lanes.end();
+
+        // Every share-lane-out thread must exit promptly once Lanes::end() clears the
+        // list and drops the sole SyncSenders; previously `Arc<Lane>` inside the
+        // thread kept `tx` alive forever, leaking 16 threads + 16 sockets per reconnect
+        // until the GUI hit macOS's 256-fd limit (os error 24).
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while dropped.load(Ordering::Acquire) < 16 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(dropped.load(Ordering::Acquire), 16, "all 16 lane writers must exit and drop their resources");
+        assert!(writes.load(Ordering::Acquire) >= 1);
+
+        // Adding a lane after end() must also drop its closure immediately without spawning/leaking.
+        let late_guard = DropGuard(dropped.clone());
+        lanes.add(
+            move |_| {
+                let _keep = &late_guard;
+                Ok(())
+            },
+            || {},
+        );
+        assert_eq!(dropped.load(Ordering::Acquire), 17, "late add after end() must drop immediately");
     }
 }

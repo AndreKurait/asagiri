@@ -4,7 +4,7 @@ What Asagiri supports today, through the `asagiri` Docker context.
 
 ## Platforms
 
-Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, through WSL 2), and Linux (.deb and .rpm, tested on Ubuntu and Fedora). 
+Apple silicon and Intel Macs (macOS 12.3+), Windows 10 and 11 (x86-64 and Arm, through WSL 2), and Linux (.deb and .rpm, tested on Ubuntu and Fedora).
 ## What works
 
 On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` scans a local image using the desktop scanner and its vulnerability database. Use `--json` for a machine-readable report or `--history` to read saved scans for that image without refreshing the database. A completed scan exits successfully even when it finds vulnerabilities. Missing images, invalid arguments, and scanner failures return an error. Progress and errors go to standard error.
@@ -95,6 +95,13 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
 - **Registry configuration** — `asagiri config` saves validated private-registry
   exceptions, mirrors and per-pull/push transfer limits. See
   [Registry configuration](registry-configuration.md).
+- **Proxy**: Settings → Network and `asagiri proxy` (`status`, `set`, `system`,
+  `off`, `import PATH`, `example`) manage the daemon's `proxy.json`
+  (`~/.asagiri/proxy.json` on macOS or a user-run daemon;
+  `/var/lib/asagiri-daemon/.asagiri/proxy.json` under Linux `asagiri.service` and
+  Windows WSL). Changes apply at once without restarting `asagiri.service`, and
+  startup logs report the `proxy.json` path, active proxy settings (with
+  credentials stripped), and any validation problems.
 - **Builds**: `docker build` / `buildx build` through the
   [built-in Docker driver](buildkit.md), with direct image loading, secrets,
   caching, file exports and cancellation. The existing docker-container
@@ -132,7 +139,12 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
 - **Compose**: `up` (including `--build` and `--wait`), `down`, `ps`, `logs`,
   `exec`, `build:`, healthchecks, `depends_on` conditions
   (`service_healthy`, `service_completed_successfully`), `platform:`,
-  multiple networks, events
+  multiple networks, events; a project's **Variables** tab (turned on
+  there, off by default) defines `KEY=VALUE` pairs that Asagiri hands to every
+  `docker compose` run of that project, so `${NAME}` in the file resolves to
+  them. They take precedence over the folder's `.env` and `--env-file`, are
+  kept with the opened-file list in Asagiri's state folder in plain text, and
+  are cleared when the project is removed or forgotten
 - **USB devices (beta)**: the USB tab hands a device (a serial adapter, a
   Zigbee stick, a development board) to your containers on Mac, Windows and
   Linux, and shows where it is inside Linux with the `--device` line to
@@ -182,7 +194,9 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   container, ready in ~20 s, as the `asagiri` kubectl context
 - **Linux machines**: `asagiri machine create dev --distro ubuntu` and
   `asagiri machine shell dev` — your user, sudo, and `/Users` at the same path;
-  `docker container prune` and `docker system prune` leave a stopped machine
+  with `--image`, an image user that already has your uid and a home of its
+  own outside `/Users` keeps its name and home (a machine brought over from
+  OrbStack); `docker container prune` and `docker system prune` leave a stopped machine
   alone (`asagiri machine delete` removes it)
 - **The app**: `cargo xtask app` builds `Asagiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `asagiri setup` (docker context,
@@ -313,8 +327,9 @@ To trust a private certificate authority for your share server only, set `ASAGIR
 
 - **Multi-platform image loading is not supported.** Build and load each
   platform separately with `--platform`. Multi-platform file exports require
-  a docker-container builder. An OCI-only archive cannot be read by Asagiri's
-  `docker load`; see [platforms and image loading](buildkit.md#platforms-and-image-loading).
+  a docker-container builder. Asagiri's `docker load` reads OCI image-layout
+  archives (`docker load -i image.tar`); see
+  [platforms and image loading](buildkit.md#platforms-and-image-loading).
 
 - **A build's `not found` error can require a network check.** The managed
   builder tries Asagiri's local image mirror before the registry. A mirror
@@ -337,6 +352,17 @@ To trust a private certificate authority for your share server only, set `ASAGIR
   (`asagiri build https://…/project.git`) or whose Dockerfile has
   `ADD <git address>` goes to BuildKit for now, with a line saying why.
   Everything else is built by Forge as before.
+
+- **Mac: ICMP (`ping`) from containers to external hosts can receive no
+  replies.** Asagiri's macOS VM uses Apple's `VZNATNetworkDeviceAttachment`
+  (`vmnet` shared NAT). When shared NAT is turned off, the VM has no `eth0`
+  NIC, so outbound TCP and DNS are relayed through the Mac host over vsock
+  while ICMP has no external relay or NAT path. When a VPN tunnel or network
+  extension is active, Asagiri relays routed TCP destinations and DNS over vsock
+  while ICMP still goes out `eth0` instead of the tunnel. On some macOS 15+
+  configurations, `InternetSharing` also drops guest ICMP echo packets even
+  when TCP and DNS work. Use TCP or HTTP probes for reachability checks inside
+  macOS containers for now (Kiri #1413).
 
 - **Linux: a stale user fontconfig cache (`~/.cache/fontconfig`) can stall
   WebKit2GTK on first window launch.** On some Ubuntu-based desktops, stale

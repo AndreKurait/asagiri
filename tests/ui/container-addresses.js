@@ -54,7 +54,7 @@ t("a range over Wi-Fi is amber", () => {
   if (!hint().textContent.includes("Overlaps Wi-Fi (en0), 192.168.1.0/24")) throw new Error(hint().textContent);
 });
 t("a range Asagiri can't use is red and blocks Save", () => {
-  for (const bad of ["10.200.0.0", "10.200.0.0/25", "10.0.0.0/7", "300.1.0.0/16", "nonsense"]) {
+  for (const bad of ["10.200.0.0", "10.200.0.0/25", "10.0.0.0/7", "300.1.0.0/16", "010.200.0.0/16", "10.200.0.0/08", "nonsense"]) {
     put(bad);
     eq(hint().className, "pool-hint err", bad);
     if (!hint().textContent.includes("Write it like 10.200.0.0/16 (from /8 to /24)")) throw new Error(bad + ": " + hint().textContent);
@@ -76,6 +76,25 @@ t("Back to the default puts it back", () => {
   eq(ui.pxDraft.pool, "172.16.0.0/12", "draft");
   eq(hint().className, "pool-hint warn", "class");
   if (hint().querySelector("[data-poolreset]")) throw new Error("reset link still there");
+});
+t("host IP in the same range normalizes for notes and Reset link", () => {
+  put("172.16.0.1/12");
+  eq(hint().className, "pool-hint warn", "class");
+  if (/keep their addresses/.test(hint().textContent)) throw new Error("false existing-networks note: " + hint().textContent);
+  if (hint().querySelector("[data-poolreset]")) throw new Error("false reset link on normalized default");
+});
+t("late proxy refresh preserves an edited pool and proxy-only Save omits pool", () => {
+  put("10.200.0.0/16");
+  asagiri.on(proxyEvent());
+  eq(field().value, "10.200.0.0/16", "dirty pool kept after refresh");
+  // Saving after a clean proxy event without touching pool omits `pool` so CLI changes aren't overwritten.
+  ui.pxPoolDirty = false;
+  asagiri.on(proxyEvent());
+  sent.length = 0;
+  save().click();
+  const m = sent.find((x) => x.type === "setproxy");
+  if (!m || "pool" in m.value) throw new Error("proxy-only save sent pool: " + JSON.stringify(m));
+  ui.pxSaving = false;
 });
 t("Save sends the pool with the proxy settings", () => {
   put("10.200.0.0/16");

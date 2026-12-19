@@ -44,6 +44,17 @@ pub(super) fn close_inherited(keep: Option<RawFd>) -> io::Result<()> {
     }
 }
 
+/// As [`close_inherited`] with several descriptors to keep (a container
+/// child's setup reply plus its report and hold pipes): every other
+/// descriptor from 3 up is closed, one by one where the kernel has no
+/// close_range, so none stays open into the container.
+pub(super) fn close_inherited_except(keep: &[RawFd]) -> io::Result<()> {
+    for (first, last) in super::sys::close_ranges(keep) {
+        close_range(first, last)?;
+    }
+    Ok(())
+}
+
 fn close_range(first: u32, last: u32) -> io::Result<()> {
     // SAFETY: this runs only in the cloned child's private descriptor table.
     if unsafe { libc::syscall(libc::SYS_close_range, first, last, 0) } == 0 {
@@ -159,6 +170,32 @@ pub fn run(exe: &CStr, argv: *const *const libc::c_char, envp: *const *const lib
             }
             if let Some(code) = reap(child) {
                 libc::_exit(code);
+            }
+        }
+    }
+}
+
+/// A CRI pod's holder (`run_flags::PAUSE`), what the `pause` image does:
+/// sleeps holding the pod's namespaces, reaps what is re-parented to it
+/// (it is PID 1 when the pod shares its PID namespace), and exits on
+/// SIGINT or SIGTERM. Every signal is blocked and taken here, so none can
+/// end it some other way except SIGKILL.
+pub fn pause() -> ! {
+    // SAFETY: signal-mask calls on local sets and non-blocking waitpid, in
+    // the single-threaded child; it only sleeps or exits.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::sigprocmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
+        loop {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            match libc::sigwaitinfo(&all, &mut info) {
+                libc::SIGINT | libc::SIGTERM => libc::_exit(0),
+                libc::SIGCHLD => {
+                    let mut status = 0;
+                    while libc::waitpid(-1, &mut status, libc::WNOHANG) > 0 {}
+                }
+                _ => {}
             }
         }
     }

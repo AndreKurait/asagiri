@@ -91,8 +91,8 @@ enum Cmd {
     /// Run an image detached with its own command.
     /// An image, and the environment the Run popover asked for.
     Run(String, Vec<String>),
-    /// `start`, `stop`, `restart`, `pause`, `unpause` or `remove`.
-    Container { action: String, id: String },
+    /// `start`, `stop`, `restart`, `pause`, `unpause`, `remove`, or `rename` to `name`.
+    Container { action: String, id: String, name: String },
     RemoveVolume(String),
     RemoveNetwork(String),
     /// Settings → About: the engine's details.
@@ -115,7 +115,7 @@ impl Cmd {
             Cmd::Pull(name) => ("pull", name.clone()),
             Cmd::RemoveImage(name, _) => ("rmi", name.clone()),
             Cmd::Run(name, _) => ("run", name.clone()),
-            Cmd::Container { action, id } => (action.as_str(), id.chars().take(12).collect()),
+            Cmd::Container { action, id, .. } => (action.as_str(), id.chars().take(12).collect()),
             Cmd::RemoveVolume(name) => ("rmvol", name.clone()),
             Cmd::RemoveNetwork(id) => ("rmnet", id.chars().take(12).collect()),
             Cmd::Ports { id, .. } => ("ports", id.chars().take(12).collect()),
@@ -274,6 +274,7 @@ fn spawn_op(f: impl FnOnce() + Send + 'static) {
 /// changed, so the page never polls.
 fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
     watch(tx.clone());
+    watch_plugins();
     let mut connected = false;
     // A command that came while a burst of refreshes was being gathered: it's next.
     let mut next = None;
@@ -373,10 +374,11 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                     let _ = tx.send(Cmd::Refresh);
                 });
             }
-            Ok(Cmd::Container { action, id }) => {
+            Ok(Cmd::Container { action, id, name }) => {
                 let (method, path) = match action.as_str() {
                     "remove" => ("DELETE", format!("/containers/{id}?force=1&v=1")),
                     a @ ("start" | "stop" | "restart" | "pause" | "unpause") => ("POST", format!("/containers/{id}/{a}")),
+                    "rename" => ("POST", format!("/containers/{id}/rename?name={}", path_escape(&name))),
                     _ => continue,
                 };
                 spawn_op(move || {
@@ -467,6 +469,225 @@ fn watch(tx: Sender<Cmd>) {
             let _ = client::events(|ev| !event_changes_state(&ev) || tx.send(Cmd::Refresh).is_ok());
         }
         std::thread::sleep(Duration::from_secs(1));
+    });
+}
+
+/// Streams `/asagiri/plugins/events` from the engine and forwards every plugin
+/// event (`plugins`, `plugin-notice`, `plugin-refresh`) straight to the page.
+fn watch_plugins() {
+    let _ = std::thread::Builder::new().name("asagiri-ui-plugins".into()).spawn(move || loop {
+        if client::alive() {
+            let _ = client::stream_json_lines("/asagiri/plugins/events", |ev| {
+                emit(ev.to_string());
+                true
+            });
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    });
+}
+
+fn handle_plugin_cmd(action: String, id: String, value: serde_json::Value) {
+    if action == "pick" {
+        window::pick_folder(&tr("Choose a plugin folder"), |path| {
+            if let Some(p) = path {
+                let p_str = p.to_string_lossy().into_owned();
+                std::thread::spawn(move || {
+                    let body = serde_json::json!({ "path": p_str });
+                    let ev = match client::request("POST", "/asagiri/plugins/prompt", Some(&body)) {
+                        Ok(r) if r.ok() => {
+                            let v = r.json();
+                            serde_json::json!({ "type": "plugin-prompt", "plugin": v["plugin"], "path": p_str })
+                        }
+                        Ok(r) => serde_json::json!({ "type": "plugin-prompt", "error": r.error() }),
+                        Err(e) => serde_json::json!({ "type": "plugin-prompt", "error": e.to_string() }),
+                    };
+                    emit(ev.to_string());
+                });
+            }
+        });
+        return;
+    }
+    std::thread::spawn(move || match action.as_str() {
+        "list" => {
+            if let Ok(r) = client::request("GET", "/asagiri/plugins", None) {
+                if r.ok() {
+                    let v = r.json();
+                    emit(serde_json::json!({ "type": "plugins", "plugins": v["plugins"] }).to_string());
+                }
+            }
+        }
+        "job" => {
+            let req = value["req"].as_str().unwrap_or("").to_owned();
+            if !crate::plugins::manifest::valid_id(&id) {
+                emit(serde_json::json!({ "type": "plugin-result", "req": req, "ok": false, "error": "invalid plugin id" }).to_string());
+                return;
+            }
+            let ev = match client::request("POST", &format!("/asagiri/plugins/{id}/job"), Some(&value)) {
+                Ok(r) if r.ok() => {
+                    let v = r.json();
+                    if let Some(err) = v.get("error").and_then(serde_json::Value::as_str) {
+                        serde_json::json!({ "type": "plugin-result", "req": req, "ok": false, "error": err })
+                    } else {
+                        serde_json::json!({ "type": "plugin-result", "req": req, "ok": true, "result": v["result"] })
+                    }
+                }
+                Ok(r) => serde_json::json!({ "type": "plugin-result", "req": req, "ok": false, "error": r.error() }),
+                Err(e) => serde_json::json!({ "type": "plugin-result", "req": req, "ok": false, "error": e.to_string() }),
+            };
+            emit(ev.to_string());
+        }
+        "on" | "off" => {
+            if crate::plugins::manifest::valid_id(&id) {
+                let _ = client::request("POST", &format!("/asagiri/plugins/{id}/{action}"), None);
+            }
+        }
+        "remove" => {
+            if crate::plugins::manifest::valid_id(&id) {
+                let _ = client::request("DELETE", &format!("/asagiri/plugins/{id}"), None);
+            }
+        }
+        "set" => {
+            if !crate::plugins::manifest::valid_id(&id) {
+                emit(serde_json::json!({ "type": "plugin-settings-error", "id": id, "errors": {} }).to_string());
+                return;
+            }
+            // The window waits for one of the two answers before it lets
+            // go of what was typed, so every outcome sends one.
+            match client::request("PUT", &format!("/asagiri/plugins/{id}/settings"), Some(&value)) {
+                Ok(r) if r.ok() => emit(serde_json::json!({ "type": "plugin-settings-saved", "id": id }).to_string()),
+                Ok(r) => {
+                    let v = r.json();
+                    if let Some(errs) = v.get("errors").filter(|e| e.is_object()) {
+                        emit(serde_json::json!({ "type": "plugin-settings-error", "id": id, "errors": errs }).to_string());
+                    } else {
+                        emit(serde_json::json!({ "type": "plugin-settings-error", "id": id, "errors": {} }).to_string());
+                        emit(toast("error", &r.error()));
+                    }
+                }
+                Err(e) => {
+                    emit(serde_json::json!({ "type": "plugin-settings-error", "id": id, "errors": {} }).to_string());
+                    emit(toast("error", &e.to_string()));
+                }
+            }
+        }
+        "prompt" => {
+            let req = value["req"].as_str().unwrap_or("").to_owned();
+            let path = value["path"].as_str().unwrap_or("").to_owned();
+            let dir_id = if path.is_empty() {
+                value["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(&id).to_owned()
+            } else {
+                String::new()
+            };
+            if path.is_empty() && !crate::plugins::manifest::valid_id(&dir_id) {
+                emit(serde_json::json!({ "type": "plugin-prompt", "req": req, "error": "invalid plugin id" }).to_string());
+                return;
+            }
+            let mut body = value.clone();
+            if path.is_empty() {
+                body["id"] = serde_json::json!(dir_id);
+            }
+            let ev = match client::request("POST", "/asagiri/plugins/prompt", Some(&body)) {
+                Ok(r) if r.ok() => serde_json::json!({ "type": "plugin-prompt", "req": req, "plugin": r.json()["plugin"], "path": path, "id": dir_id }),
+                Ok(r) => serde_json::json!({ "type": "plugin-prompt", "req": req, "error": r.error() }),
+                Err(e) => serde_json::json!({ "type": "plugin-prompt", "req": req, "error": e.to_string() }),
+            };
+            emit(ev.to_string());
+        }
+        "install" => {
+            let mut body = value;
+            let path = body["path"].as_str().unwrap_or("");
+            if path.is_empty() {
+                let dir_id = body["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(&id).to_owned();
+                if !crate::plugins::manifest::valid_id(&dir_id) {
+                    emit(toast("error", "invalid plugin id"));
+                    return;
+                }
+                body["id"] = serde_json::json!(dir_id);
+            }
+            match client::request("POST", "/asagiri/plugins/install", Some(&body)) {
+                Ok(r) if r.ok() => {}
+                Ok(r) => emit(toast("error", &r.error())),
+                Err(e) => emit(toast("error", &e.to_string())),
+            }
+        }
+        "open" => {
+            let url = value["url"].as_str().unwrap_or("");
+            if !url.is_empty() && crate::plugins::is_safe_url(url) {
+                if let Ok(r) = client::request("GET", "/asagiri/plugins", None) {
+                    if r.ok() {
+                        let allowed = r.json()["plugins"].as_array().is_some_and(|arr| {
+                            arr.iter().any(|p| {
+                                p["id"] == id
+                                    && crate::plugins::manifest::url_host(url).is_some_and(|h| {
+                                        // The page a setting says its value comes from: that exact
+                                        // address, on a public host. A plugin that is switched off
+                                        // still needs its key made, so this one doesn't ask for `on`.
+                                        setting_link(p, url, &h)
+                                            || (p["on"] == true
+                                                && (p["sites"].as_array().is_some_and(|s| s.iter().any(|x| x == &h))
+                                                    || p["homepage"].as_str().and_then(crate::plugins::manifest::url_host).is_some_and(|home| home == h)
+                                                    || plugin_share_host(p, &id, &h)))
+                                    })
+                            })
+                        });
+                        if allowed {
+                            open(url);
+                        }
+                    }
+                }
+            }
+        }
+        "activity" => {
+            let mut qs: Vec<String> = Vec::new();
+            if !id.is_empty() {
+                if !crate::plugins::manifest::valid_id(&id) {
+                    return;
+                }
+                qs.push(format!("id={id}"));
+            }
+            let filter = value.get("filter").and_then(serde_json::Value::as_str).filter(|s| matches!(*s, "all" | "http" | "problems"));
+            if let Some(f) = filter {
+                qs.push(format!("filter={f}"));
+            }
+            let offset = value.get("offset").and_then(serde_json::Value::as_u64).map(|n| n as usize);
+            if let Some(o) = offset {
+                qs.push(format!("offset={o}"));
+            }
+            let limit = value.get("limit").and_then(serde_json::Value::as_u64).map(|n| n as usize);
+            if let Some(l) = limit {
+                qs.push(format!("limit={l}"));
+            }
+            // Echoed back, so the window can tell which of its requests a reply answers.
+            let seq = value.get("seq").and_then(serde_json::Value::as_u64);
+            let path = if qs.is_empty() {
+                "/asagiri/plugins/activity".to_owned()
+            } else {
+                format!("/asagiri/plugins/activity?{}", qs.join("&"))
+            };
+            if let Ok(r) = client::request("GET", &path, None) {
+                if r.ok() {
+                    let j = r.json();
+                    emit(serde_json::json!({
+                        "type": "plugin-activity",
+                        "id": id,
+                        "filter": filter.unwrap_or("all"),
+                        "offset": j["offset"].as_u64().unwrap_or(0),
+                        "total": j["total"].as_u64(),
+                        "seq": seq,
+                        "counts": j["counts"],
+                        "lines": j["lines"],
+                    }).to_string());
+                }
+            }
+        }
+        "catalog" => {
+            if let Ok(r) = client::request("GET", "/asagiri/plugins/catalog", None) {
+                if r.ok() {
+                    emit(serde_json::json!({ "type": "plugin-catalog", "plugins": r.json()["plugins"] }).to_string());
+                }
+            }
+        }
+        _ => {}
     });
 }
 
@@ -591,6 +812,9 @@ pub(crate) fn prefs() -> serde_json::Value {
     if p.get("stopOnQuit").is_none() {
         p["stopOnQuit"] = false.into();
     }
+    if p.get("composeVars").is_none() {
+        p["composeVars"] = false.into();
+    }
     p
 }
 
@@ -610,19 +834,211 @@ pub(crate) fn xdg_config_dir(xdg: Option<&std::path::Path>, home: Option<&std::p
     home.filter(|p| !p.as_os_str().is_empty()).map(|h| h.join(".config"))
 }
 
+/// The XDG user data directory: `$XDG_DATA_HOME`, else `$HOME/.local/share`.
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+pub(crate) fn xdg_data_dir(xdg: Option<&std::path::Path>, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if let Some(dir) = xdg.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir.to_path_buf());
+    }
+    home.filter(|p| !p.as_os_str().is_empty()).map(|h| h.join(".local/share"))
+}
+
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+const APPIMAGE_DESKTOP_MARKER: &str = "X-Asagiri-AppImage=true";
+
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+const APPIMAGE_HICOLOR_ICONS: &[&str] = &[
+    "16x16/apps/asagiri.png",
+    "32x32/apps/asagiri.png",
+    "64x64/apps/asagiri.png",
+    "128x128/apps/asagiri.png",
+    "256x256/apps/asagiri.png",
+    "512x512/apps/asagiri.png",
+    "scalable/apps/asagiri.svg",
+];
+
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+fn linux_appimage_desktop(exec: &str, icon: &str) -> String {
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Asagiri\n\
+         GenericName=Containers\n\
+         Comment=Run and share containers\n\
+         Exec={exec}\n\
+         Icon={icon}\n\
+         Terminal=false\n\
+         Categories=Development;\n\
+         Keywords=docker;containers;kubernetes;\n\
+         StartupWMClass=asagiri\n\
+         {APPIMAGE_DESKTOP_MARKER}\n"
+    )
+}
+
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+fn write_if_changed(dst: &std::path::Path, bytes: &[u8]) -> io::Result<bool> {
+    use std::io::Write;
+
+    if std::fs::read(dst).ok().as_deref() == Some(bytes) {
+        return Ok(false);
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("asagiri");
+    let part = dst.with_file_name(format!(".{name}.part.{}", std::process::id()));
+    let _ = std::fs::remove_file(&part);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o644);
+    }
+    let mut f = opts.open(&part)?;
+    let res = f.write_all(bytes).and_then(|()| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        }
+        std::fs::rename(&part, dst)
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    res?;
+    Ok(true)
+}
+
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+fn another_asagiri_desktop_exists(apps_dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(apps_dir) else { return false };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if name == "asagiri.desktop" || !name.ends_with(".desktop") {
+            continue;
+        }
+        if entry.metadata().is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
+            && let Ok(text) = std::fs::read_to_string(&path)
+            && text.lines().any(|l| {
+                let line = l.trim();
+                line == "StartupWMClass=asagiri" || line == "X-AppImage-Name=Asagiri"
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Ensures the user's XDG data dir has Asagiri's hicolor icons and a `asagiri.desktop`
+/// entry pointing at `appimage`, so Wayland compositors (which resolve the dock
+/// icon strictly from `asagiri.desktop`) and app menus show Asagiri's logo when no
+/// distro `asagiri` package or external AppImage integrator owns it.
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+pub(crate) fn sync_appimage_desktop_at(
+    appdir: &std::path::Path,
+    appimage: &std::path::Path,
+    data_dir: &std::path::Path,
+    system_apps_dirs: &[&std::path::Path],
+    fallback_png: &[u8],
+) -> io::Result<bool> {
+    if !appimage.is_file() {
+        return Ok(false);
+    }
+    let apps_dir = data_dir.join("applications");
+    let user_desktop = apps_dir.join("asagiri.desktop");
+    if !user_desktop.is_file() && system_apps_dirs.iter().any(|d| d.join("asagiri.desktop").is_file()) {
+        return Ok(false);
+    }
+
+    let mut changed = false;
+    let src_hicolor = appdir.join("usr/share/icons/hicolor");
+    let dst_hicolor = data_dir.join("icons/hicolor");
+    for rel in APPIMAGE_HICOLOR_ICONS {
+        let src = src_hicolor.join(rel);
+        if src.is_file() {
+            let bytes = std::fs::read(&src)?;
+            if write_if_changed(&dst_hicolor.join(rel), &bytes)? {
+                changed = true;
+            }
+        }
+    }
+    let icon_256 = dst_hicolor.join("256x256/apps/asagiri.png");
+    if !icon_256.is_file() {
+        let root_png = appdir.join("asagiri.png");
+        if root_png.is_file() {
+            let bytes = std::fs::read(&root_png)?;
+            if write_if_changed(&icon_256, &bytes)? {
+                changed = true;
+            }
+        }
+    }
+    let icon_512 = dst_hicolor.join("512x512/apps/asagiri.png");
+    if !icon_512.is_file() && !fallback_png.is_empty() && write_if_changed(&icon_512, fallback_png)? {
+        changed = true;
+    }
+
+    let can_write_desktop = if user_desktop.is_file() {
+        std::fs::read_to_string(&user_desktop)
+            .map(|text| text.lines().any(|l| l.trim() == APPIMAGE_DESKTOP_MARKER))
+            .unwrap_or(false)
+    } else {
+        !another_asagiri_desktop_exists(&apps_dir)
+    };
+    if can_write_desktop {
+        let icon_svg = dst_hicolor.join("scalable/apps/asagiri.svg");
+        let icon = [&icon_256, &icon_512, &icon_svg]
+            .into_iter()
+            .find(|p| p.is_file())
+            .and_then(|p| p.to_str())
+            .filter(|s| !s.contains(['\n', '\r']))
+            .unwrap_or("asagiri");
+        let desktop = linux_appimage_desktop(&format_desktop_exec(appimage), icon);
+        if write_if_changed(&user_desktop, desktop.as_bytes())? {
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) const AUTOSTART_DESKTOP: &str = "\
-[Desktop Entry]
-Type=Application
-Name=Asagiri
-GenericName=Containers
-Comment=Run and share containers
-Exec=asagiri ui
-Icon=asagiri
-Terminal=false
-Categories=Development;
-StartupWMClass=asagiri
-";
+pub(crate) fn linux_autostart_desktop(exec: &str) -> String {
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Asagiri\n\
+         GenericName=Containers\n\
+         Comment=Run and share containers\n\
+         Exec={exec}\n\
+         Icon=asagiri\n\
+         Terminal=false\n\
+         Categories=Development;\n\
+         StartupWMClass=asagiri\n"
+    )
+}
+
+/// Formats an executable path for a `.desktop` `Exec=` key using XDG quoting.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn format_desktop_exec(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '"' | '$' | '`' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn linux_autostart_at(config_dir: &std::path::Path) -> bool {
@@ -631,12 +1047,17 @@ pub(crate) fn linux_autostart_at(config_dir: &std::path::Path) -> bool {
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn set_linux_autostart_at(config_dir: &std::path::Path, on: bool) -> io::Result<()> {
+    set_linux_autostart_exec(config_dir, on, "asagiri ui")
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn set_linux_autostart_exec(config_dir: &std::path::Path, on: bool, exec: &str) -> io::Result<()> {
     let path = config_dir.join("autostart/asagiri.desktop");
     if on {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, AUTOSTART_DESKTOP)
+        std::fs::write(path, linux_autostart_desktop(exec))
     } else {
         match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -644,6 +1065,27 @@ pub(crate) fn set_linux_autostart_at(config_dir: &std::path::Path, on: bool) -> 
             Err(e) => Err(e),
         }
     }
+}
+
+/// `url` is, to the letter, the link one of plugin `p`'s settings declares, on a public host.
+fn setting_link(p: &serde_json::Value, url: &str, host: &str) -> bool {
+    crate::plugins::manifest::public_host(host)
+        && p["settings"].as_array().is_some_and(|s| s.iter().any(|f| f["link"].as_str().is_some_and(|l| !l.is_empty() && l == url)))
+}
+
+/// `host` is a public DNS host of one of share-capable plugin `p`'s own live
+/// shares. An address a plugin only previews is shown as text and never opened.
+fn plugin_share_host(p: &serde_json::Value, id: &str, host: &str) -> bool {
+    let adds_share = p["places"]["share"].as_array().is_some_and(|a| !a.is_empty());
+    if p["id"] != id || !adds_share || !crate::plugins::manifest::public_host(host) {
+        return false;
+    }
+    p["shares"].as_object().is_some_and(|m| {
+        m.values().any(|s| {
+            s["state"] == "live"
+                && s["url"].as_str().and_then(crate::plugins::manifest::url_host).is_some_and(|h| h == host)
+        })
+    })
 }
 
 fn quit_with(
@@ -821,7 +1263,7 @@ pub(super) fn begin_terminated_reload(
 }
 
 fn set_pref(name: &str, value: serde_json::Value) {
-    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "stopEngineOnQuit" | "updateAuto" | "updateAway" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeToTray" | "closeButton" | "startAtLogin" | "stopOnQuit") {
+    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "fontSize" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "stopEngineOnQuit" | "updateAuto" | "updateAway" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeToTray" | "closeButton" | "startAtLogin" | "stopOnQuit" | "composeVars" | "pluginsEnabled" | "vmCardCollapsed") {
         return;
     }
     let Some(path) = prefs_path() else { return };
@@ -2721,6 +3163,56 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_link_is_that_exact_address_on_a_public_host() {
+        let p = serde_json::json!({
+            "id": "cf",
+            "settings": [
+                { "key": "token", "link": "https://dash.cloudflare.com/profile/api-tokens" },
+                { "key": "lan", "link": "https://box.lan/keys" },
+                { "key": "none", "link": "" },
+                { "key": "plain" }
+            ]
+        });
+        assert!(super::setting_link(&p, "https://dash.cloudflare.com/profile/api-tokens", "dash.cloudflare.com"));
+        assert!(!super::setting_link(&p, "https://dash.cloudflare.com/profile/api-tokens/", "dash.cloudflare.com"));
+        assert!(!super::setting_link(&p, "https://dash.cloudflare.com/", "dash.cloudflare.com"));
+        assert!(!super::setting_link(&p, "https://box.lan/keys", "box.lan"));
+        assert!(!super::setting_link(&p, "", "dash.cloudflare.com"));
+        assert!(!super::setting_link(&serde_json::json!({ "id": "x" }), "https://dash.cloudflare.com/profile/api-tokens", "dash.cloudflare.com"));
+    }
+
+    #[test]
+    fn a_plugin_may_open_its_own_share_addresses_only() {
+        let p = serde_json::json!({
+            "id": "example-share",
+            "places": { "share": [{ "name": "example", "label": "Example" }] },
+            "shares": {
+                "web": { "url": "https://web-8080.example.com", "state": "live" },
+                "boot": { "url": "https://boot-8080.example.com", "state": "starting" },
+                "loop": { "url": "https://127.0.0.1", "state": "live" },
+                "hex": { "url": "https://127.0x1", "state": "live" }
+            }
+        });
+        assert!(super::plugin_share_host(&p, "example-share", "web-8080.example.com"));
+        assert!(!super::plugin_share_host(&p, "example-share", "boot-8080.example.com"));
+        assert!(!super::plugin_share_host(&p, "example-share", "127.0.0.1"));
+        assert!(!super::plugin_share_host(&p, "example-share", "127.0x1"));
+        assert!(!super::plugin_share_host(&p, "example-share", "evil.example.net"));
+        // An address the plugin only previewed is never one it may open.
+        assert!(!super::plugin_share_host(&p, "example-share", "api-3000.example.com"));
+        // A plugin with no share way cannot open its share hosts.
+        let no_share = serde_json::json!({
+            "id": "reader",
+            "places": { "share": [] },
+            "shares": { "web": { "url": "https://reader.example.com", "state": "live" } }
+        });
+        assert!(!super::plugin_share_host(&no_share, "reader", "reader.example.com"));
+        // Another share plugin cannot reuse this plugin's live share.
+        let other = serde_json::json!({ "id": "other", "places": { "share": [{ "name": "o", "label": "O" }] } });
+        assert!(!super::plugin_share_host(&other, "other", "web-8080.example.com"));
+    }
+
+    #[test]
     fn stop_on_quit_handler_runs_steps_in_order_only_when_enabled() {
         let steps = std::cell::RefCell::new(Vec::new());
         super::quit_with(
@@ -2769,6 +3261,84 @@ mod tests {
         assert!(!xdg.join("autostart/asagiri.desktop").exists());
         // Removing again when already absent succeeds.
         super::set_linux_autostart_at(&xdg, false).unwrap();
+
+        let escaped = super::format_desktop_exec(std::path::Path::new(r#"/home/a b/Apps/Asagiri "1"$%.AppImage"#));
+        assert_eq!(escaped, r#""/home/a b/Apps/Asagiri \"1\"\$%%.AppImage""#);
+        super::set_linux_autostart_exec(&xdg, true, &escaped).unwrap();
+        let appimage_desktop = std::fs::read_to_string(xdg.join("autostart/asagiri.desktop")).unwrap();
+        assert!(appimage_desktop.contains(&format!("Exec={escaped}\n")), "{appimage_desktop}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appimage_desktop_sync_installs_icons_and_respects_existing_launchers() {
+        let dir = std::env::temp_dir().join(format!("asagiri-appimage-desktop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let data_dir = dir.join("data");
+        let sys_apps = dir.join("sys-apps");
+        let appdir = dir.join("appdir");
+        let img1 = dir.join("Asagiri-0.3.3-x86_64.AppImage");
+        let img2 = dir.join("Apps/Asagiri 0.3.4.AppImage");
+        std::fs::create_dir_all(appdir.join("usr/share/icons/hicolor/256x256/apps")).unwrap();
+        std::fs::create_dir_all(appdir.join("usr/share/icons/hicolor/scalable/apps")).unwrap();
+        std::fs::create_dir_all(img2.parent().unwrap()).unwrap();
+        std::fs::write(&img1, b"appimage-1").unwrap();
+        std::fs::write(&img2, b"appimage-2").unwrap();
+        std::fs::write(appdir.join("usr/share/icons/hicolor/256x256/apps/asagiri.png"), b"png-256").unwrap();
+        std::fs::write(appdir.join("usr/share/icons/hicolor/scalable/apps/asagiri.svg"), b"<svg/>").unwrap();
+
+        assert_eq!(super::xdg_data_dir(Some(&data_dir), Some(&home)), Some(data_dir.clone()));
+        assert_eq!(super::xdg_data_dir(None, Some(&home)), Some(home.join(".local/share")));
+        assert_eq!(super::xdg_data_dir(Some(std::path::Path::new("")), Some(&home)), Some(home.join(".local/share")));
+
+        // First launch writes icons and asagiri.desktop with an absolute icon path.
+        assert!(super::sync_appimage_desktop_at(&appdir, &img1, &data_dir, &[sys_apps.as_path()], b"png-512").unwrap());
+        let icon256 = data_dir.join("icons/hicolor/256x256/apps/asagiri.png");
+        let icon512 = data_dir.join("icons/hicolor/512x512/apps/asagiri.png");
+        let iconsvg = data_dir.join("icons/hicolor/scalable/apps/asagiri.svg");
+        assert_eq!(std::fs::read(&icon256).unwrap(), b"png-256");
+        assert_eq!(std::fs::read(&icon512).unwrap(), b"png-512");
+        assert_eq!(std::fs::read(&iconsvg).unwrap(), b"<svg/>");
+        let desktop = std::fs::read_to_string(data_dir.join("applications/asagiri.desktop")).unwrap();
+        assert!(desktop.contains(&format!("Exec=\"{}\"\n", img1.display())), "{desktop}");
+        assert!(desktop.contains(&format!("Icon={}\n", icon256.display())), "{desktop}");
+        assert!(desktop.contains("StartupWMClass=asagiri\n"), "{desktop}");
+        assert!(desktop.contains("X-Asagiri-AppImage=true\n"), "{desktop}");
+
+        // Second launch with no changes is a no-op.
+        assert!(!super::sync_appimage_desktop_at(&appdir, &img1, &data_dir, &[sys_apps.as_path()], b"png-512").unwrap());
+
+        // Moving/upgrading the AppImage updates our managed desktop entry.
+        assert!(super::sync_appimage_desktop_at(&appdir, &img2, &data_dir, &[sys_apps.as_path()], b"png-512").unwrap());
+        let desktop2 = std::fs::read_to_string(data_dir.join("applications/asagiri.desktop")).unwrap();
+        assert!(desktop2.contains(&format!("Exec=\"{}\"\n", img2.display())), "{desktop2}");
+
+        // A custom user-owned asagiri.desktop (without X-Asagiri-AppImage=true) is preserved.
+        std::fs::write(data_dir.join("applications/asagiri.desktop"), "[Desktop Entry]\nName=Custom\n").unwrap();
+        assert!(!super::sync_appimage_desktop_at(&appdir, &img1, &data_dir, &[sys_apps.as_path()], b"png-512").unwrap());
+        assert_eq!(std::fs::read_to_string(data_dir.join("applications/asagiri.desktop")).unwrap(), "[Desktop Entry]\nName=Custom\n");
+
+        // An external integrator's .desktop file prevents creating a duplicate asagiri.desktop.
+        let data_ext = dir.join("data-ext");
+        std::fs::create_dir_all(data_ext.join("applications")).unwrap();
+        std::fs::write(
+            data_ext.join("applications/appimagekit_1234-asagiri.desktop"),
+            "[Desktop Entry]\nName=Asagiri\nStartupWMClass=asagiri\n",
+        )
+        .unwrap();
+        assert!(super::sync_appimage_desktop_at(&appdir, &img1, &data_ext, &[sys_apps.as_path()], b"png-512").unwrap());
+        assert!(!data_ext.join("applications/asagiri.desktop").exists());
+        assert!(data_ext.join("icons/hicolor/256x256/apps/asagiri.png").is_file());
+
+        // A distro package in /usr/share/applications skips creating a user override.
+        let data_sys = dir.join("data-sys");
+        std::fs::create_dir_all(&sys_apps).unwrap();
+        std::fs::write(sys_apps.join("asagiri.desktop"), "[Desktop Entry]\nName=Asagiri\n").unwrap();
+        assert!(!super::sync_appimage_desktop_at(&appdir, &img1, &data_sys, &[sys_apps.as_path()], b"png-512").unwrap());
+        assert!(!data_sys.join("applications/asagiri.desktop").exists());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3033,7 +3603,7 @@ fn handle_with(
             let env = msg.value.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
             tx.send(Cmd::Run(msg.name, env))
         }
-        "container" => tx.send(Cmd::Container { action: msg.action, id: msg.id }),
+        "container" => tx.send(Cmd::Container { action: msg.action, id: msg.id, name: msg.name }),
         "rmvol" => tx.send(Cmd::RemoveVolume(msg.name)),
         "rmnet" => tx.send(Cmd::RemoveNetwork(msg.id)),
         "ports" => tx.send(Cmd::Ports { id: msg.id, ports: msg.ports }),
@@ -3164,6 +3734,10 @@ fn handle_with(
                     Err(e) => serde_json::json!({"type": "build", "builder": builder, "source": source, "id": id, "error": {"message": e.to_string()}, "steps": [], "failed": true}),
                 }.to_string())
             });
+            Ok(())
+        }
+        "plugin" => {
+            handle_plugin_cmd(msg.action, msg.id, msg.value);
             Ok(())
         }
         // Security: scan an image (name or ID) with Grype, or show its last scan.
@@ -3661,7 +4235,7 @@ fn handle_with(
             Ok(())
         }
         // Compose: projects, a project's file, what Apply would do, Apply, logs.
-        "composecreate" | "composeprojects" | "composefile" | "composeplan" | "composeapply" | "composelogs" | "composeforget" | "composecancel" | "composerestore" | "composeaction" => {
+        _ if compose::is_compose_cmd(&msg.cmd) => {
             compose::handle(&msg.cmd, msg.name, &msg.value, compose_cli, compose_store, emit);
             Ok(())
         }

@@ -42,7 +42,7 @@ pub(super) fn attach(req: &Request, engine: &Arc<Engine>, key: &str, w: &mut Uni
         }
     } else if req.flag("stream") {
         match engine.attach(&id) {
-            Ok((_, _, rx)) => Output::Live(rx),
+            Ok((_, _, _, rx)) => Output::Live(rx),
             Err(e) => { error(w, e)?; return Ok(Next::KeepAlive); }
         }
     } else {

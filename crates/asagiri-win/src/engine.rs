@@ -65,7 +65,7 @@ pub(crate) enum Cmd {
     RemoveImage(String),
     /// An image, and the environment the Run popover asked for.
     Run(String, Vec<String>),
-    Container { action: String, id: String },
+    Container { action: String, id: String, name: String },
     RemoveVolume(String),
     RemoveNetwork(String),
     About,
@@ -258,6 +258,7 @@ pub(crate) fn on_external_stop(seq: u64) {
 
 fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
     watch(tx);
+    watch_plugins();
     // Registration may wait on buildx. Give it a separate bounded worker
     // so it cannot hold up daemon recovery, Start or Stop.
     let builders = match crate::daemon_start::recovery(
@@ -395,10 +396,11 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
                     send(Cmd::Refresh);
                 });
             }
-            Ok(Cmd::Container { action, id }) => {
+            Ok(Cmd::Container { action, id, name }) => {
                 let (method, path) = match action.as_str() {
                     "remove" => ("DELETE", format!("/containers/{id}?force=1&v=1")),
                     a @ ("start" | "stop" | "restart" | "pause" | "unpause") => ("POST", format!("/containers/{id}/{a}")),
+                    "rename" => ("POST", format!("/containers/{id}/rename?name={}", path_escape(&name))),
                     _ => continue,
                 };
                 crate::win::spawn_logged("asagiri-container", move || {
@@ -501,6 +503,282 @@ fn event_changes_state(ev: &serde_json::Value) -> bool {
 
 /// Follows the daemon's event stream on its own thread; each state-changing
 /// event asks the engine for a refresh. Reconnects when the daemon comes back.
+fn watch_plugins() {
+    crate::win::spawn_logged("asagiri-ui-plugins", move || loop {
+        if !crate::serve::is_stopped() && client::alive_quick() {
+            let _ = client::stream_json_lines("/asagiri/plugins/events", |ev| {
+                emit(ev.to_string());
+                true
+            });
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    });
+}
+
+fn valid_plugin_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (2..=32).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b[b.len() - 1] != b'-'
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+fn safe_plugin_url_host(url: &str) -> Option<String> {
+    // Printable ASCII only and no backslash anywhere, as the engine's own `url_host` asks.
+    if url.len() > 2048 || url.bytes().any(|b| !b.is_ascii_graphic() || b == b'\\') {
+        return None;
+    }
+    let rest = url.strip_prefix("https://")?;
+    let auth = rest.split(['/', '?', '#']).next()?;
+    if auth.is_empty() || auth.contains('@') || auth.contains('\\') {
+        return None;
+    }
+    let host = match auth.rsplit_once(':') {
+        Some((h, "443")) => h,
+        Some(_) => return None,
+        None => auth,
+    };
+    if host.is_empty() || host.starts_with('[') {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+/// A public DNS name: the rule the engine's own `public_host` uses for the
+/// addresses a plugin may have the window open.
+fn public_plugin_host(s: &str) -> bool {
+    let labels: Vec<&str> = s.split('.').collect();
+    if s.len() > 253 || labels.len() < 2 {
+        return false;
+    }
+    let valid_label = |l: &&str| {
+        (1..=63).contains(&l.len())
+            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && !matches!(*l, "localhost" | "localhost4" | "localhost6")
+    };
+    if !labels.iter().all(valid_label) {
+        return false;
+    }
+    let Some(&tld) = labels.last() else {
+        return false;
+    };
+    let valid_tld = (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase()))
+        || tld
+            .strip_prefix("xn--")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+    valid_tld
+        && !matches!(tld, "localdomain" | "localhost" | "local" | "internal" | "lan" | "home" | "corp")
+        && s != "home.arpa"
+        && !s.ends_with(".home.arpa")
+}
+
+/// Plugin `id` may have the window open `url` (whose host is `host`): the page one of
+/// its settings says its value comes from, one of its declared sites, its homepage,
+/// or the address of one of its own live shares.
+fn plugin_may_open(p: &Value, id: &str, url: &str, host: &str) -> bool {
+    if p["id"] != id || safe_plugin_url_host(url).as_deref() != Some(host) {
+        return false;
+    }
+    // A setting's link: that exact address, on a public host. A plugin that is
+    // switched off still needs its key made.
+    if public_plugin_host(host)
+        && p["settings"].as_array().is_some_and(|s| s.iter().any(|f| f["link"].as_str().is_some_and(|l| !l.is_empty() && l == url)))
+    {
+        return true;
+    }
+    p["on"] == true
+        && (p["sites"].as_array().is_some_and(|s| s.iter().any(|x| x == host))
+            || p["homepage"].as_str().and_then(safe_plugin_url_host).is_some_and(|home| home == host)
+            || (public_plugin_host(host)
+                && p["places"]["share"].as_array().is_some_and(|a| !a.is_empty())
+                && p["shares"].as_object().is_some_and(|m| {
+                    m.values().any(|s| s["state"] == "live" && s["url"].as_str().and_then(safe_plugin_url_host).is_some_and(|h| h == host))
+                })))
+}
+
+fn handle_plugin_cmd(action: String, id: String, value: Value) {
+    if action == "pick" {
+        crate::app::pick_folder(&tr("Choose a plugin folder"), |path| {
+            if let Some(p) = path {
+                let p_str = p.to_string_lossy().into_owned();
+                crate::win::spawn_logged("asagiri-plugin-prompt", move || {
+                    let body = json!({ "path": p_str });
+                    let ev = match client::request("POST", "/asagiri/plugins/prompt", Some(&body)) {
+                        Ok(r) if r.ok() => json!({ "type": "plugin-prompt", "plugin": r.json()["plugin"], "path": p_str }),
+                        Ok(r) => json!({ "type": "plugin-prompt", "error": r.error() }),
+                        Err(e) => json!({ "type": "plugin-prompt", "error": e.to_string() }),
+                    };
+                    emit(ev.to_string());
+                });
+            }
+        });
+        return;
+    }
+    crate::win::spawn_logged("asagiri-plugin-cmd", move || match action.as_str() {
+        "list" => {
+            if let Ok(r) = client::request("GET", "/asagiri/plugins", None) && r.ok() {
+                emit(json!({ "type": "plugins", "plugins": r.json()["plugins"] }).to_string());
+            }
+        }
+        "job" => {
+            let req = value["req"].as_str().unwrap_or("").to_owned();
+            if !valid_plugin_id(&id) {
+                emit(json!({ "type": "plugin-result", "req": req, "ok": false, "error": "invalid plugin id" }).to_string());
+                return;
+            }
+            let ev = match client::request("POST", &format!("/asagiri/plugins/{id}/job"), Some(&value)) {
+                Ok(r) if r.ok() => {
+                    let v = r.json();
+                    if let Some(err) = v.get("error").and_then(Value::as_str) {
+                        json!({ "type": "plugin-result", "req": req, "ok": false, "error": err })
+                    } else {
+                        json!({ "type": "plugin-result", "req": req, "ok": true, "result": v["result"] })
+                    }
+                }
+                Ok(r) => json!({ "type": "plugin-result", "req": req, "ok": false, "error": r.error() }),
+                Err(e) => json!({ "type": "plugin-result", "req": req, "ok": false, "error": e.to_string() }),
+            };
+            emit(ev.to_string());
+        }
+        "on" | "off" => {
+            if valid_plugin_id(&id) {
+                let _ = client::request("POST", &format!("/asagiri/plugins/{id}/{action}"), None);
+            }
+        }
+        "remove" => {
+            if valid_plugin_id(&id) {
+                let _ = client::request("DELETE", &format!("/asagiri/plugins/{id}"), None);
+            }
+        }
+        "set" => {
+            // The window waits for one of the two answers before it lets go
+            // of what was typed, so every outcome sends one.
+            if !valid_plugin_id(&id) {
+                emit(json!({ "type": "plugin-settings-error", "id": id, "errors": {} }).to_string());
+                return;
+            }
+            match client::request("PUT", &format!("/asagiri/plugins/{id}/settings"), Some(&value)) {
+                Ok(r) if r.ok() => emit(json!({ "type": "plugin-settings-saved", "id": id }).to_string()),
+                Ok(r) => {
+                    let v = r.json();
+                    if let Some(errs) = v.get("errors").filter(|e| e.is_object()) {
+                        emit(json!({ "type": "plugin-settings-error", "id": id, "errors": errs }).to_string());
+                    } else {
+                        emit(json!({ "type": "plugin-settings-error", "id": id, "errors": {} }).to_string());
+                        emit(notice("error", &r.error()));
+                    }
+                }
+                Err(e) => {
+                    emit(json!({ "type": "plugin-settings-error", "id": id, "errors": {} }).to_string());
+                    emit(notice("error", &e.to_string()));
+                }
+            }
+        }
+        "prompt" => {
+            let req = value["req"].as_str().unwrap_or("").to_owned();
+            let path = value["path"].as_str().unwrap_or("").to_owned();
+            let dir_id = if path.is_empty() {
+                value["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(&id).to_owned()
+            } else {
+                String::new()
+            };
+            if path.is_empty() && !valid_plugin_id(&dir_id) {
+                emit(json!({ "type": "plugin-prompt", "req": req, "error": "invalid plugin id" }).to_string());
+                return;
+            }
+            let mut body = value.clone();
+            if path.is_empty() {
+                body["id"] = json!(dir_id);
+            }
+            let ev = match client::request("POST", "/asagiri/plugins/prompt", Some(&body)) {
+                Ok(r) if r.ok() => json!({ "type": "plugin-prompt", "req": req, "plugin": r.json()["plugin"], "path": path, "id": dir_id }),
+                Ok(r) => json!({ "type": "plugin-prompt", "req": req, "error": r.error() }),
+                Err(e) => json!({ "type": "plugin-prompt", "req": req, "error": e.to_string() }),
+            };
+            emit(ev.to_string());
+        }
+        "install" => {
+            let mut body = value;
+            let path = body["path"].as_str().unwrap_or("");
+            if path.is_empty() {
+                let dir_id = body["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(&id).to_owned();
+                if !valid_plugin_id(&dir_id) {
+                    emit(notice("error", "invalid plugin id"));
+                    return;
+                }
+                body["id"] = json!(dir_id);
+            }
+            match client::request("POST", "/asagiri/plugins/install", Some(&body)) {
+                Ok(r) if r.ok() => {}
+                Ok(r) => emit(notice("error", &r.error())),
+                Err(e) => emit(notice("error", &e.to_string())),
+            }
+        }
+        "open" => {
+            let url = value["url"].as_str().unwrap_or("");
+            if valid_plugin_id(&id)
+                && let Some(host) = safe_plugin_url_host(url)
+                && let Ok(r) = client::request("GET", "/asagiri/plugins", None)
+                && r.ok()
+            {
+                let allowed = r.json()["plugins"].as_array().is_some_and(|arr| arr.iter().any(|p| plugin_may_open(p, &id, url, &host)));
+                if allowed {
+                    crate::app::open_url(url);
+                }
+            }
+        }
+        "activity" => {
+            let mut qs: Vec<String> = Vec::new();
+            if !id.is_empty() {
+                if !valid_plugin_id(&id) {
+                    return;
+                }
+                qs.push(format!("id={id}"));
+            }
+            let filter = value.get("filter").and_then(serde_json::Value::as_str).filter(|s| matches!(*s, "all" | "http" | "problems"));
+            if let Some(f) = filter {
+                qs.push(format!("filter={f}"));
+            }
+            let offset = value.get("offset").and_then(serde_json::Value::as_u64).map(|n| n as usize);
+            if let Some(o) = offset {
+                qs.push(format!("offset={o}"));
+            }
+            let limit = value.get("limit").and_then(serde_json::Value::as_u64).map(|n| n as usize);
+            if let Some(l) = limit {
+                qs.push(format!("limit={l}"));
+            }
+            // Echoed back, so the window can tell which of its requests a reply answers.
+            let seq = value.get("seq").and_then(serde_json::Value::as_u64);
+            let path = if qs.is_empty() {
+                "/asagiri/plugins/activity".to_owned()
+            } else {
+                format!("/asagiri/plugins/activity?{}", qs.join("&"))
+            };
+            if let Ok(r) = client::request("GET", &path, None) && r.ok() {
+                let j = r.json();
+                emit(json!({
+                    "type": "plugin-activity",
+                    "id": id,
+                    "filter": filter.unwrap_or("all"),
+                    "offset": j["offset"].as_u64().unwrap_or(0),
+                    "total": j["total"].as_u64(),
+                    "seq": seq,
+                    "counts": j["counts"],
+                    "lines": j["lines"],
+                }).to_string());
+            }
+        }
+        "catalog" => {
+            if let Ok(r) = client::request("GET", "/asagiri/plugins/catalog", None) && r.ok() {
+                emit(json!({ "type": "plugin-catalog", "plugins": r.json()["plugins"] }).to_string());
+            }
+        }
+        _ => {}
+    });
+}
+
 fn watch(tx: Sender<Cmd>) {
     crate::win::spawn_logged("asa-ui-events", move || loop {
         if !crate::serve::is_stopped() && client::alive_quick() {
@@ -1519,7 +1797,7 @@ fn set_pref(name: &str, value: Value) {
         emit(json!({"type": "prefs", "prefs": prefs()}).to_string());
         return;
     }
-    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "starAsked" | "updateAuto" | "updateAway" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "lang" | "langAsked" | "closeButton" | "startAtLogin" | "stopOnQuit") {
+    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "starAsked" | "updateAuto" | "updateAway" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "lang" | "langAsked" | "closeButton" | "startAtLogin" | "stopOnQuit" | "composeVars") {
         return;
     }
     let Some(path) = prefs_path() else { return };
@@ -1973,7 +2251,7 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
             let env = c.value.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
             send(Cmd::Run(c.name, env));
         }
-        "container" => send(Cmd::Container { action: c.action, id: c.id }),
+        "container" => send(Cmd::Container { action: c.action, id: c.id, name: c.name }),
         "ports" => send(Cmd::Ports { id: c.id, ports: c.ports }),
         "env" => {
             let env = c.value.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -2104,7 +2382,7 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
         "logins" | "login" | "logout" => logins::handle(&c.cmd, c.name, &c.value, emit, || Ok(())),
         "weblogin" | "webloginopen" | "webloginmfa" | "webloginsso" | "weblogincancel" | "awsprofiles" => weblogin::handle(&c.cmd, c.name, &c.value, emit, || Ok(()), crate::term::captured),
         // Compose: projects, a project's file, what Apply would do, Apply, logs.
-        "composecreate" | "composeprojects" | "composefile" | "composeplan" | "composeapply" | "composelogs" | "composeforget" | "composecancel" | "composerestore" | "composeaction" => compose::handle(&c.cmd, c.name, &c.value, compose_cli, compose_store, emit),
+        _ if compose::is_compose_cmd(&c.cmd) => compose::handle(&c.cmd, c.name, &c.value, compose_cli, compose_store, emit),
         // Open a compose file…: Windows' own dialog, on the window's thread;
         // the path it gives stays here, the page gets the project.
         "composeopen" => crate::app::pick_file(&tr("Open a compose file"), &[(tr("Compose files"), compose::FILE_NAMES.join(";")), (tr("YAML files"), "*.yaml;*.yml".to_owned())], |path| compose::picked(path, compose_cli, compose_store, emit)),
@@ -2237,6 +2515,9 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
                 }
                 .to_string());
             });
+        }
+        "plugin" => {
+            handle_plugin_cmd(c.action, c.id, c.value);
         }
         // Security: scan an image (name or ID) with Grype, or show its last scan.
         "scan" => {
@@ -2468,39 +2749,44 @@ fn parse_windows_proxy_reg(out: &str) -> Value {
 
 /// Windows' own IPv4 networks and VPNs, for Settings → Network → Container
 /// addresses (the daemon in WSL2 sees only the distro's): each connected
-/// adapter's network, but loopback, link-local and WSL's own adapter, whose
-/// network the daemon keeps clear of already. `[{"name": "Wi-Fi", "net":
-/// "192.168.1.0/24"}]`; a VPN's adapter is named `VPN (…)`.
+/// adapter's network, skipping loopback, link-local, zero-prefix entries, and
+/// WSL's own adapter, whose network the daemon keeps clear of already.
+/// `[{"name": "Wi-Fi", "net": "192.168.1.0/24"}]`; a VPN's adapter is named
+/// `VPN (…)`.
 fn windows_networks() -> Value {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_PPP, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_PPP, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
+    };
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     // Asked again with the size it says, as the adapters may change between calls.
     let mut size: u32 = 16 * 1024;
     let mut buf: Vec<u64> = Vec::new();
-    let mut filled = false;
+    let mut ok = false;
     for _ in 0..3 {
         buf = vec![0u64; (size as usize).div_ceil(8)];
         // SAFETY: buf is `size` bytes, 8-aligned, as GetAdaptersAddresses wants.
         let r = unsafe { GetAdaptersAddresses(u32::from(AF_INET), flags, std::ptr::null(), buf.as_mut_ptr().cast(), &mut size) };
         match r {
-            0 => { filled = true; break; }
+            0 => {
+                ok = true;
+                break;
+            }
             111 => continue, // ERROR_BUFFER_OVERFLOW: size is the size needed
             _ => return json!([]),
         }
     }
     // Repeated adapter changes can exhaust the retries. Only a successful
     // call supplies a list whose pointers are safe to follow.
-    if !filled {
+    if !ok {
         return json!([]);
     }
     let mut out: Vec<Value> = Vec::new();
     let mut seen: Vec<(u32, u8)> = Vec::new();
     let mut p = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-    while !p.is_null() {
-        // SAFETY: `p` is an entry of the list GetAdaptersAddresses wrote into buf.
-        let a = unsafe { &*p };
+    // SAFETY: each non-null `p` is an entry of the list GetAdaptersAddresses wrote into buf.
+    while let Some(a) = unsafe { p.as_ref() } {
         p = a.Next;
         if a.OperStatus != IfOperStatusUp || a.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
             continue;
@@ -2515,24 +2801,36 @@ fn windows_networks() -> Value {
         if name.starts_with("vEthernet (WSL") {
             continue;
         }
-        let name = if a.IfType == IF_TYPE_PPP || a.IfType == IF_TYPE_TUNNEL { format!("VPN ({name})") } else { name };
+        let name = if a.IfType == IF_TYPE_PPP || a.IfType == IF_TYPE_TUNNEL {
+            if name.is_empty() { "VPN".to_owned() } else { format!("VPN ({name})") }
+        } else {
+            name
+        };
         let mut u = a.FirstUnicastAddress;
-        while !u.is_null() {
-            // SAFETY: `u` is an entry of the adapter's address list in buf.
-            let ua = unsafe { &*u };
+        // SAFETY: each non-null `u` is an entry of the adapter's address list in buf.
+        while let Some(ua) = unsafe { u.as_ref() } {
             u = ua.Next;
-            let sa = ua.Address.lpSockaddr;
-            // SAFETY: a non-null sockaddr; an AF_INET one is a SOCKADDR_IN.
-            if sa.is_null() || unsafe { (*sa).sa_family } != AF_INET {
+            if (ua.Address.iSockaddrLength as usize) < std::mem::size_of::<SOCKADDR_IN>() {
                 continue;
             }
-            let addr = u32::from_be(unsafe { (*sa.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr });
-            let bits = ua.OnLinkPrefixLength.min(32);
+            // SAFETY: length checked above; an AF_INET sockaddr is a SOCKADDR_IN.
+            let Some(sa) = (unsafe { ua.Address.lpSockaddr.as_ref() }) else {
+                continue;
+            };
+            if sa.sa_family != AF_INET {
+                continue;
+            }
+            let Some(sin) = (unsafe { ua.Address.lpSockaddr.cast::<SOCKADDR_IN>().as_ref() }) else {
+                continue;
+            };
+            let addr = u32::from_be(unsafe { sin.sin_addr.S_un.S_addr });
+            // On Windows, 255 (`IP_PREFIX_LENGTH_UNSPECIFIED`) means unknown prefix.
+            let bits = ua.OnLinkPrefixLength;
             let first = addr.to_be_bytes();
-            if first[0] == 127 || (first[0] == 169 && first[1] == 254) {
+            if bits == 0 || bits > 32 || first[0] == 127 || (first[0] == 169 && first[1] == 254) {
                 continue;
             }
-            let net = if bits == 0 { 0 } else { addr & (u32::MAX << (32 - u32::from(bits))) };
+            let net = addr & (u32::MAX << (32 - u32::from(bits)));
             if seen.contains(&(net, bits)) {
                 continue;
             }
@@ -2918,5 +3216,105 @@ mod notes_url_tests {
         // Docker Desktop uninstalled while asagiri-win is running: transitions back to 0 and triggers heal.
         assert!(super::external_plugins_changed(&slot, 0));
         assert!(!super::external_plugins_changed(&slot, 0));
+    }
+}
+
+#[cfg(test)]
+mod plugin_open_tests {
+    use super::{plugin_may_open, public_plugin_host, safe_plugin_url_host};
+    use serde_json::json;
+
+    fn may(p: &serde_json::Value, id: &str, url: &str) -> bool {
+        safe_plugin_url_host(url).is_some_and(|h| plugin_may_open(p, id, url, &h))
+    }
+
+    #[test]
+    fn a_settings_link_opens_as_that_exact_address_even_when_the_plugin_is_off() {
+        let p = json!({
+            "id": "cf", "on": false, "sites": ["api.cloudflare.com"], "homepage": "https://plugins.example.org/cf/",
+            "places": { "share": [{ "name": "cloudflare" }] },
+            "shares": { "web": { "state": "live", "url": "https://web-80.example.com" } },
+            "settings": [
+                { "key": "token", "link": "https://dash.cloudflare.com/profile/api-tokens" },
+                { "key": "lan", "link": "https://box.lan/keys" },
+                { "key": "none", "link": "" },
+            ],
+        });
+        assert!(may(&p, "cf", "https://dash.cloudflare.com/profile/api-tokens"));
+        for bad in [
+            "https://dash.cloudflare.com/profile/api-tokens/", // not to the letter
+            "https://dash.cloudflare.com/",                    // same host, another page
+            "https://box.lan/keys",                            // declared, but not a public name
+            "https://api.cloudflare.com/x",                    // a site: only while the plugin is on
+            "https://plugins.example.org/cf/",                 // the homepage: only while on
+            "https://web-80.example.com/",                     // a live share: only while on
+        ] {
+            assert!(!may(&p, "cf", bad), "{bad}");
+        }
+        assert!(!may(&p, "other", "https://dash.cloudflare.com/profile/api-tokens"), "another plugin's link");
+    }
+
+    #[test]
+    fn a_plugin_may_open_its_own_live_share_and_nothing_near_it() {
+        let p = json!({
+            "id": "cf", "on": true, "sites": ["api.cloudflare.com"], "homepage": "https://plugins.example.org/cf/",
+            "places": { "share": [{ "name": "cloudflare" }] },
+            "shares": {
+                "web": { "state": "live", "url": "https://web-80.example.com" },
+                "old": { "state": "stopping", "url": "https://old-80.example.com" },
+                "lan": { "state": "live", "url": "https://box.lan" },
+            },
+        });
+        assert!(may(&p, "cf", "https://web-80.example.com/"));
+        assert!(may(&p, "cf", "https://web-80.example.com:443/path?q=1"));
+        assert!(may(&p, "cf", "https://api.cloudflare.com/x"));
+        assert!(may(&p, "cf", "https://plugins.example.org/cf/"));
+        for bad in [
+            "https://old-80.example.com/",          // not live
+            "https://box.lan/",                     // live, but not a public name
+            "https://other.example.com/",           // not this plugin's
+            "http://web-80.example.com/",           // not https
+            "https://web-80.example.com:8443/",     // another port
+            "https://user@web-80.example.com/",     // userinfo
+            "https://web-80.example.com/a\\b",      // backslash in the path
+            "https://web-80.example.com/caf\u{e9}", // not ASCII
+            "https://web-80.example.com/a b",       // a space
+        ] {
+            assert!(!may(&p, "cf", bad), "{bad} should be refused");
+        }
+        // Another plugin's id, a plugin that is off, and one that isn't a way to share.
+        assert!(!may(&p, "other", "https://web-80.example.com/"));
+        let mut off = p.clone();
+        off["on"] = json!(false);
+        assert!(!may(&off, "cf", "https://web-80.example.com/"));
+        let mut no_share = p.clone();
+        no_share["places"]["share"] = json!([]);
+        assert!(!may(&no_share, "cf", "https://web-80.example.com/"));
+        assert!(may(&no_share, "cf", "https://api.cloudflare.com/x"));
+    }
+
+    #[test]
+    fn public_host_names_only() {
+        for ok in ["example.com", "web-8080.example.co.uk", "site.xn--p1ai"] {
+            assert!(public_plugin_host(ok), "{ok}");
+        }
+        for bad in ["", "intranet", "localhost", "app.localhost", "box.local", "svc.internal", "router.lan", "x.home.arpa", "127.0.0.1", "*.example.com", "-a.example.com"] {
+            assert!(!public_plugin_host(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn windows_networks_skips_loopback_link_local_and_wsl_adapters() {
+        let nets = super::windows_networks();
+        let list = nets.as_array().expect("windows_networks returns an array");
+        for entry in list {
+            let name = entry["name"].as_str().expect("name string");
+            let net = entry["net"].as_str().expect("net string");
+            assert!(!name.starts_with("vEthernet (WSL"), "WSL adapter leaked: {name}");
+            let (ip, bits) = net.split_once('/').expect("cidr");
+            let bits: u8 = bits.parse().expect("prefix length");
+            assert!((1..=32).contains(&bits), "invalid prefix in {net}");
+            assert!(!ip.starts_with("127.") && !ip.starts_with("169.254."), "loopback/link-local leaked: {net}");
+        }
     }
 }

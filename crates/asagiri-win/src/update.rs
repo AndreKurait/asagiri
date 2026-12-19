@@ -703,6 +703,7 @@ fn verify_msi_trust(msi_path: &Path, msi_file: &std::fs::File, release: &Release
         None => false,
     };
 
+    // A broken or revoked signature on the MSI fails here, required or not.
     let msi_signed = win_verify_trust(msi_path, Some(msi_file))?;
     if let Some(exe_signer) = running_exe_signer()? {
         if !msi_signed {
@@ -748,8 +749,11 @@ pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), c
         return Err(io::Error::new(io::ErrorKind::InvalidData, "update feed has an invalid SHA-256 digest"));
     }
     let _msi_name = allowed_msi_url(&release.url)?;
+    // Fail fast, before the download, on a feed whose signature is wrong
+    // and on an Asagiri whose own signature no longer verifies.
     if let Some(pk) = compiled_public_key() {
         verify_ed25519_with_key(pk, release)?;
+        running_exe_signer()?;
     } else if running_exe_signer()?.is_none() {
         // Fail fast before downloading 55 MB if this unsigned build cannot auto-install updates.
         return Err(io::Error::new(
@@ -1589,6 +1593,24 @@ mod tests {
             assert!(super::msi_property(&msi, "UpgradeCode").unwrap().eq_ignore_ascii_case(super::UPGRADE_CODE));
             assert!(super::platform_matches(&super::msi_template(&msi).unwrap(), crate::win::BUILD_ARCH));
         }
+    }
+
+    /// An unsigned Asagiri built without a feed key has no signature to hold an
+    /// update to, so it refuses the silent install and sends the user to the
+    /// releases page (Asagiri keeps this; upstream Kiri-1299 installs instead).
+    /// The test binary stands in for both the running Asagiri and the unsigned MSI.
+    #[cfg(windows)]
+    #[test]
+    fn unsigned_build_without_a_feed_key_refuses_a_silent_install() {
+        if super::compiled_public_key().is_some() || super::running_exe_signer().unwrap().is_some() {
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let file = std::fs::File::open(&exe).unwrap();
+        assert!(!super::win_verify_trust(&exe, Some(&file)).unwrap(), "the test binary is unsigned");
+        let e = super::verify_msi_trust(&exe, &file, &Release::default()).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().contains(super::RELEASES_URL), "{e}");
     }
 
     #[test]

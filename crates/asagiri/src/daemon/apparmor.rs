@@ -424,7 +424,19 @@ mod tests {
     fn the_profile_is_asagiris_own_and_complete() {
         assert!(PROFILE_TEXT.contains("profile asagiri-default flags=(attach_disconnected, mediate_deleted) {"));
         assert!(!PROFILE_TEXT.contains("#include"), "no includes: it must not depend on the host's policy files");
-        for rule in ["deny mount,", "deny umount,", "deny pivot_root,", "deny /proc/{kcore,kmem,mem,sysrq-trigger} rwklx,", "deny /sys/kernel/security/** rwklx,", "deny /sys/fs/cgroup/**release_agent w,", "signal (receive) peer=unconfined,"] {
+        for rule in [
+            "deny mount,",
+            "deny umount,",
+            "deny pivot_root,",
+            "deny /proc/{kcore,kmem,mem,sysrq-trigger} rwklx,",
+            "deny /sys/kernel/security/** rwklx,",
+            "deny /sys/fs/cgroup/**release_agent w,",
+            "signal (receive) peer=unconfined,",
+            "signal (send, receive) peer=asagiri-default,",
+            "signal (send, receive) peer=asagiri-default//&unconfined,",
+            "ptrace (trace, read, tracedby, readby) peer=asagiri-default,",
+            "ptrace (trace, read, tracedby, readby) peer=asagiri-default//&unconfined,",
+        ] {
             assert!(PROFILE_TEXT.contains(rule), "{rule}");
         }
     }

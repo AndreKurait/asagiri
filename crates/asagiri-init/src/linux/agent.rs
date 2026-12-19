@@ -12,6 +12,7 @@ use asagiri_proto::{Exited, MAX_OUTPUT_CHUNK, MemoryPressure, Msg, Stats, Stream
 
 use super::container::{self, NetCtx, Paths, Process};
 use super::net::{self, Bridges, Dhcp};
+use super::outbox::{CONTROLLER_BUDGET, OUTPUT_FRAME_OVERHEAD, Outbox};
 use super::roots::Roots;
 use super::{fsnotify, layers, meminfo_full, sys};
 
@@ -79,12 +80,12 @@ impl HostDns {
     }
 }
 
-pub fn serve(conn: File, paths: &Paths) -> io::Result<()> {
+pub fn serve(conn: File, paths: &Paths, node_daemon: Option<super::keeper::DaemonExe>) -> io::Result<()> {
     // The VM agent is already PID 1. On a Linux host, orphaned descendants
     // of host-PID containers (including ones without --init) belong to
     // this agent and its existing waitpid loop, not an unrelated host init.
     super::pid1::adopt_orphans()?;
-    let served = serve_loop(conn, paths);
+    let served = serve_loop(conn, paths, node_daemon);
     // However the agent leaves its loop (Shutdown, SIGTERM, the daemon gone,
     // or an error), the `.trash` reaper is stopped so its descriptors in the
     // data disk are released before unmount; leftovers are swept next boot.
@@ -92,7 +93,14 @@ pub fn serve(conn: File, paths: &Paths) -> io::Result<()> {
     served
 }
 
-fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
+/// Whether the host asked for containerd's API socket inside the VM
+/// (`asagiri.containerd_api=1` on the kernel command line). Off unless the
+/// host's containerd API setting is on: no socket is opened otherwise.
+fn containerd_api_requested(cmdline: &str) -> bool {
+    cmdline.split_ascii_whitespace().filter_map(|a| a.strip_prefix("asagiri.containerd_api=")).next_back() == Some("1")
+}
+
+fn serve_loop(mut conn: File, paths: &Paths, node_daemon: Option<super::keeper::DaemonExe>) -> io::Result<()> {
     let sigfd = child_signals()?;
     // In the VM a DHCP lease gives the uplink and DNS; on a Linux host the
     // host has them already.
@@ -158,6 +166,13 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
     } else {
         super::relay::listen_engine().inspect_err(|e| eprintln!("asagiri-init: no engine socket for containers: {e}")).ok()
     };
+    // containerd's API for containers that mount its socket (VM only, and
+    // only when the host turned its containerd API on).
+    let containerd_api = if host_process || !std::fs::read_to_string("/proc/cmdline").is_ok_and(|c| containerd_api_requested(&c)) {
+        None
+    } else {
+        super::relay::listen_unix(super::peerio::CONTAINERD_SOCK).inspect_err(|e| eprintln!("asagiri-init: no containerd socket for containers: {e}")).ok()
+    };
     let copies = super::copy::listen()?;
     let layer_uploads = layers::listen()?;
     // USB passthrough (VM only: on a Linux host containers see the host's devices).
@@ -179,6 +194,8 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
     let mut fds: Vec<libc::pollfd> = Vec::with_capacity(16);
     let mut frame = Vec::with_capacity(4096);
     let mut out = Vec::with_capacity(4096);
+    let mut outbox = Outbox::new(CONTROLLER_BUDGET);
+    let conn_fd = conn.as_raw_fd();
     let mut chunk = vec![0u8; MAX_OUTPUT_CHUNK];
     let mut fs_buf = Vec::new();
     let mut fs_events = fsnotify::Pending::default();
@@ -189,10 +206,14 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
         roots.start(paths, std::time::Instant::now());
         volumes.start(std::time::Instant::now());
         copy_jobs.advance(paths, |id| copy_view(&procs, id));
-        root_events(&roots, &procs, &mut conn, &mut out)?;
+        root_events(&roots, &procs, &mut outbox, conn_fd, &mut out)?;
         reconcile_devsync(&mut devsync, &procs);
         fds.clear();
-        fds.push(libc::pollfd { fd: conn.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+        let mut conn_events = libc::POLLIN;
+        if !outbox.is_empty() {
+            conn_events |= libc::POLLOUT;
+        }
+        fds.push(libc::pollfd { fd: conn_fd, events: conn_events, revents: 0 });
         fds.push(libc::pollfd { fd: sigfd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         // Always present (fd -1 is ignored by poll), so process fds start at 3.
         fds.push(libc::pollfd { fd: dhcp.as_ref().map_or(-1, Dhcp::fd), events: libc::POLLIN, revents: 0 });
@@ -202,6 +223,7 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
         fds.push(libc::pollfd { fd: buildkit.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: ssh_agent.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: engine_api.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
+        fds.push(libc::pollfd { fd: containerd_api.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: copies.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: layer_uploads.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: usb.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
@@ -223,8 +245,11 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                 hung = true;
                 continue;
             }
-            for fd in [&p.run.stdout, &p.run.stderr].into_iter().flatten() {
-                fds.push(libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+            // When the outbox is full, pause output reads so the budget holds.
+            if outbox.can_queue_output(OUTPUT_FRAME_OVERHEAD + p.run.id.len()) {
+                for fd in [&p.run.stdout, &p.run.stderr].into_iter().flatten() {
+                    fds.push(libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+                }
             }
             if let (Some(fd), false) = (&p.run.stdin, p.input.is_empty()) {
                 fds.push(libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLOUT, revents: 0 });
@@ -237,6 +262,10 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
         }
         if hung {
             let wait = TTY_HUP_WAIT.as_millis() as i32;
+            timeout = if timeout < 0 { wait } else { timeout.min(wait) };
+        }
+        if relays.iter().any(super::relay::Relay::is_half_closed) {
+            let wait = super::relay::HALF_CLOSED_POLL_MS;
             timeout = if timeout < 0 { wait } else { timeout.min(wait) };
         }
         let wait = dns.timeout_ms();
@@ -259,6 +288,10 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                 continue;
             }
             return Err(e);
+        }
+
+        if fds[0].revents & libc::POLLOUT != 0 {
+            outbox.flush(conn_fd)?;
         }
 
         if let Some(d) = dhcp.as_mut() {
@@ -309,7 +342,7 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                     measuring = None;
                     out.clear();
                     asagiri_proto::encode_usage(&mut out, &lines);
-                    conn.write_all(&out)?;
+                    outbox.send_urgent(conn_fd, &out)?;
                 }
                 continue;
             }
@@ -337,7 +370,7 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                     last_pressure = std::time::Instant::now();
                     out.clear();
                     pressure_reading().encode(&mut out);
-                    conn.write_all(&out)?;
+                    let _ = outbox.send_output(conn_fd, &out)?;
                 }
                 continue;
             }
@@ -357,6 +390,12 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
             }
             if pfd.fd == ssh_agent.as_raw_fd() {
                 while let Some(r) = super::relay::accept_ssh_agent(&ssh_agent) {
+                    relays.push(r);
+                }
+                continue;
+            }
+            if let Some(l) = containerd_api.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
+                while let Some(r) = super::peerio::accept(l) {
                     relays.push(r);
                 }
                 continue;
@@ -385,30 +424,37 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
             }
             // Only process stdin is polled for writing beyond this point.
             if pfd.events & libc::POLLOUT != 0 {
-                flush_input(&mut procs, pfd.fd, &mut conn, &mut out)?;
+                flush_input(&mut procs, pfd.fd, &mut outbox, conn_fd, &mut out)?;
                 continue;
             }
             let Some((p, stream)) = owner(&mut procs, pfd.fd) else { continue };
+            let overhead = OUTPUT_FRAME_OVERHEAD + p.run.id.len();
+            let room = outbox.output_room(overhead);
+            if room == 0 {
+                continue;
+            }
             let slot = if stream == Stream::Stdout { &mut p.run.stdout } else { &mut p.run.stderr };
             let fd = slot.as_ref().expect("polled fd is open").as_raw_fd();
             // SAFETY: reading into a buffer we own from a descriptor we own.
-            let got = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+            let got = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len().min(room)) };
             if got > 0 {
                 p.tty_hup = None;
                 out.clear();
                 Msg::Output { id: &p.run.id, stream, data: &chunk[..got as usize] }.encode(&mut out);
-                conn.write_all(&out)?;
+                let queued = outbox.send_output(conn_fd, &out)?;
+                debug_assert!(queued, "read length was capped to outbox output_room");
             } else if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EIO) {
                 // Output fds are read before `sigfd`: reap first so an exited
-                // child closes at once instead of waiting `TTY_HUP_WAIT`. Only
-                // a live container init (such as systemd reopening /dev/console)
-                // can reopen its terminal; an exec's unnamed pts slave cannot.
+                // child closes at once instead of waiting `TTY_HUP_WAIT`. One
+                // still running keeps its terminal: a container init (such as
+                // systemd) may reopen /dev/console, and an exec that closed its
+                // standard streams before exiting would die of SIGHUP.
                 let key = p.run.id.clone();
-                if p.run.tty && p.run.container.is_none() && p.exited.is_none() {
+                if p.run.tty && p.exited.is_none() {
                     reap(&mut procs, &mut dns, &roots, &mut copy_jobs, &mut volumes);
                 }
                 let p = procs.get_mut(&key).expect("owner found it");
-                if keep_hung_tty(p.run.tty, p.run.container.is_some(), p.exited.is_some()) {
+                if keep_hung_tty(p.run.tty, p.exited.is_some()) {
                     p.tty_hup = Some(std::time::Instant::now());
                 } else {
                     if stream == Stream::Stdout {
@@ -429,6 +475,9 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
             }
         }
 
+        for r in &mut relays {
+            r.poll_peer_close();
+        }
         relays.retain(|r| !r.dead);
 
         // After the replies that arrived with this wake-up were read, so one
@@ -474,21 +523,7 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
             if !p.exit_announced {
                 for (bridge, ip) in &p.run.dns_entries { dns.unregister(bridge, *ip); }
                 container::teardown_network(&p.run, shared);
-                let (code, reaped_ns) = p.exited.expect("filtered on exited");
-                out.clear();
-                if container::has_filesystem_teardown(&p.run) {
-                    Msg::CleanupPending(&p.run.id).encode(&mut out);
-                }
-                let oom_killed = p.oom_killed.unwrap_or_else(|| container::oom_killed(&p.run));
-                // A cgroup-limited workload can OOM before the first periodic
-                // sample. Send current readings before announcing its exit.
-                if oom_killed {
-                    pressure_reading().encode(&mut out);
-                }
-                Msg::Exited(Exited { id: &p.run.id, code, setup_ns: p.cloned_ns - p.received_ns,
-                    run_ns: reaped_ns - p.cloned_ns,
-                    oom_killed }).encode(&mut out);
-                conn.write_all(&out)?;
+                report_exit(&mut outbox, conn_fd, &mut out, p)?;
                 p.exit_announced = true;
             }
             if p.cleanup.is_some() { continue; }
@@ -502,15 +537,17 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
             if container::has_filesystem_teardown(&p.run) {
                 out.clear();
                 Msg::CleanupDone(&p.run.id).encode(&mut out);
-                conn.write_all(&out)?;
+                outbox.send_urgent(conn_fd, &out)?;
             }
         }
 
-        if fds[0].revents != 0 {
+        if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
             if !read_frame(&mut conn, &mut frame)? {
-                // The host went away: on a Linux host, the daemon died. Its
-                // containers do not outlive it (there is no live restore).
+                // The host went away: on a Linux host, the daemon died or
+                // closed the control link. Log so guest-console.log is never
+                // blank on an unexpected disconnect (#1444).
                 if host_process {
+                    eprintln!("asagiri-init: control connection closed by daemon; stopping {} container(s)", procs.len());
                     stop_containers(&mut procs, &mut dns, &roots, &mut copy_jobs, &mut volumes, paths);
                 }
                 return Ok(());
@@ -604,9 +641,12 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                 }
                 Ok(Msg::Exec(spec)) => {
                     let target = procs.values().find(|p| p.run.container.is_none() && p.run.id == spec.container_id && p.exited.is_none());
-                    match target.map(|p| p.run.pid) {
+                    // The cgroup the container was started in: its own under
+                    // the containers cgroup, Buildx's, or a CRI pod's parent.
+                    let target = target.map(|p| (p.run.pid, container::cgroup(&p.run).map_or_else(|| paths.cgroup.join(spec.container_id), Path::to_path_buf)));
+                    match target {
                         None => Msg::Error(&format!("container {} is not running", spec.container_id)).encode(&mut out),
-                        Some(pid) => match container::exec(&spec, pid, paths) {
+                        Some((pid, cgroup)) => match container::exec(&spec, pid, paths, &cgroup) {
                             Ok(run) => {
                                 let cloned_ns = sys::boottime_ns();
                                 Msg::Started { id: &run.id, pid: run.pid as u32, starting: false }.encode(&mut out);
@@ -630,7 +670,7 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                         }
                     }
                     if let Some(fd) = target {
-                        flush_input(&mut procs, fd, &mut conn, &mut out)?;
+                        flush_input(&mut procs, fd, &mut outbox, conn_fd, &mut out)?;
                     }
                     continue;
                 }
@@ -658,6 +698,26 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                     }
                     continue; // no reply: the exit, if any, is reported as Exited
                 }
+                Ok(Msg::Go { id }) => {
+                    match procs.values_mut().find(|p| p.run.id == id && p.run.container.is_none()).and_then(|p| p.run.hold.take()) {
+                        Some(go) => {
+                            // SAFETY: one byte to a pipe we own: "exec now".
+                            unsafe { libc::write(go.as_raw_fd(), b"g".as_ptr().cast(), 1) };
+                            Msg::Ack.encode(&mut out);
+                        }
+                        None => Msg::Error(&format!("container {id} is not held")).encode(&mut out),
+                    }
+                }
+                Ok(Msg::SpawnKeeper { pod_id, cgroup_parent }) => match node_daemon {
+                    Some(daemon_exe) => {
+                        let root = super::keeper::keeper_root_path();
+                        match super::keeper::spawn_keeper(&root, pod_id, cgroup_parent, daemon_exe, super::keeper::SPAWN_TIMEOUT) {
+                            Ok(res) => Msg::KeeperStarted { pod_id, pid: res.pid, starttime: res.starttime }.encode(&mut out),
+                            Err(e) => Msg::Error(&e.to_string()).encode(&mut out),
+                        }
+                    }
+                    None => Msg::Error("SpawnKeeper is only supported in node mode").encode(&mut out),
+                },
                 Ok(Msg::CancelStart { .. }) => {
                     // This agent answers `Run` only once the container's root
                     // is in place (`startup::wait`), so no start is ever left
@@ -676,8 +736,8 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                     // or on loopback (127.0.0.1) so `--network host` containers
                     // reach published ports via the host relay even without eth0.
                     let gateway = dhcp.as_ref().and_then(|d| d.lease.as_ref()).map(|l| l.gateway);
-                    let loopback = p.host_ip == super::netlink::LOOPBACK;
-                    if !host_process && (p.udp || (!loopback && gateway.is_none())) {
+                    let vm_local = p.host_ip == super::netlink::LOOPBACK || p.host_ip == [0; 4];
+                    if !host_process && (p.udp || (!vm_local && gateway.is_none())) {
                         Msg::Error("published ports are relayed on this platform").encode(&mut out);
                     } else {
                         let d = super::netlink::Dnat { udp: p.udp, host_ip: p.host_ip, host_port: p.host_port, to_ip: p.to_ip, to_port: p.to_port };
@@ -716,7 +776,7 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                                 // left to the daemon's wait.
                                 eprintln!("asagiri-init: system df: {e}");
                                 asagiri_proto::encode_usage(&mut out, &[] as &[String]);
-                                conn.write_all(&out)?;
+                                outbox.send_urgent(conn_fd, &out)?;
                             }
                         }
                     }
@@ -1052,7 +1112,7 @@ fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
                     }
                 }
             }
-            conn.write_all(&out)?;
+            outbox.send_urgent(conn_fd, &out)?;
         }
     }
 }
@@ -1171,7 +1231,7 @@ fn copy_view(procs: &Procs, id: &str) -> super::copy::View {
     }
 }
 
-fn root_events(roots: &Roots, procs: &Procs, conn: &mut File, out: &mut Vec<u8>) -> io::Result<()> {
+fn root_events(roots: &Roots, procs: &Procs, outbox: &mut Outbox, conn_fd: RawFd, out: &mut Vec<u8>) -> io::Result<()> {
     out.clear();
     for (id, _) in roots.events() {
         // Reconcile both owners of the same per-ID barrier. A root worker
@@ -1181,7 +1241,7 @@ fn root_events(roots: &Roots, procs: &Procs, conn: &mut File, out: &mut Vec<u8>)
         if pending { Msg::CleanupPending(&id).encode(out); }
         else { Msg::CleanupDone(&id).encode(out); }
     }
-    if !out.is_empty() { conn.write_all(out)?; }
+    if !out.is_empty() { outbox.send_urgent(conn_fd, out)?; }
     Ok(())
 }
 
@@ -1199,7 +1259,7 @@ fn reconcile_devsync(devsync: &mut super::devsync::DevSync, procs: &Procs) {
 
 /// Writes as much pending input as the process will take without blocking,
 /// and tells the host how much, so it can send that much more.
-fn flush_input(procs: &mut Procs, fd: RawFd, conn: &mut File, out: &mut Vec<u8>) -> io::Result<()> {
+fn flush_input(procs: &mut Procs, fd: RawFd, outbox: &mut Outbox, conn_fd: RawFd, out: &mut Vec<u8>) -> io::Result<()> {
     let Some(p) = procs.values_mut().find(|p| p.run.stdin.as_ref().is_some_and(|f| f.as_raw_fd() == fd)) else { return Ok(()) };
     let mut consumed = 0usize;
     while !p.input.is_empty() {
@@ -1224,7 +1284,7 @@ fn flush_input(procs: &mut Procs, fd: RawFd, conn: &mut File, out: &mut Vec<u8>)
     if consumed > 0 {
         out.clear();
         Msg::InputConsumed { id: &p.run.id, bytes: consumed as u32 }.encode(out);
-        conn.write_all(out)?;
+        outbox.send_urgent(conn_fd, out)?;
     }
     Ok(())
 }
@@ -1400,6 +1460,28 @@ fn drain_signals(fd: &OwnedFd) {
     while unsafe { libc::read(fd.as_raw_fd(), info.as_mut_ptr().cast(), info.len()) } > 0 {}
 }
 
+/// Reports a reaped process to the host through the non-blocking outbox:
+/// exits (and their cleanup notice and memory reading) are always queued,
+/// even when output back-pressure is active, so a daemon that stopped
+/// reading never blocks the agent loop.
+fn report_exit(outbox: &mut Outbox, conn_fd: RawFd, out: &mut Vec<u8>, p: &Proc) -> io::Result<()> {
+    let (code, reaped_ns) = p.exited.unwrap_or((128 + libc::SIGKILL, sys::boottime_ns()));
+    out.clear();
+    if container::has_filesystem_teardown(&p.run) {
+        Msg::CleanupPending(&p.run.id).encode(out);
+    }
+    let oom_killed = p.oom_killed.unwrap_or_else(|| container::oom_killed(&p.run));
+    // A cgroup-limited workload can OOM before the first periodic
+    // sample. Send current readings before announcing its exit.
+    if oom_killed {
+        pressure_reading().encode(out);
+    }
+    Msg::Exited(Exited { id: &p.run.id, code, setup_ns: p.cloned_ns - p.received_ns,
+        run_ns: reaped_ns - p.cloned_ns,
+        oom_killed }).encode(out);
+    outbox.send_urgent(conn_fd, out)
+}
+
 fn reap(procs: &mut Procs, dns: &mut super::dns::Dns, roots: &Roots, copies: &mut super::copy::Broker<'_>, volumes: &mut super::volumes::Volumes) {
     loop {
         let mut status = 0;
@@ -1451,10 +1533,15 @@ fn record_exit(procs: &mut Procs, pid: libc::pid_t, code: i32) -> bool {
     false
 }
 
-/// Whether a PTY returning `EIO` should stay open briefly (`TTY_HUP_WAIT`):
-/// only a live container PID 1 (`!is_exec && !exited`) can reopen `/dev/console`.
-fn keep_hung_tty(run_tty: bool, is_exec: bool, exited: bool) -> bool {
-    run_tty && !is_exec && !exited
+/// Whether a PTY returning `EIO` should stay open briefly (`TTY_HUP_WAIT`)
+/// rather than close: while its process has not been reaped. A live
+/// container PID 1 can reopen `/dev/console`; and an exec that closed its
+/// standard streams on the way out (GNU coreutils' `close_stdout`) is still
+/// running, so closing the master would hang its terminal up and kill it
+/// with SIGHUP (exit code 129). Once reaped it closes at once, so a finished
+/// exec never waits.
+fn keep_hung_tty(run_tty: bool, exited: bool) -> bool {
+    run_tty && !exited
 }
 
 /// Whether polling a process's PTY output should pause for `TTY_HUP_WAIT`.
@@ -1526,6 +1613,70 @@ mod cleanup_tests {
         assert!(record_exit(&mut procs, 42, 7));
         assert_eq!(procs["new"].exited.unwrap().0, 7);
         assert_eq!(procs["old"].exited.unwrap().0, 0);
+    }
+
+    /// When the daemon is stopped (socket send buffer full), reporting a
+    /// process exit must not block the agent loop, and the queued exit must
+    /// arrive intact once the daemon resumes reading.
+    #[test]
+    fn report_exit_does_not_block_when_daemon_socket_is_full() {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        let (mut host, conn) = UnixStream::pair().unwrap();
+        let conn_fd = conn.as_raw_fd();
+        // Fill the socket send buffer so any blocking write stalls.
+        let mut pad_bytes = 0usize;
+        let pad = [0u8; 4096];
+        loop {
+            // SAFETY: sending from a buffer we own on a socket we own.
+            let n = unsafe { libc::send(conn_fd, pad.as_ptr().cast(), pad.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+            if n > 0 {
+                pad_bytes += n as usize;
+            } else {
+                break;
+            }
+        }
+        assert!(pad_bytes > 0);
+
+        let mut outbox = Outbox::new(CONTROLLER_BUDGET);
+        let mut out = Vec::new();
+        let mut p = new_proc(Process::test_process("stalled-exit", 100), 0, 0);
+        p.exited = Some((7, 0));
+
+        let t0 = std::time::Instant::now();
+        report_exit(&mut outbox, conn_fd, &mut out, &p).unwrap();
+        assert!(t0.elapsed() < std::time::Duration::from_millis(200), "report_exit blocked on a full daemon socket");
+        assert!(!outbox.is_empty(), "exit frame must stay queued until the daemon reads");
+
+        // Daemon resumes reading: drain padding, flush outbox, verify Exited(7).
+        let reader = std::thread::spawn(move || {
+            let mut skip = vec![0u8; pad_bytes];
+            host.read_exact(&mut skip).unwrap();
+            let mut frame = Vec::new();
+            let mut host_file = std::fs::File::from(OwnedFd::from(host));
+            assert!(read_frame(&mut host_file, &mut frame).unwrap());
+            match asagiri_proto::decode(&frame).unwrap() {
+                Msg::Exited(e) => (e.id.to_owned(), e.code),
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !outbox.flush(conn_fd).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "outbox did not flush after daemon resumed");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        drop(conn);
+        assert_eq!(reader.join().unwrap(), ("stalled-exit".to_owned(), 7));
+    }
+
+    #[test]
+    fn containerd_api_socket_is_off_unless_the_host_asks_for_it() {
+        assert!(!super::containerd_api_requested(""), "an older host or the default: no socket");
+        assert!(!super::containerd_api_requested("console=hvc0 asagiri.swap=1024"));
+        assert!(!super::containerd_api_requested("asagiri.containerd_api=0"));
+        assert!(!super::containerd_api_requested("asagiri.containerd_api=yes"), "only 1 turns it on");
+        assert!(super::containerd_api_requested("console=hvc0 asagiri.containerd_api=1 quiet"));
+        assert!(!super::containerd_api_requested("asagiri.containerd_api=1 asagiri.containerd_api=0"), "the last word wins");
     }
 
     #[test]
@@ -1653,13 +1804,12 @@ mod clock_tests {
 #[cfg(test)]
 mod tty_tests {
     #[test]
-    fn tty_hup_only_pauses_live_container_init_never_execs_or_exited_procs() {
+    fn tty_hup_pauses_only_unreaped_ttys() {
         let recent = Some(std::time::Instant::now());
         let expired = Some(std::time::Instant::now() - super::TTY_HUP_WAIT - std::time::Duration::from_millis(5));
-        assert!(super::keep_hung_tty(true, false, false), "live container init may reopen /dev/console");
-        assert!(!super::keep_hung_tty(true, true, false), "exec pts cannot be reopened and must close on EIO");
-        assert!(!super::keep_hung_tty(true, false, true), "exited init must close immediately");
-        assert!(!super::keep_hung_tty(false, false, false), "pipes are not ttys");
+        assert!(super::keep_hung_tty(true, false), "a live process keeps its terminal: init may reopen /dev/console, an exec still exiting would die of SIGHUP");
+        assert!(!super::keep_hung_tty(true, true), "a reaped process closes at once");
+        assert!(!super::keep_hung_tty(false, false), "pipes are not ttys");
 
         assert!(super::polling_paused(false, recent));
         assert!(!super::polling_paused(true, recent), "exited process never waits TTY_HUP_WAIT");

@@ -9,12 +9,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+use crate::diffid::MAX_IMAGE_UNPACK_BYTES;
 use crate::reference::Reference;
 use crate::registry::Platform;
 use crate::store::{Image, Layer, RunConfig, Store};
 
 /// Largest JSON file kept in memory while reading an archive.
 const MAX_JSON: u64 = 4 << 20;
+/// Maximum number of tar entries allowed in a single image archive.
+/// Image archives carry manifests, configs, and layer blobs (not individual
+/// files inside layers), so real archives stay orders of magnitude below this.
+const MAX_ARCHIVE_ENTRIES: usize = 16_384;
 /// Maximum recursion depth and total descriptors walked in an OCI index tree.
 const MAX_OCI_DEPTH: usize = 8;
 const MAX_OCI_STEPS: usize = 1024;
@@ -22,7 +27,14 @@ const MAX_OCI_STEPS: usize = 1024;
 /// Imports an uncompressed root filesystem tar as a single image layer.
 /// Validate while ingesting, before publishing a blob or an image record.
 /// `config` supplies the platform, creation time and requested instructions.
-pub fn import(store: &Store, name: Option<String>, mut config: Value, archive: impl Read) -> io::Result<Image> {
+/// At most [`MAX_IMAGE_UNPACK_BYTES`] are read, so a compressed upload that
+/// expands without end cannot fill the store's disk.
+pub fn import(store: &Store, name: Option<String>, config: Value, archive: impl Read) -> io::Result<Image> {
+    import_capped(store, name, config, archive, MAX_IMAGE_UNPACK_BYTES)
+}
+
+fn import_capped(store: &Store, name: Option<String>, mut config: Value, archive: impl Read, max_bytes: u64) -> io::Result<Image> {
+    let archive = BoundedReader::new(archive, max_bytes);
     if !config.is_object() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "image config must be an object"));
     }
@@ -73,19 +85,43 @@ pub fn load_with_platform(store: &Store, archive: impl Read, platform: Option<&P
 
 /// As [`load`], keeping only the images for `platforms` when it is not empty.
 pub fn load_platforms(store: &Store, archive: impl Read, platforms: &[Platform]) -> io::Result<Vec<Image>> {
+    load_platforms_capped(store, archive, platforms, MAX_IMAGE_UNPACK_BYTES, MAX_ARCHIVE_ENTRIES)
+}
+
+fn load_platforms_capped(
+    store: &Store,
+    archive: impl Read,
+    platforms: &[Platform],
+    max_archive_bytes: u64,
+    max_entries: usize,
+) -> io::Result<Vec<Image>> {
     let stage = store.stage_archive()?;
-    let mut tar = tar::Archive::new(archive);
+    let mut tar = tar::Archive::new(BoundedReader::new(archive, max_archive_bytes));
     // Archive path → blob digest and size, for every regular file.
     let mut files: HashMap<String, (String, u64)> = HashMap::new();
     let mut manifest: Option<Vec<u8>> = None;
     let mut index: Option<Vec<u8>> = None;
     let mut oci_layout: Option<Vec<u8>> = None;
+    let mut entry_count = 0usize;
+    let mut declared_total = 0u64;
     for entry in tar.entries()? {
         let mut entry = entry?;
+        entry_count += 1;
+        if entry_count > max_entries {
+            return Err(invalid(format!("archive has more than {max_entries} entries")));
+        }
         if !entry.header().entry_type().is_file() {
             continue;
         }
         let path = entry.path()?.to_string_lossy().trim_start_matches("./").to_owned();
+        let declared = entry.header().size()?;
+        // Refuse an oversized single entry or a multi-entry cumulative bomb
+        // on the header before writing bytes to disk.
+        entry_size_ok(&path, declared, max_archive_bytes)?;
+        declared_total = declared_total
+            .checked_add(declared)
+            .filter(|&sum| sum <= max_archive_bytes)
+            .ok_or_else(|| invalid(format!("archive entries exceed the {max_archive_bytes}-byte limit")))?;
         if path == "manifest.json" || path == "index.json" || path == "oci-layout" {
             let mut buf = Vec::new();
             (&mut entry).take(MAX_JSON + 1).read_to_end(&mut buf)?;
@@ -157,6 +193,50 @@ pub fn load_platforms(store: &Store, archive: impl Read, platforms: &[Platform])
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+/// Refuses an archive entry whose header declares more than `limit` bytes
+/// before copying its body to disk.
+fn entry_size_ok(path: &str, declared: u64, limit: u64) -> io::Result<()> {
+    if declared > limit {
+        return Err(invalid(format!("{path} is {declared} bytes; one archive entry may be at most {limit}")));
+    }
+    Ok(())
+}
+
+/// Caps total bytes read from an archive stream (stopping gzip/zstd zip bombs,
+/// PAX metadata floods, and multi-entry tar bombs before filling disk).
+struct BoundedReader<R> {
+    inner: R,
+    read: u64,
+    limit: u64,
+}
+
+impl<R> BoundedReader<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self { inner, read: 0, limit }
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.limit.saturating_sub(self.read);
+        if remaining == 0 {
+            let mut probe = [0u8; 1];
+            return if self.inner.read(&mut probe)? == 0 {
+                Ok(0)
+            } else {
+                Err(invalid(format!("archive exceeds the {}-byte limit", self.limit)))
+            };
+        }
+        let cap = (buf.len() as u64).min(remaining) as usize;
+        let n = self.inner.read(&mut buf[..cap])?;
+        self.read += n as u64;
+        Ok(n)
+    }
 }
 
 fn lookup(files: &HashMap<String, (String, u64)>, path: &str) -> io::Result<(String, u64)> {
@@ -618,8 +698,10 @@ fn write_archive(
             None => by_config.push((i, tag.into_iter().collect())),
         }
     }
-    // Store digest -> (saved layer digest, optional repacked diff_id).
-    let mut sent: HashMap<String, (String, Option<String>)> = HashMap::new();
+    // Store digest -> the layer as saved (its digest, size and media type;
+    // `diff_id` set only when it was rebuilt from the guest).
+    let mut sent: HashMap<String, Layer> = HashMap::new();
+    let mut index = Vec::new();
     let blob = |d: &str| format!("blobs/sha256/{}", d.strip_prefix("sha256:").unwrap_or(d));
     let tar_header = |size: u64| {
         let mut h = tar::Header::new_ustar();
@@ -662,7 +744,9 @@ fn write_archive(
                     append_file(&mut tar, blob(&out.layer.digest), &out.path)?;
                     written.push(out.layer.digest.clone());
                 }
-                sent.insert(l.digest.clone(), (out.layer.digest.clone(), None));
+                let mut saved = out.layer.clone();
+                saved.diff_id = None;
+                sent.insert(l.digest.clone(), saved);
             } else if let Some(pack_fn) = pack
                 && l.diff_id.is_some()
             {
@@ -671,10 +755,7 @@ fn write_archive(
                     append_file(&mut tar, blob(&out.layer.digest), &out.path)?;
                     written.push(out.layer.digest.clone());
                 }
-                sent.insert(
-                    l.digest.clone(),
-                    (out.layer.digest.clone(), out.layer.diff_id.clone()),
-                );
+                sent.insert(l.digest.clone(), out.layer.clone());
             } else {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -686,7 +767,7 @@ fn write_archive(
         let replacements: Vec<Option<String>> = image
             .layers
             .iter()
-            .map(|l| sent[&l.digest].1.clone())
+            .map(|l| sent[&l.digest].diff_id.clone())
             .collect();
         let rewritten = if replacements.iter().any(Option::is_some) {
             let orig_cfg = store.read_config(&image.config_digest)?;
@@ -694,33 +775,91 @@ fn write_archive(
         } else {
             None
         };
-        let cfg_digest = if let Some((new_digest, new_bytes)) = rewritten {
+        let (cfg_digest, cfg_size) = if let Some((new_digest, new_bytes)) = rewritten {
             if !written.contains(&new_digest) {
                 append_bytes(&mut tar, blob(&new_digest), &new_bytes)?;
                 written.push(new_digest.clone());
             }
-            new_digest
+            (new_digest, new_bytes.len() as u64)
         } else {
+            let path = store.verified_blob_path(&image.config_digest)?;
             if !written.contains(&image.config_digest) {
-                append_file(
-                    &mut tar,
-                    blob(&image.config_digest),
-                    &store.verified_blob_path(&image.config_digest)?,
-                )?;
+                append_file(&mut tar, blob(&image.config_digest), &path)?;
                 written.push(image.config_digest.clone());
             }
-            image.config_digest.clone()
+            (image.config_digest.clone(), std::fs::metadata(&path)?.len())
         };
+        let saved: Vec<&Layer> = image.layers.iter().map(|l| &sent[&l.digest]).collect();
+
+        // The OCI layout Docker 25 and later write beside manifest.json: the
+        // registry's own manifest when the image is saved as pulled, so its
+        // digest is the one the registry gave, else one made for it.
+        let as_pulled = cfg_digest == image.config_digest && image.layers.iter().zip(&saved).all(|(l, s)| l.digest == s.digest);
+        let (manifest_bytes, manifest_type) = match image.repo_digest().filter(|_| as_pulled).and_then(|_| pulled_manifest(store, &image.digest)) {
+            Some(found) => found,
+            None => made_manifest(&cfg_digest, cfg_size, &saved)?,
+        };
+        let manifest_digest = crate::store::sha256_digest(&manifest_bytes);
+        if !written.contains(&manifest_digest) {
+            append_bytes(&mut tar, blob(&manifest_digest), &manifest_bytes)?;
+            written.push(manifest_digest.clone());
+        }
+        let descriptor = json!({"mediaType": manifest_type, "digest": manifest_digest, "size": manifest_bytes.len()});
+        if tags.is_empty() {
+            index.push(descriptor.clone());
+        }
+        for t in tags.iter() {
+            let mut d = descriptor.clone();
+            if let Ok(r) = crate::Reference::parse(t) {
+                d["annotations"] = json!({"io.containerd.image.name": r.full(), "org.opencontainers.image.ref.name": r.reference});
+            }
+            index.push(d);
+        }
 
         manifest.push(json!({
             "Config": blob(&cfg_digest),
             "RepoTags": tags,
-            "Layers": image.layers.iter().map(|l| blob(&sent[&l.digest].0)).collect::<Vec<_>>(),
+            "Layers": saved.iter().map(|s| blob(&s.digest)).collect::<Vec<_>>(),
         }));
     }
+    let index = json!({"schemaVersion": 2, "mediaType": OCI_INDEX, "manifests": index});
+    append_bytes(&mut tar, "index.json".to_owned(), &serde_json::to_vec(&index).map_err(io::Error::other)?)?;
     let bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
     append_bytes(&mut tar, "manifest.json".to_owned(), &bytes)?;
+    append_bytes(&mut tar, "oci-layout".to_owned(), br#"{"imageLayoutVersion":"1.0.0"}"#)?;
     tar.into_inner()?.flush()
+}
+
+const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
+const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+
+/// The manifest a pull kept for the image, and its media type, when it is a
+/// single-platform manifest still in the store.
+fn pulled_manifest(store: &Store, digest: &str) -> Option<(Vec<u8>, String)> {
+    let bytes = store.read_config(digest).ok()?;
+    let doc: Value = serde_json::from_slice(&bytes).ok()?;
+    if !(doc["config"].is_object() && doc["layers"].is_array()) {
+        return None;
+    }
+    let media_type = doc["mediaType"].as_str().unwrap_or(OCI_MANIFEST).to_owned();
+    Some((bytes, media_type))
+}
+
+/// An OCI manifest for a config and the layers as saved, Docker's layer
+/// media types given their OCI names.
+fn made_manifest(config: &str, config_size: u64, layers: &[&Layer]) -> io::Result<(Vec<u8>, String)> {
+    let oci_layer = |t: &str| match t {
+        "application/vnd.docker.image.rootfs.diff.tar.gzip" => "application/vnd.oci.image.layer.v1.tar+gzip".to_owned(),
+        "application/vnd.docker.image.rootfs.diff.tar" => "application/vnd.oci.image.layer.v1.tar".to_owned(),
+        other => other.to_owned(),
+    };
+    let doc = json!({
+        "schemaVersion": 2,
+        "mediaType": OCI_MANIFEST,
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": config, "size": config_size},
+        "layers": layers.iter().map(|l| json!({"mediaType": oci_layer(&l.media_type), "digest": l.digest, "size": l.size})).collect::<Vec<_>>(),
+    });
+    Ok((serde_json::to_vec(&doc).map_err(io::Error::other)?, OCI_MANIFEST.to_owned()))
 }
 
 /// `alpine` → `alpine:latest`, as RepoTags spell it.
@@ -750,6 +889,10 @@ fn format_media_type(format: crate::diffid::LayerFormat) -> &'static str {
 }
 
 /// What kind of tar a layer file is, from its first bytes.
+pub fn layer_media_type(path: &std::path::Path) -> io::Result<&'static str> {
+    media_type_of(path)
+}
+
 pub fn media_type_of(path: &std::path::Path) -> io::Result<&'static str> {
     Ok(format_media_type(crate::diffid::sniff(path)?))
 }
@@ -798,6 +941,99 @@ pub fn from_config(name: String, config_digest: &str, config: &Value, layers: Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Single-entry boundary check: exactly MAX_IMAGE_UNPACK_BYTES is accepted
+    /// and one byte over is refused.
+    #[test]
+    fn an_entry_larger_than_the_image_ceiling_is_refused() {
+        assert!(entry_size_ok("layer.tar", MAX_IMAGE_UNPACK_BYTES, MAX_IMAGE_UNPACK_BYTES).is_ok());
+        assert!(entry_size_ok("layer.tar", MAX_IMAGE_UNPACK_BYTES + 1, MAX_IMAGE_UNPACK_BYTES).is_err());
+    }
+
+    fn count_files(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).map(|it| it.filter_map(Result::ok).count()).unwrap_or(0)
+    }
+
+    fn tar_with_entries(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tb = tar::Builder::new(Vec::new());
+        for (name, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            tb.append_data(&mut h, name, *data).unwrap();
+        }
+        tb.into_inner().unwrap()
+    }
+
+    #[test]
+    fn load_refuses_multi_entry_cumulative_bomb_and_cleans_up() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        // 4 entries of 20 KiB each: every entry fits under a 64 KiB cap alone,
+        // but their cumulative size (80 KiB) exceeds the 64 KiB cap.
+        let chunk = vec![0x41u8; 20 * 1024];
+        let raw = tar_with_entries(&[("a.tar", &chunk), ("b.tar", &chunk), ("c.tar", &chunk), ("d.tar", &chunk)]);
+        let err = load_platforms_capped(&store, io::Cursor::new(&raw), &[], 64 * 1024, MAX_ARCHIVE_ENTRIES).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("limit"), "{err}");
+        assert_eq!(count_files(&dir.join("blobs/sha256")), 0, "ingested blobs must be cleaned up on rejection");
+        assert_eq!(count_files(&dir.join("tmp")), 0, "temp ingest files must be cleaned up on rejection");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_refuses_gzip_zip_bomb_and_cleans_up() {
+        use flate2::Compression;
+        use flate2::read::MultiGzDecoder;
+        use flate2::write::GzEncoder;
+
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        // A 512 KiB zero-filled tar compresses to ~1 KiB of gzip.
+        let big = vec![0u8; 256 * 1024];
+        let raw = tar_with_entries(&[("bomb1.tar", &big), ("bomb2.tar", &big)]);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+        gz.write_all(&raw).unwrap();
+        let compressed = gz.finish().unwrap();
+        assert!(compressed.len() < 4096, "expected high compression ratio, got {} bytes", compressed.len());
+
+        let err = load_platforms_capped(&store, MultiGzDecoder::new(io::Cursor::new(&compressed)), &[], 64 * 1024, MAX_ARCHIVE_ENTRIES).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("limit") || err.to_string().contains("at most"), "{err}");
+        assert_eq!(count_files(&dir.join("blobs/sha256")), 0, "gzip bomb must leave no blobs");
+        assert_eq!(count_files(&dir.join("tmp")), 0, "gzip bomb must leave no temp files");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_refuses_entry_count_flood_and_cleans_up() {
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let names: Vec<String> = (0..40).map(|i| format!("f{i}.bin")).collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), b"x".as_slice())).collect();
+        let raw = tar_with_entries(&entries);
+        let err = load_platforms_capped(&store, io::Cursor::new(&raw), &[], 1024 * 1024, 16).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("more than 16 entries"), "{err}");
+        assert_eq!(count_files(&dir.join("blobs/sha256")), 0, "entry flood must leave no blobs");
+        assert_eq!(count_files(&dir.join("tmp")), 0, "entry flood must leave no temp files");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounded_reader_allows_exact_limit_and_refuses_one_byte_over() {
+        let mut ok_reader = BoundedReader::new(io::Cursor::new(vec![7u8; 1024]), 1024);
+        let mut out = Vec::new();
+        ok_reader.read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), 1024);
+
+        let mut bad_reader = BoundedReader::new(io::Cursor::new(vec![7u8; 1025]), 1024);
+        let mut out = Vec::new();
+        let err = bad_reader.read_to_end(&mut out).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(out.len() <= 1024, "must never read past the byte limit");
+    }
 
     fn scratch() -> std::path::PathBuf {
         // Tests run in parallel: each gets its own directory.
@@ -908,6 +1144,30 @@ mod tests {
             assert_eq!(std::fs::read_dir(dir.join("blobs/sha256")).unwrap().count(), 0);
             assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rootfs_import_over_the_cap_is_refused_and_publishes_nothing() {
+        use flate2::Compression;
+        use flate2::read::MultiGzDecoder;
+        use flate2::write::GzEncoder;
+
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let big = vec![0u8; 256 * 1024];
+        let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+        gz.write_all(&tar_with_entries(&[("big", &big)])).unwrap();
+        let compressed = gz.finish().unwrap();
+        let err = import_capped(&store, Some("bomb:1".into()), json!({}), MultiGzDecoder::new(compressed.as_slice()), 64 * 1024).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("limit"), "{err}");
+        assert!(store.images().unwrap().is_empty());
+        assert_eq!(count_files(&dir.join("blobs/sha256")), 0);
+        assert_eq!(count_files(&dir.join("tmp")), 0);
+        // The same archive under a cap it fits is imported.
+        let rootfs = rootfs();
+        assert!(import_capped(&store, Some("fits:1".into()), json!({}), rootfs.as_slice(), rootfs.len() as u64).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

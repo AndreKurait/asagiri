@@ -83,6 +83,13 @@ impl From<ureq::Error> for Error {
     }
 }
 
+/// The operating systems containerd's `platforms.Parse` takes on their own
+/// (its `isKnownOS`).
+const KNOWN_OS: [&str; 17] = [
+    "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js", "linux", "nacl", "netbsd", "openbsd", "plan9", "solaris",
+    "windows", "zos",
+];
+
 /// The platform to pull, e.g. `linux/arm64`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Platform {
@@ -92,13 +99,26 @@ pub struct Platform {
 }
 
 impl Platform {
-    /// `linux/amd64`, `linux/arm64/v8`, `amd64`: the CLI's `--platform`.
+    /// `linux/amd64`, `linux/arm64/v8`, `amd64`, `linux`: the CLI's
+    /// `--platform`. A lone OS gets this machine's CPU and a lone
+    /// architecture gets Linux, as containerd's `platforms.Parse` does.
     pub fn parse(s: &str) -> Option<Platform> {
         let mut parts = s.split('/');
         let first = parts.next()?;
+        let host;
+        let first_lower;
         let (os, arch) = match parts.next() {
             Some(arch) => (first, arch),
-            None => ("linux", first),
+            None => {
+                first_lower = first.to_ascii_lowercase();
+                let lone_os = if first_lower == "macos" { "darwin" } else { first_lower.as_str() };
+                if KNOWN_OS.contains(&lone_os) {
+                    host = Platform::host_linux().architecture;
+                    (lone_os, host.as_str())
+                } else {
+                    ("linux", first)
+                }
+            }
         };
         let arch = match arch {
             "x86_64" | "x86-64" => "amd64",
@@ -1121,6 +1141,9 @@ impl Client {
             return Err(Error::Manifest("manifest failed digest check".into()));
         }
         let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| Error::Manifest(e.to_string()))?;
+        // Kept as served (with the image, below), so containerd clients read
+        // the same bytes and digest: it must be one they can read.
+        crate::oci::Manifest::parse(&bytes).map_err(|e| Error::Manifest(e.to_string()))?;
 
         // An index lists one manifest per platform; pick ours and fetch it.
         let index_digest = manifest.manifests.is_some().then(|| sha256_digest(&bytes));
@@ -1144,6 +1167,7 @@ impl Client {
                 return Err(Error::Manifest(format!("manifest {} failed digest check", entry.digest)));
             }
             let m: Manifest = serde_json::from_slice(&entry_bytes).map_err(|e| Error::Manifest(e.to_string()))?;
+            crate::oci::Manifest::parse(&entry_bytes).map_err(|e| Error::Manifest(e.to_string()))?;
             (Some(bytes), m, entry_bytes, entry.digest.clone())
         } else {
             if r.is_digest() && sha256_digest(&bytes) != r.reference {
@@ -1177,10 +1201,21 @@ impl Client {
         let (Some(config), Some(layers)) = (manifest.config.as_ref(), manifest.layers.as_ref()) else {
             return Err(Error::Manifest(format!("{media_type} has no config or layers")));
         };
+        // Sizes come from the registry: one too big to be real is refused
+        // before anything is fetched, and each blob is cut off at its size.
+        if config.size > crate::store::MAX_CONFIG {
+            return Err(Error::Manifest(format!("config {} declares {} bytes; the limit is {}", config.digest, config.size, crate::store::MAX_CONFIG)));
+        }
+        if let Some(l) = layers.iter().find(|l| l.size > crate::oci::MAX_BLOB) {
+            return Err(Error::Manifest(format!("layer {} declares {} bytes", l.digest, l.size)));
+        }
+        if layers.len() > crate::oci::MAX_CHILDREN {
+            return Err(Error::Manifest(format!("{} layers: the limit is {}", layers.len(), crate::oci::MAX_CHILDREN)));
+        }
 
         let mut layers: Vec<Layer> = layers
             .iter()
-            .map(|l| Layer::new(l.digest.clone(), l.size, l.media_type.clone()))
+            .map(|l| Layer { source: Some(name.name()), ..Layer::new(l.digest.clone(), l.size, l.media_type.clone()) })
             .collect();
         // The sizes are the registry's word: a total that overflows is no image.
         let total = layers.iter().try_fold(0u64, |sum, l| sum.checked_add(l.size)).ok_or_else(|| Error::Manifest("the layers' sizes add up to more than any image".into()))?;
@@ -1218,6 +1253,7 @@ impl Client {
         let fetch_config = || -> Result<(), Error> {
             let _on = cancel.enter();
             if let Some(pin) = store.pin_existing(&config.digest, config.size) {
+                store.touch(&config.digest);
                 pins.lock().unwrap_or_else(|e| e.into_inner()).push(pin);
                 return Ok(());
             }
@@ -1248,6 +1284,7 @@ impl Client {
         let mut reused_unpacked: HashMap<String, (String, u64)> = HashMap::new();
         for l in &layers {
             if let Some(pin) = store.pin_existing(&l.digest, l.size) {
+                store.touch(&l.digest);
                 initial_cached.push(true);
                 pins.lock().unwrap_or_else(|e| e.into_inner()).push(pin);
             } else if let Some(u) = tee.and_then(|t| t.has_unpacked(l)) {
@@ -1284,6 +1321,7 @@ impl Client {
                             return;
                         }
                         let (cached, result) = if let Some(pin) = store.pin_existing(&layer.digest, layer.size) {
+                            store.touch(&layer.digest);
                             pins.lock().unwrap_or_else(|e| e.into_inner()).push(pin);
                             (true, Ok(layer.size))
                         } else if reused_unpacked.contains_key(&layer.digest) {
@@ -1415,6 +1453,96 @@ impl Client {
             unpacked_pins: unpacked_pins.into_inner().unwrap_or_else(|e| e.into_inner()),
             fetched: fetched.into_inner().unwrap_or_else(|e| e.into_inner()),
         })
+    }
+
+    /// Fetches the manifest (or index) `digest` of `reference`'s repository
+    /// into the store, verified. For images pulled before manifests were
+    /// kept: their record names the digest, the bytes were never stored.
+    pub fn fetch_manifest(&self, store: &Store, reference: &Reference, digest: &str) -> Result<(), Error> {
+        self.warm_up(reference, "pull")?;
+        let (bytes, _) = self.manifest_with(reference, digest, None)?;
+        if sha256_digest(&bytes) != digest {
+            return Err(Error::Manifest(format!("manifest {digest} failed digest check")));
+        }
+        crate::oci::Manifest::parse(&bytes).map_err(|e| Error::Manifest(e.to_string()))?;
+        store.put_blob(&bytes)?;
+        Ok(())
+    }
+
+    /// Downloads again, from the registry `image` was pulled from, the
+    /// compressed blobs of its layers that are no longer on this machine
+    /// (Asagiri drops them once a layer is unpacked in the guest), each checked
+    /// against its digest. With them a save hands out the layers the registry
+    /// serves, under the config the image ID names. Rebuilt from the guest
+    /// instead, a layer's tar is not byte for byte the original, so its
+    /// diff_id, the config and the image ID all change (#1424).
+    ///
+    /// Returns the digests it put back, held by the pins: the caller drops
+    /// them again with [`Store::evict_unpacked_blob`] once it is done. A layer
+    /// it can't get (offline, a private repository asked anonymously, gone
+    /// from the registry) is left out, for the caller to rebuild as before;
+    /// after one failure a registry is not asked for the rest. A layer no
+    /// registry gave (built, loaded, committed here) gets nothing.
+    pub fn restore_evicted(&self, store: &Store, image: &Image, cancel: &Cancel) -> (Vec<String>, Vec<Pin>) {
+        let (mut restored, mut pins) = (Vec::new(), Vec::new());
+        // Where each missing layer came from: recorded by its pull, or for an
+        // image pulled before that was kept, the repository it is still named
+        // in with its registry digest.
+        let fallback = image.repo_digest().and_then(|_| Reference::parse(image.repo()).ok()).map(|r| r.name());
+        let mut by_repo: Vec<(String, Vec<&Layer>)> = Vec::new();
+        for l in &image.layers {
+            if l.diff_id.is_none() || store.verified_blob_path(&l.digest).is_ok_and(|p| p.is_file()) {
+                continue;
+            }
+            let Some(repo) = l.source.clone().or_else(|| fallback.clone()) else { continue };
+            match by_repo.iter_mut().find(|(r, _)| *r == repo) {
+                Some((_, layers)) => layers.push(l),
+                None => by_repo.push((repo, vec![l])),
+            }
+        }
+        for (repo, layers) in by_repo {
+            let Ok(name) = Reference::parse(&repo) else { continue };
+            let mut left = layers;
+            for target in self.targets(&name) {
+                if left.is_empty() || cancel.is_cancelled() {
+                    break;
+                }
+                // As a pull asks it: a mirror anonymously, the registry itself as this client.
+                let mirror = target.registry != name.registry;
+                let anonymous = mirror.then(|| self.anonymous());
+                let client = anonymous.as_ref().unwrap_or(self);
+                // Asked once, unretried: a save on a machine that is offline
+                // must not wait out a pull's retries before it starts.
+                let url = format!("{}/v2/", client.api_base(&target));
+                let reachable = match client.agent.get(&url).call() {
+                    Ok(_) | Err(ureq::Error::StatusCode(_)) => true,
+                    Err(_) => false,
+                };
+                if !reachable || client.warm_up(&target, "pull").is_err() {
+                    continue;
+                }
+                let mut still = Vec::new();
+                for l in left {
+                    if restored.contains(&l.digest) {
+                        continue;
+                    }
+                    // After one failure this registry is not asked for the rest.
+                    if !still.is_empty() {
+                        still.push(l);
+                        continue;
+                    }
+                    match client.download_with(store, &target, &l.digest, crate::oci::MAX_BLOB, Some(l.size), &|_| {}, cancel) {
+                        Ok((_, pin)) => {
+                            pins.push(pin);
+                            restored.push(l.digest.clone());
+                        }
+                        Err(_) => still.push(l),
+                    }
+                }
+                left = still;
+            }
+        }
+        (restored, pins)
     }
 
     #[cfg(test)]
@@ -1713,7 +1841,7 @@ impl Client {
         if status != 200 {
             return Err(Error::Status { url: realm.clone(), status, body: String::new() });
         }
-        let t: Token = serde_json::from_slice(&resp.body_mut().read_to_vec()?).map_err(|e| Error::Http(e.to_string()))?;
+        let t: Token = serde_json::from_slice(&resp.body_mut().with_config().limit(4 << 20).read_to_vec()?).map_err(|e| Error::Http(e.to_string()))?;
         // The distribution spec: 60 seconds when the server does not say.
         let ttl = Duration::from_secs(t.expires_in.filter(|&s| s > 0).unwrap_or(60));
         Ok((t.token.or(t.access_token).ok_or_else(|| Error::Http("token response had no token".into()))?, ttl))
@@ -1976,16 +2104,30 @@ impl Client {
             self.send_blob(BlobSource::File(&config_path), target, &base, &image.config_digest, config_size, progress)?;
             (image.config_digest.clone(), config_size)
         };
-        let manifest = serde_json::json!({
-            "schemaVersion": 2,
-            "mediaType": OCI_MANIFEST,
-            "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg_digest, "size": cfg_size},
-            "layers": pushed_layers.iter().map(|l| serde_json::json!({"mediaType": oci_layer_type(&l.media_type), "digest": l.digest, "size": l.size})).collect::<Vec<_>>(),
+        // The manifest the image was pulled with, when it is stored and still
+        // names exactly the blobs pushed: the pushed image keeps its digest.
+        let stored = store.read_manifest(&image.digest).ok().and_then(|b| {
+            let m = crate::oci::Manifest::parse(&b).ok()?;
+            let same = m.config.as_ref().is_some_and(|c| c.digest == cfg_digest)
+                && m.layers.len() == pushed_layers.len()
+                && m.layers.iter().zip(&pushed_layers).all(|(a, b)| a.digest == b.digest);
+            same.then(|| (m.kind().to_owned(), b))
         });
-        let bytes = serde_json::to_vec(&manifest).map_err(|e| Error::Manifest(e.to_string()))?;
+        let (media_type, bytes) = match stored {
+            Some(s) => s,
+            None => {
+                let manifest = serde_json::json!({
+                    "schemaVersion": 2,
+                    "mediaType": OCI_MANIFEST,
+                    "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg_digest, "size": cfg_size},
+                    "layers": pushed_layers.iter().map(|l| serde_json::json!({"mediaType": oci_layer_type(&l.media_type), "digest": l.digest, "size": l.size})).collect::<Vec<_>>(),
+                });
+                (OCI_MANIFEST.to_owned(), serde_json::to_vec(&manifest).map_err(|e| Error::Manifest(e.to_string()))?)
+            }
+        };
         let url = format!("{base}/v2/{repo}/manifests/{}", target.reference);
         let put = self.authed(target, "pull,push", |auth| {
-            let mut req = self.agent.put(&url).header("Content-Type", OCI_MANIFEST);
+            let mut req = self.agent.put(&url).header("Content-Type", &media_type);
             if let Some(a) = auth {
                 req = req.header("Authorization", a);
             }
@@ -2390,6 +2532,22 @@ mod tests {
     /// unpadded like docker-java and the CLI.
     fn header(json: &str) -> String {
         crate::b64::encode(json.as_bytes()).replace('+', "-").replace('/', "_").trim_end_matches('=').to_owned()
+    }
+
+    /// A platform that names only an OS (`docker pull --platform linux`)
+    /// means that OS on the engine's own CPU, as containerd's
+    /// `platforms.Parse` reads it; a lone architecture still means Linux.
+    #[test]
+    fn platform_with_only_an_os_runs_on_the_host_cpu() {
+        let host = Platform::host_linux();
+        assert_eq!(Platform::parse("linux"), Some(host.clone()));
+        assert_eq!(Platform::parse("Linux"), Some(host.clone()));
+        assert_eq!(Platform::parse("windows"), Some(Platform { os: "windows".into(), architecture: host.architecture.clone(), variant: None }));
+        assert_eq!(Platform::parse("WINDOWS"), Some(Platform { os: "windows".into(), architecture: host.architecture.clone(), variant: None }));
+        assert_eq!(Platform::parse("macos"), Some(Platform { os: "darwin".into(), architecture: host.architecture.clone(), variant: None }));
+        assert_eq!(Platform::parse("amd64"), Some(Platform { os: "linux".into(), architecture: "amd64".into(), variant: None }));
+        assert_eq!(Platform::parse("aarch64"), Some(Platform { os: "linux".into(), architecture: "arm64".into(), variant: None }));
+        assert_eq!(Platform::parse("linux/arm64/v8"), Some(Platform { os: "linux".into(), architecture: "arm64".into(), variant: Some("v8".into()) }));
     }
 
     /// docker-java serialises every field of its AuthConfig, the ones it
@@ -4855,6 +5013,143 @@ mod tests {
         assert!(tee.1.load(Ordering::Relaxed), "finish_pull must be called");
         assert_eq!(pulled.layers[0].diff_id.as_deref(), Some(diff1.as_str()));
         assert_eq!(pulled.layers[0].unpacked_bytes, Some(tar1.len() as u64));
+        // Each layer keeps the repository it was pulled from (#1424).
+        assert!(pulled.layers.iter().all(|l| l.source.as_deref() == Some(format!("{host}/app").as_str())), "{:?}", pulled.layers);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1424: `docker save` of a pulled image whose layer blob Asagiri dropped
+    /// after unpacking it rebuilt the layer from the guest, so the saved
+    /// config (and image ID) differed from the pulled one. The blob now
+    /// comes back from the registry, and the archive keeps the pulled
+    /// config, the registry's manifest and the OCI layout files.
+    #[test]
+    fn a_save_of_a_pulled_image_keeps_its_config_when_a_layer_was_evicted() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let root = std::env::temp_dir().join(format!("asagiri-save-evicted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        store.use_native_checks();
+
+        let tar1 = crate::diffid::testing::layer_tar("base", b"base-layer");
+        let diff1 = sha256_digest(&tar1);
+        let gz1 = gzip(&tar1);
+        let d1 = sha256_digest(&gz1);
+        let cfg_bytes = serde_json::to_vec(&serde_json::json!({
+            "os": "linux", "architecture": "amd64", "config": {"Cmd": ["sh"]}, "rootfs": {"type": "layers", "diff_ids": [&diff1]}
+        }))
+        .unwrap();
+        let man = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+            "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "digest": sha256_digest(&cfg_bytes), "size": cfg_bytes.len()},
+            "layers": [{"mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip", "digest": d1, "size": gz1.len()}]
+        }))
+        .unwrap();
+
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let (f1, st, blob_digest, served) = (fetches.clone(), stop.clone(), d1.clone(), gz1.clone());
+        let srv = std::thread::spawn(move || {
+            for mut c in listener.incoming().flatten() {
+                if st.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut first = [0u8; 1];
+                if c.peek(&mut first).unwrap_or(0) == 1 && first[0] == 0x16 {
+                    let _ = c.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let path = head.split_whitespace().nth(1).unwrap_or("");
+                let body: &[u8] = if path == "/v2/" {
+                    b"{}"
+                } else if path.ends_with(&blob_digest) {
+                    f1.fetch_add(1, Ordering::Relaxed);
+                    &served
+                } else {
+                    let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                };
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = c.write_all(body);
+            }
+        });
+
+        // As a pull leaves it once the layer is unpacked in the guest: the
+        // config and manifest kept, the layer's blob gone, its diff_id known.
+        let cfg_digest = store.put_blob(&cfg_bytes).unwrap();
+        let man_digest = store.put_blob(&man).unwrap();
+        let cfg: serde_json::Value = serde_json::from_slice(&cfg_bytes).unwrap();
+        let mut layer = Layer::new(d1.clone(), gz1.len() as u64, "application/vnd.docker.image.rootfs.diff.tar.gzip".into());
+        layer.diff_id = Some(diff1.clone());
+        layer.unpacked_bytes = Some(tar1.len() as u64);
+        let mut image = crate::archive::from_config(format!("{host}/demo:1"), &cfg_digest, &cfg, vec![layer]);
+        image.digest = man_digest.clone();
+        store.put_image(image.clone()).unwrap();
+        assert!(!store.blob_path(&d1).unwrap().exists());
+
+        let (restored, pins) = test_client().restore_evicted(&store, &image, &Cancel::new());
+        assert_eq!(restored, std::slice::from_ref(&d1));
+        assert_eq!(fetches.load(Ordering::Relaxed), 1);
+
+        // Nothing is rebuilt from the guest: the registry's bytes go out.
+        let pack = |_: &str, _: &mut dyn Write| -> io::Result<u64> { panic!("the layer was rebuilt from the guest") };
+        let mut archive = Vec::new();
+        crate::archive::save_with_pack(&store, std::slice::from_ref(&image), &mut archive, Some(&pack)).unwrap();
+        let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+        for e in tar::Archive::new(archive.as_slice()).entries().unwrap() {
+            let mut e = e.unwrap();
+            let mut bytes = Vec::new();
+            e.read_to_end(&mut bytes).unwrap();
+            files.insert(e.path().unwrap().to_string_lossy().into_owned(), bytes);
+        }
+        let blob = |d: &str| format!("blobs/sha256/{}", &d[7..]);
+        let docker: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+        assert_eq!(docker[0]["Config"], blob(&cfg_digest), "the saved config is the pulled one");
+        assert_eq!(docker[0]["Layers"][0], blob(&d1));
+        assert_eq!(files[&blob(&d1)], gz1);
+        assert_eq!(files[&blob(&cfg_digest)], cfg_bytes);
+        let index: serde_json::Value = serde_json::from_slice(&files["index.json"]).unwrap();
+        assert_eq!(index["manifests"][0]["digest"], man_digest.as_str(), "the registry's manifest");
+        assert_eq!(index["manifests"][0]["mediaType"], "application/vnd.docker.distribution.manifest.v2+json");
+        assert_eq!(index["manifests"][0]["annotations"]["io.containerd.image.name"], format!("{host}/demo:1"));
+        assert_eq!(index["manifests"][0]["annotations"]["org.opencontainers.image.ref.name"], "1");
+        assert_eq!(files[&blob(&man_digest)], man);
+        assert_eq!(files["oci-layout"], br#"{"imageLayoutVersion":"1.0.0"}"#);
+
+        // The blob is dropped again once the save is done.
+        drop(pins);
+        assert!(store.evict_unpacked_blob(&d1) >= gz1.len() as u64);
+        assert!(!store.blob_path(&d1).unwrap().exists());
+
+        // Tagged into another repository (as `docker tag` does), the image
+        // has no registry digest; the layer still knows where it came from.
+        let mut retagged = image.tagged("asagiri-test/retagged:1".into());
+        assert_eq!(retagged.repo_digest(), None);
+        retagged.layers[0].source = Some(format!("{host}/demo"));
+        let (restored, pins) = test_client().restore_evicted(&store, &retagged, &Cancel::new());
+        assert_eq!(restored, std::slice::from_ref(&d1));
+        assert_eq!(fetches.load(Ordering::Relaxed), 2);
+        drop(pins);
+        store.evict_unpacked_blob(&d1);
+        retagged.layers[0].source = None;
+        assert!(test_client().restore_evicted(&store, &retagged, &Cancel::new()).0.is_empty(), "no source, no registry digest: nothing to ask");
+
+        // A registry that no longer answers gives nothing back, and the save
+        // rebuilds the layer from the guest as before.
+        stop.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(&host);
+        srv.join().unwrap();
+        let (restored, _) = test_client().restore_evicted(&store, &image, &Cancel::new());
+        assert!(restored.is_empty());
+
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -1,4 +1,7 @@
 /target
+/plugins/examples/*/target/
+/sdk/rust/*/target/
+.DS_Store
 # The builder test data, fetched by scripts/fetch-test-data.sh (not in this repository).
 /tests/data-cache/
 # Where the builder test data repository is (tests/test-data.local.example).
@@ -29,3 +32,8 @@ CLAUDE.local.md
 /__pycache__/
 **/__pycache__/
 *.pyc
+
+# The proto generator (cargo xtask protos) is a workspace of its own.
+/crates/asagiri-api-proto/codegen/target/
+
+/sdk/python/dist/
