@@ -4416,7 +4416,7 @@ fn list(req: &Request, engine: &Engine) -> Result<Value, Error> {
         if let Some(distro) = spec_wsl_distro(&c.spec) {
             row["AsagiriWslDistro"] = json!(distro);
         }
-        Some((time::unix(c.created), row))
+        Some((c.created, row))
     });
     rows.sort_by(|a, b| {
         b.0.cmp(&a.0)
