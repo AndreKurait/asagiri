@@ -19,6 +19,12 @@ use super::filters::Filters;
 use super::http::{self, Request};
 use super::time;
 
+mod valid_hostname_bytes;
+mod valid_hosts_name_bytes;
+
+use valid_hostname_bytes::valid_hostname_bytes;
+use valid_hosts_name_bytes::valid_hosts_name_bytes;
+
 pub(super) const HEADER_TIMEOUT: Duration = http::HEADER_TIMEOUT;
 
 /// Serves one client connection until it closes. `caller`: where it
@@ -3585,14 +3591,14 @@ fn wire_text(what: &str, s: &str) -> Result<(), Error> {
 /// files rely on it, so only what would add a line or a field of its own is
 /// refused: a newline, carriage return, tab, NUL or other control character.
 fn valid_hostname(name: &str) -> bool {
-    !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control())
+    valid_hostname_bytes(name.as_bytes())
 }
 
 /// A `--add-host` name, one field of a hosts line. Docker takes any name
 /// here too (`my_app.local`, even `a b`), so, as for a hostname, only a
 /// control character, which would add a line or a field of its own, is refused.
 fn valid_hosts_name(name: &str) -> bool {
-    !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control())
+    valid_hosts_name_bytes(name.as_bytes())
 }
 
 /// Prepares a host bind-mount source path before adding it to a container spec.
@@ -12866,24 +12872,15 @@ mod network_option_tests {
     }
 
     /// `--add-host name:ip` and `--hostname` are written into the container's
-    /// /etc/hosts by the guest, so neither may add a line of its own.
+    /// /etc/hosts by the guest, so neither may add a line of its own. Every
+    /// byte string is proved (proofs/asagiri-api-valid-hostname-bytes and
+    /// -valid-hosts-name-bytes); this checks that the names reach them.
     #[test]
     fn host_names_are_checked_before_they_are_written() {
-        assert!(super::valid_hostname("db"));
-        assert!(super::valid_hostname("host.docker.internal"));
-        // What Docker takes, Asagiri takes: Compose files name hosts like these.
-        for ok in ["my_app", "My.Host_1", "-db", "db-", "a..b", "db."] {
-            assert!(super::valid_hostname(ok), "{ok}");
-        }
-        for bad in ["db\n1.2.3.4 evil", "db\r", "db\tx", "db\0", ""] {
-            assert!(!super::valid_hostname(bad), "{bad:?}");
-        }
-        // A hosts name is as free as Docker leaves it, short of a control character.
-        assert!(super::valid_hosts_name("my_app.local"));
+        assert!(super::valid_hostname("my_app"));
+        assert!(!super::valid_hostname("db\n1.2.3.4 evil"));
         assert!(super::valid_hosts_name("a b"), "Docker takes it: two names for one address");
-        for bad in ["db\t1.2.3.4 evil", "db\n", "db\r", "db\0", ""] {
-            assert!(!super::valid_hosts_name(bad), "{bad:?}");
-        }
+        assert!(!super::valid_hosts_name("db\t1.2.3.4 evil"));
     }
 
     /// `--memory-swap` as Docker Engine takes it (Kiri-523): memory plus swap,
