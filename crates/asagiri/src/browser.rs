@@ -23,7 +23,9 @@ use zeroize::Zeroizing;
 use crate::browser_settings::Settings;
 use crate::local_api::{Client, Control};
 
+mod boundary_verdict;
 mod password_start;
+use boundary_verdict::{Seen, Verdict, boundary_verdict};
 use password_start::{PASSWORD_MAX, password_start};
 
 const BODY_LIMIT: usize = 64 * 1024;
@@ -134,16 +136,27 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     if values.next().is_some() { None } else { Some(value) }
 }
 
+/// A header as the boundary sees it: absent, exactly one readable value that
+/// is one of `expected`, or anything else.
+fn seen(headers: &HeaderMap, name: &str, expected: &[&str]) -> Seen {
+    if !headers.contains_key(name) {
+        Seen::Absent
+    } else if single(headers, name).is_some_and(|value| expected.contains(&value)) {
+        Seen::Expected
+    } else {
+        Seen::Unexpected
+    }
+}
+
+// The decision is proved in proofs/asagiri-browser-boundary.rs.
 fn boundary(headers: &HeaderMap, host: &str, origin: &str, mutation: bool) -> Result<(), StatusCode> {
-    if single(headers, "host") != Some(host) { return Err(StatusCode::MISDIRECTED_REQUEST); }
-    if headers.contains_key("origin") && single(headers, "origin") != Some(origin) {
-        return Err(StatusCode::FORBIDDEN);
+    match boundary_verdict(seen(headers, "host", &[host]), seen(headers, "origin", &[origin]),
+        seen(headers, "sec-fetch-site", &["same-origin", "none"]), mutation)
+    {
+        Verdict::Allowed => Ok(()),
+        Verdict::Misdirected => Err(StatusCode::MISDIRECTED_REQUEST),
+        Verdict::Forbidden => Err(StatusCode::FORBIDDEN),
     }
-    if mutation && single(headers, "origin") != Some(origin) { return Err(StatusCode::FORBIDDEN); }
-    if headers.contains_key("sec-fetch-site") && !matches!(single(headers, "sec-fetch-site"), Some("same-origin" | "none")) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    Ok(())
 }
 
 fn verify(authorization: &str, stored: &str) -> bool {
