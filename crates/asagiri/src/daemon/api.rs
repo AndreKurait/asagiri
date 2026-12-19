@@ -146,18 +146,6 @@ fn status_of(e: Error) -> (u16, String) {
     }
 }
 
-#[cfg(test)]
-fn status_of(e: Error) -> (u16, String) {
-    match e {
-        Error::NotFound(m) => (404, m),
-        Error::Conflict(m) => (409, m),
-        Error::BadRequest(m) => (400, m),
-        Error::Unauthorized(m) => (401, m),
-        Error::Forbidden(m) => (403, m),
-        Error::Io(e) => (500, e.to_string()),
-    }
-}
-
 /// Asagiri's own endpoints (`/asagiri/…`) that change something and that a
 /// container given the engine's socket may still call: starting the VM it
 /// already runs in (`asagiri start` in a container's shell). Every other one
