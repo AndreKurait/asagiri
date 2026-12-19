@@ -3468,6 +3468,9 @@ pub(super) fn limits_from(h: &Value, base: super::engine::Limits) -> Result<supe
     }
     if let Some(p) = h["PidsLimit"].as_i64() {
         l.pids_max = if p <= 0 { 0 } else { u32::try_from(p).map_err(|_| Error::BadRequest("PidsLimit is too large".into()))? };
+    } else if h["PidsLimit"].is_u64() {
+        // Above i64::MAX: as_i64 gives none, which must not read as "unset".
+        return Err(Error::BadRequest("PidsLimit is too large".into()));
     }
     Ok(l)
 }
