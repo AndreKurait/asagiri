@@ -12128,8 +12128,8 @@ mod network_option_tests {
         let created = super::create(&Request::internal("POST", "/containers/create", &[("name", "metrics-secret-name")], body), &engine).unwrap();
         assert!(created["Id"].as_str().unwrap_or_default().len() >= 32);
         let m = super::metrics(&engine);
-        for secret in ["metrics-secret-env", "DB_PASSWORD", "metrics-label-key", "metrics-secret-label", "metrics-secret-name", "demo:local"] {
-            assert!(!m.contains(secret), "{secret} in {m}");
+        for kept_out in ["metrics-secret-env", "DB_PASSWORD", "metrics-label-key", "metrics-secret-label", "metrics-secret-name", "demo:local"] {
+            assert!(!m.contains(kept_out), "{kept_out} in {m}");
         }
         // Only these counts, the one label a fixed state word.
         for line in m.lines().filter(|l| !l.starts_with('#')) {
