@@ -1,0 +1,6 @@
+    while index > 0
+        invariant
+            index <= name@.len(),
+            forall|i: int| index <= i < name@.len() ==> name@[i] != 47u8 && name@[i] != 58u8,
+        decreases index,
+    {

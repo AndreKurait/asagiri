@@ -20,6 +20,8 @@ mod entry_admission;
 use entry_admission::{Admission, entry_admission};
 mod read_plan;
 use read_plan::{ReadPlan, read_plan};
+mod needs_latest_tag;
+use needs_latest_tag::needs_latest_tag;
 
 /// Largest JSON file kept in memory while reading an archive.
 const MAX_JSON: u64 = 4 << 20;
@@ -868,8 +870,7 @@ fn made_manifest(config: &str, config_size: u64, layers: &[&Layer]) -> io::Resul
 
 /// `alpine` → `alpine:latest`, as RepoTags spell it.
 fn tagged(name: &str) -> String {
-    let last = name.rsplit('/').next().unwrap_or(name);
-    if last.contains(':') { name.to_owned() } else { format!("{name}:latest") }
+    if needs_latest_tag(name.as_bytes()) { format!("{name}:latest") } else { name.to_owned() }
 }
 
 fn declared_layer_format(media_type: &str) -> Option<crate::diffid::LayerFormat> {
