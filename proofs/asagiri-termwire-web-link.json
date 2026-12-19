@@ -1,0 +1,62 @@
+{
+  "summary": "The terminal opens a link exactly when it is http:// or https:// followed by something not starting with '/', is at most 2048 bytes, and is visible ASCII throughout.",
+  "source": "crates/asagiri/src/ui/termwire/web_link_bytes.rs",
+  "signature": "pub(super) fn web_link_bytes(url: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < url.len() {",
+      "file": "proofs/asagiri-termwire-web-link-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "allow-empty-address",
+      "before": "rest >= url.len()",
+      "after": "rest > url.len()"
+    },
+    {
+      "name": "allow-leading-slash",
+      "before": "url[rest] == b'/'",
+      "after": "url[rest] == b'?'"
+    },
+    {
+      "name": "length-off-by-one",
+      "before": "url.len() > 2048",
+      "after": "url.len() > 2049"
+    },
+    {
+      "name": "allow-space",
+      "before": "url[index] < 0x21",
+      "after": "url[index] < 0x20"
+    },
+    {
+      "name": "allow-delete",
+      "before": "url[index] > 0x7e",
+      "after": "url[index] > 0x7f"
+    },
+    {
+      "name": "any-https-scheme",
+      "before": "&& url[4] == b's'\n",
+      "after": "\n"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::termwire::tests::only_web_links_open",
+      "covered_by": "ensures result == openable(url@) for web_link_bytes, which termwire::web_link calls on url.as_bytes(); the test's two accepted links start with https:// or http://, continue with a letter, are under 2048 bytes and visible ASCII; its seven rejected ones lack the scheme, have an empty address, start it with '/', or hold a space"
+    }
+  ]
+}

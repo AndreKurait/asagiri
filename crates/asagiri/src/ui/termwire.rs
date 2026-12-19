@@ -20,9 +20,12 @@ use serde_json::{Value, json};
 mod terminal_size;
 #[path = "termwire/valid_id_bytes.rs"]
 mod valid_id_bytes;
+#[path = "termwire/web_link_bytes.rs"]
+mod web_link_bytes;
 
 use terminal_size::terminal_size;
 use valid_id_bytes::valid_id_bytes;
+use web_link_bytes::web_link_bytes;
 
 /// A shell the terminal can start: `id` is what the page asks for, so a
 /// page can only start a shell from this list, never a program it names.
@@ -66,8 +69,7 @@ pub fn paste(id: &str, text: &str) -> String {
 /// A link the terminal may open: http or https with a host, and nothing
 /// that would read as more than one address.
 pub fn web_link(url: &str) -> bool {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
-    rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && url.len() <= 2048 && url.chars().all(|c| c.is_ascii_graphic())
+    web_link_bytes(url.as_bytes())
 }
 
 /// The most a copy may put on the clipboard: a whole screen of scrollback.
@@ -121,14 +123,6 @@ mod tests {
         }
         assert_eq!(b64(b"Asagiri"), "QXNhZ2lyaQ==");
         assert_eq!(unb64("not base64!"), None);
-    }
-
-    #[test]
-    fn only_web_links_open() {
-        assert!(web_link("https://example.com/a?b=c") && web_link("http://localhost:3000"));
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://", "http:///x", "https://a b", "vscode://x", "ssh://h"] {
-            assert!(!web_link(bad), "{bad}");
-        }
     }
 
     #[test]
