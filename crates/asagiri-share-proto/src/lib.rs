@@ -284,28 +284,23 @@ impl Msg<'_> {
     }
 }
 
+mod chunk_header_bytes;
+use chunk_header_bytes::chunk_header_bytes;
+mod data_header_bytes;
+use data_header_bytes::data_header_bytes;
+
 /// Bytes before a `Chunk`'s data: header, stream, seq and fin.
 pub const CHUNK_HEADER: usize = HEADER + 9;
 
 /// Encodes a `Chunk` frame header for `len` data bytes, like [`data_header`].
 pub fn chunk_header(stream: u32, seq: u32, fin: bool, len: usize) -> [u8; CHUNK_HEADER] {
-    let mut h = [0; CHUNK_HEADER];
-    h[..4].copy_from_slice(&((2 + 9 + len) as u32).to_le_bytes());
-    h[4..6].copy_from_slice(&kind::CHUNK.to_le_bytes());
-    h[6..10].copy_from_slice(&stream.to_le_bytes());
-    h[10..14].copy_from_slice(&seq.to_le_bytes());
-    h[14] = fin as u8;
-    h
+    chunk_header_bytes(stream, seq, fin, len, kind::CHUNK)
 }
 
 /// Encodes a `Data` frame header for `len` payload bytes, so a sender can
 /// read straight into the buffer after it instead of copying.
 pub fn data_header(stream: u32, len: usize) -> [u8; HEADER + 4] {
-    let mut h = [0; HEADER + 4];
-    h[..4].copy_from_slice(&((2 + 4 + len) as u32).to_le_bytes());
-    h[4..6].copy_from_slice(&kind::DATA.to_le_bytes());
-    h[6..].copy_from_slice(&stream.to_le_bytes());
-    h
+    data_header_bytes(stream, len, kind::DATA)
 }
 
 struct Reader<'a> {

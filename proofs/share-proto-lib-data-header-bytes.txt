@@ -1,0 +1,8 @@
+ as u32;
+    proof {
+        le32_of_shifts(n);
+        le16_of_shifts(kind);
+        le32_of_shifts(stream);
+        truncate32((len + 6) as u64);
+    }
+    [
