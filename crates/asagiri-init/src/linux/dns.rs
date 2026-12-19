@@ -32,25 +32,27 @@ use std::time::{Duration, Instant};
 
 use super::sys;
 
+mod dns_name;
 mod framed_reply;
 mod response_matches;
 mod wait_ms;
 
+use dns_name::dns_name_bytes;
 use framed_reply::framed_reply;
 use response_matches::response_matches_question;
 use wait_ms::wait_ms_nanos;
 
 const TTL: u32 = 600;
-/// Names every container's /etc/hosts has for the host. They're answered here
-/// too, as Docker Desktop's DNS does, for what reads DNS rather than
-/// /etc/hosts: a kind or k3s node's CoreDNS forwards its pods' lookups here.
 /// Whether `n` can be a name in the network's DNS: non-empty, at most 253
 /// bytes, labels of 1 to 63 of letters, digits, `-` and `_` joined by dots
 /// (no leading, trailing or doubled dot, so never the root).
 fn dns_name(n: &str) -> bool {
-    n.len() <= 253 && n.split('.').all(|l| (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    dns_name_bytes(n.as_bytes())
 }
 
+/// Names every container's /etc/hosts has for the host. They're answered here
+/// too, as Docker Desktop's DNS does, for what reads DNS rather than
+/// /etc/hosts: a kind or k3s node's CoreDNS forwards its pods' lookups here.
 const HOST_NAMES: &[&str] = &["host.docker.internal", "host.asagiri.internal", "gateway.docker.internal"];
 /// Forwarded queries not answered within this are dropped.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -2867,12 +2869,12 @@ mod tests {
         }
     }
 
+    /// The rule itself is proved for every byte string (proofs/init-dns-dns-name.rs);
+    /// this checks that a name is judged by its bytes.
     #[test]
     fn dns_names_are_labels_of_letters_digits_dashes_and_underscores() {
-        for ok in ["web", "a.b", "my_db-1", "a".repeat(63).as_str()] {
-            assert!(super::dns_name(ok), "{ok}");
-        }
-        for bad in ["", ".", "a.", ".a", "a..b", "a b", "a/b", &"a".repeat(64), &format!("{}.{}.{}.{}.{}", "a".repeat(60), "a".repeat(60), "a".repeat(60), "a".repeat(60), "a".repeat(60))] {
+        assert!(super::dns_name("my_db-1.web"));
+        for bad in ["", "a..b", "a b"] {
             assert!(!super::dns_name(bad), "{bad}");
         }
     }

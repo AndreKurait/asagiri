@@ -1,0 +1,10 @@
+    while index < n.len()
+        invariant
+            0 <= index <= n@.len() <= 253,
+            label as int == run(n@, index as int),
+            label <= 63,
+            forall|i: int| 0 <= i < index ==> #[trigger] n@[i] == b'.' || allowed(n@[i]),
+            forall|i: int| 0 <= i <= index ==> #[trigger] run(n@, i) <= 63,
+            forall|i: int| 0 <= i < index && n@[i] == b'.' ==> #[trigger] run(n@, i) >= 1,
+        decreases n@.len() - index,
+    {

@@ -1,0 +1,4 @@
+                // A label is at most 63 bytes.
+                proof {
+                    assert(run(n@, index as int + 1) == 64);
+                }
