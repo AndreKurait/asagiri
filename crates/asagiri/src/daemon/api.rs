@@ -4467,13 +4467,23 @@ fn caps_from(host: &Value) -> Result<u64, Error> {
         }
         CAPS.iter().position(|c| *c == n).map(|i| 1u64 << i).ok_or_else(|| Error::BadRequest(format!("unknown capability: {name:?}")))
     };
-    let mut mask = DEFAULT_CAPS.iter().map(|c| bit(c)).sum::<Result<u64, Error>>()?;
-    for d in &drop {
-        mask &= !bit(d)?;
-    }
-    for a in &add {
-        mask |= bit(a)?;
-    }
+    let all = (1u64 << CAPS.len()) - 1;
+    let drops = drop.iter().map(|d| bit(d)).collect::<Result<Vec<u64>, Error>>()?;
+    let adds = add.iter().map(|a| bit(a)).collect::<Result<Vec<u64>, Error>>()?;
+    // Docker's TweakCapabilities: with ALL added, every capability is kept
+    // but the ones dropped by name (a dropped ALL drops none of them).
+    let mask = if adds.contains(&all) {
+        drops.iter().filter(|&&d| d != all).fold(all, |m, d| m & !d)
+    } else {
+        let mut mask = DEFAULT_CAPS.iter().map(|c| bit(c)).sum::<Result<u64, Error>>()?;
+        for d in &drops {
+            mask &= !d;
+        }
+        for a in &adds {
+            mask |= a;
+        }
+        mask
+    };
     // Dropping everything still has to be told apart from "default".
     Ok(if mask == 0 { 1u64 << 63 } else { mask })
 }
@@ -9396,6 +9406,21 @@ mod tests {
         assert_eq!(console_size(&json!([24, 65616])), None);
         assert_eq!(console_size(&json!([65536, 80])), None);
         assert_eq!(console_size(&json!([0, 80])), None);
+    }
+
+    /// `--cap-add ALL --cap-drop MKNOD` keeps every capability but MKNOD,
+    /// as Docker's TweakCapabilities does; the drop used to be undone.
+    #[test]
+    fn a_drop_beside_cap_add_all_is_kept() {
+        let all = (1u64 << CAPS.len()) - 1;
+        let bit = |name: &str| 1u64 << CAPS.iter().position(|c| *c == name).unwrap();
+        let caps = |add: Value, drop: Value| caps_from(&json!({"CapAdd": add, "CapDrop": drop})).unwrap();
+        assert_eq!(caps(json!(["ALL"]), json!(["MKNOD"])), all & !bit("MKNOD"));
+        assert_eq!(caps(json!(["ALL"]), json!(["ALL"])), all);
+        assert_eq!(caps(json!(["ALL"]), json!([])), all);
+        assert_eq!(caps(json!(["NET_ADMIN"]), json!(["ALL"])), bit("NET_ADMIN"));
+        assert_eq!(caps(json!(["NET_ADMIN"]), json!(["NET_ADMIN"])), default_caps_mask() | bit("NET_ADMIN"));
+        assert_eq!(caps(json!([]), json!(["MKNOD"])), default_caps_mask() & !bit("MKNOD"));
     }
 
     #[test]
