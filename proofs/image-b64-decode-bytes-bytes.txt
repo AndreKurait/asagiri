@@ -1,0 +1,5 @@
+            i += 1;
+        }
+        proof {
+            lemma_group(n, kept@, start as int, end as int);
+        }
