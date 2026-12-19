@@ -1,0 +1,64 @@
+{
+  "summary": "A client cgroup counts as inside the container exactly when it equals the init's cgroup or is the init's cgroup followed by '/' and any rest; a sibling sharing a name prefix never does.",
+  "source": "crates/asagiri-init/src/linux/peerio/same_or_below.rs",
+  "signature": "pub(super) fn same_or_below(client: &[u8], init: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < init.len() {",
+      "file": "proofs/init-peerio-same-or-below-loop.txt"
+    },
+    {
+      "anchor": "        if client[index] != init[index] {",
+      "file": "proofs/init-peerio-same-or-below-mismatch.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }",
+      "file": "proofs/init-peerio-same-or-below-prefix.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "sibling-with-shared-prefix",
+      "before": "client[init.len()] == b'/'",
+      "after": "client[init.len()] != 0"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "ignore-mismatch",
+      "before": "        if client[index] != init[index] {\n            return false;",
+      "after": "        if client[index] != init[index] {\n            return index == 0;"
+    },
+    {
+      "name": "shorter-client-accepted",
+      "before": "if client.len() < init.len() {\n        return false;",
+      "after": "if client.len() < init.len() {\n        return true;"
+    },
+    {
+      "name": "equal-refused",
+      "before": "client.len() == init.len() ||",
+      "after": "client.len() > init.len() &&"
+    },
+    {
+      "name": "last-byte-instead-of-next",
+      "before": "client[init.len()] == b'/'",
+      "after": "client[client.len() - 1] == b'/'"
+    },
+    {
+      "name": "empty-init-accepts-all",
+      "before": "client.len() == init.len() ||",
+      "after": "client.len() == init.len() || init.len() == 0 ||"
+    }
+  ],
+  "retired_tests": []
+}

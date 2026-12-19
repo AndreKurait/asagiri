@@ -11,6 +11,10 @@ use std::os::fd::RawFd;
 
 use super::sys::child_fail;
 
+mod exit_code;
+
+use exit_code::exit_code;
+
 /// Adopt only orphaned descendants of this process. The agent uses this on
 /// Linux hosts, and --init uses it inside a shared PID namespace. The flag
 /// is not inherited by forked children; each supervisor registers itself.
@@ -217,17 +221,6 @@ fn reap(child: libc::pid_t) -> Option<i32> {
     }
 }
 
-/// A wait status as a shell reports it: the exit code, or 128 + the signal.
-fn exit_code(status: libc::c_int) -> i32 {
-    if libc::WIFEXITED(status) {
-        libc::WEXITSTATUS(status)
-    } else if libc::WIFSIGNALED(status) {
-        128 + libc::WTERMSIG(status)
-    } else {
-        1
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,12 +262,6 @@ mod tests {
             assert_eq!(libc::waitpid(supervisor, &mut status, 0), supervisor);
             assert_eq!(status, 0);
         }
-    }
-
-    #[test]
-    fn statuses_read_as_a_shell_reports_them() {
-        assert_eq!(exit_code(3 << 8), 3);
-        assert_eq!(exit_code(libc::SIGTERM), 128 + 15);
     }
 
     #[test]

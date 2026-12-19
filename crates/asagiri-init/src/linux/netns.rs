@@ -16,6 +16,10 @@ use std::path::{Path, PathBuf};
 
 use super::sys;
 
+mod gap_ranges;
+
+use gap_ranges::gap_ranges;
+
 /// Default directory where `ip netns` and CNI plugins expect network namespace pins.
 pub const NETNS_DIR: &str = "/run/netns";
 
@@ -358,24 +362,11 @@ fn write_all_fd(fd: RawFd, mut data: &[u8]) {
     }
 }
 
-/// Closes all descriptors in `start..=max_fd` except `keep_a` and `keep_b`.
+/// Closes every descriptor from `start` up except `keep_a` and `keep_b`:
+/// with close_range(2) up to `u32::MAX`, otherwise one by one up to `max_fd`.
 unsafe fn close_except_two(start: RawFd, keep_a: RawFd, keep_b: RawFd, max_fd: RawFd) {
-    let (lo, hi) = if keep_a <= keep_b { (keep_a, keep_b) } else { (keep_b, keep_a) };
     // Try close_range(2) on the up to 3 gaps; fall back to a loop if unavailable.
-    let mut ranges: [(u32, u32); 3] = [(0, 0); 3];
-    let mut count = 0usize;
-    if lo > start {
-        ranges[count] = (start as u32, (lo - 1) as u32);
-        count += 1;
-    }
-    if hi > lo + 1 {
-        ranges[count] = ((lo + 1) as u32, (hi - 1) as u32);
-        count += 1;
-    }
-    if hi < u32::MAX as RawFd {
-        ranges[count] = ((hi + 1) as u32, u32::MAX);
-        count += 1;
-    }
+    let (ranges, count) = gap_ranges(start, keep_a, keep_b);
     let mut used_close_range = true;
     for &(a, b) in &ranges[..count] {
         if a <= b && unsafe { libc::syscall(libc::SYS_close_range, a, b, 0u32) } != 0 {

@@ -1,0 +1,28 @@
+{
+  "summary": "A ctl.sock peer's executable is trusted exactly when it is the recorded daemon (never for an unrecorded (0, 0) identity) or an installed regular file owned by the keeper's euid, without group or other write bits, with the same device and inode.",
+  "source": "crates/asagiri-init/src/linux/peer/exe_trusted.rs",
+  "signature": "pub(super) fn exe_trusted(exe_dev: u64, exe_ino: u64, daemon_dev: u64, daemon_ino: u64, want_uid: u32, candidates: &[ExeCandidate]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "    while index < candidates.len() {", "file": "proofs/init-peer-exe-trusted-loop.txt"},
+    {"anchor": "        // Must not be writable by group or others (m8).", "file": "proofs/init-peer-exe-trusted-check.txt"}
+  ],
+  "mutants": [
+    {"name": "unrecorded-daemon-matches", "before": "(daemon_dev != 0 || daemon_ino != 0)", "after": "(daemon_dev != 0 || daemon_ino != 0 || true)"},
+    {"name": "group-write-allowed", "before": "candidate.mode & 0o022 == 0", "after": "candidate.mode & 0o002 == 0"},
+    {"name": "any-owner", "before": "candidate.uid == want_uid", "after": "candidate.uid == candidate.uid"},
+    {"name": "directory-accepted", "before": "if candidate.is_file\n", "after": "if !candidate.is_file || candidate.is_file\n"},
+    {"name": "inode-ignored", "before": "candidate.ino == exe_ino", "after": "candidate.ino == candidate.ino"},
+    {"name": "daemon-inode-ignored", "before": "exe_ino == daemon_ino &&", "after": "exe_ino == exe_ino &&"},
+    {"name": "skip-first-candidate", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "candidate-device-from-record", "before": "candidate.dev == exe_dev", "after": "candidate.dev == daemon_dev"},
+    {"name": "daemon-needs-both-nonzero", "before": "(daemon_dev != 0 || daemon_ino != 0)", "after": "(daemon_dev != 0 && daemon_ino != 0)"}
+  ],
+  "retired_tests": []
+}

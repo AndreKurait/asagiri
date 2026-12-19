@@ -19,6 +19,10 @@ use std::path::Path;
 
 use asagiri_proto::{peer_open, CopySpec, Msg};
 
+mod same_or_below;
+
+use same_or_below::same_or_below;
+
 /// Opens what `spec` names and relays it over `conn` until either side ends.
 pub fn serve(conn: &mut fs::File, spec: &CopySpec<'_>, running: &[(&str, libc::pid_t)]) -> io::Result<()> {
     let file = match open(spec, running) {
@@ -51,7 +55,7 @@ fn open(spec: &CopySpec<'_>, running: &[(&str, libc::pid_t)]) -> io::Result<fs::
                     c.lines()
                         .find_map(|l| l.strip_prefix("0::"))
                         .map(str::trim_end)
-                        .is_some_and(|pcg| pcg == icg || pcg.strip_prefix(icg).is_some_and(|r| r.starts_with('/')))
+                        .is_some_and(|pcg| same_or_below(pcg.as_bytes(), icg.as_bytes()))
                 })
         })
     };
