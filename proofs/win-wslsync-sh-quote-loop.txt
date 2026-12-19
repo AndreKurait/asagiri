@@ -1,0 +1,15 @@
+    proof {
+        assert(s@.take(s@.len() as int) =~= s@);
+    }
+    for c in walk: s.chars()
+        invariant
+            walk.iter.obeys_prophetic_iter_laws(),
+            walk.iter.decrease() is Some,
+            walk.seq() == s@,
+            s@.take(s@.len() as int) == s@,
+            out@ == seq!['\''] + body(walk.seq().take(walk.index())),
+    {
+        proof {
+            reveal_strlit("'\\''");
+            lemma_body_step(walk.seq(), walk.index());
+        }

@@ -6,6 +6,10 @@
 use std::path::Path;
 use std::sync::{Mutex, TryLockError};
 
+// Proved for every input by proofs/win-wslsync-sh-quote.
+mod sh_quote;
+pub(crate) use sh_quote::sh_quote;
+
 /// Asagiri Linux's own files, as this version has them.
 const ASAGIRI_START: &str = include_str!("../../../contrib/wsl/asagiri-linux/asagiri-start");
 const WSL_CONF: &str = include_str!("../../../contrib/wsl/asagiri-linux/wsl.conf");
@@ -104,11 +108,6 @@ impl CatchUp {
         restart(&v);
         true
     }
-}
-
-/// `s` as one sh word.
-pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -642,11 +641,6 @@ mod tests {
     #[test]
     fn runs_sh_itself() {
         assert_eq!(wsl_sh("asagiri", "echo $$"), ["-d", "asagiri", "-u", "root", "-e", "sh", "-c", "echo $$"]);
-    }
-
-    #[test]
-    fn quotes_one_word() {
-        assert_eq!(sh_quote("C:/Users/O'Neil/x"), r"'C:/Users/O'\''Neil/x'");
     }
 
     #[test]
