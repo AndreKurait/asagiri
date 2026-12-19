@@ -33,8 +33,10 @@ use std::time::{Duration, Instant};
 use super::sys;
 
 mod framed_reply;
+mod wait_ms;
 
 use framed_reply::framed_reply;
+use wait_ms::wait_ms_nanos;
 
 const TTL: u32 = 600;
 /// Names every container's /etc/hosts has for the host. They're answered here
@@ -1422,7 +1424,7 @@ impl Dns {
 /// A wait in whole milliseconds, rounded up: a wake-up a fraction of a
 /// millisecond early would find nothing due and poll again at once.
 fn wait_ms(due: Duration) -> i32 {
-    due.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32
+    wait_ms_nanos(due.as_nanos())
 }
 
 /// An error a connected UDP socket reports when the way to the server is
