@@ -253,7 +253,10 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   x86-64; `tests/linux-host.sh` checks it. Packaged as `.deb` and `.rpm`
   (`packaging/linux`): `asagiri` with the docker CLI, Compose and buildx, or
   `asagiri-lite` for the engine alone. Membership of the `asagiri` group is
-  root-equivalent, exactly like the `docker` group
+  root-equivalent, exactly like the `docker` group. A `--subnet` network whose
+  gateway is on one of the host's own networks is refused (a subnet Asagiri
+  picks moves to a free one instead); `ASAGIRI_NETWORK_COLLISION_AVOIDANCE=0`
+  in the daemon's environment keeps such a `--subnet` network as given
 - **Windows**: the x86-64 Linux build in a WSL2 distro, and `asagiri-win.exe`,
   which serves the API on `npipe:////./pipe/asagiri` (the `asagiri` docker
   context) and carries it into WSL over one `wsl.exe … asagiri bridge`, so it
