@@ -52,9 +52,11 @@ use crate::engine::{emit, notice, trf};
 
 #[path = "../../asagiri/src/update_feed.rs"]
 pub(crate) mod feed;
+mod feed_url;
 mod msi_name;
 mod wsl;
 
+use feed_url::{FeedUrl, check_feed_url};
 use msi_name::valid_msi_name;
 
 /// Where an unsigned build that cannot verify an update sends the user.
@@ -127,23 +129,13 @@ fn valid_msi_filename(name: &str) -> bool {
 /// Validates the configured update feed URL (`ASAGIRI_UPDATE_URL`): https
 /// only, or `file:///` in debug builds. There is no default feed host.
 fn allowed_feed_url(url: &str) -> io::Result<()> {
-    if url.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update feed URL"));
+    match check_feed_url(url.as_bytes(), cfg!(debug_assertions)) {
+        FeedUrl::Allowed => Ok(()),
+        FeedUrl::Invalid => Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update feed URL")),
+        FeedUrl::NotHttps => Err(io::Error::other(format!("the update feed points at {url}, which is not https"))),
+        FeedUrl::Backslash => Err(io::Error::new(io::ErrorKind::InvalidInput, "backslash in update feed URL")),
+        FeedUrl::BadAuthority => Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid authority in update feed URL")),
     }
-    if cfg!(debug_assertions) && url.starts_with("file:///") {
-        return Ok(());
-    }
-    let Some(rest) = url.strip_prefix("https://") else {
-        return Err(io::Error::other(format!("the update feed points at {url}, which is not https")));
-    };
-    if rest.contains('\\') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "backslash in update feed URL"));
-    }
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-    if authority.is_empty() || authority.contains('@') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid authority in update feed URL"));
-    }
-    Ok(())
 }
 
 /// Kept as `allowed_url` for existing feed tests.

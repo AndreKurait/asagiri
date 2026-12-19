@@ -1,0 +1,10 @@
+    while at < len
+        invariant
+            len == url@.len(),
+            8 <= at <= len,
+            forall|i: int| 0 <= i < len ==> graphic(#[trigger] url@[i]),
+            !(debug && file_scheme(url@)),
+            https_scheme(url@),
+            forall|i: int| 8 <= i < at ==> #[trigger] url@[i] != b'\\',
+        decreases len - at,
+    {

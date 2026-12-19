@@ -1,0 +1,24 @@
+    proof {
+        end_facts(url@, 8);
+    }
+    while end < len
+        invariant
+            len == url@.len(),
+            8 <= end <= len,
+            forall|i: int| 0 <= i < len ==> graphic(#[trigger] url@[i]),
+            !(debug && file_scheme(url@)),
+            https_scheme(url@),
+            forall|i: int| 8 <= i < len ==> #[trigger] url@[i] != b'\\',
+            authority_end(url@, end as int) == authority_end(url@, 8),
+            forall|i: int| 8 <= i < end ==> #[trigger] url@[i] != b'@',
+        ensures
+            len == url@.len(),
+            8 <= end <= len,
+            forall|i: int| 0 <= i < len ==> graphic(#[trigger] url@[i]),
+            !(debug && file_scheme(url@)),
+            https_scheme(url@),
+            forall|i: int| 8 <= i < len ==> #[trigger] url@[i] != b'\\',
+            end == authority_end(url@, 8),
+            forall|i: int| 8 <= i < end ==> #[trigger] url@[i] != b'@',
+        decreases len - end,
+    {
