@@ -7917,6 +7917,8 @@ mod tests {
         }
 
         // 2. Chunked request with trailers followed by GET /_ping on the same connection.
+        // The logins below go to a closed local port, not Docker Hub: the
+        // test must not need the network (the QEMU run has none).
         {
             let (mut client, server) = UnixStream::pair().unwrap();
             let served = std::thread::spawn({
@@ -7926,7 +7928,7 @@ mod tests {
             client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             client
                 .write_all(
-                    b"POST /auth HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nX-Checksum: 1\r\n\r\nGET /_ping HTTP/1.1\r\nHost: d\r\nConnection: close\r\n\r\n",
+                    b"POST /auth HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n1f\r\n{\"serveraddress\":\"127.0.0.1:1\"}\r\n0\r\nX-Checksum: 1\r\n\r\nGET /_ping HTTP/1.1\r\nHost: d\r\nConnection: close\r\n\r\n",
                 )
                 .unwrap();
             let mut got = Vec::new();
@@ -7947,12 +7949,12 @@ mod tests {
             });
             client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             client
-                .write_all(b"POST /auth HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+                .write_all(b"POST /auth HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: 31\r\nConnection: close\r\n\r\n")
                 .unwrap();
             let mut interim = [0u8; 25];
             client.read_exact(&mut interim).unwrap();
             assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
-            client.write_all(b"{}").unwrap();
+            client.write_all(br#"{"serveraddress":"127.0.0.1:1"}"#).unwrap();
             let mut rest = Vec::new();
             client.read_to_end(&mut rest).unwrap();
             drop(client);
