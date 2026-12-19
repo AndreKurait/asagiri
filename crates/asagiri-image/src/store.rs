@@ -3840,10 +3840,12 @@ mod integ_tests {
         assert!(!orphan_tar_path.exists());
         assert!(!store.has_prune_candidates(&[]).unwrap());
 
-        // Corrupt images.json recovers without deadlocking on INDEX_LOCK and skips deletion.
+        // A corrupt images.json, past repair, ends the prune with an error
+        // and deletes nothing (Asagiri's index reader), without deadlocking
+        // on INDEX_LOCK.
         let survivor = put_blob(&store, b"keep-while-damaged");
         fs::write(root.join("images.json"), b"{not valid json").unwrap();
-        assert_eq!(store.prune_unreferenced_blobs(&[]).unwrap(), (0, 0));
+        assert_eq!(store.prune_unreferenced_blobs(&[]).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(store.has_blob(&survivor.0, survivor.1));
         assert!(!store.has_prune_candidates(&[]).unwrap());
         fs::remove_dir_all(&root).unwrap();
