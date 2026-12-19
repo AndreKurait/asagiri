@@ -36,24 +36,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rustls_pki_types::CertificateDer;
 
-/// Which roots to trust, from `ASAGIRI_TLS_ROOTS`. The variable is read when
-/// the roots are built, not at startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// The system's store and the bundled set: the default.
-    Merged,
-    /// The bundled set only, as it was before the system store was read:
-    /// `ASAGIRI_TLS_ROOTS=webpki`, for a system store that causes trouble.
-    BundledOnly,
-}
+// Each child module below holds one function that Verus proves
+// (proofs/image-roots-*.json). They are named by path: asagiri-win mounts this
+// file with #[path], and a plain `mod x;` there would look for x.rs beside
+// this file instead of in roots/.
+#[path = "roots/mode_of.rs"]
+mod mode_of;
+
+pub use mode_of::Mode;
+use mode_of::mode_of;
 
 /// The mode `var` (an environment lookup) asks for. Every value other than
 /// `webpki` — including an unset variable — keeps the merged roots.
 pub fn mode(var: impl Fn(&str) -> Option<String>) -> Mode {
-    match var("ASAGIRI_TLS_ROOTS").as_deref() {
-        Some("webpki") => Mode::BundledOnly,
-        _ => Mode::Merged,
-    }
+    mode_of(var("ASAGIRI_TLS_ROOTS").as_deref())
 }
 
 /// The roots to trust: `platform`'s, unless `mode` leaves them out, then
@@ -464,27 +460,6 @@ mod tests {
         let got = merge(Mode::Merged, || vec![cert(1)], &[cert(2)]);
 
         assert_eq!(got, vec![cert(1), cert(2)]);
-    }
-
-    #[test]
-    fn asagiri_tls_roots_webpki_selects_the_bundled_roots_only() {
-        let got = mode(|_| Some("webpki".into()));
-
-        assert_eq!(got, Mode::BundledOnly);
-    }
-
-    #[test]
-    fn asagiri_tls_roots_with_another_value_selects_the_merged_roots() {
-        let got = mode(|_| Some("system".into()));
-
-        assert_eq!(got, Mode::Merged);
-    }
-
-    #[test]
-    fn asagiri_tls_roots_unset_selects_the_merged_roots() {
-        let got = mode(|_| None);
-
-        assert_eq!(got, Mode::Merged);
     }
 
     #[test]

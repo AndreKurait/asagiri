@@ -1,0 +1,41 @@
+{
+  "summary": "ASAGIRI_TLS_ROOTS selects the bundled roots only for exactly the value webpki; unset, empty and every other value keep the merged roots.",
+  "source": "crates/asagiri-image/src/roots/mode_of.rs",
+  "signature": "pub(super) fn mode_of(value: Option<&str>) -> Mode {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "swap-modes",
+      "before": "=> Mode::BundledOnly",
+      "after": "=> Mode::Merged"
+    },
+    {
+      "name": "other-value",
+      "before": "v == \"webpki\"",
+      "after": "v == \"webpkI\""
+    },
+    {
+      "name": "unset-is-bundled",
+      "before": "_ => Mode::Merged",
+      "after": "None => Mode::BundledOnly,\n        _ => Mode::Merged"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_image::roots::tests::asagiri_tls_roots_webpki_selects_the_bundled_roots_only",
+      "covered_by": "selects_bundled_only(value) ==> result == Mode::BundledOnly (mode passes the variable's value to mode_of unchanged)"
+    },
+    {
+      "test": "asagiri_image::roots::tests::asagiri_tls_roots_with_another_value_selects_the_merged_roots",
+      "covered_by": "!selects_bundled_only(value) ==> result == Mode::Merged (\"system\")"
+    },
+    {
+      "test": "asagiri_image::roots::tests::asagiri_tls_roots_unset_selects_the_merged_roots",
+      "covered_by": "!selects_bundled_only(value) ==> result == Mode::Merged (None)"
+    }
+  ]
+}
