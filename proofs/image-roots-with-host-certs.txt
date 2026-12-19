@@ -1,0 +1,11 @@
+    while n < certs.len()
+        invariant
+            0 <= n <= certs@.len(),
+            forall|a: &T, b: &T| #[trigger] equal.requires((a, b)),
+            forall|a: &T, b: &T, r1: bool, r2: bool| #[trigger] equal.ensures((a, b), r1) && #[trigger] equal.ensures((a, b), r2) ==> r1 == r2,
+            roots@.len() == old(roots)@.len() + base@.len() + added_of(equal, base@, certs@, n as int).len(),
+            forall|i: int| 0 <= i < old(roots)@.len() ==> #[trigger] roots@[i] == old(roots)@[i],
+            forall|i: int| 0 <= i < base@.len() ==> *roots@[old(roots)@.len() + i] == base@[i],
+            forall|i: int| 0 <= i < added_of(equal, base@, certs@, n as int).len() ==> *roots@[old(roots)@.len() + base@.len() + i] == added_of(equal, base@, certs@, n as int)[i],
+        decreases certs@.len() - n,
+    {

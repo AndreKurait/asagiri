@@ -36,24 +36,37 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rustls_pki_types::CertificateDer;
 
-/// Which roots to trust, from `ASAGIRI_TLS_ROOTS`. The variable is read when
-/// the roots are built, not at startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// The system's store and the bundled set: the default.
-    Merged,
-    /// The bundled set only, as it was before the system store was read:
-    /// `ASAGIRI_TLS_ROOTS=webpki`, for a system store that causes trouble.
-    BundledOnly,
-}
+// Each child module below holds one function that Verus proves
+// (proofs/image-roots-*.json). They are named by path: asagiri-win mounts this
+// file with #[path], and a plain `mod x;` there would look for x.rs beside
+// this file instead of in roots/.
+#[path = "roots/mode_of.rs"]
+mod mode_of;
+
+pub use mode_of::Mode;
+use mode_of::mode_of;
+#[path = "roots/same_root_of.rs"]
+mod same_root_of;
+use same_root_of::same_root_of;
+#[path = "roots/unhex_bytes.rs"]
+mod unhex_bytes;
+use unhex_bytes::unhex_bytes;
+#[path = "roots/without_matching.rs"]
+mod without_matching;
+use without_matching::without_matching;
+#[path = "roots/with_new.rs"]
+mod with_new;
+use with_new::with_new;
+#[cfg(any(windows, test))]
+#[path = "roots/disallowed_matching.rs"]
+mod disallowed_matching;
+#[cfg(any(windows, test))]
+use disallowed_matching::disallowed_matching;
 
 /// The mode `var` (an environment lookup) asks for. Every value other than
 /// `webpki` — including an unset variable — keeps the merged roots.
 pub fn mode(var: impl Fn(&str) -> Option<String>) -> Mode {
-    match var("ASAGIRI_TLS_ROOTS").as_deref() {
-        Some("webpki") => Mode::BundledOnly,
-        _ => Mode::Merged,
-    }
+    mode_of(var("ASAGIRI_TLS_ROOTS").as_deref())
 }
 
 /// The roots to trust: `platform`'s, unless `mode` leaves them out, then
@@ -142,22 +155,21 @@ fn identity(der: &[u8]) -> Option<Identity<'_>> {
 /// as itself only, so the self-signed root it vouches for stays. Certificates
 /// this cannot read are compared whole.
 fn same_root(c: &CertificateDer<'_>, d: &CertificateDer<'_>) -> bool {
-    match (identity(c), identity(d)) {
-        (Some((_, subject, key)), Some((issuer, d_subject, d_key))) if issuer == d_subject => subject == d_subject && key == d_key,
-        _ => c == d,
-    }
+    same_root_of(c, d, identity(c), identity(d))
 }
 
 /// `roots` without any certificate that is one of `distrusted` (see
 /// [`same_root`]).
 pub fn without(
-    mut roots: Vec<CertificateDer<'static>>,
+    roots: Vec<CertificateDer<'static>>,
     distrusted: &[CertificateDer<'static>],
 ) -> Vec<CertificateDer<'static>> {
-    if !distrusted.is_empty() {
-        roots.retain(|c| !distrusted.iter().any(|d| same_root(c, d)));
+    if distrusted.is_empty() {
+        return roots;
     }
-    roots
+    let mut kept = Vec::with_capacity(roots.len());
+    without_matching(&roots, distrusted, same_root, &mut kept);
+    kept.into_iter().cloned().collect()
 }
 
 /// The roots a Windows host adds to the engine in WSL: the Windows store's
@@ -229,20 +241,15 @@ pub fn hex(der: &[u8]) -> String {
 
 /// The bytes `s` spells in hex, or none if it is not hex.
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let b = s.as_bytes();
-    if !b.len().is_multiple_of(2) {
-        return None;
-    }
-    b.chunks(2).map(|p| Some(digit(p[0])? << 4 | digit(p[1])?)).collect()
+    unhex_bytes(s.as_bytes())
 }
 
 /// `base` with a host's roots: its certificates added, and every
 /// certificate it distrusts taken out, its own included.
 pub fn with_host(base: &[CertificateDer<'static>], host: &Host) -> Vec<CertificateDer<'static>> {
-    let mut roots = base.to_vec();
-    roots.extend(host.certs.iter().filter(|c| !base.contains(c)).cloned());
-    without(roots, &host.distrusted)
+    let mut roots = Vec::with_capacity(base.len() + host.certs.len());
+    with_new(base, &host.certs, |b, c| b == c, &mut roots);
+    without(roots.into_iter().cloned().collect(), &host.distrusted)
 }
 
 /// This process's mode, read once with its roots.
@@ -345,14 +352,9 @@ fn windows_root_disallowed(
     allowed_in_root: &[CertificateDer<'static>],
     bundled: &[CertificateDer<'static>],
 ) -> Vec<CertificateDer<'static>> {
-    disallowed_for_tls
-        .iter()
-        .filter(|d| {
-            !allowed_in_root.iter().any(|a| same_root(a, d))
-                && bundled.iter().any(|b| same_root(b, d))
-        })
-        .cloned()
-        .collect()
+    let mut out = Vec::new();
+    disallowed_matching(disallowed_for_tls, allowed_in_root, bundled, same_root, &mut out);
+    out.into_iter().cloned().collect()
 }
 
 /// The roots the administrator distrusted on macOS: "Never Trust" in the
@@ -464,27 +466,6 @@ mod tests {
         let got = merge(Mode::Merged, || vec![cert(1)], &[cert(2)]);
 
         assert_eq!(got, vec![cert(1), cert(2)]);
-    }
-
-    #[test]
-    fn asagiri_tls_roots_webpki_selects_the_bundled_roots_only() {
-        let got = mode(|_| Some("webpki".into()));
-
-        assert_eq!(got, Mode::BundledOnly);
-    }
-
-    #[test]
-    fn asagiri_tls_roots_with_another_value_selects_the_merged_roots() {
-        let got = mode(|_| Some("system".into()));
-
-        assert_eq!(got, Mode::Merged);
-    }
-
-    #[test]
-    fn asagiri_tls_roots_unset_selects_the_merged_roots() {
-        let got = mode(|_| None);
-
-        assert_eq!(got, Mode::Merged);
     }
 
     #[test]
@@ -649,9 +630,6 @@ mod tests {
         let der = (0..=255u8).collect::<Vec<_>>();
 
         assert_eq!(unhex(&hex(&der)).unwrap(), der);
-        assert_eq!(unhex("0A"), Some(vec![10]));
-        assert_eq!(unhex("abc"), None);
-        assert_eq!(unhex("zz"), None);
     }
 
     #[test]

@@ -1,0 +1,22 @@
+{
+  "summary": "Adding a host's roots keeps this machine's roots in order and appends, in order, exactly the host certificates that none of them equals; taking the distrusted ones out is the image-roots-without contract.",
+  "source": "crates/asagiri-image/src/roots/with_new.rs",
+  "signature": "pub(super) fn with_new<'a, T>(base: &'a [T], certs: &'a [T], equal: impl Fn(&T, &T) -> bool, roots: &mut Vec<&'a T>) {",
+  "minimum_verified": 4,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    while index < base.len() {", "file": "proofs/image-roots-with-host-base.txt"},
+    {"anchor": "    while n < certs.len() {", "file": "proofs/image-roots-with-host-certs.txt"},
+    {"anchor": "        while j < base.len() && !present {", "file": "proofs/image-roots-with-host-present.txt"}
+  ],
+  "mutants": [
+    {"name": "add-duplicates", "before": "if !present {", "after": "if true {"},
+    {"name": "add-only-duplicates", "before": "if !present {", "after": "if present {"},
+    {"name": "drop-the-last-base-root", "before": "roots.push(&base[index]);\n        index += 1;", "after": "if index + 1 < base.len() {\n            roots.push(&base[index]);\n        }\n        index += 1;"},
+    {"name": "compare-with-one-base-root-less", "before": "let mut j = 0usize;", "after": "let mut j = 1usize;"},
+    {"name": "add-the-wrong-certificate", "before": "roots.push(&certs[n]);", "after": "roots.push(&certs[0]);"},
+    {"name": "swap-equal-arguments", "before": "present = equal(&base[j], &certs[n]);", "after": "present = equal(&certs[n], &base[j]);"},
+    {"name": "base-root-twice", "before": "roots.push(&base[index]);", "after": "roots.push(&base[index]);\n        roots.push(&base[index]);"}
+  ],
+  "retired_tests": []
+}
