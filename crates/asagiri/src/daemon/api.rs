@@ -19,10 +19,12 @@ use super::filters::Filters;
 use super::http::{self, Request};
 use super::time;
 
+mod parse_link_bounds;
 mod upload_compression;
 mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
 
+use parse_link_bounds::parse_link_bounds;
 use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
 use valid_hosts_name_bytes::valid_hosts_name_bytes;
@@ -5291,14 +5293,10 @@ pub(super) fn endpoint_address(ep: &Value) -> Result<(String, String, String), E
 
 /// `HostConfig.Links`: `name:alias`, `name` or Docker's own `/name:/me/alias`.
 pub(super) fn parse_link(l: &str) -> Option<(&str, &str)> {
-    let (name, alias) = l.split_once(':').unwrap_or((l, l));
-    let name = name.trim_start_matches('/');
-    let alias = alias.rsplit('/').next().unwrap_or(alias);
-    (!name.is_empty()
-        && !name.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-        && valid_hosts_name(alias)
-        && !alias.bytes().any(|b| b.is_ascii_whitespace()))
-    .then_some((name, alias))
+    let (start, end, alias) = parse_link_bounds(l.as_bytes())?;
+    // Each bound is an end of the text or next to an ASCII ':' or '/', so
+    // it falls between characters.
+    Some((&l[start..end], &l[alias..]))
 }
 
 fn links_from(list: &[String], engine: &Engine) -> Result<Vec<super::engine::Link>, Error> {

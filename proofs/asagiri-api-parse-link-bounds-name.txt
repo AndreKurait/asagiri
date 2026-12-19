@@ -1,0 +1,18 @@
+    while index < colon
+        invariant
+            colon as int == colon_of(l@),
+            colon <= l@.len(),
+            start as int == name_start_of(l@),
+            alias as int == alias_start_of(l@),
+            start < colon,
+            alias < l@.len(),
+            forall|k: int| 0 <= k < start ==> #[trigger] l@[k] == 0x2f,
+            l@[start as int] != 0x2f,
+            forall|k: int| 0 <= k < colon ==> #[trigger] l@[k] != 0x3a,
+            colon == l@.len() || l@[colon as int] == 0x3a,
+            forall|k: int| alias <= k < l@.len() ==> #[trigger] l@[k] != 0x2f,
+            alias == 0 || l@[alias - 1] == 0x2f || l@[alias - 1] == 0x3a,
+            start <= index <= colon,
+            all_field(l@, start as int, index as int),
+        decreases colon - index,
+    {
