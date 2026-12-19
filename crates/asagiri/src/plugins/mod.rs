@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use self::manifest::{Gate, Manifest, TONES, url_host};
+use self::manifest::{Gate, Manifest, url_host};
 use self::runtime::{CallReply, PluginProc, Spawner};
 
 const ACTIVITY_MAX: usize = 500;
@@ -282,6 +282,7 @@ impl Plugins {
         }
     }
 
+    #[cfg(test)]
     pub fn set_spawner(&self, spawner: Spawner) {
         if let Ok(mut g) = self.inner.lock() {
             g.spawner = Some(spawner);
@@ -426,6 +427,7 @@ impl Plugins {
     }
 
     /// Install (or update) a plugin from `path`.
+    #[cfg(test)]
     pub fn install(self: &Arc<Self>, path: &Path) -> Result<Value, String> {
         self.install_verified(path, None)
     }
@@ -765,10 +767,6 @@ impl Plugins {
         g.installed.values().map(|i| plugin_json(i, g.secrets.get(&i.manifest.id))).collect()
     }
 
-    pub fn activity(&self, id: Option<&str>) -> Vec<Value> {
-        self.activity_page(id, None, 0, None).0
-    }
-
     /// How many activity lines are kept for each plugin, by id.
     pub fn activity_counts(&self) -> std::collections::BTreeMap<String, usize> {
         let mut counts = std::collections::BTreeMap::new();
@@ -811,11 +809,6 @@ impl Plugins {
             .map(|a| serde_json::to_value(a).unwrap_or(Value::Null))
             .collect();
         (lines, total, end < total)
-    }
-
-    pub fn may_open(&self, id: &str, url: &str) -> bool {
-        let Ok(g) = self.inner.lock() else { return false };
-        g.installed.get(id).is_some_and(|i| i.manifest.may_open(url))
     }
 
     /// Subscribe to plugin events (`plugins`, `plugin-notice`, `plugin-refresh`).
@@ -1917,11 +1910,6 @@ fn copy_dir_all(src: &Path, dst: &Path, files: &mut usize, bytes: &mut u64) -> i
 /// Check if a `url` is allowed for an external open (https only, host in sites or homepage).
 pub fn is_safe_url(url: &str) -> bool {
     url_host(url).is_some()
-}
-
-/// Validate that a `TONE` string is in the contract's vocabulary.
-pub fn is_valid_tone(t: &str) -> bool {
-    TONES.contains(&t)
 }
 
 const SCREENSHOT_MAX_BYTES: usize = 512 << 10;

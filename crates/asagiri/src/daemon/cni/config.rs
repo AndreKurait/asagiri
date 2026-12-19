@@ -264,6 +264,7 @@ fn read_checked(path: &Path, trust: &Trust) -> Result<Vec<u8>, Walk> {
 
 /// Parse and validate CNI config bytes (auto-detecting `.conflist` vs single `.conf`
 /// when `file` has no `.conflist` extension, such as a cached conflist).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_bytes(file: &Path, bytes: Vec<u8>) -> Result<NetConfList, String> {
     let eff = if !file.as_os_str().as_bytes().ends_with(b".conflist")
         && serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v.as_object().map(|o| o.contains_key("plugins"))) == Some(true)

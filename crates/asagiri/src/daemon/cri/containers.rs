@@ -876,6 +876,7 @@ fn resolve_existing_mount_path(host_path: &str) -> String {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn unescape_mountinfo_path(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -899,6 +900,7 @@ fn unescape_mountinfo_path(raw: &str) -> String {
 /// Checks `/proc/self/mountinfo` optional fields for the deepest mount
 /// containing `resolved_path`: `shared:` for Bidirectional (`require_shared`),
 /// or `shared:`/`master:` for HostToContainer.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn ensure_mount_propagation_in_mountinfo(resolved_path: &str, mountinfo: &str, require_shared: bool) -> Result<(), String> {
     let target = if resolved_path.len() > 1 {
         resolved_path.trim_end_matches('/')

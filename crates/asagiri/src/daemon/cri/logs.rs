@@ -13,6 +13,7 @@ use asagiri_proto::Stream;
 use crate::daemon::containerd::taskio::{Endpoint, Opener, Sink};
 
 /// containerd's maximum log line: longer lines are split, `P` then `F`.
+#[cfg(test)]
 pub const MAX_LINE: usize = asagiri_proto::crilog::MAX_LINE;
 /// ExecSync's output cap: both streams together, so the response fits
 /// in a gRPC message (16 MiB); DESIGN.md 9.5 says 16 MiB a stream.

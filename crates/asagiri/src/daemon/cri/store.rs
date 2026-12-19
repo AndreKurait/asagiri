@@ -284,6 +284,7 @@ fn load_or_quarantine(path: &Path) -> Option<Records> {
 impl Store {
     /// The records in `<data>/containerd/cri.json`; outside node mode nothing
     /// ran on: pods are not ready and running containers have exited.
+    #[cfg(test)]
     pub fn open(data: &Path) -> Store {
         Self::open_for(data, false)
     }

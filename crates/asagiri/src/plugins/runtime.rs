@@ -36,6 +36,9 @@ pub type CallHandler = Arc<dyn Fn(&str, &Value) -> CallReply + Send + Sync>;
 pub type LogHandler = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Custom spawner hook (used by tests to run a local script instead of a container).
+/// The callers waiting for a reply, by call id.
+type Pending = Arc<Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>>;
+
 pub type Spawner = Arc<dyn Fn(&Manifest, &Path) -> io::Result<Child> + Send + Sync>;
 
 static PLUGIN_CONTAINERS: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
@@ -84,7 +87,7 @@ fn unregister_plugin_container(name: &str) {
 /// A live plugin process speaking JSON-lines on stdin/stdout.
 pub struct PluginProc {
     stdin_tx: mpsc::SyncSender<Vec<u8>>,
-    pending: Arc<Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>>,
+    pending: Pending,
     child: Mutex<Child>,
     container_name: Option<String>,
     alive: Arc<AtomicBool>,

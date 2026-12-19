@@ -210,10 +210,13 @@ pub fn process(p: &Value) -> Result<Process, Refusal> {
     Ok(Process { args, env, cwd, terminal, uid, gid, groups, keep, ulimits, no_new_privileges: p["noNewPrivileges"].as_bool() == Some(true) })
 }
 
+/// `(host_limit_fields, validated_unified_cgroup_v2_entries)`.
+type LimitFields = (Map<String, Value>, Map<String, Value>);
+
 /// Docker HostConfig limit fields for an OCI `linux.resources`' memory,
 /// cpu, pids and unified keys; what Asagiri cannot apply is refused.
 /// Returns `(host_limit_fields, validated_unified_cgroup_v2_entries)`.
-fn limit_fields(r: &Value) -> Result<(Map<String, Value>, Map<String, Value>), Refusal> {
+fn limit_fields(r: &Value) -> Result<LimitFields, Refusal> {
     let mut host = Map::new();
     let mut unified = Map::new();
     let m = &r["memory"];

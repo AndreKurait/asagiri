@@ -189,7 +189,7 @@ fn valid_mls_half(half: &str) -> bool {
     }
     match cats {
         None => true,
-        Some(c) if c.is_empty() => false,
+        Some("") => false,
         Some(c) => c.split(',').all(valid_mcs_cat),
     }
 }

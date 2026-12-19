@@ -14,7 +14,6 @@ pub const VERBS: &[&str] = &[
 ];
 /// The events a plugin may list in `[needs] events`.
 pub const EVENTS: &[&str] = &["container.created", "container.started", "container.stopped", "container.removed", "image.pulled", "image.removed"];
-pub const TONES: &[&str] = &["plain", "good", "warning", "bad", "info"];
 pub const RESOURCE_KINDS: &[&str] = &[
     "container",
     "compose-project",
@@ -1122,6 +1121,7 @@ impl Manifest {
     }
 
     /// Whether the manifest lets the plugin make this call (without dynamic settings).
+    #[cfg(test)]
     pub fn gate(&self, op: &str, args: &Value) -> Gate {
         static EMPTY: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(serde_json::Map::new);
         self.gate_with_settings(op, args, &EMPTY)
@@ -1167,12 +1167,6 @@ impl Manifest {
             "store.get" | "store.set" | "settings.get" | "log" => Gate::Allowed,
             _ => Gate::Unknown,
         }
-    }
-
-    /// Whether the window may open `url` for this plugin: its host is one
-    /// of `sites`, or the homepage's.
-    pub fn may_open(&self, url: &str) -> bool {
-        url_host(url).is_some_and(|h| self.needs.sites.contains(&h) || url_host(&self.homepage).is_some_and(|home| home == h))
     }
 
     /// The page ids a `page` job or `counts.set` may name.

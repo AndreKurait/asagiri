@@ -2287,6 +2287,12 @@ impl CopyStream<'_> {
     }
 }
 
+/// Gives every CRI pod container's layer digests.
+type PodLayersFn = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// Called when a pod keeper link closes.
+type KeeperClosedFn = Arc<dyn Fn(LinkId) + Send + Sync>;
+
 #[cfg(test)]
 type CreateLayerFixture = Box<dyn Fn(&Engine) -> io::Result<()> + Send + Sync>;
 
@@ -2324,6 +2330,7 @@ pub(super) struct GuestNetFixture {
 pub(crate) enum ContainerLink {
     Vm(Arc<VmLink>),
     #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Keeper(Arc<super::keeperlink::KeeperLink>),
 }
 
@@ -2545,6 +2552,7 @@ pub struct Engine {
     /// [`LinkId::AGENT`] stays in `link` so VM sleep and recovery are unchanged.
     links: Mutex<HashMap<LinkId, ContainerLink>>,
     /// Monotonic allocator for non-zero pod-keeper [`LinkId`]s.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     next_link_id: std::sync::atomic::AtomicU64,
     /// Serialises retirement and boot without blocking access to the link.
     waking: Mutex<()>,
@@ -2713,10 +2721,10 @@ pub struct Engine {
     adoption_done: std::sync::atomic::AtomicBool,
     /// Dynamic provider of CRI pod layer digests from `cri.json` + adopted
     /// keeper inventories so `RetainLayers` always preserves pod layers (R1).
-    pod_layers_fn: Mutex<Option<Box<dyn Fn() -> Vec<String> + Send + Sync>>>,
+    pod_layers_fn: Mutex<Option<PodLayersFn>>,
     /// Callback invoked when a pod keeper link closes so the daemon checks
     /// keeper liveness and re-attaches live keepers or cleans dead ones (K6).
-    on_keeper_closed: Mutex<Option<Arc<dyn Fn(LinkId) + Send + Sync>>>,
+    on_keeper_closed: Mutex<Option<KeeperClosedFn>>,
 }
 
 struct VolumeSizesCache {
@@ -3417,20 +3425,21 @@ impl Engine {
     }
 
     /// Allocates a fresh non-zero [`LinkId`] for a pod keeper.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn alloc_link_id(&self) -> LinkId {
         LinkId(self.next_link_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Registers a pod keeper link under `id` so container-scoped calls route to it.
     #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn register_keeper_link(&self, id: LinkId, link: Arc<super::keeperlink::KeeperLink>) {
         debug_assert!(!id.is_agent());
         self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(id, ContainerLink::Keeper(link));
     }
 
     /// Unregisters a pod keeper link when its pod stops.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn unregister_link(&self, id: LinkId) {
         if !id.is_agent() {
             self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -3453,7 +3462,7 @@ impl Engine {
     /// Marks node-mode keeper adoption complete, opening the `Retain` /
     /// `RetainLayers` gate (Piece 3r-2, K13 / R6) and running deferred retention
     /// if the node agent already booted early.
-    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn finish_adoption(&self) {
         self.adoption_done.store(true, std::sync::atomic::Ordering::Release);
         if let Some(vm) = self.awake() {
@@ -3468,16 +3477,12 @@ impl Engine {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_adoption_done(&self, done: bool) {
-        self.adoption_done.store(done, std::sync::atomic::Ordering::Release);
-    }
-
     /// Translates unsolicited [`super::keeperlink::KeeperEvent`]s from keeper
     /// `link_id` into engine events. On `Closed`, delegates to the registered
     /// liveness-check / re-attach handler (Piece 3c-2c, K6) rather than blindly
     /// marking containers exited.
     #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn dispatch_keeper_event(&self, link_id: LinkId, ev: super::keeperlink::KeeperEvent<'_>) {
         match ev {
             super::keeperlink::KeeperEvent::Output { id, stream, data } => {
@@ -6437,6 +6442,7 @@ impl Engine {
     }
 
     /// Records a containerd task's container on [`LinkId::AGENT`].
+    #[cfg(test)]
     pub fn create_owned(&self, id: &str, spec: Spec, layers: Vec<String>) -> Result<(), Error> {
         self.create_owned_on_link(id, spec, layers, LinkId::AGENT)
     }

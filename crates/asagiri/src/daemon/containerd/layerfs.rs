@@ -43,6 +43,7 @@ impl<R: Read> Read for Capped<R> {
 /// A layer blob's tar stream, decompressed as its first bytes say (gzip,
 /// zstd, or none), capped. The engine's own decoders, as the guest's: every
 /// zstd frame and gzip member, with their checks.
+#[cfg(test)]
 pub fn open(blob: &Path) -> io::Result<Box<dyn Read>> {
     open_with_budget(blob, u64::MAX).map(|(r, _)| r)
 }
