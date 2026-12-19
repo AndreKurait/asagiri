@@ -4165,6 +4165,11 @@ mod tests {
         let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
         let newrule = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE;
         let chain_of = |r: &Msg| nl_str(get(&attrs(&r.buf[20..]), 2));
+        // The host address's UDP redirect (`ip daddr <host> udp dport != 53`,
+        // Kiri PR 1329) has a published port's output shape but is none.
+        let host_udp_rule = |r: &Msg| {
+            names(r) == ["meta", "cmp", "payload", "cmp", "payload", "cmp", "immediate", "redir"] && get(&attrs(get(&exprs(r)[3].1, 3)), 1) == &host_addr[..]
+        };
         let rules: Vec<&Msg> = batch.iter().filter(|m| msg_ty(m) == newrule).collect();
 
         let pre_dnats: Vec<&Msg> = rules
@@ -4193,7 +4198,7 @@ mod tests {
         // Both wildcard and loopback-only get IPv4 and IPv6 output loopback redirects.
         let out_ports: Vec<u16> = rules
             .iter()
-            .filter(|r| chain_of(r) == "output" && names(r) == ["meta", "cmp", "payload", "cmp", "payload", "cmp", "immediate", "redir"])
+            .filter(|r| chain_of(r) == "output" && names(r) == ["meta", "cmp", "payload", "cmp", "payload", "cmp", "immediate", "redir"] && !host_udp_rule(r))
             .map(|r| u16::from_be_bytes(get(&attrs(get(&exprs(r)[5].1, 3)), 1).try_into().unwrap()))
             .collect();
         assert_eq!(out_ports, vec![18080, 18081]);
@@ -4222,7 +4227,7 @@ mod tests {
             "wildcard TCP/53 must never install bridge prerouting DNAT"
         );
         assert!(
-            b53.iter().any(|m| msg_ty(m) == newrule && chain_of(m) == "output" && m.buf.windows(2).any(|w| w == 53u16.to_be_bytes())),
+            b53.iter().any(|m| msg_ty(m) == newrule && chain_of(m) == "output" && !host_udp_rule(m) && m.buf.windows(2).any(|w| w == 53u16.to_be_bytes())),
             "wildcard TCP/53 still keeps output loopback redirect"
         );
 
@@ -4236,7 +4241,7 @@ mod tests {
         assert_eq!(col_pre.len(), 2, "ports 1026 and 1038 both get prerouting bridge DNAT");
         let col_out: Vec<u16> = bcol
             .iter()
-            .filter(|m| msg_ty(m) == newrule && chain_of(m) == "output" && names(m) == ["meta", "cmp", "payload", "cmp", "payload", "cmp", "immediate", "redir"])
+            .filter(|m| msg_ty(m) == newrule && chain_of(m) == "output" && names(m) == ["meta", "cmp", "payload", "cmp", "payload", "cmp", "immediate", "redir"] && !host_udp_rule(m))
             .map(|r| u16::from_be_bytes(get(&attrs(get(&exprs(r)[5].1, 3)), 1).try_into().unwrap()))
             .collect();
         assert_eq!(col_out, vec![1038], "output loopback skips host_port 1026 but keeps 1038");
