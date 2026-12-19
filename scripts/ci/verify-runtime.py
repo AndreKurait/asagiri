@@ -278,14 +278,18 @@ def closes_once(text):
     return depth == 0
 
 
+LINT_ONLY = re.compile(r"#\[allow\(clippy::[a-z0-9_]+\)\]")
+
+
 def items(region):
     """Check the item region before the verified function: plain consts and
-    derived enums and structs only (comments are allowed). Returns its text."""
+    derived enums and structs only (comments and `#[allow(clippy::..)]` are
+    allowed). Returns its text."""
     code = code_only(region).splitlines()
     index = 0
     while index < len(code):
-        if not code[index].strip():
-            index += 1  # blank, or only a comment
+        if not code[index].strip() or LINT_ONLY.fullmatch(code[index]):
+            index += 1  # blank, only a comment, or a lint level that changes no behavior
             continue
         while code[index].startswith("#[derive(") and code[index].rstrip().endswith(")]"):
             index += 1
@@ -342,8 +346,10 @@ def executable(source, signature):
 
 def rendered_items(bound):
     """Item visibility is irrelevant to the proof and pub(super) cannot exist in a
-    single-file crate; every other byte is inserted unchanged."""
-    return VISIBILITY.sub(r"\1", bound)
+    single-file crate; a lint level changes no behavior and is left out; every
+    other byte is inserted unchanged."""
+    kept = [line for line in bound.splitlines() if not LINT_ONLY.fullmatch(line)]
+    return VISIBILITY.sub(r"\1", "\n".join(kept))
 
 
 def _normal(text):

@@ -250,6 +250,14 @@ class ContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "bound items need"):
                 RUNNER.prepare(repository.load(), repository.read)
 
+    def test_a_clippy_lint_level_may_precede_the_function_and_is_not_rendered(self):
+        text = "/// The largest count.\npub(super) const LIMIT: u32 = 3;\n\n#[allow(clippy::manual_clamp)]"
+        self.assertEqual(RUNNER.items(text), text)
+        self.assertEqual(RUNNER.rendered_items(text), "/// The largest count.\nconst LIMIT: u32 = 3;\n")
+        for hidden in ("#[allow(unsafe_code)]", "#[allow(clippy::manual_clamp)] static HIDDEN: u32 = 1;", "#[cfg(test)]"):
+            with self.subTest(hidden=hidden), self.assertRaisesRegex(ValueError, "plain const"):
+                RUNNER.items(text.replace("#[allow(clippy::manual_clamp)]", hidden + "\nconst X: u32 = 1;"))
+
     def test_literals_and_comments_do_not_count_as_braces(self):
         text = "{ let a = b'{'; let b = \"}}\"; let c = '\\''; // }\n /* { /* } */ */ let d: &'static str = r#\"{\"#; }"
         self.assertTrue(RUNNER.closes_once(text))
