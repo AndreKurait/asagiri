@@ -227,7 +227,7 @@ fn read_proc_file_at(dir_fd: std::os::fd::RawFd, name: &CStr) -> Option<String> 
         return None;
     }
     // SAFETY: `raw` is a freshly opened descriptor owned here.
-    let mut f = unsafe { std::fs::File::from_raw_fd(raw) };
+    let f = unsafe { std::fs::File::from_raw_fd(raw) };
     let mut out = String::new();
     f.take(64 * 1024).read_to_string(&mut out).ok()?;
     Some(out)

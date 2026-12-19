@@ -2173,6 +2173,7 @@ fn normalize_rel_target(target: &Path) -> PathBuf {
 
 /// Pure path check for whether `(src, target)` is a self-bind of
 /// `/sys/fs/cgroup` onto `/sys/fs/cgroup`.
+#[cfg(test)]
 fn is_cgroup_self_bind_paths(src: &Path, target: &Path) -> bool {
     canonical_path(src) == Path::new("/sys/fs/cgroup") && normalize_rel_target(target) == Path::new("sys/fs/cgroup")
 }

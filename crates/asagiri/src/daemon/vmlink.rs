@@ -22,7 +22,7 @@ use asagiri_vmm::Vm;
 #[derive(Debug)]
 pub enum Reply {
     LayerStatus(bool, String),
-    LayerStored(String),
+    LayerStored,
     /// The process's PID, as the agent's kernel numbers it, and whether
     /// its root is still being made (see `VmLink::run`).
     Started(u32, bool),
@@ -505,7 +505,7 @@ impl Channel {
                         continue;
                     }
                     Ok(Msg::LayerStatus { present, diff_id }) => Reply::LayerStatus(present, diff_id.to_owned()),
-                    Ok(Msg::LayerStored(s)) => Reply::LayerStored(s.diff_id.to_owned()),
+                    Ok(Msg::LayerStored(_)) => Reply::LayerStored,
                     Ok(Msg::Started { pid, starting, .. }) => Reply::Started(pid, starting),
                     Ok(Msg::StartRejected(message)) => Reply::StartRejected(message.to_owned()),
                     Ok(Msg::Stats(s)) => Reply::Stats(s),

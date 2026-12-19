@@ -2170,7 +2170,7 @@ pub(super) fn guest_bind_source(src: &str) -> Result<String, Error> {
     Ok(mac_source(src)?.map_or_else(|| src.to_owned(), |real| format!("{MAC_ROOT}{real}")))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn fresh_bind_sources(guest: &[String], info: &[Value]) -> Vec<String> {
     fresh_bind_sources_with(guest, info, super::binds::engine_socket, cfg!(target_os = "macos"))
 }
@@ -3719,18 +3719,6 @@ pub(super) fn create(req: &Request, engine: &Engine) -> Result<Value, Error> {
 /// are told up front instead of failing silently with `EPERM` (Kiri-516).
 const SECCOMP_UNCONFINED_WARNING: &str =
     "seccomp=unconfined lifts the default syscall filter, but Asagiri keeps its host boundary: io_uring and vsock sockets stay blocked";
-
-/// A create as an integrated WSL distro (or, with `None`, this machine's
-/// programs) makes it (tests).
-#[cfg(test)]
-pub(super) fn create_for(req: &Request, engine: &Engine, wsl_distro: Option<&str>) -> Result<Value, Error> {
-    let record_distro = wsl_distro.filter(|d| super::binds::valid_distro_name(d)).map(str::to_owned);
-    let caller = match wsl_distro {
-        Some(d) => Caller::Wsl(d.to_owned()),
-        None => Caller::Host,
-    };
-    create_with_kind(req, engine, &caller, false, record_distro)
-}
 
 fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_service: bool, record_distro: Option<String>) -> Result<Value, Error> {
     let wsl_distro = caller.wsl_distro();

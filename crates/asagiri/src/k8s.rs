@@ -25,6 +25,7 @@ pub(crate) const PINNED_CONFIGS: [&str; 2] = [
     "sha256:9ef91591ba2b1a07146f334abcfbb1fd6f77bb75bdfc375561e158cdf2ab97aa",
 ];
 /// Default k3s image tag shown in Settings → Kubernetes.
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "window")))]
 pub(crate) const DEFAULT_VERSION: &str = IMAGE.1;
 /// The node container; the window reads the cluster through it.
 pub(crate) const NAME: &str = "asagiri-k8s";

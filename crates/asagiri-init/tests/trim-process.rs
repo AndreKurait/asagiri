@@ -3,6 +3,7 @@
 
 #[cfg(target_os = "linux")]
 #[path = "../src/linux/trim.rs"]
+#[allow(dead_code)] // The agent's disk usage report (stat) is not run by this test.
 mod trim;
 
 #[cfg(target_os = "linux")]

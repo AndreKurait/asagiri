@@ -98,6 +98,7 @@ pub fn vm_shared_nat_config() -> Option<bool> {
 }
 
 /// Explicit `ASAGIRI_SHARED_NAT` override from the environment, if valid.
+#[cfg(target_os = "macos")]
 pub fn shared_nat_env() -> Option<bool> {
     std::env::var("ASAGIRI_SHARED_NAT").ok().and_then(|v| parse_bool_env(&v))
 }
@@ -2995,6 +2996,7 @@ impl Engine {
     }
 
     /// Data disk capacity in GiB the VM has (or will boot with).
+    #[cfg(target_os = "macos")]
     pub fn disk_gb(&self) -> u64 {
         self.disk_gb.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -6801,6 +6803,7 @@ impl Engine {
 
     /// [`Engine::volume_ensure`] with the local driver's options, which a
     /// new volume keeps (an existing one keeps its own).
+    #[cfg(test)]
     pub fn volume_ensure_with(&self, name: &str, labels: serde_json::Value, anonymous: bool, options: std::collections::BTreeMap<String, String>) -> Result<super::volumes::Volume, Error> {
         self.volume_ensure_with_distro(name, labels, anonymous, options, None)
     }
@@ -7107,15 +7110,6 @@ impl Engine {
     /// Runs `f` over every container, under the lock.
     pub fn each<T>(&self, mut f: impl FnMut(&Container) -> Option<T>) -> Vec<T> {
         self.lock().containers.values().filter_map(&mut f).collect()
-    }
-
-    /// Runs `f` over every container alongside the current networks slice,
-    /// locking container state before networks.
-    pub fn each_with_networks<T>(&self, mut f: impl FnMut(&Container, &[super::network::Network]) -> Option<T>) -> Vec<T> {
-        let s = self.lock();
-        let net = self.lock_net();
-        let networks = net.all();
-        s.containers.values().filter_map(|c| f(c, networks)).collect()
     }
 
     pub fn with<T>(&self, key: &str, f: impl FnOnce(&Container) -> T) -> Result<T, Error> {

@@ -146,6 +146,7 @@ pub fn valid_distro_name(name: &str) -> bool {
 /// Decodes `wsl.exe` output (UTF-16LE with or without BOM, or UTF-8),
 /// dropping any leading BOM and NUL bytes, through the one decoder in
 /// crate::wsl_text.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn wsl_text(bytes: &[u8]) -> String {
     crate::wsl_text::decode(bytes).trim_start_matches('\u{feff}').replace('\0', "")
 }

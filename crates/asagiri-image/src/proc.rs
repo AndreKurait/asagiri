@@ -33,7 +33,3 @@ pub(crate) fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-#[cfg(all(test, not(unix)))]
-pub(crate) fn is_root() -> bool {
-    false
-}
