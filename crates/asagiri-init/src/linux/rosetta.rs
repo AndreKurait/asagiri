@@ -56,11 +56,16 @@ pub fn binfmt_line(interpreter: &str) -> String {
     format!(":rosetta:M::{}:{}:{interpreter}:PCF", hex(&MAGIC), hex(&MASK))
 }
 
-/// The interpreter of a `#!` script.
+/// The interpreter of a `#!` script: the first word of its first line.
+/// Only that word must be UTF-8, as only it is a path; the arguments after
+/// it are any bytes, as the kernel takes them.
 fn shebang(head: &[u8]) -> Option<&str> {
     let line = head.strip_prefix(b"#!")?;
     let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
-    std::str::from_utf8(line).ok()?.split_ascii_whitespace().next().filter(|p| p.starts_with('/'))
+    let start = line.iter().position(|b| !b.is_ascii_whitespace())?;
+    let word = &line[start..];
+    let word = &word[..word.iter().position(u8::is_ascii_whitespace).unwrap_or(word.len())];
+    std::str::from_utf8(word).ok().filter(|p| p.starts_with('/'))
 }
 
 /// Bytes of a program looked at: an ELF header, or a `#!` line.
@@ -204,6 +209,16 @@ mod tests {
         assert_eq!(shebang(b"#! /usr/bin/env python3\n"), Some("/usr/bin/env"));
         assert_eq!(shebang(b"#!sh\n"), None);
         assert_eq!(shebang(b"echo\n"), None);
+    }
+
+    /// Bytes that are not UTF-8 after the interpreter (a Latin-1 argument)
+    /// do not hide it: the kernel runs `/bin/sh` all the same.
+    #[test]
+    fn a_script_argument_that_is_not_utf8_keeps_its_interpreter() {
+        assert_eq!(shebang(b"#!/bin/sh -e \xe9t\xe9\necho"), Some("/bin/sh"));
+        assert_eq!(shebang(b"#!\t/usr/bin/env python3 \xff"), Some("/usr/bin/env"));
+        assert_eq!(shebang(b"#!/bin/\xff -e\n"), None, "an interpreter path that is not UTF-8 is not looked up");
+        assert_eq!(shebang(b"#!   \n/bin/sh"), None, "a blank first line names none");
     }
 
     #[test]
