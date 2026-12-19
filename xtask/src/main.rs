@@ -1630,7 +1630,7 @@ impl Cpio {
             0, // gid
             nlink,
             0, // mtime: fixed, so builds are reproducible
-            data.len() as u32,
+            u32::try_from(data.len()).expect("a newc cpio member is under 4 GiB"),
             0, // devmajor
             0, // devminor
             rdev.0,
