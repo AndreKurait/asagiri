@@ -4,6 +4,11 @@
 
 use std::net::IpAddr;
 
+mod network_v4;
+mod network_v6;
+use network_v4::network_v4;
+use network_v6::network_v6;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Rule {
     Authority(String),
@@ -55,9 +60,8 @@ pub(crate) fn authority(input: &str) -> Result<String, String> {
 
 fn network(ip: IpAddr, bits: u8) -> Option<IpAddr> {
     match ip {
-        IpAddr::V4(ip) if bits <= 32 => Some(IpAddr::V4((u32::from(ip) & u32::MAX.checked_shl(32 - u32::from(bits)).unwrap_or(0)).into())),
-        IpAddr::V6(ip) if bits <= 128 => Some(IpAddr::V6((u128::from(ip) & u128::MAX.checked_shl(128 - u32::from(bits)).unwrap_or(0)).into())),
-        _ => None,
+        IpAddr::V4(ip) => network_v4(u32::from(ip), bits).map(|n| IpAddr::V4(n.into())),
+        IpAddr::V6(ip) => network_v6(u128::from(ip), bits).map(|n| IpAddr::V6(n.into())),
     }
 }
 
