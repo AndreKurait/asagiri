@@ -1,0 +1,29 @@
+# Ported from libracoder/kiri f0daa97c52a625176000d870478860cd6ecae159, Kiri-1349 (upstream 0012).
+# Header: opening an existing file with O_TRUNC on a macOS bind mount of an
+# exFAT volume emptied it and then failed (Kiri-1185). Apple's virtiofs
+# server negotiates FUSE_ATOMIC_O_TRUNC, truncates the file on
+# FUSE_OPEN(O_TRUNC) and then answers ENOENT on exFAT, after the data is
+# gone. On caller_owner (Mac share) connections, don't take atomic O_TRUNC:
+# the open is then sent without O_TRUNC and the VFS truncates through the
+# opened handle (FUSE_SETATTR size 0 with FATTR_FH), which that server
+# handles on exFAT, APFS and HFS+. It costs one SETATTR per truncating open.
+--- a/fs/fuse/inode.c
++++ b/fs/fuse/inode.c
+@@ -1350,7 +1350,16 @@
+ 				if (!(flags & FUSE_POSIX_LOCKS))
+ 					fc->no_flock = 1;
+ 			}
+-			if (flags & FUSE_ATOMIC_O_TRUNC)
++			/*
++			 * Not on caller_owner (macOS bind mount) connections:
++			 * Apple's virtiofs server truncates on FUSE_OPEN(O_TRUNC)
++			 * and then fails the open with ENOENT on exFAT, after
++			 * the data is gone. Without atomic_o_trunc the open is
++			 * sent without O_TRUNC and the VFS truncates through
++			 * the new handle (SETATTR size 0 with FATTR_FH), which
++			 * that server handles.
++			 */
++			if ((flags & FUSE_ATOMIC_O_TRUNC) && !fc->caller_owner)
+ 				fc->atomic_o_trunc = 1;
+ 			if (arg->minor >= 9) {
+ 				/* LOOKUP has dependency on proto version */

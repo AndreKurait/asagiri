@@ -145,8 +145,10 @@ No test run of these ports is recorded here.
 
 ### Guest kernel patches
 
-Upstream's later guest kernel patches are carried as Asagiri patches 0017-0025
-in a separate change; this tree has patches 0001-0016.
+Upstream's later guest kernel patches are carried as Asagiri patches 0017-0025,
+regenerated on top of Asagiri's 0001-0016; this tree has patches 0001-0025.
+The guest kernel configuration also gains CONFIG_TRANSPARENT_HUGEPAGE_MADVISE,
+CONFIG_RPS and CONFIG_CROSS_MEMORY_ATTACH for the ports of Kiri PR 1028 and 1308.
 
 | Asagiri | Upstream |
 | --- | --- |
