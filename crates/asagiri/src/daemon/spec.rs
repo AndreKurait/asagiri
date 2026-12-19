@@ -425,15 +425,20 @@ pub fn lower(oci: &Value, owner: Owner, image: &str) -> Result<Lowered, Refusal>
     }
     let network_mode = if seen.contains("network") { "none" } else { "host" };
 
-    // Seccomp: absent → Asagiri's filter; allow-all → unconfined; custom → Asagiri's
-    // (a CRI container's Localhost profile is applied by the CRI at start).
+    // Seccomp: absent → Asagiri's filter; allow-all → unconfined; custom → that
+    // profile, compiled by the guest as `--security-opt seccomp=<json>` is (the
+    // CRI refuses custom and Localhost profiles before this).
     let s = &l["seccomp"];
     let mut security_opt = Vec::new();
     let allow_all = seccomp_allows_all(s);
-    if s.is_object() {
+    if !s.is_null() {
         only(s, &["defaultAction", "defaultErrnoRet", "architectures", "flags", "listenerPath", "listenerMetadata", "syscalls"], "linux.seccomp")?;
         if set(&s["listenerPath"]) {
             return no("linux.seccomp.listenerPath: seccomp notify agents are not supported");
+        }
+        if !allow_all {
+            check_seccomp(s)?;
+            security_opt.push(format!("seccomp={s}"));
         }
     }
     if p["noNewPrivileges"].as_bool() == Some(true) {
@@ -663,6 +668,81 @@ fn floor_paths(key: &str, given: &Value, privileged: bool) -> Value {
     json!(super::hostopts::with_floor(key, &given))
 }
 
+/// The actions the guest's compiler builds (custom_seccomp.rs);
+/// `SCMP_ACT_NOTIFY` needs a listener, which Asagiri does not run.
+const SECCOMP_ACTIONS: [&str; 8] =
+    ["SCMP_ACT_KILL", "SCMP_ACT_KILL_THREAD", "SCMP_ACT_KILL_PROCESS", "SCMP_ACT_TRAP", "SCMP_ACT_ERRNO", "SCMP_ACT_TRACE", "SCMP_ACT_LOG", "SCMP_ACT_ALLOW"];
+/// The filter flags it installs (`SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`
+/// is for a listener too).
+const SECCOMP_FLAGS: [&str; 3] = ["SECCOMP_FILTER_FLAG_TSYNC", "SECCOMP_FILTER_FLAG_LOG", "SECCOMP_FILTER_FLAG_SPEC_ALLOW"];
+const SECCOMP_OPS: [&str; 7] = ["SCMP_CMP_NE", "SCMP_CMP_LT", "SCMP_CMP_LE", "SCMP_CMP_EQ", "SCMP_CMP_GE", "SCMP_CMP_GT", "SCMP_CMP_MASKED_EQ"];
+
+/// A custom OCI `linux.seccomp` is passed to the guest as Docker's profile
+/// JSON, which has the same fields with the same meaning (runtime-spec
+/// LinuxSeccomp is a subset of it). What the guest cannot build is refused
+/// here, so a create never stands for a filter the start would not make;
+/// keys outside runtime-spec are refused (Docker's `includes`, `excludes`
+/// and `archMap` would change what the guest selects). Architecture names
+/// are the guest's to check: one it cannot build for fails the start.
+fn check_seccomp(s: &Value) -> Result<(), Refusal> {
+    let action = |v: &Value, what: &str| -> Result<(), Refusal> {
+        match v.as_str() {
+            Some(a) if SECCOMP_ACTIONS.contains(&a) => Ok(()),
+            Some("SCMP_ACT_NOTIFY") => no(format!("{what}: SCMP_ACT_NOTIFY needs a seccomp notify agent, which is not supported")),
+            _ => no(format!("{what}: {v} is not a seccomp action Asagiri builds")),
+        }
+    };
+    // What the guest takes as an action's data: up to 0xffff, and for
+    // SCMP_ACT_ERRNO an errno (below 4095).
+    let errno = |v: &Value, act: &Value, what: &str| -> Result<(), Refusal> {
+        let most = if act == "SCMP_ACT_ERRNO" { 4094 } else { 0xffff };
+        if v.is_null() || v.as_u64().is_some_and(|n| n <= most) { Ok(()) } else { no(format!("{what}: {v} is not an errno")) }
+    };
+    let list = |v: &Value, what: &str| -> Result<Vec<Value>, Refusal> {
+        match v {
+            Value::Null => Ok(Vec::new()),
+            Value::Array(a) => Ok(a.clone()),
+            _ => no(format!("{what} must be a list")),
+        }
+    };
+    action(&s["defaultAction"], "linux.seccomp.defaultAction")?;
+    errno(&s["defaultErrnoRet"], &s["defaultAction"], "linux.seccomp.defaultErrnoRet")?;
+    for a in list(&s["architectures"], "linux.seccomp.architectures")? {
+        if !a.as_str().is_some_and(|a| a.starts_with("SCMP_ARCH_")) {
+            return no(format!("linux.seccomp.architectures: {a} is not a seccomp architecture"));
+        }
+    }
+    for f in list(&s["flags"], "linux.seccomp.flags")? {
+        if !f.as_str().is_some_and(|f| SECCOMP_FLAGS.contains(&f)) {
+            return no(format!("linux.seccomp.flags: {f} is not supported by Asagiri"));
+        }
+    }
+    for rule in list(&s["syscalls"], "linux.seccomp.syscalls")? {
+        only(&rule, &["names", "action", "errnoRet", "args"], "linux.seccomp.syscalls[]")?;
+        let names = list(&rule["names"], "linux.seccomp.syscalls[].names")?;
+        if names.is_empty() || !names.iter().all(|n| n.as_str().is_some_and(|n| !n.is_empty())) {
+            return no("linux.seccomp.syscalls[].names must name the calls");
+        }
+        action(&rule["action"], "linux.seccomp.syscalls[].action")?;
+        errno(&rule["errnoRet"], &rule["action"], "linux.seccomp.syscalls[].errnoRet")?;
+        for arg in list(&rule["args"], "linux.seccomp.syscalls[].args")? {
+            only(&arg, &["index", "value", "valueTwo", "op"], "linux.seccomp.syscalls[].args[]")?;
+            if !arg["index"].as_u64().is_some_and(|i| i < 6) {
+                return no(format!("linux.seccomp.syscalls[].args[].index: {} is not an argument (0 to 5)", arg["index"]));
+            }
+            for k in ["value", "valueTwo"] {
+                if !arg[k].is_null() && arg[k].as_u64().is_none() {
+                    return no(format!("linux.seccomp.syscalls[].args[].{k}: {} is not an unsigned 64-bit value", arg[k]));
+                }
+            }
+            if !arg["op"].as_str().is_some_and(|o| SECCOMP_OPS.contains(&o)) {
+                return no(format!("linux.seccomp.syscalls[].args[].op: {} is not a seccomp comparison", arg["op"]));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether an OCI seccomp profile allows every call (`SCMP_ACT_ALLOW` and no
 /// rules): what `seccomp=unconfined` means. Asagiri has no daemon-side
 /// seccomp compiler (the guest compiles profiles), so this one test is all
@@ -803,13 +883,45 @@ mod tests {
         let mut s = ctr_default();
         s["linux"]["seccomp"] = json!({"defaultAction": "SCMP_ACT_ALLOW"});
         assert!(lower(&s, owner(), "x").unwrap().spec.security_opt.contains(&"seccomp=unconfined".to_owned()));
-        // A custom profile: Asagiri's default filter.
-        s["linux"]["seccomp"] = json!({"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [{"names": ["read"], "action": "SCMP_ACT_ALLOW"}]});
-        assert!(!lower(&s, owner(), "x").unwrap().spec.security_opt.iter().any(|o| o.contains("unconfined")));
-        // Malformed rules are not allow-all: never unconfined by a misread.
+        // A custom profile goes to the guest's compiler as it is, the way
+        // `--security-opt seccomp=<json>` does: never Asagiri's default in its place.
+        let custom = json!({"defaultAction": "SCMP_ACT_ERRNO", "defaultErrnoRet": 38, "architectures": ["SCMP_ARCH_AARCH64", "SCMP_ARCH_X86_64"],
+            "flags": ["SECCOMP_FILTER_FLAG_SPEC_ALLOW"], "syscalls": [{"names": ["read"], "action": "SCMP_ACT_ALLOW"},
+            {"names": ["personality"], "action": "SCMP_ACT_ERRNO", "errnoRet": 22, "args": [{"index": 0, "op": "SCMP_CMP_MASKED_EQ", "value": 255, "valueTwo": 8}]}]});
+        s["linux"]["seccomp"] = custom.clone();
+        let opts = lower(&s, owner(), "x").unwrap().spec.security_opt;
+        let given: Vec<&String> = opts.iter().filter(|o| o.starts_with("seccomp")).collect();
+        assert_eq!(given, [&format!("seccomp={custom}")]);
+        let line = super::super::engine::seccomp_lines(&opts).unwrap();
+        assert_eq!(line.len(), 1);
+        let (word, json) = line[0].split_once('\t').unwrap();
+        assert_eq!((word, serde_json::from_str::<Value>(json).unwrap()), ("seccomp", custom));
+        // Malformed rules are not allow-all, and not a profile: refused, never
+        // unconfined by a misread and never Asagiri's default instead.
         for syscalls in [json!({}), json!("x"), json!(0)] {
             s["linux"]["seccomp"] = json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": syscalls});
-            assert!(!lower(&s, owner(), "x").unwrap().spec.security_opt.iter().any(|o| o.contains("unconfined")), "{syscalls}");
+            assert!(lower(&s, owner(), "x").unwrap_err().0.contains("linux.seccomp.syscalls"), "{syscalls}");
+        }
+        // What the guest cannot build is refused at create.
+        for (profile, why) in [
+            (json!("profile.json"), "linux.seccomp must be an object"),
+            (json!({}), "linux.seccomp.defaultAction"),
+            (json!({"defaultAction": "SCMP_ACT_NOTIFY"}), "SCMP_ACT_NOTIFY"),
+            (json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [{"names": ["read"], "action": "SCMP_ACT_NOTIFY"}]}), "SCMP_ACT_NOTIFY"),
+            (json!({"defaultAction": "SCMP_ACT_BOGUS"}), "linux.seccomp.defaultAction"),
+            (json!({"defaultAction": "SCMP_ACT_ERRNO", "defaultErrnoRet": 4095}), "defaultErrnoRet"),
+            (json!({"defaultAction": "SCMP_ACT_ERRNO", "flags": ["SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV"]}), "linux.seccomp.flags"),
+            (json!({"defaultAction": "SCMP_ACT_ERRNO", "architectures": ["aarch64"]}), "linux.seccomp.architectures"),
+            (json!({"defaultAction": "SCMP_ACT_ERRNO", "archMap": []}), "linux.seccomp.archMap"),
+            (json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [{"names": ["read"], "action": "SCMP_ACT_ERRNO", "includes": {"caps": ["CAP_SYS_ADMIN"]}}]}), "syscalls[].includes"),
+            (json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [{"names": [], "action": "SCMP_ACT_ERRNO"}]}), "names"),
+            (json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [{"names": ["read"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 6, "op": "SCMP_CMP_EQ", "value": 0}]}]}), "args[].index"),
+            (json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [{"names": ["read"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "op": "SCMP_CMP_BOGUS", "value": 0}]}]}), "args[].op"),
+            (json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [{"names": ["read"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "op": "SCMP_CMP_EQ", "value": -1}]}]}), "args[].value"),
+        ] {
+            s["linux"]["seccomp"] = profile.clone();
+            let err = lower(&s, owner(), "x").unwrap_err().0;
+            assert!(err.contains(why), "{profile}: {err}");
         }
         // SYS_ADMIN alone is a capability, not privileged.
         let mut s = ctr_default();
