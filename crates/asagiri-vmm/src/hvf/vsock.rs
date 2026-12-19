@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VirtQueue, VirtioDevice, VirtioMmio};
 
+mod split_payload;
+use split_payload::{OP_RW, split_payload};
+
 pub const HOST_CID: u64 = 2;
 pub const GUEST_CID: u64 = 3;
 
@@ -26,7 +29,7 @@ const OP_REQUEST: u16 = 1;
 const OP_RESPONSE: u16 = 2;
 const OP_RST: u16 = 3;
 const OP_SHUTDOWN: u16 = 4;
-const OP_RW: u16 = 5;
+// OP_RW (5) is defined in split_payload.rs, beside the proved split.
 const OP_CREDIT_UPDATE: u16 = 6;
 const OP_CREDIT_REQUEST: u16 = 7;
 
@@ -63,15 +66,13 @@ struct VsockPacket {
 impl VsockPacket {
     /// Splits an oversized `OP_RW` packet so `self.payload.len() <= max_payload`,
     /// returning the remaining tail packet (if any) to re-queue at the front.
+    /// The cut itself is `split_payload` (proofs/vmm-vsock-split-payload.rs);
+    /// the tail packet repeats this packet's header.
     fn split_for_cap(&mut self, max_payload: usize) -> Option<Self> {
-        if self.op == OP_RW && self.payload.len() > max_payload {
-            let rest = self.payload.split_off(max_payload);
-            let mut next = self.clone();
-            next.payload = rest;
-            Some(next)
-        } else {
-            None
-        }
+        let rest = split_payload(self.op, &mut self.payload, max_payload)?;
+        let mut next = self.clone();
+        next.payload = rest;
+        Some(next)
     }
 
     fn decode(raw: &[u8]) -> Option<Self> {
