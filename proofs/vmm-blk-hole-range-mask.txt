@@ -1,0 +1,2 @@
+    proof { lemma_mask(); }
+    let start = 

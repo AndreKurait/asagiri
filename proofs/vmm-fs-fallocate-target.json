@@ -1,0 +1,16 @@
+{
+  "summary": "FUSE_FALLOCATE grows a file to exactly offset + length when an off_t holds it and refuses (EFBIG) every larger or wrapping request.",
+  "source": "crates/asagiri-vmm/src/hvf/fs/fallocate_target.rs",
+  "signature": "pub(super) fn fallocate_target(offset: u64, length: u64) -> Option<i64> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "old-negative-size", "before": "if end <= i64::MAX as u64", "after": "if true"},
+    {"name": "old-saturated-size", "before": "_ => None,", "after": "_ => Some(-1),"},
+    {"name": "refuse-largest", "before": "end <= i64::MAX as u64", "after": "end < i64::MAX as u64"},
+    {"name": "drop-length", "before": "Some(end as i64)", "after": "Some(offset as i64)"},
+    {"name": "review-half-length", "before": "offset.checked_add(length)", "after": "offset.checked_add(length / 2)"},
+    {"name": "review-refuse-zero-length", "before": "Some(end) if end <= i64::MAX as u64", "after": "Some(end) if end <= i64::MAX as u64 && length > 0"}
+  ],
+  "retired_tests": []
+}

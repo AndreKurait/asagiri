@@ -1,0 +1,6 @@
+    while len < raw.len() && raw[len] != 0
+        invariant
+            0 <= len <= raw@.len(),
+            forall|i: int| 0 <= i < len ==> raw@[i] != 0,
+        decreases raw@.len() - len,
+    {

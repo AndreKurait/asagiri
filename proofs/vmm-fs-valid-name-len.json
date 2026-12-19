@@ -1,0 +1,67 @@
+{
+  "summary": "A FUSE name, cut at its first NUL, is accepted exactly when it is one path component: nonempty, not . or .., and without /; every other input gets EINVAL.",
+  "source": "crates/asagiri-vmm/src/hvf/fs/valid_name_len.rs",
+  "signature": "pub(super) fn valid_name_len(raw: &[u8]) -> Result<usize, i32> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while len < raw.len() && raw[len] != 0 {",
+      "file": "proofs/vmm-fs-valid-name-len-nul.txt"
+    },
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/vmm-fs-valid-name-len-slash.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "if len == 0 ||",
+      "after": "if false ||"
+    },
+    {
+      "name": "accept-dot",
+      "before": "(len == 1 && raw[0] == b'.') ||",
+      "after": "false ||"
+    },
+    {
+      "name": "accept-dotdot",
+      "before": "(len == 2 && raw[0] == b'.' && raw[1] == b'.')",
+      "after": "(len == 2 && raw[0] == b'.' && raw[1] == b'x')"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "accept-leading-slash",
+      "before": "if raw[index] == b'/' {",
+      "after": "if raw[index] == b'/' && index > 0 {"
+    },
+    {
+      "name": "stop-before-name-end",
+      "before": "        len += 1;",
+      "after": "        len += 1;\n        if len == 3 {\n            break;\n        }"
+    },
+    {
+      "name": "review-drop-last-byte",
+      "before": "Ok(len)",
+      "after": "Ok(len - 1)"
+    },
+    {
+      "name": "review-wrong-error-code",
+      "before": "LINUX_EINVAL: i32 = 22",
+      "after": "LINUX_EINVAL: i32 = 21"
+    }
+  ],
+  "retired_tests": []
+}

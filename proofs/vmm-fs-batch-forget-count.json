@@ -1,0 +1,17 @@
+{
+  "summary": "A FUSE_BATCH_FORGET visits the declared number of entries, cut to the whole 16-byte entries after the 8-byte header, so a guest count never drives a loop past the body.",
+  "source": "crates/asagiri-vmm/src/hvf/fs/batch_forget_count.rs",
+  "signature": "pub(super) fn batch_forget_count(body_len: usize, count: u32) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "old-declared-count", "before": "if declared < held { declared } else { held }", "after": "if true { declared } else { held }"},
+    {"name": "ignore-declared-count", "before": "if declared < held { declared } else { held }", "after": "if false { declared } else { held }"},
+    {"name": "no-header-guard", "before": "body_len < BATCH_FORGET_HEADER", "after": "body_len < 1"},
+    {"name": "partial-entry", "before": "(body_len - BATCH_FORGET_HEADER) / FORGET_ONE_BYTES", "after": "(body_len - BATCH_FORGET_HEADER + 15) / FORGET_ONE_BYTES"},
+    {"name": "no-header", "before": "BATCH_FORGET_HEADER: usize = 8", "after": "BATCH_FORGET_HEADER: usize = 0"},
+    {"name": "review-header-sized-entries", "before": "(body_len - BATCH_FORGET_HEADER) / FORGET_ONE_BYTES", "after": "(body_len - BATCH_FORGET_HEADER) / BATCH_FORGET_HEADER"},
+    {"name": "review-short-body-one-entry", "before": "return 0;", "after": "return 1;"}
+  ],
+  "retired_tests": []
+}

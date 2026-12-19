@@ -1,0 +1,20 @@
+{
+  "summary": "A discard punches exactly the whole 4 KiB blocks inside the guest range, cut at the last block an off_t can address, and never overflows for any u64 offset and length.",
+  "source": "crates/asagiri-vmm/src/hvf/blk/hole_range.rs",
+  "signature": "pub(super) fn hole_range(byte_off: u64, byte_len: u64) -> Option<(u64, u64)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "annotations": [
+    {"anchor": "    let start = ", "file": "proofs/vmm-blk-hole-range-mask.txt"}
+  ],
+  "mutants": [
+    {"name": "old-unchecked-start", "before": "if byte_off > OFF_T_BLOCK_LIMIT {", "after": "if false {"},
+    {"name": "old-unclamped-end", "before": "byte_off.saturating_add(byte_len), OFF_T_BLOCK_LIMIT)", "after": "byte_off.saturating_add(byte_len), u64::MAX)"},
+    {"name": "start-rounded-down", "before": "(byte_off + APFS_BLOCK_SIZE - 1) &", "after": "(byte_off) &"},
+    {"name": "empty-hole", "before": "if end <= start {", "after": "if end < start {"},
+    {"name": "sector-sized-blocks", "before": "APFS_BLOCK_SIZE: u64 = 4096", "after": "APFS_BLOCK_SIZE: u64 = 512"},
+    {"name": "review-length-as-end", "before": "Some((start, end - start))", "after": "Some((start, end))"},
+    {"name": "review-limit-one-block-lower", "before": "OFF_T_BLOCK_LIMIT: u64 = 0x7FFF_FFFF_FFFF_F000", "after": "OFF_T_BLOCK_LIMIT: u64 = 0x7FFF_FFFF_FFFF_E000"}
+  ],
+  "retired_tests": []
+}
