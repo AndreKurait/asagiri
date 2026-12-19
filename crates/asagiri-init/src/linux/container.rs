@@ -3042,7 +3042,8 @@ fn parse_mount_lines_opts<'a>(
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount target {given_target}")));
             }
             let rel = given_target.trim_start_matches('/');
-            if rel.is_empty() {
+            // `/.` and `/./` name the root as `/` does (Docker cleans them to it).
+            if rel.split('/').all(|c| c.is_empty() || c == ".") {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount target {given_target}: cannot mount on /")));
             }
             let target = CString::new(rel)?;
@@ -7431,6 +7432,18 @@ mod tests {
         assert!(mounts[0].ro);
         assert_eq!(mounts[0].target.to_bytes(), b"scratch");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A target of only `.` components is the container's root, refused as
+    /// `/` is, never a mount over the root.
+    #[test]
+    fn a_dot_target_is_the_root_and_is_refused() {
+        for target in ["/.", "/./", "//.", "/./."] {
+            let line = format!("tmpfs\t{target}\ttmpfs");
+            let e = super::parse_mount_lines(std::iter::once(line.as_str())).err().expect("a mount on the root is refused");
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{target}");
+            assert!(e.to_string().contains("cannot mount on /"), "{target}: {e}");
+        }
     }
 
     #[test]
