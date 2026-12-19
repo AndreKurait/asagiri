@@ -16,9 +16,12 @@ use serde_json::{Value, json};
 
 // The paths are spelled out: asagiri-win includes this file with #[path],
 // and its children are then looked for beside it, not in termwire/.
+#[path = "termwire/terminal_size.rs"]
+mod terminal_size;
 #[path = "termwire/valid_id_bytes.rs"]
 mod valid_id_bytes;
 
+use terminal_size::terminal_size;
 use valid_id_bytes::valid_id_bytes;
 
 /// A shell the terminal can start: `id` is what the page asks for, so a
@@ -38,8 +41,7 @@ pub fn valid_id(id: &str) -> bool {
 
 /// Columns and rows from `{cols, rows}`, kept to what a terminal can be.
 pub fn size(v: &Value) -> (u16, u16) {
-    let get = |k: &str, d: u64| v[k].as_u64().unwrap_or(d).clamp(2, 1000) as u16;
-    (get("cols", 80), get("rows", 24))
+    terminal_size(v["cols"].as_u64(), v["rows"].as_u64())
 }
 
 pub fn shells(list: &[Shell], default: &str) -> String {
