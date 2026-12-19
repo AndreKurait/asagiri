@@ -42,6 +42,10 @@ mod logins;
 mod weblogin;
 #[path = "../../asagiri/src/ui/storage_prune.rs"]
 mod storage_prune_seq;
+// Pure decisions proved for every input with Verus (proofs/win-engine-*).
+mod roots_need_sending;
+
+use roots_need_sending::roots_need_sending;
 
 /// How often the VM panel's figures refresh. The lists refresh on events.
 const TICK: Duration = Duration::from_secs(2);
@@ -1972,14 +1976,6 @@ mod tests {
     use crate::weburl::allowed as allowed_url;
     use std::io::ErrorKind;
 
-    #[test]
-    fn roots_are_sent_when_they_change_or_the_engine_is_new() {
-        assert!(super::roots_need_sending(None, "a", false));
-        assert!(!super::roots_need_sending(Some("a"), "a", false));
-        assert!(super::roots_need_sending(Some("a"), "b", false));
-        assert!(super::roots_need_sending(Some("a"), "a", true));
-    }
-
     /// Only a refused or absent engine shows as stopped; a slow answer
     /// keeps what the window shows, or shows booting at first.
     /// As on the Mac and Linux: Stop on a stopped container, or Start on a
@@ -2963,12 +2959,6 @@ pub(crate) fn send_windows_roots(force: bool) {
     if client::request_with("PUT", "/asagiri/roots/host", Some(&body), true).is_ok_and(|r| r.ok()) {
         *last = Some(digest);
     }
-}
-
-/// Whether the roots with `digest` go to the daemon: they changed since
-/// `last` was sent, nothing was sent yet, or `force`.
-fn roots_need_sending(last: Option<&str>, digest: &str, force: bool) -> bool {
-    force || last != Some(digest)
 }
 
 /// Settings → Domains: reads (or moves, then reads) the routers' ports. The
