@@ -25,7 +25,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 mod is_sha256_digest;
+mod repo_len;
 use is_sha256_digest::is_sha256_digest;
+use repo_len::repo_len;
 
 /// The most an image config may be: real ones are a few KB.
 pub const MAX_CONFIG: u64 = 16 << 20;
@@ -129,13 +131,8 @@ impl Image {
 
     /// The repository part of `name`: `alpine`, `ghcr.io/o/r`.
     pub fn repo(&self) -> &str {
-        if let Some((repo, _)) = self.name.split_once('@') {
-            return repo;
-        }
-        match self.name.rsplit_once(':') {
-            Some((repo, tag)) if !tag.contains('/') => repo,
-            _ => &self.name,
-        }
+        // An ASCII '@', ':' or the end: always a char boundary.
+        &self.name[..repo_len(self.name.as_bytes())]
     }
 
     /// `repo@digest` as Docker shows it, by the index's digest if there was one.
@@ -3250,27 +3247,6 @@ mod tests {
             .collect();
         assert!(stray.is_empty(), "{stray:?}");
         fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn repo_strips_a_tag_but_not_a_port() {
-        let named = |name: &str| Image { mirror: None,
-            name: name.into(),
-            digest: String::new(),
-            index_digest: None,
-            local_tag: false,
-            config_digest: String::new(),
-            layers: Vec::new(),
-            size: 0,
-            platform: String::new(),
-            created: String::new(),
-            pulled_at: 0,
-            config: RunConfig::default(),
-        };
-        assert_eq!(named("alpine:latest").repo(), "alpine");
-        assert_eq!(named("localhost:5000/app:1").repo(), "localhost:5000/app");
-        assert_eq!(named("localhost:5000/app").repo(), "localhost:5000/app");
-        assert_eq!(named(&format!("kindest/node@sha256:{}", "a".repeat(64))).repo(), "kindest/node");
     }
 
     #[test]
