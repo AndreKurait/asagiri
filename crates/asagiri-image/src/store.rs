@@ -24,6 +24,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+mod is_sha256_digest;
+use is_sha256_digest::is_sha256_digest;
+
 /// The most an image config may be: real ones are a few KB.
 pub const MAX_CONFIG: u64 = 16 << 20;
 
@@ -403,11 +406,10 @@ pub struct IndexDamage {
 
 /// The filesystem-safe hexadecimal part of a SHA-256 digest.
 pub fn digest_hex(digest: &str) -> io::Result<&str> {
-    let h = digest.strip_prefix("sha256:").unwrap_or_default();
-    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_sha256_digest(digest.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("invalid sha256 digest {digest:?}")));
     }
-    Ok(h)
+    Ok(&digest["sha256:".len()..])
 }
 
 impl Store {

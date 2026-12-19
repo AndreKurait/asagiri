@@ -1,0 +1,8 @@
+    while index < d.len()
+        invariant
+            d@.len() == 71,
+            d@.subrange(0, 7) == sha256_prefix(),
+            7 <= index <= 71,
+            forall|i: int| 7 <= i < index ==> is_hex(#[trigger] d@[i]),
+        decreases d@.len() - index,
+    {
