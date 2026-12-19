@@ -18,6 +18,9 @@ use sha2::{Digest, Sha256};
 
 use super::{inroot, sys};
 
+mod xattr_from_input;
+pub use xattr_from_input::xattr_from_input;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored {
     pub unpacked_bytes: u64,
@@ -1109,17 +1112,6 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
         set_dir_times(root.as_fd(), dir_times);
     }
     Ok(total)
-}
-
-/// Whether an extended attribute named so may be set from what an image, a
-/// build or a copy says: one rule for every place the agent sets them.
-/// `trusted.*` never (overlayfs reads `trusted.overlay.opaque`, `redirect`
-/// and `metacopy` on these very folders, so a claimed one would change what
-/// a layer shows; Docker's store holds none either). `security.*` is kept,
-/// as go-archive and BuildKit keep `security.capability` (file
-/// capabilities); `user.*` and the rest are kept.
-pub fn xattr_from_input(name: &[u8]) -> bool {
-    !name.starts_with(b"trusted.")
 }
 
 /// An entry's `SCHILY.xattr.*` records, trusted.* left out, parsed from its
@@ -2709,12 +2701,6 @@ mod tests {
 
     #[test]
     fn trusted_xattrs_from_a_layer_are_dropped() {
-        assert!(!xattr_from_input(b"trusted.overlay.redirect"));
-        assert!(!xattr_from_input(b"trusted.overlay.metacopy"));
-        assert!(!xattr_from_input(b"trusted.overlay.opaque"));
-        assert!(!xattr_from_input(b"trusted.anything"));
-        assert!(xattr_from_input(b"security.capability"));
-        assert!(xattr_from_input(b"user.asagiri"));
         let mut b = tar::Builder::new(Vec::new());
         b.append_pax_extensions([("SCHILY.xattr.trusted.overlay.redirect", &b"/etc"[..])]).unwrap();
         let mut h = header(0, 0o755);
