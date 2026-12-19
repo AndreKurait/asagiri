@@ -12,12 +12,12 @@ use asagiri_proto::Stream;
 
 use crate::daemon::containerd::taskio::{Endpoint, Opener, Sink};
 
+mod capture;
+use capture::capture;
+
 /// containerd's maximum log line: longer lines are split, `P` then `F`.
 #[cfg(test)]
 pub const MAX_LINE: usize = asagiri_proto::crilog::MAX_LINE;
-/// ExecSync's output cap: both streams together, so the response fits
-/// in a gRPC message (16 MiB); DESIGN.md 9.5 says 16 MiB a stream.
-pub const MAX_CAPTURE: usize = (16 << 20) - (64 << 10);
 /// Attach and exec streams: chunks queued for a slow reader.
 const QUEUE: usize = 64;
 /// How long an attacher's full queue may hold up the output before it is cut.
@@ -214,7 +214,7 @@ impl Sink for CriLog {
     }
 }
 
-/// ExecSync's output: kept, up to [`MAX_CAPTURE`] in all.
+/// ExecSync's output: kept, up to `capture::MAX_CAPTURE` in all.
 #[derive(Default)]
 pub struct Capture {
     pub out: Mutex<(Vec<u8>, Vec<u8>)>,
@@ -224,10 +224,9 @@ pub struct Capture {
 impl Sink for Capture {
     fn write(&self, stream: Stream, data: &[u8], _: &dyn Fn() -> bool) -> io::Result<()> {
         let mut o = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let room = MAX_CAPTURE.saturating_sub(o.0.len() + o.1.len());
-        let buf = if stream == Stream::Stderr { &mut o.1 } else { &mut o.0 };
-        buf.extend_from_slice(&data[..data.len().min(room)]);
-        if data.len() > room {
+        let (out, err) = &mut *o;
+        let truncated = if stream == Stream::Stderr { capture(err, out.len(), data) } else { capture(out, err.len(), data) };
+        if truncated {
             self.truncated.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         // Past the cap the output is read and dropped, so the process is
@@ -259,6 +258,7 @@ impl Sink for Chan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::capture::MAX_CAPTURE;
 
     fn enc(chunks: &[&[u8]]) -> String {
         let mut p = asagiri_proto::crilog::PendingLine::new();
