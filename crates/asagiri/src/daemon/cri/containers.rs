@@ -1069,6 +1069,17 @@ fn engine_key(id: &str) -> String {
     format!("{}{id}", engine::OWNED_KEY)
 }
 
+/// The image a CreateContainer names, refused as `docker create` refuses
+/// it when it is a WASI/Wasm image.
+#[allow(clippy::result_large_err)]
+fn create_image(ctx: &Ctx, spec: &str) -> Result<super::image::Found, Status> {
+    let found = super::image::find(ctx, spec).ok_or_else(|| Status::not_found(format!("image {spec:?} not found")))?;
+    if let Some(why) = crate::daemon::api::image_wasm_refusal(&ctx.engine, spec, &found.image) {
+        return Err(invalid(why));
+    }
+    Ok(found)
+}
+
 /// CreateContainer.
 #[allow(clippy::result_large_err)]
 pub fn create(ctx: &Ctx, r: pb::CreateContainerRequest, peer: Option<Peer>) -> Result<String, Status> {
@@ -1094,7 +1105,7 @@ pub fn create(ctx: &Ctx, r: pb::CreateContainerRequest, peer: Option<Peer>) -> R
         }
         pod
     };
-    let found = super::image::find(ctx, &spec).ok_or_else(|| Status::not_found(format!("image {spec:?} not found")))?;
+    let found = create_image(ctx, &spec)?;
     let id = engine::random_hex(32);
     let mut made = make(&id, &pod, &config, &found.image)?;
     for m in made.rec.mounts.iter_mut().filter(|m| !m.image.is_empty()) {
@@ -2208,6 +2219,28 @@ pub fn exec_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CreateContainer refuses a WASI/Wasm image as `docker create` does,
+    /// by the name a kubelet sends; a Linux image is taken.
+    #[test]
+    fn a_wasm_image_is_refused_at_create_container() {
+        let root = std::env::temp_dir().join(format!("asagiri-cri-wasm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ctx = crate::daemon::containerd::containers::wasm_fixture(&root);
+        for spec in ["docker.io/library/wasi:1", "wasi:1"] {
+            match create_image(&ctx, spec) {
+                Err(s) => {
+                    assert_eq!(s.code(), tonic::Code::InvalidArgument, "{spec}: {s:?}");
+                    assert!(s.message().contains("is a WASI/Wasm image (wasi/wasm)"), "{spec}: {}", s.message());
+                }
+                Ok(_) => panic!("{spec}: taken"),
+            }
+        }
+        assert!(create_image(&ctx, "docker.io/library/alpine:1").is_ok());
+        assert_eq!(create_image(&ctx, "missing:1").err().map(|s| s.code()), Some(tonic::Code::NotFound));
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn mount_paths_cannot_reshape_the_guest_lines() {

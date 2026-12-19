@@ -704,6 +704,13 @@ fn wasm_refusal(image: &str, platform: &str, cfg: &Value) -> Option<String> {
     wasm.then(|| format!("{image} is a WASI/Wasm image ({platform}); Asagiri runs Linux containers only and does not run WebAssembly workloads"))
 }
 
+/// [`wasm_refusal`] for a stored image, its config read from the store:
+/// the containerd-API and CRI creates refuse through it what `docker
+/// create` refuses.
+pub(super) fn image_wasm_refusal(engine: &Engine, name: &str, image: &asagiri_image::Image) -> Option<String> {
+    wasm_refusal(name, &image.platform, &image_config_json(engine, &image.config_digest))
+}
+
 /// The kernel containers run on, as `uname -r` prints it. On Linux (native
 /// and WSL 2) the engine runs straight on the host kernel, so that is read;
 /// on macOS it is Asagiri's own guest kernel in the VM.

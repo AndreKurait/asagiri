@@ -174,6 +174,7 @@ fn create(ctx: &Ctx, ns: &str, c: Container) -> Result<Container, Error> {
     if rec.spec.is_none() {
         return Err(Error::Invalid("container.Spec must be set".into()));
     }
+    wasm_refused(ctx, ns, &rec.image)?;
     check(&c.id, ns, &rec)?;
     let id = c.id;
     ctx.meta.mutate(ns, |s| {
@@ -194,6 +195,23 @@ fn create(ctx: &Ctx, ns: &str, c: Container) -> Result<Container, Error> {
         vec![("id", id), ("image", rec.image.clone())],
     ));
     Ok(pb)
+}
+
+/// A container of a WASI/Wasm image is refused at create, as `docker
+/// create` refuses it. An image that is not stored is left to the task.
+fn wasm_refused(ctx: &Ctx, ns: &str, image: &str) -> Result<(), Error> {
+    if image.is_empty() {
+        return Ok(());
+    }
+    let stored = if ns == MOBY {
+        super::moby::image(&ctx.engine.store, image)
+    } else {
+        super::images::get(ctx, ns, image).and_then(|rec| super::moby::image_for(&ctx.engine.store, image, &rec.target).ok())
+    };
+    match stored.and_then(|i| crate::daemon::api::image_wasm_refusal(&ctx.engine, image, &i)) {
+        Some(why) => Err(Error::Invalid(why)),
+        None => Ok(()),
+    }
 }
 
 fn update(ctx: &Ctx, ns: &str, c: Container, paths: Vec<String>) -> Result<Container, Error> {
@@ -314,6 +332,80 @@ impl containers_server::Containers for Service {
         let ctx = self.0.clone();
         blocking(move || delete(&ctx, &ns, &id)).await?.map_err(status)?;
         Ok(Response::new(()))
+    }
+}
+
+/// A booted engine without a VM, as the containerd services see it, and a
+/// WASI/Wasm image `wasi:1` stored with its manifest and recorded in
+/// `k8s.io` too; with an `alpine:1` Linux image beside it.
+#[cfg(test)]
+pub(crate) fn wasm_fixture(root: &std::path::Path) -> Arc<Ctx> {
+    use std::io::Write;
+    let engine = crate::daemon::engine::boot_without_vm(root);
+    let put = |bytes: &[u8]| {
+        let mut w = engine.store.ingest().unwrap();
+        w.write_all(bytes).unwrap();
+        w.finish().unwrap()
+    };
+    for (name, os, arch) in [("wasi:1", "wasi", "wasm"), ("alpine:1", "linux", "arm64")] {
+        let cfg = serde_json::json!({"os": os, "architecture": arch, "created": "2026-01-01T00:00:00Z", "config": {"Cmd": ["/app.wasm"]}, "rootfs": {"type": "layers", "diff_ids": []}});
+        let (config, config_size) = put(&serde_json::to_vec(&cfg).unwrap());
+        let manifest = serde_json::json!({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": config, "size": config_size}, "layers": []});
+        let (manifest, manifest_size) = put(&serde_json::to_vec(&manifest).unwrap());
+        let mut image = asagiri_image::archive::from_config(name.into(), &config, &cfg, Vec::new());
+        image.digest = manifest.clone();
+        engine.store.put_image(image).unwrap();
+        let target = meta::Target { media_type: "application/vnd.oci.image.manifest.v1+json".into(), digest: manifest, size: manifest_size as i64, annotations: Labels::new() };
+        engine
+            .meta
+            .mutate(crate::daemon::cri::NS, |s| {
+                s.images.insert(format!("docker.io/library/{name}"), meta::ImageRec { target, ..Default::default() });
+                Ok(())
+            })
+            .unwrap();
+    }
+    Arc::new(Ctx {
+        meta: engine.meta.clone(),
+        engine,
+        uuid: String::new(),
+        cri: Default::default(),
+        streams: Default::default(),
+        cgroups: Default::default(),
+        keepers: Default::default(),
+    })
+}
+
+#[cfg(test)]
+mod wasm_tests {
+    use super::*;
+
+    /// The containerd API's container create refuses a WASI/Wasm image as
+    /// `docker create` does, in Docker's namespace and in another; a Linux
+    /// image, and one not stored, are taken.
+    #[test]
+    fn a_wasm_image_is_refused_at_container_create() {
+        let root = std::env::temp_dir().join(format!("asagiri-ctrd-wasm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ctx = wasm_fixture(&root);
+        for (ns, name) in [(MOBY, "wasi:1"), (crate::daemon::cri::NS, "docker.io/library/wasi:1")] {
+            match wasm_refused(&ctx, ns, name) {
+                Err(Error::Invalid(m)) => assert!(m.contains("is a WASI/Wasm image (wasi/wasm)") && m.contains("does not run WebAssembly"), "{ns}: {m}"),
+                other => panic!("{ns} {name}: {other:?}"),
+            }
+        }
+        for (ns, name) in [(MOBY, "alpine:1"), (crate::daemon::cri::NS, "docker.io/library/alpine:1"), (MOBY, "missing:1"), (MOBY, "")] {
+            assert!(wasm_refused(&ctx, ns, name).is_ok(), "{ns} {name}");
+        }
+        // Through create itself: refused before the record is kept.
+        let spec = Some(prost_types::Any { type_url: "types.containerd.io/opencontainers/runtime-spec/1/Spec".into(), value: br#"{"ociVersion": "1.2.0"}"#.to_vec() });
+        let c = |id: &str, image: &str| Container { id: id.into(), image: image.into(), runtime: Some(Runtime { name: "io.containerd.runc.v2".into(), options: None }), spec: spec.clone(), ..Default::default() };
+        match create(&ctx, MOBY, c("w2", "wasi:1")) {
+            Err(Error::Invalid(m)) => assert!(m.contains("WASI/Wasm"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(ctx.meta.read(MOBY, |s| !s.containers.contains_key("w2")));
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
