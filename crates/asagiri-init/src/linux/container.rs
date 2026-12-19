@@ -4029,15 +4029,18 @@ fn bind_read_only_opts(
     Ok(None)
 }
 
-/// Whether `errno` from `open_tree`/`move_mount` is an expected reason to fall
-/// back to legacy `mount(2)` silently (pre-5.2 kernel, restricted seccomp or
-/// user namespace, unsupported filesystem, or file/dir type mismatch).
-fn mount_descriptor_fallback_expected(errno: i32) -> bool {
-    matches!(
-        errno,
-        libc::ENOSYS | libc::EPERM | libc::EACCES | libc::EOPNOTSUPP | libc::ENOTDIR | libc::EISDIR
-    )
-}
+mod mount_descriptor_fallback_expected;
+use mount_descriptor_fallback_expected::mount_descriptor_fallback_expected;
+
+// The errno values the proved fallback check uses are the ones `libc` compiles.
+const _: () = {
+    assert!(mount_descriptor_fallback_expected::ENOSYS == libc::ENOSYS);
+    assert!(mount_descriptor_fallback_expected::EPERM == libc::EPERM);
+    assert!(mount_descriptor_fallback_expected::EACCES == libc::EACCES);
+    assert!(mount_descriptor_fallback_expected::EOPNOTSUPP == libc::EOPNOTSUPP);
+    assert!(mount_descriptor_fallback_expected::ENOTDIR == libc::ENOTDIR);
+    assert!(mount_descriptor_fallback_expected::EISDIR == libc::EISDIR);
+};
 
 /// Logs unexpected `open_tree`/`move_mount` failures to `asagiri-init`'s stderr
 /// (before container stdio `dup2`) so host or LSM regressions are not masked
