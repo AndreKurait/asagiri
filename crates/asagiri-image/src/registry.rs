@@ -524,6 +524,12 @@ pub fn no_proxy_matches_url(url: &str, skip: &[String]) -> bool {
     let Some((_, url_host, url_port)) = origin_of(url) else { return false };
     for raw in skip {
         let entry = raw.trim().to_ascii_lowercase();
+        // An IPv6 literal without brackets (`::1`) names no port, as Go's
+        // NO_PROXY reading has it: its last colon is part of the address.
+        let entry = match entry.parse::<std::net::Ipv6Addr>() {
+            Ok(ip) => format!("[{ip}]"),
+            Err(_) => entry,
+        };
         if entry.is_empty() {
             continue;
         }
@@ -606,14 +612,15 @@ fn without_port(host: &str) -> &str {
 }
 
 /// The port a `host[:port]` names: `Ok(None)` when it names none, `Err`
-/// when what follows the colon is not a port from 1 to 65535.
+/// when what follows the colon is not a port from 1 to 65535 in digits.
 fn named_port(host: &str) -> Result<Option<u16>, ()> {
     if host.ends_with(']') {
         return Ok(None);
     }
     match host.rsplit_once(':') {
         None => Ok(None),
-        Some((_, p)) => p.parse::<u16>().ok().filter(|p| *p != 0).map(Some).ok_or(()),
+        Some((_, p)) if p.bytes().all(|b| b.is_ascii_digit()) => p.parse::<u16>().ok().filter(|p| *p != 0).map(Some).ok_or(()),
+        Some(_) => Err(()),
     }
 }
 
@@ -3009,6 +3016,16 @@ mod tests {
         ] {
             assert!(!realm_is_secure(realm, registry), "{realm} for {registry}");
         }
+    }
+
+    #[test]
+    fn no_proxy_reads_an_unbracketed_ipv6_literal_and_only_digit_ports() {
+        let skip = |entries: &[&str]| entries.iter().map(|&e| e.to_owned()).collect::<Vec<String>>();
+        assert!(no_proxy_matches_url("http://[::1]:5000/v2/", &skip(&["::1"])));
+        assert!(no_proxy_matches_url("http://[::1]/v2/", &skip(&["0:0:0:0:0:0:0:1"])));
+        assert!(!no_proxy_matches_url("http://[::2]:5000/v2/", &skip(&["::1"])));
+        assert!(no_proxy_matches_url("http://r.lan/v2/", &skip(&["r.lan:80"])));
+        assert!(!no_proxy_matches_url("http://r.lan/v2/", &skip(&["r.lan:+80"])));
     }
 
     #[test]
