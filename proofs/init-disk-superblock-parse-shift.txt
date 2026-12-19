@@ -1,0 +1,4 @@
+    proof {
+        block_size_is_a_power(log_block_size);
+    }
+    let block_size = 1024u64 << log_block_size;
