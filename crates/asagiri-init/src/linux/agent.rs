@@ -90,6 +90,7 @@ pub fn serve(conn: File, paths: &Paths, node_daemon: Option<super::keeper::Daemo
     // or an error), the `.trash` reaper is stopped so its descriptors in the
     // data disk are released before unmount; leftovers are swept next boot.
     super::rmtree::stop_trash_reaper();
+    super::layers::stop_measuring();
     served
 }
 
@@ -1505,6 +1506,7 @@ fn reap(procs: &mut Procs, dns: &mut super::dns::Dns, roots: &Roots, copies: &mu
         // each notes its own pid and ignores every other.
         super::relay::exited(pid);
         super::rmtree::exited(pid);
+        super::layers::measurer_exited(pid);
         if !copies.reaped(pid, code) && !roots.reaped(pid, code, std::time::Instant::now())
             && !volumes.reaped(pid, code, std::time::Instant::now()) && record_exit(procs, pid, code) {
             // Drop the PID-owned resolver before another spawn can reuse this

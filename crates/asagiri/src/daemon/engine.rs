@@ -1834,6 +1834,62 @@ impl Drop for OwnedLayerPin {
     }
 }
 
+/// Serializes streamed guest unpacks against `Engine::prune_layers_with` (#1480).
+/// Acquires `engine.waking` (which `prune_layers_with` holds) briefly on
+/// creation so any in-flight `RetainLayers` finishes before streaming begins,
+/// then holds `active_stream_unpacks > 0` so concurrent `prune_layers_with`
+/// calls defer until the pull completes (or cancels).
+struct StreamUnpackGuard<'a> {
+    engine: &'a Engine,
+}
+
+impl<'a> StreamUnpackGuard<'a> {
+    fn new(engine: &'a Engine) -> Self {
+        let _serialize = engine.waking.lock().unwrap_or_else(|e| e.into_inner());
+        engine.active_stream_unpacks.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self { engine }
+    }
+}
+
+impl Drop for StreamUnpackGuard<'_> {
+    fn drop(&mut self) {
+        self.engine.active_stream_unpacks.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Ensures at most one concurrent streamed `LAYER_UNPACK` runs per layer digest
+/// so two simultaneous pulls sharing a base layer never race `install_opts` on
+/// the same guest layer directory (#1480).
+struct InflightStreamDigest {
+    engine: Weak<Engine>,
+    digest: String,
+}
+
+impl InflightStreamDigest {
+    fn try_new(engine: &Engine, digest: &str) -> Option<Self> {
+        let mut set = engine.inflight_stream_digests.lock().unwrap_or_else(|e| e.into_inner());
+        if !set.insert(digest.to_owned()) {
+            return None;
+        }
+        Some(Self {
+            engine: engine.me.get().cloned().unwrap_or_default(),
+            digest: digest.to_owned(),
+        })
+    }
+}
+
+impl Drop for InflightStreamDigest {
+    fn drop(&mut self) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine
+                .inflight_stream_digests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.digest);
+        }
+    }
+}
+
 /// Unpacks pulled layers in the guest as they download and deduplicates shared
 /// already-unpacked layers (`LayerTee::has_unpacked`) without waking a sleeping
 /// macOS VM.
@@ -1842,6 +1898,8 @@ pub struct GuestUnpack<'a> {
     vm: Option<Arc<VmLink>>,
     diff_ids: asagiri_image::store::DiffIds,
     _awake: Option<AwakeHold<'a>>,
+    _stream_guard: Option<StreamUnpackGuard<'a>>,
+    pins: Mutex<Vec<OwnedLayerPin>>,
     unpacked: Arc<Mutex<Vec<(String, String)>>>,
 }
 
@@ -1873,6 +1931,14 @@ impl asagiri_image::registry::LayerTee for GuestUnpack<'_> {
     fn open(&self, layer: &asagiri_image::Layer) -> Option<Box<dyn asagiri_image::registry::LayerSink>> {
         use std::os::fd::AsRawFd;
         let vm = self.vm.as_ref()?;
+        // Deduplicate concurrent streamed unpacks of the exact same digest so
+        // two pulls sharing a base layer never race `install_opts` (#1480).
+        let inflight = InflightStreamDigest::try_new(self.engine, &layer.digest)?;
+        // Pin in `Engine::pinned_layers` BEFORE streaming so a concurrent
+        // `prune_layers` cannot delete the freshly committed layer before
+        // `put_image` records the image (#1480).
+        let pin = self.engine.pin_layers_owned(std::slice::from_ref(&layer.digest));
+        self.pins.lock().unwrap_or_else(|e| e.into_inner()).push(pin);
         let stream = vm.connect(asagiri_proto::COPY_PORT).ok()?;
         set_unpack_timeouts(stream.fd.as_raw_fd(), UNPACK_IO_TIMEOUT).ok()?;
         let f = std::fs::File::from(stream.fd.try_clone().ok()?);
@@ -1895,6 +1961,7 @@ impl asagiri_image::registry::LayerTee for GuestUnpack<'_> {
             self.diff_ids.clone(),
             Some(Arc::clone(vm)),
             Arc::clone(&self.unpacked),
+            Some(inflight),
         )
         .ok()
         .map(|s| Box::new(s) as Box<dyn asagiri_image::registry::LayerSink>)
@@ -1957,6 +2024,12 @@ impl asagiri_image::registry::LayerTee for GuestUnpack<'_> {
             if updates.iter().any(|(d, _, _)| d == &digest) {
                 continue;
             }
+            // Confirm the committed `.done` marker is still present in the guest
+            // right before marking durable and evicting the host blob (#1480).
+            if !vm.has_layer(&digest, &diff_id).unwrap_or(false) {
+                crate::diag::warn!("skipping host blob eviction: guest layer not confirmed", layer = digest);
+                continue;
+            }
             let unpacked_bytes = self
                 .engine
                 .store
@@ -2016,6 +2089,7 @@ struct UnpackSink {
     diff_ids: asagiri_image::store::DiffIds,
     vm: Option<Arc<VmLink>>,
     unpacked: Arc<Mutex<Vec<(String, String)>>>,
+    _inflight: Option<InflightStreamDigest>,
 }
 
 impl UnpackSink {
@@ -2027,6 +2101,7 @@ impl UnpackSink {
         diff_ids: asagiri_image::store::DiffIds,
         vm: Option<Arc<VmLink>>,
         unpacked: Arc<Mutex<Vec<(String, String)>>>,
+        _inflight: Option<InflightStreamDigest>,
     ) -> io::Result<Self> {
         use std::io::Write;
         use std::sync::atomic::Ordering;
@@ -2059,6 +2134,7 @@ impl UnpackSink {
             diff_ids,
             vm,
             unpacked,
+            _inflight,
         })
     }
 
@@ -2582,6 +2658,13 @@ pub struct Engine {
     changed: Condvar,
     /// Independent layers may transfer together; duplicate digests wait.
     layers: super::layer_transfers::LayerTransfers,
+    /// Number of active streamed guest-unpack sessions (`GuestUnpack` with a
+    /// live VM). While non-zero, `prune_layers_with` defers `RetainLayers` so
+    /// active `.tmp-*` unpacks and uncommitted layers are never swept (#1480).
+    active_stream_unpacks: std::sync::atomic::AtomicUsize,
+    /// Layer digests currently being streamed over `COPY_PORT` (`LAYER_UNPACK`),
+    /// preventing duplicate concurrent unpacks of the same digest (#1480).
+    inflight_stream_digests: Mutex<std::collections::HashSet<String>>,
     records: PathBuf,
     /// Serialises writes of `containers.json`. Taken before the engine's
     /// state lock, never while holding it.
@@ -2910,6 +2993,8 @@ impl Engine {
             resource_updates: Mutex::new(()),
             changed: Condvar::new(),
             layers: super::layer_transfers::LayerTransfers::default(),
+            active_stream_unpacks: std::sync::atomic::AtomicUsize::new(0),
+            inflight_stream_digests: Mutex::default(),
             records,
             saving: Mutex::new(()),
             records_damage: Mutex::new(Damage::default()),
@@ -2967,7 +3052,7 @@ impl Engine {
             on_keeper_closed: Mutex::new(None),
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
-        engine.plugins.set_bridge(Arc::new(crate::plugins::api::DaemonBridge(Arc::clone(&engine))));
+        engine.plugins.set_bridge(Arc::new(crate::plugins::api::DaemonBridge(Arc::downgrade(&engine))));
         engine.start_syncer();
         engine.load()?;
         *engine.retained_layers_known.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -6055,12 +6140,13 @@ impl Engine {
     /// Runs a live `retain_layers` pass that no image preparation overlaps:
     /// a preparation registers under `waking` (`image_preparation`), so none
     /// starts while this holds it, and one already under way leaves the pass
-    /// to the next one or the next boot. Layer transfers themselves keep
-    /// their verified admission (`LayerTransfers`). Returns the number of
-    /// previously retained layer digests dropped.
+    /// to the next one or the next boot. A streamed guest unpack
+    /// (`StreamUnpackGuard`) defers it the same way (Kiri-1480). Layer
+    /// transfers themselves keep their verified admission (`LayerTransfers`).
+    /// Returns the number of previously retained layer digests dropped.
     fn prune_layers_with(&self, send: impl FnOnce(&[String]) -> io::Result<()>) -> io::Result<usize> {
         let _waking = self.waking.lock().unwrap_or_else(|e| e.into_inner());
-        if self.lock().image_preparations != 0 {
+        if self.active_stream_unpacks.load(std::sync::atomic::Ordering::Acquire) > 0 || self.lock().image_preparations != 0 {
             return Ok(0);
         }
         let Some(keep) = self.retained_layers() else { return Ok(0) };
@@ -7087,6 +7173,9 @@ impl Engine {
         }
         let container_name = self.lock().containers.get(&id).map(|c| c.name.clone()).unwrap_or_default();
         if let Some(opt) = k8s_timer_slack_opt(&container_name, &spec) {
+            host_opts.push(opt);
+        }
+        if let Some(opt) = k8s_rootfs_rshared_opt(&container_name, &spec) {
             host_opts.push(opt);
         }
         if let Some(opt) = machine_devsync_opt(&container_name, &spec) {
@@ -8282,11 +8371,14 @@ impl Engine {
         }
         let awake = self.hold_awake();
         let vm = self.awake()?;
+        let stream_guard = StreamUnpackGuard::new(self);
         Some(GuestUnpack {
             engine: self,
             vm: Some(vm),
             diff_ids: self.store.diff_ids(),
             _awake: Some(awake),
+            _stream_guard: Some(stream_guard),
+            pins: Mutex::default(),
             unpacked: Arc::default(),
         })
     }
@@ -8307,11 +8399,14 @@ impl Engine {
         } else {
             (None, None)
         };
+        let stream_guard = vm.as_ref().map(|_| StreamUnpackGuard::new(self));
         Some(GuestUnpack {
             engine: self,
             vm,
             diff_ids: self.store.diff_ids(),
             _awake: awake,
+            _stream_guard: stream_guard,
+            pins: Mutex::default(),
             unpacked: Arc::default(),
         })
     }
@@ -13983,6 +14078,22 @@ mod start_wait_tests {
         (engine, id, dir)
     }
 
+    /// Nothing the engine owns may hold it: each one kept alive keeps its
+    /// background threads, and a test run of hundreds ran macOS out of them.
+    #[test]
+    fn a_dropped_engine_is_freed() {
+        let (engine, _, dir) = engine("freed");
+        let weak = Arc::downgrade(&engine);
+        drop(engine);
+        // A background thread may hold it for a moment.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while weak.strong_count() > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(weak.strong_count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A task's container is found again after its start by its task key
     /// (pause, update): its bare id is Docker's, which does not show it.
     #[test]
@@ -17167,6 +17278,7 @@ mod exit_forwards_tests {
                 "/mnt/c/Users/alice/app\t/win\t".into(),
             ];
             assert_eq!(super::k8s_timer_slack_opt(&app.name, &app.spec), None);
+            assert_eq!(super::k8s_rootfs_rshared_opt(&app.name, &app.spec), None);
 
             let mut k8s = Container {
                 lifecycle: Arc::new(Mutex::new(0)),
@@ -17225,18 +17337,24 @@ mod exit_forwards_tests {
             assert!(!super::is_k8s_node(&k8s));
             assert!(super::watches_host_binds(&k8s));
             assert_eq!(super::k8s_timer_slack_opt(&k8s.name, &k8s.spec), None);
+            assert_eq!(super::k8s_rootfs_rshared_opt(&k8s.name, &k8s.spec), None);
 
             k8s.spec.privileged = true;
             k8s.name = "not-asagiri-k8s".into();
             assert!(!super::is_k8s_node(&k8s));
             assert!(super::watches_host_binds(&k8s));
             assert_eq!(super::k8s_timer_slack_opt(&k8s.name, &k8s.spec), None);
+            assert_eq!(super::k8s_rootfs_rshared_opt(&k8s.name, &k8s.spec), None);
 
             k8s.name = "asagiri-k8s".into();
             assert!(super::is_k8s_node(&k8s));
             assert_eq!(
                 super::k8s_timer_slack_opt(&k8s.name, &k8s.spec).as_deref(),
                 Some("timerslack\t10000000")
+            );
+            assert_eq!(
+                super::k8s_rootfs_rshared_opt(&k8s.name, &k8s.spec).as_deref(),
+                Some("rootfs_prop\trshared")
             );
 
             st.containers.insert(k8s.id.clone(), k8s);
@@ -17418,6 +17536,10 @@ fn k8s_timer_slack_opt(name: &str, spec: &Spec) -> Option<String> {
     is_k8s_node_spec(name, spec).then(|| format!("timerslack\t{K8S_TIMER_SLACK_NS}"))
 }
 
+fn k8s_rootfs_rshared_opt(name: &str, spec: &Spec) -> Option<String> {
+    is_k8s_node_spec(name, spec).then(|| "rootfs_prop\trshared".to_owned())
+}
+
 fn is_privileged_machine_spec(name: &str, spec: &Spec) -> bool {
     spec.privileged
         && spec
@@ -17535,6 +17657,7 @@ mod unpack_answer_tests {
             store.diff_ids(),
             None,
             std::sync::Arc::default(),
+            None,
         )
         .unwrap();
 
@@ -17609,6 +17732,7 @@ mod unpack_answer_tests {
             store.diff_ids(),
             None,
             std::sync::Arc::default(),
+            None,
         )
         .unwrap();
         sink.write_all(b"hello ").unwrap();
@@ -17619,6 +17743,54 @@ mod unpack_answer_tests {
         assert_eq!(peer.join().unwrap(), b"hello vsock world");
         assert_eq!(store.diff_ids().get(digest).as_deref(), Some(diff_id));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Concurrent `prune_layers_with` must defer while any streamed guest unpack
+    /// is active, and duplicate in-flight streamed unpacks of the same digest
+    /// must be deduplicated and released cleanly on drop (#1480).
+    #[test]
+    fn stream_unpack_guard_defers_prune_and_deduplicates_inflight_digests() {
+        let root = std::env::temp_dir().join(format!("asagiri-stream-unpack-guard-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+        let digest = format!("sha256:{}", "a".repeat(64));
+
+        // 1. While StreamUnpackGuard is held, prune_layers_with defers without sending RetainLayers.
+        let guard = super::StreamUnpackGuard::new(&engine);
+        let mut called = false;
+        let dropped = engine
+            .prune_layers_with(|_| {
+                called = true;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(dropped, 0);
+        assert!(!called, "prune_layers_with must not send RetainLayers while a streamed unpack is active");
+
+        // 2. Concurrent InflightStreamDigest for the same digest is rejected until the first drops.
+        let d1 = super::InflightStreamDigest::try_new(&engine, &digest);
+        assert!(d1.is_some(), "first streamed unpack of digest must acquire inflight slot");
+        assert!(
+            super::InflightStreamDigest::try_new(&engine, &digest).is_none(),
+            "second concurrent streamed unpack of same digest must be skipped"
+        );
+        drop(d1);
+        assert!(
+            super::InflightStreamDigest::try_new(&engine, &digest).is_some(),
+            "slot must be released when UnpackSink finishes or cancels"
+        );
+
+        // 3. Once StreamUnpackGuard drops, prune_layers_with runs normally again.
+        drop(guard);
+        engine
+            .prune_layers_with(|_| {
+                called = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(called, "prune_layers_with must run after all streamed unpacks finish");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

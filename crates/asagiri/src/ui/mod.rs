@@ -23,6 +23,8 @@ use mac as window;
 #[cfg(target_os = "linux")]
 mod gtk;
 #[cfg(target_os = "linux")]
+mod linux_activation;
+#[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "linux")]
 use gtk as window;
@@ -51,6 +53,10 @@ mod compose;
 mod composetech;
 mod recheck;
 mod detail;
+// A container's files through the engine, for the Files tab where they aren't
+// on the host (Linux, #1346); its tests run on the Mac too.
+#[cfg(any(target_os = "linux", test))]
+mod containerfiles;
 mod hub;
 mod k8s;
 mod lastlogs;
@@ -1263,7 +1269,7 @@ pub(super) fn begin_terminated_reload(
 }
 
 fn set_pref(name: &str, value: serde_json::Value) {
-    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "fontSize" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "stopEngineOnQuit" | "updateAuto" | "updateAway" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeToTray" | "closeButton" | "startAtLogin" | "stopOnQuit" | "composeVars" | "pluginsEnabled" | "vmCardCollapsed") {
+    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "fontSize" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "stopEngineOnQuit" | "updateAuto" | "updateAway" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeToTray" | "closeButton" | "startAtLogin" | "stopOnQuit" | "composeVars" | "composeCollapsed" | "pluginsEnabled" | "vmCardCollapsed") {
         return;
     }
     let Some(path) = prefs_path() else { return };
@@ -3549,14 +3555,28 @@ fn ready_background(tx: &Sender<Cmd>, autostart: bool) {
             }
         }
         let _ = tx.send(Cmd::Refresh);
-        // Opening the window reaches the engine (starting its service if it
-        // isn't running) but doesn't wake it: asleep, it reads Ready, and the
-        // next docker command or action wakes it. One someone stopped waits
-        // for Start, unless quitting stopped it (stopOnQuit).
-        if (autostart || cfg!(target_os = "macos") || stop_on_quit()) && (!engine_stopped() || stop_on_quit()) {
-            let _ = tx.send(Cmd::Connect);
-        }
+        connect_gate(&tx, autostart);
     });
+}
+
+/// Opening the window reaches the engine (starting its service if it isn't
+/// running) but doesn't wake it: asleep, it reads Ready, and the next docker
+/// command or action wakes it. One someone stopped waits for Start, unless
+/// quitting stopped it (stopOnQuit).
+fn connect_gate(tx: &Sender<Cmd>, autostart: bool) {
+    if (autostart || cfg!(target_os = "macos") || stop_on_quit()) && (!engine_stopped() || stop_on_quit()) {
+        let _ = tx.send(Cmd::Connect);
+    }
+}
+
+/// A later `asagiri ui --start` to a loaded window (#1323), off the UI thread:
+/// the first launch's gates, setup checklist included, then Connect.
+#[cfg(target_os = "linux")]
+fn connect_if_allowed(tx: &Sender<Cmd>, autostart: bool) {
+    if linux::onboarding::needed(&linux::onboarding::checks()) {
+        return;
+    }
+    connect_gate(tx, autostart);
 }
 
 fn handle_with(

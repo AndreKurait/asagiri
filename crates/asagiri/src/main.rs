@@ -1071,9 +1071,14 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert!(parse(&["bridge"]).is_none());
         #[cfg(target_os = "linux")]
-        for mac_cmd in ["setup", "vm", "bench", "boot"] {
-            assert!(parse(&[mac_cmd]).is_none(), "`asagiri {mac_cmd}` should not dispatch on Linux");
+        {
+            for mac_cmd in ["setup", "vm", "bench", "boot"] {
+                assert!(parse(&[mac_cmd]).is_none(), "`asagiri {mac_cmd}` should not dispatch on Linux");
+            }
+            let import_args = ["import".to_owned(), "desktop-linux".to_owned(), "--list".to_owned()];
+            assert!(matches!(Command::parse(&import_args), Some(Command::Import(_))));
         }
+        assert!(matches!(Command::parse(&["image".to_owned(), "import".to_owned()]), Some(Command::Docker(_))));
         #[cfg(windows)]
         {
             for unix_cmd in ["bridge", "ui", "vm", "bench", "boot", "raw"] {

@@ -487,16 +487,18 @@ impl SignerIdentity {
     }
 }
 
-/// Runs `WinVerifyTrust` (`WINTRUST_ACTION_GENERIC_VERIFY_V2` +
-/// `WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT`). Returns `Ok(true)` when validly
-/// signed, `Ok(false)` when unsigned (`TRUST_E_NOSIGNATURE`), or `Err` when
-/// tampered/untrusted/revoked.
+/// Runs `WinVerifyTrust` (`WINTRUST_ACTION_GENERIC_VERIFY_V2`). When `online`
+/// is true, checks the full revocation chain (`WTD_REVOKE_WHOLECHAIN`); when
+/// false, skips network revocation checks so local process inspection never
+/// stalls offline. Returns `Ok(true)` when validly signed, `Ok(false)` when
+/// unsigned (`TRUST_E_NOSIGNATURE`), or `Err` when tampered/untrusted/revoked.
 #[cfg(windows)]
-fn win_verify_trust(path: &Path, file: Option<&std::fs::File>) -> io::Result<bool> {
+pub(crate) fn win_verify_trust(path: &Path, file: Option<&std::fs::File>, online: bool) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Security::WinTrust::{
-        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CHOICE_FILE,
-        WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL,
+        WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, WTD_REVOKE_NONE, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE,
     };
 
     const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100u32 as i32;
@@ -511,11 +513,15 @@ fn win_verify_trust(path: &Path, file: Option<&std::fs::File>) -> io::Result<boo
     let mut data: WINTRUST_DATA = unsafe { std::mem::zeroed() };
     data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
     data.dwUIChoice = WTD_UI_NONE;
-    data.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    data.fdwRevocationChecks = if online { WTD_REVOKE_WHOLECHAIN } else { WTD_REVOKE_NONE };
     data.dwUnionChoice = WTD_CHOICE_FILE;
     data.Anonymous = WINTRUST_DATA_0 { pFile: &mut file_info };
     data.dwStateAction = WTD_STATEACTION_VERIFY;
-    data.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
+    data.dwProvFlags = if online {
+        WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
+    } else {
+        WTD_CACHE_ONLY_URL_RETRIEVAL
+    };
 
     // SAFETY: `data` and `file_info` live across bothVERIFY and CLOSE calls.
     let status = unsafe { WinVerifyTrust(0, &mut action, (&mut data as *mut WINTRUST_DATA).cast()) };
@@ -675,10 +681,16 @@ fn extract_authenticode_signer(path: &Path) -> io::Result<SignerIdentity> {
     }
 }
 
+/// Returns the leaf Authenticode signer's simple display name (`CN` / `O`).
+#[cfg(windows)]
+pub(crate) fn authenticode_signer_name(path: &Path) -> io::Result<String> {
+    extract_authenticode_signer(path).map(|s| s.display_name)
+}
+
 #[cfg(windows)]
 fn running_exe_signer() -> io::Result<Option<SignerIdentity>> {
     let exe = std::env::current_exe()?;
-    if !win_verify_trust(&exe, None)? {
+    if !win_verify_trust(&exe, None, true)? {
         return Ok(None);
     }
     extract_authenticode_signer(&exe).map(Some)
@@ -704,7 +716,7 @@ fn verify_msi_trust(msi_path: &Path, msi_file: &std::fs::File, release: &Release
     };
 
     // A broken or revoked signature on the MSI fails here, required or not.
-    let msi_signed = win_verify_trust(msi_path, Some(msi_file))?;
+    let msi_signed = win_verify_trust(msi_path, Some(msi_file), true)?;
     if let Some(exe_signer) = running_exe_signer()? {
         if !msi_signed {
             return Err(io::Error::new(
@@ -1607,7 +1619,7 @@ mod tests {
         }
         let exe = std::env::current_exe().unwrap();
         let file = std::fs::File::open(&exe).unwrap();
-        assert!(!super::win_verify_trust(&exe, Some(&file)).unwrap(), "the test binary is unsigned");
+        assert!(!super::win_verify_trust(&exe, Some(&file), true).unwrap(), "the test binary is unsigned");
         let e = super::verify_msi_trust(&exe, &file, &Release::default()).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(e.to_string().contains(super::RELEASES_URL), "{e}");

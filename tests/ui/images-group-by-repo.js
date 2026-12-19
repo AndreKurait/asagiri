@@ -7,7 +7,13 @@ const R = [];
 const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.push("FAIL " + name + ": " + e.message); } };
 const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(m + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); };
 
-const now = Math.floor(Date.now() / 1000);
+const realDateNow = Date.now;
+const fakeNow = 1_800_000_000_000;
+const now = Math.floor(fakeNow / 1000);
+const grp = () => document.querySelector('#content tr.group[data-group="img:nginx"]');
+const members = () => [...document.querySelectorAll("#content tr.row.member")];
+Date.now = () => fakeNow;
+try {
 ui.vm = "running";
 asagiri.on({
   type: "lists",
@@ -27,9 +33,6 @@ asagiri.on({
   networks: [],
 });
 show("images");
-
-const grp = () => document.querySelector('#content tr.group[data-group="img:nginx"]');
-const members = () => [...document.querySelectorAll("#content tr.row.member")];
 
 t("multi-tag repository renders collapsible group row with deduplicated total size", () => {
   eq(!!grp(), true, "nginx group row exists");
@@ -52,6 +55,10 @@ t("single-tag repo and untagged images stay flat without a group row", () => {
   eq(!!document.querySelector(`#content tr[data-key="${"5".repeat(12)}"]:not(.member)`), true, "second untagged flat");
 });
 
+} finally {
+  Date.now = realDateNow;
+}
+
 t("clicking group header collapses and re-expands member rows", () => {
   grp().click();
   eq(grp().getAttribute("aria-expanded"), "false", "collapsed");
@@ -72,6 +79,37 @@ t("active filter auto-expands a collapsed group when a tag matches", () => {
   ui.filter = "";
   render();
   eq(members().length, 0, "returns to collapsed after clearing filter");
+});
+
+t("sorting by Size and Used by orders repository groups by their aggregated values", () => {
+  asagiri.on({
+    type: "lists",
+    containers: [
+      { Id: "ca1", Names: ["/a1"], Image: "app:v1", ImageID: "sha256:" + "a".repeat(64), State: "running", Status: "Up", Created: now - 10, Ports: [], Labels: {} },
+      { Id: "ca2", Names: ["/a2"], Image: "app:v2", ImageID: "sha256:" + "b".repeat(64), State: "running", Status: "Up", Created: now - 20, Ports: [], Labels: {} },
+      { Id: "cb1", Names: ["/b1"], Image: "big:1", ImageID: "sha256:" + "c".repeat(64), State: "running", Status: "Up", Created: now - 30, Ports: [], Labels: {} },
+    ],
+    images: [
+      { Id: "sha256:" + "a".repeat(64), RepoTags: ["app:v1"], Size: 100_000_000, Created: now - 500, Pulled: now - 50 },
+      { Id: "sha256:" + "b".repeat(64), RepoTags: ["app:v2"], Size: 100_000_000, Created: now - 400, Pulled: now - 40 },
+      { Id: "sha256:" + "c".repeat(64), RepoTags: ["big:1"], Size: 150_000_000, Created: now - 300, Pulled: now - 30 },
+    ],
+    volumes: [],
+    networks: [],
+  });
+  const topKeys = () => [...document.querySelectorAll("#content tbody tr:not(.member)")].map((r) => r.dataset.group || r.dataset.key);
+
+  ui.sort.images = { key: "size", desc: true };
+  render();
+  eq(topKeys(), ["img:app", "big:1"], "200 MB group sorts above 150 MB single image");
+
+  ui.sort.images = { key: "size", desc: false };
+  render();
+  eq(topKeys(), ["big:1", "img:app"], "150 MB single image sorts above 200 MB group ascending");
+
+  ui.sort.images = { key: "used", desc: true };
+  render();
+  eq(topKeys(), ["img:app", "big:1"], "2-container group sorts above 1-container single image");
 });
 
 report(R);

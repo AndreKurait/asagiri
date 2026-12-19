@@ -410,8 +410,8 @@ tr[data-pick] { scroll-margin: 34px 0 4px; }
 .pp .faint { color: var(--faint); }
 .pp-badge { display: inline-flex; align-items: center; margin-inline-start: 6px; padding: 0 6px; height: 16px; border-radius: 99px; font: 600 var(--fs-small)/1 var(--ui-font); vertical-align: 1px;
             color: var(--blue-light); background: color-mix(in srgb, var(--blue) 14%, transparent); }
-.have { display: inline-flex; align-items: center; gap: 5px; color: var(--moss); font-size: var(--fs-small); font-weight: 500; white-space: nowrap; }
-.have::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--moss); }
+.pp .have { display: inline-flex; align-items: center; gap: 5px; color: var(--moss); font-size: var(--fs-small); font-weight: 500; white-space: nowrap; }
+.pp .have::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--moss); }
 .pp-hint { margin: 6px 8px 2px; padding: 8px 10px; border-radius: 8px; color: var(--muted); font-size: var(--fs-small); background: var(--raised); white-space: normal; }
 .pp-hint code, .pp-none code, .pmsg code { font: var(--fs-small) var(--mono-font); color: var(--text); }
 .pp-none { padding: 24px 16px 18px; text-align: center; color: var(--muted); }
@@ -551,6 +551,14 @@ tr.pulling td { color: var(--muted); }
 .pill.failed::before { background: var(--red); }
 .pill.killed { color: var(--sun-text); }
 .pill.killed::before { background: var(--sun); }
+/* A health check's state (#1312): yellow while it starts, red once it fails. */
+.pill.h-starting::before { background: var(--sun); }
+.pill.h-unhealthy::before { background: var(--red); }
+/* Its word goes under the uptime, as the image does under the name: a narrow State column has no room beside it. */
+.health { color: var(--muted); font-size: var(--fs-small); }
+.health.h-starting { color: var(--sun-text); }
+.health.h-unhealthy, .card .pill.h-unhealthy { color: var(--red-text); }
+.col-state .health { display: block; margin-inline-start: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.port { color: var(--blue-light); text-decoration: none; cursor: pointer; }
 a.port:hover { text-decoration: underline; }
 .nowrap { white-space: nowrap; }
@@ -1122,8 +1130,8 @@ tr[data-rowopen] .sel, .sel { cursor: text; -webkit-user-select: text; user-sele
 .empty { display: grid; place-items: center; text-align: center; height: 100%; min-height: 300px; }
 .empty .art { width: 64px; height: 64px; margin: 0 auto 14px; color: var(--faint); }
 .empty h3 { font-size: var(--fs-head); margin-bottom: 6px; }
-.empty p { color: var(--muted); max-width: 340px; margin: 0 auto 16px; }
-.empty code { white-space: nowrap; font: var(--fs-mono) var(--mono-font); background: var(--raised); border: 1px solid var(--line); padding: 2px 7px; border-radius: 6px; color: var(--text); }
+.empty p { color: var(--muted); max-width: 340px; margin: 0 auto 16px; line-height: 1.75; }
+.empty code { white-space: nowrap; font: var(--fs-mono) var(--mono-font); background: var(--raised); border: 1px solid var(--line); padding: 1px 7px; border-radius: 6px; color: var(--text); }
 
 /* Row actions: always visible in their own column, never over the data. */
 td.actions { width: 1%; white-space: nowrap; text-align: var(--end); }
@@ -1204,9 +1212,6 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .updpill.new { background: color-mix(in srgb, var(--blue-light) 18%, transparent); color: color-mix(in srgb, var(--blue-light) 70%, var(--text)); }
 .updpill.test { background: color-mix(in srgb, #E0B420 16%, transparent); color: color-mix(in srgb, #E0B420 75%, var(--text)); }
 .updbar { width: 180px; height: 5px; border-radius: 9px; background: var(--raised); overflow: hidden; } .updbar span { display: block; height: 100%; background: var(--blue-light); }
-.updnotes { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px 6px; max-width: 640px; }
-.updnotes > b { display: block; font-weight: 600; margin-bottom: 4px; }
-.updnotes .wn-group { padding: 10px 0; }
 .linkbtn { background: none; border: 0; padding: 0; color: var(--blue-light); font: inherit; cursor: pointer; }
 .pref { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; align-items: center; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .pref .t { font-weight: 600; }
@@ -3262,6 +3267,10 @@ function exitWord(code) {
 }
 // Ended by the VM stopping, or by a stop or kill (an app often exits 143 on SIGTERM); 137 still reads Killed.
 const stoppedNotFailed = (c) => c.AsagiriVmStopped || (c.AsagiriStoppedByUser && exitCode(c) !== 137);
+/* A running container's health check, as the engine puts it in Status: `Up 2 minutes (health: starting)`. */
+const health = (c) => (c.State === "running" && c.AsagiriStartedAt && /\((?:health: )?(starting|healthy|unhealthy)\)$/.exec(c.Status || "")?.[1]) || "";
+const healthClass = (c) => (health(c) ? ` h-${health(c)}` : "");
+const healthWord = (c) => ({ starting: tr("starting"), healthy: tr("healthy"), unhealthy: tr("unhealthy") })[health(c)] || "";
 function statusText(c) {
   if (c.State === "exited" && c.AsagiriOOMKilled) return tr("Out of memory");
   if (c.State === "running" && c.AsagiriStartedAt) return tr("Up {time}", { time: since(c.AsagiriStartedAt) });
@@ -3271,7 +3280,7 @@ function statusText(c) {
 }
 /* The hover text: when it stopped, and Docker's own words for a failure. */
 function statusTitle(c) {
-  if (c.State !== "exited") return statusText(c);
+  if (c.State !== "exited") return [statusText(c), healthWord(c)].filter(Boolean).join(" · ");
   const when = c.AsagiriFinishedAt ? tr("{time} ago", { time: since(c.AsagiriFinishedAt) }) : shortStatus(c.Status).replace(/^Exited \(-?\d+\) /, "");
   const code = exitCode(c);
   if (c.AsagiriOOMKilled) return ui.mem?.ceiling ? tr("Stopped {when}: its memory ran out (the VM has {mem})", { when, mem: memText(ui.mem.ceiling) }) : tr("Stopped {when}: its memory ran out", { when });
@@ -3290,7 +3299,7 @@ function exitClass(c) {
    stopped: the Containers tabs and Images' Used by. */
 const ctrState = (c) => (c.State === "running" || c.State === "paused" ? "running" : c.State === "dead" || exitClass(c) === " failed" ? "failed" : "stopped");
 /* The status pill, marked so the ticker below can redraw its text alone. */
-const statusPill = (c) => `<span class="pill ${esc(c.State)}${exitClass(c)}" data-live="${esc(c.Id)}" title="${esc(statusTitle(c))}">${esc(statusText(c))}</span>`;
+const statusPill = (c) => `<span class="pill ${esc(c.State)}${exitClass(c)}${healthClass(c)}" data-live="${esc(c.Id)}" title="${esc(statusTitle(c))}">${esc(statusText(c))}</span>${health(c) ? `<span class="health${healthClass(c)}" title="${esc(healthWord(c))}">${esc(healthWord(c))}</span>` : ""}`;
 /* Every second, the live pills' text: nothing else is redrawn. */
 setInterval(() => {
   let refit = false;
@@ -4579,8 +4588,8 @@ function filesView(d) {
     }).join("")}</tbody></table>`;
   const pv = f.preview;
   const preview = f.selected ? `<div class="preview-pane"><div class="filebar"><span class="mono clip" style="flex:1">${esc(f.selected)}</span>${btn(tr("Save to Downloads"), `data-save="${esc(f.selected)}"`)}</div>
-    <div class="console">${!pv ? `<span class="quiet">${tr("Loading…")}</span>` : pv.error ? `<span class="err">${esc(pv.error)}</span>` : pv.binary ? `<span class="quiet">${tr("This file is binary or larger than 256 KB.")} ${WIN ? tr("Use Save to Downloads to open it.") : tr("Use Show in Finder to open it.")}</span>` : esc(pv.text)}</div></div>` : "";
-  return `<div class="filebar"><div class="crumbs">${crumbs}</div><span style="flex:1"></span>${WIN ? "" : btn(tr("Show in Finder"), `data-reveal="${esc(f.selected || f.path)}"`)}</div>
+    <div class="console">${!pv ? `<span class="quiet">${tr("Loading…")}</span>` : pv.error ? `<span class="err">${esc(pv.error)}</span>` : pv.binary ? `<span class="quiet">${tr("This file is binary or larger than 256 KB.")} ${WIN || LINUX ? tr("Use Save to Downloads to open it.") : tr("Use Show in Finder to open it.")}</span>` : esc(pv.text)}</div></div>` : "";
+  return `<div class="filebar"><div class="crumbs">${crumbs}</div><span style="flex:1"></span>${WIN || LINUX ? "" : btn(tr("Show in Finder"), `data-reveal="${esc(f.selected || f.path)}"`)}</div>
     <div class="fileview${f.selected ? " with-preview" : ""}"><div>${table}</div>${preview}</div>`;
 }
 
@@ -6568,8 +6577,9 @@ function cmpSvcPill(p, svc) {
   const c = ui.containers.find((x) => x.Id === m.id);
   // On a map card the state stays readable beside a long name: its short form, the whole of it in the title.
   const state = c?.State || m.state, full = c ? statusTitle(c) : m.status;
-  const word = state === "restarting" ? tr("Restarting") : c ? statusText(c) : m.status;
-  return `<span class="pill ${esc(state)}${c ? exitClass(c) : ""}"${c && state !== "restarting" ? ` data-live="${esc(c.Id)}"` : ""} title="${esc(full)}">${esc(word)}</span>`;
+  const ill = c && state !== "restarting" && health(c) !== "healthy" ? healthWord(c) : "";
+  const word = state === "restarting" ? tr("Restarting") : ill || (c ? statusText(c) : m.status);
+  return `<span class="pill ${esc(state)}${c ? exitClass(c) + healthClass(c) : ""}"${c && state !== "restarting" && !ill ? ` data-live="${esc(c.Id)}"` : ""} title="${esc(full)}">${esc(word)}</span>`;
 }
 // A project's warning (a file Asagiri can't check with its secrets hidden): the project's page says it in full, its row in the list too.
 // A secret used in a container name or image (namewarn) says so too, with the other warning or alone.
@@ -7507,9 +7517,16 @@ $("content").addEventListener("scroll", closeMenu);
    pointer. Closing one near the end of the list leaves less to scroll, so the
    browser would pull the list down and the header away from the pointer;
    instead a gap holds the bottom, gone once the list is scrolled back up past it. */
+function isComposeCollapseKey(k) {
+  return typeof k === "string" && k.length > 0 && !k.startsWith("img:") && !k.startsWith("ns:");
+}
 function toggleGroup(el) {
   const g = el.dataset.group, c = $("content"), before = el.getBoundingClientRect().top;
   ui.collapsed.has(g) ? ui.collapsed.delete(g) : ui.collapsed.add(g);
+  if (ui.view === "compose" && isComposeCollapseKey(g)) {
+    prefs.composeCollapsed = [...ui.collapsed].filter(isComposeCollapseKey);
+    send("setpref", { name: "composeCollapsed", value: prefs.composeCollapsed });
+  }
   render();
   const now = c.querySelector(`tr.group[data-group="${CSS.escape(g)}"]`);
   if (!now) return;
@@ -7726,6 +7743,15 @@ const IMAGE_SORT = {
   repo: (i) => split(i.RepoTags?.[0] || "")[0], tag: (i) => split(i.RepoTags?.[0] || "")[1], id: (i) => i.Id,
   size: (i) => i.Size || 0, created: (i) => i.Created || 0, pulled: (i) => i.Pulled || 0, used: (i) => usersOf(i).length,
 };
+const IMAGE_ENTRY_SORT = {
+  repo: (e) => (e.group ? e.repo : IMAGE_SORT.repo(e.item)),
+  tag: (e) => (e.group ? IMAGE_SORT.tag(e.members[0]) : IMAGE_SORT.tag(e.item)),
+  id: (e) => (e.group ? IMAGE_SORT.id(e.members[0]) : IMAGE_SORT.id(e.item)),
+  size: (e) => (e.group ? e.totalSize : IMAGE_SORT.size(e.item)),
+  created: (e) => (e.group ? e.latestCreated : IMAGE_SORT.created(e.item)),
+  pulled: (e) => (e.group ? e.latestPulled : IMAGE_SORT.pulled(e.item)),
+  used: (e) => (e.group ? e.groupUsers.length : IMAGE_SORT.used(e.item)),
+};
 /* View → Zoom In / Zoom Out (⌘+ / ⌘−) step through Settings' text sizes;
    Actual Size (⌘0) goes back to 100%. */
 function stepTextSize(step) {
@@ -7920,17 +7946,16 @@ function renderImages() {
     if (!byRepo.has(repo)) byRepo.set(repo, []);
     byRepo.get(repo).push(i);
   }
-  const rows = pulls.map(pullRow), lit = { n: 0 }, seenRepo = new Set();
+  const rows = pulls.map(pullRow), lit = { n: 0 }, seenRepo = new Set(), entries = [];
   for (const i of items) {
     const repo = untagged(i) ? "" : split(imgKey(i))[0];
     const members = repo ? byRepo.get(repo) : null;
     if (!members || members.length < 2) {
-      rows.push(imageRow(i, lit));
+      entries.push({ group: false, item: i });
       continue;
     }
     if (seenRepo.has(repo)) continue;
     seenRepo.add(repo);
-    const key = `img:${repo}`, open = !ui.collapsed.has(key) || !!ui.filter;
     const seenIds = new Set();
     let totalSize = 0, latestCreated = 0, latestPulled = 0;
     for (const m of members) {
@@ -7939,6 +7964,12 @@ function renderImages() {
       if ((m.Pulled || 0) > latestPulled) latestPulled = m.Pulled;
     }
     const groupUsers = ui.containers.filter((c) => seenIds.has(c.ImageID));
+    entries.push({ group: true, repo, members, totalSize, latestCreated, latestPulled, groupUsers });
+  }
+  for (const e of sortBy(entries, "images", IMAGE_ENTRY_SORT)) {
+    if (!e.group) { rows.push(imageRow(e.item, lit)); continue; }
+    const { repo, members, totalSize, latestCreated, latestPulled, groupUsers } = e;
+    const key = `img:${repo}`, open = !ui.collapsed.has(key) || !!ui.filter;
     rows.push(`<tr class="row group" data-group="${esc(key)}" aria-expanded="${open}">${CK0}<td class="clip"><div class="name" title="${esc(repo)}">${foldBtn(open, open ? `${tr("Hide")} ${esc(repo)}` : `${tr("Show")} ${esc(repo)}`)}${tile(members[0].icon)}<div><b>${esc(repo)}</b></div></div></td><td class="clip col-tag"><span class="muted">${trn(members.length, "{n} image", "{n} images")}</span></td>${usedByCell(groupUsers, lit, tr("Not in use: no container was made from it"))}<td class="col-id col-tight"></td><td class="r num col-tight">${size(totalSize)}</td><td class="muted col-created col-tight" title="${latestCreated > 0 ? esc(ago(latestCreated)) : ""}">${latestCreated > 0 ? shortAgo(latestCreated) : ""}</td><td class="muted col-tight" title="${latestPulled > 0 ? esc(ago(latestPulled)) : ""}">${latestPulled > 0 ? shortAgo(latestPulled) : ""}</td><td class="actions"></td></tr>`);
     if (open) rows.push(...members.map((m, idx) => imageRow(m, lit, idx === members.length - 1 ? "last" : true)));
   }
@@ -8829,7 +8860,6 @@ function aboutUpdate(version) {
   } else if (s?.state === "error") {
     row = `<span>${tr("Version {version}", { version: v })}</span><span class="faint">${tr("Couldn't check: {error}", { error: esc(s.error || "") })}</span>${check}`;
   } else row = `<span>${tr("Version {version}", { version: v })}</span>${check}`;
-  const notes = u?.phase === "available" && (u.notes || "").trim() ? `<div class="updnotes"><b>${tr("What's new in {version}", { version: esc(u.version) })}</b>${notesHtml(u.notes)}</div>` : "";
   const fixed = s?.state === "test" || s?.state === "dev" || s?.state === "source";
   const auto = prefs.updateAuto !== false;
   // Update first after two weeks away: only where Asagiri updates itself, and only while it checks by itself.
@@ -8837,7 +8867,7 @@ function aboutUpdate(version) {
   const awayRow = fixed || !auto || LINUX || s?.state === "package" ? "" : `<div class="pref"><span class="t">${tr("Update first after two weeks away")}</span><span class="d">${away ? tr("On: when Asagiri hasn't been opened for 14 days, it downloads the newest version as it opens. It still asks before it restarts.") : tr("Off: Asagiri offers the update on its card and waits for you to download it.")}</span>
       ${offOn("data-updaway", away, tr("Update first after two weeks away"))}</div>`;
   const asagiriErr = s?.state === "error" && s.error ? s.error : "";
-  return `<div class="updrow">${row}</div>${notes}${forgeRow(asagiriErr)}${fixed ? "" : `<div class="pref"><span class="t">${tr("Check for updates automatically")}</span><span class="d">${auto ? tr("On: Asagiri checks each time it opens. It never updates without asking.") : tr("Off: Asagiri checks only when you click Check now.")}</span>
+  return `<div class="updrow">${row}</div>${forgeRow(asagiriErr)}${fixed ? "" : `<div class="pref"><span class="t">${tr("Check for updates automatically")}</span><span class="d">${auto ? tr("On: Asagiri checks each time it opens. It never updates without asking.") : tr("Off: Asagiri checks only when you click Check now.")}</span>
       ${offOn("data-updauto", auto, tr("Check for updates automatically"))}</div>`}${awayRow}`;
 }
 
@@ -10567,7 +10597,7 @@ window.asagiri = {
       case "vmrestarted": if (e.ok) { ui.resSaved = false; ui.vmNetSaved = false; } if (ui.restarting?.kind === "vm") stopRestartOverlay(); if (ui.view === "settings") render(); break;
       case "enginerestarted": if (ui.restarting?.kind === "engine") stopRestartOverlay(); if (!e.error) engineToast(e); break;
       case "view": if (empty[e.view] || e.view === "settings") show(e.view); break;
-      case "prefs": { const was = prefs.lang; Object.assign(prefs, e.prefs || {}); prefsIn = true; if (prefs.lang !== was) relang(); window.ASAGIRI_PLUGINS?.syncEnabled?.(); applyPrefs(); render(); paintEngine(); renderStatus(); break; }
+      case "prefs": { const was = prefs.lang; Object.assign(prefs, e.prefs || {}); const first = !prefsIn; prefsIn = true; if (first && Array.isArray(prefs.composeCollapsed)) { for (const k of prefs.composeCollapsed) if (isComposeCollapseKey(k)) ui.collapsed.add(k); } if (prefs.lang !== was) relang(); window.ASAGIRI_PLUGINS?.syncEnabled?.(); applyPrefs(); render(); paintEngine(); renderStatus(); break; }
       case "starprompt": starCard(tr("Asagiri started your container.")); break;
       case "domains": ui.suffix = e.suffix; ui.domainsOn = e.on; ui.https = !!e.https; render(); break;
       case "langpick": langPick(); break;

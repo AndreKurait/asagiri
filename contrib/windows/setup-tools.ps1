@@ -226,9 +226,15 @@ $ErrorActionPreference = $prev
 if ($out -match "Error parsing config") { throw "docker cannot read $dockerConfig after Asagiri changed it (the backup is $dockerConfig.before-asagiri): $out" }
 "TASK 2"
 
+# Removing the current context resets the saved one to default: put it back
+# after. Read from the file, as DOCKER_CONTEXT and DOCKER_HOST change what
+# `docker context show` says.
+$saved = Join-Path $(if ($env:DOCKER_CONFIG) { $env:DOCKER_CONFIG } else { "$env:USERPROFILE\.docker" }) "config.json"
+$was = if (Test-Path -LiteralPath $saved) { try { (Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json).currentContext } catch { $null } }
 Docker context rm -f asagiri | Out-Null
 $out = Docker context create asagiri --description "Asagiri (WSL2)" --docker "host=$Pipe"
 if ($LASTEXITCODE -ne 0) { throw "could not create the asagiri docker context: $out" }
+if ($was) { Docker context use $was | Out-Null }
 Docker buildx inspect asagiri-build | Out-Null
 if ($LASTEXITCODE -ne 0) {
   $out = Docker buildx create --name asagiri-build --driver docker-container --driver-opt default-load=true asagiri

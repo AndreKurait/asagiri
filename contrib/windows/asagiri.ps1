@@ -429,8 +429,14 @@ $s.Save()
 Start-Process $exe -ArgumentList "--distro", $Distro
 
 $docker = (Get-Command docker.exe).Source
+# Removing the current context resets the saved one to default: put it back
+# after. Read from the file, as DOCKER_CONTEXT and DOCKER_HOST change what
+# `docker context show` says.
+$saved = Join-Path $(if ($env:DOCKER_CONFIG) { $env:DOCKER_CONFIG } else { "$env:USERPROFILE\.docker" }) "config.json"
+$was = if (Test-Path -LiteralPath $saved) { try { (Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json).currentContext } catch { $null } }
 & $docker context rm -f asagiri 2>$null | Out-Null
 & $docker context create asagiri --description "Asagiri (WSL2)" --docker "host=npipe:////./pipe/asagiri" | Out-Null
+if ($was) { & $docker context use $was 2>$null | Out-Null }
 # docker build: BuildKit in a Asagiri container, loading what it builds into
 # Asagiri (asagiri-win makes it too, if this finds the engine not up yet).
 & $docker buildx inspect asagiri-build 2>$null | Out-Null
@@ -440,7 +446,7 @@ if ($LASTEXITCODE -ne 0) { & $docker buildx create --name asagiri-build --driver
 # asagiri-win makes the `asagiri` one a copy of Asagiri's, and which builder plain
 # `docker build` uses beside Docker Desktop is asked in its window
 # (crates/asagiri/src/buildwith.rs).
-$desktop = Test-Path (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe")
+$desktop = (Test-Path (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe")) -or (Test-Path (Join-Path $env:LOCALAPPDATA "Programs\DockerDesktop\Docker Desktop.exe"))
 if ($Default -or -not $desktop) {
   & $docker context use asagiri | Out-Null
   Write-Host "Asagiri is docker's default engine: docker run --rm alpine echo hello"
