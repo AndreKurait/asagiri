@@ -24,6 +24,8 @@ mod fallocate_target;
 use fallocate_target::fallocate_target;
 mod macos_to_linux_errno;
 use macos_to_linux_errno::{LINUX_ENODATA, LINUX_ENOSYS, LINUX_EOPNOTSUPP, macos_to_linux_errno};
+mod valid_name_len;
+use valid_name_len::{LINUX_EINVAL, valid_name_len};
 
 // The Darwin numbers the proved table uses are the ones `libc` compiles.
 const _: () = {
@@ -105,7 +107,6 @@ const LINUX_EBADF: i32 = 9;
 #[cfg(test)]
 const LINUX_EEXIST: i32 = 17;
 const LINUX_EISDIR: i32 = 21;
-const LINUX_EINVAL: i32 = 22;
 const LINUX_EFBIG: i32 = 27;
 const LINUX_EROFS: i32 = 30;
 #[cfg(test)]
@@ -264,11 +265,8 @@ fn dtype_from_mode(mode: u32) -> u32 {
 }
 
 fn validate_name(raw: &[u8]) -> Result<&OsStr, i32> {
-    let name = raw.split(|&b| b == 0).next().unwrap_or(raw);
-    if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
-        return Err(LINUX_EINVAL);
-    }
-    Ok(OsStr::from_bytes(name))
+    let len = valid_name_len(raw)?;
+    Ok(OsStr::from_bytes(&raw[..len]))
 }
 
 struct DirEntrySnap {
