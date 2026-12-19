@@ -770,7 +770,7 @@ fn data_dirs() -> io::Result<container::Paths> {
         eprintln!("asagiri-init: no data disk ({e}); keeping images in memory");
         mount(c"asagiri", c"/var/lib/asagiri", c"tmpfs", libc::MS_NOATIME, Some(c"mode=0755"))?;
     } else {
-        disk::grow()?;
+        disk::grow_at_boot()?;
         if let Some(kind) = sys::detect_readonly_fs(std::path::Path::new(DATA)) {
             return Err(sys::readonly_storage_error(kind));
         }
