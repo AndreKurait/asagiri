@@ -11,6 +11,7 @@ mod dns;
 mod fsnotify;
 mod firewall;
 mod fsview;
+mod holder_is_orphan;
 mod hostopts;
 mod inroot;
 mod keeper;
@@ -55,6 +56,7 @@ use std::path::PathBuf;
 
 use asagiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
 
+use holder_is_orphan::holder_is_orphan;
 use sys::{boottime_ns, check, mount};
 
 /// Where images and containers live: the data disk if attached, else tmpfs.
@@ -872,7 +874,8 @@ fn sweep_extra_cgroups(data_root: &std::path::Path, cgroup_root: &std::path::Pat
 /// still holds it is stopped if its daemon is gone (an orphan: SIGTERM, so
 /// it cleans up, then SIGKILL), and waited for a few seconds otherwise (a
 /// daemon still shutting down); if it stays, starting fails and says why
-/// rather than failing later on its sockets and ports.
+/// rather than failing later on its sockets and ports. PID 1 and this
+/// process are never signalled (`holder_is_orphan`).
 ///
 /// The lock can outlive the agent that took it: a child it cloned holds a
 /// copy of the descriptor until it closes it, and one that hung before
@@ -899,7 +902,7 @@ fn take_over(root: &std::path::Path, leftovers: impl Fn()) -> io::Result<()> {
         let _ = std::io::Seek::rewind(&mut file);
         let old: libc::pid_t = text.trim().parse().unwrap_or(0);
         let daemon = parent_of(old);
-        let orphan = old > 0 && !daemon.is_some_and(is_daemon);
+        let orphan = holder_is_orphan(old, std::process::id(), daemon.is_some_and(is_daemon));
         let waited = start.elapsed();
         // Gone: whatever holds the lock now is something it left running.
         if orphan && !swept && daemon.is_none() {
