@@ -30,7 +30,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 mod padding;
+mod split_ustar;
 pub use padding::{BLOCK, padding};
+use split_ustar::split_ustar;
 
 /// What Go's `Writer.Close` writes after the last entry.
 pub const END: [u8; 2 * BLOCK] = [0; 2 * BLOCK];
@@ -130,24 +132,6 @@ fn put_octal(field: &mut [u8], x: i128) {
 
 fn ascii(s: &[u8]) -> bool {
     s.iter().all(|b| *b < 0x80)
-}
-
-/// Go's `splitUSTARPath`.
-fn split_ustar(name: &[u8]) -> Option<(&[u8], &[u8])> {
-    let mut len = name.len();
-    if len <= 100 || !ascii(name) {
-        return None;
-    } else if len > 156 {
-        len = 156;
-    } else if name[len - 1] == b'/' {
-        len -= 1;
-    }
-    let i = name[..len].iter().rposition(|b| *b == b'/')?;
-    let (nlen, plen) = (name.len() - i - 1, i);
-    if i == 0 || nlen > 100 || nlen == 0 || plen > 155 {
-        return None;
-    }
-    Some((&name[..i], &name[i + 1..]))
 }
 
 /// Magic, version and checksum, as Go's `setFormat` for USTAR and PAX.
