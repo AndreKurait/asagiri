@@ -2545,9 +2545,10 @@ fn attribute(data: &[u8], ty: u16) -> Option<&[u8]> {
 }
 
 /// The original tuple's destination in one entry of `redirected_dst`'s dump
-/// (nfgenmsg, then the entry's attributes).
+/// (nfgenmsg, then the entry's attributes). A payload too short for its
+/// nfgenmsg has no tuple.
 fn ct_orig_dst(entry: &[u8]) -> Option<([u8; 4], u16)> {
-    for (ty, tuple) in attrs(&entry[4..]) {
+    for (ty, tuple) in attrs(entry.get(4..)?) {
         if ty != CTA_TUPLE_ORIG {
             continue;
         }
@@ -3450,6 +3451,18 @@ mod tests {
         assert_eq!(ct_orig_dst(&entry(Some(([198, 19, 248, 254], 2521)))), Some(([198, 19, 248, 254], 2521)));
         assert_eq!(ct_orig_dst(&entry(Some(([127, 0, 0, 1], 53)))), Some(([127, 0, 0, 1], 53)));
         assert_eq!(ct_orig_dst(&entry(None)), None, "no original tuple: not a redirected datagram");
+    }
+
+    /// `Netlink::dump` hands over any 16-byte message's payload, an empty
+    /// one too: shorter than its nfgenmsg, it has no tuple and must not
+    /// panic the parser.
+    #[test]
+    fn a_conntrack_payload_shorter_than_its_header_has_no_destination() {
+        let shorts: [&[u8]; 3] = [&[], &[2], &[2, 0, 0]];
+        for short in shorts {
+            assert_eq!(ct_orig_dst(short), None);
+        }
+        assert_eq!(ct_orig_dst(&[2, 0, 0, 0]), None, "a header and no attributes");
     }
 
     #[test]
