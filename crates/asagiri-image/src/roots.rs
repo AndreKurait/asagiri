@@ -54,6 +54,9 @@ use unhex_bytes::unhex_bytes;
 #[path = "roots/without_matching.rs"]
 mod without_matching;
 use without_matching::without_matching;
+#[path = "roots/with_new.rs"]
+mod with_new;
+use with_new::with_new;
 #[cfg(any(windows, test))]
 #[path = "roots/disallowed_matching.rs"]
 mod disallowed_matching;
@@ -244,9 +247,9 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
 /// `base` with a host's roots: its certificates added, and every
 /// certificate it distrusts taken out, its own included.
 pub fn with_host(base: &[CertificateDer<'static>], host: &Host) -> Vec<CertificateDer<'static>> {
-    let mut roots = base.to_vec();
-    roots.extend(host.certs.iter().filter(|c| !base.contains(c)).cloned());
-    without(roots, &host.distrusted)
+    let mut roots = Vec::with_capacity(base.len() + host.certs.len());
+    with_new(base, &host.certs, |b, c| b == c, &mut roots);
+    without(roots.into_iter().cloned().collect(), &host.distrusted)
 }
 
 /// This process's mode, read once with its roots.
