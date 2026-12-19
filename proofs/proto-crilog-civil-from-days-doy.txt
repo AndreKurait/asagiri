@@ -1,0 +1,4 @@
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    proof {
+        lemma_day_of_year(doy as int);
+    }
