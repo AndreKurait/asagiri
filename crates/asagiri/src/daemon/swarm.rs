@@ -1975,7 +1975,7 @@ fn image_ref(engine: &Engine, wanted: &str, auth: &str) -> Result<String, String
     crate::diag::info!("pulling a service's image", image = wanted);
     let pulled = client.pull_with(&engine.store, &reference, &platform, &|_| {}, &cancel).or_else(|e| match e {
         asagiri_image::registry::Error::NoPlatform { available, .. } if available.iter().any(|a| a == "linux/amd64") => {
-            client.pull_with(&engine.store, &reference, &asagiri_image::Platform { os: "linux".into(), architecture: "amd64".into() }, &|_| {}, &cancel)
+            client.pull_with(&engine.store, &reference, &asagiri_image::Platform { os: "linux".into(), architecture: "amd64".into(), variant: None }, &|_| {}, &cancel)
         }
         e => Err(e),
     });
