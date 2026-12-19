@@ -121,8 +121,12 @@ pub const ROOT_CLEANUP_PENDING: &str = "container root cleanup is pending";
 /// containers need, and the per-pod keeper messages (`SpawnKeeper` to
 /// `Resume`): an older agent would run a held container's program at once
 /// and run a pod's containers in namespaces of their own.
+/// 22 adds the `vm` host option kind, for the socket buffer sysctls the
+/// agent raises for the whole VM (Kiri issue 1288), and the host's UDP relay
+/// for `host.docker.internal` on [`HOST_UDP_PORT`] (Kiri PR 1329): an older
+/// agent refuses a `vm` option as a bad host option.
 /// Upgrade host and guest together.
-pub const PROTOCOL: u16 = 21;
+pub const PROTOCOL: u16 = 22;
 
 /// Wire/record version for per-pod keepers (`/run/asagiri-keeper/<pod-id>/keeper`).
 pub const KEEPER_PROTOCOL: u16 = 1;
@@ -3040,6 +3044,19 @@ mod tests {
         Msg::Ping(1).encode(&mut ping);
         assert!(!takes_no_reply(&ping));
         assert!(!takes_no_reply(&buf[..3]));
+    }
+
+    #[test]
+    fn the_protocol_version_covers_vm_sysctls_and_host_udp() {
+        // An agent from before the `vm` host option (Asagiri 22) refuses it,
+        // and a host from before it never listens on HOST_UDP_PORT.
+        const { assert!(PROTOCOL >= 22) };
+        // HOST_UDP_PORT takes the next free Asagiri vsock number.
+        let ports = [HOST_PORT, COPY_PORT, DNS_RELAY_PORT, EGRESS_TCP_PORT, USB_PORT, LAYER_PORT, BUILDKIT_PORT, BUILD_SSH_PORT, CONTAINERD_API_PORT, HOST_UDP_PORT];
+        assert_eq!(HOST_UDP_PORT, 1045);
+        for (i, a) in ports.iter().enumerate() {
+            assert!(ports[i + 1..].iter().all(|b| b != a), "vsock port {a} is used twice");
+        }
     }
 
     #[test]
