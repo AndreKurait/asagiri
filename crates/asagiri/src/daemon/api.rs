@@ -4349,10 +4349,11 @@ fn ports_map_of(bound: &[(super::ports::Binding, String, u16)], exposed: Option<
     Value::Object(m)
 }
 
-/// `[rows, cols]`, as Docker sends `ConsoleSize`; zeros mean unknown.
+/// `[rows, cols]`, as Docker sends `ConsoleSize`; zeros mean unknown. A
+/// size past 65535 is refused, as a resize's is, never cut to its low bits.
 fn console_size(v: &Value) -> Option<(u16, u16)> {
     let a = v.as_array()?;
-    let (h, w) = (a.first()?.as_u64()? as u16, a.get(1)?.as_u64()? as u16);
+    let (h, w) = (u16::try_from(a.first()?.as_u64()?).ok()?, u16::try_from(a.get(1)?.as_u64()?).ok()?);
     (h > 0 && w > 0).then_some((h, w))
 }
 
@@ -9367,6 +9368,18 @@ mod tests {
 
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `ConsoleSize` past what a terminal size holds is ignored, not
+    /// wrapped: 65537 rows used to become 1 row.
+    #[test]
+    fn console_sizes_past_u16_are_ignored() {
+        assert_eq!(console_size(&json!([24, 80])), Some((24, 80)));
+        assert_eq!(console_size(&json!([65535, 65535])), Some((65535, 65535)));
+        assert_eq!(console_size(&json!([65537, 80])), None);
+        assert_eq!(console_size(&json!([24, 65616])), None);
+        assert_eq!(console_size(&json!([65536, 80])), None);
+        assert_eq!(console_size(&json!([0, 80])), None);
     }
 
     #[test]
