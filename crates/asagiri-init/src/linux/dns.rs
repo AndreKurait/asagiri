@@ -34,12 +34,16 @@ use super::sys;
 
 mod dns_name;
 mod framed_reply;
+mod nodata;
 mod response_matches;
+mod servfail;
 mod wait_ms;
 
 use dns_name::dns_name_bytes;
 use framed_reply::framed_reply;
+use nodata::nodata;
 use response_matches::response_matches_question;
+use servfail::servfail;
 use wait_ms::wait_ms_nanos;
 
 const TTL: u32 = 600;
@@ -1446,29 +1450,6 @@ fn id_of(q: &[u8]) -> u16 {
 /// Whether query `q` asked for recursion (RD), which a reply copies.
 fn rd(q: &[u8]) -> bool {
     q.get(2).is_some_and(|f| f & 0x01 != 0)
-}
-
-/// A NOERROR reply with zero answers (NODATA) for a query with this `id`, RD
-/// flag and `question` section.
-fn nodata(id: u16, rd: bool, question: &[u8]) -> Vec<u8> {
-    let mut r = Vec::with_capacity(12 + question.len());
-    r.extend_from_slice(&id.to_be_bytes());
-    r.extend_from_slice(&[0x80 | u8::from(rd), 0x80]); // response, RD as asked, recursion available, NOERROR
-    r.extend_from_slice(&1u16.to_be_bytes());
-    r.extend_from_slice(&[0; 6]);
-    r.extend_from_slice(question);
-    r
-}
-
-/// A SERVFAIL for a query with this `id`, RD flag and `question` section.
-fn servfail(id: u16, rd: bool, question: &[u8]) -> Vec<u8> {
-    let mut r = Vec::with_capacity(12 + question.len());
-    r.extend_from_slice(&id.to_be_bytes());
-    r.extend_from_slice(&[0x80 | u8::from(rd), 0x82]); // response, RD as asked, recursion available, SERVFAIL
-    r.extend_from_slice(&1u16.to_be_bytes());
-    r.extend_from_slice(&[0; 6]);
-    r.extend_from_slice(question);
-    r
 }
 
 /// REFUSED for query `q`, whose question ends at `end`.
