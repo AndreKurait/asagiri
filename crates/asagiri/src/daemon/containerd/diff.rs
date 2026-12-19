@@ -31,6 +31,8 @@ pub fn asagiri_id(mounts: &[Mount], ns: &str) -> Option<String> {
     let root = root.to_string_lossy().replace('\\', "/");
     // As the peer names it: the root itself, or (WSL) a UNC path ending in it.
     let rest = path.strip_prefix(&root).or_else(|| path.find(&root).map(|i| &path[i + root.len()..]))?;
+    // The root ends at a separator: `<root>default/<id>` is a sibling directory, not a snapshot.
+    let rest = rest.strip_prefix('/')?;
     let mut parts = rest.trim_start_matches('/').split('/');
     let (Some(n), Some(id), None) = (parts.next(), parts.next(), parts.next()) else { return None };
     (n == ns && meta::valid_asagiri_id(id)).then(|| id.to_owned())
@@ -96,5 +98,17 @@ mod tests {
         assert_eq!(asagiri_id(&overlay, "default"), Some(id));
         let two = [bind(&src), bind(&src)].concat();
         assert_eq!(asagiri_id(&two, "default"), None);
+    }
+
+    #[test]
+    fn a_sibling_of_the_view_root_is_not_a_snapshot() {
+        let root = super::super::snapshots::view_root();
+        let id = "a".repeat(64);
+        // `<root>default/<id>`: a directory beside the root whose name starts with the root's.
+        let sibling = format!("{}default/{id}", root.to_string_lossy());
+        let bind = vec![Mount { r#type: "bind".into(), source: sibling.clone(), target: String::new(), options: vec!["rbind".into(), "rw".into()] }];
+        assert_eq!(asagiri_id(&bind, "default"), None);
+        let overlay = vec![Mount { r#type: "overlay".into(), source: "overlay".into(), target: String::new(), options: vec![format!("upperdir={sibling}")] }];
+        assert_eq!(asagiri_id(&overlay, "default"), None);
     }
 }
