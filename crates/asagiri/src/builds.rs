@@ -831,7 +831,7 @@ mod tests {
     #[test]
     fn matches_windows_npipe_endpoints_case_and_slash_insensitively() {
         let host = "npipe:////./pipe/asagiri";
-        let buildx_ls = vec![
+        let buildx_ls = [
             json!({"Name": "default", "Driver": "docker-container", "Nodes": [{"Name": "default", "Endpoint": r"NPIPE://\\.\pipe\ASAGIRI"}]}),
             json!({"Name": "other-pipe", "Driver": "docker-container", "Nodes": [{"Name": "other-pipe0", "Endpoint": "npipe:////./pipe/docker_engine"}]}),
         ];

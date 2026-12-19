@@ -1726,13 +1726,13 @@ mod tests {
 
         // Homebrew cask link on Apple silicon (`/opt/homebrew/bin/asagiri -> .../Asagiri.app/Contents/MacOS/asagiri`).
         std::os::unix::fs::symlink(&app_asagiri, &opt_brew_asagiri).unwrap();
-        assert!(super::homebrew_links_app_in(&[opt_brew_asagiri.clone()], &app_asagiri));
-        assert!(!super::homebrew_links_app_in(&[opt_brew_asagiri.clone()], &other_app));
+        assert!(super::homebrew_links_app_in(std::slice::from_ref(&opt_brew_asagiri), &app_asagiri));
+        assert!(!super::homebrew_links_app_in(std::slice::from_ref(&opt_brew_asagiri), &other_app));
 
         // Homebrew cask link on Intel (`/usr/local/bin/asagiri -> .../Asagiri.app/Contents/MacOS/asagiri`) is preserved by `system_link_at`.
         std::fs::remove_file(&usr_local_asagiri).unwrap();
         std::os::unix::fs::symlink(&app_asagiri, &usr_local_asagiri).unwrap();
-        assert!(super::homebrew_links_app_in(&[usr_local_asagiri.clone()], &app_asagiri));
+        assert!(super::homebrew_links_app_in(std::slice::from_ref(&usr_local_asagiri), &app_asagiri));
         super::system_link_at(&usr_local_asagiri, &our_bin_asagiri, &app_asagiri);
         assert_eq!(std::fs::read_link(&usr_local_asagiri).unwrap(), app_asagiri, "Homebrew's direct cask link stays untouched");
 

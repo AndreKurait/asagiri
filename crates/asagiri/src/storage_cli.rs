@@ -48,7 +48,7 @@ fn format_bytes(bytes: u64) -> String {
 
 fn format_limit(bytes: u64) -> String {
     const GIB: u64 = 1 << 30;
-    if bytes > 0 && bytes % GIB == 0 {
+    if bytes > 0 && bytes.is_multiple_of(GIB) {
         format!("{} GB", bytes / GIB)
     } else {
         format_bytes(bytes)

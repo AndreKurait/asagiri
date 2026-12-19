@@ -372,7 +372,7 @@ fn running_wsl_distros() -> Option<Vec<String>> {
 #[cfg(any(windows, test))]
 fn parse_wsl_list(out: &[u8]) -> Vec<String> {
     let s = if out.contains(&0) {
-        let words: Vec<u16> = out.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let words: Vec<u16> = out.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
         String::from_utf16_lossy(&words)
     } else {
         String::from_utf8_lossy(out).into_owned()

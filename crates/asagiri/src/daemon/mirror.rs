@@ -352,7 +352,7 @@ fn serve(listener: TcpListener, engine: Weak<Engine>) {
         let Ok(conn) = conn else { continue };
         let Some(engine) = engine.upgrade() else { return };
         if ACTIVE_WORKERS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MIRROR_WORKERS).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MIRROR_WORKERS).then_some(n + 1))
             .is_err()
         {
             continue;

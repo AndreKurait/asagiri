@@ -610,7 +610,7 @@ impl ConnCap {
 
     fn try_acquire(self: &std::sync::Arc<Self>) -> Option<ConnPermit> {
         self.open
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |n| (n < self.limit).then_some(n + 1),
