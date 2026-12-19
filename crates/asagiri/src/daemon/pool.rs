@@ -16,12 +16,17 @@
 //! Linux host, and Windows' as asagiri-win sends them when the engine runs in
 //! WSL2. New networks skip those as well as the routes a Linux host has.
 
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
 use super::network::{ip_str, parse_ip};
+
+const MAX_FILE_BYTES: u64 = 64 << 10;
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Docker's default address pools start here: 172.17–31 and Asagiri's 10.89.
 pub const DEFAULT: ([u8; 4], u8) = ([172, 16, 0, 0], 12);
@@ -57,43 +62,141 @@ pub fn room(pool: ([u8; 4], u8)) -> u32 {
     1 << (block(pool) - pool.1)
 }
 
-fn path() -> Option<PathBuf> {
+pub fn path() -> Option<PathBuf> {
     #[cfg(test)]
     return None;
     #[cfg(not(test))]
     super::state_dir().ok().map(|d| d.join("addresses.json"))
 }
 
+/// Parses any IPv4 CIDR (`/1` to `/32`), normalizing to its network address.
+pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
+    let (ip, bits) = s.trim().split_once('/')?;
+    let ip = parse_ip(ip).filter(|_| ip.split('.').count() == 4)?;
+    let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
+    let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
+    Some((base, bits))
+}
+
+/// Whether `inner` sits completely inside `outer`.
+pub fn inside(inner: ([u8; 4], u8), outer: ([u8; 4], u8)) -> bool {
+    inner.1 >= outer.1 && super::network::in_subnet(inner.0, outer.0, outer.1)
+}
+
+/// Whether two IPv4 CIDRs share any address.
+pub fn overlaps(a: ([u8; 4], u8), b: ([u8; 4], u8)) -> bool {
+    super::network::overlaps(a, b)
+}
+
+/// Reads a saved pool from `path`, returning `None` when absent, default, or invalid.
+pub fn custom_from(path: &Path) -> Option<([u8; 4], u8)> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NONBLOCK);
+    let f = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            crate::diag::warn!("could not read container address pool", path = path.display().to_string(), error = e.to_string());
+            return None;
+        }
+    };
+    let meta = match f.metadata() {
+        Ok(m) if m.is_file() && m.len() <= MAX_FILE_BYTES => m,
+        Ok(m) => {
+            crate::diag::warn!("ignoring container address pool file (not a small regular file)", path = path.display().to_string(), size = m.len());
+            return None;
+        }
+        Err(e) => {
+            crate::diag::warn!("could not stat container address pool", path = path.display().to_string(), error = e.to_string());
+            return None;
+        }
+    };
+    let _ = meta;
+    let mut bytes = Vec::new();
+    if let Err(e) = f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
+        crate::diag::warn!("could not read container address pool", path = path.display().to_string(), error = e.to_string());
+        return None;
+    }
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        crate::diag::warn!("ignoring oversized container address pool file", path = path.display().to_string());
+        return None;
+    }
+    let saved: Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::diag::warn!("ignoring malformed container address pool file", path = path.display().to_string(), error = e.to_string());
+            return None;
+        }
+    };
+    let Some(raw) = saved["pool"].as_str() else {
+        crate::diag::warn!("ignoring container address pool file without a string pool", path = path.display().to_string());
+        return None;
+    };
+    match parse(raw) {
+        Ok(p) if p == DEFAULT => None,
+        Ok(p) => Some(p),
+        Err(e) => {
+            crate::diag::warn!("ignoring invalid container address pool", path = path.display().to_string(), error = e);
+            None
+        }
+    }
+}
+
 /// The pool set in Settings, or None for the default.
 pub fn custom() -> Option<([u8; 4], u8)> {
-    let saved: Value = serde_json::from_slice(&std::fs::read(path()?).ok()?).ok()?;
-    parse(saved["pool"].as_str()?).ok().filter(|p| *p != DEFAULT)
+    custom_from(&path()?)
 }
 
 pub fn current() -> ([u8; 4], u8) {
     custom().unwrap_or(DEFAULT)
 }
 
-/// Saves `pool`; the default leaves no file behind.
-pub fn save(pool: ([u8; 4], u8)) -> std::io::Result<()> {
-    let path = path().ok_or_else(|| std::io::Error::other("HOME is not set"))?;
-    save_at(&path, pool)
-}
-
-fn save_at(path: &Path, pool: ([u8; 4], u8)) -> std::io::Result<()> {
+/// Saves `pool` to `path` atomically; the default leaves no file behind.
+pub fn save_to(path: &Path, pool: ([u8; 4], u8)) -> io::Result<()> {
     // Requests run on separate threads. Keep the write and rename together
     // so another Save or reset cannot remove this request's temporary file.
     static SAVING: Mutex<()> = Mutex::new(());
     let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     if pool == DEFAULT {
-        return match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         };
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json!({"pool": cidr(pool)}).to_string())?;
-    std::fs::rename(&tmp, &path)
+    let parent = path.parent().ok_or_else(|| io::Error::other("invalid addresses.json path"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut text = json!({"pool": cidr(pool)}).to_string();
+    text.push('\n');
+    let pid = std::process::id();
+    let mut last_err = None;
+    for _ in 0..8 {
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".addresses.{pid}.{seq}.tmp"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        match opts.open(&tmp) {
+            Ok(mut f) => {
+                let res = f.write_all(text.as_bytes()).and_then(|()| f.flush()).and_then(|()| std::fs::rename(&tmp, path));
+                if res.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                return res;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last_err = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("could not create temp file for addresses.json")))
+}
+
+/// Saves `pool`; the default leaves no file behind.
+pub fn save(pool: ([u8; 4], u8)) -> io::Result<()> {
+    let path = path().ok_or_else(|| io::Error::other("HOME is not set"))?;
+    save_to(&path, pool)
 }
 
 /// One of this computer's networks: `Wi-Fi (en0)`, `VPN (utun4)`.
@@ -116,12 +219,14 @@ pub fn read_list(v: &Value) -> Vec<HostNet> {
     v.as_array()
         .into_iter()
         .flatten()
+        .take(256)
         .filter_map(|n| {
             let (ip, bits) = n["net"].as_str()?.split_once('/')?;
-            let bits: u8 = bits.parse().ok().filter(|b| *b <= 32)?;
+            let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
             let ip = parse_ip(ip)?;
-            let base = (u32::from_be_bytes(ip) & if bits == 0 { 0 } else { u32::MAX << (32 - bits) }).to_be_bytes();
-            Some(HostNet { name: n["name"].as_str().unwrap_or("").to_owned(), net: (base, bits) })
+            let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
+            let name: String = n["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(128).collect();
+            Some(HostNet { name, net: (base, bits) })
         })
         .collect()
 }
@@ -187,8 +292,8 @@ fn port_name(_: &str) -> Option<String> {
     None
 }
 
-/// This machine's IPv4 interface networks, but loopback, link-local and
-/// Asagiri's own bridges, one per network.
+/// This machine's IPv4 interface networks, skipping loopback, link-local,
+/// zero-mask entries, and Asagiri's own bridges, one per network.
 fn interfaces() -> Vec<(String, ([u8; 4], u8))> {
     let mut out: Vec<(String, ([u8; 4], u8))> = Vec::new();
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -197,24 +302,36 @@ fn interfaces() -> Vec<(String, ([u8; 4], u8))> {
         return out;
     }
     let mut p = list;
-    while !p.is_null() {
-        // SAFETY: `p` is an entry of the list getifaddrs returned.
-        let ifa = unsafe { &*p };
+    // SAFETY: each non-null `p` is an entry of the list getifaddrs returned.
+    while let Some(ifa) = unsafe { p.as_ref() } {
         p = ifa.ifa_next;
-        // SAFETY: a non-null ifa_addr points at a sockaddr.
-        if ifa.ifa_addr.is_null() || ifa.ifa_netmask.is_null() || i32::from(unsafe { (*ifa.ifa_addr).sa_family }) != libc::AF_INET {
+        // SAFETY: non-null `ifa_addr` and `ifa_netmask` point at sockaddrs while `list` lives.
+        let Some(sa) = (unsafe { ifa.ifa_addr.as_ref() }) else {
+            continue;
+        };
+        if ifa.ifa_name.is_null() || i32::from(sa.sa_family) != libc::AF_INET {
             continue;
         }
-        // SAFETY: an AF_INET address and its netmask are sockaddr_ins.
-        let (addr, mask) = unsafe { ((*(ifa.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr, (*(ifa.ifa_netmask as *const libc::sockaddr_in)).sin_addr.s_addr) };
-        let (addr, mask) = (u32::from_be(addr), u32::from_be(mask));
+        // SAFETY: an AF_INET address and its netmask are sockaddr_in.
+        let (Some(sin), Some(sinm)) = (
+            unsafe { ifa.ifa_addr.cast::<libc::sockaddr_in>().as_ref() },
+            unsafe { ifa.ifa_netmask.cast::<libc::sockaddr_in>().as_ref() },
+        ) else {
+            continue;
+        };
+        let (addr, mask) = (u32::from_be(sin.sin_addr.s_addr), u32::from_be(sinm.sin_addr.s_addr));
+        let bits = mask.leading_ones() as u8;
+        let expected = u32::MAX.checked_shl(32 - u32::from(bits)).unwrap_or(0);
+        if bits == 0 || mask != expected {
+            continue;
+        }
         // SAFETY: ifa_name is a NUL-terminated string while the list lives.
         let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
         let first = addr.to_be_bytes();
         if first[0] == 127 || (first[0] == 169 && first[1] == 254) || name.starts_with("asagiri") {
             continue;
         }
-        let net = ((addr & mask).to_be_bytes(), mask.leading_ones() as u8);
+        let net = ((addr & mask).to_be_bytes(), bits);
         if !out.iter().any(|(_, n)| *n == net) {
             out.push((name, net));
         }
@@ -225,13 +342,29 @@ fn interfaces() -> Vec<(String, ([u8; 4], u8))> {
 }
 
 /// For Settings → Network: the pool, the default, where the default bridge
-/// is now, and this computer's networks for the clash check.
+/// is now, and this computer's networks for the overlap check.
 pub fn report(bridge: Option<([u8; 4], u8)>) -> Value {
     json!({
         "pool": cidr(current()),
         "default": cidr(DEFAULT),
         "bridge": bridge.map(cidr),
         "host": host_networks().iter().map(|h| json!({"name": h.name, "net": cidr(h.net)})).collect::<Vec<_>>(),
+        "path": path().map(|p| p.display().to_string()),
+    })
+}
+
+/// Caller-scoped report: non-host callers (containers and integrated WSL
+/// distros) do not see host interface names, VPN ranges, or daemon paths.
+pub fn report_for(bridge: Option<([u8; 4], u8)>, caller: &super::caller::Caller) -> Value {
+    if matches!(caller, super::caller::Caller::Host) {
+        return report(bridge);
+    }
+    json!({
+        "pool": cidr(current()),
+        "default": cidr(DEFAULT),
+        "bridge": bridge.map(cidr),
+        "host": [],
+        "path": Value::Null,
     })
 }
 
@@ -271,8 +404,8 @@ mod tests {
                 let path = &path;
                 scope.spawn(move || {
                     for _ in 0..20 {
-                        save_at(path, ([10, 200 + n, 0, 0], 16)).unwrap();
-                        if n % 2 == 0 { save_at(path, DEFAULT).unwrap(); }
+                        save_to(path, ([10, 200 + n, 0, 0], 16)).unwrap();
+                        if n % 2 == 0 { save_to(path, DEFAULT).unwrap(); }
                     }
                 });
             }
@@ -281,9 +414,10 @@ mod tests {
             let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             assert!(parse(saved["pool"].as_str().unwrap()).is_ok());
         }
-        assert!(!path.with_extension("json.tmp").exists());
-        save_at(&path, DEFAULT).unwrap();
-        save_at(&path, DEFAULT).unwrap();
+        let leftover: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).filter(|n| n.to_string_lossy().ends_with(".tmp")).collect();
+        assert!(leftover.is_empty(), "{leftover:?}");
+        save_to(&path, DEFAULT).unwrap();
+        save_to(&path, DEFAULT).unwrap();
         assert!(!path.exists());
         std::fs::remove_dir(&dir).unwrap();
     }
@@ -300,7 +434,12 @@ mod tests {
 
     #[test]
     fn host_networks_are_read_and_clashes_found() {
-        let host = read_list(&json!([{"name": "VPN (utun4)", "net": "172.20.0.5/16"}, {"name": "Wi-Fi", "net": "192.168.1.0/24"}, {"name": "bad", "net": "x"}]));
+        let host = read_list(&json!([
+            {"name": "VPN (utun4)", "net": "172.20.0.5/16"},
+            {"name": "Wi-Fi", "net": "192.168.1.0/24"},
+            {"name": "default", "net": "0.0.0.0/0"},
+            {"name": "bad", "net": "x"}
+        ]));
         assert_eq!(host, vec![HostNet { name: "VPN (utun4)".into(), net: ([172, 20, 0, 0], 16) }, HostNet { name: "Wi-Fi".into(), net: ([192, 168, 1, 0], 24) }]);
         assert_eq!(clash(DEFAULT, &host).map(|h| h.name.as_str()), Some("VPN (utun4)"));
         assert_eq!(clash(([10, 200, 0, 0], 16), &host), None);
@@ -311,8 +450,46 @@ mod tests {
 
     #[test]
     fn interfaces_skip_loopback_and_link_local() {
-        for (name, (net, _)) in interfaces() {
-            assert!(net[0] != 127 && !(net[0] == 169 && net[1] == 254) && !name.starts_with("asagiri"), "{name}");
+        for (name, (net, bits)) in interfaces() {
+            assert!(bits > 0 && net[0] != 127 && !(net[0] == 169 && net[1] == 254) && !name.starts_with("asagiri"), "{name}");
+        }
+    }
+
+    #[test]
+    fn save_to_and_custom_from_persist_validate_and_reset() {
+        let dir = std::env::temp_dir().join(format!("asagiri-pool-persist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("addresses.json");
+
+        assert_eq!(custom_from(&file), None);
+        save_to(&file, ([10, 200, 0, 0], 16)).unwrap();
+        assert_eq!(custom_from(&file), Some(([10, 200, 0, 0], 16)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Corrupt or invalid JSON falls back to None rather than panicking.
+        std::fs::write(&file, "{bad json").unwrap();
+        assert_eq!(custom_from(&file), None);
+        std::fs::write(&file, "{\"pool\":\"8.8.0.0/16\"}\n").unwrap();
+        assert_eq!(custom_from(&file), None);
+
+        // Resetting to DEFAULT removes the file.
+        save_to(&file, DEFAULT).unwrap();
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_for_redacts_host_inventory_and_path_for_non_host_callers() {
+        for caller in [super::super::caller::Caller::Container, super::super::caller::Caller::Wsl("Ubuntu".into())] {
+            let v = report_for(Some(([172, 17, 0, 0], 16)), &caller);
+            assert_eq!(v["host"], json!([]));
+            assert!(v["path"].is_null());
+            assert_eq!(v["bridge"], json!("172.17.0.0/16"));
         }
     }
 }

@@ -101,7 +101,7 @@ def check(args):
         passed("client defaults and implemented resource controls remain accepted without warnings")
 
         ignored = [
-            ("MemorySwappiness", 0, "--memory-swappiness"), ("OomScoreAdj", -1, "--oom-score-adj"),
+            ("MemorySwappiness", 0, "--memory-swappiness"),
             ("CpuRealtimePeriod", 100000, "--cpu-rt-period"), ("CpuRealtimeRuntime", 1000, "--cpu-rt-runtime"),
             ("BlkioWeight", 500, "--blkio-weight"),
             ("BlkioWeightDevice", [{"Path": "/dev/sda", "Weight": 100}], "--blkio-weight-device"),
@@ -116,6 +116,12 @@ def check(args):
             assert call("POST", "/containers/" + control + "/update", {key: value})["Warnings"] == [warning], key
             assert call("GET", "/containers/" + control + "/json")["HostConfig"] == inspected, key
         passed("each ignored resource control warns on create and update without changing stored limits")
+
+        # A create applies OomScoreAdj in the guest; an update cannot change it, so only an update warns.
+        oom = "Asagiri does not support --oom-score-adj; it was ignored"
+        assert call("POST", "/containers/" + control + "/update", {"OomScoreAdj": -1})["Warnings"] == [oom]
+        assert call("GET", "/containers/" + control + "/json")["HostConfig"] == inspected
+        passed("an OomScoreAdj update warns that it was ignored without changing stored limits")
 
         call("POST", "/containers/" + control + "/update", {"OomScoreAdj": "invalid"}, (400,))
         assert call("GET", "/containers/" + control + "/json")["HostConfig"] == inspected

@@ -14,6 +14,11 @@ stop_everything() {
 }
 case "$1" in
   remove|deconfigure)
+    # In node mode, stop pod keepers cleanly (releasing CNI leases via DEL)
+    # before stopping asagiri.service and running pkill (which does not match asagiri-init).
+    if [ -x /usr/bin/asagiri ]; then
+      /usr/bin/asagiri keeper stop >/dev/null 2>&1 || true
+    fi
     if [ -d /run/systemd/system ]; then
       systemctl disable --now asagiri.service || true
     fi

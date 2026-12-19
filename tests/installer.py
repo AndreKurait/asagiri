@@ -87,7 +87,7 @@ else: raise SystemExit("Unexpected test command")
                 self.assertEqual(requests, [])
 
     def test_old_macos_and_unsupported_platforms_stop_before_download(self):
-        for options in ({"version": "13.6"}, {"arch": "ppc"}, {"system": "FreeBSD"}):
+        for options in ({"version": "12.2"}, {"version": "11.7"}, {"arch": "ppc"}, {"system": "FreeBSD"}):
             with self.subTest(options=options):
                 result, requests = self.run_installer(**options)
                 self.assertNotEqual(result.returncode, 0)

@@ -237,9 +237,12 @@ pub(super) fn helper_dirs() -> Vec<PathBuf> {
         v.push(h.join(".asagiri/bin"));
         v.push(h.join("Applications/Docker.app/Contents/Resources/bin"));
     }
-    // Asagiri.app's own.
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).and_then(|e| e.parent().map(|d| d.join("../Resources/bin"))) {
-        v.push(dir);
+    // Asagiri.app's own (or Linux / Nix libexec bundle).
+    if let Some(exe) = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+        && let Some(d) = exe.parent()
+    {
+        v.push(d.join("../Resources/bin"));
+        v.push(d.join("../libexec/asagiri/bin"));
     }
     v
 }

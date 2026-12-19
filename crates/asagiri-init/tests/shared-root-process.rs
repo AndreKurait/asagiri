@@ -49,7 +49,7 @@ mod linux {
         let base = std::env::temp_dir().join(format!("asagiri-shared-root-process-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
         let fixture = Fixture(base);
-        let paths = Paths { layers: fixture.0.join("layers"), containers: fixture.0.join("containers"), cgroup: fixture.0.join("cgroup") };
+        let paths = Paths { layers: fixture.0.join("layers"), containers: fixture.0.join("containers"), cgroup: fixture.0.join("cgroup"), cgroup_root: PathBuf::from("/sys/fs/cgroup"), run_dir: PathBuf::from("/run/asagiri"), record_extra_cgroups: false };
         fs::create_dir_all(&paths.layers).unwrap();
         fs::create_dir(&paths.containers).unwrap();
         let digest = format!("sha256:{}", "1".repeat(64));

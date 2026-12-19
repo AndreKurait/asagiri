@@ -1,8 +1,19 @@
 /target
+/plugins/examples/*/target/
+/sdk/rust/*/target/
+.DS_Store
+# The builder test data, fetched by scripts/fetch-test-data.sh (not in this repository).
+/tests/data-cache/
+# Where the builder test data repository is (tests/test-data.local.example).
+/tests/test-data.local
 # Raw benchmark output: kept outside this repository.
 /bench/results/
 /guest/out/
 .wrangler/
+
+# Nix build symlinks
+result
+result-*
 
 # Built binaries and downloaded installers: never in the repo. The Windows
 # bundle (cargo xtask windows) lands under /target and is shared from there.
@@ -21,3 +32,8 @@ CLAUDE.local.md
 /__pycache__/
 **/__pycache__/
 *.pyc
+
+# The proto generator (cargo xtask protos) is a workspace of its own.
+/crates/asagiri-api-proto/codegen/target/
+
+/sdk/python/dist/

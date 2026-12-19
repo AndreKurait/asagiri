@@ -69,6 +69,35 @@ fn write_limits(dir: &Path, l: &Limits) -> io::Result<()> {
     Ok(())
 }
 
+/// Applies allowlisted extra cgroup v2 unified control files (`memory.oom.group`,
+/// `memory.min`, `memory.low`, `memory.high`, `memory.swap.max`, `cpu.weight`,
+/// `cpuset.cpus`, `cpuset.mems`, `hugetlb.<size>.max`).
+/// Missing or unsupported files on a given kernel/cgroup hierarchy are skipped
+/// gracefully rather than blocking container start.
+pub fn apply_unified(dir: &Path, entries: &[(String, String)]) -> io::Result<()> {
+    use std::io::Write;
+    if entries.is_empty() || !dir.is_dir() {
+        return Ok(());
+    }
+    for (key, val) in entries {
+        if !super::hostopts::is_allowed_unified(key, val) {
+            continue;
+        }
+        match fs::OpenOptions::new().write(true).truncate(true).open(dir.join(key)) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(val.as_bytes()) {
+                    if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::Unsupported) {
+                        return Err(io::Error::new(e.kind(), format!("{key}: {e}")));
+                    }
+                }
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::Unsupported) => {}
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{key}: {e}"))),
+        }
+    }
+    Ok(())
+}
+
 /// Freezes or thaws every process in the cgroup, and waits until it is so.
 pub fn freeze(dir: &Path, frozen: bool) -> io::Result<()> {
     fs::write(dir.join("cgroup.freeze"), if frozen { "1" } else { "0" })?;
@@ -82,8 +111,25 @@ pub fn freeze(dir: &Path, frozen: bool) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::TimedOut, "the container did not freeze in time"))
 }
 
+/// Whether everything in the cgroup is frozen, by its own freeze or one above it.
+pub fn is_frozen(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("cgroup.events")).is_ok_and(|s| s.lines().any(|l| l == "frozen 1"))
+}
+
+fn keyed_opt(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix(' '))).and_then(|v| v.trim().parse().ok())
+}
+
 fn keyed(text: &str, key: &str) -> u64 {
-    text.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix(' '))).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+    keyed_opt(text, key).unwrap_or(0)
+}
+
+/// CPU throttling counters from `cpu.stat`: `(nr_periods, nr_throttled, throttled_usec)`.
+/// cgroup v2 reports `throttled_usec` in microseconds; cgroup v1 reports
+/// `throttled_time` in nanoseconds.
+fn cpu_throttling(cpu_stat: &str) -> (u64, u64, u64) {
+    let throttled_usec = keyed_opt(cpu_stat, "throttled_usec").unwrap_or_else(|| keyed(cpu_stat, "throttled_time") / 1000);
+    (keyed(cpu_stat, "nr_periods"), keyed(cpu_stat, "nr_throttled"), throttled_usec)
 }
 
 /// What the cgroup holds and cannot give back, in bytes: anonymous, shared
@@ -179,6 +225,7 @@ pub fn stats(dir: &Path, pid: libc::pid_t) -> io::Result<ContainerStats> {
     let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap_or_default();
     let cpu = read("cpu.stat");
     let mem_stat = read("memory.stat");
+    let (cpu_periods, cpu_throttled_periods, cpu_throttled_usec) = cpu_throttling(&cpu);
     let mut s = ContainerStats {
         read_ns: sys::boottime_ns(),
         mem_current: read("memory.current").trim().parse().unwrap_or(0),
@@ -187,6 +234,9 @@ pub fn stats(dir: &Path, pid: libc::pid_t) -> io::Result<ContainerStats> {
         cpu_usage_usec: keyed(&cpu, "usage_usec"),
         cpu_user_usec: keyed(&cpu, "user_usec"),
         cpu_system_usec: keyed(&cpu, "system_usec"),
+        cpu_periods,
+        cpu_throttled_periods,
+        cpu_throttled_usec,
         pids: read("pids.current").trim().parse().unwrap_or(0),
         // SAFETY: sysconf has no preconditions.
         online_cpus: unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as u32,
@@ -241,7 +291,8 @@ fn pids(dir: &Path, out: &mut Vec<libc::pid_t>) {
 /// `docker top`: one tab-separated line per process. The first seven fields
 /// are `ps -ef`'s (user pid ppid c stime tty time); then what other `ps_args`
 /// columns need (comm stat rss-KiB vsz-KiB %cpu %mem elapsed-secs cpu-secs
-/// uid); the command line last. The host picks and formats the columns.
+/// uid, then `-l`'s F, kernel priority, nice and SZ in pages); the command
+/// line last. The host picks and formats the columns.
 pub fn top(dir: &Path) -> Vec<String> {
     let mut list = Vec::new();
     pids(dir, &mut list);
@@ -311,7 +362,19 @@ pub fn top(dir: &Path) -> Vec<String> {
         let rss = num(21).max(0) as u64 * page_kib;
         let vsz = num(20).max(0) as u64 / 1024;
         let mem = rss as f64 * 100.0 / mem_kib as f64;
-        out.push(format!("{user}\t{pid}\t{ppid}\t{c}\t{stime}\t{tty}\t{time}\t{comm}\t{stat_col}\t{rss}\t{vsz}\t{cpu:.1}\t{mem:.1}\t{}\t{secs}\t{uid}\t{cmd}", elapsed as u64));
+        // ps's F: forked but not exec'd (1), used superuser privileges (4).
+        let flags = (f[6].parse::<u64>().unwrap_or(0) >> 6) & 7;
+        let prio = num(15);
+        // ps prints no nice value for a real-time policy (not OTHER or BATCH).
+        let ni = match f.get(38).map(|p| p.parse::<i64>().unwrap_or(0)) {
+            Some(p) if p != 0 && p != 3 => "-".to_owned(),
+            _ => nice.to_string(),
+        };
+        let sz = vsz / page_kib;
+        out.push(format!(
+            "{user}\t{pid}\t{ppid}\t{c}\t{stime}\t{tty}\t{time}\t{comm}\t{stat_col}\t{rss}\t{vsz}\t{cpu:.1}\t{mem:.1}\t{}\t{secs}\t{uid}\t{flags}\t{prio}\t{ni}\t{sz}\t{cmd}",
+            elapsed as u64
+        ));
     }
     out
 }
@@ -359,5 +422,69 @@ mod tests {
     fn oom_kills_come_from_their_line() {
         assert_eq!(keyed("low 0\nhigh 0\nmax 3\noom 2\noom_kill 1\noom_group_kill 0\n", "oom_kill"), 1);
         assert_eq!(keyed("pgfault 9\noom_kill 0\n", "oom_kill"), 0);
+    }
+
+    fn temp_cgroup(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("asagiri-cg-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn apply_limits_writes_all_files_when_controllers_exist() {
+        let dir = temp_cgroup("all");
+        for f in ["memory.max", "memory.swap.max", "cpu.max", "cpu.weight", "pids.max"] {
+            fs::write(dir.join(f), "").unwrap();
+        }
+        let lim = Limits { memory_max: 67_108_864, cpu_quota: 50_000, cpu_period: 100_000, cpu_weight: 250, pids_max: 64, memory_swap: 134_217_728, ..Limits::default() };
+        apply_limits(&dir, &lim).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("memory.max")).unwrap(), "67108864");
+        assert_eq!(fs::read_to_string(dir.join("memory.swap.max")).unwrap(), "67108864");
+        assert_eq!(fs::read_to_string(dir.join("cpu.max")).unwrap(), "50000 100000");
+        assert_eq!(fs::read_to_string(dir.join("cpu.weight")).unwrap(), "250");
+        assert_eq!(fs::read_to_string(dir.join("pids.max")).unwrap(), "64");
+
+        // Zero swap (`--memory-swap == --memory`) and unlimited swap (`-1`).
+        apply_limits(&dir, &Limits { memory_swap: 67_108_864, ..lim }).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("memory.swap.max")).unwrap(), "0");
+        apply_limits(&dir, &Limits { memory_swap: -1, ..lim }).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("memory.swap.max")).unwrap(), "max");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_limits_skips_missing_swap_file_when_memory_exists() {
+        // Kernel without swap accounting (or VM kernel with no swap): memory.max
+        // exists, memory.swap.max does not.
+        let dir = temp_cgroup("no-swap");
+        fs::write(dir.join("memory.max"), "").unwrap();
+        let lim = Limits { memory_max: 67_108_864, memory_swap: 100_663_296, ..Limits::default() };
+        apply_limits(&dir, &lim).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("memory.max")).unwrap(), "67108864");
+        assert!(!dir.join("memory.swap.max").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cpu_throttling_reads_v2_and_v1_formats() {
+        let v2 = "usage_usec 12345\nuser_usec 10000\nsystem_usec 2345\nnr_periods 12\nnr_throttled 5\nthrottled_usec 43210\n";
+        assert_eq!(cpu_throttling(v2), (12, 5, 43_210));
+
+        let v2_zero = "usage_usec 500\nnr_periods 4\nnr_throttled 0\nthrottled_usec 0\n";
+        assert_eq!(cpu_throttling(v2_zero), (4, 0, 0));
+
+        let v1 = "nr_periods 12\nnr_throttled 5\nthrottled_time 43210000\n";
+        assert_eq!(cpu_throttling(v1), (12, 5, 43_210));
+
+        assert_eq!(cpu_throttling(""), (0, 0, 0));
+    }
+
+    #[test]
+    fn apply_limits_errors_when_cgroup_dir_is_missing() {
+        let missing = std::env::temp_dir().join(format!("asagiri-cg-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&missing);
+        let err = apply_limits(&missing, &Limits { memory_max: 67_108_864, ..Limits::default() }).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 }

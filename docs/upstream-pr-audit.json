@@ -5515,7 +5515,7 @@
       "reviewed_at": "2026-11-18T16:31:39.641845+00:00",
       "review_scope": "source-and-applicability-reviewed",
       "disposition": "independent-fail-safe-recovery",
-      "reason": "Reviewed container-index recovery and its wider policy. Asagiri #84 / PR #85 fail startup before cleanup. Preserve Asagiri's stricter image-index validation; partial metadata reconstruction remains a separate design.",
+      "reason": "Reviewed container-index recovery and its wider policy. Taken in the Kiri v0.2.2 sync: the engine starts with the salvaged records, keeps a containers.json.corrupt-* copy and deletes nothing while a copy exists, where Asagiri #84 / PR #85 failed startup before cleanup. Asagiri's stricter image-index validation is kept.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 84,
@@ -5965,8 +5965,8 @@
       ],
       "reviewed_at": "2026-11-18T16:31:39.641845+00:00",
       "review_scope": "source-and-applicability-reviewed",
-      "disposition": "deferred-supported-platform-change",
-      "reason": "The proposal lowers both Mach-O deployment target and bundle minimum to macOS12 and guards one Rosetta class lookup. Asagiri explicitly targets macOS14; packaging metadata alone cannot qualify all Virtualization/AppKit calls on an older OS. Keep native macOS12 startup, architecture and VM coverage as a separate supported-platform decision.",
+      "disposition": "superseded",
+      "reason": "Closed upstream without merging on 2026-12-13; superseded by upstream libracoder/kiri@5bef3afa, which lowers the bundle minimum to macOS 12.3 with run-time guards and which \"Merge Kiri upstream through 2026-12-18\" took. Asagiri's bundle minimum is now 12.3 (MACOS_MIN_VERSION in xtask/src/main.rs, site/install.sh). Not run: the app on macOS 12.3 to 13; the checks are in tests/native-window-regressions.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 147,
@@ -5977,7 +5977,16 @@
         "xtask/src/main.rs",
         "crates/asagiri-vmm/src/apple.rs",
         "docs/features.md"
-      ]
+      ],
+      "previous_review": {
+        "head": "57c1282a42bab68ab8e7cc4b38fa631c5f190de8",
+        "state": "open",
+        "disposition": "deferred-supported-platform-change",
+        "reason": "The proposal lowers both Mach-O deployment target and bundle minimum to macOS12 and guards one Rosetta class lookup. Asagiri explicitly targets macOS14; packaging metadata alone cannot qualify all Virtualization/AppKit calls on an older OS. Keep native macOS12 startup, architecture and VM coverage as a separate supported-platform decision.",
+        "ports": []
+      },
+      "closed_at": "2026-12-13T11:39:42Z",
+      "incremental_reviewed_at": "2026-12-19"
     },
     {
       "number": 484,
@@ -6056,13 +6065,22 @@
       ],
       "reviewed_at": "2026-11-18T16:31:39.641845+00:00",
       "review_scope": "implementation-review-pending",
-      "disposition": "implementation-review-pending",
-      "reason": "Current public source identity and full diff are retained. Detailed implementation review and Asagiri-specific qualification remain open.",
+      "disposition": "superseded",
+      "reason": "Closed upstream without merging on 2026-11-23; the same change was merged upstream as Kiri-765 (libracoder/kiri@cbc56ae7), which \"Merge Kiri upstream through 2026-11-24\" took: systempaths=unconfined, MaskedPaths and ReadonlyPaths are applied and inspect shows them. Not run: the tests/e2e.sh systempaths cases against a live engine.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 180,
         "url": "https://github.com/AndreKurait/asagiri/issues/180"
-      }
+      },
+      "previous_review": {
+        "head": "0220b9fff7d58e2bfaf68c845b77f4e6a78c4f36",
+        "state": "open",
+        "disposition": "implementation-review-pending",
+        "reason": "Current public source identity and full diff are retained. Detailed implementation review and Asagiri-specific qualification remain open.",
+        "ports": []
+      },
+      "closed_at": "2026-11-23T12:29:15Z",
+      "incremental_reviewed_at": "2026-12-19"
     },
     {
       "number": 491,
@@ -6693,5 +6711,9 @@
   },
   "previous_qualification_note": "Public review through the frozen 2026-11-16T13:52:12Z snapshot: 161 issues and 221 PRs. Runtime integration source 8064a186 includes the cgroup, seccomp, DNS, working-directory, GNU NSS and Armenian changes. The cgroup candidate passed 15 real guest tests after two baseline failures; the integrated source passed 17 DNS and 4 working-directory tests, and the locale passed 54 browser checks plus five language and one assembly test. Final platform/API, same-host performance and release qualification remain pending. Main last observed at 14:44 UTC is aa6c803; installed/published preview is dev.100 and stable is v0.1.5. These are dated evidence records, not complete feature or formal-verification claims.",
   "upstream_main_observed_at": "2026-11-18T15:48:51.245844+00:00",
-  "patch_reproduction": "docs/verification/upstream-diff-reproduction.md"
+  "patch_reproduction": "docs/verification/upstream-diff-reproduction.md",
+  "sync_update": {
+    "updated_at": "2026-12-19",
+    "note": "Sync update 2026-12-19: Kiri-482 and Kiri-490 were closed upstream without merging after the snapshot; both are now superseded by changes the full synchronization with Kiri through 2026-12-19 took (see UPSTREAM.md). The state column keeps the snapshot value, so the counts above stand; each row's reason and closed_at record the close."
+  }
 }

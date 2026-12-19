@@ -27,10 +27,11 @@
 [lang|=ja]{--f-text:"Segoe UI Variable Text","Segoe UI","Yu Gothic UI","Meiryo UI",sans-serif;--f-display:"Segoe UI Variable Display","Segoe UI","Yu Gothic UI","Meiryo UI",sans-serif}
 [lang|=ko]{--f-text:"Segoe UI Variable Text","Segoe UI","Malgun Gothic",sans-serif;--f-display:"Segoe UI Variable Display","Segoe UI","Malgun Gothic",sans-serif}
 [lang|=ko]{word-break:keep-all}
-/* India's scripts in Nirmala UI, Windows' face for them; Thai and Lao in Leelawadee UI; Ethiopic in Ebrima. */
+/* India's scripts in Nirmala UI, Windows' face for them; Thai and Lao in Leelawadee UI; Ethiopic in Ebrima; Armenian in Sylfaen. */
+[lang|=hy]{--f-text:"Segoe UI Variable Text","Segoe UI","Noto Sans Armenian","Mshtakan","Sylfaen",sans-serif;--f-display:"Segoe UI Variable Display","Segoe UI","Noto Sans Armenian","Mshtakan","Sylfaen",sans-serif}
 [lang|=am]{--f-text:"Segoe UI Variable Text","Segoe UI","Ebrima","Nyala",sans-serif;--f-display:"Segoe UI Variable Display","Segoe UI","Ebrima","Nyala",sans-serif}
 [lang|=th],[lang|=lo]{--f-text:"Segoe UI Variable Text","Segoe UI","Leelawadee UI",sans-serif;--f-display:"Segoe UI Variable Display","Segoe UI","Leelawadee UI",sans-serif}
-[lang|=hi],[lang|=bn],[lang|=ta],[lang|=te]{--f-text:"Segoe UI Variable Text","Segoe UI","Nirmala UI",sans-serif;--f-display:"Segoe UI Variable Display","Segoe UI","Nirmala UI",sans-serif}
+[lang|=hi],[lang|=ne],[lang|=bn],[lang|=ta],[lang|=te]{--f-text:"Segoe UI Variable Text","Segoe UI","Nirmala UI",sans-serif;--f-display:"Segoe UI Variable Display","Segoe UI","Nirmala UI",sans-serif}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg)}
 body{color:var(--ink);font:15px/1.4 var(--f-text);overflow:hidden;-webkit-font-smoothing:antialiased}
@@ -297,12 +298,18 @@ main.choose .foot{position:sticky;bottom:-24px;margin-bottom:-24px;padding:14px 
    engine.rs answers, setup.rs taking only setup- commands), and its answer
    calls asagiriWords with that language's words, packed the same way. */
 var KEYS = [], STRINGS = {};
+/* As the main window's safeWords: a translation keeps only the tags its English
+   key has, exactly as written there; any other tag, and any stray "<", is text. */
+function safeWords(key, w) {
+  var ok = String(key).match(/<[^<>]*>/g) || [];
+  return String(w).replace(/<[^<>]*>|</g, function (t) { return ok.indexOf(t) >= 0 ? t : t.replace(/</g, '&lt;').replace(/>/g, '&gt;'); });
+}
 function addWords(p) {
   if (p.en) KEYS = p.en;
   for (var t in p) {
     if (t === 'en' || !p[t]) continue;
     var m = {};
-    for (var i = 0; i < KEYS.length; i++) if (p[t][i] != null) m[KEYS[i]] = RTL.test(t) ? rtlReady(p[t][i]) : p[t][i];
+    for (var i = 0; i < KEYS.length; i++) if (p[t][i] != null) m[KEYS[i]] = RTL.test(t) ? rtlReady(safeWords(KEYS[i], p[t][i])) : safeWords(KEYS[i], p[t][i]);
     STRINGS[t] = m;
   }
 }
@@ -715,7 +722,11 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
   /* ---------- render ---------- */
   var S = null, hadState = false, builtKey = null, choice = 'asagiri', main = document.getElementById('main');
   function render() {
-    var s = Object.assign({ step: 'welcome' }, S || {});
+    // Until the host says where this PC is (its first state needs wsl.exe,
+    // which takes a moment), the window is the frame only: Welcome asks to
+    // install WSL, which must not flash by on a PC that has it.
+    if (!S) return;
+    var s = Object.assign({ step: 'welcome' }, S);
     if (STEPS.indexOf(s.step) < 0) s.step = 'welcome';
     var asking = !!s.askLang && !langDone;
     // The language step stays as it is built; a new language redraws it in place.
@@ -808,7 +819,6 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
     }
   });
 
-  render();
   send('setup-ready');
 })();
 </script>
@@ -828,7 +838,7 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
   var base = { type: 'setup', linux: null, sizes: { wsl: 367575040, ubuntu: 418495746, asagiri: 9000000 }, existingUbuntu: false, otherDocker: false, otherEngine: null,
     makeDefault: true, buildAsagiri: true, autostart: true, progress: null, tasks: [], log: [], error: null };
   var wsl = { step: 'wsl', progress: { pct: 58, done: 224395264, total: 367575040, rate: 19084083, eta: 9, label: 'Downloading WSL 3.0.3 from Microsoft' },
-    tasks: [T('Administrator approved', 'done', 'done'), T('Download WSL', 'active', '224 / 368 MB'), T('Turn on Virtual Machine Platform', 'todo', 'next'), T('Install WSL', 'todo', 'then a restart')] };
+    tasks: [T('Administrator approved', 'done', 'done'), T('Download WSL', 'active', '224 / 368 MB'), T("Turn on WSL's Windows components", 'todo', 'next'), T('Install WSL', 'todo', 'then a restart')] };
   var X = {
     welcome: { step: 'welcome' },
     wsl: wsl,

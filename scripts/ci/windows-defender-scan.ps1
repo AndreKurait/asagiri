@@ -83,6 +83,21 @@ function Get-Root([string] $Path) {
   }
 }
 
+# Runs a custom scan of one file with remediation off, shows MpCmdRun's
+# output, and returns its exit code and the threat names it printed
+# ("Threat : Virus:DOS/EICAR_Test_File" after "found 1 threats"). Exit 2 also
+# covers scan errors, so only these names tell a detection from an error.
+function Invoke-FileScan([string] $Path) {
+  $lines = @(& $scanner -Scan -ScanType 3 -File $Path -DisableRemediation 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $lines | Out-Host
+  $found = @($lines | Where-Object { $_ -match 'found\s+([1-9]\d*)\s+threats' }).Count
+  $names = @(if ($found) {
+    $lines | ForEach-Object { if ($_ -match '^\s*Threat\s*:\s*(\S.*?)\s*$') { $Matches[1] } }
+  })
+  @{ Code = $code; Threats = $names }
+}
+
 function Save-Record {
   if (-not $Output) { return }
   New-Item -ItemType Directory -Force (Split-Path $Output) | Out-Null
@@ -173,8 +188,9 @@ function Invoke-DefenderScan {
     try { $record.exclusions_after = @((Get-MpPreference).ExclusionPath | Where-Object { $_ }) } catch { $record.exclusions_after = $null }
   }
 
-  # Positive control: MpCmdRun exits 2 for a detected threat.
-  $control = [ordered]@{ file = $null; defender_exit = $null; detected = $false; error = $null }
+  # Positive control: MpCmdRun exits 2 and names the EICAR threat. Exit 2
+  # without that name is a scan error, which shows nothing was examined.
+  $control = [ordered]@{ file = $null; defender_exit = $null; threats = @(); detected = $false; error = $null }
   $record.control = $control
   try {
     New-Item -ItemType Directory -Force $controlRoot | Out-Null
@@ -182,10 +198,10 @@ function Invoke-DefenderScan {
     $control.file = $controlFile
     [IO.File]::WriteAllText($controlFile, $eicar, [Text.Encoding]::ASCII)
     Write-Host "Scanning the EICAR control file $controlFile"
-    & $scanner -Scan -ScanType 3 -File $controlFile -DisableRemediation | Out-Host
-    $controlExit = $LASTEXITCODE
-    $control.defender_exit = $controlExit
-    $control.detected = $controlExit -eq 2
+    $scan = Invoke-FileScan $controlFile
+    $control.defender_exit = $scan.Code
+    $control.threats = $scan.Threats
+    $control.detected = $scan.Code -eq 2 -and @($scan.Threats | Where-Object { $_ -match 'EICAR' }).Count -gt 0
   } catch {
     $control.error = "$_"
   } finally {
@@ -193,7 +209,9 @@ function Invoke-DefenderScan {
   }
   if (Test-Path -LiteralPath $controlRoot) { Write-Warning "Could not remove the control directory $controlRoot" }
   if (-not $control.detected) {
-    $reason = if ($control.error) { $control.error } else { "MpCmdRun exit $($control.defender_exit)" }
+    $reason = if ($control.error) { $control.error }
+      elseif ($control.defender_exit -eq 2) { "MpCmdRun exit 2 without an EICAR detection in its output" }
+      else { "MpCmdRun exit $($control.defender_exit)" }
     $message = "Microsoft Defender did not detect the EICAR control file ($reason; exclusions: $(Join-Values $record.exclusions_after)); a clean scan would not show that the files were examined"
     if (-not $probing) { Save-Record }
     Stop-Scan $message
@@ -201,26 +219,30 @@ function Invoke-DefenderScan {
 
   $results = foreach ($file in $files) {
     Write-Host "Scanning $($file.Name)"
-    & $scanner -Scan -ScanType 3 -File $file.Path -DisableRemediation | Out-Host
-    $code = $LASTEXITCODE
+    $scan = Invoke-FileScan $file.Path
     # Not every bundled file is a signable format; record why, without failing.
     try { $signature = "$((Get-AuthenticodeSignature $file.Path).Status)" } catch { $signature = "unavailable: $_" }
     [ordered]@{
       file = $file.Name
       sha256 = (Get-FileHash $file.Path -Algorithm SHA256).Hash.ToLower()
       authenticode = $signature
-      defender_exit = $code
+      defender_exit = $scan.Code
+      threats = $scan.Threats
     }
   }
   $record.files = @($results)
   Save-Record
 
   # MpCmdRun exits 2 when it finds a threat (remediation is disabled, so the
-  # file stays in place for inspection); any other non-zero code is a failed scan.
-  $threats = @($results | Where-Object { $_.defender_exit -eq 2 })
-  $failed = @($results | Where-Object { $_.defender_exit -ne 0 -and $_.defender_exit -ne 2 })
-  foreach ($result in $threats) { Write-Problem "Microsoft Defender reported a threat in $($result.file) ($($result.sha256))" }
-  foreach ($result in $failed) { Write-Problem "Microsoft Defender could not scan $($result.file) (MpCmdRun exit $($result.defender_exit))" }
+  # file stays in place for inspection) and names it; exit 2 without a name,
+  # or any other non-zero code, is a failed scan. Both fail a release.
+  $threats = @($results | Where-Object { $_.defender_exit -eq 2 -and $_.threats.Count })
+  $failed = @($results | Where-Object { $_.defender_exit -ne 0 -and -not ($_.defender_exit -eq 2 -and $_.threats.Count) })
+  foreach ($result in $threats) { Write-Problem "Microsoft Defender reported a threat in $($result.file) ($($result.sha256)): $($result.threats -join ', ')" }
+  foreach ($result in $failed) {
+    $why = if ($result.defender_exit -eq 2) { 'MpCmdRun exit 2, no threat in its output' } else { "MpCmdRun exit $($result.defender_exit)" }
+    Write-Problem "Microsoft Defender could not scan $($result.file) ($why)"
+  }
   if (($threats -or $failed) -and -not $probing) {
     throw "Defender scan failed: $($threats.Count) threat(s), $($failed.Count) failed scan(s) in $($results.Count) files; see $Output"
   }

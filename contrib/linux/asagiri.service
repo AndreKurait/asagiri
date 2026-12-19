@@ -5,10 +5,16 @@
 # Users in the `asagiri` group:  docker context create asagiri --docker host=unix:///run/asagiri/docker.sock
 # Membership of the `asagiri` group is root-equivalent (a member can mount any
 # path into a container as root), exactly like the `docker` group.
+# Where the kernel has AppArmor enabled (Ubuntu, Debian, openSUSE), the
+# engine needs apparmor_parser (package apparmor; apparmor-parser on
+# openSUSE) to load its container profile, asagiri-default, when it starts.
 [Unit]
 Description=Asagiri container engine
 Documentation=https://andrekurait.github.io/asagiri/
-After=network-online.target
+# After docker.service, when Docker is installed (ordering only: Asagiri starts
+# without it): at boot Docker's docker0 and networks are up first, and Asagiri
+# picks its subnets around them, rather than the two taking the same one.
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
@@ -18,8 +24,18 @@ Environment=ASAGIRI_SOCKET_GROUP=asagiri
 Environment=HOME=/var/lib/asagiri-daemon
 # The daemon creates the cgroups its containers run in.
 Delegate=yes
+# What containers inherit, as docker.service and containerd.service set it:
+# no process or core-size limit (systemd's defaults give a per-user process
+# limit and a soft core size of 0), and no task limit on the unit, whose
+# cgroup holds every container. Open files need nothing here: each
+# container gets Docker's 1048576 of its own.
+LimitNPROC=infinity
+LimitCORE=infinity
 # Container threads share this unit's budget; use per-container PID limits.
 TasksMax=infinity
+# Not docker.service's KillMode=process: nothing of the engine outlives it
+# (containers stop with it). Nor its OOMScoreAdjust=-500: containers would
+# inherit it, where Docker gives a container 0.
 KillMode=mixed
 Restart=on-failure
 RuntimeDirectory=asagiri

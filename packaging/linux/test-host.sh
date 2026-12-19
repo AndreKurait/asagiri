@@ -143,7 +143,7 @@ host_test() { # name full(0|1)
   # access list, without it signing in again when the filesystem supports
   # ACLs. Otherwise exit 10 requests a new login with the updated groups.
   check "polkit action for the password prompt" "test -f /usr/share/polkit-1/actions/dev.asagiri.host-access.policy"
-  check "NetworkManager leaves Asagiri's interfaces alone" "grep -q 'interface-name:asagiri\*;interface-name:kv\*;interface-name:kx\*' /usr/lib/NetworkManager/conf.d/asagiri.conf"
+  check "NetworkManager leaves Asagiri's interfaces alone" "grep -Fqx '[device-asagiri]' /usr/lib/NetworkManager/conf.d/asagiri.conf && grep -Fqx 'match-device=interface-name:asagiri*,interface-name:kv?????????????,interface-name:kx??????????*' /usr/lib/NetworkManager/conf.d/asagiri.conf && grep -Fqx 'managed=0' /usr/lib/NetworkManager/conf.d/asagiri.conf && ! grep -Fqx '[keyfile]' /usr/lib/NetworkManager/conf.d/asagiri.conf"
   userdel asagiri-acl-test >/dev/null 2>&1; useradd --system --no-create-home asagiri-acl-test
   userdel asagiri-acl-other >/dev/null 2>&1; useradd --system --no-create-home asagiri-acl-other
   local access_status=0
@@ -154,7 +154,7 @@ host_test() { # name full(0|1)
   esac
   check "host-access starts the engine and adds the account to the asagiri group" "systemctl is-enabled -q asagiri && systemctl is-active -q asagiri && id -nG asagiri-acl-test | grep -qw asagiri"
   check_command "service delegates container tasks without an aggregate task ceiling" service_task_policy
-  for _ in $(seq 30); do [ -S /run/asagiri/docker.sock ] && break; sleep 1; done
+  engine_ready
   check "socket /run/asagiri/docker.sock, group asagiri, mode 660" "test -S /run/asagiri/docker.sock && stat -c '%G %a' /run/asagiri/docker.sock | grep -q '^asagiri 660'"
   check "an account without host-access is refused" "! setpriv --reuid=asagiri-acl-other --regid=asagiri-acl-other --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping"
   userdel asagiri-acl-other >/dev/null 2>&1
@@ -164,7 +164,7 @@ host_test() { # name full(0|1)
     check "without ACLs, an old session still needs its new group" "! setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping"
   fi
   check "a new session has access through its group" "setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --init-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
-  check "group access survives an engine restart" "systemctl restart asagiri && for i in \$(seq 30); do [ -S /run/asagiri/docker.sock ] && break; sleep 1; done; setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --init-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
+  check "group access survives an engine restart" "systemctl restart asagiri && engine_ready && setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --init-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
   if [ "$access_status" -eq 0 ]; then
     check "ACL access also survives the restart" "setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
   fi
@@ -232,7 +232,7 @@ host_test() { # name full(0|1)
     echo "  [skip] docker run (pass a static docker CLI dir as the 2nd argument)"
   fi
   check "$remove" "$remove"
-  check "service stopped, binaries gone, data kept" "! systemctl is-active asagiri && test ! -e /usr/bin/asagiri && test -d /var/lib/asagiri"
+  check "service stopped, binaries gone, data kept" "! systemctl is-active asagiri && test ! -e /usr/bin/asagiri && test ! -e /usr/lib/NetworkManager/conf.d/asagiri.conf && test -d /var/lib/asagiri"
   [ "$sock_free" = 1 ] && check "/var/run/docker.sock link gone with the service" "test ! -L /var/run/docker.sock"
   [ "$full" = 1 ] && check "docker alternative withdrawn" "test ! -e /usr/bin/docker || ! readlink -f /usr/bin/docker | grep -q libexec/asagiri"
 }

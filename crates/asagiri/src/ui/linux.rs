@@ -34,19 +34,92 @@ pub mod setup {
         Ok(())
     }
 
+    /// Where Asagiri's daemon listens on Linux (`ASAGIRI_SOCKET` or `/run/asagiri/docker.sock`).
+    pub fn socket_path() -> std::path::PathBuf {
+        std::env::var_os("ASAGIRI_SOCKET").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(crate::client::SERVICE_SOCKET))
+    }
+
+    /// Who owns `/var/run/docker.sock` on Linux.
+    pub fn docker_sock() -> crate::dockerctx::Endpoint {
+        crate::dockerctx::sock_at(std::path::Path::new("/var/run/docker.sock"), &socket_path(), &[])
+    }
+
+    /// Settings → Network's Docker socket row on Linux (status-only: `asagiri.service` links it).
+    pub fn docker_sock_event() -> serde_json::Value {
+        let ours = format!("unix://{}", socket_path().display());
+        crate::dockerctx::sock_event("/var/run/docker.sock", &docker_sock(), &ours, false)
+    }
+
+    /// Unused on Linux (`take` is false), kept to share `ui::Cmd::TakeSocket`.
+    pub fn docker_socket() -> io::Result<()> {
+        Ok(())
+    }
+
     /// The package's service provides /var/run/docker.sock (asagiri.service).
     pub fn docker_socket_note() -> Option<String> {
         None
     }
 
-    /// Which engine plain `docker` uses: the CLI's own switch.
-    pub fn use_context(name: &str) -> io::Result<()> {
-        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
-            return Err(io::Error::other("not a context name"));
+    /// Whether `docker` resolves to Asagiri's packaged wrapper while no context
+    /// is stored in config.json (`DOCKER_HOST` / `DOCKER_CONTEXT` handled first).
+    fn wrapper_active() -> bool {
+        let Some(docker) = crate::client::docker_cli() else { return false };
+        let Ok(real) = std::fs::canonicalize(docker) else { return false };
+        if real != std::path::Path::new("/usr/libexec/asagiri/docker") {
+            return false;
         }
-        let out = std::process::Command::new("docker").args(["context", "use", name]).output()?;
-        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned())) }
+        wrapper_uses_default_config(crate::dockerctx::docker_dir().as_deref())
     }
+
+    fn wrapper_uses_default_config(dir: Option<&std::path::Path>) -> bool {
+        let Some(dir) = dir else { return true };
+        let Ok(bytes) = std::fs::read(dir.join("config.json")) else { return true };
+        let Ok(cfg) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return true };
+        cfg.get("currentContext").and_then(|v| v.as_str()).is_none()
+    }
+
+    /// What plain `docker` uses on Linux, factoring in Asagiri's wrapper script.
+    pub fn current_cli(endpoint: &crate::dockerctx::Endpoint) -> crate::dockerctx::Cli {
+        let ours = format!("unix://{}", socket_path().display());
+        let mut cli = crate::dockerctx::current_cli(crate::flavor::CONTEXT.get(), &[&ours], endpoint);
+        if !cli.asagiri && cli.context == "default" && cli.pinned.is_none() && wrapper_active() {
+            cli.asagiri = true;
+        }
+        cli
+    }
+
+    /// Which engine plain `docker` uses: Asagiri's context (created if missing),
+    /// "default", or another existing context, preserving logins and plugins.
+    pub fn use_context(name: &str) -> io::Result<()> {
+        let dir = crate::dockerctx::docker_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
+        let digest = asagiri_image::store::sha256_digest(name.as_bytes());
+        let meta = dir.join("contexts/meta").join(digest.trim_start_matches("sha256:"));
+        let host = format!("unix://{}", socket_path().display());
+        crate::dockerctx::switch(&dir, &meta, name, crate::flavor::CONTEXT.get(), crate::flavor::APP.get(), &host)
+    }
+
+    fn config_dir() -> Option<std::path::PathBuf> {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        crate::ui::xdg_config_dir(xdg.as_deref(), home.as_deref())
+    }
+
+    pub fn start_at_login() -> bool {
+        config_dir().is_some_and(|d| crate::ui::linux_autostart_at(&d))
+    }
+
+    pub fn set_start_at_login(on: bool) -> io::Result<()> {
+        let dir = config_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
+        if let Some(appimage) = std::env::var_os("APPIMAGE")
+            .filter(|v| !v.is_empty() && crate::hostaccess::appdir().is_some())
+        {
+            let exec = crate::ui::format_desktop_exec(std::path::Path::new(&appimage));
+            return crate::ui::set_linux_autostart_exec(&dir, on, &exec);
+        }
+        crate::ui::set_linux_autostart_at(&dir, on)
+    }
+
+    pub fn bootout_agent() {}
 }
 
 pub mod update {
@@ -55,7 +128,6 @@ pub mod update {
     use std::sync::atomic::AtomicBool;
 
     const BY_APT: &str = "on Linux, Asagiri updates with your other packages (apt or dnf)";
-
     /// Linux's package manager or an explicit AppImage replacement owns updates.
     pub fn configured() -> bool {
         false
@@ -72,11 +144,7 @@ pub mod update {
         pub version: String,
     }
 
-    /// Whether `candidate` is a later version than `current`, as on the Mac.
-    pub fn newer(candidate: &str, current: &str) -> bool {
-        let parts = |v: &str| -> Vec<u64> { v.trim_start_matches('v').split(['.', '-']).map(|p| p.parse().unwrap_or(0)).collect() };
-        parts(candidate) > parts(current)
-    }
+    pub use crate::update::{is_test_build, newer};
 
     pub fn latest() -> io::Result<Release> {
         Err(update_note())
@@ -128,6 +196,10 @@ pub mod update {
     pub fn start_engine() -> io::Result<()> {
         Err(super::engine_down())
     }
+
+    pub fn stop_engine() -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub mod import {
@@ -169,6 +241,25 @@ pub mod onboarding {
     use std::process::{Command, Stdio};
 
     const SOCKET: &str = crate::client::SERVICE_SOCKET;
+
+    /// The package's `asagiri` command; pkexec wants a full path.
+    fn asagiri_bin() -> std::path::PathBuf {
+        if let Some(exe) = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+            && let Some(dir) = exe.parent()
+        {
+            let sib = dir.join("asagiri");
+            if sib.is_file() {
+                return sib;
+            }
+        }
+        for cand in ["/run/current-system/sw/bin/asagiri", "/usr/bin/asagiri"] {
+            let p = Path::new(cand);
+            if p.is_file() {
+                return p.to_path_buf();
+            }
+        }
+        std::path::PathBuf::from("/usr/bin/asagiri")
+    }
 
     /// Each check's state for the page: "ok", "no" (fix it), "bad" (broken:
     /// fix it), "off" (can't tell until an earlier one passes) or "restart"
@@ -257,23 +348,58 @@ pub mod onboarding {
         pkexec_host_access(&["--restart"])
     }
 
+    pub(super) fn host_access_command_args(
+        appdir_present: bool,
+        appimage: Option<&std::ffi::OsStr>,
+        extract_and_run: bool,
+        asagiri: &Path,
+        flags: &[&str],
+        user: &str,
+    ) -> (std::path::PathBuf, Vec<std::ffi::OsString>) {
+        if appdir_present
+            && let Some(image) = appimage
+            && !image.is_empty()
+        {
+            let mut args = Vec::new();
+            if extract_and_run {
+                args.push(std::ffi::OsString::from("--appimage-extract-and-run"));
+            }
+            args.push(std::ffi::OsString::from("host-access"));
+            args.extend(flags.iter().map(std::ffi::OsString::from));
+            args.push(std::ffi::OsString::from(user));
+            return (std::path::PathBuf::from(image), args);
+        }
+        let mut args = vec![std::ffi::OsString::from("host-access")];
+        args.extend(flags.iter().map(std::ffi::OsString::from));
+        args.push(std::ffi::OsString::from(user));
+        (asagiri.to_path_buf(), args)
+    }
+
     fn pkexec_host_access(flags: &[&str]) -> io::Result<()> {
         let user = user();
-        if which("pkexec").is_none() {
-            return Err(io::Error::other(format!("this system has no pkexec to ask for your password: in a terminal, run  sudo asagiri host-access {}{user}", flags.iter().map(|f| format!("{f} ")).collect::<String>())));
-        }
         // A user's FUSE mount need not be accessible to root. Start the original
         // AppImage; its bundled runtime creates a fresh root-owned extraction
         // after authorization, without trusting the user's temporary directory.
-        let mut command = Command::new("pkexec");
-        match std::env::var_os("APPIMAGE").filter(|_| crate::hostaccess::appdir().is_some()) {
-            Some(appimage) => {
-                // Keep this independent of the running window's extraction.
-                command.arg(appimage).arg("--appimage-extract-and-run");
-            }
-            None => { command.arg("/usr/bin/asagiri"); }
+        // Always extract: keep this independent of the running window's extraction.
+        let in_appimage = crate::hostaccess::appdir().is_some();
+        let (prog, args) = host_access_command_args(
+            in_appimage,
+            std::env::var_os("APPIMAGE").as_deref(),
+            true,
+            &asagiri_bin(),
+            flags,
+            &user,
+        );
+        if which("pkexec").is_none() {
+            let cmdline: Vec<_> = std::iter::once(prog.to_string_lossy().into_owned())
+                .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
+                .collect();
+            return Err(io::Error::other(format!(
+                "this system has no pkexec to ask for your password: in a terminal, run  sudo {}",
+                cmdline.join(" ")
+            )));
         }
-        let out = command.arg("host-access").args(flags).arg(&user).stdin(Stdio::null()).output()?;
+        let out = Command::new("pkexec").arg(&prog).args(&args).stdin(Stdio::null()).output()?;
         match out.status.code() {
             Some(0) | Some(10) => Ok(()),
             // pkexec: 126 the dialog was dismissed or the password refused, 127 not allowed.
@@ -286,25 +412,16 @@ pub mod onboarding {
         }
     }
 
-    /// `docker` reaches Asagiri: its current endpoint is Asagiri's socket, or the
-    /// standard socket that leads to it. Asagiri's own `docker` (the package's
-    /// wrapper) does unless someone chose another context.
+    /// `docker` reaches Asagiri: DOCKER_HOST, DOCKER_CONTEXT, config.json,
+    /// /var/run/docker.sock when Asagiri serves it, or Asagiri's `docker` wrapper.
     pub fn docker_uses_asagiri() -> bool {
-        let Some(docker) = crate::client::docker_cli() else { return false };
-        let Ok(out) = Command::new(docker).args(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]).stderr(Stdio::null()).output() else { return false };
-        let host = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        match host.strip_prefix("unix://") {
-            Some(p) if p == SOCKET => true,
-            Some(p) => std::fs::canonicalize(p).is_ok_and(|real| real == Path::new(SOCKET)),
-            None => false,
-        }
+        crate::client::docker_cli().is_some() && super::setup::current_cli(&super::setup::docker_sock()).asagiri
     }
 
     /// The `asagiri` docker context, made if missing, as the current one.
     fn use_asagiri() -> io::Result<()> {
-        let docker = crate::client::docker_cli().ok_or_else(|| io::Error::other("no docker command here: install the asagiri package (not asagiri-lite) or docker's CLI"))?;
-        let _ = Command::new(&docker).args(["context", "create", "asagiri", "--docker", &format!("host=unix://{SOCKET}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        super::setup::use_context("asagiri")
+        let _ = crate::client::docker_cli().ok_or_else(|| io::Error::other("no docker command here: install the asagiri package (not asagiri-lite) or docker's CLI"))?;
+        super::setup::use_context(crate::flavor::CONTEXT.get())
     }
 
     fn builder_made() -> bool {
@@ -370,5 +487,40 @@ pub mod onboarding {
             return Ok(());
         }
         if Command::new("systemctl").arg("reboot").status()?.success() { Ok(()) } else { Err(io::Error::other("couldn't restart: use the system menu")) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::setup;
+    use crate::dockerctx::{Endpoint, sock_event};
+
+    #[test]
+    fn linux_sock_event_is_status_only() {
+        let e = sock_event("/var/run/docker.sock", &Endpoint::Free, "unix:///run/asagiri/docker.sock", false);
+        assert_eq!((e["owner"].as_str(), e["take"].as_bool()), (Some("free"), Some(false)));
+        let e = sock_event("/var/run/docker.sock", &Endpoint::Taken("/run/podman/podman.sock".into()), "unix:///run/asagiri/docker.sock", false);
+        assert_eq!((e["owner"].as_str(), e["engine"].as_str(), e["take"].as_bool()), (Some("other"), Some("Podman"), Some(false)));
+        let _ = setup::docker_socket();
+    }
+
+    #[test]
+    fn pkexec_args_use_appimage_when_inside_appdir() {
+        use std::ffi::{OsStr, OsString};
+        use std::path::{Path, PathBuf};
+
+        let asagiri = Path::new("/usr/bin/asagiri");
+        let appimage = OsStr::new("/home/alice/Asagiri-0.3.2-x86_64.AppImage");
+        let (prog, args) = super::onboarding::host_access_command_args(true, Some(appimage), false, asagiri, &["--restart"], "alice");
+        assert_eq!(prog, PathBuf::from(appimage));
+        assert_eq!(args, vec![OsString::from("host-access"), OsString::from("--restart"), OsString::from("alice")]);
+
+        let (prog, args) = super::onboarding::host_access_command_args(true, Some(appimage), true, asagiri, &[], "alice");
+        assert_eq!(prog, PathBuf::from(appimage));
+        assert_eq!(args, vec![OsString::from("--appimage-extract-and-run"), OsString::from("host-access"), OsString::from("alice")]);
+
+        let (prog, args) = super::onboarding::host_access_command_args(false, Some(appimage), false, asagiri, &[], "alice");
+        assert_eq!(prog, PathBuf::from(asagiri));
+        assert_eq!(args, vec![OsString::from("host-access"), OsString::from("alice")]);
     }
 }

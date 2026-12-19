@@ -200,6 +200,7 @@ fn admitted(req: &Request, result: Result<Backend, Error>, w: &mut UnixStream, r
     let (code, message) = match failure {
         Error::NotFound(message) => (5, message),
         Error::BadRequest(message) | Error::Conflict(message) => (9, message),
+        Error::Forbidden(message) => (7, message),
         Error::Io(error) => (14, error.to_string()),
         Error::Unauthorized(_) => unreachable!(),
     };

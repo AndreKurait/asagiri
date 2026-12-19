@@ -89,6 +89,13 @@ impl Filters {
         self.name(bare) || self.name(&format!("/{bare}"))
     }
 
+    /// The `name` filter for networks and volumes, which Docker matches
+    /// against the name as stored: no `/` is added or removed, so `^/`
+    /// matches none of them.
+    pub fn stored_name(&self, name: &str) -> bool {
+        self.name(name)
+    }
+
     /// A network's `id` filter, which Docker matches like `name`: exactly,
     /// or as a regular expression (k3d looks its network up with
     /// `^/?<id>$`). An ID prefix is a regular expression that matches too.
@@ -97,9 +104,23 @@ impl Filters {
         self.ids.is_empty() || self.ids.iter().any(|p| p.matches(id))
     }
 
-    /// `true`/`1` or `false`/`0` for a boolean filter, if given.
-    pub fn bool(&self, key: &str) -> Option<bool> {
-        self.values(key).and_then(|v| v.first()).map(|s| matches!(s.as_str(), "true" | "1"))
+    /// A boolean filter, if given, as Docker's `GetBoolOrDefault` reads it:
+    /// `true`/`1` or `false`/`0`; both at once, or anything else, is
+    /// refused (`invalid filter 'dangling=[yes]'`).
+    pub fn bool(&self, key: &str) -> Result<Option<bool>, String> {
+        let Some(v) = self.values(key) else { return Ok(None) };
+        let (mut yes, mut no) = (false, false);
+        for s in v {
+            match s.as_str() {
+                "1" | "true" => yes = true,
+                "0" | "false" => no = true,
+                _ => return Err(format!("invalid filter '{key}=[{}]'", v.join(" "))),
+            }
+        }
+        if yes == no {
+            return Err(format!("invalid filter '{key}=[{}]'", v.join(" ")));
+        }
+        Ok(Some(yes))
     }
 }
 
@@ -135,6 +156,30 @@ mod tests {
         let f = Filters::parse(Some(r#"{"name":["a","b"]}"#)).unwrap();
         assert!(f.any("name", |n| n == "b"));
         assert!(!f.any("name", |n| n == "c"));
+    }
+
+    #[test]
+    fn name_filter_is_a_regex_like_docker() {
+        // Kiri-385: k3d looks up its nodes with `^[/]?<node>$`.
+        for p in ["^/probe-tools$", "probe-tools$", "^/?probe-tools$", "^[/]?probe-tools$", "^probe-.+$", "tools|nope"] {
+            assert!(name_matches(p, "probe-tools"), "{p}");
+            assert!(name_matches(p, "/probe-tools"), "{p}");
+        }
+        assert!(!name_matches("^[/]?probe-tools$", "probe-tools-2"));
+        assert!(!name_matches("^[/]?k3d-trial-tools$", "k3d-other-tools"));
+        assert!(name_matches("^web-[0-9]+$", "web-12") && !name_matches("^web-[0-9]+$", "web-x"));
+        // A dot is any character, as in Docker.
+        assert!(name_matches("^a.c$", "abc"));
+        // Not a valid expression: only an exact match, as in Docker.
+        assert!(name_matches("a[", "a[") && !name_matches("a[", "a[b"));
+    }
+
+    #[test]
+    fn name_filter_values_or_together_and_and_with_others() {
+        let f = Filters::parse(Some(r#"{"name":["^[/]?one$","^two$"],"label":["app=k3d"]}"#)).unwrap();
+        assert!(f.container_name("one") && f.container_name("/two") && !f.container_name("three"));
+        assert!(Filters::default().name("anything"));
+        assert!(Filters::parse(Some(r#"{"name":[]}"#)).unwrap().name("anything"));
     }
 
     #[test]
@@ -208,6 +253,33 @@ mod tests {
         assert!(!slash.name("data-one"));
         assert!(slash.container_name("data-one"));
         assert!(!bare.name("/data-one"));
+    }
+
+    #[test]
+    fn stored_name_filter_adds_no_slash() {
+        let f = |p: &str, n: &str| {
+            Filters::parse(Some(&json!({ "name": [p] }).to_string()))
+                .unwrap()
+                .stored_name(n)
+        };
+        assert!(!f("^/", "bridge") && !f("^/bridge$", "bridge"));
+        assert!(f("^bridge$", "bridge") && f("^/?bridge$", "bridge") && f("ridg", "bridge"));
+        assert!(f("a[", "a[") && !f("a[", "a[b"));
+        assert!(Filters::default().stored_name("x"));
+    }
+
+    #[test]
+    fn bool_filters_read_like_docker() {
+        let b = |raw: &str| Filters::parse(Some(raw)).unwrap().bool("dangling");
+        assert_eq!(b("{}"), Ok(None));
+        assert_eq!(b(r#"{"dangling":["true"]}"#), Ok(Some(true)));
+        assert_eq!(b(r#"{"dangling":{"1":true}}"#), Ok(Some(true)));
+        assert_eq!(b(r#"{"dangling":["false"]}"#), Ok(Some(false)));
+        assert_eq!(b(r#"{"dangling":["0","false"]}"#), Ok(Some(false)));
+        assert_eq!(b(r#"{"dangling":["yes"]}"#), Err("invalid filter 'dangling=[yes]'".into()));
+        assert_eq!(b(r#"{"dangling":["TRUE"]}"#), Err("invalid filter 'dangling=[TRUE]'".into()));
+        assert_eq!(b(r#"{"dangling":["true","yes"]}"#), Err("invalid filter 'dangling=[true yes]'".into()));
+        assert_eq!(b(r#"{"dangling":["true","false"]}"#), Err("invalid filter 'dangling=[true false]'".into()));
     }
 
     #[test]

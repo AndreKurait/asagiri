@@ -15,6 +15,15 @@ asagiri import desktop-linux container my-app
 
 Without an item, `asagiri import desktop-linux` attempts the images, named
 volumes and containers Asagiri does not already have. It reports failed items.
+
+A container import also brings what the container needs from the source. Its
+anonymous volumes (`-v /path` or an image's `VOLUME`) are copied with their
+files under their source names, as a named volume import copies them, and
+the same idle checks apply. A container that shares another container's
+network (`--network container:NAME`) is imported after that container, which
+is imported first when Asagiri does not have it. A named volume is not
+brought along: import it before the containers that use it (an import of
+everything does that in order).
 The [root filesystem import guide](docker-import.md) covers `docker import`
 and `docker load`. On Linux, the corresponding Asagiri rootfs command is
 `asagiri image import`. Use `asagiri import desktop-linux` for engine migration.
@@ -59,6 +68,14 @@ compare them on the source and destination before starting the imported workload
 
 The final check verifies that the source is still idle. A writer can start
 and stop between checks, so keep writers stopped throughout the copy.
+
+`asagiri import --force` skips the checks for active containers on the source
+and copies a volume that running containers are writing, for one item or for
+all of them (`asagiri import desktop-linux --force volume VOLUME`). The copy
+can then end in the middle of a write, so use it only for data that can
+tolerate that. It is a command-line option only; the window always waits for
+the writers to stop. The checks for attached destination containers still
+apply.
 
 If copying or the final check fails, inspect the destination before retrying.
 When the importer records an unfinished copy, `--list` shows the source

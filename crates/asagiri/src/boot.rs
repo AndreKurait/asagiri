@@ -5,7 +5,15 @@ use std::time::Duration;
 
 use crate::guest::{BootOptions, Guest};
 
+const USAGE: &str = "usage: asagiri boot [--console] [--pings N]";
+
 pub fn run(args: &[String]) -> io::Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let mut opts = BootOptions::default();
     let mut pings = 1000usize;
     let mut it = args.iter();
@@ -24,7 +32,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
 
     let mut guest = Guest::boot(&opts)?;
     let t = guest.timings;
-    let hello = guest.hello;
+    let hello = guest.hello.clone();
     let latency = if pings > 0 { Some(guest.ping(pings)?) } else { None };
     let stopped = guest.shutdown();
 

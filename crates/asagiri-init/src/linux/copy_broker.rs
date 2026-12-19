@@ -83,7 +83,7 @@ impl<'a> Broker<'a> {
             drop(ours);
             let code = match job(client, child, paths) {
                 Ok(()) => 0,
-                Err(error) => { eprintln!("asagiri-init: copy: {error}"); 1 }
+                Err(error) => { eprintln!("asagiri-init: copy: {}", asagiri_proto::fmt_err_chain(&error)); 1 }
             };
             // SAFETY: leave the fork without copied parent destructors.
             unsafe { libc::_exit(code); }
@@ -125,8 +125,8 @@ impl<'a> Broker<'a> {
             if worker.exited.is_none() {
                 if let Phase::Pending(request) = &worker.phase {
                     match grant(self.roots, paths, request, &view) {
-                        Ok(Some((reply, id, preparing))) => {
-                            worker.lease = Some(id);
+                        Ok(Some((reply, lease, preparing))) => {
+                            worker.lease = lease;
                             worker.preparing = preparing;
                             worker.phase = Phase::Grant(reply);
                         }
@@ -253,7 +253,10 @@ impl Worker {
     }
 }
 
-fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> View) -> io::Result<Option<(Grant, String, bool)>> {
+/// The grant for a worker's request, the container whose root lease it
+/// took (none for task IO, which takes none), and whether it prepares a
+/// stopped container's root.
+fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> View) -> io::Result<Option<(Grant, Option<String>, bool)>> {
     let spec = match asagiri_proto::decode(request) {
         Ok(Msg::Copy(spec)) => spec,
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid root request")),
@@ -264,8 +267,21 @@ fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> V
     }
     let view = view(spec.id);
     if matches!(view, View::Cleaning) || roots.cleaning(spec.id) { return Ok(None); }
+    // Task IO for a containerd client in a running container (`peerio`):
+    // opened in that client's own root, through its /proc entry, so no
+    // root lease is taken. The worker is told the container's init pid.
+    if spec.op == copy_op::PEER_OPEN {
+        return match view {
+            View::Running(pid) => Ok(Some((Grant::Text(format!("peer {pid}").into_bytes()), None, false))),
+            _ => Err(io::Error::new(io::ErrorKind::NotFound, format!("container {} is not running", spec.id))),
+        };
+    }
+    // `asagiri import`'s writable layer (`copy_op::UPPER`) may only go in
+    // while nothing has the container's overlay mounted: it neither runs nor
+    // has its root mounted for a copy. Asked before the upper is held.
+    let in_use = matches!(view, View::Running(_)) || roots.mounted(spec.id);
     let root = match spec.op {
-        copy_op::DIFF | copy_op::COMMIT => roots.hold_upper(paths, spec.id),
+        copy_op::DIFF | copy_op::COMMIT | copy_op::UPPER => roots.hold_upper(paths, spec.id),
         copy_op::IN | copy_op::OUT | copy_op::STAT | copy_op::EXPORT => roots.acquire(paths, spec.id, spec.layers),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown copy operation")),
     }?;
@@ -273,6 +289,8 @@ fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> V
     let result = (|| {
         if matches!(spec.op, copy_op::DIFF | copy_op::COMMIT) {
             Ok(Grant::Text(b"upper".to_vec()))
+        } else if spec.op == copy_op::UPPER {
+            Ok(Grant::Text(if in_use { b"import-in-use".to_vec() } else { b"import".to_vec() }))
         } else if let View::Running(pid) = view && spec.op != copy_op::EXPORT {
             // Pin the live root while the PID is still owned. A delayed copy
             // may outlive it without looking up a reused /proc PID later.
@@ -292,7 +310,7 @@ fn grant(roots: &Roots, paths: &Paths, request: &[u8], view: &impl Fn(&str) -> V
     match result {
         Ok(grant) => {
             if preparing { roots.begin_copy(); }
-            Ok(Some((grant, spec.id.to_owned(), preparing)))
+            Ok(Some((grant, Some(spec.id.to_owned()), preparing)))
         }
         Err(error) => { roots.release(spec.id); Err(error) }
     }
@@ -308,6 +326,13 @@ fn job(client: OwnedFd, control: OwnedFd, paths: &Paths) -> io::Result<()> {
             Ok(Msg::Copy(spec)) => spec,
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a copy request")),
         };
+        // Operations on the layer store itself (build steps, layer unpacks
+        // and deltas) name no container and need no root from the agent;
+        // each writes its own reply.
+        if let Some(stored) = super::store_job(&mut conn, &spec, paths) {
+            stored?;
+            return Ok(Vec::new());
+        }
         // mount_rootfs also keeps only the first occurrence. Compact the
         // request here so repeated empty layers cannot exhaust its bound.
         let mut seen = std::collections::HashSet::new();
@@ -320,8 +345,17 @@ fn job(client: OwnedFd, control: OwnedFd, paths: &Paths) -> io::Result<()> {
         send(control.as_raw_fd(), &request)?;
         let grant = sys::recv_fd(control.as_raw_fd())?;
         match grant {
+            sys::Received::Message(ref message) if message.starts_with("peer ") => {
+                let pid: libc::pid_t = message["peer ".len()..].parse().map_err(|_| io::Error::other("invalid task IO grant"))?;
+                super::super::peerio::serve(&mut conn, &spec, &[(spec.id, pid)])?;
+                Ok(Vec::new())
+            }
             sys::Received::Message(ref message) if message == "upper" => {
                 super::layer_job(&mut conn, &spec, paths)?;
+                Ok(Vec::new())
+            }
+            sys::Received::Message(ref message) if message == "import" || message == "import-in-use" => {
+                super::upper_job(&mut conn, &spec, paths, message == "import-in-use")?;
                 Ok(Vec::new())
             }
             sys::Received::Message(ref message) if message == "stopped" => {
@@ -346,7 +380,7 @@ fn job(client: OwnedFd, control: OwnedFd, paths: &Paths) -> io::Result<()> {
     let reply = match result {
         Ok(reply) if reply.len() <= MAX_REPLY => reply,
         Ok(_) => error_reply("copy metadata exceeds the reply limit"),
-        Err(error) => error_reply(&error.to_string()),
+        Err(error) => error_reply(&asagiri_proto::fmt_err_chain(&error)),
     };
     let mut packet = Vec::with_capacity(reply.len() + 1);
     packet.push(b'F');

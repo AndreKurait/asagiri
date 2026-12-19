@@ -2,15 +2,16 @@
 # Asagiri's Linux packages from the GNU host engine and static guest init:
 #   packaging/linux/build.sh <bindir> <outdir> [arch] [cli-dir] [window]
 #     bindir   holds the GNU asagiri, static asagiri-init and SOURCE_COMMIT,
-#              produced by scripts/ci/build-linux-native.sh
+#              produced by scripts/ci/build-linux-native.sh, and optionally an
+#              asagiri-forge binary (else /usr/bin/asagiri-forge links to asagiri)
 #     outdir   gets the packages
 #     arch     x86_64 (default) or aarch64
 #     cli-dir  docker, docker-compose, docker-buildx from fetch-cli.sh; with it
 #              the full `asagiri` package is built too, else only `asagiri-lite`
 #     window   asagiri built with --features window for this arch (glibc, GTK 3,
 #              WebKitGTK 4.1); with it the full package gets the window as
-#              /usr/lib/asagiri/asagiri-window, its launcher and icons, and depends
-#              on GTK and WebKitGTK. Without it, `asagiri ui` says there's none.
+#              /usr/lib/asagiri/asagiri-window, its launcher and icons, and recommends
+#              GTK and WebKitGTK. Without it, `asagiri ui` says there's none.
 # Packages:
 #   asagiri-lite  the engine: asagiri, asagiri-init, the systemd unit        (~2 MB)
 #   asagiri       the same plus the docker CLI, Compose and buildx      (~60 MB)
@@ -48,6 +49,17 @@ if [ -n "$window" ]; then
   [ -x "$window" ] || { echo "no $window" >&2; exit 1; }
   window=$(cd "$(dirname "$window")" && pwd)/$(basename "$window")
 fi
+# The strongest glibc the window binary really needs: the highest non-weak
+# GLIBC_ version it references. Weak refs (pidfd_spawnp, pidfd_getpid at
+# 2.39) only warn on older systems, so they must not raise the floor.
+# Reading the build host's glibc instead did exactly that and broke Ubuntu
+# 22.04 (#252). Empty when objdump is missing or finds nothing; the caller
+# then falls back to the host's version.
+glibc_floor() { # binary -> e.g. 2.34
+  local v
+  v=$(command -v objdump >/dev/null 2>&1 && objdump -T "$1" 2>/dev/null | grep -v ' w ' | grep -o 'GLIBC_2\.[0-9]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
+  [ -n "$v" ] && printf '%s' "$v"
+}
 mkdir -p "$outdir"
 outdir=$(cd "$outdir" && pwd)
 work=$(mktemp -d)
@@ -58,6 +70,13 @@ python3 "$root/scripts/ci/verify-linux-native.py" "$bindir" --arch "$arch" --out
 stage_engine() { # root unitdir
   mkdir -p "$1/usr/bin" "$1/$2"
   install -m 755 "$bindir/asagiri" "$bindir/asagiri-init" "$1/usr/bin/"
+  if [ -x "$bindir/asagiri-forge" ]; then
+    install -m 755 "$bindir/asagiri-forge" "$1/usr/bin/"
+  else
+    # No asagiri-forge binary given: asagiri answers as asagiri-forge itself.
+    echo "no $bindir/asagiri-forge: linking asagiri-forge to asagiri" >&2
+    ln -sf asagiri "$1/usr/bin/asagiri-forge"
+  fi
   install -m 644 "$here/asagiri.service" "$1/$2/asagiri.service"
   # The password prompt for `asagiri host-access` (the window's setup checklist).
   install -D -m 644 "$here/dev.asagiri.host-access.policy" "$1/usr/share/polkit-1/actions/dev.asagiri.host-access.policy"
@@ -124,7 +143,7 @@ EOF
   fi
   local size libc_min=2.34; size=$(du -sk "$pkg/usr" | cut -f1)
   if [ "$full" = 1 ] && [ -n "$window" ]; then
-    libc_min=$(ldd --version | sed -n '1s/.* //p')
+    libc_min=$(printf '%s\n' "$libc_min" "$(glibc_floor "$window" || ldd --version | sed -n '1s/.* //p')" | sort -V | tail -1)
   fi
   if [ "$full" = 1 ]; then other=asagiri-lite; else other=asagiri; fi
   cat > "$pkg/DEBIAN/control" <<EOF
@@ -139,8 +158,12 @@ Homepage: https://andrekurait.github.io/asagiri
 Conflicts: $other
 Replaces: $other
 $([ "$full" = 1 ] || echo "Suggests: docker-cli | docker.io")
-Depends: libc6 (>= $libc_min), libgcc-s1, ca-certificates$([ "$full" = 1 ] && [ -n "$window" ] && echo ", libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0")
-$([ "$full" = 1 ] && [ -n "$window" ] && echo "Recommends: pkexec | policykit-1")
+Depends: libc6 (>= $libc_min), libgcc-s1, ca-certificates
+$(# apparmor: apparmor_parser, with which the engine loads its container
+  # profile on a host with AppArmor enabled (crates/asagiri/src/daemon/apparmor.rs).
+  # GTK 3 and WebKitGTK 4.1 sit in Recommends so desktop apt installs them by
+  # default while headless servers can pass --no-install-recommends.
+  r=apparmor; [ "$full" = 1 ] && [ -n "$window" ] && r="$r, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, pkexec | policykit-1"; echo "Recommends: $r")
 Description: Tiny, fast container runtime (Docker API)$([ "$full" = 1 ] || echo ", engine only")
  Asagiri runs containers on this machine's kernel and speaks the Docker API on
  /run/asagiri/docker.sock for users in the asagiri group. No VM, no daemon other
@@ -169,10 +192,14 @@ build_rpm() { # name full(0|1)
   mkdir -p "$top"/{SOURCES,BUILD,RPMS,SRPMS,SPECS}
   cp "$bindir/asagiri" "$bindir/asagiri-init" "$here/asagiri.service" "$here/dev.asagiri.host-access.policy" "$here/asagiri-nm.conf" "$root/LICENSE" "$root/NOTICE" "$top/SOURCES/"
   local with=()
+  if [ -x "$bindir/asagiri-forge" ]; then
+    cp "$bindir/asagiri-forge" "$top/SOURCES/asagiri-forge"
+    with+=(--define "with_forge 1")
+  fi
   if [ "$2" = 1 ]; then
     cp "$clidir/docker" "$top/SOURCES/docker"
     cp "$clidir/docker-compose" "$clidir/docker-buildx" "$here/docker-wrapper" "$top/SOURCES/"
-    with=(--define "with_cli 1")
+    with+=(--define "with_cli 1")
     if [ -n "$window" ]; then
       cp "$window" "$top/SOURCES/asagiri-window"
       cp "$root/contrib/linux/asagiri.desktop" "$root/brand/icon/asagiri-app-icon.svg" "$top/SOURCES/"

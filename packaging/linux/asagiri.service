@@ -6,7 +6,10 @@
 [Unit]
 Description=Asagiri container engine
 Documentation=https://andrekurait.github.io/asagiri
-After=network-online.target
+# After docker.service, when Docker is installed (ordering only: Asagiri starts
+# without it): at boot Docker's docker0 and networks are up first, and Asagiri
+# picks its subnets around them, rather than the two taking the same one.
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
@@ -16,8 +19,19 @@ Environment=ASAGIRI_SOCKET_GROUP=asagiri
 Environment=HOME=/var/lib/asagiri-daemon
 # The daemon creates the cgroups its containers run in.
 Delegate=yes
-# Container threads share this unit's budget; use per-container PID limits.
+# What containers inherit, as docker.service and containerd.service set it:
+# no process or core-size limit (systemd's defaults give a per-user process
+# limit and a soft core size of 0), and no task limit on the unit, whose
+# cgroup holds every container (container threads share this unit's budget;
+# use per-container PID limits). Open files need nothing here: each
+# container gets Docker's 1048576 of its own.
+LimitNPROC=infinity
+LimitCORE=infinity
 TasksMax=infinity
+# Not docker.service's KillMode=process: nothing of the engine outlives it
+# (containers stop with it). Nor its OOMScoreAdjust=-500: containers would
+# inherit it, where Docker gives a container 0. On a Kubernetes node,
+# asagiri.service.d/node.conf (`asagiri node enable`) sets KillMode=process.
 KillMode=mixed
 Restart=on-failure
 # Tools that ignore docker contexts (docker-py, Go's client.FromEnv,
@@ -26,7 +40,7 @@ Restart=on-failure
 # 0660 root:asagiri is what counts. Docker's docker.socket or dockerd replaces
 # a link when it starts, so Docker keeps the path whenever it runs, and the
 # link goes when Asagiri stops, if it is still Asagiri's.
-ExecStartPost=-/bin/sh -c '[ "$$(readlink /run/docker.sock)" = /run/asagiri/docker.sock ] || [ -e /run/docker.sock ] || [ -L /run/docker.sock ] || ln -s /run/asagiri/docker.sock /run/docker.sock'
+ExecStartPost=-/bin/sh -c '[ -e /etc/asagiri/no-docker-sock ] || [ "$$(readlink /run/docker.sock)" = /run/asagiri/docker.sock ] || [ -e /run/docker.sock ] || [ -L /run/docker.sock ] || ln -s /run/asagiri/docker.sock /run/docker.sock'
 ExecStopPost=-/bin/sh -c '[ "$$(readlink /run/docker.sock)" != /run/asagiri/docker.sock ] || rm -f /run/docker.sock'
 RuntimeDirectory=asagiri
 # 0755: members of asagiri reach the socket (itself 0660 root:asagiri) through it.

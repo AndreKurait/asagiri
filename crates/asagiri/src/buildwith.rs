@@ -86,14 +86,28 @@ fn read_json(path: &Path) -> io::Result<Value> {
     }
 }
 
+fn read_object(path: &Path) -> io::Result<Value> {
+    let v = read_json(path)?;
+    if v.is_object() {
+        Ok(v)
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a JSON object", path.display())))
+    }
+}
+
 /// Through a temporary file, so a crash never leaves half a file.
 fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{file}.asagiri-tmp-{}-{seq}", std::process::id()));
+    let res = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let tmp = path.with_extension("asagiri-tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(tmp, path)
+    res
 }
 
 fn write_json(path: &Path, v: &Value) -> io::Result<()> {
@@ -114,7 +128,7 @@ impl Places {
     }
 
     fn state(&self) -> Value {
-        read_json(&self.state).unwrap_or_else(|_| json!({}))
+        read_json(&self.state).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
     }
 
     /// What was chosen (or set for a machine with no other engine).
@@ -211,7 +225,7 @@ impl Places {
         }
         let mut s = self.state();
         if s["before"].is_null() {
-            let cfg = read_json(&self.config())?;
+            let cfg = read_object(&self.config())?;
             let current = match std::fs::read_to_string(self.current()) {
                 Ok(t) => Value::String(t),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
@@ -220,7 +234,7 @@ impl Places {
             s["before"] = json!({"alias": cfg["aliases"]["builder"], "aliases": cfg.get("aliases").is_some(), "current": current});
             write_json(&self.state, &s)?;
         }
-        let mut cfg = read_json(&self.config())?;
+        let mut cfg = read_object(&self.config())?;
         if !cfg["aliases"].is_object() {
             cfg["aliases"] = json!({});
         }
@@ -243,7 +257,7 @@ impl Places {
         if before.is_null() {
             return Ok(());
         }
-        let mut cfg = read_json(&self.config())?;
+        let mut cfg = read_object(&self.config())?;
         if cfg["aliases"]["builder"] == "buildx" {
             match &before["alias"] {
                 Value::Null => {
@@ -404,7 +418,7 @@ pub fn other_engine() -> Option<&'static str> {
 #[cfg(windows)]
 pub fn other_engine() -> Option<&'static str> {
     let under = |var: &str, rel: &str| std::env::var_os(var).is_some_and(|d| Path::new(&d).join(rel).is_file());
-    if under("ProgramFiles", r"Docker\Docker\Docker Desktop.exe") {
+    if crate::dockerctx::docker_desktop_installed() {
         Some("Docker Desktop")
     } else if under("ProgramFiles", r"Rancher Desktop\Rancher Desktop.exe") || under("LOCALAPPDATA", r"Programs\Rancher Desktop\Rancher Desktop.exe") {
         Some("Rancher Desktop")
@@ -443,13 +457,27 @@ pub fn ask() -> Option<&'static str> {
     places().ok().filter(|p| p.ask(other)).and(other)
 }
 
-/// `asagiri build-with [docker|asagiri]`: says which, or switches.
-#[cfg(unix)]
+const USAGE: &str = "usage: asagiri build-with [docker|asagiri|status]";
+
+/// `asagiri build-with [docker|asagiri|status]`: says which, or switches.
+#[cfg(any(unix, windows))]
 pub fn cli(args: &[String]) -> io::Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if args.len() > 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
+    }
+    let choice = match args.first().map(String::as_str) {
+        None | Some("status") => None,
+        Some(a) => Some(With::parse(a).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))?),
+    };
     let p = places()?;
     let other = other_engine();
-    if let Some(a) = args.first() {
-        let with = With::parse(a).ok_or_else(|| io::Error::other("usage: asagiri build-with [docker|asagiri]"))?;
+    if let Some(with) = choice {
         p.choose(with)?;
         if with == With::Asagiri {
             crate::builds::ensure_builder();
@@ -663,5 +691,38 @@ mod tests {
         p.apply(None).unwrap();
         p.uninstall().unwrap();
         assert_eq!(read_json(&p.instance("asagiri")).unwrap(), foreign);
+    }
+
+    #[test]
+    fn rejects_non_object_configs_without_panicking_and_preserves_prefix_builders() {
+        let d = scratch("non-obj");
+        let p = places(&d);
+        builder(&p);
+        std::fs::create_dir_all(&p.docker).unwrap();
+        for bad in ["[1, 2]", "\"str\"", "true", "null"] {
+            std::fs::write(p.config(), bad).unwrap();
+            assert_eq!(p.choose(With::Asagiri).unwrap_err().kind(), io::ErrorKind::InvalidData, "{bad}");
+            assert_eq!(std::fs::read_to_string(p.config()).unwrap(), bad);
+        }
+        std::fs::remove_file(p.config()).unwrap();
+
+        // Corrupt non-object build.json recovers as `{}` without panicking.
+        std::fs::create_dir_all(p.state.parent().unwrap()).unwrap();
+        std::fs::write(&p.state, "[1, 2]").unwrap();
+        p.choose(With::Asagiri).unwrap();
+        assert!(p.taken());
+        p.choose(With::Docker).unwrap();
+        assert!(!p.taken());
+
+        // Foreign builders whose node names share prefix `asagiri-build` (`asagiri-builder0`, `asagiri-build-dev0`) stay untouched.
+        for node_name in ["asagiri-builder0", "asagiri-build-dev0", "asagiri-build"] {
+            let foreign = json!({"Name": "asagiri", "Driver": "docker-container", "Nodes": [{"Name": node_name, "Endpoint": "desktop-linux"}]});
+            write_json(&p.instance("asagiri"), &foreign).unwrap();
+            p.choose(With::Docker).unwrap();
+            assert_eq!(read_json(&p.instance("asagiri")).unwrap(), foreign, "{node_name}");
+            p.uninstall().unwrap();
+            assert!(p.instance("asagiri").is_file(), "{node_name}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

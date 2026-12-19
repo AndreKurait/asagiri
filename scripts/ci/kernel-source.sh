@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the complete corresponding source archive for the guest kernel.
+# Builds the complete corresponding source archive for the guest kernel and
+# bundled GPL/LGPL guest filesystem tools (e2fsprogs and util-linux).
 set -eu
 out=${1:?"usage: scripts/ci/kernel-source.sh <output.tar.xz>"}
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -10,10 +11,49 @@ case $out in
 esac
 kver=$(sed -n 's/^KVER="${KVER:-\([^}]*\)}"/\1/p' guest/kernel/build.sh)
 [ -n "$kver" ] || { echo "could not read KVER from guest/kernel/build.sh" >&2; exit 1; }
+# The kernel tarball's SHA-256, pinned beside KVER in guest/kernel/build.sh.
+ksha=$(sed -n 's/^KSHA256="${KSHA256:-\([0-9a-f]\{64\}\)}"/\1/p' guest/kernel/build.sh)
+[ -n "$ksha" ] || { echo "could not read KSHA256 from guest/kernel/build.sh" >&2; exit 1; }
+
+pin_ver() {
+  sed -n "s/^pub const $1: (&str, &str) = (\"\([^\"]*\)\", \"\([0-9a-f]\{64\}\)\");$/\1/p" crates/asagiri/src/cli_pins.rs
+}
+pin_sha() {
+  sed -n "s/^pub const $1: (&str, &str) = (\"\([^\"]*\)\", \"\([0-9a-f]\{64\}\)\");$/\2/p" crates/asagiri/src/cli_pins.rs
+}
+check_sha256() {
+  file=$1 want=$2
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$file" | awk '{print $1}')
+  else
+    got=$(shasum -a 256 "$file" | awk '{print $1}')
+  fi
+  [ "$got" = "$want" ] || { echo "$file: SHA-256 $got, expected $want" >&2; exit 1; }
+}
+
+ever=$(pin_ver E2FSPROGS_SOURCE)
+esha=$(pin_sha E2FSPROGS_SOURCE)
+uver=$(pin_ver UTIL_LINUX_SOURCE)
+usha=$(pin_sha UTIL_LINUX_SOURCE)
+[ -n "$ever" ] && [ -n "$esha" ] || { echo "could not read E2FSPROGS_SOURCE from cli_pins.rs" >&2; exit 1; }
+[ -n "$uver" ] && [ -n "$usha" ] || { echo "could not read UTIL_LINUX_SOURCE from cli_pins.rs" >&2; exit 1; }
+umaj=${uver%.*}
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 3 "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$kver.tar.xz" -o "$tmp/linux.tar.xz"
+check_sha256 "$tmp/linux.tar.xz" "$ksha"
 tar -xJf "$tmp/linux.tar.xz" -C "$tmp"
+rm -f "$tmp/linux.tar.xz"
+
+e2fs_tar="e2fsprogs-$ever.tar.xz"
+curl -fsSL --retry 3 "https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$ever/$e2fs_tar" -o "$tmp/$e2fs_tar"
+check_sha256 "$tmp/$e2fs_tar" "$esha"
+
+util_tar="util-linux-$uver.tar.xz"
+curl -fsSL --retry 3 "https://mirrors.edge.kernel.org/pub/linux/utils/util-linux/v$umaj/$util_tar" -o "$tmp/$util_tar"
+check_sha256 "$tmp/$util_tar" "$usha"
+
 cd "$tmp/linux-$kver"
 for patch in "$root"/guest/kernel/patches/*.patch; do
   patch -p1 -s < "$patch"
@@ -22,9 +62,12 @@ mkdir asagiri
 cp "$root/guest/kernel/build.sh" "$root/guest/kernel/asagiri.config" "$root/guest/kernel/asagiri-x86_64.config" asagiri/
 cp -R "$root/guest/kernel/patches" asagiri/
 printf '%s\n' \
-  "Asagiri guest kernel corresponding source" \
-  "Upstream: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$kver.tar.xz" \
-  "All patches in asagiri/patches have already been applied to this tree." \
-  "Build with asagiri/build.sh as described in the Asagiri repository." > asagiri/SOURCE
+  "Asagiri guest kernel and initramfs filesystem tools corresponding source" \
+  "Kernel upstream: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$kver.tar.xz" \
+  "e2fsprogs upstream: https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$ever/$e2fs_tar" \
+  "util-linux upstream: https://mirrors.edge.kernel.org/pub/linux/utils/util-linux/v$umaj/$util_tar" \
+  "Alpine v3.24 package recipes: https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable/main" \
+  "All patches in asagiri/patches have already been applied to this kernel tree." \
+  "Build the kernel with asagiri/build.sh as described in the Asagiri repository." > asagiri/SOURCE
 mkdir -p "$(dirname "$out")"
-XZ_OPT=${XZ_OPT:--T0} tar -cJf "$out" -C "$tmp" "linux-$kver"
+XZ_OPT=${XZ_OPT:--T0} tar -cJf "$out" -C "$tmp" "linux-$kver" "$e2fs_tar" "$util_tar"
