@@ -106,7 +106,8 @@ check(plOff?.getAttribute("aria-pressed") === "true" && plOn?.getAttribute("aria
 check(plOff?.closest(".seg.sqrail")?.dataset.on === "false", "Plugins toggle should render as square sliding rail in Off state");
 const plRow = plOff?.closest(".pref");
 check(plRow?.textContent.includes("Closed beta") && plRow?.textContent.includes("closed beta testing"), "Plugins setting missing closed beta notice");
-check(!!plRow?.querySelector('button.link[data-open-site*="github.com/AndreKurait/asagiri/issues/new"]'), "Plugins setting missing report a problem link");
+// The window opens only the exact feedback address (weburl.rs EXACT): a ?title= on it would be refused.
+check(plRow?.querySelector("button.link[data-open-site]")?.dataset.openSite === "https://github.com/AndreKurait/asagiri/issues/new", "Plugins setting's report a problem link must be the exact feedback address");
 
 // Enable Plugins from Settings -> Appearance and verify setpref + Settings tab appears.
 plOn?.click();

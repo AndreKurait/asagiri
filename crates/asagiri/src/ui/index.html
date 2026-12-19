@@ -5959,7 +5959,7 @@ function renderSettings() {
       ${offOn("data-stopquit", stopOnQuit, tr("Stop the engine when Asagiri quits"))}</div>` : ""}
     ${ui.shellPath && ui.shellPath.supported !== false ? `<div class="pref"><span class="t">${tr("Command-line tools in shell")}</span><span class="d">${tr("Add {bin} to {zshrc} and {zprofile} so {docker}, {kubectl} and {asagiri} work in new terminals.", { bin: '<span class="mono">~/.asagiri/bin</span>', zshrc: '<span class="mono">.zshrc</span>', zprofile: '<span class="mono">.zprofile</span>', docker: '<span class="mono">docker</span>', kubectl: '<span class="mono">kubectl</span>', asagiri: '<span class="mono">asagiri</span>' })}</span>
       ${offOn("data-shellpath", !!ui.shellPath.enabled, tr("Command-line tools in shell"), { disabled: !!ui.shellPathBusy })}</div>` : ""}
-    <div class="pref"><span class="t">${tr("Plugins")}<span class="tag beta">${tr("Closed beta")}</span></span><span class="d">${tr("Plugins are in closed beta testing. Turn this on to show Plugins in Settings and use installed plugins. If anything breaks, please report it.")} <button class="link" data-open-site="${FEEDBACK_URL}?title=${encodeURIComponent("Plugins: ")}">${tr("Report a problem")}</button></span>
+    <div class="pref"><span class="t">${tr("Plugins")}<span class="tag beta">${tr("Closed beta")}</span></span><span class="d">${tr("Plugins are in closed beta testing. Turn this on to show Plugins in Settings and use installed plugins. If anything breaks, please report it.")} <button class="link" data-open-site="${FEEDBACK_URL}">${tr("Report a problem")}</button></span>
       ${offOn("data-plugins-enabled", pluginsEnabled, tr("Plugins"))}</div>
   </div>`;
   };
@@ -8105,7 +8105,7 @@ function usbSubtitle() {
 /* While USB is in beta: what works, and where to say how it went. Closed, it stays closed. */
 const usbBanner = () => prefs.usbBetaClosed ? "" : `<div class="usb-beta" role="note"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.usb}"/></svg>
   <span><b>${tr("USB passthrough is in beta.")}</b> ${tr("It works with serial adapters, Zigbee sticks, mice and keyboards; webcams and audio aren't supported yet.")}
-  <button class="link" data-open-site="${FEEDBACK_URL}?title=${encodeURIComponent("USB: ")}">${tr("Tell us how it goes")}</button></span>
+  <button class="link" data-open-site="${FEEDBACK_URL}">${tr("Tell us how it goes")}</button></span>
   <button class="x" data-usbbeta title="${tr("Close")}" aria-label="${tr("Close")}">×</button></div>`;
 function renderUsb() {
   renderUsbBody(usbBanner());
