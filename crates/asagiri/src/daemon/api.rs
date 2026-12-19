@@ -5956,18 +5956,6 @@ mod tests {
             ),
             (
                 "ordinary",
-                json!({"Name": "", "MaximumRetryCount": 2}),
-                400,
-                retry_only,
-            ),
-            (
-                "ordinary",
-                json!({"Name": "", "MaximumRetryCount": -1}),
-                400,
-                negative,
-            ),
-            (
-                "ordinary",
                 json!({"Name": "on-failure", "MaximumRetryCount": -1}),
                 400,
                 negative,
@@ -5980,6 +5968,15 @@ mod tests {
                 "{policy}: {response}"
             );
             assert_eq!(stored(key), before, "{policy}");
+        }
+        // A policy with no name leaves the container's policy alone, whatever
+        // its retry count, as Docker does (ops.rs update; tests/restart-policy.py
+        // checks it against Docker 28.0.4). Upstream refuses these with 400.
+        for policy in [json!({"Name": "", "MaximumRetryCount": 2}), json!({"Name": "", "MaximumRetryCount": -1})] {
+            let before = stored("ordinary");
+            let response = update("ordinary", json!({"RestartPolicy": policy}));
+            assert!(response.starts_with("HTTP/1.1 200 "), "{policy}: {response}");
+            assert_eq!(stored("ordinary"), before, "{policy}");
         }
         let response = update("auto-remove", json!({"RestartPolicy": {"Name": "no"}}));
         assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -8883,16 +8880,21 @@ mod network_option_tests {
         assert!(matches!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": big}), Default::default()), Err(Error::BadRequest(_))));
         assert!(matches!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": u64::MAX}), Default::default()), Err(Error::BadRequest(_))));
         assert_eq!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": 50_000}), Default::default()).unwrap().cpu_period, 50_000);
-        assert_eq!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": 0}), Default::default()).unwrap().cpu_period, 100_000);
-        assert_eq!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": -1}), Default::default()).unwrap().cpu_period, 100_000);
+        // Asagiri keeps the period as given, for inspect: 0 (none) is the
+        // kernel's 100 ms in the guest (asagiri-init cgroup.rs).
+        assert_eq!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": 0}), Default::default()).unwrap().cpu_period, 0);
+        assert_eq!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": -1}), Default::default()).unwrap().cpu_period, 0);
         assert!(matches!(limits_from(&json!({"PidsLimit": big}), Default::default()), Err(Error::BadRequest(_))));
         assert!(matches!(limits_from(&json!({"PidsLimit": u64::MAX}), Default::default()), Err(Error::BadRequest(_))));
         let pids_set = limits_from(&json!({"PidsLimit": 256}), Default::default()).unwrap();
         assert_eq!(pids_set.pids_max, 256);
         assert_eq!(limits_from(&json!({"PidsLimit": 0}), Default::default()).unwrap().pids_max, 0);
         assert_eq!(limits_from(&json!({"PidsLimit": -1}), Default::default()).unwrap().pids_max, 0);
-        assert_eq!(limits_from(&json!({"PidsLimit": 0}), pids_set.clone()).unwrap().pids_max, 256);
-        assert_eq!(limits_from(&json!({"PidsLimit": -1}), pids_set).unwrap().pids_max, 256);
+        // In an update 0 and -1 lift the limit, as Docker's `--pids-limit -1`
+        // does (resource_updates_remove_limits_and_preserve_omitted_values).
+        assert_eq!(limits_from(&json!({"PidsLimit": 0}), pids_set.clone()).unwrap().pids_max, 0);
+        assert_eq!(limits_from(&json!({"PidsLimit": -1}), pids_set.clone()).unwrap().pids_max, 0);
+        assert_eq!(limits_from(&json!({}), pids_set).unwrap().pids_max, 256);
         assert!(matches!(restart_policy(&json!({"Name": "on-failure", "MaximumRetryCount": big}), false), Err(Error::BadRequest(_))));
         assert!(matches!(restart_policy(&json!({"Name": "on-failure", "MaximumRetryCount": u64::MAX}), false), Err(Error::BadRequest(_))));
         assert_eq!(restart_policy(&json!({"Name": "on-failure", "MaximumRetryCount": 5}), false).unwrap().max_retries, 5);
