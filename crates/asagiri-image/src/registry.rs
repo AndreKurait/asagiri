@@ -17,6 +17,10 @@ use crate::reference::Reference;
 use crate::RegistrySettings;
 use crate::store::{Image, Layer, Pin, RunConfig, Store, sha256_digest};
 
+mod same_origin;
+
+use same_origin::same_origin;
+
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
     application/vnd.docker.distribution.manifest.list.v2+json, \
     application/vnd.oci.image.manifest.v1+json, \
@@ -642,7 +646,7 @@ fn realm_is_secure(realm: &str, registry: &str) -> bool {
 /// registry's credentials).
 fn is_own_origin(final_url: &str, base: &str) -> bool {
     let (Some(f), Some(b)) = (origin_of(final_url), origin_of(base)) else { return false };
-    f == b || (!b.0 && f.0 && f.1 == b.1 && (f.2 == b.2 || (b.2 == 80 && f.2 == 443)))
+    same_origin(f.0, f.1.as_bytes(), f.2, b.0, b.1.as_bytes(), b.2)
 }
 
 /// The scheme (https or not), host and port a URL names, with the default
