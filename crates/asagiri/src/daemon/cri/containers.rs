@@ -874,9 +874,11 @@ fn unescape_mountinfo_path(raw: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
+        // An escape names one byte, so its first octal digit is at most 3.
         if bytes[i] == b'\\'
             && i + 3 < bytes.len()
-            && bytes[i + 1..i + 4].iter().all(|b| matches!(b, b'0'..=b'7'))
+            && matches!(bytes[i + 1], b'0'..=b'3')
+            && bytes[i + 2..i + 4].iter().all(|b| matches!(b, b'0'..=b'7'))
         {
             let v = ((bytes[i + 1] - b'0') << 6) | ((bytes[i + 2] - b'0') << 3) | (bytes[i + 3] - b'0');
             out.push(v);
@@ -907,6 +909,8 @@ fn ensure_mount_propagation_in_mountinfo(resolved_path: &str, mountinfo: &str, r
             continue;
         }
         let Some(sep) = fields.iter().position(|f| *f == "-") else { continue };
+        // The optional fields sit between the six fixed ones and the "-".
+        let Some(opts) = fields.get(6..sep) else { continue };
         let mp = unescape_mountinfo_path(fields[4]);
         let mp_norm = if mp.len() > 1 { mp.trim_end_matches('/') } else { mp.as_str() };
         let matches = mp_norm == "/"
@@ -914,7 +918,7 @@ fn ensure_mount_propagation_in_mountinfo(resolved_path: &str, mountinfo: &str, r
             || target.strip_prefix(mp_norm).is_some_and(|rest| rest.starts_with('/'));
         if matches && mp_norm.len() >= best_len {
             best_len = mp_norm.len();
-            best_opts = Some(fields[6..sep].to_vec());
+            best_opts = Some(opts.to_vec());
         }
     }
     let Some(opts) = best_opts else {
@@ -2487,6 +2491,14 @@ mod tests {
         // Private mount satisfies neither.
         assert!(ensure_mount_propagation_in_mountinfo("/mnt/priv/data", mi, false).is_err());
         assert!(ensure_mount_propagation_in_mountinfo("/mnt/priv/data", mi, true).is_err());
+
+        // A line whose "-" comes before the optional fields is skipped, not sliced.
+        assert!(ensure_mount_propagation_in_mountinfo("/x", "1 2 - 4 / 6 7", false).is_err());
+        assert!(ensure_mount_propagation_in_mountinfo("/x", "1 2 - 4 / 6 7\n20 1 8:1 / / rw shared:1 - ext4 /dev/sda1 rw", true).is_ok());
+        // Escapes decode to one byte; one above \377 is left as written.
+        assert_eq!(unescape_mountinfo_path("/a\\040b\\134"), "/a b\\");
+        assert_eq!(unescape_mountinfo_path("/a\\400"), "/a\\400");
+        assert_eq!(unescape_mountinfo_path("/a\\04"), "/a\\04");
 
         // Non-privileged Bidirectional mount is always refused in make().
         let image = asagiri_image::Image {
