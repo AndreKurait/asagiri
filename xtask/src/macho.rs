@@ -52,7 +52,9 @@ fn restamp_thin(bin: &mut [u8], bundle_id: &str) -> io::Result<()> {
     let mut at = header;
     for _ in 0..ncmds {
         let (cmd, size) = (read_u32(bin, at, false)?, read_u32(bin, at + 4, false)? as usize);
-        if size < 8 {
+        // An LC_UUID command holds its 8-byte header and the 16 UUID bytes:
+        // a smaller one would have the next command's bytes overwritten.
+        if size < 8 || (cmd == LC_UUID && size < 24) {
             return Err(bad("load command too small"));
         }
         if cmd == LC_UUID {
@@ -196,6 +198,15 @@ mod tests {
         let mut no_uuid = thin();
         no_uuid[32 + 16..32 + 20].copy_from_slice(&0x2u32.to_le_bytes()); // LC_UUID -> LC_SYMTAB
         assert!(restamp_uuid(&mut no_uuid, "x").is_err());
+    }
+
+    #[test]
+    fn an_lc_uuid_command_too_small_for_a_uuid_is_refused_and_nothing_changes() {
+        let mut short = thin();
+        short[32 + 16 + 4..32 + 16 + 8].copy_from_slice(&16u32.to_le_bytes()); // LC_UUID cmdsize 24 -> 16
+        let before = short.clone();
+        assert!(restamp_uuid(&mut short, "x").is_err());
+        assert_eq!(short, before);
     }
 
     /// The xtask binary itself is a real Mach-O on a Mac: restamping it keeps

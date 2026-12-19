@@ -354,7 +354,7 @@ fn tar_extract_file(tar: &[u8], wanted: &str) -> Option<Vec<u8>> {
         }
         let size = parse_tar_octal(&hdr[124..136])?;
         let padded = size.checked_add(511)? & !511;
-        let data = tar.get(pos..pos + size)?;
+        let data = tar.get(pos..pos.checked_add(size)?)?;
         pos = pos.checked_add(padded)?;
         let typeflag = hdr[156];
         if typeflag == b'x' {
@@ -369,10 +369,10 @@ fn tar_extract_file(tar: &[u8], wanted: &str) -> Option<Vec<u8>> {
         if typeflag == b'g' {
             continue;
         }
-        let raw_name = pax_path
-            .take()
-            .or_else(|| gnu_long_name.take())
-            .or_else(|| parse_ustar_name(hdr))?;
+        // A name that is not UTF-8 cannot be `wanted`: skip that member, not the search.
+        let Some(raw_name) = pax_path.take().or_else(|| gnu_long_name.take()).or_else(|| parse_ustar_name(hdr)) else {
+            continue;
+        };
         let clean = raw_name.trim_start_matches("./");
         if matches!(typeflag, 0 | b'0') && clean == wanted {
             return Some(data.to_vec());
@@ -385,13 +385,15 @@ fn parse_tar_octal(field: &[u8]) -> Option<usize> {
     if field.first().copied() == Some(0x80) {
         let mut n = 0usize;
         for &b in &field[1..] {
-            n = n.checked_shl(8)?.checked_add(usize::from(b))?;
+            // checked_shl only checks the shift count; checked_mul reports a value past usize.
+            n = n.checked_mul(256)?.checked_add(usize::from(b))?;
         }
         return Some(n);
     }
     let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
     let text = std::str::from_utf8(&field[..end]).ok()?.trim();
-    if text.is_empty() { Some(0) } else { usize::from_str_radix(text, 8).ok() }
+    // from_str_radix would take a leading '+', which tar's octal fields never carry.
+    if text.is_empty() { Some(0) } else if text.starts_with('+') { None } else { usize::from_str_radix(text, 8).ok() }
 }
 
 fn parse_ustar_name(hdr: &[u8]) -> Option<String> {
@@ -496,34 +498,14 @@ fn verify_ext4_template(path: &Path) -> io::Result<()> {
 }
 
 fn check_ext4_template_superblock(sb: &[u8; 1024], path: &Path) -> io::Result<()> {
-    let magic = u16::from_le_bytes([sb[0x38], sb[0x39]]);
-    if magic != 0xEF53 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: unexpected ext4 superblock magic 0x{magic:04x}", path.display()),
-        ));
-    }
-    let state = u16::from_le_bytes([sb[0x3a], sb[0x3b]]);
-    if state & 0x0002 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: ext4 template superblock has error state 0x{state:04x}", path.display()),
-        ));
-    }
-    let compat = u32::from_le_bytes([sb[0x5c], sb[0x5d], sb[0x5e], sb[0x5f]]);
-    if compat & 0x0200 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: ext4 template must not enable sparse_super2 (compat 0x{compat:08x})", path.display()),
-        ));
-    }
-    if compat & 0x0010 == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: ext4 template is missing resize_inode (compat 0x{compat:08x})", path.display()),
-        ));
-    }
-    Ok(())
+    let why = match ext4_template_flaw(sb) {
+        None => return Ok(()),
+        Some(Ext4Flaw::BadMagic(magic)) => format!("unexpected ext4 superblock magic 0x{magic:04x}"),
+        Some(Ext4Flaw::ErrorState(state)) => format!("ext4 template superblock has error state 0x{state:04x}"),
+        Some(Ext4Flaw::SparseSuper2(compat)) => format!("ext4 template must not enable sparse_super2 (compat 0x{compat:08x})"),
+        Some(Ext4Flaw::NoResizeInode(compat)) => format!("ext4 template is missing resize_inode (compat 0x{compat:08x})"),
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: {why}", path.display())))
 }
 
 const MACOS_MIN_VERSION: &str = "12.3";
@@ -977,7 +959,9 @@ fn msi(root: &Path, arch: WinArch) -> io::Result<()> {
 /// as download.docker.com served it), checked before anything is bundled.
 #[path = "../../crates/asagiri/src/cli_pins.rs"]
 mod cli_pins;
+mod ext4_template_flaw;
 mod macho;
+use ext4_template_flaw::{Ext4Flaw, ext4_template_flaw};
 use cli_pins::{WIN_ARM64_BUILDX, WIN_ARM64_COMPOSE, WIN_ARM64_DOCKER_SRC, WIN_BUILDX, WIN_COMPOSE, WIN_DOCKER_CLI};
 
 /// Downloads `url` into the cache once; returns the cached path.
@@ -1469,7 +1453,12 @@ fn json_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
                 }
                 (j > from).then_some(j)
             };
+            let int = j;
             j = digits(j).ok_or_else(|| bad(i))?;
+            // JSON's integer part is 0 or starts with 1-9: the feed's readers refuse 007.
+            if b[int] == b'0' && j > int + 1 {
+                return Err(bad(int));
+            }
             if b.get(j) == Some(&b'.') {
                 j = digits(j + 1).ok_or_else(|| bad(j))?;
             }
@@ -1505,6 +1494,15 @@ mod announce_tests {
         ] {
             assert!(announce_json(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_number_with_a_leading_zero_is_not_json() {
+        for bad in [r#"{"style": "wide", "blocks": [], "n": 007}"#, r#"{"style": "wide", "blocks": [-01]}"#] {
+            assert!(announce_json(bad).is_err(), "{bad}");
+        }
+        let good = r#"{"style": "wide", "blocks": [0, -0, 0.5, 10, 0e1, 100]}"#;
+        assert_eq!(announce_json(good).unwrap(), good);
     }
 }
 
@@ -1646,7 +1644,7 @@ impl Cpio {
             0, // gid
             nlink,
             0, // mtime: fixed, so builds are reproducible
-            data.len() as u32,
+            u32::try_from(data.len()).expect("a newc cpio member is under 4 GiB"),
             0, // devmajor
             0, // devminor
             rdev.0,
@@ -1775,10 +1773,58 @@ mod tests {
     }
 
     #[test]
+    fn tar_size_fields_that_overflow_or_carry_a_sign_are_refused() {
+        let mut big = [0u8; 12];
+        big[0] = 0x80;
+        big[1] = 0x01; // base-256 2^80: past usize
+        assert_eq!(parse_tar_octal(&big), None);
+        let mut fits = [0u8; 12];
+        fits[0] = 0x80;
+        fits[11] = 0x2a;
+        assert_eq!(parse_tar_octal(&fits), Some(42));
+        assert_eq!(parse_tar_octal(b"+0000000017\0"), None);
+        assert_eq!(parse_tar_octal(b"00000000017\0"), Some(15));
+    }
+
+    /// One ustar-less (v7) header: `name`, an octal `size`, a regular file.
+    fn tar_header(name: &[u8], size: usize) -> Vec<u8> {
+        let mut h = vec![0u8; 512];
+        h[..name.len()].copy_from_slice(name);
+        h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+        h[156] = b'0';
+        h
+    }
+
+    #[test]
+    fn tar_extraction_survives_a_huge_size_and_skips_an_unreadable_name() {
+        // A base-256 size of 2^64 - 512 after the first header: pos + size overflows.
+        let mut huge = tar_header(b"sbin/e2fsck", 0);
+        huge[124..136].fill(0);
+        huge[124] = 0x80;
+        huge[128..136].copy_from_slice(&(u64::MAX - 511).to_be_bytes());
+        huge.resize(2048, 0);
+        assert_eq!(tar_extract_file(&huge, "sbin/e2fsck"), None);
+
+        // A member whose name is not UTF-8, then the one wanted.
+        let mut tar = tar_header(&[0xff, 0xfe], 0);
+        tar.extend_from_slice(&tar_header(b"sbin/e2fsck", 3));
+        let mut data = b"abc".to_vec();
+        data.resize(512, 0);
+        tar.extend_from_slice(&data);
+        tar.resize(tar.len() + 1024, 0);
+        assert_eq!(tar_extract_file(&tar, "sbin/e2fsck").as_deref(), Some(&b"abc"[..]));
+    }
+
+    /// Which superblocks pass is proved for every input
+    /// (proofs/xtask-main-ext4-template-flaw.rs); this checks the wrapper's
+    /// mapping of each flaw to an InvalidData error naming the image.
+    #[test]
     fn ext4_template_superblock_validator_checks_magic_state_and_features() {
         let p = Path::new("data.img");
         let mut sb = [0u8; 1024];
-        assert!(check_ext4_template_superblock(&sb, p).is_err(), "bad magic rejected");
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: unexpected ext4 superblock magic 0x0000");
 
         sb[0x38..0x3a].copy_from_slice(&0xEF53u16.to_le_bytes());
         sb[0x3a..0x3c].copy_from_slice(&0x0001u16.to_le_bytes());
@@ -1787,16 +1833,22 @@ mod tests {
 
         // sparse_super2 (0x0200) must be rejected.
         sb[0x5c..0x60].copy_from_slice(&(0x0010u32 | 0x0200u32).to_le_bytes());
-        assert!(check_ext4_template_superblock(&sb, p).is_err());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template must not enable sparse_super2 (compat 0x00000210)");
 
         // Missing resize_inode (0x0010) must be rejected.
         sb[0x5c..0x60].copy_from_slice(&0u32.to_le_bytes());
-        assert!(check_ext4_template_superblock(&sb, p).is_err());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template is missing resize_inode (compat 0x00000000)");
 
         // Error state (0x0002) must be rejected.
         sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
         sb[0x3a..0x3c].copy_from_slice(&0x0003u16.to_le_bytes());
-        assert!(check_ext4_template_superblock(&sb, p).is_err());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template superblock has error state 0x0003");
     }
 
     #[test]
