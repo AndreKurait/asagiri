@@ -739,7 +739,7 @@ fn validate_target_with_near(
     }
     let creates_subdir = !same_path(&target, near);
     probe_write(near, creates_subdir).map_err(|e| format!("Asagiri can't write in {}: {e}", near.display()))?;
-    let needed = if copy { used_bytes + headroom(used_bytes) } else { headroom(0) };
+    let needed = if copy { used_bytes.saturating_add(headroom(used_bytes)) } else { headroom(0) };
     let free = free_bytes(near).map_err(|e| format!("{}: {e}", near.display()))?;
     if free < needed {
         return Err(format!("{} has {} free, and Asagiri's data needs {} there", near.display(), format_gb(free), format_gb(needed)));
@@ -2063,6 +2063,21 @@ mod tests {
         let r = validate_target(cur, r"D:\Asagiri", 5_000_000_000, true, |_| Ok("exFAT".into()), plenty, writable);
         assert!(r.is_err());
         let _ = (Checked { needed: 0, free: 0, replaces: false }, IGNORED, MOVING, format_gb(1_000_000_000));
+    }
+
+    #[test]
+    fn validate_target_needed_space_saturates_instead_of_wrapping() {
+        let r = validate_target_with_near(
+            Path::new(r"C:\Users\u\AppData\Local\Asagiri\wsl\asagiri"),
+            r"D:\asagiri-team-needed-space",
+            u64::MAX - 1,
+            true,
+            |_| Some(Path::new(r"D:\")),
+            |_| Ok("NTFS".into()),
+            |_| Ok(u64::MAX - 1),
+            |_, _| Ok(()),
+        );
+        assert!(r.unwrap_err().contains("free"));
     }
 
     #[test]
