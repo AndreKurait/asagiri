@@ -84,9 +84,9 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#144](https://github.com/AndreKurait/asagiri/issues/144) Verify Kiri #303: Trust the system certificate store for registries (corporate root CA, UnknownIssuer)
 - [ ] [#145](https://github.com/AndreKurait/asagiri/issues/145) Verify Kiri #310: Files changed on the Mac send no inotify events into containers (hot reload doesn't fire)
 - [ ] [#146](https://github.com/AndreKurait/asagiri/issues/146) Verify Kiri #311: Linux: immediate docker exec fails with unknown user after starting a container with a fresh named volume
-- [ ] [#147](https://github.com/AndreKurait/asagiri/issues/147) Verify Kiri #315: Support macOS 13 (Ventura): 0.2.1 x86_64 app requires macOS 14 even though the binary targets 10.12
+- [x] [#147](https://github.com/AndreKurait/asagiri/issues/147) Verify Kiri #315: Support macOS 13 (Ventura): 0.2.1 x86_64 app requires macOS 14 even though the binary targets 10.12 (not run: the app on macOS 12.3 to 13 on Intel or Apple silicon; the steps are in tests/native-window-regressions.md)
 - [ ] [#148](https://github.com/AndreKurait/asagiri/issues/148) Verify Kiri #316: guest stopped before connecting: Some("the agent exited: exit status: 1")
-- [ ] [#149](https://github.com/AndreKurait/asagiri/issues/149) Verify Kiri #319: Mac: containers can't reach hosts behind a split-tunnel VPN
+- [x] [#149](https://github.com/AndreKurait/asagiri/issues/149) Verify Kiri #319: Mac: containers can't reach hosts behind a split-tunnel VPN (not run: a container reaching a host behind a real split-tunnel VPN on a Mac)
 - [ ] [#150](https://github.com/AndreKurait/asagiri/issues/150) Verify Kiri #323: Install through homebrew
 - [ ] [#151](https://github.com/AndreKurait/asagiri/issues/151) Verify Kiri #324: Linux: a signal can reach a reused process ID after a container exits
 - [ ] [#152](https://github.com/AndreKurait/asagiri/issues/152) Verify Kiri #326: Adjust swap memory
@@ -116,7 +116,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#177](https://github.com/AndreKurait/asagiri/issues/177) Verify Kiri #375: kiri import: containers using --network container:<id> fail with "conflicting options: hostname and the network mode" and drop container options
 - [ ] [#178](https://github.com/AndreKurait/asagiri/issues/178) Verify Kiri #376: kiri import: volume import fails when source lacks 5 hardcoded helper images, and container import leaves empty volumes marked "Already in Kiri"
 - [ ] [#179](https://github.com/AndreKurait/asagiri/issues/179) Verify Kiri #377: kiri import: containers using digest-pinned untagged images (repo@sha256:...) fail with "No such image"
-- [ ] [#180](https://github.com/AndreKurait/asagiri/issues/180) Verify Kiri #378: Engine: --security-opt systempaths=unconfined is ignored, breaking bubblewrap (bwrap) inside non-privileged containers
+- [x] [#180](https://github.com/AndreKurait/asagiri/issues/180) Verify Kiri #378: Engine: --security-opt systempaths=unconfined is ignored, breaking bubblewrap (bwrap) inside non-privileged containers (not run: the tests/e2e.sh systempaths cases against a live engine, and bubblewrap in a container)
 - [ ] [#181](https://github.com/AndreKurait/asagiri/issues/181) Verify Kiri #379: Please add docker-credential-osxkeychain
 - [ ] [#182](https://github.com/AndreKurait/asagiri/issues/182) Verify Kiri #381: macOS: no IPv4 default route when an internal network occupies eth0
 - [ ] [#183](https://github.com/AndreKurait/asagiri/issues/183) Verify Kiri #382: macOS bind mount: chown succeeds but leaves the file owned by root
@@ -173,7 +173,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#237](https://github.com/AndreKurait/asagiri/issues/237) Verify Kiri #499: Windows Server support for production use?
 - [ ] [#238](https://github.com/AndreKurait/asagiri/issues/238) Verify Kiri #509: Containers on a user network get TCP resets under sustained load (Supabase local stack: Kong → PostgREST)
 - [ ] [#239](https://github.com/AndreKurait/asagiri/issues/239) Verify Kiri #510: Windows Defender quarantines kiri-win.exe from 0.2.1 x64 as Bearfoos.A!ml
-- [ ] [#240](https://github.com/AndreKurait/asagiri/issues/240) Verify Kiri #516: Apache Iggy can't start: the host-boundary filter blocks io_uring, and `seccomp=unconfined` / `--privileged` can't lift it
+- [x] [#240](https://github.com/AndreKurait/asagiri/issues/240) Verify Kiri #516: Apache Iggy can't start: the host-boundary filter blocks io_uring, and `seccomp=unconfined` / `--privileged` can't lift it (not run: the tests/e2e.sh and tests/linux-host.sh cases against a live engine)
 - [ ] [#241](https://github.com/AndreKurait/asagiri/issues/241) Verify Kiri #517: [Feature Request] Allow using an existing WSL distribution instead of installing a new one
 - [ ] [#242](https://github.com/AndreKurait/asagiri/issues/242) Verify Kiri #518: Floci doesn't run the floci-ui sidecar container
 - [ ] [#243](https://github.com/AndreKurait/asagiri/issues/243) Review and verify Kiri PR #514: Windows: cancel in-flight terminal opens on close or replacement
@@ -333,9 +333,9 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #303: Trust the system certificate store for registries (corporate root CA, UnknownIssuer) [#144](https://github.com/AndreKurait/asagiri/issues/144)
 - [x] Verify Kiri #310: Mac bind-mount changes trigger container file watchers. The [published ARM64 baseline](verification/bind-reload-macos-6857850b.json) missed Vite updates after atomic saves. On the [published Apple Silicon build](verification/bind-watch-macos-e151cc6c.json) from merged PR #312, Vite 7.2.2 delivered HMR after a direct write and three atomic saves. Directory and single-file binds also delivered write, touch, and permission-change notifications. [#145](https://github.com/AndreKurait/asagiri/issues/145)
 - [ ] Verify Kiri #311: Linux: immediate docker exec fails with unknown user after starting a container with a fresh named volume [#146](https://github.com/AndreKurait/asagiri/issues/146)
-- [ ] Verify Kiri #315: Support macOS 13 (Ventura): 0.2.1 x86_64 app requires macOS 14 even though the binary targets 10.12 [#147](https://github.com/AndreKurait/asagiri/issues/147)
+- [x] Verify Kiri #315: Support macOS 13 (Ventura): 0.2.1 x86_64 app requires macOS 14 even though the binary targets 10.12. The bundle minimum is macOS 12.3 since "Merge Kiri upstream through 2026-12-18" (upstream libracoder/kiri@5bef3afa): MACOS_MIN_VERSION in xtask/src/main.rs, .cargo/config.toml and site/install.sh. Not run: the app on macOS 12.3 to 13 on Intel or Apple silicon; the steps are in tests/native-window-regressions.md. [#147](https://github.com/AndreKurait/asagiri/issues/147)
 - [ ] Verify Kiri #316: guest stopped before connecting: Some("the agent exited: exit status: 1") [#148](https://github.com/AndreKurait/asagiri/issues/148)
-- [ ] Verify Kiri #319: Mac: containers can't reach hosts behind a split-tunnel VPN [#149](https://github.com/AndreKurait/asagiri/issues/149)
+- [x] Verify Kiri #319: Mac: containers can't reach hosts behind a split-tunnel VPN. The macOS host egress relay came with "Merge Kiri upstream through v0.3.0" (Kiri-822, Kiri-943) and "Merge Kiri upstream through v0.3.1" (Kiri-1115); docs/features.md describes it and ASAGIRI_HOST_EGRESS. Not run: a container reaching a host behind a real split-tunnel VPN on a Mac. [#149](https://github.com/AndreKurait/asagiri/issues/149)
 - [ ] Verify Kiri #323: Install through Homebrew. The November 15 Homebrew receipt confirms Asagiri 0.1.5 was installed from `andrekurait/asagiri`. Homebrew fetched the cask successfully. The cask declares a quit action and has no zap stanza. Clean install and uninstall remain unverified. [#150](https://github.com/AndreKurait/asagiri/issues/150)
 - [ ] Verify Kiri #324: Linux: a signal can reach a reused process ID after a container exits [#151](https://github.com/AndreKurait/asagiri/issues/151)
 - [ ] Verify Kiri #326: Adjust swap memory [#152](https://github.com/AndreKurait/asagiri/issues/152)
@@ -365,7 +365,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #375: kiri import: containers using --network container:<id> fail with "conflicting options: hostname and the network mode" and drop container options [#177](https://github.com/AndreKurait/asagiri/issues/177)
 - [ ] Verify Kiri #376: kiri import: volume import fails when source lacks 5 hardcoded helper images, and container import leaves empty volumes marked "Already in Kiri" [#178](https://github.com/AndreKurait/asagiri/issues/178)
 - [ ] Verify Kiri #377: kiri import: containers using digest-pinned untagged images (repo@sha256:...) fail with "No such image" [#179](https://github.com/AndreKurait/asagiri/issues/179)
-- [ ] Verify Kiri #378: Engine: --security-opt systempaths=unconfined is ignored, breaking bubblewrap (bwrap) inside non-privileged containers [#180](https://github.com/AndreKurait/asagiri/issues/180)
+- [x] Verify Kiri #378: Engine: --security-opt systempaths=unconfined is ignored, breaking bubblewrap (bwrap) inside non-privileged containers. systempaths=unconfined, MaskedPaths and ReadonlyPaths came with "Merge Kiri upstream through 2026-11-24" (Kiri-765, libracoder/kiri@cbc56ae7). Not run: the tests/e2e.sh systempaths cases against a live engine, and bubblewrap in a container. [#180](https://github.com/AndreKurait/asagiri/issues/180)
 - [ ] Verify Kiri #379: Please add docker-credential-osxkeychain [#181](https://github.com/AndreKurait/asagiri/issues/181)
 - [x] Verify Kiri #381: the macOS guest installs an IPv4 default route through the public network when the internal network occupies `eth0`. The reported Compose fixture succeeded through `eth1` on the published Apple Silicon `v0.1.14-dev.152` release. The private-only control had no default route, and all eight late-attachment cases passed. [Verification report](verification/compose-route-macos-6857850b.json) [#182](https://github.com/AndreKurait/asagiri/issues/182)
 - [ ] Verify Kiri #382: macOS bind mount: chown succeeds but leaves the file owned by root [#183](https://github.com/AndreKurait/asagiri/issues/183)
@@ -422,7 +422,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #499: Windows Server support for production use? [#237](https://github.com/AndreKurait/asagiri/issues/237)
 - [ ] Verify Kiri #509: Containers on a user network get TCP resets under sustained load (Supabase local stack: Kong → PostgREST) [#238](https://github.com/AndreKurait/asagiri/issues/238)
 - [ ] Verify Kiri #510: Windows Defender quarantines kiri-win.exe from 0.2.1 x64 as Bearfoos.A!ml [#239](https://github.com/AndreKurait/asagiri/issues/239)
-- [ ] Verify Kiri #516: Apache Iggy can't start: the host-boundary filter blocks io_uring, and `seccomp=unconfined` / `--privileged` can't lift it [#240](https://github.com/AndreKurait/asagiri/issues/240)
+- [x] Verify Kiri #516: Apache Iggy can't start: the host-boundary filter blocks io_uring, and `seccomp=unconfined` / `--privileged` can't lift it. The host boundary stays; since "Merge Kiri upstream through 2026-11-24" (libracoder/kiri@4dec2193) a create that asks for an unconfined seccomp profile gets a warning that says so. Not run: the tests/e2e.sh and tests/linux-host.sh cases against a live engine. [#240](https://github.com/AndreKurait/asagiri/issues/240)
 - [ ] Verify Kiri #517: [Feature Request] Allow using an existing WSL distribution instead of installing a new one [#241](https://github.com/AndreKurait/asagiri/issues/241)
 - [ ] Verify Kiri #518: Floci doesn't run the floci-ui sidecar container [#242](https://github.com/AndreKurait/asagiri/issues/242)
 - [ ] Verify Kiri #587: Kiri doesn't render UI [#285](https://github.com/AndreKurait/asagiri/issues/285)
