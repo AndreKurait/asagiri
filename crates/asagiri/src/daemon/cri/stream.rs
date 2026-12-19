@@ -660,8 +660,9 @@ fn ws_remote(ctx: &Arc<Ctx>, req: Req, mut r: io::BufReader<TcpStream>, w: TcpSt
     let gone_w = client_gone.clone();
     let pong = wire.clone();
     let reader = std::thread::Builder::new().name("asagiri-cri-ws".into()).spawn(move || {
+        let mut partial = ws::Partial::default();
         loop {
-            match ws::read_msg(&mut r) {
+            match ws::read_msg(&mut r, &mut partial) {
                 Ok(ws::Msg::Binary(m)) | Ok(ws::Msg::Text(m)) => {
                     let Some((ch, d)) = decode_ws_in(proto, &m) else { continue };
                     let ev = match ch {
@@ -1124,7 +1125,7 @@ fn fail_forward(out: &SpdyOut, err_id: Option<u32>, data_id: u32, msg: &str) {
 /// write as a message.
 fn ws_tunnel(r: io::BufReader<TcpStream>, w: TcpStream) -> (WsWriter, WsReader) {
     let w = Arc::new(Mutex::new(w));
-    (WsWriter(w.clone()), WsReader { r, buf: Vec::new(), at: 0, w })
+    (WsWriter(w.clone()), WsReader { r, partial: ws::Partial::default(), buf: Vec::new(), at: 0, w })
 }
 
 struct WsWriter(Arc<Mutex<TcpStream>>);
@@ -1141,6 +1142,7 @@ impl Write for WsWriter {
 
 struct WsReader {
     r: io::BufReader<TcpStream>,
+    partial: ws::Partial,
     buf: Vec<u8>,
     at: usize,
     w: Arc<Mutex<TcpStream>>,
@@ -1149,7 +1151,7 @@ struct WsReader {
 impl Read for WsReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         while self.at >= self.buf.len() {
-            match ws::read_msg(&mut self.r)? {
+            match ws::read_msg(&mut self.r, &mut self.partial)? {
                 ws::Msg::Binary(b) | ws::Msg::Text(b) => {
                     self.buf = b;
                     self.at = 0;
