@@ -27,6 +27,8 @@ mod hubrows;
 // The checks on a name the page sends, each proved for every input.
 mod hub_repo_ok;
 use hub_repo_ok::hub_repo_ok;
+mod on_registry_bytes;
+use on_registry_bytes::on_registry_bytes;
 
 /// How long an answer is used without asking Docker Hub again.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -169,7 +171,7 @@ fn order_tags(mut tags: Vec<String>) -> Vec<String> {
 /// A name with a registry host first (`ghcr.io/o/r`, `public.ecr.aws/o/r`),
 /// as the Mac's hub.rs tells them from Hub names.
 fn on_registry(name: &str) -> bool {
-    name.split_once('/').is_some_and(|(first, _)| first.contains('.') || first.contains(':') || first == "localhost")
+    on_registry_bytes(name.as_bytes())
 }
 
 /// A registry's tags, newest version first, as the distribution API lists
@@ -300,15 +302,6 @@ pub fn ask(kind: Kind, key: String, emit: fn(String)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_name_with_a_host_is_asked_of_that_registry() {
-        assert!(on_registry("ghcr.io/home-assistant/home-assistant"));
-        assert!(on_registry("public.ecr.aws/nginx/nginx"));
-        assert!(on_registry("localhost:5000/app"));
-        assert!(!on_registry("library/postgres"));
-        assert!(!on_registry("postgres"));
-    }
 
     #[test]
     fn curls_answer_is_split_after_any_continue() {
