@@ -28,8 +28,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod inspect_shown;
 mod option_kind;
 
+use inspect_shown::{Shown, inspect_shown};
 use option_kind::{OptionKind, option_kind};
 
 /// The profile containers get by default.
@@ -126,13 +128,12 @@ pub fn profile_for(security_opt: &[String], privileged: bool, host: &Host, loade
 /// profile named, else, once the container has started on a host that
 /// confines containers, the one it got; else empty.
 pub fn inspect_profile(security_opt: &[String], privileged: bool, started: bool, host: &Host) -> String {
-    match choice(security_opt) {
-        Ok(Choice::Named(n)) => n.to_owned(),
-        Ok(Choice::Unconfined) => "unconfined".to_owned(),
-        _ if started && host.confines() => {
-            if privileged { "unconfined" } else { DEFAULT_PROFILE }.to_owned()
-        }
-        _ => String::new(),
+    let (value, kind) = read_option(security_opt);
+    match inspect_shown(kind == OptionKind::Named, kind == OptionKind::Unconfined, privileged, started, host.confines()) {
+        Shown::Named => value.to_owned(),
+        Shown::Unconfined => "unconfined".to_owned(),
+        Shown::Default => DEFAULT_PROFILE.to_owned(),
+        Shown::Empty => String::new(),
     }
 }
 
