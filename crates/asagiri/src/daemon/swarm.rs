@@ -315,8 +315,9 @@ pub struct Swarm {
     path: PathBuf,
     state: Mutex<State>,
     /// Wakes the reconciler early (a service changed, a container exited).
-    kick: Mutex<bool>,
-    kicked: Condvar,
+    /// Its thread waits on a clone without holding the engine, so a dropped
+    /// engine is freed at once; dropping the swarm wakes it to end.
+    kick: Arc<(Mutex<bool>, Condvar)>,
     /// Tasks whose container is being made (an image pull can be slow):
     /// the reconciler leaves them alone until that is done.
     starting: Mutex<BTreeSet<String>>,
@@ -333,7 +334,7 @@ impl Swarm {
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
             Err(e) => return Err(e),
         };
-        Ok(Swarm { path, state: Mutex::new(state), kick: Mutex::new(false), kicked: Condvar::new(), starting: Mutex::default() })
+        Ok(Swarm { path, state: Mutex::new(state), kick: Arc::default(), starting: Mutex::default() })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -358,19 +359,31 @@ impl Swarm {
     }
 
     pub fn wake(&self) {
-        *self.kick.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        self.kicked.notify_all();
-    }
-
-    fn wait(&self, d: Duration) {
-        let g = self.kick.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut g, _) = self.kicked.wait_timeout_while(g, d, |k| !*k).unwrap_or_else(|e| e.into_inner());
-        *g = false;
+        let (kick, kicked) = &*self.kick;
+        *kick.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        kicked.notify_all();
     }
 
     pub fn active(&self) -> bool {
         self.lock().cluster.is_some()
     }
+}
+
+impl Drop for Swarm {
+    fn drop(&mut self) {
+        self.wake();
+    }
+}
+
+/// Waits until the reconciler is woken, or `d`.
+fn wait_kick(kick: &(Mutex<bool>, Condvar), d: Duration) {
+    let (kick, kicked) = kick;
+    let g = kick.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut g, _) = kicked.wait_timeout_while(g, d, |k| !*k).unwrap_or_else(|e| e.into_inner());
+    *g = false;
+}
+
+impl Swarm {
 
     /// Whether `network` was made as an overlay network.
     pub fn is_overlay(&self, network: &str) -> bool {
@@ -1679,6 +1692,7 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
 /// Starts the thread that keeps every service's tasks as its spec says.
 pub fn start(engine: &Arc<Engine>) {
     let me = Arc::downgrade(engine);
+    let kick = engine.swarm.kick.clone();
     let _ = std::thread::Builder::new().name("asagiri-swarm".into()).spawn(move || loop {
         let Some(engine) = me.upgrade() else { return };
         let (busy, wants) = {
@@ -1696,10 +1710,8 @@ pub fn start(engine: &Arc<Engine>) {
             }
         }
         let sw_wait = if busy { Duration::from_secs(1) } else { Duration::from_secs(30) };
-        let weak = Arc::downgrade(&engine);
         drop(engine);
-        let Some(engine) = weak.upgrade() else { return };
-        engine.swarm.wait(sw_wait);
+        wait_kick(&kick, sw_wait);
     });
 }
 
