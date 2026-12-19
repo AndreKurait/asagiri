@@ -17,6 +17,10 @@ use super::sys;
 // (proofs/init-relay-*.json).
 mod egress_dst_allowed;
 use egress_dst_allowed::egress_dst_allowed;
+mod redirected_from;
+use redirected_from::redirected_from;
+mod redirected_from6;
+use redirected_from6::redirected_from6;
 
 /// vsock port the agent accepts forwarded connections on.
 pub const PORT: u32 = 1025;
@@ -795,22 +799,6 @@ fn original_dst_port(fd: RawFd, host_addr: [u8; 4], relay_port: u16) -> Option<u
     }
 }
 
-/// Whether a host-bound connection's original destination is one the
-/// redirect rules send to the relay: the host's reserved address, or the
-/// VM's loopback on another port (published ports only, see
-/// `loopback_published_rule`; `relay_port` itself on 127.0.0.1 is
-/// indistinguishable from a direct, non-redirected connection).
-fn redirected_from(dst: [u8; 4], dst_port: u16, host_addr: [u8; 4], relay_port: u16) -> bool {
-    dst == host_addr || (dst == super::netlink::LOOPBACK && dst_port != relay_port)
-}
-
-/// The IPv6 counterpart of `redirected_from`: the VM's `::1` loopback on a
-/// published port (`loopback_published_rule6`), never `relay_port` itself or
-/// any other IPv6 address.
-fn redirected_from6(dst: [u8; 16], dst_port: u16, relay_port: u16) -> bool {
-    dst == super::netlink::LOOPBACK6 && dst_port != relay_port
-}
-
 fn dial_host(port: u32) -> io::Result<OwnedFd> {
     super::transport::dial(port)
 }
@@ -1471,37 +1459,6 @@ mod tests {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
-
-    /// The host relay takes connections redirected from the host's address
-    /// and from the VM's loopback (`127.0.0.1` and `::1`) on another port
-    /// (published ports), never direct connections to the relay's own port or
-    /// other addresses.
-    #[test]
-    fn the_host_relay_takes_the_host_address_and_loopback() {
-        let host = [198, 19, 248, 254];
-        let relay = 1026;
-        assert!(super::redirected_from(host, 8080, host, relay));
-        assert!(super::redirected_from(host, relay, host, relay));
-        assert!(super::redirected_from([127, 0, 0, 1], 5999, host, relay));
-        assert!(!super::redirected_from([127, 0, 0, 1], relay, host, relay), "direct loopback connection to the relay");
-        for other in [[192, 168, 64, 2], [172, 17, 0, 1], [127, 0, 0, 2], [0, 0, 0, 0]] {
-            assert!(!super::redirected_from(other, 5999, host, relay), "{other:?}");
-            assert!(!super::redirected_from(other, relay, host, relay), "{other:?}");
-        }
-        let lo6 = super::super::netlink::LOOPBACK6;
-        assert!(super::redirected_from6(lo6, 5999, relay));
-        assert!(!super::redirected_from6(lo6, relay, relay), "direct ::1 connection to the relay");
-        for other6 in [
-            [0; 16],
-            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
-            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1],
-            [0xfd, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1],
-            [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-        ] {
-            assert!(!super::redirected_from6(other6, 5999, relay), "{other6:?}");
-            assert!(!super::redirected_from6(other6, relay, relay), "{other6:?}");
-        }
-    }
 
     #[test]
     fn buildkit_relay_pins_a_socket_and_refuses_files_and_symlinks() {
