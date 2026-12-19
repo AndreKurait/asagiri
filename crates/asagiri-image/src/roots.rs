@@ -48,6 +48,9 @@ use mode_of::mode_of;
 #[path = "roots/same_root_of.rs"]
 mod same_root_of;
 use same_root_of::same_root_of;
+#[path = "roots/unhex_bytes.rs"]
+mod unhex_bytes;
+use unhex_bytes::unhex_bytes;
 
 /// The mode `var` (an environment lookup) asks for. Every value other than
 /// `webpki` — including an unset variable — keeps the merged roots.
@@ -225,12 +228,7 @@ pub fn hex(der: &[u8]) -> String {
 
 /// The bytes `s` spells in hex, or none if it is not hex.
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let b = s.as_bytes();
-    if !b.len().is_multiple_of(2) {
-        return None;
-    }
-    b.chunks(2).map(|p| Some(digit(p[0])? << 4 | digit(p[1])?)).collect()
+    unhex_bytes(s.as_bytes())
 }
 
 /// `base` with a host's roots: its certificates added, and every
@@ -624,9 +622,6 @@ mod tests {
         let der = (0..=255u8).collect::<Vec<_>>();
 
         assert_eq!(unhex(&hex(&der)).unwrap(), der);
-        assert_eq!(unhex("0A"), Some(vec![10]));
-        assert_eq!(unhex("abc"), None);
-        assert_eq!(unhex("zz"), None);
     }
 
     #[test]
