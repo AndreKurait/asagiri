@@ -8285,8 +8285,9 @@ mod tests {
         assert_eq!(command(Some(vec![]), None, &empty, &ic).ok(), Some((vec![], ic.clone())));
         assert_eq!(command(Some(s(&["/bin/echo"])), None, &empty, &ic).ok(), Some((s(&["/bin/echo"]), vec![])));
         assert_eq!(command(Some(s(&["/bin/echo"])), Some(s(&["hi"])), &empty, &ic).ok(), Some((s(&["/bin/echo"]), s(&["hi"]))));
-        assert!(matches!(command(None, None, &empty, &[]), Err(Error::BadRequest(m)) if m == "no command specified"));
-        assert!(matches!(command(None, Some(vec![]), &empty, &[]), Err(Error::BadRequest(m)) if m == "no command specified"));
+        // Asagiri's words for it, as everywhere else in this file.
+        assert!(matches!(command(None, None, &empty, &[]), Err(Error::BadRequest(m)) if m == "No command specified"));
+        assert!(matches!(command(None, Some(vec![]), &empty, &[]), Err(Error::BadRequest(m)) if m == "No command specified"));
     }
 
     // Kiri-461: the CLI sends `docker import - my/rootfs:1` as `repo=my/rootfs:1`.
