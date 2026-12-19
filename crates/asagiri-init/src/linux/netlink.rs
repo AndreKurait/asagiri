@@ -8,8 +8,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use super::sys;
 
 mod attr_next;
+mod bridge_mac;
 
 use attr_next::attr_next;
+use bridge_mac::bridge_mac;
 
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
@@ -458,12 +460,6 @@ fn new_bridge(name: &str, mac: [u8; 6]) -> Msg {
     m.raw(&ifinfo(0, 0, 0)).attr_str(IFLA_IFNAME, name).attr(IFLA_ADDRESS, &mac);
     m.nest(IFLA_LINKINFO).attr_str(IFLA_INFO_KIND, "bridge").end();
     m
-}
-
-/// `b` as a locally administered unicast MAC address.
-fn bridge_mac(mut b: [u8; 6]) -> [u8; 6] {
-    b[0] = (b[0] & 0xfc) | 0x02;
-    b
 }
 
 fn random_bytes() -> [u8; 6] {
@@ -3042,10 +3038,6 @@ mod tests {
         let a = attrs(&m.buf[32..]); // nlmsghdr, ifinfomsg
         assert_eq!(get(&a, IFLA_ADDRESS), &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff]);
         assert_eq!(get(&a, IFLA_IFNAME), b"asagiri0\0");
-        // Locally administered, never multicast.
-        for b in [[0u8; 6], [0x01; 6], [0xff; 6]] {
-            assert_eq!(bridge_mac(b)[0] & 0x03, 0x02);
-        }
     }
 
     #[test]
