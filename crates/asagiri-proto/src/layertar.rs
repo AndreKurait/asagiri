@@ -29,7 +29,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub const BLOCK: usize = 512;
+mod padding;
+pub use padding::{BLOCK, padding};
 
 /// What Go's `Writer.Close` writes after the last entry.
 pub const END: [u8; 2 * BLOCK] = [0; 2 * BLOCK];
@@ -86,11 +87,6 @@ impl Entry<'_> {
     pub fn whiteout(name: &[u8]) -> Entry<'_> {
         Entry { name, kind: Kind::File, link: b"", mode: 0, uid: 0, gid: 0, size: 0, mtime: 0, devmajor: 0, devminor: 0, records: &[] }
     }
-}
-
-/// Bytes of zeros after a body of `size` bytes, up to the next block.
-pub fn padding(size: u64) -> usize {
-    ((BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64) as usize
 }
 
 fn fits_octal(width: usize, x: i128) -> bool {
@@ -430,12 +426,5 @@ mod tests {
     fn directory_pax_header_names_drop_the_slash() {
         assert_eq!(pax_name(b"a/b/"), b"a/b/PaxHeaders.0");
         assert_eq!(pax_name(b"top"), b"PaxHeaders.0/top");
-    }
-
-    #[test]
-    fn padding_reaches_the_next_block() {
-        assert_eq!(padding(0), 0);
-        assert_eq!(padding(1), 511);
-        assert_eq!(padding(512), 0);
     }
 }
