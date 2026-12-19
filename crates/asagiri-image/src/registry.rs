@@ -103,15 +103,16 @@ impl Platform {
     /// `--platform`. A lone OS gets this machine's CPU and a lone
     /// architecture gets Linux, as containerd's `platforms.Parse` does.
     pub fn parse(s: &str) -> Option<Platform> {
+        // containerd's normalizeOS and normalizeArch lowercase every part:
+        // `Linux/AMD64` is linux/amd64.
+        let s = s.to_ascii_lowercase();
         let mut parts = s.split('/');
         let first = parts.next()?;
         let host;
-        let first_lower;
         let (os, arch) = match parts.next() {
             Some(arch) => (first, arch),
             None => {
-                first_lower = first.to_ascii_lowercase();
-                let lone_os = if first_lower == "macos" { "darwin" } else { first_lower.as_str() };
+                let lone_os = if first == "macos" { "darwin" } else { first };
                 if KNOWN_OS.contains(&lone_os) {
                     host = Platform::host_linux().architecture;
                     (lone_os, host.as_str())
@@ -2572,6 +2573,17 @@ mod tests {
         assert_eq!(Platform::parse("amd64"), Some(Platform { os: "linux".into(), architecture: "amd64".into(), variant: None }));
         assert_eq!(Platform::parse("aarch64"), Some(Platform { os: "linux".into(), architecture: "arm64".into(), variant: None }));
         assert_eq!(Platform::parse("linux/arm64/v8"), Some(Platform { os: "linux".into(), architecture: "arm64".into(), variant: Some("v8".into()) }));
+    }
+
+    /// `--platform Linux/AMD64` pulls linux/amd64, as containerd's
+    /// `platforms.Parse` lowercases each part; index entries are lowercase.
+    #[test]
+    fn platform_parts_are_read_in_any_case() {
+        let amd64 = Some(Platform { os: "linux".into(), architecture: "amd64".into(), variant: None });
+        assert_eq!(Platform::parse("Linux/AMD64"), amd64);
+        assert_eq!(Platform::parse("linux/X86_64"), amd64);
+        assert_eq!(Platform::parse("AMD64"), amd64);
+        assert_eq!(Platform::parse("LINUX/AARCH64/V8"), Some(Platform { os: "linux".into(), architecture: "arm64".into(), variant: Some("v8".into()) }));
     }
 
     /// docker-java serialises every field of its AuthConfig, the ones it
