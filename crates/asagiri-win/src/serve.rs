@@ -19,11 +19,13 @@ mod gave_up;
 mod header;
 mod is_trusted_token;
 mod is_trusted_wts_owner;
+mod resolve_engine_token;
 use containerd_api_setting::containerd_api_bytes;
 use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
 use header::header;
 use is_trusted_token::is_trusted_token;
 use is_trusted_wts_owner::is_trusted_wts_owner;
+use resolve_engine_token::{resolve_engine_token, ProcessInfo, TokenTrust};
 
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
 /// The same as in crates/asagiri/src/bridge.rs.
@@ -504,17 +506,6 @@ const MAX_PIDS: usize = 65536;
 enum Created {
     At(u64),
     Denied,
-    Gone,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ProcessInfo {
-    /// Opened and inspected: an optional trusted engine under Program Files
-    /// along with the process creation time when readable.
-    Known { engine: Option<&'static str>, created: Option<u64> },
-    /// Access denied: owner must be verified for this PID via SCM or WTS.
-    Denied,
-    /// Exited or a minimal kernel process with no executable path.
     Gone,
 }
 
@@ -1006,14 +997,6 @@ unsafe fn token_info(token: windows_sys::Win32::Foundation::HANDLE, class: i32) 
     ok.then_some(buf)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TokenTrust {
-    Trusted,
-    Untrusted,
-    Denied,
-    Gone,
-}
-
 /// Verifies `h`'s token owner/user SID and integrity level.
 ///
 /// # Safety
@@ -1064,19 +1047,6 @@ unsafe fn check_process_token(h: windows_sys::Win32::Foundation::HANDLE) -> Toke
         } else {
             TokenTrust::Untrusted
         }
-    }
-}
-
-/// Resolves the token check result for an opened Program Files engine process.
-/// When token access is denied, only a process verified as SYSTEM in Session 0
-/// matches; non-SYSTEM processes are treated as untrusted rather than routed to
-/// a filename-only fallback.
-fn resolve_engine_token(engine: &'static str, created: Option<u64>, trust: TokenTrust, is_system_session0: impl FnOnce() -> bool) -> ProcessInfo {
-    match trust {
-        TokenTrust::Trusted => ProcessInfo::Known { engine: Some(engine), created },
-        TokenTrust::Untrusted => ProcessInfo::Known { engine: None, created },
-        TokenTrust::Denied => ProcessInfo::Known { engine: is_system_session0().then_some(engine), created },
-        TokenTrust::Gone => ProcessInfo::Gone,
     }
 }
 
@@ -3880,34 +3850,12 @@ try {
     /// token access never match through WTS filename fallback.
     #[test]
     fn unreadable_user_process_and_denied_token_do_not_match() {
-        // This test's own user is not SYSTEM. The other SIDs and sessions:
-        // proofs/win-serve-is-trusted-wts-owner.rs.
+        // This test's own user is not SYSTEM. The other SIDs and sessions,
+        // and what a denied token resolves to: proofs/win-serve-is-trusted-
+        // wts-owner.rs and proofs/win-serve-resolve-engine-token.rs.
         let me = super::current_user_sid_cached().expect("current user SID");
         assert!(!super::is_trusted_wts_owner(me, 0));
         assert!(!super::is_wts_system_session0(std::process::id()));
-
-        // TokenTrust::Denied for a non-SYSTEM process is treated as untrusted
-        // rather than ProcessInfo::Denied (no routing to WTS fallback).
-        assert_eq!(
-            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Denied, || false),
-            super::ProcessInfo::Known { engine: None, created: Some(42) },
-        );
-        assert_eq!(
-            super::resolve_engine_token("dockerd.exe", Some(42), super::TokenTrust::Denied, || true),
-            super::ProcessInfo::Known { engine: Some("dockerd.exe"), created: Some(42) },
-        );
-        assert_eq!(
-            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Trusted, || unreachable!()),
-            super::ProcessInfo::Known { engine: Some("Docker Desktop.exe"), created: Some(42) },
-        );
-        assert_eq!(
-            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Untrusted, || unreachable!()),
-            super::ProcessInfo::Known { engine: None, created: Some(42) },
-        );
-        assert_eq!(
-            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Gone, || unreachable!()),
-            super::ProcessInfo::Gone,
-        );
 
         // NewEngines does not route a non-SYSTEM denied-token process to check_denied.
         let mut new = super::NewEngines::default();
