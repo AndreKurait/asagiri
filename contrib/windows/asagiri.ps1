@@ -440,7 +440,7 @@ if ($LASTEXITCODE -ne 0) { & $docker buildx create --name asagiri-build --driver
 # asagiri-win makes the `asagiri` one a copy of Asagiri's, and which builder plain
 # `docker build` uses beside Docker Desktop is asked in its window
 # (crates/asagiri/src/buildwith.rs).
-$desktop = Test-Path (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe")
+$desktop = (Test-Path (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe")) -or (Test-Path (Join-Path $env:LOCALAPPDATA "Programs\DockerDesktop\Docker Desktop.exe"))
 if ($Default -or -not $desktop) {
   & $docker context use asagiri | Out-Null
   Write-Host "Asagiri is docker's default engine: docker run --rm alpine echo hello"
