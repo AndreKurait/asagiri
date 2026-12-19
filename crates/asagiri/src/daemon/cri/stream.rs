@@ -24,8 +24,10 @@ use super::spdy::{self, Frame};
 use super::{containers, store, ws, NS};
 use crate::daemon::containerd::{tasks, Ctx};
 
+mod flags_problem;
 mod resize_dims;
 
+use flags_problem::{flags_problem, FlagProblem};
 use resize_dims::resize_dims;
 
 const MAX_TOKENS: usize = 1000;
@@ -117,13 +119,11 @@ fn url(ctx: &Ctx, kind: &str, req: Req) -> Result<String, Status> {
 }
 
 fn check_flags(stdin: bool, stdout: bool, stderr: bool, tty: bool) -> Result<(), Status> {
-    if !(stdin || stdout || stderr) {
-        return Err(Status::invalid_argument("one of stdin, stdout, or stderr must be set"));
+    match flags_problem(stdin, stdout, stderr, tty) {
+        Some(FlagProblem::NoStream) => Err(Status::invalid_argument("one of stdin, stdout, or stderr must be set")),
+        Some(FlagProblem::TtyAndStderr) => Err(Status::invalid_argument("tty and stderr cannot both be true")),
+        None => Ok(()),
     }
-    if tty && stderr {
-        return Err(Status::invalid_argument("tty and stderr cannot both be true"));
-    }
-    Ok(())
 }
 
 fn running_container(ctx: &Ctx, id: &str) -> Result<String, Status> {
