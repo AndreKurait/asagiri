@@ -13,7 +13,7 @@ use std::time::Duration;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use asagiri_image::{
-    Client, Platform, Reference, Store, agent_from_config, roots, tls_config, ureq_proxy_for_url,
+    Client, Platform, Reference, RegistrySettings, Store, agent_from_config, roots, tls_config, ureq_proxy_for_url,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, SanType,
@@ -61,7 +61,7 @@ fn minimal_gzip_tar() -> (Vec<u8>, String) {
 /// Spins up a TLS 1.3 / 1.2 server serving both an OCI token endpoint and an
 /// OCI v2 registry on `127.0.0.1:0` with SANs for `socks-registry.invalid`,
 /// `socks-auth.invalid`, `localhost`, and `127.0.0.1`.
-fn spawn_tls_oci_registry() -> (u16, CertificateDer<'static>) {
+fn spawn_tls_oci_registry() -> (u16, CertificateDer<'static>, String) {
     let ca_key = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -216,7 +216,7 @@ fn spawn_tls_oci_registry() -> (u16, CertificateDer<'static>) {
         }
     });
 
-    (port, ca_der)
+    (port, ca_der, ca.pem())
 }
 
 /// Spins up a mock RFC 1928 + RFC 1929 SOCKS5 server mapping virtual hostnames
@@ -375,6 +375,11 @@ fn spawn_mock_socks5_server(
 }
 
 static PROXY_CHOICE: Mutex<asagiri_image::ProxyChoice> = Mutex::new(None);
+static REGISTRY_SETTINGS: std::sync::OnceLock<RegistrySettings> = std::sync::OnceLock::new();
+
+fn test_registry_settings() -> (RegistrySettings, Vec<asagiri_image::Mirror>) {
+    (REGISTRY_SETTINGS.get().cloned().unwrap_or_default(), Vec::new())
+}
 
 fn test_proxy_source() -> asagiri_image::ProxyChoice {
     PROXY_CHOICE.lock().unwrap().clone()
@@ -382,11 +387,20 @@ fn test_proxy_source() -> asagiri_image::ProxyChoice {
 
 #[test]
 fn socks5_tunnels_tls_registry_with_auth_remote_dns_and_no_proxy_bypass() {
-    let (tls_port, ca_der) = spawn_tls_oci_registry();
+    let (tls_port, ca_der, ca_pem) = spawn_tls_oci_registry();
 
     let mut certs = roots::trusted().to_vec();
     certs.push(ca_der.clone());
     roots::set_host(roots::Host { certs: vec![ca_der], distrusted: Vec::new() });
+    // Pulls are verified by the platform, not by the merged roots above
+    // (owner commit 64abbba1), so the test registry's CA is given the way a
+    // user gives one: Asagiri's per-registry CA setting for both hosts.
+    let bundles = ["socks-registry.invalid", "socks-auth.invalid"]
+        .map(|h| (format!("{h}:{tls_port}"), ca_pem.clone()))
+        .into_iter()
+        .collect();
+    let _ = REGISTRY_SETTINGS.set(RegistrySettings::default().with_ca_certificates(&bundles).unwrap());
+    asagiri_image::set_registry_settings_source(test_registry_settings);
 
     let mut host_map = HashMap::new();
     host_map.insert("socks-registry.invalid".into(), format!("127.0.0.1:{tls_port}"));
