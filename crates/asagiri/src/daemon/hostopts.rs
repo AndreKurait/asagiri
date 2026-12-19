@@ -773,6 +773,16 @@ mod tests {
     /// What only containerd/CRI may set never survives a Docker create's
     /// strip; everything Docker itself sends does.
     #[test]
+    fn a_docker_creates_oom_score_adj_reaches_the_guest() {
+        let mut opts = from_host(&json!({"OomScoreAdj": -500}));
+        strip_cri_only(&mut opts);
+        assert!(guest_lines(&opts, false).unwrap().contains(&"oom_score_adj\t-500".to_owned()));
+        assert!(!guest_lines(&from_host(&json!({})), false).unwrap().iter().any(|l| l.starts_with("oom_score_adj")));
+        assert!(guest_lines(&from_host(&json!({"OomScoreAdj": 1001})), false).is_err());
+        assert!(resource_warnings(&json!({"OomScoreAdj": -500})).unwrap() == [OOM_SCORE_ADJ_IGNORED], "the warning exists for an update; a create drops it (api.rs validate_limits)");
+    }
+
+    #[test]
     fn docker_create_strips_cri_only_keys() {
         let host = json!({
             "CriLog": {"root": "/var/log/pods", "dev": 1, "ino": 2, "rel": "a/0.log"},
