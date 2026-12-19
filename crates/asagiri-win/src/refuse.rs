@@ -61,12 +61,13 @@ pub fn is_stop_request(request: &[u8]) -> bool {
     matches_post_endpoint(request, "/asagiri/stop")
 }
 
-/// Returns `Some(d)` only when `distro` is Asagiri's dedicated bundled distro
-/// (`asagiri_distro`, i.e. `"asagiri"`). Never returns a shared user distro such as
-/// Ubuntu so explicit Stop / Stop-on-quit never kills unrelated WSL shells.
-pub fn terminate_target<'a>(distro: Option<&'a str>, asagiri_distro: &str) -> Option<&'a str> {
-    distro.filter(|&d| d == asagiri_distro)
-}
+// Which distro `wsl --terminate` may stop: only Asagiri's own, proved for
+// every input in refuse/terminate.rs. Only engine.rs (Windows) calls it.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod terminate;
+
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use terminate::terminate_target;
 
 /// Action the Windows pipe server should take for an incoming connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,18 +407,6 @@ mod tests {
         assert!(marker.is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn terminate_target_only_allows_asagiri_distro() {
-        assert_eq!(terminate_target(Some("asagiri"), "asagiri"), Some("asagiri"));
-        assert_eq!(terminate_target(Some("Ubuntu"), "asagiri"), None);
-        assert_eq!(terminate_target(Some("Ubuntu-26.04"), "asagiri"), None);
-        assert_eq!(terminate_target(Some("Debian"), "asagiri"), None);
-        assert_eq!(terminate_target(Some("asagiri-linux"), "asagiri"), None);
-        assert_eq!(terminate_target(Some("Asagiri"), "asagiri"), None);
-        assert_eq!(terminate_target(Some(""), "asagiri"), None);
-        assert_eq!(terminate_target(None, "asagiri"), None);
     }
 
     #[test]
