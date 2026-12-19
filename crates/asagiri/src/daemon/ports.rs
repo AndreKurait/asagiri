@@ -2098,6 +2098,7 @@ mod relay_shutdown_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_live_relay_holds_one_descriptor_for_each_socket() {
+        let _serial = super::tests::CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut relay = Relay::new();
         let client = relay.client.as_mut().unwrap();
         client.write_all(b"x").unwrap();
@@ -4409,6 +4410,7 @@ mod tests {
     fn host_loopback_prefers_ipv4_and_falls_back_to_ipv6() {
         use std::io::{Read, Write};
         use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = v4.local_addr().unwrap().port();
         let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
@@ -4470,6 +4472,7 @@ mod tests {
     #[test]
     fn host_loopback_absent_service_returns_an_error() {
         use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = v4.local_addr().unwrap().port();
         let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
@@ -4558,6 +4561,7 @@ mod tests {
     fn a_published_port_is_not_held_by_a_child_started_while_it_was_published() {
         use std::io::Read;
         use std::os::fd::AsRawFd;
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cloexec = |fd: &std::os::fd::OwnedFd| {
             // SAFETY: F_GETFD on a descriptor we own.
             let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
@@ -4592,6 +4596,7 @@ mod tests {
     /// both loopbacks is reached on 127.0.0.1, as before (#258).
     #[test]
     fn host_docker_internal_reaches_a_server_on_either_loopback() {
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let v6 = std::net::TcpListener::bind("[::1]:0").unwrap();
         let port = v6.local_addr().unwrap().port();
         let dial = |port| super::connect_host_loopback(std::net::Ipv4Addr::LOCALHOST, port);
@@ -6409,6 +6414,12 @@ tcp4       0      0  *.53                   *.*                    LISTEN      1
     /// Binds a loopback TCP listener outside the OS ephemeral port range
     /// (`32768..65535`) so parallel tests allocating `:0` sockets cannot steal
     /// the port in the window between `drop(listener)` and immediate rebind.
+    /// Held by the tests that start a child while sockets are open, and by
+    /// those that close a loopback socket and expect its port gone at once.
+    /// On macOS a socket is not close-on-exec until F_SETFD after `socket()`,
+    /// and a child started in that gap keeps it (and its port) while it lives.
+    pub(super) static CHILD_SPAWN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn bind_non_ephemeral_test_port() -> (std::os::fd::OwnedFd, u16) {
         use std::sync::atomic::{AtomicU16, Ordering};
         static NEXT_PORT: AtomicU16 = AtomicU16::new(24100);
@@ -6429,6 +6440,7 @@ tcp4       0      0  *.53                   *.*                    LISTEN      1
         use std::os::fd::AsRawFd;
 
         let has_cloexec = |fd: std::os::fd::RawFd| unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 };
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         let tcp4 = super::bind_socket("127.0.0.1:0".parse().unwrap(), false).unwrap();
         assert!(has_cloexec(tcp4.as_raw_fd()), "TCPv4 listener must carry FD_CLOEXEC");
