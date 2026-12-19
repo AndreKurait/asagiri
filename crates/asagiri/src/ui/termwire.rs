@@ -14,6 +14,13 @@
 
 use serde_json::{Value, json};
 
+// The paths are spelled out: asagiri-win includes this file with #[path],
+// and its children are then looked for beside it, not in termwire/.
+#[path = "termwire/valid_id_bytes.rs"]
+mod valid_id_bytes;
+
+use valid_id_bytes::valid_id_bytes;
+
 /// A shell the terminal can start: `id` is what the page asks for, so a
 /// page can only start a shell from this list, never a program it names.
 #[derive(Clone)]
@@ -26,7 +33,7 @@ pub struct Shell {
 
 /// A session's name from the page: short, letters and digits only.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 16 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    valid_id_bytes(id.as_bytes())
 }
 
 /// Columns and rows from `{cols, rows}`, kept to what a terminal can be.
@@ -112,12 +119,6 @@ mod tests {
         }
         assert_eq!(b64(b"Asagiri"), "QXNhZ2lyaQ==");
         assert_eq!(unb64("not base64!"), None);
-    }
-
-    #[test]
-    fn a_page_cant_name_a_session_that_isnt_plain() {
-        assert!(valid_id("t12"));
-        assert!(!valid_id("") && !valid_id("../x") && !valid_id("a b") && !valid_id(&"a".repeat(17)));
     }
 
     #[test]
