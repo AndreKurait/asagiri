@@ -2051,7 +2051,7 @@ pub fn update(ctx: &Ctx, r: pb::UpdateContainerResourcesRequest) -> Result<(), S
     let (json, rec) = resources(Some(&lr))?;
     if let Some(eid) = tasks::engine_id(NS, &c.id, "") {
         let key = engine_key(&eid);
-        let base = ctx.engine.with(&key, |c| c.spec.limits).map_err(|e| Status::internal(format!("{e:?}")))?;
+        let base = ctx.engine.with(&key, |c| c.spec.limits.clone()).map_err(|e| Status::internal(format!("{e:?}")))?;
         let limits = crate::daemon::spec::update_limits(&json, base).map_err(|e| invalid(format!("resources refused: {e}")))?;
         ctx.engine.update(&key, limits, None).map_err(|e| Status::failed_precondition(format!("{e:?}")))?;
         #[cfg(target_os = "linux")]
@@ -2287,6 +2287,7 @@ mod tests {
             name: "x".into(),
             digest: String::new(),
             index_digest: None,
+            local_tag: false,
             config_digest: String::new(),
             layers: Vec::new(),
             size: 0,
@@ -2409,6 +2410,7 @@ mod tests {
             name: "x".into(),
             digest: String::new(),
             index_digest: None,
+            local_tag: false,
             config_digest: String::new(),
             layers: Vec::new(),
             size: 0,
@@ -2469,6 +2471,7 @@ mod tests {
             name: "test:latest".into(),
             digest: "sha256:00".into(),
             index_digest: None,
+            local_tag: false,
             config_digest: "sha256:11".into(),
             layers: Vec::new(),
             size: 0,
@@ -2521,6 +2524,7 @@ mod tests {
             name: "test:latest".into(),
             digest: "sha256:00".into(),
             index_digest: None,
+            local_tag: false,
             config_digest: "sha256:11".into(),
             layers: Vec::new(),
             size: 0,

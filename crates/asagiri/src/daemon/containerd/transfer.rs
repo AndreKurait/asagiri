@@ -132,7 +132,7 @@ fn platform(ps: &[asagiri_api_proto::containerd::types::Platform]) -> asagiri_im
     match ps.first() {
         Some(p) if !p.architecture.is_empty() => {
             let os = if p.os.is_empty() || p.os == "darwin" || p.os == "windows" { "linux".to_owned() } else { p.os.clone() };
-            asagiri_image::Platform { os, architecture: p.architecture.clone() }
+            asagiri_image::Platform { os, architecture: p.architecture.clone(), variant: (!p.variant.is_empty()).then(|| p.variant.clone()) }
         }
         _ => host,
     }

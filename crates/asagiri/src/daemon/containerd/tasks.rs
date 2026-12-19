@@ -1026,7 +1026,7 @@ fn update(ctx: &Ctx, ns: &str, r: UpdateTaskRequest) -> Result<(), Status> {
         return Err(Status::invalid_argument(format!("update: resources of type {:?} are not Linux resources", res.type_url)));
     }
     let json: serde_json::Value = serde_json::from_slice(&res.value).map_err(|e| Status::invalid_argument(format!("update: resources: {e}")))?;
-    let base = ctx.engine.with(&key, |c| c.spec.limits).map_err(engine_status)?;
+    let base = ctx.engine.with(&key, |c| c.spec.limits.clone()).map_err(engine_status)?;
     let limits = crate::daemon::spec::update_limits(&json, base).map_err(|e| Status::invalid_argument(format!("update refused: {e}")))?;
     ctx.engine.update(&key, limits, None).map_err(engine_status)
 }
@@ -1096,7 +1096,7 @@ fn metrics(ctx: &Ctx, ns: &str, filters: &[String]) -> Result<Vec<Metric>, Statu
     for (cid, id) in wanted {
         let key = format!("{}{id}", engine::OWNED_KEY);
         let Ok((_, _, s)) = ctx.engine.stats(&key) else { continue };
-        let limit = ctx.engine.with(&key, |c| c.spec.limits).ok();
+        let limit = ctx.engine.with(&key, |c| c.spec.limits.clone()).ok();
         let m = cg2::Metrics {
             pids: Some(cg2::PidsStat { current: s.pids as u64, limit: limit.map_or(0, |l| l.pids_max as u64) }),
             cpu: Some(cg2::CpuStat { usage_usec: s.cpu_usage_usec, user_usec: s.cpu_user_usec, system_usec: s.cpu_system_usec }),

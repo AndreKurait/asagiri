@@ -6432,7 +6432,7 @@ impl Engine {
             diff_ids.push(diff_id);
         }
         let vm = self.vm()?;
-        self.ensure_layers(&vm, digests.iter().zip(&diff_ids).map(|(d, w)| (d.as_str(), w.as_str(), None)), true)?;
+        self.ensure_layers(&vm, digests.iter().zip(&diff_ids).map(|(d, w)| (d.as_str(), w.as_str(), None)), true, &|| false)?;
         Ok(diff_ids)
     }
 
@@ -8140,7 +8140,7 @@ impl Engine {
         let vm = self.vm()?;
         let stream = vm.connect(asagiri_proto::COPY_PORT)?;
         let mut out = Vec::new();
-        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::PEER_OPEN, container, path, flags, &[pid.to_string()], &[]);
+        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::PEER_OPEN, container, path, flags, &[pid.to_string()], "", &[]);
         let mut f = std::fs::File::from(stream.fd.try_clone()?);
         std::io::Write::write_all(&mut f, &out)?;
         let frame = super::api::guest_frame(&mut f)?;
@@ -12354,6 +12354,7 @@ mod vm_recovery_tests {
             name: "test:local".into(),
             digest: "sha256:test".into(),
             index_digest: None,
+            local_tag: true,
             config_digest: "sha256:test".into(),
             layers: Vec::new(),
             size: 0,
@@ -12466,6 +12467,7 @@ mod vm_recovery_tests {
             name: "test:local".into(),
             digest: "sha256:test".into(),
             index_digest: None,
+            local_tag: true,
             config_digest: "sha256:test".into(),
             layers: Vec::new(),
             size: 0,

@@ -905,7 +905,8 @@ mod tests {
         let l_oom = lower(&s_oom, owner(), "x").unwrap();
         assert_eq!(l_oom.spec.limits.memory_max, 15_728_640);
         assert_eq!(l_oom.spec.limits.memory_swap, 15_728_640);
-        assert_eq!(l_oom.spec.limits.wire().swap_max, 0);
+        // Asagiri's wire carries Docker's memory+swap total; the guest writes swap.max = memory_swap - memory_max = 0.
+        assert_eq!(l_oom.spec.limits.wire().memory_swap, 15_728_640);
 
         // Invalid values and unknown unified keys are still refused.
         assert!(refused(|s| s["linux"]["resources"]["unified"] = json!({"memory.oom.group": "2"})).contains("memory.oom.group"));

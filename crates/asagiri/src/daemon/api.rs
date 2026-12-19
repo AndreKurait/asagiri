@@ -13757,7 +13757,7 @@ mod ps_port_filter_tests {
         opts.insert("type".into(), "none".into());
         opts.insert("o".into(), "bind".into());
         opts.insert("device".into(), "/usr/local/asagiri-test-vol".into());
-        engine.volume_ensure_with_distro("ulvol", Value::Null, opts, None).unwrap();
+        engine.volume_ensure_with_distro("ulvol", Value::Null, false, opts, None).unwrap();
 
         let guest = vec![
             "/mnt/mac/usr/local/asagiri-test-bind\t/bind\t".to_owned(),
