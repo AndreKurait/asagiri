@@ -54,6 +54,11 @@ use unhex_bytes::unhex_bytes;
 #[path = "roots/without_matching.rs"]
 mod without_matching;
 use without_matching::without_matching;
+#[cfg(any(windows, test))]
+#[path = "roots/disallowed_matching.rs"]
+mod disallowed_matching;
+#[cfg(any(windows, test))]
+use disallowed_matching::disallowed_matching;
 
 /// The mode `var` (an environment lookup) asks for. Every value other than
 /// `webpki` — including an unset variable — keeps the merged roots.
@@ -344,14 +349,9 @@ fn windows_root_disallowed(
     allowed_in_root: &[CertificateDer<'static>],
     bundled: &[CertificateDer<'static>],
 ) -> Vec<CertificateDer<'static>> {
-    disallowed_for_tls
-        .iter()
-        .filter(|d| {
-            !allowed_in_root.iter().any(|a| same_root(a, d))
-                && bundled.iter().any(|b| same_root(b, d))
-        })
-        .cloned()
-        .collect()
+    let mut out = Vec::new();
+    disallowed_matching(disallowed_for_tls, allowed_in_root, bundled, same_root, &mut out);
+    out.into_iter().cloned().collect()
 }
 
 /// The roots the administrator distrusted on macOS: "Never Trust" in the
