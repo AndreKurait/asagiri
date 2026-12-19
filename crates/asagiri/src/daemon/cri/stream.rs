@@ -24,6 +24,10 @@ use super::spdy::{self, Frame};
 use super::{containers, store, ws, NS};
 use crate::daemon::containerd::{tasks, Ctx};
 
+mod resize_dims;
+
+use resize_dims::resize_dims;
+
 const MAX_TOKENS: usize = 1000;
 const TOKEN_TTL: Duration = Duration::from_secs(60);
 /// Connections at once, and port-forward streams in one connection.
@@ -414,7 +418,7 @@ trait Wire: Send + Sync {
 
 fn parse_resize(b: &[u8]) -> Option<(u16, u16)> {
     let v: serde_json::Value = serde_json::from_slice(b).ok()?;
-    Some((v["Height"].as_u64()? as u16, v["Width"].as_u64()? as u16))
+    resize_dims(v["Height"].as_u64()?, v["Width"].as_u64()?)
 }
 
 fn success() -> serde_json::Value {
@@ -1311,6 +1315,14 @@ mod tests {
     fn resize_json() {
         assert_eq!(parse_resize(br#"{"Width":80,"Height":24}"#), Some((24, 80)));
         assert_eq!(parse_resize(b"x"), None);
+    }
+
+    #[test]
+    fn resize_beyond_u16_is_ignored() {
+        // 65560 used to be truncated to 24 rows.
+        assert_eq!(parse_resize(br#"{"Width":80,"Height":65560}"#), None);
+        assert_eq!(parse_resize(br#"{"Width":65536,"Height":24}"#), None);
+        assert_eq!(parse_resize(br#"{"Width":65535,"Height":65535}"#), Some((65535, 65535)));
     }
 
     #[test]
