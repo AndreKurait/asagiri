@@ -213,11 +213,6 @@ pub(crate) fn wsl_output(stdout: &[u8], stderr: &[u8]) -> String {
 /// as UTF-16LE, and anything else as UTF-8. UTF-16 with no ASCII and no BOM
 /// at all is the one thing this cannot tell from UTF-8. NULs and a leading
 /// BOM are dropped either way.
-/// Combines wsl.exe's stdout and stderr, decoding UTF-16LE when WSL speaks it.
-pub(crate) fn wsl_output(stdout: &[u8], stderr: &[u8]) -> String {
-    wsl_text(stdout) + &wsl_text(stderr)
-}
-
 fn wsl_text(bytes: &[u8]) -> String {
     let (bytes, bom) = bytes.strip_prefix(&[0xFF, 0xFE]).map_or((bytes, false), |rest| (rest, true));
     let text = if bom || looks_utf16(bytes) {
