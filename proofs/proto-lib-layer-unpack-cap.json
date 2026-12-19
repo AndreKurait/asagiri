@@ -49,6 +49,16 @@
       "name": "tar-zero-unbounded",
       "before": "        LayerFormat::Tar => {\n            if compressed > LAYER_UNPACK_MAX {",
       "after": "        LayerFormat::Tar => {\n            if compressed > LAYER_UNPACK_MAX || compressed == 0 {"
+    },
+    {
+      "name": "gzip-ceiling-one-short",
+      "before": "            let scaled = compressed.saturating_mul(2048);\n            if scaled < (1 << 30) {\n                1 << 30\n            } else if scaled > LAYER_UNPACK_MAX {\n                LAYER_UNPACK_MAX\n",
+      "after": "            let scaled = compressed.saturating_mul(2048);\n            if scaled < (1 << 30) {\n                1 << 30\n            } else if scaled > LAYER_UNPACK_MAX {\n                LAYER_UNPACK_MAX - 1\n"
+    },
+    {
+      "name": "zstd-floor-half-gib",
+      "before": "            let scaled = compressed.saturating_mul(32768);\n            if scaled < (1 << 30) {",
+      "after": "            let scaled = compressed.saturating_mul(32768);\n            if scaled < (1 << 29) {"
     }
   ],
   "retired_tests": []

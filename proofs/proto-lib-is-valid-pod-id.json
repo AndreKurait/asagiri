@@ -40,6 +40,16 @@
       "name": "drop-uppercase",
       "before": " | b'A'..=b'F' =>",
       "after": " =>"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "accept-128-bytes",
+      "before": "bytes.len() != 64",
+      "after": "bytes.len() != 64 && bytes.len() != 128"
     }
   ],
   "retired_tests": []
