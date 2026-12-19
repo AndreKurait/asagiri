@@ -4,6 +4,9 @@
 //! - a `asagiri` docker context (`--use` also makes it the current one)
 //! - a LaunchAgent that starts `asagiri daemon` at login (`--no-agent` skips it)
 //! - the app's bundled `docker`, Compose and buildx, when run from Asagiri.app
+//!   (Compose and buildx are linked into `~/.docker/cli-plugins` only when the
+//!   Docker CLI would find no plugin of that name; any earlier Asagiri entry in
+//!   `cliPluginsExtraDirs` is removed)
 //! - `docker` and `asagiri` in `~/.asagiri/bin`, which a marked line in the shell
 //!   profiles (zsh's, bash's, and fish's if used) adds to the end of PATH
 //!   once (`--no-profiles` skips the profile edits and takes back any Asagiri
@@ -19,9 +22,10 @@
 //!   docker contexts (docker-py, Go's `client.FromEnv`, docker-java,
 //!   Testcontainers, IDE plugins), when no other engine has it: asked for
 //!   with `*.asagiri.local`'s password (`--docker-socket` does only this), and
-//!   put back at boot by a LaunchDaemon. Until then, or if the password is
-//!   declined, `~/.testcontainers.properties` points Testcontainers at Asagiri,
-//!   unless the user has a file of their own there
+//!   put back at boot by a root-owned helper in `/Library/PrivilegedHelperTools`
+//!   and LaunchDaemon attributed to `dev.asagiri.app` in Login Items. Until then,
+//!   or if the password is declined, `~/.testcontainers.properties` points
+//!   Testcontainers at Asagiri, unless the user has a file of their own there
 //!
 //! `asagiri setup --uninstall` takes back exactly those, and the `asagiri` kubectl
 //! context that `asagiri k8s` adds.
@@ -65,11 +69,26 @@ fn context_dir(name: &str) -> io::Result<PathBuf> {
     Ok(docker_dir()?.join("contexts/meta").join(digest.trim_start_matches("sha256:")))
 }
 
-/// Asagiri.app's `Contents`, when this binary runs from the app.
-fn bundle_contents() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let contents = exe.parent()?.parent()?.to_path_buf();
+fn resolved_exe() -> Option<PathBuf> {
+    std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+}
+
+fn persisted_exe() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe().map(|e| e.canonicalize().unwrap_or(e))?;
+    Ok(crate::update::normalize_homebrew_cellar_path(&exe))
+}
+
+fn bundle_contents_for(exe: &Path) -> Option<PathBuf> {
+    let resolved = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let contents = crate::update::normalize_homebrew_cellar_path(resolved.parent()?.parent()?);
     contents.join("Info.plist").is_file().then_some(contents)
+}
+
+/// Asagiri.app's `Contents`, when this binary runs from the app, normalized to
+/// `<prefix>/opt/asagiri/libexec/Asagiri.app/Contents` for Homebrew formula installs
+/// so persisted CLI, plugin and LaunchAgent paths survive `brew upgrade asagiri`.
+fn bundle_contents() -> Option<PathBuf> {
+    bundle_contents_for(&std::env::current_exe().ok()?)
 }
 
 /// Whether this process is Asagiri.app being opened from Finder or the Dock:
@@ -87,9 +106,13 @@ pub fn launched_from_app() -> bool {
 /// errors. Without the login item, the window starts the engine itself
 /// (update::start_engine).
 pub fn first_launch() {
-    let set_up = setup_step("locate the LaunchAgent", agent_plist())
-        .and_then(|p| Ok(p.is_file() && setup_step("read the existing LaunchAgent", agent_runs_this())?))
-        .map_err(step("checking how Asagiri starts at login"));
+    let set_up = if is_homebrew_service_active() {
+        Ok(true)
+    } else {
+        setup_step("locate the LaunchAgent", agent_plist())
+            .and_then(|p| Ok(p.is_file() && setup_step("read the existing LaunchAgent", agent_runs_this())?))
+    }
+    .map_err(step("checking how Asagiri starts at login"));
     // Not knowing is not set up: the steps run, and say what failed.
     let set_up = set_up.unwrap_or_else(|e| {
         crate::diag::warn!("setup step failed", step = "check", error = e);
@@ -106,7 +129,9 @@ pub fn first_launch() {
         if let Some(contents) = bundle_contents() {
             let _ = bundled_cli(&contents);
         }
-        let _ = name_agent();
+        if !is_homebrew_service_active() {
+            let _ = name_agent();
+        }
         if !dev() {
             let _ = crate::daemon::socket_path().map(|s| docker_socket_fallback(&s));
         }
@@ -215,6 +240,12 @@ pub fn run(args: &[String]) -> io::Result<()> {
         let operation = "make Asagiri Docker's current context";
         let path = setup_step(operation, docker_dir())?.join("config.json");
         let mut cfg = setup_step(operation, read_json(&path))?;
+        if !cfg.is_object() {
+            return setup_step(operation, Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: not a JSON object", path.display()),
+            )));
+        }
         cfg["currentContext"] = CONTEXT.get().into();
         setup_step(operation, write_json(&path, &cfg))?;
         println!("docker now uses Asagiri by default (`docker context use default` to switch back)");
@@ -235,8 +266,12 @@ pub fn run(args: &[String]) -> io::Result<()> {
     }
     first_step("commands")?;
     if !flag("--no-agent") {
-        first_step("login")?;
-        println!("asagiri daemon starts at login ({})", setup_step("locate the LaunchAgent", agent_plist())?.display());
+        let plist = agent().map_err(step("starting the engine at login"))?;
+        if is_homebrew_service_active() && !plist.is_file() {
+            println!("asagiri daemon is managed by brew services ({HOMEBREW_AGENT})");
+        } else {
+            println!("asagiri daemon starts at login ({})", plist.display());
+        }
     }
     match builder() {
         Ok(true) => match crate::buildwith::places().map(|p| p.saved()) {
@@ -272,18 +307,26 @@ pub fn domains() -> io::Result<()> {
         println!("containers answer at http://<name>.asagiri.local");
         return Ok(());
     }
-    // /var/run/docker.sock with the same password, when it is free. Its
-    // failing must not undo the names: how it went is read back after.
-    let link = docker_socket_script()?;
+    // /var/run/docker.sock with the same password, when it is free (or when an
+    // earlier LaunchDaemon plist needs migrating). Its failing must not undo
+    // the names: how it went is read back after.
+    let socket = crate::daemon::socket_path().ok();
+    let claiming_sock = socket
+        .as_deref()
+        .is_some_and(|ours| !dev() && docker_sock_at_ours(ours) == Endpoint::Free);
+    let link = docker_socket_script().ok().flatten();
     let command = resolver_install_command(dns::PORT, dns::RESOLVER, link.as_deref());
-    let why = if link.is_some() {
+    let why = if claiming_sock && link.is_some() {
         "Asagiri wants to give your containers names like myapp.asagiri.local, and to answer at /var/run/docker.sock for tools that look for Docker there."
     } else {
         "Asagiri wants to give your containers names like myapp.asagiri.local."
     };
     let result = as_admin(&command, why);
-    if link.is_some() {
-        let _ = docker_socket_fallback(&crate::daemon::socket_path()?);
+    if claiming_sock
+        && link.is_some()
+        && let Some(ours) = socket.as_deref()
+    {
+        let _ = docker_socket_fallback(ours);
     }
     result?;
     println!("containers answer at http://<name>.asagiri.local");
@@ -294,7 +337,7 @@ fn resolver_install_command(port: u16, resolver: &str, link_cmd: Option<&str>) -
     let r_new = sh_quote(&format!("{resolver}.new"));
     let r_dst = sh_quote(resolver);
     let base = format!(
-        "mkdir -p /etc/resolver && printf '%s\\n' '# Asagiri: container names (asagiri setup --uninstall removes this)' 'nameserver 127.0.0.1' 'port {port}' > {r_new} && chown root:wheel {r_new} && chmod 644 {r_new} && mv -f {r_new} {r_dst}"
+        "/bin/mkdir -p /etc/resolver && printf '%s\\n' '# Asagiri: container names (asagiri setup --uninstall removes this)' 'nameserver 127.0.0.1' 'port {port}' > {r_new} && /usr/sbin/chown root:wheel {r_new} && /bin/chmod 644 {r_new} && /bin/mv -f {r_new} {r_dst}"
     );
     match link_cmd {
         Some(l) => format!("{base} && ({l} || true)"),
@@ -311,6 +354,11 @@ const DOCKER_SOCK: &str = "/var/run/docker.sock";
 /// replace each other's.
 const SOCKET_LABEL: &str = "dev.asagiri.docker-socket";
 const SOCKET_DAEMON: &str = "/Library/LaunchDaemons/dev.asagiri.docker-socket.plist";
+/// Root-owned copy of Asagiri's standalone signed `asagiri-docker-socket` helper, so
+/// launchd never runs `/bin/sh` ("Unknown Developer") or user-writable code as
+/// root (#1168).
+const SOCKET_HELPER: &str = "/Library/PrivilegedHelperTools/dev.asagiri.docker-socket";
+const SOCKET_HELPER_BIN_NAME: &str = "asagiri-docker-socket";
 
 /// Who has `/var/run/docker.sock`.
 pub fn docker_sock() -> Endpoint {
@@ -347,52 +395,358 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The commands for when /var/run/docker.sock is free; None when it is
-/// Asagiri's already or another engine's, or for Asagiri Dev.
-fn docker_socket_script() -> io::Result<Option<String>> {
-    let ours = crate::daemon::socket_path()?;
-    if dev() || docker_sock_at_ours(&ours) != Endpoint::Free {
-        return Ok(None);
+fn validate_plist_path_arg<'a>(path: &'a Path, what: &str) -> io::Result<&'a str> {
+    let Some(s) = path.to_str() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is not valid UTF-8")));
+    };
+    if s.is_empty() || !path.is_absolute() || s.contains(['\0', '\n', '\r', '\'', '"']) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} contains unsupported characters or is not absolute")));
     }
-    docker_socket_command_for(&ours).map(Some)
+    Ok(s)
 }
 
-fn docker_socket_command_for(ours: &Path) -> io::Result<String> {
-    let Some(ours_s) = ours.to_str() else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket path is not valid UTF-8"));
-    };
-    if ours_s.is_empty() || ours_s.contains(['\0', '\n', '\r', '\'', '"']) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket path contains unsupported characters"));
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn docker_socket_plist_xml_for(ours: &Path, helper_path: &Path, app_id: &str) -> io::Result<String> {
+    let ours_s = validate_plist_path_arg(ours, "socket path")?;
+    let helper_s = validate_plist_path_arg(helper_path, "helper path")?;
+    if app_id.is_empty() || !app_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid bundle identifier"));
     }
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let boot = format!("[ -e {DOCKER_SOCK} ] || [ -L {DOCKER_SOCK} ] || ln -s \"$1\" {DOCKER_SOCK}");
-    let lines = [
-        r#"<?xml version="1.0" encoding="UTF-8"?>"#.to_owned(),
-        r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#.to_owned(),
-        r#"<plist version="1.0">"#.to_owned(),
-        r#"<dict>"#.to_owned(),
-        format!("  <key>Label</key><string>{SOCKET_LABEL}</string>"),
-        format!(
-            "  <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>{}</string><string>asagiri-docker-socket</string><string>{}</string></array>",
-            esc(&boot),
-            esc(ours_s)
-        ),
-        r#"  <key>RunAtLoad</key><true/>"#.to_owned(),
-        r#"</dict>"#.to_owned(),
-        r#"</plist>"#.to_owned(),
-    ];
-    let quoted_lines = lines.iter().map(|l| sh_quote(l)).collect::<Vec<_>>().join(" ");
-    let plist_new = sh_quote(&format!("{SOCKET_DAEMON}.new"));
-    let plist_dst = sh_quote(SOCKET_DAEMON);
-    // `[ ! -e ]` again as root: another engine may have started since. A
-    // link left dangling by a removed engine is replaced.
     Ok(format!(
-        "mkdir -p /Library/LaunchDaemons && printf '%s\\n' {quoted_lines} > {plist_new} && chown root:wheel {plist_new} && chmod 644 {plist_new} && mv -f {plist_new} {plist_dst} && [ ! -e {DOCKER_SOCK} ] && rm -f {DOCKER_SOCK} && ln -s {} {DOCKER_SOCK}",
-        sh_quote(ours_s)
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{SOCKET_LABEL}</string>
+  <key>AssociatedBundleIdentifiers</key><array><string>{app_id}</string></array>
+  <key>Program</key><string>{helper}</string>
+  <key>ProgramArguments</key><array><string>{helper}</string><string>{ours}</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><false/>
+</dict>
+</plist>
+"#,
+        helper = xml_escape(helper_s),
+        ours = xml_escape(ours_s),
     ))
 }
 
-/// `asagiri setup --docker-socket`: /var/run/docker.sock to Asagiri, if free
+#[cfg(test)]
+fn docker_socket_plist_xml(ours: &Path) -> io::Result<String> {
+    docker_socket_plist_xml_for(ours, Path::new(SOCKET_HELPER), APP_ID.get())
+}
+
+fn find_docker_socket_helper_in(bundle_contents: Option<&Path>, exe: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = bundle_contents
+        .map(|c| c.join("Resources/bin").join(SOCKET_HELPER_BIN_NAME))
+        .filter(|p| p.is_file())
+    {
+        return Some(p);
+    }
+    exe.and_then(|e| e.parent().map(|d| d.join(SOCKET_HELPER_BIN_NAME)))
+        .filter(|p| p.is_file())
+}
+
+fn find_docker_socket_helper() -> io::Result<PathBuf> {
+    let found = find_docker_socket_helper_in(bundle_contents().as_deref(), resolved_exe().as_deref())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{SOCKET_HELPER_BIN_NAME} helper binary not found")))?;
+    Ok(found.canonicalize().unwrap_or(found))
+}
+
+fn sha256_file_hex(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path)?;
+    Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn parse_codesign_team_id(stderr: &str) -> Option<String> {
+    let team = stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("TeamIdentifier="))?
+        .trim();
+    if team.is_empty() || team == "not set" {
+        return None;
+    }
+    (team.len() == 10 && team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+        .then(|| team.to_owned())
+}
+
+fn exe_team_identifier(exe: &Path) -> Option<String> {
+    let out = Command::new("/usr/bin/codesign")
+        .args(["-dv"])
+        .arg(exe)
+        .stdout(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    parse_codesign_team_id(&String::from_utf8_lossy(&out.stderr))
+}
+
+fn helper_codesign_requirement(team_id: Option<&str>) -> io::Result<Option<String>> {
+    let Some(team) = team_id else {
+        return Ok(None);
+    };
+    if team.len() != 10 || !team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid Apple TeamIdentifier"));
+    }
+    Ok(Some(format!(
+        "anchor apple generic and identifier \"{SOCKET_LABEL}\" and certificate leaf[subject.OU] = \"{team}\""
+    )))
+}
+
+fn verify_helper_signature(path: &Path, team_id: Option<&str>) -> io::Result<()> {
+    let req = helper_codesign_requirement(team_id)?;
+    let mut cmd = Command::new("/usr/bin/codesign");
+    cmd.args(["--verify", "--strict"]);
+    if let Some(r) = &req {
+        cmd.arg(format!("-R={r}"));
+    }
+    let out = cmd.arg(path).output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let detail = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("helper signature verification failed for {}: {}", path.display(), detail.trim()),
+    ))
+}
+
+fn is_executable_regular_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.file_type().is_file() && (m.permissions().mode() & 0o111 != 0))
+}
+
+fn docker_socket_needs_migration_in(
+    plist_path: &Path,
+    helper_path: &Path,
+    ours: &Path,
+    app_id: &str,
+    expected_team_id: Option<&str>,
+) -> bool {
+    match std::fs::symlink_metadata(plist_path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+        Ok(meta) if !meta.file_type().is_file() => return true,
+        Ok(_) => {}
+    }
+    let Ok(plist_xml) = std::fs::read_to_string(plist_path) else {
+        return true;
+    };
+    let Ok(expected_xml) = docker_socket_plist_xml_for(ours, helper_path, app_id) else {
+        return true;
+    };
+    if plist_xml.trim() != expected_xml.trim() {
+        return true;
+    }
+    if !is_executable_regular_file(helper_path) {
+        return true;
+    }
+    if expected_team_id.is_some() && verify_helper_signature(helper_path, expected_team_id).is_err() {
+        return true;
+    }
+    false
+}
+
+/// The commands for when `/var/run/docker.sock` is free, or when an existing
+/// `/Library/LaunchDaemons/dev.asagiri.docker-socket.plist` needs migrating to
+/// the signed helper (#1168); `None` when nothing needs doing or for Asagiri Dev.
+fn docker_socket_script() -> io::Result<Option<String>> {
+    if dev() {
+        return Ok(None);
+    }
+    let ours = crate::daemon::socket_path()?;
+    let endpoint = docker_sock_at_ours(&ours);
+    let team_id = resolved_exe().and_then(|e| exe_team_identifier(&e));
+    let (needed, link_now) = match &endpoint {
+        Endpoint::Free => (true, true),
+        Endpoint::Asagiri => (
+            docker_socket_needs_migration_in(
+                Path::new(SOCKET_DAEMON),
+                Path::new(SOCKET_HELPER),
+                &ours,
+                APP_ID.get(),
+                team_id.as_deref(),
+            ),
+            true,
+        ),
+        Endpoint::Taken(_) => (
+            docker_socket_needs_migration_in(
+                Path::new(SOCKET_DAEMON),
+                Path::new(SOCKET_HELPER),
+                &ours,
+                APP_ID.get(),
+                team_id.as_deref(),
+            ),
+            false,
+        ),
+    };
+    if !needed {
+        return Ok(None);
+    }
+    let helper_src = find_docker_socket_helper()?;
+    verify_helper_signature(&helper_src, team_id.as_deref())?;
+    let sum = sha256_file_hex(&helper_src)?;
+    docker_socket_command_for(&ours, &helper_src, &sum, team_id.as_deref(), link_now).map(Some)
+}
+
+/// Piggyback migration command for other administrator prompts (such as
+/// installing the USB helper): runs only when an existing
+/// `/Library/LaunchDaemons/dev.asagiri.docker-socket.plist` needs migrating, and
+/// never claims `/var/run/docker.sock` if Asagiri does not already have it.
+pub(crate) fn docker_socket_migration_script() -> Option<String> {
+    if dev() {
+        return None;
+    }
+    let ours = crate::daemon::socket_path().ok()?;
+    let team_id = resolved_exe().and_then(|e| exe_team_identifier(&e));
+    if !docker_socket_needs_migration_in(
+        Path::new(SOCKET_DAEMON),
+        Path::new(SOCKET_HELPER),
+        &ours,
+        APP_ID.get(),
+        team_id.as_deref(),
+    ) {
+        return None;
+    }
+    let link_now = docker_sock_at_ours(&ours) == Endpoint::Asagiri;
+    let helper_src = find_docker_socket_helper().ok()?;
+    verify_helper_signature(&helper_src, team_id.as_deref()).ok()?;
+    let sum = sha256_file_hex(&helper_src).ok()?;
+    docker_socket_command_for(&ours, &helper_src, &sum, team_id.as_deref(), link_now).ok()
+}
+
+fn docker_socket_command_for(
+    ours: &Path,
+    helper_src: &Path,
+    helper_sha256: &str,
+    team_id: Option<&str>,
+    link_now: bool,
+) -> io::Result<String> {
+    docker_socket_command_in(
+        ours,
+        helper_src,
+        helper_sha256,
+        team_id,
+        link_now,
+        Path::new(SOCKET_HELPER),
+        Path::new(SOCKET_DAEMON),
+        Path::new(DOCKER_SOCK),
+        APP_ID.get(),
+        true,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn docker_socket_command_in(
+    ours: &Path,
+    helper_src: &Path,
+    helper_sha256: &str,
+    team_id: Option<&str>,
+    link_now: bool,
+    helper_dst: &Path,
+    plist_dst: &Path,
+    sock_dst: &Path,
+    app_id: &str,
+    install_as_root: bool,
+    boot_launchd: bool,
+) -> io::Result<String> {
+    let ours_s = validate_plist_path_arg(ours, "socket path")?;
+    let Some(src_s) = helper_src.to_str() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "helper source path is not valid UTF-8"));
+    };
+    if src_s.is_empty() || !helper_src.is_absolute() || src_s.contains(['\0', '\n', '\r']) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "helper source path contains invalid characters"));
+    }
+    if helper_sha256.len() != 64 || !helper_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid helper SHA-256 digest"));
+    }
+    let sock_dst_s = validate_plist_path_arg(sock_dst, "docker socket destination")?;
+    let plist_xml = docker_socket_plist_xml_for(ours, helper_dst, app_id)?;
+    let req = helper_codesign_requirement(team_id)?;
+
+    let helper_dir = helper_dst
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "helper destination has no parent"))?;
+    let plist_dir = plist_dst
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "plist destination has no parent"))?;
+
+    let quoted_lines = plist_xml
+        .lines()
+        .map(sh_quote)
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let q_helper_dir = sh_quote(&helper_dir.to_string_lossy());
+    let q_plist_dir = sh_quote(&plist_dir.to_string_lossy());
+    let q_src = sh_quote(src_s);
+    let q_helper_new = sh_quote(&format!("{}.new", helper_dst.display()));
+    let q_helper_dst = sh_quote(&helper_dst.to_string_lossy());
+    let q_plist_new = sh_quote(&format!("{}.new", plist_dst.display()));
+    let q_plist_dst = sh_quote(&plist_dst.to_string_lossy());
+    let q_sock_dst = sh_quote(sock_dst_s);
+    let sum_lower = helper_sha256.to_ascii_lowercase();
+
+    let install_cmd = if install_as_root {
+        format!("/usr/bin/install -o root -g wheel -m 755 {q_src} {q_helper_new}")
+    } else {
+        format!("/usr/bin/install -m 755 {q_src} {q_helper_new}")
+    };
+    let codesign_cmd = match &req {
+        Some(r) => format!("/usr/bin/codesign --verify --strict {} {q_helper_new}", sh_quote(&format!("-R={r}"))),
+        None => format!("/usr/bin/codesign --verify --strict {q_helper_new}"),
+    };
+    let chown_plist = if install_as_root {
+        format!("/usr/sbin/chown root:wheel {q_plist_new} && ")
+    } else {
+        String::new()
+    };
+
+    // Explicit `&&` chaining throughout (never relying on `set -e`, which POSIX
+    // sh suppresses inside `( ... ) || true` subshells when piggybacked onto
+    // `domains()` or `usb::helper::install()`), staging `.new` files directly in
+    // the root-owned target directories rather than `/tmp` or `$TMPDIR`.
+    let mut cmd = format!(
+        "/bin/mkdir -p {q_helper_dir} {q_plist_dir} && \
+         {install_cmd} && \
+         if [ \"$(/usr/bin/shasum -a 256 {q_helper_new} | /usr/bin/awk '{{print $1}}')\" != '{sum_lower}' ] || ! {codesign_cmd} >/dev/null 2>&1; then \
+           /bin/rm -f {q_helper_new}; \
+           echo 'Docker socket helper verification failed' >&2; \
+           false; \
+         fi && \
+         /bin/mv -f {q_helper_new} {q_helper_dst} && \
+         printf '%s\\n' {quoted_lines} > {q_plist_new} && \
+         {chown_plist}/bin/chmod 644 {q_plist_new} && \
+         /bin/mv -f {q_plist_new} {q_plist_dst}"
+    );
+    if boot_launchd {
+        cmd.push_str(&format!(
+            " && (/bin/launchctl bootout system/{SOCKET_LABEL} 2>/dev/null || true) && (/bin/launchctl bootstrap system {q_plist_dst} 2>/dev/null || true)"
+        ));
+    }
+    if link_now {
+        // `[ ! -e ]` again as root: another engine may have started since, or
+        // `/var/run/docker.sock` may already be Asagiri's live socket during
+        // migration (so `[ -e ]` being true must still exit 0). A link left
+        // dangling by a removed engine is replaced.
+        cmd.push_str(&format!(
+            " && if [ ! -e {q_sock_dst} ]; then /bin/rm -f {q_sock_dst} && /bin/ln -s {} {q_sock_dst}; fi",
+            sh_quote(ours_s)
+        ));
+    }
+    Ok(cmd)
+}
+
+/// `asagiri setup --docker-socket`: /var/run/docker.sock to Asagiri, if free, or
+/// migrates an earlier LaunchDaemon plist to Asagiri's signed helper
 /// (macOS asks for the password).
 pub fn docker_socket() -> io::Result<()> {
     let Some(command) = docker_socket_script()? else { return Ok(()) };
@@ -470,22 +824,58 @@ pub fn docker_socket_note() -> Option<String> {
     }
 }
 
-/// Takes /var/run/docker.sock back, if it is still Asagiri's, and the
-/// LaunchDaemon that put it there.
+/// Takes /var/run/docker.sock back, if it is still Asagiri's, and removes both
+/// the LaunchDaemon plist and the root-owned helper in
+/// `/Library/PrivilegedHelperTools`.
 fn remove_docker_socket() -> io::Result<()> {
     let ours = crate::daemon::socket_path()?;
     let _ = testcontainers(&ours, false);
     let linked = docker_sock_at_ours(&ours) == Endpoint::Asagiri;
-    if !linked && !Path::new(SOCKET_DAEMON).exists() {
+    if !linked && !Path::new(SOCKET_DAEMON).exists() && !Path::new(SOCKET_HELPER).exists() {
         return Ok(());
     }
-    let mut command = format!("launchctl bootout system/{SOCKET_LABEL} 2>/dev/null; rm -f {SOCKET_DAEMON}");
-    if linked {
-        command.push_str(&format!("; [ \"$(readlink {DOCKER_SOCK})\" = {} ] && rm -f {DOCKER_SOCK}; true", sh_quote(&ours.to_string_lossy())));
-    }
+    let command = remove_docker_socket_command(&ours, linked);
     as_admin(&command, "Asagiri wants to remove its /var/run/docker.sock.")?;
     println!("removed {DOCKER_SOCK}");
     Ok(())
+}
+
+fn remove_docker_socket_command(ours: &Path, linked: bool) -> String {
+    remove_docker_socket_command_in(
+        ours,
+        linked,
+        Path::new(SOCKET_DAEMON),
+        Path::new(SOCKET_HELPER),
+        Path::new(DOCKER_SOCK),
+        true,
+    )
+}
+
+fn remove_docker_socket_command_in(
+    ours: &Path,
+    linked: bool,
+    plist_dst: &Path,
+    helper_dst: &Path,
+    sock_dst: &Path,
+    boot_launchd: bool,
+) -> String {
+    let mut command = String::new();
+    if boot_launchd {
+        command.push_str(&format!("/bin/launchctl bootout system/{SOCKET_LABEL} 2>/dev/null || true; "));
+    }
+    command.push_str(&format!(
+        "/bin/rm -f {} {}",
+        sh_quote(&plist_dst.to_string_lossy()),
+        sh_quote(&helper_dst.to_string_lossy()),
+    ));
+    if linked {
+        let q_sock = sh_quote(&sock_dst.to_string_lossy());
+        command.push_str(&format!(
+            "; [ \"$(/usr/bin/readlink {q_sock})\" = {} ] && /bin/rm -f {q_sock}; true",
+            sh_quote(&ours.to_string_lossy()),
+        ));
+    }
+    command
 }
 
 /// Takes `*.asagiri.local` back; containers stay on `*.asagiri.localhost`.
@@ -494,7 +884,7 @@ pub fn remove_domains() -> io::Result<()> {
     if !Path::new(resolver).exists() {
         return Ok(());
     }
-    as_admin(&format!("rm -f {resolver}"), "Asagiri wants to remove its *.asagiri.local names.")?;
+    as_admin(&format!("/bin/rm -f {}", sh_quote(resolver)), "Asagiri wants to remove its *.asagiri.local names.")?;
     println!("removed *.asagiri.local");
     Ok(())
 }
@@ -556,8 +946,8 @@ pub fn after_tools() -> io::Result<()> {
 }
 
 /// After Settings → Storage moved the data folder from `old`: Asagiri Lite's
-/// docker link (`~/.asagiri/bin/docker`) and docker's plugin folder, which
-/// point into the data folder, point into the new one.
+/// docker link (`~/.asagiri/bin/docker`) and its `~/.docker/cli-plugins` links,
+/// which point into the data folder, point into the new one.
 pub fn relink_cli(old: &Path) -> io::Result<()> {
     let new = asagiri_image::Store::default_root()?;
     let link = bin_dir()?.join("docker");
@@ -565,12 +955,7 @@ pub fn relink_cli(old: &Path) -> io::Result<()> {
         std::fs::remove_file(&link)?;
         std::os::unix::fs::symlink(to, &link)?;
     }
-    let path = docker_dir()?.join("config.json");
-    let mut cfg = read_json(&path)?;
-    if repoint_plugin_dirs(&mut cfg, old, &new) {
-        write_json(&path, &cfg)?;
-    }
-    Ok(())
+    relink_cli_plugins_in(&docker_dir()?, old, &new)
 }
 
 /// `path` under `new` instead of `old`, if it was under `old`.
@@ -578,16 +963,26 @@ fn moved(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
     path.strip_prefix(old).ok().map(|rest| new.join(rest))
 }
 
-/// Moves docker's plugin folders under `old` to `new`; whether any moved.
-fn repoint_plugin_dirs(cfg: &mut Value, old: &Path, new: &Path) -> bool {
-    let mut changed = false;
-    for d in cfg["cliPluginsExtraDirs"].as_array_mut().into_iter().flatten() {
-        if let Some(to) = d.as_str().and_then(|s| moved(Path::new(s), old, new)) {
-            *d = to.to_string_lossy().into_owned().into();
-            changed = true;
+/// Repoints any symlinks in `docker_dir/cli-plugins` under `old` to `new`, and
+/// drops any legacy Asagiri `cliPluginsExtraDirs` entry left in `config.json`.
+fn relink_cli_plugins_in(docker_dir: &Path, old: &Path, new: &Path) -> io::Result<()> {
+    let user_plugins_dir = docker_dir.join("cli-plugins");
+    if let Ok(entries) = std::fs::read_dir(&user_plugins_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = std::fs::symlink_metadata(&path)
+                && meta.file_type().is_symlink()
+                && let Ok(target) = std::fs::read_link(&path)
+                && let Some(to) = moved(&resolve_link_target(&path, &target), old, new)
+            {
+                replace_symlink(&to, &path)?;
+            }
         }
     }
-    changed
+    let old_plugins = old.join("cli/cli-plugins");
+    let new_plugins = new.join("cli/cli-plugins");
+    let _ = clean_asagiri_plugin_dirs_in_config(&docker_dir.join("config.json"), None, &[old_plugins, new_plugins])?;
+    Ok(())
 }
 
 /// The context, as `docker context create asagiri --docker host=…` writes it.
@@ -647,8 +1042,10 @@ fn ensure_forge_cli_link(ours: &Path, app_asagiri: &Path, state_dir: Option<&Pat
 }
 
 /// Links `asagiri` and the app's `docker` into `~/.asagiri/bin`, puts that
-/// directory on PATH, and adds docker's plugins (Compose, buildx) to the
-/// CLI's plugin search path. An existing `docker` on PATH is left alone.
+/// directory on PATH, links Asagiri's Compose and buildx plugins into
+/// `~/.docker/cli-plugins` only where no plugin of that name is already found,
+/// and removes any earlier Asagiri entry from `cliPluginsExtraDirs`. An existing
+/// `docker` on PATH and existing plugins from other engines are left alone.
 /// The docker CLI, Compose and buildx are bundled in Asagiri.app, or in Asagiri
 /// Lite downloaded to tools::dir() (nothing yet if not downloaded); `asagiri`
 /// is linked either way.
@@ -694,20 +1091,288 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
         return Ok(());
     }
     default_context()?;
-    let plugins = bin.join("cli-plugins").to_string_lossy().into_owned();
-    let path = docker_dir()?.join("config.json");
-    let mut cfg = read_json(&path)?;
-    let mut dirs: Vec<Value> = cfg["cliPluginsExtraDirs"].as_array().cloned().unwrap_or_default();
-    if !dirs.iter().any(|d| d.as_str() == Some(plugins.as_str())) {
-        dirs.push(plugins.into());
-    }
-    cfg["cliPluginsExtraDirs"] = dirs.into();
-    write_json(&path, &cfg)?;
+    let plugins = bin.join("cli-plugins");
+    let extra_asagiri = extra_asagiri_plugin_dirs();
+    let sys_bufs = system_plugin_dirs(std::env::var_os("HOMEBREW_PREFIX").as_deref());
+    let system_dirs: Vec<&Path> = sys_bufs.iter().map(PathBuf::as_path).collect();
+    setup_cli_plugins_in(&docker_dir()?, &plugins, &extra_asagiri, &system_dirs, &mut io::stdout())?;
     if brew_linked || home().is_ok_and(|h| no_profiles_file(&h).exists()) {
         println!("docker and asagiri commands: {}", ours.display());
     } else {
         println!("docker and asagiri commands: {} (on PATH in new terminal windows)", ours.display());
     }
+    Ok(())
+}
+
+/// The Docker CLI plugins Asagiri ships in `Resources/bin/cli-plugins` (or Asagiri
+/// Lite's `tools::dir()/cli-plugins`).
+const CLI_PLUGINS: [&str; 2] = ["docker-compose", "docker-buildx"];
+
+/// The standard system directories the Docker CLI searches for plugins on
+/// Unix (`cli-plugins/manager/manager_unix.go` in docker/cli, Apple Silicon
+/// Homebrew `/opt/homebrew/lib/docker/cli-plugins`, and NixOS profiles), after
+/// `cliPluginsExtraDirs` and `~/.docker/cli-plugins` (#1054, #1150).
+const SYSTEM_PLUGIN_DIRS: [&str; 8] = [
+    "/opt/homebrew/lib/docker/cli-plugins",
+    "/run/current-system/sw/libexec/docker/cli-plugins",
+    "/run/current-system/sw/lib/docker/cli-plugins",
+    "/nix/var/nix/profiles/default/libexec/docker/cli-plugins",
+    "/usr/local/lib/docker/cli-plugins",
+    "/usr/local/libexec/docker/cli-plugins",
+    "/usr/lib/docker/cli-plugins",
+    "/usr/libexec/docker/cli-plugins",
+];
+
+fn system_plugin_dirs(homebrew_prefix: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(SYSTEM_PLUGIN_DIRS.len() + 1);
+    if let Some(prefix) = homebrew_prefix.filter(|p| !p.is_empty()) {
+        out.push(PathBuf::from(prefix).join("lib/docker/cli-plugins"));
+    }
+    for dir in SYSTEM_PLUGIN_DIRS {
+        let p = PathBuf::from(dir);
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn extra_asagiri_plugin_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(root) = asagiri_image::Store::default_root() {
+        dirs.push(root.join("cli/cli-plugins"));
+    }
+    dirs
+}
+
+/// Lexically normalizes a path (collapsing `.` and `..`, dropping trailing
+/// slashes) without touching the filesystem, so dangling symlinks resolve too.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolves a symlink target relative to `link`'s parent directory, lexically.
+fn resolve_link_target(link: &Path, target: &Path) -> PathBuf {
+    if target.is_relative() {
+        normalize_path(&link.parent().map_or_else(|| target.to_path_buf(), |p| p.join(target)))
+    } else {
+        normalize_path(target)
+    }
+}
+
+/// Whether `norm` (already lexically normalized) has the shape of a Asagiri app
+/// bundle's `cli-plugins` folder: `<bundle>.app/Contents/Resources/bin/cli-plugins`
+/// where `<bundle>` is a Asagiri app (its name contains `asagiri`, case-insensitively,
+/// or `<bundle>/Contents/MacOS/asagiri` exists on disk).
+fn is_asagiri_app_plugins_dir(norm: &Path) -> bool {
+    let Some(bin) = norm.parent().filter(|_| norm.file_name() == Some(std::ffi::OsStr::new("cli-plugins"))) else {
+        return false;
+    };
+    let Some(resources) = bin.parent().filter(|_| bin.file_name() == Some(std::ffi::OsStr::new("bin"))) else {
+        return false;
+    };
+    let Some(contents) = resources.parent().filter(|_| resources.file_name() == Some(std::ffi::OsStr::new("Resources"))) else {
+        return false;
+    };
+    let Some(bundle) = contents.parent().filter(|_| contents.file_name() == Some(std::ffi::OsStr::new("Contents"))) else {
+        return false;
+    };
+    let Some(name) = bundle.file_name().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".app") && (lower.contains("asagiri") || contents.join("MacOS/asagiri").is_file())
+}
+
+/// Whether `dir` is a Asagiri `cli-plugins` folder: the current `our_plugins`,
+/// any `extra_asagiri_dirs` (such as a moved Asagiri Lite data folder), any Asagiri
+/// `.app` bundle's `Contents/Resources/bin/cli-plugins`, or Asagiri Lite's
+/// default `Library/Application Support/Asagiri/cli/cli-plugins`.
+fn is_asagiri_plugin_dir(dir: &Path, our_plugins: Option<&Path>, extra_asagiri_dirs: &[PathBuf]) -> bool {
+    let norm = normalize_path(dir);
+    if our_plugins.is_some_and(|p| normalize_path(p) == norm) {
+        return true;
+    }
+    if extra_asagiri_dirs.iter().any(|p| normalize_path(p) == norm) {
+        return true;
+    }
+    is_asagiri_app_plugins_dir(&norm)
+        || norm.to_string_lossy().ends_with("/Library/Application Support/Asagiri/cli/cli-plugins")
+}
+
+/// Whether a symlink at `link` pointing to `target` points into Asagiri's
+/// `cli-plugins` folder.
+fn is_asagiri_plugin_target(link: &Path, target: &Path, our_plugins: Option<&Path>, extra_asagiri_dirs: &[PathBuf]) -> bool {
+    let resolved = resolve_link_target(link, target);
+    resolved.parent().is_some_and(|p| is_asagiri_plugin_dir(p, our_plugins, extra_asagiri_dirs))
+}
+
+/// Where an existing plugin at `path` comes from: its resolved symlink target
+/// if `path` is a symlink, otherwise `path` itself.
+fn plugin_origin(path: &Path) -> PathBuf {
+    match std::fs::read_link(path) {
+        Ok(target) => resolve_link_target(path, &target),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+/// Atomically installs or replaces symlink `dst` pointing to `src`.
+fn replace_symlink(src: &Path, dst: &Path) -> io::Result<()> {
+    let dir = dst.parent().unwrap_or(Path::new("."));
+    let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("plugin");
+    let tmp = dir.join(format!(".{name}.lnk-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(src, &tmp)?;
+    if let Err(e) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Removes Asagiri's own entries from `cliPluginsExtraDirs` in `config_path`
+/// (dropping the key when the list becomes empty), leaving every other entry
+/// and every other key untouched. When nothing needs removing (or
+/// `config.json` is missing), the file is never written so unknown keys and
+/// formatting stay byte-for-byte identical. Returns the remaining non-Asagiri
+/// directories from `cliPluginsExtraDirs`.
+fn clean_asagiri_plugin_dirs_in_config(config_path: &Path, our_plugins: Option<&Path>, extra_asagiri_dirs: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    let bytes = match std::fs::read(config_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let raw = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let mut cfg: Value = serde_json::from_slice(raw)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", config_path.display())))?;
+    let Some(obj) = cfg.as_object_mut() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a JSON object", config_path.display())));
+    };
+    let mut changed = false;
+    let mut remaining = Vec::new();
+    let mut drop_key = false;
+    if let Some(dirs) = obj.get_mut("cliPluginsExtraDirs").and_then(Value::as_array_mut) {
+        let before = dirs.len();
+        dirs.retain(|d| !d.as_str().is_some_and(|s| is_asagiri_plugin_dir(Path::new(s), our_plugins, extra_asagiri_dirs)));
+        changed = dirs.len() != before;
+        for d in dirs.iter() {
+            if let Some(s) = d.as_str().filter(|s| !s.is_empty()) {
+                remaining.push(PathBuf::from(s));
+            }
+        }
+        if changed && dirs.is_empty() {
+            drop_key = true;
+        }
+    }
+    if drop_key {
+        obj.remove("cliPluginsExtraDirs");
+    }
+    if changed {
+        write_json(config_path, &cfg)?;
+    }
+    Ok(remaining)
+}
+
+/// Removes any Asagiri entry left in `cliPluginsExtraDirs` by an earlier setup,
+/// then links each plugin Asagiri ships into `docker_dir/cli-plugins` only when
+/// the Docker CLI would find no plugin of that name. An existing non-Asagiri
+/// plugin is left untouched and reported in one plain line.
+fn setup_cli_plugins_in(
+    docker_dir: &Path,
+    plugins_src: &Path,
+    extra_asagiri_dirs: &[PathBuf],
+    system_dirs: &[&Path],
+    out: &mut impl io::Write,
+) -> io::Result<()> {
+    let config_path = docker_dir.join("config.json");
+    let extra_dirs = clean_asagiri_plugin_dirs_in_config(&config_path, Some(plugins_src), extra_asagiri_dirs)?;
+    let user_plugins_dir = docker_dir.join("cli-plugins");
+
+    for name in CLI_PLUGINS {
+        let src = plugins_src.join(name);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = user_plugins_dir.join(name);
+
+        let existing_asagiri_target = match std::fs::symlink_metadata(&dst) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink()
+                    && let Ok(target) = std::fs::read_link(&dst)
+                    && is_asagiri_plugin_target(&dst, &target, Some(plugins_src), extra_asagiri_dirs)
+                {
+                    Some(target)
+                } else {
+                    let origin = plugin_origin(&dst);
+                    writeln!(out, "{name}: keeping existing plugin ({})", origin.display())?;
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+
+        let found_elsewhere = extra_dirs
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(system_dirs.iter().copied())
+            .map(|dir| dir.join(name))
+            .find(|cand| {
+                if !cand.is_file() {
+                    return false;
+                }
+                if let Ok(target) = std::fs::read_link(cand)
+                    && is_asagiri_plugin_target(cand, &target, Some(plugins_src), extra_asagiri_dirs)
+                {
+                    return false;
+                }
+                true
+            });
+        if let Some(existing) = found_elsewhere {
+            if existing_asagiri_target.is_some() {
+                std::fs::remove_file(&dst)?;
+            }
+            let origin = plugin_origin(&existing);
+            writeln!(out, "{name}: keeping existing plugin ({})", origin.display())?;
+            continue;
+        }
+
+        if existing_asagiri_target.as_deref() == Some(src.as_path()) {
+            continue;
+        }
+        std::fs::create_dir_all(&user_plugins_dir)?;
+        replace_symlink(&src, &dst)?;
+    }
+    Ok(())
+}
+
+/// Removes Asagiri's symlinks in `docker_dir/cli-plugins` (and only those) and
+/// removes Asagiri's entries from `cliPluginsExtraDirs` in `docker_dir/config.json`.
+fn uninstall_cli_plugins_in(docker_dir: &Path, our_plugins: Option<&Path>, extra_asagiri_dirs: &[PathBuf]) -> io::Result<()> {
+    let user_plugins_dir = docker_dir.join("cli-plugins");
+    if let Ok(entries) = std::fs::read_dir(&user_plugins_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = std::fs::symlink_metadata(&path)
+                && meta.file_type().is_symlink()
+                && let Ok(target) = std::fs::read_link(&path)
+                && is_asagiri_plugin_target(&path, &target, our_plugins, extra_asagiri_dirs)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let _ = clean_asagiri_plugin_dirs_in_config(&docker_dir.join("config.json"), our_plugins, extra_asagiri_dirs)?;
     Ok(())
 }
 
@@ -740,7 +1405,14 @@ fn homebrew_links_app_in(candidates: &[PathBuf], app_asagiri: &Path) -> bool {
 }
 
 fn homebrew_links_this_app(app_asagiri: &Path) -> bool {
-    homebrew_links_app_in(&homebrew_asagiri_candidates(std::env::var_os("HOMEBREW_PREFIX").as_deref()), app_asagiri)
+    let mut cands = homebrew_asagiri_candidates(std::env::var_os("HOMEBREW_PREFIX").as_deref());
+    if let Some(layout) = crate::update::homebrew_formula_layout(app_asagiri) {
+        let cand = layout.prefix.join("bin/asagiri");
+        if !cands.contains(&cand) {
+            cands.push(cand);
+        }
+    }
+    homebrew_links_app_in(&cands, app_asagiri)
 }
 
 /// `/usr/local/bin/asagiri`, when the user can write there (Homebrew on Intel
@@ -1006,6 +1678,9 @@ fn default_context() -> io::Result<()> {
         || Path::new("/Applications/Docker.app").exists();
     let path = docker_dir()?.join("config.json");
     let mut cfg = read_json(&path)?;
+    if !cfg.is_object() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a JSON object", path.display())));
+    }
     if other || cfg["currentContext"].as_str().is_some_and(|c| !c.is_empty() && c != "default") {
         return Ok(());
     }
@@ -1015,8 +1690,67 @@ fn default_context() -> io::Result<()> {
     Ok(())
 }
 
+const HOMEBREW_AGENT: &str = "homebrew.mxcl.asagiri";
+
 fn agent_plist() -> io::Result<PathBuf> {
     Ok(home()?.join("Library/LaunchAgents").join(format!("{AGENT}.plist")))
+}
+
+fn homebrew_agent_plist_in(home: &Path) -> PathBuf {
+    home.join("Library/LaunchAgents").join(format!("{HOMEBREW_AGENT}.plist"))
+}
+
+fn homebrew_agent_plist() -> io::Result<PathBuf> {
+    Ok(homebrew_agent_plist_in(&home()?))
+}
+
+fn running_from_homebrew_formula() -> bool {
+    !dev() && resolved_exe().is_some_and(|e| crate::update::is_homebrew_formula_bundle(&e))
+}
+
+fn launchctl_job_loaded(job: &str) -> bool {
+    Command::new("/bin/launchctl")
+        .args(["print", job])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn homebrew_service_managed_in(home: &Path, is_job_loaded: impl FnOnce(&str) -> bool) -> bool {
+    if homebrew_agent_plist_in(home).is_file() {
+        return true;
+    }
+    is_job_loaded(&format!("gui/{}/{HOMEBREW_AGENT}", uid()))
+}
+
+/// Whether Asagiri runs from a Homebrew formula bundle and `brew services` manages
+/// `homebrew.mxcl.asagiri` (via `~/Library/LaunchAgents/homebrew.mxcl.asagiri.plist`
+/// or a loaded `gui/<uid>/homebrew.mxcl.asagiri` job).
+pub(crate) fn is_homebrew_service_active() -> bool {
+    running_from_homebrew_formula()
+        && home().is_ok_and(|h| homebrew_service_managed_in(&h, launchctl_job_loaded))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AgentSelection {
+    Homebrew(PathBuf),
+    Asagiri(PathBuf),
+}
+
+/// Chooses which LaunchAgent owns `asagiri daemon` for `exe`: `homebrew.mxcl.asagiri`
+/// whenever `exe` comes from a Homebrew formula bundle and `brew services` has
+/// registered `homebrew.mxcl.asagiri`, else Asagiri's own `dev.asagiri.daemon.plist`.
+fn select_login_agent(home: &Path, exe: &Path, dev_mode: bool, brew_job_loaded: impl FnOnce(&str) -> bool) -> AgentSelection {
+    if !dev_mode
+        && crate::update::is_homebrew_formula_bundle(exe)
+        && homebrew_service_managed_in(home, brew_job_loaded)
+    {
+        AgentSelection::Homebrew(homebrew_agent_plist_in(home))
+    } else {
+        AgentSelection::Asagiri(home.join("Library/LaunchAgents").join(format!("{AGENT}.plist")))
+    }
 }
 
 fn uid() -> u32 {
@@ -1085,8 +1819,70 @@ pub(crate) fn set_plist_run_at_load(xml: &str, on: bool) -> Option<String> {
     Some(out)
 }
 
+/// Flips `<key>RunAtLoad</key>` in a LaunchAgent plist between `<true/>` and
+/// `<false/>`, or inserts `<key>RunAtLoad</key>` before the outer `</dict>`
+/// when a `homebrew.mxcl.asagiri.plist` omits that key (#1134).
+pub(crate) fn set_or_insert_plist_run_at_load(xml: &str, on: bool) -> Option<String> {
+    if let Some(updated) = set_plist_run_at_load(xml, on) {
+        return Some(updated);
+    }
+    if xml.contains("<key>RunAtLoad</key>") {
+        return None;
+    }
+    let close_at = xml.rfind("</dict>")?;
+    let tag = if on { "<true/>" } else { "<false/>" };
+    let mut out = String::with_capacity(xml.len() + 36);
+    if let Some(nl) = xml[..close_at].rfind('\n')
+        && xml[nl + 1..close_at].chars().all(|c| c == ' ' || c == '\t')
+    {
+        out.push_str(&xml[..nl + 1]);
+        out.push_str("  <key>RunAtLoad</key>");
+        out.push_str(tag);
+        out.push('\n');
+        out.push_str(&xml[nl + 1..]);
+    } else {
+        out.push_str(&xml[..close_at]);
+        out.push_str("<key>RunAtLoad</key>");
+        out.push_str(tag);
+        out.push_str(&xml[close_at..]);
+    }
+    Some(out)
+}
+
+/// Updates `RunAtLoad` for an active `brew services` (`homebrew.mxcl.asagiri`)
+/// installation without ever falling back to writing a duplicate
+/// `dev.asagiri.daemon.plist`, and cleans up any stale `dev.asagiri.daemon.plist` (#1134).
+pub(crate) fn set_homebrew_start_at_login_at(
+    brew_plist: &Path,
+    dup_agent_plist: &Path,
+    bootout_dup: impl FnOnce(),
+    on: bool,
+) -> io::Result<()> {
+    if dup_agent_plist.exists() {
+        bootout_dup();
+        let _ = std::fs::remove_file(dup_agent_plist);
+    }
+    match std::fs::read_to_string(brew_plist) {
+        Ok(xml) => {
+            if let Some(updated) = set_or_insert_plist_run_at_load(&xml, on) {
+                std::fs::write(brew_plist, updated)?;
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Whether the LaunchAgent is set to start Asagiri at sign-in (`RunAtLoad`).
 pub fn start_at_login() -> bool {
+    if is_homebrew_service_active() {
+        return homebrew_agent_plist()
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|xml| plist_run_at_load(&xml).unwrap_or(true))
+            .unwrap_or(false);
+    }
     agent_plist()
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -1113,8 +1909,24 @@ pub(crate) fn set_start_at_login_at(path: &Path, exe: &Path, log: &Path, on: boo
 /// Settings → Appearance → Start Asagiri at sign-in: updates `RunAtLoad` in the
 /// LaunchAgent plist while keeping the plist valid for on-demand launchd.
 pub fn set_start_at_login(on: bool) -> io::Result<()> {
+    if is_homebrew_service_active() {
+        let brew_plist = homebrew_agent_plist()?;
+        let dup = agent_plist()?;
+        return set_homebrew_start_at_login_at(
+            &brew_plist,
+            &dup,
+            || {
+                let _ = Command::new("/bin/launchctl")
+                    .args(["bootout", &format!("gui/{}/{AGENT}", uid())])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            },
+            on,
+        );
+    }
     let path = agent_plist()?;
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = persisted_exe()?;
     let log = home()?.join(crate::flavor::STATE.get()).join("daemon.log");
     set_start_at_login_at(&path, &exe, &log, on)
 }
@@ -1126,13 +1938,69 @@ pub fn bootout_agent() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
+    if running_from_homebrew_formula() {
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", &format!("gui/{}/{HOMEBREW_AGENT}", uid())])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+fn kickstart_or_bootstrap(job: &str, plist_path: &Path) -> io::Result<bool> {
+    let kicked = Command::new("/bin/launchctl")
+        .args(["kickstart", job])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?
+        .success();
+    if kicked {
+        return Ok(true);
+    }
+    if !plist_path.is_file() {
+        return Ok(false);
+    }
+    // Not loaded: bootstrap it, then kickstart it (when RunAtLoad is false,
+    // bootstrap loads the job without starting it).
+    let loaded = Command::new("/bin/launchctl")
+        .args(["bootstrap", &format!("gui/{}", uid())])
+        .arg(plist_path)
+        .stderr(std::process::Stdio::null())
+        .status()?
+        .success();
+    if !loaded {
+        crate::diag::info!("the LaunchAgent would not load; starting the engine directly");
+        return Ok(false);
+    }
+    let _ = Command::new("/bin/launchctl")
+        .args(["kickstart", job])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    Ok(true)
 }
 
 /// A LaunchAgent for `asagiri daemon`: started at login, restarted if it
 /// crashes, never restarted after a clean exit.
 fn agent() -> io::Result<PathBuf> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let log = home()?.join(crate::flavor::STATE.get()).join("daemon.log");
+    let h = home()?;
+    let exe = persisted_exe()?;
+    if let AgentSelection::Homebrew(brew_plist) = select_login_agent(&h, &exe, dev(), launchctl_job_loaded) {
+        // `brew services` manages `homebrew.mxcl.asagiri`: do not write or load a
+        // duplicate `dev.asagiri.daemon.plist`, and remove any stale duplicate.
+        let dup = agent_plist()?;
+        if dup.exists() {
+            let _ = Command::new("/bin/launchctl")
+                .args(["bootout", &format!("gui/{}/{AGENT}", uid())])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = std::fs::remove_file(&dup);
+        }
+        let _ = kickstart_or_bootstrap(&format!("gui/{}/{HOMEBREW_AGENT}", uid()), &brew_plist);
+        return Ok(brew_plist);
+    }
+    let log = h.join(crate::flavor::STATE.get()).join("daemon.log");
     let plist = agent_plist_xml(&exe, &log, true);
     let path = agent_plist()?;
     if let Some(dir) = path.parent() {
@@ -1170,31 +2038,52 @@ fn agent() -> io::Result<PathBuf> {
 /// never loaded). Ok(false) when there is no agent for this copy of Asagiri,
 /// and the caller starts the engine itself.
 pub fn start_agent() -> io::Result<bool> {
+    if is_homebrew_service_active() {
+        let brew_plist = homebrew_agent_plist()?;
+        return kickstart_or_bootstrap(&format!("gui/{}/{HOMEBREW_AGENT}", uid()), &brew_plist);
+    }
     if !agent_plist()?.is_file() || !agent_runs_this()? {
         return Ok(false);
     }
-    let job = format!("gui/{}/{AGENT}", uid());
-    let kicked = Command::new("/bin/launchctl").args(["kickstart", &job]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status()?.success();
-    if kicked {
-        return Ok(true);
+    kickstart_or_bootstrap(&format!("gui/{}/{AGENT}", uid()), &agent_plist()?)
+}
+
+fn plist_daemon_program(xml: &str) -> Option<PathBuf> {
+    let after = xml.split_once("<key>ProgramArguments</key>")?.1;
+    let arr = after.split_once("<array>")?.1.split_once("</array>")?.0;
+    let first = arr.split_once("<string>")?.1.split_once("</string>")?;
+    let second = first.1.split_once("<string>")?.1.split_once("</string>")?.0.trim();
+    if second != "daemon" {
+        return None;
     }
-    // Not loaded: bootstrap it, then kickstart it (when RunAtLoad is false,
-    // bootstrap loads the job without starting it).
-    let loaded = Command::new("/bin/launchctl").args(["bootstrap", &format!("gui/{}", uid())]).arg(agent_plist()?).stderr(std::process::Stdio::null()).status()?.success();
-    if !loaded {
-        crate::diag::info!("the LaunchAgent would not load; starting the engine directly");
-        return Ok(false);
+    let unescaped = first
+        .0
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    Some(PathBuf::from(unescaped))
+}
+
+fn plist_runs_exe(xml: &str, exe: &Path) -> bool {
+    let Some(prog) = plist_daemon_program(xml) else {
+        return false;
+    };
+    let norm_exe = crate::update::normalize_homebrew_cellar_path(exe);
+    if prog == exe || prog == norm_exe {
+        return true;
     }
-    let _ = Command::new("/bin/launchctl").args(["kickstart", &job]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-    Ok(true)
+    match (std::fs::canonicalize(&prog), std::fs::canonicalize(exe)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Whether the LaunchAgent starts this copy of Asagiri. One left by another
 /// copy (an older download, a build elsewhere) is replaced when this one opens.
 fn agent_runs_this() -> io::Result<bool> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let esc = exe.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
-    Ok(std::fs::read_to_string(agent_plist()?)?.contains(&format!("<string>{esc}</string><string>daemon</string>")))
+    let exe = std::env::current_exe().map(|e| e.canonicalize().unwrap_or(e))?;
+    let xml = std::fs::read_to_string(agent_plist()?)?;
+    Ok(plist_runs_exe(&xml, &exe))
 }
 
 /// Adds the app's name to a LaunchAgent written by an older Asagiri. launchd
@@ -1215,7 +2104,7 @@ pub fn docker_cli() -> Option<PathBuf> {
 }
 
 fn uninstall() -> io::Result<()> {
-    let _ = Command::new("/bin/launchctl").args(["bootout", &format!("gui/{}/{AGENT}", uid())]).stderr(std::process::Stdio::null()).status();
+    bootout_agent();
     // Uninstalling stops everything this Asagiri runs: the engine (the agent,
     // just booted out, which stops the VM and its containers) and any window
     // or asagiri command still open from this app (`asagiri share`, a second
@@ -1226,6 +2115,15 @@ fn uninstall() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
+    if running_from_homebrew_formula()
+        && let Ok(brew_plist) = homebrew_agent_plist()
+    {
+        match std::fs::remove_file(&brew_plist) {
+            Ok(()) => println!("removed {HOMEBREW_AGENT} LaunchAgent"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
     // Only a context that still points at Asagiri's socket is ours to remove.
     let dir = context_dir(CONTEXT.get())?;
     let meta = read_json(&dir.join("meta.json"))?;
@@ -1233,23 +2131,20 @@ fn uninstall() -> io::Result<()> {
         std::fs::remove_dir_all(&dir)?;
         println!("removed docker context `{CONTEXT}`");
     }
-    let path = docker_dir()?.join("config.json");
-    let mut cfg = read_json(&path)?;
-    let mut changed = false;
-    if cfg["currentContext"].as_str() == Some(CONTEXT.get()) {
-        if let Some(o) = cfg.as_object_mut() {
+    let docker = docker_dir()?;
+    let path = docker.join("config.json");
+    if path.exists() {
+        let mut cfg = read_json(&path)?;
+        if let Some(o) = cfg.as_object_mut()
+            && o.get("currentContext").and_then(Value::as_str) == Some(CONTEXT.get())
+        {
             o.remove("currentContext");
+            write_json(&path, &cfg)?;
         }
-        changed = true;
     }
-    // `get_mut`: indexing would add the key to a config that lacks it.
-    if let Some(dirs) = cfg.get_mut("cliPluginsExtraDirs").and_then(Value::as_array_mut) {
-        let before = dirs.len();
-        dirs.retain(|d| !d.as_str().is_some_and(|s| s.contains("Asagiri.app/Contents/Resources/bin")));
-        changed |= dirs.len() != before;
-    }
-    if changed {
-        write_json(&path, &cfg)?;
+    if !dev() {
+        let bundle_plugins = bundle_contents().map(|c| c.join("Resources/bin/cli-plugins"));
+        uninstall_cli_plugins_in(&docker, bundle_plugins.as_deref(), &extra_asagiri_plugin_dirs())?;
     }
     // Docker's builder back as it was, before Asagiri's goes.
     if let Err(e) = crate::buildwith::places().and_then(|p| p.uninstall()) {
@@ -1374,17 +2269,38 @@ mod tests {
         d
     }
 
-    /// Settings → Storage moved the data folder: Asagiri Lite's plugin folder
-    /// follows it, and other plugin folders stay.
+    /// Settings → Storage moved the data folder: Asagiri Lite's plugin links in
+    /// `~/.docker/cli-plugins` follow it, other engines' links stay, and any
+    /// legacy Asagiri `cliPluginsExtraDirs` entry is cleaned up.
     #[test]
     fn plugin_folders_follow_the_data_folder() {
         use std::path::Path;
-        let (old, new) = (Path::new("/Users/u/Library/Application Support/Asagiri"), Path::new("/Volumes/External/asagiri"));
-        let mut cfg = serde_json::json!({"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins", "/Users/u/Library/Application Support/Asagiri/cli/cli-plugins"]});
-        assert!(super::repoint_plugin_dirs(&mut cfg, old, new));
-        assert_eq!(cfg["cliPluginsExtraDirs"], serde_json::json!(["/opt/homebrew/lib/docker/cli-plugins", "/Volumes/External/asagiri/cli/cli-plugins"]));
-        assert!(!super::repoint_plugin_dirs(&mut cfg, old, new), "nothing left to move");
-        assert_eq!(super::moved(Path::new("/elsewhere/docker"), old, new), None);
+        let h = scratch("relink-plugins");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+        let old = h.join("Library/Application Support/Asagiri");
+        let new = h.join("Volumes/External/asagiri");
+        std::os::unix::fs::symlink(old.join("cli/cli-plugins/docker-compose"), cli_plugins.join("docker-compose")).unwrap();
+        let orb_buildx = std::path::PathBuf::from("/Applications/OrbStack.app/Contents/MacOS/xbin/docker-buildx");
+        std::os::unix::fs::symlink(&orb_buildx, cli_plugins.join("docker-buildx")).unwrap();
+
+        let cfg_path = docker_dir.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_path,
+            &serde_json::json!({"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins", old.join("cli/cli-plugins").to_string_lossy()]}),
+        )
+        .unwrap();
+
+        super::relink_cli_plugins_in(&docker_dir, &old, &new).unwrap();
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), new.join("cli/cli-plugins/docker-compose"));
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), orb_buildx);
+        assert_eq!(
+            crate::dockerctx::read_json(&cfg_path).unwrap()["cliPluginsExtraDirs"],
+            serde_json::json!(["/opt/homebrew/lib/docker/cli-plugins"])
+        );
+        assert_eq!(super::moved(Path::new("/elsewhere/docker"), &old, &new), None);
+        let _ = std::fs::remove_dir_all(&h);
     }
 
     #[test]
@@ -1757,19 +2673,36 @@ mod tests {
         assert!(super::apple_script_source("echo\nboom", "why").is_err());
         assert!(super::apple_script_source("echo\0boom", "why").is_err());
 
-        let sock_cmd = super::docker_socket_command_for(std::path::Path::new("/Users/ada/.asagiri/run/docker.sock")).unwrap();
+        let dummy_sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let helper_src = std::path::Path::new("/Applications/Asagiri.app/Contents/Resources/bin/asagiri-docker-socket");
+        let sock_cmd = super::docker_socket_command_for(
+            std::path::Path::new("/Users/ada/.asagiri/run/docker.sock"),
+            helper_src,
+            dummy_sum,
+            Some("Z44N5GDT9Q"),
+            true,
+        )
+        .unwrap();
         assert!(!sock_cmd.contains("TMPDIR") && !sock_cmd.contains("/tmp/") && !sock_cmd.contains("/var/folders/"), "{sock_cmd}");
-        assert!(sock_cmd.contains("/Library/LaunchDaemons/dev.asagiri.docker-socket.plist.new"), "{sock_cmd}");
-        assert!(sock_cmd.contains("chown root:wheel") && sock_cmd.contains("chmod 644") && sock_cmd.contains("mv -f"), "{sock_cmd}");
+        assert!(!sock_cmd.contains("<string>/bin/sh</string>") && !sock_cmd.contains("'/bin/sh'") && !sock_cmd.contains(" /bin/sh "), "{sock_cmd}");
+        assert!(sock_cmd.contains("'/Library/PrivilegedHelperTools/dev.asagiri.docker-socket.new'"), "{sock_cmd}");
+        assert!(sock_cmd.contains("'/Library/LaunchDaemons/dev.asagiri.docker-socket.plist.new'"), "{sock_cmd}");
+        assert!(sock_cmd.contains("/usr/bin/install -o root -g wheel -m 755"), "{sock_cmd}");
+        assert!(sock_cmd.contains("/usr/sbin/chown root:wheel") && sock_cmd.contains("/bin/chmod 644") && sock_cmd.contains("/bin/mv -f"), "{sock_cmd}");
         assert!(super::apple_script_source(&sock_cmd, "prompt").is_ok());
 
-        for bad in ["/Users/ada/bad\nsock", "/Users/ada/bad'sock", "/Users/ada/bad\"sock", ""] {
-            assert!(super::docker_socket_command_for(std::path::Path::new(bad)).is_err(), "{bad:?}");
+        for bad in ["/Users/ada/bad\nsock", "/Users/ada/bad'sock", "/Users/ada/bad\"sock", "relative/docker.sock", ""] {
+            assert!(
+                super::docker_socket_command_for(std::path::Path::new(bad), helper_src, dummy_sum, None, true).is_err(),
+                "{bad:?}"
+            );
         }
+        assert!(super::docker_socket_command_for(std::path::Path::new("/Users/ada/.asagiri/run/docker.sock"), helper_src, "not-a-sha256", None, true).is_err());
+        assert!(super::docker_socket_command_for(std::path::Path::new("/Users/ada/.asagiri/run/docker.sock"), helper_src, dummy_sum, Some("BADTEAM"), true).is_err());
 
         let res_cmd = super::resolver_install_command(19353, "/etc/resolver/asagiri.local", Some(&sock_cmd));
         assert!(!res_cmd.contains("/tmp/") && !res_cmd.contains("asagiri-resolver-"), "{res_cmd}");
-        assert!(res_cmd.contains("'/etc/resolver/asagiri.local.new'") && res_cmd.contains("mv -f '/etc/resolver/asagiri.local.new' '/etc/resolver/asagiri.local'"), "{res_cmd}");
+        assert!(res_cmd.contains("'/etc/resolver/asagiri.local.new'") && res_cmd.contains("/bin/mv -f '/etc/resolver/asagiri.local.new' '/etc/resolver/asagiri.local'"), "{res_cmd}");
         assert!(super::apple_script_source(&res_cmd, "prompt").is_ok());
     }
 
@@ -1805,6 +2738,757 @@ mod tests {
         super::ensure_forge_cli_link(&ours, &app_asagiri, Some(&state));
         assert_eq!(std::fs::read_link(&link).unwrap(), ext);
         assert_eq!(std::fs::read_link(&kfg_link).unwrap(), ext_kfg);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn make_fake_plugins(dir: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        for name in ["docker-compose", "docker-buildx"] {
+            let p = dir.join(name);
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    // #1042: another engine's plugins already linked in ~/.docker/cli-plugins
+    // (or in a system plugin folder) are left untouched, config.json does not
+    // gain cliPluginsExtraDirs, and one plain line per kept plugin names it
+    // and where it comes from.
+    #[test]
+    fn issue_1042_preserves_other_engines_linked_plugins() {
+        let h = scratch("1042-other-engine");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let asagiri_plugins = h.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        let orb_plugins = h.join("Applications/OrbStack.app/Contents/MacOS/xbin");
+        make_fake_plugins(&asagiri_plugins);
+        make_fake_plugins(&orb_plugins);
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+        std::os::unix::fs::symlink(orb_plugins.join("docker-compose"), cli_plugins.join("docker-compose")).unwrap();
+        std::os::unix::fs::symlink(orb_plugins.join("docker-buildx"), cli_plugins.join("docker-buildx")).unwrap();
+
+        let raw_cfg = "{\n  \"currentContext\": \"orbstack\",\n  \"auths\": {}\n}\n";
+        let cfg_path = docker_dir.join("config.json");
+        std::fs::write(&cfg_path, raw_cfg).unwrap();
+
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out).unwrap();
+
+        assert_eq!(std::fs::read(&cfg_path).unwrap(), raw_cfg.as_bytes(), "config.json must stay untouched");
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), orb_plugins.join("docker-compose"));
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), orb_plugins.join("docker-buildx"));
+        let printed = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(lines.len(), 2, "one line per kept plugin: {printed:?}");
+        assert!(lines[0].contains("docker-compose") && lines[0].contains(&orb_plugins.join("docker-compose").display().to_string()), "{lines:?}");
+        assert!(lines[1].contains("docker-buildx") && lines[1].contains(&orb_plugins.join("docker-buildx").display().to_string()), "{lines:?}");
+
+        // System plugin folder (e.g. /usr/local/lib/docker/cli-plugins): a plugin
+        // already found there is left alone (not shadowed in ~/.docker/cli-plugins),
+        // while a missing plugin is linked to Asagiri's.
+        let h2 = scratch("1042-system-dir");
+        let docker2 = h2.join(".docker");
+        let sys_dir = h2.join("usr/local/lib/docker/cli-plugins");
+        let desktop_compose = h2.join("Applications/Docker.app/Contents/Resources/cli-plugins/docker-compose");
+        std::fs::create_dir_all(desktop_compose.parent().unwrap()).unwrap();
+        std::fs::write(&desktop_compose, "#!/bin/sh\n").unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        std::os::unix::fs::symlink(&desktop_compose, sys_dir.join("docker-compose")).unwrap();
+
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker2, &asagiri_plugins, &[], &[sys_dir.as_path()], &mut out2).unwrap();
+        assert!(docker2.join("cli-plugins/docker-compose").symlink_metadata().is_err(), "must not shadow system docker-compose");
+        assert_eq!(std::fs::read_link(docker2.join("cli-plugins/docker-buildx")).unwrap(), asagiri_plugins.join("docker-buildx"));
+        let printed2 = String::from_utf8(out2).unwrap();
+        let lines2: Vec<&str> = printed2.lines().collect();
+        assert_eq!(lines2.len(), 1, "{printed2:?}");
+        assert!(lines2[0].contains("docker-compose") && lines2[0].contains(&desktop_compose.display().to_string()), "{lines2:?}");
+
+        let _ = std::fs::remove_dir_all(&h);
+        let _ = std::fs::remove_dir_all(&h2);
+    }
+
+    // #1042: on a fresh machine with no ~/.docker and no system plugins, setup
+    // links Asagiri's plugins into ~/.docker/cli-plugins without creating config.json.
+    #[test]
+    fn fresh_machine_links_asagiris_plugins_without_cli_plugins_extra_dirs() {
+        let h = scratch("1042-fresh");
+        let docker_dir = h.join(".docker");
+        let asagiri_plugins = h.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&asagiri_plugins);
+
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out).unwrap();
+
+        assert!(!docker_dir.join("config.json").exists(), "plugin setup must not create config.json");
+        assert_eq!(std::fs::read_link(docker_dir.join("cli-plugins/docker-compose")).unwrap(), asagiri_plugins.join("docker-compose"));
+        assert_eq!(std::fs::read_link(docker_dir.join("cli-plugins/docker-buildx")).unwrap(), asagiri_plugins.join("docker-buildx"));
+        assert!(out.is_empty(), "no kept-plugin lines on fresh machine: {}", String::from_utf8_lossy(&out));
+
+        // Second run is idempotent and prints nothing.
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out2).unwrap();
+        assert!(out2.is_empty(), "idempotent rerun prints nothing: {}", String::from_utf8_lossy(&out2));
+        assert!(!docker_dir.join("config.json").exists());
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: removes Asagiri's own cliPluginsExtraDirs entry left by an earlier
+    // setup, dropping the key when empty while keeping other entries and keys.
+    #[test]
+    fn removes_earlier_asagiri_cli_plugins_extra_dirs_entry() {
+        let h = scratch("1042-earlier-entry");
+        let docker_dir = h.join(".docker");
+        let asagiri_plugins = h.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&asagiri_plugins);
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        let cfg_path = docker_dir.join("config.json");
+
+        // Only Asagiri's entry -> key is dropped completely, other keys kept.
+        let before = serde_json::json!({
+            "auths": {"ghcr.io": {"auth": "dG9rZW4="}},
+            "cliPluginsExtraDirs": ["/Applications/Asagiri.app/Contents/Resources/bin/cli-plugins"],
+            "experimental": "enabled",
+            "custom": {"nested": [1, 2]}
+        });
+        crate::dockerctx::write_json(&cfg_path, &before).unwrap();
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out).unwrap();
+
+        let after = crate::dockerctx::read_json(&cfg_path).unwrap();
+        assert!(after.get("cliPluginsExtraDirs").is_none(), "empty cliPluginsExtraDirs key must be dropped: {after}");
+        assert_eq!(after["auths"], before["auths"]);
+        assert_eq!(after["experimental"], before["experimental"]);
+        assert_eq!(after["custom"], before["custom"]);
+
+        // Asagiri's entry (both Asagiri.app and Asagiri Lite) alongside Homebrew's -> only Asagiri's removed.
+        let brew_plugins = h.join("opt/homebrew/lib/docker/cli-plugins");
+        std::fs::create_dir_all(&brew_plugins).unwrap();
+        std::fs::write(brew_plugins.join("docker-compose"), "#!/bin/sh\n").unwrap();
+        let _ = std::fs::remove_dir_all(docker_dir.join("cli-plugins"));
+        let before2 = serde_json::json!({
+            "auths": {"docker.io": {}},
+            "cliPluginsExtraDirs": [
+                brew_plugins.to_string_lossy(),
+                "/Applications/Asagiri.app/Contents/Resources/bin/cli-plugins",
+                "/Users/u/Library/Application Support/Asagiri/cli/cli-plugins"
+            ]
+        });
+        crate::dockerctx::write_json(&cfg_path, &before2).unwrap();
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out2).unwrap();
+
+        let after2 = crate::dockerctx::read_json(&cfg_path).unwrap();
+        assert_eq!(after2["cliPluginsExtraDirs"], serde_json::json!([brew_plugins.to_string_lossy()]));
+        assert_eq!(after2["auths"], before2["auths"]);
+        assert!(docker_dir.join("cli-plugins/docker-compose").symlink_metadata().is_err(), "must not shadow remaining cliPluginsExtraDirs entry");
+        assert_eq!(std::fs::read_link(docker_dir.join("cli-plugins/docker-buildx")).unwrap(), asagiri_plugins.join("docker-buildx"));
+        let printed2 = String::from_utf8(out2).unwrap();
+        assert!(printed2.contains("docker-compose") && printed2.contains(&brew_plugins.display().to_string()), "{printed2:?}");
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: a config.json with unknown keys and odd formatting is kept
+    // byte-for-byte when untouched (no Asagiri entry in cliPluginsExtraDirs).
+    #[test]
+    fn untouched_config_with_unknown_keys_and_odd_formatting_kept_byte_for_byte() {
+        let h = scratch("1042-byte-for-byte");
+        let docker_dir = h.join(".docker");
+        let asagiri_plugins = h.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&asagiri_plugins);
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        let cfg_path = docker_dir.join("config.json");
+
+        for raw in [
+            "{\r\n\t\"z_unknown\" :  [ 1,  2 , 3 ] ,\r\n  \"auths\":{}\r\n}",
+            "{\"weird\":true,   \"cliPluginsExtraDirs\":[\"/opt/homebrew/lib/docker/cli-plugins\"],\"a\":1}",
+        ] {
+            std::fs::write(&cfg_path, raw).unwrap();
+            let mut out = Vec::new();
+            super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out).unwrap();
+            assert_eq!(std::fs::read(&cfg_path).unwrap(), raw.as_bytes(), "untouched config.json must be byte-for-byte identical");
+        }
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: a broken config.json is left untouched with an error, and a
+    // missing config.json succeeds without creating one.
+    #[test]
+    fn broken_or_missing_config_json_is_handled_safely() {
+        let h = scratch("1042-broken-config");
+        let docker_dir = h.join(".docker");
+        let asagiri_plugins = h.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&asagiri_plugins);
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        let cfg_path = docker_dir.join("config.json");
+
+        // Missing config.json -> succeeds and does not create it.
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out).unwrap();
+        assert!(!cfg_path.exists());
+
+        // Broken / non-object config.json -> Err(InvalidData), file kept byte-for-byte.
+        for bad in ["{not valid json\n", "[1, 2, 3]", "\"a string\"", "null"] {
+            std::fs::write(&cfg_path, bad).unwrap();
+            let mut out = Vec::new();
+            let err = super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{bad:?}: {err}");
+            assert_eq!(std::fs::read(&cfg_path).unwrap(), bad.as_bytes(), "broken config.json must stay untouched");
+        }
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: a dangling link pointing into a removed Asagiri install is replaced,
+    // while someone else's link (even dangling) or regular file is never replaced.
+    #[test]
+    fn replaces_dangling_asagiri_link_but_never_someone_elses() {
+        let h = scratch("1042-dangling");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let asagiri_plugins = h.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&asagiri_plugins);
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+
+        // Dangling Asagiri.app and Asagiri Lite links -> both replaced with current Asagiri.
+        std::os::unix::fs::symlink("/Volumes/Gone/Asagiri.app/Contents/Resources/bin/cli-plugins/docker-compose", cli_plugins.join("docker-compose")).unwrap();
+        std::os::unix::fs::symlink("/Users/u/Library/Application Support/Asagiri/cli/cli-plugins/docker-buildx", cli_plugins.join("docker-buildx")).unwrap();
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out).unwrap();
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), asagiri_plugins.join("docker-compose"));
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), asagiri_plugins.join("docker-buildx"));
+        assert!(out.is_empty(), "{:?}", String::from_utf8_lossy(&out));
+
+        // Someone else's dangling link + someone else's regular file -> never replaced.
+        std::fs::remove_file(cli_plugins.join("docker-compose")).unwrap();
+        std::fs::remove_file(cli_plugins.join("docker-buildx")).unwrap();
+        let foreign_dangling = std::path::PathBuf::from("/Applications/OrbStack.app/Contents/MacOS/xbin/docker-compose");
+        std::os::unix::fs::symlink(&foreign_dangling, cli_plugins.join("docker-compose")).unwrap();
+        std::fs::write(cli_plugins.join("docker-buildx"), b"custom-buildx").unwrap();
+
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[], &mut out2).unwrap();
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), foreign_dangling);
+        assert_eq!(std::fs::read(cli_plugins.join("docker-buildx")).unwrap(), b"custom-buildx");
+        let printed2 = String::from_utf8(out2).unwrap();
+        assert_eq!(printed2.lines().count(), 2, "{printed2:?}");
+        assert!(printed2.contains("docker-compose") && printed2.contains("OrbStack.app"), "{printed2:?}");
+        assert!(printed2.contains("docker-buildx") && printed2.contains(&cli_plugins.join("docker-buildx").display().to_string()), "{printed2:?}");
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: uninstall removes Asagiri's plugin links and Asagiri's cliPluginsExtraDirs
+    // entry (dropping the key when empty), leaving other engines' links/files
+    // and entries untouched.
+    #[test]
+    fn uninstall_removes_only_asagiri_plugin_links_and_extra_dirs() {
+        let h = scratch("1042-uninstall");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let asagiri_plugins = h.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        let orb_plugins = h.join("Applications/OrbStack.app/Contents/MacOS/xbin");
+        make_fake_plugins(&asagiri_plugins);
+        make_fake_plugins(&orb_plugins);
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+
+        std::os::unix::fs::symlink(asagiri_plugins.join("docker-compose"), cli_plugins.join("docker-compose")).unwrap();
+        std::os::unix::fs::symlink(orb_plugins.join("docker-buildx"), cli_plugins.join("docker-buildx")).unwrap();
+        std::fs::write(cli_plugins.join("docker-custom"), b"user-plugin").unwrap();
+
+        let cfg_path = docker_dir.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_path,
+            &serde_json::json!({
+                "auths": {"ghcr.io": {}},
+                "cliPluginsExtraDirs": ["/Applications/Asagiri.app/Contents/Resources/bin/cli-plugins"]
+            }),
+        )
+        .unwrap();
+
+        super::uninstall_cli_plugins_in(&docker_dir, None, &[]).unwrap();
+
+        assert!(cli_plugins.join("docker-compose").symlink_metadata().is_err(), "Asagiri's link must be removed");
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), orb_plugins.join("docker-buildx"), "OrbStack's link must stay");
+        assert_eq!(std::fs::read(cli_plugins.join("docker-custom")).unwrap(), b"user-plugin", "user file must stay");
+        let after = crate::dockerctx::read_json(&cfg_path).unwrap();
+        assert!(after.get("cliPluginsExtraDirs").is_none(), "empty cliPluginsExtraDirs key must be dropped: {after}");
+        assert_eq!(after["auths"], serde_json::json!({"ghcr.io": {}}));
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: uninstall removes links and cliPluginsExtraDirs entries created
+    // from a renamed or moved .app bundle (both via the current bundle's
+    // plugin folder and by Asagiri app bundle shape), while leaving other apps'
+    // plugins untouched.
+    #[test]
+    fn uninstall_removes_renamed_and_moved_asagiri_bundle_plugins() {
+        let h = scratch("1042-uninstall-renamed");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let renamed_plugins = h.join("Applications/CustomName.app/Contents/Resources/bin/cli-plugins");
+        let moved_asagiri_plugins = h.join("Downloads/Asagiri 2.app/Contents/Resources/bin/cli-plugins");
+        let on_disk_renamed = h.join("Applications/MyContainer.app/Contents");
+        let on_disk_renamed_plugins = on_disk_renamed.join("Resources/bin/cli-plugins");
+        let other_app_plugins = h.join("Applications/OtherEngine.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&renamed_plugins);
+        make_fake_plugins(&other_app_plugins);
+        std::fs::create_dir_all(on_disk_renamed.join("MacOS")).unwrap();
+        std::fs::write(on_disk_renamed.join("MacOS/asagiri"), b"").unwrap();
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+
+        // Links from: (1) current renamed bundle, (2) moved/dangling Asagiri 2.app,
+        // (3) on-disk renamed bundle with Contents/MacOS/asagiri, (4) unrelated app.
+        std::os::unix::fs::symlink(renamed_plugins.join("docker-compose"), cli_plugins.join("docker-compose")).unwrap();
+        std::os::unix::fs::symlink(moved_asagiri_plugins.join("docker-buildx"), cli_plugins.join("docker-buildx")).unwrap();
+        std::os::unix::fs::symlink(on_disk_renamed_plugins.join("docker-asagiri-extra"), cli_plugins.join("docker-asagiri-extra")).unwrap();
+        std::os::unix::fs::symlink(other_app_plugins.join("docker-other"), cli_plugins.join("docker-other")).unwrap();
+
+        let cfg_path = docker_dir.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_path,
+            &serde_json::json!({
+                "cliPluginsExtraDirs": [
+                    renamed_plugins.to_string_lossy(),
+                    moved_asagiri_plugins.to_string_lossy(),
+                    on_disk_renamed_plugins.to_string_lossy(),
+                    other_app_plugins.to_string_lossy()
+                ]
+            }),
+        )
+        .unwrap();
+
+        super::uninstall_cli_plugins_in(&docker_dir, Some(&renamed_plugins), &[]).unwrap();
+
+        assert!(cli_plugins.join("docker-compose").symlink_metadata().is_err(), "current renamed bundle link must be removed");
+        assert!(cli_plugins.join("docker-buildx").symlink_metadata().is_err(), "moved Asagiri 2.app link must be removed by shape");
+        assert!(cli_plugins.join("docker-asagiri-extra").symlink_metadata().is_err(), "renamed Asagiri bundle with MacOS/asagiri must be removed by shape");
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-other")).unwrap(), other_app_plugins.join("docker-other"), "non-Asagiri app link must stay");
+        let after = crate::dockerctx::read_json(&cfg_path).unwrap();
+        assert_eq!(after["cliPluginsExtraDirs"], serde_json::json!([other_app_plugins.to_string_lossy()]));
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: when a non-Asagiri plugin later appears in remaining
+    // cliPluginsExtraDirs or a system folder, setup removes Asagiri's existing
+    // link in ~/.docker/cli-plugins so it no longer hides the new plugin, and
+    // prints the same kept-plugin line.
+    #[test]
+    fn removes_existing_asagiri_link_when_plugin_appears_in_extra_or_system_dir() {
+        let h = scratch("1042-unshadow");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let asagiri_plugins = h.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        let sys_dir = h.join("usr/local/lib/docker/cli-plugins");
+        let brew_dir = h.join("opt/homebrew/lib/docker/cli-plugins");
+        make_fake_plugins(&asagiri_plugins);
+
+        // Fresh setup links both plugins to Asagiri.
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[sys_dir.as_path()], &mut out).unwrap();
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), asagiri_plugins.join("docker-compose"));
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), asagiri_plugins.join("docker-buildx"));
+        assert!(out.is_empty());
+
+        // Later, Docker Desktop installs docker-compose into a system folder.
+        let desktop_compose = h.join("Applications/Docker.app/Contents/Resources/cli-plugins/docker-compose");
+        std::fs::create_dir_all(desktop_compose.parent().unwrap()).unwrap();
+        std::fs::write(&desktop_compose, "#!/bin/sh\n").unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        std::os::unix::fs::symlink(&desktop_compose, sys_dir.join("docker-compose")).unwrap();
+
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[sys_dir.as_path()], &mut out2).unwrap();
+        assert!(cli_plugins.join("docker-compose").symlink_metadata().is_err(), "Asagiri link must be removed so system docker-compose is not hidden");
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), asagiri_plugins.join("docker-buildx"), "unshadowed Asagiri link must stay");
+        let printed2 = String::from_utf8(out2).unwrap();
+        let lines2: Vec<&str> = printed2.lines().collect();
+        assert_eq!(lines2.len(), 1, "{printed2:?}");
+        assert!(lines2[0].contains("docker-compose") && lines2[0].contains(&desktop_compose.display().to_string()), "{lines2:?}");
+
+        // Later still, docker-buildx appears in a remaining cliPluginsExtraDirs entry.
+        std::fs::create_dir_all(&brew_dir).unwrap();
+        let brew_buildx = brew_dir.join("docker-buildx");
+        std::fs::write(&brew_buildx, "#!/bin/sh\n").unwrap();
+        crate::dockerctx::write_json(
+            &docker_dir.join("config.json"),
+            &serde_json::json!({"cliPluginsExtraDirs": [brew_dir.to_string_lossy()]}),
+        )
+        .unwrap();
+
+        let mut out3 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[sys_dir.as_path()], &mut out3).unwrap();
+        assert!(cli_plugins.join("docker-buildx").symlink_metadata().is_err(), "Asagiri link must be removed when plugin appears in cliPluginsExtraDirs");
+        let printed3 = String::from_utf8(out3).unwrap();
+        let lines3: Vec<&str> = printed3.lines().collect();
+        assert_eq!(lines3.len(), 2, "{printed3:?}");
+        assert!(lines3[0].contains("docker-compose") && lines3[0].contains(&desktop_compose.display().to_string()), "{lines3:?}");
+        assert!(lines3[1].contains("docker-buildx") && lines3[1].contains(&brew_buildx.display().to_string()), "{lines3:?}");
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn homebrew_formula_bundle_normalizes_to_opt_across_upgrades_and_coexists_with_brew_services() {
+        let d = scratch("brew-formula-upgrade").canonicalize().unwrap();
+        let home = d.join("home");
+        let brew = d.join("homebrew");
+        let v030 = brew.join("Cellar/asagiri/0.3.0");
+        let v031 = brew.join("Cellar/asagiri/0.3.1");
+
+        let make_formula_version = |cellar_ver: &std::path::Path| {
+            let contents = cellar_ver.join("libexec/Asagiri.app/Contents");
+            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+            std::fs::create_dir_all(contents.join("Resources/bin")).unwrap();
+            make_fake_plugins(&contents.join("Resources/bin/cli-plugins"));
+            std::fs::write(contents.join("Info.plist"), "<plist><dict></dict></plist>\n").unwrap();
+            std::fs::write(contents.join("MacOS/asagiri"), "#!/bin/sh\n").unwrap();
+            std::fs::write(contents.join("Resources/bin/docker"), "#!/bin/sh\n").unwrap();
+            std::fs::create_dir_all(cellar_ver.join("bin")).unwrap();
+            std::os::unix::fs::symlink(
+                "../libexec/Asagiri.app/Contents/MacOS/asagiri",
+                cellar_ver.join("bin/asagiri"),
+            )
+            .unwrap();
+        };
+
+        make_formula_version(&v030);
+        std::fs::create_dir_all(brew.join("opt")).unwrap();
+        std::fs::create_dir_all(brew.join("bin")).unwrap();
+        std::os::unix::fs::symlink(&v030, brew.join("opt/asagiri")).unwrap();
+        std::os::unix::fs::symlink("../Cellar/asagiri/0.3.0/bin/asagiri", brew.join("bin/asagiri")).unwrap();
+
+        // 1. Invoking via `<prefix>/bin/asagiri` resolves symlinks through Cellar, then
+        //    normalizes `bundle_contents_for` to `<prefix>/opt/asagiri/libexec/Asagiri.app/Contents`.
+        let bin_asagiri = brew.join("bin/asagiri");
+        let opt_contents = brew.join("opt/asagiri/libexec/Asagiri.app/Contents");
+        assert_eq!(super::bundle_contents_for(&bin_asagiri).unwrap(), opt_contents);
+
+        // 2. CLI plugin symlinks written from normalized `bundle_contents` point at
+        //    `opt/asagiri` (zero `Cellar/asagiri/0.3.0` paths), and survive an upgrade to 0.3.1
+        //    when `Cellar/asagiri/0.3.0` is deleted!
+        let docker_dir = home.join(".docker");
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(
+            &docker_dir,
+            &opt_contents.join("Resources/bin/cli-plugins"),
+            &[],
+            &[],
+            &mut out,
+        )
+        .unwrap();
+        let compose_link = std::fs::read_link(docker_dir.join("cli-plugins/docker-compose")).unwrap();
+        assert_eq!(compose_link, opt_contents.join("Resources/bin/cli-plugins/docker-compose"));
+        assert!(!compose_link.to_string_lossy().contains("Cellar"), "{compose_link:?}");
+
+        // Simulate `brew upgrade asagiri` from 0.3.0 -> 0.3.1 and cleanup of 0.3.0.
+        make_formula_version(&v031);
+        std::fs::remove_file(brew.join("opt/asagiri")).unwrap();
+        std::os::unix::fs::symlink(&v031, brew.join("opt/asagiri")).unwrap();
+        std::fs::remove_file(&bin_asagiri).unwrap();
+        std::os::unix::fs::symlink("../Cellar/asagiri/0.3.1/bin/asagiri", &bin_asagiri).unwrap();
+        std::fs::remove_dir_all(&v030).unwrap();
+
+        // Existing `~/.docker/cli-plugins` and `dev.asagiri.daemon.plist` keep resolving cleanly to 0.3.1!
+        assert!(docker_dir.join("cli-plugins/docker-compose").is_file(), "opt/asagiri plugin symlink survives 0.3.0 removal");
+        let log = home.join(".asagiri/daemon.log");
+        let xml = super::agent_plist_xml(&opt_contents.join("MacOS/asagiri"), &log, true);
+        assert!(
+            super::plist_runs_exe(&xml, &v031.join("libexec/Asagiri.app/Contents/MacOS/asagiri")),
+            "opt/asagiri LaunchAgent matches upgraded 0.3.1 Cellar binary",
+        );
+
+        // 3. LaunchAgent selection: without `homebrew.mxcl.asagiri`, Asagiri uses `dev.asagiri.daemon.plist`;
+        //    once `homebrew.mxcl.asagiri.plist` exists (or launchd has `homebrew.mxcl.asagiri`),
+        //    `select_login_agent` selects `homebrew.mxcl.asagiri.plist` so no duplicate agent is created.
+        let exe_031 = v031.join("libexec/Asagiri.app/Contents/MacOS/asagiri");
+        assert_eq!(
+            super::select_login_agent(&home, &exe_031, false, |_| false),
+            super::AgentSelection::Asagiri(home.join("Library/LaunchAgents/dev.asagiri.daemon.plist")),
+        );
+        assert_eq!(
+            super::select_login_agent(&home, &exe_031, false, |_| true),
+            super::AgentSelection::Homebrew(home.join("Library/LaunchAgents/homebrew.mxcl.asagiri.plist")),
+        );
+        let brew_plist = home.join("Library/LaunchAgents/homebrew.mxcl.asagiri.plist");
+        std::fs::create_dir_all(brew_plist.parent().unwrap()).unwrap();
+        std::fs::write(&brew_plist, "<plist><dict><key>RunAtLoad</key><true/></dict></plist>\n").unwrap();
+        assert_eq!(
+            super::select_login_agent(&home, &exe_031, false, |_| false),
+            super::AgentSelection::Homebrew(brew_plist),
+        );
+        // Non-formula `/Applications/Asagiri.app` never hijacks `homebrew.mxcl.asagiri.plist`.
+        assert_eq!(
+            super::select_login_agent(&home, std::path::Path::new("/Applications/Asagiri.app/Contents/MacOS/asagiri"), false, |_| true),
+            super::AgentSelection::Asagiri(home.join("Library/LaunchAgents/dev.asagiri.daemon.plist")),
+        );
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn apple_silicon_homebrew_plugins_and_brew_services_login_toggle_never_create_duplicate_plist() {
+        // 1. Default system plugin search list covers Apple Silicon Homebrew (`/opt/homebrew/lib/docker/cli-plugins`),
+        //    NixOS `/run/current-system/sw/libexec/docker/cli-plugins`, and custom `$HOMEBREW_PREFIX`.
+        let default_dirs = super::system_plugin_dirs(None);
+        assert!(default_dirs.contains(&std::path::PathBuf::from("/opt/homebrew/lib/docker/cli-plugins")));
+        assert!(default_dirs.contains(&std::path::PathBuf::from("/run/current-system/sw/libexec/docker/cli-plugins")));
+        let custom_dirs = super::system_plugin_dirs(Some(std::ffi::OsStr::new("/Volumes/Brew")));
+        assert_eq!(custom_dirs[0], std::path::PathBuf::from("/Volumes/Brew/lib/docker/cli-plugins"));
+
+        let d = scratch("brew-login-1134");
+        let docker_dir = d.join(".docker");
+        let asagiri_plugins = d.join("Applications/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        let arm_brew_plugins = d.join("opt/homebrew/lib/docker/cli-plugins");
+        make_fake_plugins(&asagiri_plugins);
+        std::fs::create_dir_all(&arm_brew_plugins).unwrap();
+        std::fs::write(arm_brew_plugins.join("docker-compose"), "#!/bin/sh\n").unwrap();
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &asagiri_plugins, &[], &[arm_brew_plugins.as_path()], &mut out).unwrap();
+        assert!(
+            docker_dir.join("cli-plugins/docker-compose").symlink_metadata().is_err(),
+            "asagiri setup must not shadow /opt/homebrew/lib/docker/cli-plugins/docker-compose"
+        );
+        assert_eq!(
+            std::fs::read_link(docker_dir.join("cli-plugins/docker-buildx")).unwrap(),
+            asagiri_plugins.join("docker-buildx")
+        );
+
+        // 2. Active `brew services run asagiri` (`homebrew.mxcl.asagiri.plist` absent on disk, stale `dev.asagiri.daemon.plist` present):
+        //    toggling start-at-login removes the stale duplicate and returns `Ok(())` without writing `dev.asagiri.daemon.plist`.
+        let launch_agents = d.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&launch_agents).unwrap();
+        let brew_plist = launch_agents.join("homebrew.mxcl.asagiri.plist");
+        let dup_plist = launch_agents.join("dev.asagiri.daemon.plist");
+        std::fs::write(&dup_plist, "<plist><dict><key>Label</key><string>dev.asagiri.daemon</string></dict></plist>\n").unwrap();
+        let mut booted_out = false;
+        super::set_homebrew_start_at_login_at(&brew_plist, &dup_plist, || booted_out = true, false).unwrap();
+        assert!(booted_out, "stale dev.asagiri.daemon job must be booted out");
+        assert!(!dup_plist.exists(), "stale dev.asagiri.daemon.plist must be removed");
+        assert!(!brew_plist.exists(), "absent homebrew.mxcl.asagiri.plist must not be fabricated");
+
+        // 3. `homebrew.mxcl.asagiri.plist` present without `<key>RunAtLoad</key>`: inserts `<key>RunAtLoad</key>` cleanly
+        //    and flips it back and forth without ever creating `dev.asagiri.daemon.plist`.
+        let minimal_brew = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>homebrew.mxcl.asagiri</string>\n</dict>\n</plist>\n";
+        std::fs::write(&brew_plist, minimal_brew).unwrap();
+        super::set_homebrew_start_at_login_at(&brew_plist, &dup_plist, || {}, false).unwrap();
+        let after_off = std::fs::read_to_string(&brew_plist).unwrap();
+        assert_eq!(super::plist_run_at_load(&after_off), Some(false), "{after_off}");
+        assert!(!dup_plist.exists());
+
+        super::set_homebrew_start_at_login_at(&brew_plist, &dup_plist, || {}, true).unwrap();
+        let after_on = std::fs::read_to_string(&brew_plist).unwrap();
+        assert_eq!(super::plist_run_at_load(&after_on), Some(true), "{after_on}");
+        assert!(!dup_plist.exists());
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // #1168: `/Library/LaunchDaemons/dev.asagiri.docker-socket.plist` must set
+    // `AssociatedBundleIdentifiers` = `["dev.asagiri.app"]` and invoke a verified
+    // root-owned helper in `/Library/PrivilegedHelperTools/dev.asagiri.docker-socket`
+    // instead of `/bin/sh` ("Unknown Developer"), migrate legacy `/bin/sh` plists
+    // even when `/var/run/docker.sock` already points to Asagiri (without replacing
+    // another engine's socket), and remove both the helper and plist on uninstall.
+    #[test]
+    fn docker_socket_plist_helper_migration_and_uninstall_preserve_security_and_attribution() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        use std::path::PathBuf;
+        use std::process::Command;
+
+        // Short `/tmp` root so `UnixListener::bind(&ours)` stays well below macOS's 104-byte `SUN_LEN`
+        // even when `$TMPDIR` is a long `/var/folders/...` path.
+        let d = PathBuf::from(format!("/tmp/asagiri-1168-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let ours = d.join("u/.asagiri/run/docker.sock");
+        std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
+
+        // 1. Plist XML attributes the daemon to `dev.asagiri.app`, never references
+        //    `/bin/sh` or user-writable `Asagiri.app`, stays one-shot, and escapes XML.
+        let xml = super::docker_socket_plist_xml(&ours).unwrap();
+        assert!(xml.contains("<key>Label</key><string>dev.asagiri.docker-socket</string>"), "{xml}");
+        assert!(xml.contains("<key>AssociatedBundleIdentifiers</key><array><string>dev.asagiri.app</string></array>"), "{xml}");
+        assert!(xml.contains("<key>Program</key><string>/Library/PrivilegedHelperTools/dev.asagiri.docker-socket</string>"), "{xml}");
+        assert!(
+            xml.contains(&format!(
+                "<key>ProgramArguments</key><array><string>/Library/PrivilegedHelperTools/dev.asagiri.docker-socket</string><string>{}</string></array>",
+                ours.display()
+            )),
+            "{xml}"
+        );
+        assert!(xml.contains("<key>RunAtLoad</key><true/>"), "{xml}");
+        assert!(xml.contains("<key>KeepAlive</key><false/>"), "{xml}");
+        assert!(!xml.contains("/bin/sh") && !xml.contains("Asagiri.app"), "{xml}");
+
+        let special_ours = std::path::Path::new("/Users/a&b<c>/run/docker.sock");
+        let special_xml = super::docker_socket_plist_xml(special_ours).unwrap();
+        assert!(special_xml.contains("/Users/a&amp;b&lt;c&gt;/run/docker.sock"), "{special_xml}");
+        let xml_check_file = d.join("lint.plist");
+        std::fs::write(&xml_check_file, &special_xml).unwrap();
+        assert!(
+            Command::new("/usr/bin/plutil").args(["-lint", "-s"]).arg(&xml_check_file).status().unwrap().success(),
+            "generated plist must pass plutil -lint: {special_xml}"
+        );
+
+        // 2. TeamIdentifier parsing and helper discovery (`Contents/Resources/bin` preferred over sibling).
+        assert_eq!(super::parse_codesign_team_id("Identifier=dev.asagiri.app\nTeamIdentifier=Z44N5GDT9Q\n"), Some("Z44N5GDT9Q".to_owned()));
+        assert_eq!(super::parse_codesign_team_id("Identifier=foo\nTeamIdentifier=not set\n"), None);
+        assert_eq!(super::parse_codesign_team_id("TeamIdentifier=bad-team\n"), None);
+
+        let bundle_contents = d.join("Asagiri.app/Contents");
+        let bundled_helper = bundle_contents.join("Resources/bin/asagiri-docker-socket");
+        let sibling_dir = d.join("standalone");
+        let sibling_exe = sibling_dir.join("asagiri");
+        let sibling_helper = sibling_dir.join("asagiri-docker-socket");
+        std::fs::create_dir_all(bundled_helper.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&sibling_dir).unwrap();
+        // Stage a real ad-hoc signed Mach-O binary so `/usr/bin/codesign` exercises real verification.
+        std::fs::copy("/bin/echo", &bundled_helper).unwrap();
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-", "--identifier", "dev.asagiri.docker-socket"])
+                .arg(&bundled_helper)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::copy(&bundled_helper, &sibling_helper).unwrap();
+        std::fs::write(&sibling_exe, "").unwrap();
+        assert_eq!(super::find_docker_socket_helper_in(Some(&bundle_contents), Some(&sibling_exe)), Some(bundled_helper.clone()));
+        assert_eq!(super::find_docker_socket_helper_in(None, Some(&sibling_exe)), Some(sibling_helper.clone()));
+        super::verify_helper_signature(&bundled_helper, None).unwrap();
+        assert!(
+            super::verify_helper_signature(&bundled_helper, Some("Z44N5GDT9Q")).is_err(),
+            "ad-hoc helper must fail Developer ID TeamIdentifier requirement"
+        );
+
+        // 3. Install command execution + tamper rejection + migration detection.
+        let helper_dst = d.join("PrivilegedHelperTools/dev.asagiri.docker-socket");
+        let plist_dst = d.join("LaunchDaemons/dev.asagiri.docker-socket.plist");
+        let sock_dst = d.join("var/run/docker.sock");
+        std::fs::create_dir_all(sock_dst.parent().unwrap()).unwrap();
+
+        // Absent plist -> no migration needed.
+        assert!(!super::docker_socket_needs_migration_in(&plist_dst, &helper_dst, &ours, "dev.asagiri.app", None));
+
+        // Legacy 0.3.0 `/bin/sh` plist with `/var/run/docker.sock` already linked to Asagiri -> needs migration!
+        std::fs::create_dir_all(plist_dst.parent().unwrap()).unwrap();
+        let legacy_plist = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>dev.asagiri.docker-socket</string>\n  <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>[ -e /var/run/docker.sock ] || ln -s \"$1\" /var/run/docker.sock</string><string>asagiri-docker-socket</string><string>{}</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n",
+            ours.display()
+        );
+        std::fs::write(&plist_dst, &legacy_plist).unwrap();
+        let live_listener = UnixListener::bind(&ours).unwrap();
+        std::os::unix::fs::symlink(&ours, &sock_dst).unwrap();
+        assert!(super::docker_socket_needs_migration_in(&plist_dst, &helper_dst, &ours, "dev.asagiri.app", None));
+
+        // Execute migration while Asagiri's socket is live (`[ -e sock_dst ]` is true!): must succeed (exit 0),
+        // install helper + plist atomically, and keep `sock_dst -> ours`.
+        let sum = super::sha256_file_hex(&bundled_helper).unwrap();
+        let mig_cmd = super::docker_socket_command_in(
+            &ours,
+            &bundled_helper,
+            &sum,
+            None,
+            true,
+            &helper_dst,
+            &plist_dst,
+            &sock_dst,
+            "dev.asagiri.app",
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(Command::new("/bin/sh").args(["-c", &mig_cmd]).status().unwrap().success());
+        assert_eq!(std::fs::metadata(&helper_dst).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::metadata(&plist_dst).unwrap().permissions().mode() & 0o777, 0o644);
+        assert!(!PathBuf::from(format!("{}.new", helper_dst.display())).exists());
+        assert!(!PathBuf::from(format!("{}.new", plist_dst.display())).exists());
+        assert!(Command::new("/usr/bin/plutil").args(["-lint", "-s"]).arg(&plist_dst).status().unwrap().success());
+        assert_eq!(std::fs::read_link(&sock_dst).unwrap(), ours);
+
+        // Once migrated, `docker_socket_needs_migration_in` is false (no-op on subsequent calls),
+        // UNLESS the running Asagiri now carries a Developer ID TeamIdentifier that the ad-hoc helper lacks,
+        // or the helper is replaced with a symlink.
+        assert!(!super::docker_socket_needs_migration_in(&plist_dst, &helper_dst, &ours, "dev.asagiri.app", None));
+        assert!(super::docker_socket_needs_migration_in(&plist_dst, &helper_dst, &ours, "dev.asagiri.app", Some("Z44N5GDT9Q")));
+        drop(live_listener);
+
+        // Tampering with the helper source after SHA-256 computation is rejected even inside `(...) || true`,
+        // leaving the installed helper untouched and cleaning up `.new`.
+        let tampered_src = d.join("tampered-helper");
+        std::fs::write(&tampered_src, b"#!/bin/sh\necho pwned\n").unwrap();
+        let tampered_cmd = super::docker_socket_command_in(
+            &ours,
+            &tampered_src,
+            &sum,
+            None,
+            true,
+            &helper_dst,
+            &plist_dst,
+            &sock_dst,
+            "dev.asagiri.app",
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(!Command::new("/bin/sh").args(["-c", &tampered_cmd]).status().unwrap().success());
+        let piggybacked = format!("({tampered_cmd}) || true");
+        assert!(Command::new("/bin/sh").args(["-c", &piggybacked]).status().unwrap().success());
+        assert_eq!(super::sha256_file_hex(&helper_dst).unwrap(), sum, "installed helper must not be overwritten on SHA-256 mismatch");
+        assert!(!PathBuf::from(format!("{}.new", helper_dst.display())).exists());
+
+        // When another engine (e.g. stopped OrbStack with a dangling symlink) owns `/var/run/docker.sock`,
+        // migrating the legacy plist (`link_now = false`) updates plist + helper without touching `sock_dst`.
+        std::fs::remove_file(&sock_dst).unwrap();
+        let orb_sock = d.join("Users/ada/.orbstack/run/docker.sock");
+        std::os::unix::fs::symlink(&orb_sock, &sock_dst).unwrap();
+        std::fs::write(&plist_dst, &legacy_plist).unwrap();
+        let taken_mig_cmd = super::docker_socket_command_in(
+            &ours,
+            &bundled_helper,
+            &sum,
+            None,
+            false,
+            &helper_dst,
+            &plist_dst,
+            &sock_dst,
+            "dev.asagiri.app",
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(Command::new("/bin/sh").args(["-c", &taken_mig_cmd]).status().unwrap().success());
+        assert_eq!(std::fs::read_link(&sock_dst).unwrap(), orb_sock, "OrbStack's symlink must stay untouched");
+        assert!(!super::docker_socket_needs_migration_in(&plist_dst, &helper_dst, &ours, "dev.asagiri.app", None));
+
+        // 4. Uninstall removes helper + plist, preserves another engine's `/var/run/docker.sock`,
+        //    and removes `/var/run/docker.sock` when it points to Asagiri.
+        let uninst_taken = super::remove_docker_socket_command_in(&ours, true, &plist_dst, &helper_dst, &sock_dst, false);
+        assert!(Command::new("/bin/sh").args(["-c", &uninst_taken]).status().unwrap().success());
+        assert!(!plist_dst.exists() && !helper_dst.exists());
+        assert_eq!(std::fs::read_link(&sock_dst).unwrap(), orb_sock, "uninstall must not remove another engine's symlink");
+
+        std::fs::remove_file(&sock_dst).unwrap();
+        std::os::unix::fs::symlink(&ours, &sock_dst).unwrap();
+        std::fs::write(&plist_dst, "plist").unwrap();
+        std::fs::write(&helper_dst, "helper").unwrap();
+        let prod_uninst = super::remove_docker_socket_command(&ours, true);
+        assert!(prod_uninst.contains("/bin/launchctl bootout system/dev.asagiri.docker-socket"), "{prod_uninst}");
+        assert!(prod_uninst.contains("'/Library/LaunchDaemons/dev.asagiri.docker-socket.plist'"), "{prod_uninst}");
+        assert!(prod_uninst.contains("'/Library/PrivilegedHelperTools/dev.asagiri.docker-socket'"), "{prod_uninst}");
+        let uninst_ours = super::remove_docker_socket_command_in(&ours, true, &plist_dst, &helper_dst, &sock_dst, false);
+        assert!(Command::new("/bin/sh").args(["-c", &uninst_ours]).status().unwrap().success());
+        assert!(!plist_dst.exists() && !helper_dst.exists() && std::fs::symlink_metadata(&sock_dst).is_err());
+
         let _ = std::fs::remove_dir_all(&d);
     }
 }

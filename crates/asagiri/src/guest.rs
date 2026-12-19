@@ -9,7 +9,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use asagiri_proto::{HEADER, Hello, LayerBegin, Msg, Stream};
+use asagiri_proto::{HEADER, LayerBegin, Msg, Stream};
 use asagiri_vmm::{Config, Event, Vm};
 
 pub mod disk;
@@ -151,6 +151,18 @@ pub struct RunResult {
     pub guest_run: Duration,
 }
 
+/// Owned snapshot of the guest agent's startup `Hello` frame.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GuestHello {
+    pub protocol: u16,
+    pub init_start_ns: u64,
+    pub ready_ns: u64,
+    pub mem_total_kib: u64,
+    pub mem_available_kib: u64,
+    pub bundled_criu_present: bool,
+    pub store_id: String,
+}
+
 #[derive(Debug)]
 pub struct Guest {
     vm: Vm,
@@ -160,7 +172,7 @@ pub struct Guest {
     out: Vec<u8>,
     rtts: Vec<Duration>,
     seq: u64,
-    pub hello: Hello,
+    pub hello: GuestHello,
     pub timings: BootTimings,
 }
 
@@ -185,7 +197,7 @@ impl Guest {
             memory_mib: 0,
             kernel: PathBuf::new(),
             initrd: agent_binary(),
-            cmdline: String::new(),
+            cmdline: crate::daemon::mirror::port().map(|p| format!("asagiri.mirror_port={p}")).unwrap_or_default(),
             console: console_output(opts)?,
             agent_port: asagiri_proto::HOST_PORT,
             disk: if opts.data_disk { linux_agent_data()? } else { None },
@@ -265,7 +277,7 @@ impl Guest {
             out: Vec::with_capacity(64),
             rtts: Vec::new(),
             seq: 0,
-            hello: Hello { protocol: 0, init_start_ns: 0, ready_ns: 0, mem_total_kib: 0, mem_available_kib: 0, bundled_criu_present: false },
+            hello: GuestHello::default(),
             timings: BootTimings {
                 vm_started,
                 agent_ready: Duration::ZERO,
@@ -274,12 +286,21 @@ impl Guest {
             },
         };
         guest.hello = match guest.read()? {
-            Msg::Hello(h) => h,
+            Msg::Hello(h) => GuestHello {
+                protocol: h.protocol,
+                init_start_ns: h.init_start_ns,
+                ready_ns: h.ready_ns,
+                mem_total_kib: h.mem_total_kib,
+                mem_available_kib: h.mem_available_kib,
+                bundled_criu_present: h.bundled_criu_present,
+                store_id: h.store_id.to_owned(),
+            },
             other => return Err(io::Error::other(format!("expected Hello, got {other:?}"))),
         };
         // The agent comes from the same install, so another version means the
         // files changed under a running Asagiri: stop rather than misread it.
         asagiri_proto::check_protocol(guest.hello.protocol).map_err(|e| io::Error::other(e.to_string()))?;
+        guest.hello.store_id = validate_store_id(&guest.hello.store_id)?;
         guest.timings.agent_ready = t0.elapsed();
         // The guest has no real-time clock source of its own.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -417,10 +438,10 @@ impl Guest {
         }
     }
 
-    /// Hands over the VM and the agent connection, for callers that drive the
-    /// connection from several threads (the daemon).
-    pub fn into_parts(self) -> (Vm, File) {
-        (self.vm, self.conn)
+    /// Hands over the VM, the agent connection, and the validated `Hello`
+    /// metadata, for callers that drive the connection from several threads.
+    pub fn into_parts(self) -> (Vm, File, GuestHello) {
+        (self.vm, self.conn, self.hello)
     }
 
     fn send(&mut self, msg: Msg<'_>) -> io::Result<()> {
@@ -444,6 +465,14 @@ fn unexpected(wanted: &str, got: &Msg<'_>) -> io::Error {
     io::Error::other(format!("expected {wanted}, got {got:?}"))
 }
 
+/// Validates a 32-hex `store_id` from `Hello.store_id` and normalises it to lowercase.
+pub(crate) fn validate_store_id(store_id: &str) -> io::Result<String> {
+    if store_id.len() != 32 || !store_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("invalid guest store_id {store_id:?}")));
+    }
+    Ok(store_id.to_ascii_lowercase())
+}
+
 /// The agent's data folder on a Linux host when Settings → Storage moved it
 /// off the default location: `<root>/agent`, which `asagiri-init` bind-mounts
 /// onto `/var/lib/asagiri`. None when using the default folder or `ASAGIRI_DATA_DIR`.
@@ -457,13 +486,55 @@ fn linux_agent_data() -> io::Result<Option<PathBuf>> {
     Ok((root != default).then(|| root.join("agent")))
 }
 
+/// Resolves the Linux guest agent (`asagiri-init`): `ASAGIRI_AGENT` override first,
+/// then `asagiri-init` beside the canonicalized `asagiri` executable (e.g. inside
+/// `/nix/store/.../bin`), then beside the raw executable path, then NixOS and
+/// standard FHS system locations.
+#[cfg(any(target_os = "linux", test))]
+fn resolve_agent_binary(
+    asagiri_agent: Option<&std::ffi::OsStr>,
+    current_exe: Option<&std::path::Path>,
+    system_candidates: &[&std::path::Path],
+) -> PathBuf {
+    if let Some(p) = asagiri_agent.filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let canon = current_exe.and_then(|e| e.canonicalize().ok());
+    let mut exe_candidates = Vec::new();
+    for exe in [canon.as_deref(), current_exe].into_iter().flatten() {
+        if let Some(dir) = exe.parent() {
+            exe_candidates.push(dir.join("asagiri-init"));
+            exe_candidates.push(dir.join("../libexec/asagiri/asagiri-init"));
+        }
+    }
+    for cand in &exe_candidates {
+        if cand.is_file() {
+            return cand.clone();
+        }
+    }
+    for sys in system_candidates {
+        if sys.is_file() {
+            return (*sys).to_path_buf();
+        }
+    }
+    exe_candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("asagiri-init"))
+}
+
 /// The agent on a Linux host: `ASAGIRI_AGENT`, else `asagiri-init` beside `asagiri`.
 #[cfg(target_os = "linux")]
 fn agent_binary() -> PathBuf {
-    if let Some(p) = std::env::var_os("ASAGIRI_AGENT") {
-        return PathBuf::from(p);
-    }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("asagiri-init"))).unwrap_or_else(|| PathBuf::from("asagiri-init"))
+    resolve_agent_binary(
+        std::env::var_os("ASAGIRI_AGENT").as_deref(),
+        std::env::current_exe().ok().as_deref(),
+        &[
+            std::path::Path::new("/run/current-system/sw/bin/asagiri-init"),
+            std::path::Path::new("/usr/local/bin/asagiri-init"),
+            std::path::Path::new("/usr/bin/asagiri-init"),
+        ],
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -498,7 +569,7 @@ fn data_disk(guest_dir: &std::path::Path, configured_gb: Option<u64>) -> io::Res
         }
         std::fs::rename(tmp, &disk)?;
     }
-    disk::grow(&disk, requested)?;
+    disk::wait_unlocked_and_grow(&disk, requested, disk::DEFAULT_LOCK_TIMEOUT)?;
     Ok(disk)
 }
 
@@ -670,5 +741,45 @@ mod tests {
         let share = mac_share();
         assert_eq!(share.tag, MAC_TAG);
         assert_eq!(share.dirs.len(), dirs.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_binary_prefers_canonical_sibling_asagiri_init_before_nixos_and_fhs_paths() {
+        let root = std::env::temp_dir().join(format!("asagiri-agent-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store_bin = root.join("nix/store/abc-asagiri-0.3.0/bin");
+        let profile_bin = root.join("profile/bin");
+        let nixos_sw = root.join("run/current-system/sw/bin/asagiri-init");
+        let usr_bin = root.join("usr/bin/asagiri-init");
+        std::fs::create_dir_all(&store_bin).unwrap();
+        std::fs::create_dir_all(&profile_bin).unwrap();
+        std::fs::create_dir_all(nixos_sw.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(usr_bin.parent().unwrap()).unwrap();
+
+        let store_asagiri = store_bin.join("asagiri");
+        let store_init = store_bin.join("asagiri-init");
+        std::fs::write(&store_asagiri, "#!/bin/sh\n").unwrap();
+        std::fs::write(&store_init, "#!/bin/sh\n").unwrap();
+        std::fs::write(&nixos_sw, "#!/bin/sh\n").unwrap();
+        std::fs::write(&usr_bin, "#!/bin/sh\n").unwrap();
+        let linked_asagiri = profile_bin.join("asagiri");
+        std::os::unix::fs::symlink(&store_asagiri, &linked_asagiri).unwrap();
+
+        // 1. Canonicalized sibling (`.../nix/store/.../bin/asagiri-init`) wins over `/run/current-system` and `/usr/bin`.
+        let got = super::resolve_agent_binary(None, Some(&linked_asagiri), &[&nixos_sw, &usr_bin]);
+        assert_eq!(got, store_init.canonicalize().unwrap());
+
+        // 2. Explicit `ASAGIRI_AGENT` wins over everything.
+        assert_eq!(
+            super::resolve_agent_binary(Some(std::ffi::OsStr::new("/custom/asagiri-init")), Some(&linked_asagiri), &[&nixos_sw, &usr_bin]),
+            PathBuf::from("/custom/asagiri-init"),
+        );
+
+        // 3. When no sibling exists, `/run/current-system/sw/bin/asagiri-init` wins before `/usr/bin/asagiri-init`.
+        std::fs::remove_file(&store_init).unwrap();
+        assert_eq!(super::resolve_agent_binary(None, Some(&linked_asagiri), &[&nixos_sw, &usr_bin]), nixos_sw);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -41,6 +41,12 @@ CLI, Compose and buildx; `asagiri-lite` includes only the engine. Service names,
 group, executable paths, socket, and data directories use Asagiri's identity.
 Installing the package does not start the engine. Set up host access explicitly
 with `sudo asagiri host-access "$USER"`. Membership grants host-level access.
+When `build.sh` is also given a window binary (its fifth argument), the full
+package carries the window and recommends GTK 3 and WebKitGTK 4.1 instead of
+depending on them, so `apt-get install --no-install-recommends` and hosts
+without those libraries (RHEL-family hosts without EPEL) still install the
+engine and Docker CLI. `asagiri ui` then names the missing libraries. Release
+packages are built without the window.
 
 Native packages link the headless engine against the host's GNU C library so
 account and group lookups use its configured NSS providers. The ELF gate limits
@@ -123,12 +129,15 @@ license notices under `usr/share/doc/asagiri/appimage-runtime`. See
 ## Nix and NixOS
 
 `flake.nix` builds `asagiri` and `asagiri-init` from this repository's source on
-`x86_64-linux` and `aarch64-linux` (`nix build .#asagiri`); it fetches nothing
-prebuilt. It also exports `nixosModules.default` (`services.asagiri.enable =
-true;`), which creates the `asagiri` group, installs `asagiri-nm.conf` so
-NetworkManager leaves Asagiri's bridges and veths alone, and runs
-`asagiri.service` with the same cgroup delegation, limits and `/run/docker.sock`
-fallback link as the `.deb` and `.rpm` packages. No CI job builds the flake.
+`x86_64-linux` and `aarch64-linux`; it fetches no prebuilt Asagiri binary.
+`nix build .#asagiri-lite` is the engine only; `nix build .#asagiri` (the
+default) adds the Docker CLI, Compose and buildx from nixpkgs. The same two
+packages are in `overlays.default`. It also exports `nixosModules.default`
+(`services.asagiri.enable = true;`), which creates the `asagiri` group, installs
+`asagiri-nm.conf` so NetworkManager leaves Asagiri's bridges and veths alone,
+and runs `asagiri.service` with the same cgroup delegation, limits and
+`/run/docker.sock` fallback link as the `.deb` and `.rpm` packages. No CI job
+builds the flake; `crates/asagiri/tests/nix_flake.rs` checks its text.
 
 ## Installer identity and artwork
 

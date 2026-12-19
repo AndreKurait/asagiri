@@ -155,7 +155,48 @@ impl Vm {
     /// Builds, validates and starts the VM. Returns once Virtualization.framework
     /// reports the VM running; the guest connects later as an [`Event`].
     pub fn start(mut cfg: Config) -> io::Result<Vm> {
+        // Held across every attempt, so a retry never gives the data
+        // directory up; it moves into the VM that starts.
         let disk_lock = cfg.disk_lock.take();
+        let console_master = cfg.console.take();
+        let retry_deadline = Instant::now() + Duration::from_secs(5);
+        let mut backoff = Duration::from_millis(25);
+        loop {
+            let console = match &console_master {
+                Some(fd) => Some(fd.try_clone()?),
+                None => None,
+            };
+            let attempt_cfg = Config {
+                cpus: cfg.cpus,
+                memory_mib: cfg.memory_mib,
+                kernel: cfg.kernel.clone(),
+                initrd: cfg.initrd.clone(),
+                cmdline: cfg.cmdline.clone(),
+                console,
+                agent_port: cfg.agent_port,
+                disk: cfg.disk.clone(),
+                disk_lock: None,
+                share: cfg.share.clone(),
+                emulator: cfg.emulator.clone(),
+                rosetta_tag: cfg.rosetta_tag.clone(),
+                nat_mac: cfg.nat_mac.clone(),
+            };
+            match Self::start_once(attempt_cfg) {
+                Ok(mut vm) => {
+                    vm.disk_lock = disk_lock;
+                    return Ok(vm);
+                }
+                Err(e) if is_transient_storage_lock_error(&e) && Instant::now() < retry_deadline => {
+                    let left = retry_deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(left.min(backoff));
+                    backoff = (backoff * 2).min(Duration::from_millis(100));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn start_once(cfg: Config) -> io::Result<Vm> {
         let queue = DispatchQueue::new("dev.asagiri.vm", DispatchQueueAttr::SERIAL);
         let (tx, events) = mpsc::channel();
         let (started_tx, started_rx) = mpsc::sync_channel::<Result<(), String>>(1);
@@ -179,7 +220,7 @@ impl Vm {
         });
         let inner = built.expect("build ran synchronously")?;
         let connection = Arc::new(ConnectionOwner { queue: queue.clone(), vm: RwLock::new(Some(OnQueue(inner.0.vm.clone()))) });
-        let vm = Vm { disk_lock, queue, inner: Some(inner), events, closing: Arc::new(AtomicBool::new(false)), connection: Some(connection) };
+        let vm = Vm { disk_lock: None, queue, inner: Some(inner), events, closing: Arc::new(AtomicBool::new(false)), connection: Some(connection) };
         match started_rx.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(())) => Ok(vm),
             Ok(Err(e)) => Err(io::Error::other(format!("VM failed to start: {e}"))),
@@ -290,7 +331,13 @@ impl std::fmt::Debug for VsockStream {
 impl Drop for VsockStream {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            self.queue.exec_async(move || drop(conn));
+            self.queue.exec_async(move || {
+                // SAFETY: on the VM's queue, as the framework requires; closes
+                // the framework's own descriptor even when VZVirtioSocketDevice
+                // still retains an accepted guest connection (#1077).
+                unsafe { conn.0.close() };
+                drop(conn);
+            });
         }
     }
 }
@@ -413,8 +460,8 @@ impl Connector {
             Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "vsock connect timed out")),
         };
         // SAFETY: the connection owns a valid descriptor while it is alive;
-        // the duplicate is ours and independent of it.
-        let fd = unsafe { libc::dup(conn.0.fileDescriptor()) };
+        // the duplicate is ours, close-on-exec, and independent of it.
+        let fd = unsafe { libc::fcntl(conn.0.fileDescriptor(), libc::F_DUPFD_CLOEXEC, 0) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -439,6 +486,11 @@ impl Drop for Vm {
 
 fn describe(e: &NSError) -> String {
     e.localizedDescription().to_string()
+}
+
+fn is_transient_storage_lock_error(err: &io::Error) -> bool {
+    let lower = err.to_string().to_ascii_lowercase();
+    lower.contains("storage device")
 }
 
 /// Whether macOS has Rosetta for Linux installed
@@ -671,7 +723,7 @@ define_class!(
             _device: &VZVirtioSocketDevice,
         ) -> Bool {
             // SAFETY: the connection owns a valid descriptor while it is alive.
-            let fd = unsafe { libc::dup(conn.fileDescriptor()) };
+            let fd = unsafe { libc::fcntl(conn.fileDescriptor(), libc::F_DUPFD_CLOEXEC, 0) };
             if fd < 0 {
                 return Bool::NO;
             }
@@ -733,8 +785,8 @@ impl ListenerDelegate {
                 return false;
             }
             // SAFETY: the connection owns a valid descriptor while it is alive;
-            // the duplicate gives the caller its own independent reference.
-            let fd = unsafe { libc::dup(conn.fileDescriptor()) };
+            // the duplicate gives the caller its own close-on-exec reference.
+            let fd = unsafe { libc::fcntl(conn.fileDescriptor(), libc::F_DUPFD_CLOEXEC, 0) };
             if fd < 0 {
                 return false;
             }
@@ -749,5 +801,21 @@ impl ListenerDelegate {
         let this = Self::alloc().set_ivars(ListenerIvars { events, connections: RefCell::new(Vec::new()) });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_transient_storage_attachment_errors() {
+        let storage_err = io::Error::other(
+            "VM failed to start: Invalid virtual machine configuration. The storage device attachment is invalid.",
+        );
+        assert!(is_transient_storage_lock_error(&storage_err));
+
+        let other_err = io::Error::other("VM failed to start: Invalid kernel image");
+        assert!(!is_transient_storage_lock_error(&other_err));
     }
 }

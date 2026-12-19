@@ -775,6 +775,7 @@ fn create_body_for(info: &Value, mode: &str, networks: Value, windows: bool) -> 
         "NanoCpus": hc["NanoCpus"], "ShmSize": hc["ShmSize"], "PublishAllPorts": hc["PublishAllPorts"],
         "Devices": hc["Devices"], "DeviceCgroupRules": hc["DeviceCgroupRules"], "GroupAdd": hc["GroupAdd"], "Ulimits": hc["Ulimits"],
         "Sysctls": hc["Sysctls"], "Dns": hc["Dns"], "DnsSearch": hc["DnsSearch"], "DnsOptions": hc["DnsOptions"], "PidMode": hc["PidMode"],
+        "IpcMode": hc["IpcMode"], "UTSMode": hc["UTSMode"],
         "Init": hc["Init"], "LogConfig": hc["LogConfig"], "AutoRemove": hc["AutoRemove"], "CpuShares": hc["CpuShares"],
         "CpuQuota": hc["CpuQuota"], "CpuPeriod": hc["CpuPeriod"], "PidsLimit": hc["PidsLimit"],
     });
@@ -792,6 +793,10 @@ fn create_body_for(info: &Value, mode: &str, networks: Value, windows: bool) -> 
         for k in ["PortBindings", "PublishAllPorts", "Dns", "ExtraHosts"] {
             host[k] = Value::Null;
         }
+    }
+    if hc["UTSMode"].as_str() == Some("host") {
+        body["Hostname"] = Value::Null;
+        body["Domainname"] = Value::Null;
     }
     for v in [&mut host, &mut body] {
         if let Some(o) = v.as_object_mut() {
@@ -926,6 +931,8 @@ fn ensure_windows_asagiri_context() {
     let exe = std::env::current_exe().ok();
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let plugins = crate::dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+    let sys_plugins = crate::dockerctx::windows_system_plugin_dirs();
+    let sys_refs: Vec<&std::path::Path> = sys_plugins.iter().map(PathBuf::as_path).collect();
     let desktop = std::env::var_os("ProgramFiles")
         .is_some_and(|p| std::path::Path::new(&p).join(r"Docker\Docker\Docker Desktop.exe").is_file());
     let host = crate::dockerctx::npipe_host(&client::pipe());
@@ -936,6 +943,8 @@ fn ensure_windows_asagiri_context() {
             description: "Asagiri (WSL2)",
             host: &host,
             plugins_dir: plugins.as_deref(),
+            local_app_data: local.as_deref(),
+            system_plugin_dirs: &sys_refs,
             force_context_write: false,
             set_current_if_empty: false,
             force_use: false,
@@ -1394,6 +1403,12 @@ mod tests {
         assert_eq!(own["StopTimeout"], 5);
         assert!(own["HostConfig"].as_object().unwrap().values().all(|v| !v.is_null()));
         assert!(own.as_object().unwrap().values().all(|v: &Value| !v.is_null()));
+        let mut uts_src = info("bridge");
+        uts_src["HostConfig"]["UTSMode"] = json!("host");
+        let uts_host = super::create_body(&uts_src, "bridge", json!({"bridge": {"Aliases": []}}));
+        assert_eq!(uts_host["HostConfig"]["UTSMode"], "host");
+        assert!(uts_host["Hostname"].is_null(), "synthetic Hostname must be omitted for UTSMode=host");
+        assert!(uts_host["Domainname"].is_null(), "Domainname must be omitted for UTSMode=host");
     }
 
     // Kiri-376: a container's anonymous volumes keep their names (their files

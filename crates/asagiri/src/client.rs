@@ -187,9 +187,20 @@ impl Response {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
-    /// The daemon's `{"message": …}` on failure, or the body as text.
+    /// The daemon's `{"message": …}` on failure, the body as text, or `HTTP <status>`.
     pub fn error(&self) -> String {
-        self.json()["message"].as_str().map(str::to_owned).unwrap_or_else(|| String::from_utf8_lossy(&self.body).into_owned())
+        let json = self.json();
+        if let Some(msg) = json["message"].as_str() {
+            if !msg.trim().is_empty() {
+                return msg.to_owned();
+            }
+            return format!("HTTP {}", self.status);
+        }
+        let text = String::from_utf8_lossy(&self.body);
+        if !text.trim().is_empty() {
+            return text.into_owned();
+        }
+        format!("HTTP {}", self.status)
     }
 
     pub fn ok(&self) -> bool {
@@ -356,6 +367,11 @@ pub fn get_background(path: &str) -> io::Result<Value> {
 #[cfg(unix)]
 fn send(method: &str, path: &str, body: Option<&Value>, extra: &str) -> io::Result<Response> {
     send_to(&socket()?, method, path, body, extra)
+}
+
+#[cfg(unix)]
+pub(crate) fn request_to(sock: &Path, method: &str, path: &str, body: Option<&Value>) -> io::Result<Response> {
+    send_to(sock, method, path, body, "")
 }
 
 #[cfg(unix)]
@@ -534,7 +550,7 @@ pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(&
 
 /// Like `post_lines_closable` without a read timeout, for long-running
 /// streamed operations such as `/asagiri/images/scan` (first-time DB download).
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn post_lines_unbounded(path: &str, on_line: impl FnMut(Value)) -> io::Result<u16> {
     post_lines_inner(path, None, None, |_| {}, on_line)
 }
@@ -728,14 +744,22 @@ fn exec_stream_at(sock: &Path, container: &str, cmd: &[&str], mut on_chunk: impl
     Ok((code, String::from_utf8_lossy(&out).replace("\r\n", "\n")))
 }
 
-/// A docker CLI: on PATH, else the one bundled in Asagiri.app (or Asagiri's bin folder on Windows).
+/// A docker CLI: on PATH, else the one bundled in Asagiri.app or `libexec/asagiri/bin` (or Asagiri's bin folder on Windows).
 #[cfg(unix)]
 pub fn docker_cli() -> Option<PathBuf> {
-    let on_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("docker")).find(|d| d.is_file()));
+    let on_path = std::env::var_os("PATH")
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join("docker")).find(|d| crate::tools::is_usable_docker_cli(d)));
     on_path
         .or_else(|| {
-            let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-            Some(exe.parent()?.join("../Resources/bin/docker")).filter(|d| d.is_file())
+            let exe = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))?;
+            let dir = exe.parent()?;
+            [
+                dir.join("../Resources/bin/docker"),
+                dir.join("../libexec/asagiri/bin/docker"),
+                dir.join("docker"),
+            ]
+            .into_iter()
+            .find(|d| d.is_file())
         })
         .or_else(lite_cli)
 }
@@ -769,7 +793,15 @@ fn lite_cli() -> Option<PathBuf> {
     crate::tools::dir().ok().map(|d| d.join("docker")).filter(|d| d.is_file())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn lite_cli() -> Option<PathBuf> {
+    ["/usr/local/lib/asagiri/cli/bin/docker", "/usr/libexec/asagiri/bin/docker"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|d| crate::tools::is_usable_docker_cli(d))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn lite_cli() -> Option<PathBuf> {
     None
 }
@@ -1016,5 +1048,19 @@ mod tests {
         assert_eq!(chunks[0], "line1\r\n");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn response_error_falls_back_to_http_status_when_message_or_body_is_empty() {
+        use super::Response;
+
+        let resp = |status: u16, body: &[u8]| Response { status, body: body.to_vec() };
+        assert_eq!(resp(500, b"").error(), "HTTP 500");
+        assert_eq!(resp(502, b"   \r\n\t ").error(), "HTTP 502");
+        assert_eq!(resp(500, br#"{"message":""}"#).error(), "HTTP 500");
+        assert_eq!(resp(503, br#"{"message":"   "}"#).error(), "HTTP 503");
+        assert_eq!(resp(404, br#"{"message":"No such container: web"}"#).error(), "No such container: web");
+        assert_eq!(resp(400, b"plain failure").error(), "plain failure");
+        assert_eq!(resp(401, br#"{"error":"unauthorized"}"#).error(), r#"{"error":"unauthorized"}"#);
     }
 }

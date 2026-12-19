@@ -25,9 +25,13 @@ pub mod store;
 pub mod tags;
 
 pub use cancel::Cancel;
-pub use connect::tls_config;
+pub use connect::{agent_from_config, connector, socks5_connect_with, tls_config};
 pub use mirror::Mirror;
 pub use reference::Reference;
-pub use registry::{Client, Credentials, MirrorSource, Platform, Progress, PushProgress, set_mirror_source, set_proxy_source, set_registry_settings_source};
+pub use registry::{
+    Client, Credentials, MirrorSource, Platform, Progress, ProxyChoice, PushProgress, configured_proxy_for_url,
+    has_proxy_source, no_proxy_matches_url, set_mirror_source, set_proxy_source, set_registry_settings_source,
+    ureq_proxy, ureq_proxy_for_url,
+};
 pub use settings::RegistrySettings;
 pub use store::{Image, Layer, RunConfig, Store};

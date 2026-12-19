@@ -4,6 +4,7 @@ mod cgroup;
 mod cgroup_kill;
 mod container;
 mod devices;
+mod devsync;
 mod copy;
 mod disk;
 mod dns;
@@ -27,6 +28,7 @@ mod rosetta;
 mod seccomp;
 mod custom_seccomp;
 mod startup;
+mod selinux;
 mod stepdiff;
 mod stepmounts;
 mod stepssh;
@@ -42,7 +44,7 @@ mod volumes;
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 
 use asagiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
@@ -172,15 +174,121 @@ fn engine_rlimits() {
     }
 }
 
+const STORE_ID_FILE: &str = ".store-id";
+
+fn is_valid_store_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Reads `<data_dir>/.store-id` if valid (32 ASCII hex characters on a regular
+/// file), or generates a fresh 128-bit random hex ID from `/dev/urandom`, writes
+/// it atomically via `sync_all` + `rename`, and fsyncs the parent directory.
+pub(crate) fn ensure_store_id(data_dir: &std::path::Path) -> io::Result<String> {
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join(STORE_ID_FILE);
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && meta.file_type().is_file()
+        && let Ok(f) = File::open(&path)
+    {
+        let mut raw = String::new();
+        if f.take(65).read_to_string(&mut raw).is_ok() {
+            let trimmed = raw.trim();
+            if is_valid_store_id(trimmed) {
+                return Ok(trimmed.to_ascii_lowercase());
+            }
+        }
+    }
+
+    let mut entropy = [0u8; 16];
+    File::open("/dev/urandom")?.read_exact(&mut entropy)?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut id = String::with_capacity(32);
+    for b in entropy {
+        id.push(HEX[(b >> 4) as usize] as char);
+        id.push(HEX[(b & 0xf) as usize] as char);
+    }
+
+    let tmp = data_dir.join(format!("{STORE_ID_FILE}.tmp-{}-{}", std::process::id(), &id[..8]));
+    let write_res = (|| -> io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(id.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &path)?;
+        File::open(data_dir)?.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(id)
+}
+
 fn serve(paths: &container::Paths, init_start_ns: u64) -> io::Result<()> {
+    let data_root = paths.layers.parent().unwrap_or_else(|| std::path::Path::new(DATA));
+    let store_id = ensure_store_id(data_root)?;
     let mut conn = dial_host()?;
     let (mem_total_kib, mem_available_kib) = meminfo();
     let mut out = Vec::with_capacity(256);
     let bundled_criu_present = !transport::is_host_process() && std::path::Path::new("/bundle/usr/sbin/criu").is_file();
-    Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns, ready_ns: boottime_ns(), mem_total_kib, mem_available_kib, bundled_criu_present })
+    Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns, ready_ns: boottime_ns(), mem_total_kib, mem_available_kib, bundled_criu_present, store_id: &store_id })
         .encode(&mut out);
     conn.write_all(&out)?;
     agent::serve(conn, paths)
+}
+
+/// Temporary ext4 repair and offline resize tools unpacked from `initramfs.cpio`
+/// at boot and unlinked right after `/var/lib/asagiri` is mounted so steady-state
+/// guest tmpfs usage stays at zero extra bytes (#1118).
+const BOOT_FS_TOOLS: &[&str] = &[
+    "/sbin/e2fsck",
+    "/sbin/resize2fs",
+    "/lib/ld-musl-aarch64.so.1",
+    "/lib/ld-musl-x86_64.so.1",
+    "/usr/lib/libext2fs.so.2",
+    "/usr/lib/libe2p.so.2",
+    "/usr/lib/libcom_err.so.2",
+    "/usr/lib/libblkid.so.1",
+    "/usr/lib/libuuid.so.1",
+    "/usr/lib/libeconf.so.0",
+];
+
+fn stage_boot_fs_tools_into_root() {
+    for &src in BOOT_FS_TOOLS {
+        let p = std::path::Path::new(src);
+        if !p.is_file() {
+            continue;
+        }
+        let dst = PathBuf::from(format!("/root{src}"));
+        if let Some(parent) = dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::copy(p, &dst).is_ok() {
+            let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_file(p);
+    }
+    for dir in ["/sbin", "/usr/lib", "/usr", "/lib"] {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+fn cleanup_boot_fs_tools() {
+    if transport::is_host_process() {
+        return;
+    }
+    for &path in BOOT_FS_TOOLS {
+        let _ = std::fs::remove_file(path);
+    }
+    // Keep `/lib` and `/lib/modules` intact for containers such as kind.
+    for dir in ["/sbin", "/usr/lib", "/usr"] {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 /// Re-roots PID 1 onto a tmpfs. The kernel refuses pivot_root while the
@@ -200,6 +308,7 @@ fn leave_initramfs() -> io::Result<()> {
         mount(c"/bundle", c"/root/bundle", c"", libc::MS_BIND, None)?;
         mount(c"", c"/root/bundle", c"", libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV, None)?;
     }
+    stage_boot_fs_tools_into_root();
     // Free the initramfs copy of this binary; the running image stays mapped.
     let _ = std::fs::remove_file("/init");
     // SAFETY: plain path syscalls with valid NUL-terminated strings.
@@ -278,6 +387,7 @@ fn host_dirs() -> io::Result<(container::Paths, std::os::unix::net::UnixDatagram
     };
     mkdir(&root, 0o710)?;
     mkdir(&root.join("volumes"), 0o700)?;
+    mkdir(&root.join(".trash"), 0o700)?;
     // What a dead agent left running can hold its lock (see `take_over`).
     if AGENT_LOCK.get().is_none() {
         take_over(&root, || sweep_recorded_cgroup(&root))?;
@@ -645,9 +755,17 @@ fn delegated(own: &std::path::Path, pids: &[String]) -> bool {
 fn data_dirs() -> io::Result<container::Paths> {
     sys::mkdir(c"/var/lib", 0o755);
     sys::mkdir(c"/var/lib/asagiri", 0o755);
+    if std::path::Path::new("/dev/vda").exists() {
+        match disk::prepare_before_mount(std::path::Path::new("/dev/vda")) {
+            Ok(Some(note)) => eprintln!("asagiri-init: data disk: {note}"),
+            Ok(None) => {}
+            Err(e) => eprintln!("asagiri-init: preparing data disk before mount: {e}"),
+        }
+    }
     // noinit_itable: the disk is made with lazy inode tables; zeroing them in
     // the background would only write gigabytes of zeros to the host.
     let disk = mount(c"/dev/vda", c"/var/lib/asagiri", c"ext4", libc::MS_NOATIME, Some(c"noinit_itable"));
+    cleanup_boot_fs_tools();
     if let Err(ref e) = disk {
         eprintln!("asagiri-init: no data disk ({e}); keeping images in memory");
         mount(c"asagiri", c"/var/lib/asagiri", c"tmpfs", libc::MS_NOATIME, Some(c"mode=0755"))?;
@@ -674,6 +792,9 @@ fn data_dirs() -> io::Result<container::Paths> {
     arm64_emulator();
     std::fs::create_dir_all(format!("{DATA}/volumes"))?;
     let root = PathBuf::from(DATA);
+    let trash = root.join(".trash");
+    std::fs::create_dir_all(&trash)?;
+    std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o700))?;
     let paths = container::Paths {
         layers: root.join("layers"),
         containers: root.join("containers"),
@@ -827,6 +948,40 @@ fn meminfo() -> (u64, u64) {
 }
 
 fn power_off() -> ! {
+    if std::process::id() == 1 && !transport::is_host_process() {
+        rmtree::stop_trash_reaper();
+        // Reap any remaining children (`asagiri-trim`, stopped container helpers),
+        // release PID 1's `/var/lib/asagiri/layers` cwd, disable swap, and unmount
+        // `/var/lib/asagiri` cleanly so ext4 records `EXT4_VALID_FS` (#1118).
+        // SAFETY: PID 1 `kill(-1, SIGKILL)` targets every other process in the
+        // VM; all path pointers below are valid NUL-terminated constants.
+        unsafe {
+            libc::kill(-1, libc::SIGKILL);
+            for _ in 0..500 {
+                let r = libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG);
+                if r > 0 {
+                    continue;
+                }
+                if r < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            libc::chdir(c"/".as_ptr());
+            swap::stop();
+            libc::sync();
+            if libc::umount2(c"/var/lib/asagiri".as_ptr(), 0) != 0 {
+                libc::mount(
+                    std::ptr::null(),
+                    c"/var/lib/asagiri".as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_REMOUNT | libc::MS_RDONLY,
+                    std::ptr::null(),
+                );
+                libc::sync();
+            }
+        }
+    }
     // SAFETY: sync and reboot take no pointers.
     unsafe {
         libc::sync();
@@ -988,6 +1143,63 @@ mod cgroup_discovery_tests {
         assert!(super::is_file_locked(&lock_path));
         drop(holder);
         assert!(!super::is_file_locked(&lock_path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod store_id_tests {
+    #[test]
+    fn store_id_is_created_with_valid_32_hex_and_persists_across_restarts() {
+        let dir = std::env::temp_dir().join(format!("asagiri-store-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let id1 = super::ensure_store_id(&dir).unwrap();
+        assert_eq!(id1.len(), 32);
+        assert!(id1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "unexpected chars in {id1}");
+        assert_eq!(std::fs::read_to_string(dir.join(".store-id")).unwrap(), id1);
+
+        // No temporary files left beside `.store-id`.
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from(".store-id")]);
+
+        // Subsequent restarts return the exact same `.store-id`.
+        let id2 = super::ensure_store_id(&dir).unwrap();
+        assert_eq!(id2, id1);
+
+        // Corrupt `.store-id` is replaced atomically with a valid fresh ID.
+        std::fs::write(dir.join(".store-id"), b"corrupt-id\n").unwrap();
+        let id3 = super::ensure_store_id(&dir).unwrap();
+        assert_ne!(id3, id1);
+        assert!(super::is_valid_store_id(&id3));
+        assert_eq!(std::fs::read_to_string(dir.join(".store-id")).unwrap(), id3);
+
+        // A pre-existing symlink is replaced without overwriting its target.
+        let outside = std::env::temp_dir().join(format!("asagiri-store-id-outside-{}", std::process::id()));
+        std::fs::write(&outside, b"untouched").unwrap();
+        std::fs::remove_file(dir.join(".store-id")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(".store-id")).unwrap();
+        let id4 = super::ensure_store_id(&dir).unwrap();
+        assert!(super::is_valid_store_id(&id4));
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+        assert!(!std::fs::symlink_metadata(dir.join(".store-id")).unwrap().file_type().is_symlink());
+
+        // Encodes cleanly into Hello on the current protocol.
+        let mut buf = Vec::new();
+        asagiri_proto::Msg::Hello(asagiri_proto::Hello {
+            protocol: asagiri_proto::PROTOCOL,
+            init_start_ns: 1,
+            ready_ns: 2,
+            mem_total_kib: 3,
+            mem_available_kib: 4,
+            bundled_criu_present: false,
+            store_id: &id4,
+        })
+        .encode(&mut buf);
+        let Ok(asagiri_proto::Msg::Hello(decoded)) = asagiri_proto::decode(&buf) else { panic!() };
+        assert_eq!(decoded.store_id, id4);
+
+        let _ = std::fs::remove_file(&outside);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -14,8 +14,56 @@ use serde_json::{Value, json};
 
 use crate::flavor::{CONTEXT, Name};
 
+#[path = "singleflight.rs"]
+pub(crate) mod singleflight;
+
 /// Asagiri's BuildKit builder, a docker-container one on Asagiri's context.
 pub const BUILDER: Name = Name("asagiri-build", "asagiri-dev-build");
+
+/// Asagiri's native builder (`asagiri build` / Forge), tracked by the daemon.
+pub const FORGE_BUILDER: &str = "forge";
+pub const FORGE_SOURCE: &str = "forge";
+pub const BUILDKIT_SOURCE: &str = "buildx";
+
+const LIST_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+type ListCache = std::sync::Mutex<Option<(std::time::Instant, String, Vec<Value>)>>;
+
+static FORGE_LIST_CACHE: ListCache = std::sync::Mutex::new(None);
+static BUILDKIT_LIST_CACHE: ListCache = std::sync::Mutex::new(None);
+
+/// Time limit for polled `docker buildx` list queries so a hung subprocess
+/// cannot wedge the Builds view (#1016).
+const BUILDX_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Time limit for `docker buildx ls` when buildx is older than 0.32.0 and runs
+/// without `--timeout`: buildx waits its own 20 s for an unresponsive builder
+/// before returning the rest of the list (#1016).
+const BUILDX_LS_FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// Time limit for one-shot `docker buildx` reads (`history logs` and
+/// `history inspect attachment`), which can stream larger payloads (#1016).
+const BUILDX_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Arguments to `docker buildx ls`: `--timeout 5s` bounds unreachable remote
+/// builders well under [`BUILDX_POLL_TIMEOUT`] (buildx's default is 20 s) (#1016).
+const BUILDX_LS_ARGS: &[&str] = &["ls", "--timeout", "5s", "--format", "json"];
+
+/// Fallback arguments when the host's buildx plugin is older than 0.32.0 and
+/// does not recognize `--timeout` (#1016).
+const BUILDX_LS_ARGS_NO_TIMEOUT: &[&str] = &["ls", "--format", "json"];
+
+/// Remembered for the life of the process once `buildx ls` rejects `--timeout`
+/// so later polls do not pay for a failing attempt (#1016).
+static BUILDX_LS_NO_TIMEOUT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// How long a `docker buildx version` check is reused instead of spawning on
+/// every poll (#1016).
+const BUILDX_VERSION_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+static BUILDX_VERSION: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+    std::sync::Mutex::new(None);
 
 #[cfg(unix)]
 fn asagiri_host() -> io::Result<String> {
@@ -38,19 +86,126 @@ fn buildx_command(args: &[&str]) -> io::Result<Command> {
     // implicit "default" builder (used by `docker compose build`) resolves to
     // Asagiri's engine while named builders on Asagiri's context still work.
     cmd.env_remove("DOCKER_CONTEXT").env("DOCKER_HOST", host).arg("buildx").args(args).stdin(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     Ok(cmd)
 }
 
 fn buildx(args: &[&str]) -> io::Result<(String, String)> {
-    let out = buildx_command(args)?.output()?;
-    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
-    if !out.status.success() {
-        let msg = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("buildx failed").trim_start_matches("ERROR: ").to_owned();
-        return Err(io::Error::other(msg));
+    run_with_timeout(buildx_command(args)?, BUILDX_POLL_TIMEOUT)
+}
+
+fn buildx_read(args: &[&str]) -> io::Result<(String, String)> {
+    run_with_timeout(buildx_command(args)?, BUILDX_READ_TIMEOUT)
+}
+
+fn buildx_ls() -> io::Result<(String, String)> {
+    buildx_ls_run(&BUILDX_LS_NO_TIMEOUT, |args, limit| {
+        let (status, stdout, stderr) = run_with_timeout_output(buildx_command(args)?, limit)?;
+        Ok((status.success(), stdout, stderr))
+    })
+}
+
+fn is_unknown_timeout_flag(stderr: &str) -> bool {
+    stderr.contains("unknown flag: --timeout")
+}
+
+fn buildx_error_message(stderr: &str) -> String {
+    stderr
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("buildx failed")
+        .trim_start_matches("ERROR: ")
+        .to_owned()
+}
+
+fn buildx_ls_run(
+    no_timeout: &std::sync::atomic::AtomicBool,
+    mut run: impl FnMut(&[&str], std::time::Duration) -> io::Result<(bool, String, String)>,
+) -> io::Result<(String, String)> {
+    let finish = |ok: bool, stdout: String, stderr: String| {
+        if ok {
+            Ok((stdout, stderr))
+        } else {
+            Err(io::Error::other(buildx_error_message(&stderr)))
+        }
+    };
+    if no_timeout.load(std::sync::atomic::Ordering::Acquire) {
+        let (ok, stdout, stderr) = run(BUILDX_LS_ARGS_NO_TIMEOUT, BUILDX_LS_FALLBACK_TIMEOUT)?;
+        return finish(ok, stdout, stderr);
+    }
+    let (ok, stdout, stderr) = run(BUILDX_LS_ARGS, BUILDX_POLL_TIMEOUT)?;
+    if ok {
+        return Ok((stdout, stderr));
+    }
+    if is_unknown_timeout_flag(&stderr) {
+        no_timeout.store(true, std::sync::atomic::Ordering::Release);
+        let (ok, stdout, stderr) = run(BUILDX_LS_ARGS_NO_TIMEOUT, BUILDX_LS_FALLBACK_TIMEOUT)?;
+        return finish(ok, stdout, stderr);
+    }
+    Err(io::Error::other(buildx_error_message(&stderr)))
+}
+
+fn run_with_timeout(cmd: Command, limit: std::time::Duration) -> io::Result<(String, String)> {
+    let (status, stdout, stderr) = run_with_timeout_output(cmd, limit)?;
+    if !status.success() {
+        return Err(io::Error::other(buildx_error_message(&stderr)));
     }
     Ok((stdout, stderr))
+}
+
+fn run_with_timeout_output(
+    mut cmd: Command,
+    limit: std::time::Duration,
+) -> io::Result<(std::process::ExitStatus, String, String)> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn()?;
+    let read_pipe = |pipe: Option<Box<dyn io::Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut r) = pipe {
+                let _ = r.read_to_end(&mut b);
+            }
+            let _ = tx.send(b);
+        });
+        rx
+    };
+    let out_rx = read_pipe(
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn io::Read + Send>),
+    );
+    let err_rx = read_pipe(
+        child
+            .stderr
+            .take()
+            .map(|e| Box::new(e) as Box<dyn io::Read + Send>),
+    );
+    let until = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait()? {
+            Some(s) => break Some(s),
+            None if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None => {
+                kill_tree(&mut child);
+                break None;
+            }
+        }
+    };
+    let Some(status) = status else {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "buildx timed out"));
+    };
+    let grace = std::time::Duration::from_secs(5);
+    let stdout =
+        String::from_utf8_lossy(&out_rx.recv_timeout(grace).unwrap_or_default()).into_owned();
+    let stderr =
+        String::from_utf8_lossy(&err_rx.recv_timeout(grace).unwrap_or_default()).into_owned();
+    Ok((status, stdout, stderr))
 }
 
 /// What `buildx` prints to stderr within `limit`, then the command and the
@@ -110,6 +265,33 @@ fn values(s: &str) -> Vec<Value> {
     serde_json::Deserializer::from_str(s).into_iter::<Value>().map_while(Result::ok).collect()
 }
 
+fn buildx_version_cached(
+    cache: &std::sync::Mutex<Option<(std::time::Instant, bool)>>,
+    now: std::time::Instant,
+    ttl: std::time::Duration,
+    probe: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, available)) = *guard
+            && now.saturating_duration_since(at) < ttl
+        {
+            return Ok(available);
+        }
+    }
+    match probe() {
+        Ok(()) => {
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, true));
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(e),
+        Err(_) => {
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, false));
+            Ok(false)
+        }
+    }
+}
+
 /// Existing builders on Asagiri, with its managed backend listed only once.
 /// No buildx plugin (a distribution's plain docker CLI) means no builds yet, not an error.
 fn builders() -> io::Result<Vec<String>> {
@@ -125,10 +307,16 @@ fn builders() -> io::Result<Vec<String>> {
         return Ok(Vec::new());
     }
     // Without the plugin, docker reads `buildx` as an unknown command or flag.
-    if buildx(&["version"]).is_err() {
+    // Check at most once every 5 minutes instead of spawning on every poll (#1016).
+    if !buildx_version_cached(
+        &BUILDX_VERSION,
+        std::time::Instant::now(),
+        BUILDX_VERSION_TTL,
+        || buildx(&["version"]).map(|_| ()),
+    )? {
         return Ok(Vec::new());
     }
-    let (out, _) = buildx(&["ls", "--format", "json"])?;
+    let (out, _) = buildx_ls()?;
     let builtin = crate::buildwith::places().is_ok_and(|p| p.builtin());
     Ok(history_builders(&out, &have, existing, builtin, CONTEXT.get(), BUILDER.get(), &asagiri_host()?))
 }
@@ -151,17 +339,44 @@ fn history_builders(out: &str, have: &[String], managed: bool, builtin: bool, co
     let context_driver = builders.iter().any(|b| b["Name"] == context && b["Driver"] == "docker"
         && b["Nodes"].as_array().into_iter().flatten().any(|n| n["Endpoint"] == context
             || n["Endpoint"].as_str().is_some_and(|node| same_endpoint(node, endpoint))));
-    let mut names: Vec<String> = builders.into_iter()
-        .filter(|b| b["Driver"] == "docker-container")
-        .filter(|b| {
-            b["Nodes"].as_array().into_iter().flatten().any(|n| {
-                endpoint_is_asagiri(n["Endpoint"].as_str(), context, endpoint) && n["Name"].as_str().is_some_and(|name| {
-                    name != format!("{legacy}0") && have.iter().any(|c| *c == format!("buildx_buildkit_{name}"))
-                })
-            })
-        })
-        .filter_map(|b| b["Name"].as_str().filter(|name| !name.is_empty()).map(str::to_owned))
-        .collect();
+    let mut candidates: Vec<(String, bool, Vec<String>)> = Vec::new();
+    for b in builders.iter().filter(|b| b["Driver"] == "docker-container") {
+        let Some(name) = b["Name"].as_str().filter(|name| !name.is_empty()) else { continue };
+        let nodes: Vec<String> = b["Nodes"].as_array().into_iter().flatten()
+            .filter(|n| endpoint_is_asagiri(n["Endpoint"].as_str(), context, endpoint))
+            .filter_map(|n| n["Name"].as_str().filter(|s| !s.is_empty()))
+            .filter(|node| *node != format!("{legacy}0") && have.iter().any(|c| *c == format!("buildx_buildkit_{node}")))
+            .map(str::to_owned)
+            .collect();
+        if !nodes.is_empty() {
+            candidates.push((name.to_owned(), b["Current"] == true, nodes));
+        }
+    }
+    // Prefer the primary builder, then Current, then first-seen order, so
+    // aliases sharing a BuildKit node container are queried only once (#1016).
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    order.sort_by_key(|&i| {
+        let (ref name, current, _) = candidates[i];
+        if name == legacy {
+            0u8
+        } else if current {
+            1u8
+        } else {
+            2u8
+        }
+    });
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut seen_nodes: HashSet<String> = HashSet::new();
+    let mut names = Vec::new();
+    for i in order {
+        let (ref name, _, ref nodes) = candidates[i];
+        if seen_names.contains(name) || nodes.iter().all(|n| seen_nodes.contains(n)) {
+            continue;
+        }
+        seen_names.insert(name.clone());
+        seen_nodes.extend(nodes.iter().cloned());
+        names.push(name.clone());
+    }
     if managed {
         // A manually configured context can use the engine driver without a setup record.
         names.push(if builtin || (!registered_legacy && context_driver) { context } else { legacy }.to_owned());
@@ -191,7 +406,7 @@ fn list_from(builders: Vec<String>, primary: &str, mut history: impl FnMut(&str)
                 continue;
             }
             all.push(json!({
-                "builder": b, "id": id, "name": r["name"], "status": r["status"],
+                "builder": b, "source": BUILDKIT_SOURCE, "id": id, "name": r["name"], "status": r["status"],
                 "started": r["created_at"], "completed": r["completed_at"],
                 "steps": r["total_steps"], "done": r["completed_steps"], "cached": r["cached_steps"],
             }));
@@ -202,13 +417,120 @@ fn list_from(builders: Vec<String>, primary: &str, mut history: impl FnMut(&str)
     all
 }
 
-/// The newest builds first, from every builder: {builder, id, name, status,
-/// started, completed, steps, cached}. Multiple builder aliases sharing one
-/// BuildKit container are deduplicated by build `id`, preferring `BUILDER`.
+fn merge_lists(forge: Vec<Value>, buildkit: Vec<Value>) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut running = Vec::new();
+    let mut finished = Vec::new();
+    for item in forge.into_iter().chain(buildkit) {
+        let src = item["source"].as_str().unwrap_or(BUILDKIT_SOURCE);
+        let id = item["id"].as_str().unwrap_or_default();
+        if id.is_empty() || !seen.insert(format!("{src}\0{id}")) {
+            continue;
+        }
+        if is_running_status(item["status"].as_str()) {
+            running.push(item);
+        } else {
+            finished.push(item);
+        }
+    }
+    running.sort_by(|a, b| b["started"].as_str().cmp(&a["started"].as_str()));
+    finished.sort_by(|a, b| b["started"].as_str().cmp(&a["started"].as_str()));
+    finished.truncate(300usize.saturating_sub(running.len()));
+    running.extend(finished);
+    running.sort_by(|a, b| b["started"].as_str().cmp(&a["started"].as_str()));
+    running
+}
+
+fn valid_cached_rows(
+    slot: &mut Option<(std::time::Instant, String, Vec<Value>)>,
+    now: std::time::Instant,
+    ttl: std::time::Duration,
+    ctx: &str,
+) -> Option<Vec<Value>> {
+    match slot.as_ref() {
+        Some((at, cached_ctx, rows)) if cached_ctx == ctx && now.saturating_duration_since(*at) <= ttl => {
+            Some(rows.clone())
+        }
+        Some(_) => {
+            *slot = None;
+            None
+        }
+        None => None,
+    }
+}
+
+fn list_with_caches_at(
+    forge_cache: &ListCache,
+    buildkit_cache: &ListCache,
+    now: std::time::Instant,
+    ttl: std::time::Duration,
+    ctx: &str,
+    fetch_forge: impl FnOnce() -> io::Result<Vec<Value>>,
+    fetch_buildkit: impl FnOnce() -> io::Result<Vec<Value>>,
+) -> io::Result<Vec<Value>> {
+    let forge_res = fetch_forge();
+    let buildkit_res = fetch_buildkit();
+    let mut fc = forge_cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bc = buildkit_cache.lock().unwrap_or_else(|e| e.into_inner());
+    match (forge_res, buildkit_res) {
+        (Ok(f), Ok(b)) => {
+            *fc = Some((now, ctx.to_owned(), f.clone()));
+            *bc = Some((now, ctx.to_owned(), b.clone()));
+            Ok(merge_lists(f, b))
+        }
+        (Ok(f), Err(e)) => {
+            *fc = Some((now, ctx.to_owned(), f.clone()));
+            if let Some(b) = valid_cached_rows(&mut bc, now, ttl, ctx) {
+                return Ok(merge_lists(f, b));
+            }
+            if !f.is_empty() {
+                return Ok(merge_lists(f, Vec::new()));
+            }
+            Err(e)
+        }
+        (Err(e), Ok(b)) => {
+            *bc = Some((now, ctx.to_owned(), b.clone()));
+            if let Some(f) = valid_cached_rows(&mut fc, now, ttl, ctx) {
+                return Ok(merge_lists(f, b));
+            }
+            if !b.is_empty() {
+                return Ok(merge_lists(Vec::new(), b));
+            }
+            Err(e)
+        }
+        (Err(_), Err(e)) => Err(e),
+    }
+}
+
+fn normalize_forge_list(v: Value) -> Vec<Value> {
+    let mut arr = v.as_array().cloned().unwrap_or_default();
+    for item in &mut arr {
+        if item.get("source").and_then(Value::as_str).is_none() {
+            item["source"] = json!(FORGE_SOURCE);
+        }
+    }
+    arr
+}
+
+/// The newest builds first, from Forge and every BuildKit builder:
+/// {builder, source, id, name, status, started, completed, steps, done, cached}.
+/// Multiple builder aliases sharing one BuildKit container are deduplicated by
+/// build `id`, preferring `BUILDER`.
 pub fn list() -> io::Result<Vec<Value>> {
-    Ok(list_from(builders()?, BUILDER.get(), |b| {
-        buildx(&["history", "ls", "--builder", b, "--format", "json"]).ok().map(|(out, _)| out)
-    }))
+    list_with_caches_at(
+        &FORGE_LIST_CACHE,
+        &BUILDKIT_LIST_CACHE,
+        std::time::Instant::now(),
+        LIST_CACHE_TTL,
+        CONTEXT.get(),
+        || crate::client::get_background("/asagiri/builds").map(normalize_forge_list),
+        || {
+            let found = builders()?;
+            Ok(list_from(found, BUILDER.get(), |b| {
+                buildx(&["history", "ls", "--builder", b, "--format", "json"]).ok().map(|(out, _)| out)
+            }))
+        },
+    )
 }
 
 fn valid_build_ref(builder: &str, id: &str) -> bool {
@@ -219,11 +541,23 @@ fn is_running_status(status: Option<&str>) -> bool {
     status.is_some_and(|s| s.eq_ignore_ascii_case("running"))
 }
 
+fn is_forge_source(source: &str) -> bool {
+    source == FORGE_SOURCE
+}
+
 /// One build: the record, its steps in the order they ran (each with its
 /// start, end, cached, error and output) and its warnings.
+#[cfg(test)]
 pub fn detail(builder: &str, id: &str) -> io::Result<Value> {
+    detail_for(BUILDKIT_SOURCE, builder, id)
+}
+
+pub fn detail_for(source: &str, builder: &str, id: &str) -> io::Result<Value> {
     if !valid_build_ref(builder, id) {
         return Err(io::Error::other("not a build"));
+    }
+    if is_forge_source(source) {
+        return crate::client::get_background(&format!("/asagiri/builds/{id}"));
     }
     let (info, _) = buildx(&["history", "inspect", "--builder", builder, id, "--format", "json"])?;
     let info: Value = serde_json::from_str(&info).map_err(io::Error::other)?;
@@ -235,7 +569,7 @@ pub fn detail(builder: &str, id: &str) -> io::Result<Value> {
         id,
         &info,
         || buildx_stderr_for(&logs_args, std::time::Duration::from_secs(2)).unwrap_or_default(),
-        || buildx(&logs_args).map(|(_, e)| e).unwrap_or_default(),
+        || buildx_read(&logs_args).map(|(_, e)| e).unwrap_or_default(),
     )
 }
 
@@ -308,7 +642,7 @@ fn detail_from(builder: &str, id: &str, info: &Value, running_logs: impl FnOnce(
         .collect();
     let error = &info["Error"];
     Ok(json!({
-        "builder": builder, "id": id,
+        "builder": builder, "source": BUILDKIT_SOURCE, "id": id,
         "name": info["Name"], "status": info["Status"], "started": info["StartedAt"], "completed": info["CompletedAt"],
         "context": info["Context"], "dockerfile": info["Dockerfile"],
         "total": info["NumTotalSteps"], "done": info["NumCompletedSteps"], "cached": info["NumCachedSteps"],
@@ -323,9 +657,17 @@ fn detail_from(builder: &str, id: &str, info: &Value, running_logs: impl FnOnce(
 /// instruction that made each, whether it came from the base image) and its
 /// config, read from the manifest and config BuildKit keeps with the record.
 /// Builds that made no image (cache only, or failed) have none.
+#[cfg(test)]
 pub fn layers(builder: &str, id: &str) -> io::Result<Value> {
+    layers_for(BUILDKIT_SOURCE, builder, id)
+}
+
+pub fn layers_for(source: &str, builder: &str, id: &str) -> io::Result<Value> {
     if !valid_build_ref(builder, id) {
         return Err(io::Error::other("not a build"));
+    }
+    if is_forge_source(source) {
+        return crate::client::get_background(&format!("/asagiri/builds/{id}/layers"));
     }
     let (info, _) = buildx(&["history", "inspect", "--builder", builder, id, "--format", "json"])?;
     let info: Value = serde_json::from_str(&info).map_err(io::Error::other)?;
@@ -334,9 +676,26 @@ pub fn layers(builder: &str, id: &str) -> io::Result<Value> {
         if !ok {
             return Err(io::Error::other("not a digest"));
         }
-        let (out, _) = buildx(&["history", "inspect", "attachment", "--builder", builder, id, digest])?;
+        let (out, _) = buildx_read(&[
+            "history",
+            "inspect",
+            "attachment",
+            "--builder",
+            builder,
+            id,
+            digest,
+        ])?;
         serde_json::from_str(&out).map_err(io::Error::other)
     };
+    Ok(layers_from(builder, id, &info, attachment))
+}
+
+fn layers_from(
+    builder: &str,
+    id: &str,
+    info: &Value,
+    mut attachment: impl FnMut(&str) -> io::Result<Value>,
+) -> Value {
     let mut images = Vec::new();
     for a in info["Attachments"].as_array().into_iter().flatten() {
         if a["Type"] != "application/vnd.oci.image.manifest.v1+json" && a["Type"] != "application/vnd.docker.distribution.manifest.v2+json" {
@@ -347,7 +706,14 @@ pub fn layers(builder: &str, id: &str) -> io::Result<Value> {
         let config = manifest["config"]["digest"].as_str().and_then(|d| attachment(d).ok()).unwrap_or(Value::Null);
         images.push(image(&manifest, &config, a["Platform"].as_str()));
     }
-    Ok(json!({"builder": builder, "id": id, "images": images, "materials": info["Materials"]}))
+    json!({
+        "builder": builder,
+        "source": BUILDKIT_SOURCE,
+        "id": id,
+        "status": info["Status"],
+        "images": images,
+        "materials": info["Materials"],
+    })
 }
 
 /// An image in Asagiri's store, pulled or built, the same way: read from the
@@ -372,9 +738,27 @@ pub(crate) fn stored(store: &asagiri_image::Store, name: &str) -> io::Result<(as
 /// returned pins are dropped.
 #[cfg(not(windows))]
 pub(crate) fn stored_pinned(store: &asagiri_image::Store, name: &str) -> io::Result<(asagiri_image::Image, Value, Value, Vec<asagiri_image::store::Pin>)> {
+    let (i, manifest, config, pins, _) = stored_pinned_with(store, name, None)?;
+    Ok((i, manifest, config, pins))
+}
+
+/// As [`stored_pinned`], invoking `on_found(&image)` while `INDEX_LOCK` is held
+/// so daemon callers can acquire guest layer pins atomically against `docker rmi`.
+#[cfg(not(windows))]
+pub(crate) fn stored_pinned_with(
+    store: &asagiri_image::Store,
+    name: &str,
+    on_found: Option<&dyn Fn(&asagiri_image::Image) -> Box<dyn std::any::Any>>,
+) -> io::Result<(
+    asagiri_image::Image,
+    Value,
+    Value,
+    Vec<asagiri_image::store::Pin>,
+    Option<Box<dyn std::any::Any>>,
+)> {
     let r = asagiri_image::Reference::parse(name).ok();
     let id = name.trim_start_matches("sha256:");
-    let (i, pins) = store
+    let (i, pins, extra) = store
         .with_images(|images| {
             let found = images
                 .iter()
@@ -383,12 +767,13 @@ pub(crate) fn stored_pinned(store: &asagiri_image::Store, name: &str) -> io::Res
                 .or_else(|| images.iter().find(|i| !id.is_empty() && i.config_digest.trim_start_matches("sha256:").starts_with(id)))
                 .cloned()?;
             let pins = store.hold_image(&found);
-            Some((found, pins))
+            let extra = on_found.map(|f| f(&found));
+            Some((found, pins, extra))
         })?
         .ok_or_else(|| io::Error::other(format!("no image {name} in Asagiri")))?;
     let manifest = json!({"config": {"digest": i.config_digest}, "layers": i.layers.iter().map(|l| json!({"size": l.size, "digest": l.digest})).collect::<Vec<_>>()});
     let config: Value = serde_json::from_slice(&store.read_config(&i.config_digest)?).map_err(io::Error::other)?;
-    Ok((i, manifest, config, pins))
+    Ok((i, manifest, config, pins, extra))
 }
 
 /// One platform's image: the config's history lines paired with the
@@ -434,12 +819,36 @@ pub(crate) fn image(manifest: &Value, config: &Value, platform: Option<&str>) ->
     })
 }
 
+fn evict_from_list_cache(cache: &ListCache, id: &str) {
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, rows)) = guard.as_mut() {
+        rows.retain(|r| r["id"].as_str() != Some(id));
+    }
+}
+
 /// Removes a build from the history.
+#[cfg(test)]
 pub fn remove(builder: &str, id: &str) -> io::Result<()> {
+    remove_for(BUILDKIT_SOURCE, builder, id)
+}
+
+pub fn remove_for(source: &str, builder: &str, id: &str) -> io::Result<()> {
     if !valid_build_ref(builder, id) {
         return Err(io::Error::other("not a build"));
     }
-    already_gone(buildx(&["history", "rm", "--builder", builder, id]).map(|_| ()), id, || listed(builder, id))
+    if is_forge_source(source) {
+        let r = crate::client::request("DELETE", &format!("/asagiri/builds/{id}"), None)?;
+        if r.ok() || r.status == 404 {
+            evict_from_list_cache(&FORGE_LIST_CACHE, id);
+            return Ok(());
+        }
+        return Err(io::Error::other(r.error()));
+    }
+    let res = already_gone(buildx(&["history", "rm", "--builder", builder, id]).map(|_| ()), id, || listed(builder, id));
+    if res.is_ok() {
+        evict_from_list_cache(&BUILDKIT_LIST_CACHE, id);
+    }
+    res
 }
 
 /// A build another removal got to first (a second click, or several removed
@@ -935,6 +1344,687 @@ mod tests {
         let d = detail_from("asagiri-build", "b1", &done_info, || panic!("bounded reader called for completed"), || raw_event).unwrap();
         assert_eq!(d["status"], "completed");
         assert_eq!(d["steps"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn aliases_of_one_node_give_one_history_query() {
+        let host = "unix:///Users/alice/.asagiri/run/docker.sock";
+        let buildx_ls = vec![
+            json!({"Current": false, "Name": "asagiri", "Driver": "docker-container", "Nodes": [{"Name": "asagiri-build0", "Endpoint": "asagiri"}]}),
+            json!({"Current": true, "Name": "asagiri-build", "Driver": "docker-container", "Nodes": [{"Name": "asagiri-build0", "Endpoint": "asagiri"}]}),
+            json!({"Current": false, "Name": "default", "Driver": "docker-container", "Nodes": [{"Name": "default", "Endpoint": "default"}]}),
+            json!({"Current": false, "Name": "alias-a", "Driver": "docker-container", "Nodes": [{"Name": "shared0", "Endpoint": "asagiri"}]}),
+            json!({"Current": false, "Name": "alias-b", "Driver": "docker-container", "Nodes": [{"Name": "shared0", "Endpoint": "asagiri"}]}),
+        ];
+        let containers = json!([
+            {"Names": ["/buildx_buildkit_asagiri-build0"]},
+            {"Names": ["/buildx_buildkit_default"]},
+            {"Names": ["/buildx_buildkit_shared0"]},
+        ]);
+        let out = buildx_ls.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        // Asagiri lists the managed builder (and its aliases' shared node) once
+        // through `managed`, and sorts the other names.
+        let found = history_builders(&out, &names_of(&containers), true, false, "asagiri", "asagiri-build", host);
+        let mut queried = Vec::new();
+        let _ = list_from(found, "asagiri-build", |b| {
+            queried.push(b.to_owned());
+            Some(String::new())
+        });
+        assert_eq!(queried, vec!["asagiri-build", "alias-a", "default"]);
+    }
+
+    #[test]
+    fn buildx_ls_args_carry_five_second_timeout_and_named_limits() {
+        assert_eq!(BUILDX_LS_ARGS.first().copied(), Some("ls"));
+        assert!(
+            BUILDX_LS_ARGS.windows(2).any(|w| w == ["--timeout", "5s"]),
+            "buildx ls must pass --timeout 5s: {BUILDX_LS_ARGS:?}"
+        );
+        assert!(
+            BUILDX_LS_ARGS.windows(2).any(|w| w == ["--format", "json"]),
+            "buildx ls must request json output: {BUILDX_LS_ARGS:?}"
+        );
+        assert_eq!(BUILDX_POLL_TIMEOUT, std::time::Duration::from_secs(15));
+        assert_eq!(
+            BUILDX_LS_FALLBACK_TIMEOUT,
+            std::time::Duration::from_secs(25)
+        );
+        assert_eq!(BUILDX_READ_TIMEOUT, std::time::Duration::from_secs(120));
+    }
+
+    #[test]
+    fn buildx_ls_uses_15s_with_timeout_flag_and_25s_without() {
+        let to_strings = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        // Modern buildx (>= 0.32.0): runs with --timeout 5s under the 15 s poll limit.
+        let modern = std::sync::atomic::AtomicBool::new(false);
+        let mut modern_calls = Vec::new();
+        let (out, _) = buildx_ls_run(&modern, |args, limit| {
+            modern_calls.push((to_strings(args), limit));
+            Ok((true, "{}".to_owned(), String::new()))
+        })
+        .unwrap();
+        assert_eq!(out, "{}");
+        assert!(!modern.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            modern_calls,
+            vec![(
+                to_strings(BUILDX_LS_ARGS),
+                std::time::Duration::from_secs(15),
+            )]
+        );
+
+        // Older buildx (< 0.32.0): first attempt uses 15 s with --timeout 5s,
+        // then the retry and later polls without --timeout use 25 s.
+        let legacy = std::sync::atomic::AtomicBool::new(false);
+        let mut legacy_calls = Vec::new();
+        let mut run_legacy = |args: &[&str], limit: std::time::Duration| {
+            legacy_calls.push((to_strings(args), limit));
+            if args.contains(&"--timeout") {
+                Ok((false, String::new(), "unknown flag: --timeout\n".to_owned()))
+            } else {
+                Ok((true, "{}".to_owned(), String::new()))
+            }
+        };
+        buildx_ls_run(&legacy, &mut run_legacy).unwrap();
+        buildx_ls_run(&legacy, &mut run_legacy).unwrap();
+        assert!(legacy.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            legacy_calls,
+            vec![
+                (
+                    to_strings(BUILDX_LS_ARGS),
+                    std::time::Duration::from_secs(15),
+                ),
+                (
+                    to_strings(BUILDX_LS_ARGS_NO_TIMEOUT),
+                    std::time::Duration::from_secs(25),
+                ),
+                (
+                    to_strings(BUILDX_LS_ARGS_NO_TIMEOUT),
+                    std::time::Duration::from_secs(25),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn timed_out_buildx_kills_child_returns_error_and_clears_guard() {
+        const ROLE_ENV: &str = "ASAGIRI_TEST_BUILDX_SLEEP_ROLE";
+        const ADDR_ENV: &str = "ASAGIRI_TEST_BUILDX_SLEEP_ADDR";
+        const TEST_NAME: &str =
+            "builds::tests::timed_out_buildx_kills_child_returns_error_and_clears_guard";
+
+        // Child / grandchild mode: connect to the parent test's listener so
+        // the parent can prove both processes started and were killed when the
+        // timeout fires (closing their TCP sockets).
+        if let Ok(role) = std::env::var(ROLE_ENV) {
+            let addr = std::env::var(ADDR_ENV).expect("ping addr");
+            let mut grandchild = if role == "child" {
+                let exe = std::env::current_exe().expect("current_exe");
+                Some(
+                    Command::new(exe)
+                        .args(["--exact", TEST_NAME, "--nocapture", "--test-threads=1"])
+                        .env(ROLE_ENV, "grandchild")
+                        .env(ADDR_ENV, &addr)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .expect("spawn grandchild"),
+                )
+            } else {
+                None
+            };
+            let mut stream = std::net::TcpStream::connect(&addr).expect("connect parent");
+            let tag = if role == "child" { b'c' } else { b'g' };
+            let _ = io::Write::write_all(&mut stream, &[tag]);
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            drop(stream);
+            if let Some(ref mut g) = grandchild {
+                let _ = g.kill();
+                let _ = g.wait();
+            }
+            std::process::exit(0);
+        }
+
+        static FLIGHT: singleflight::SingleFlight = singleflight::SingleFlight::new();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().expect("local_addr").to_string();
+        listener.set_nonblocking(true).expect("nonblocking");
+
+        let accept_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let accept_done_t = std::sync::Arc::clone(&accept_done);
+        let acceptor = std::thread::spawn(move || {
+            let mut conns = Vec::new();
+            while !accept_done_t.load(std::sync::atomic::Ordering::Acquire) || conns.len() < 2 {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut tag = [0u8; 1];
+                        if io::Read::read_exact(&mut s, &mut tag).is_ok() {
+                            conns.push((tag[0], s));
+                            if conns.len() == 2 {
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        if accept_done_t.load(std::sync::atomic::Ordering::Acquire) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            conns
+        });
+
+        let (res_tx, res_rx) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        let addr_child = addr.clone();
+        assert!(FLIGHT.spawn(move || {
+            let exe = std::env::current_exe().expect("current_exe");
+            let mut cmd = Command::new(exe);
+            cmd.args(["--exact", TEST_NAME, "--nocapture", "--test-threads=1"])
+                .env(ROLE_ENV, "child")
+                .env(ADDR_ENV, &addr_child)
+                .stdin(Stdio::null());
+            let res = run_with_timeout(cmd, std::time::Duration::from_secs(2));
+            let _ = res_tx.send(res);
+        }));
+
+        let res = res_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("timed-out job returned");
+        accept_done.store(true, std::sync::atomic::Ordering::Release);
+        let conns = acceptor.join().expect("acceptor joined");
+
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "timeout took too long: {:?}",
+            started.elapsed()
+        );
+        let err = res.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+
+        assert!(
+            conns.iter().any(|(t, _)| *t == b'c'),
+            "child process did not connect before timeout"
+        );
+        assert!(
+            conns.iter().any(|(t, _)| *t == b'g'),
+            "grandchild process did not connect before timeout"
+        );
+        for (tag, mut stream) in conns {
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let mut buf = [0u8; 1];
+            match io::Read::read(&mut stream, &mut buf) {
+                Ok(0) => {}
+                Err(e)
+                    if e.kind() != io::ErrorKind::WouldBlock
+                        && e.kind() != io::ErrorKind::TimedOut => {}
+                other => panic!("process {} survived kill_tree: {:?}", tag as char, other),
+            }
+        }
+
+        // Guard clears after timeout so a follow-up spawn runs immediately.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while FLIGHT.is_busy() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "guard stayed busy after timeout"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (after_tx, after_rx) = std::sync::mpsc::channel();
+        assert!(FLIGHT.spawn(move || {
+            let _ = after_tx.send(());
+        }));
+        after_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("follow-up spawn ran");
+    }
+
+    #[test]
+    fn buildx_version_is_cached_for_five_minutes() {
+        let cache = std::sync::Mutex::new(None);
+        let t0 = std::time::Instant::now();
+        let ttl = BUILDX_VERSION_TTL;
+        let mut calls = 0usize;
+
+        let ok1 = buildx_version_cached(&cache, t0, ttl, || {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(ok1);
+        assert_eq!(calls, 1);
+
+        // Within 5 minutes: cached, no extra probe.
+        let ok2 = buildx_version_cached(
+            &cache,
+            t0 + std::time::Duration::from_secs(299),
+            ttl,
+            || {
+                calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(ok2);
+        assert_eq!(calls, 1);
+
+        // At 5 minutes: expires and probes again.
+        let ok3 = buildx_version_cached(
+            &cache,
+            t0 + std::time::Duration::from_secs(300),
+            ttl,
+            || {
+                calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(ok3);
+        assert_eq!(calls, 2);
+
+        // A timeout returns an error and does not poison the cache.
+        let fresh_cache = std::sync::Mutex::new(None);
+        let err = buildx_version_cached(&fresh_cache, t0, ttl, || {
+            Err(io::Error::new(io::ErrorKind::TimedOut, "buildx timed out"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        let after_timeout = buildx_version_cached(
+            &fresh_cache,
+            t0 + std::time::Duration::from_secs(1),
+            ttl,
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(after_timeout);
+
+        // Missing plugin (non-timeout error) caches `false` for 5 minutes.
+        let missing_cache = std::sync::Mutex::new(None);
+        let mut missing_calls = 0usize;
+        let m1 = buildx_version_cached(&missing_cache, t0, ttl, || {
+            missing_calls += 1;
+            Err(io::Error::other("unknown command"))
+        })
+        .unwrap();
+        assert!(!m1);
+        let m2 = buildx_version_cached(
+            &missing_cache,
+            t0 + std::time::Duration::from_secs(60),
+            ttl,
+            || {
+                missing_calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!m2);
+        assert_eq!(missing_calls, 1);
+    }
+
+    #[test]
+    fn buildx_ls_retries_without_timeout_flag_and_remembers() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir =
+            TempDir(std::env::temp_dir().join(format!("asagiri-fake-docker-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let log_path = dir.0.join("calls.log");
+
+        #[cfg(unix)]
+        let fake_docker = {
+            use std::os::unix::fs::PermissionsExt as _;
+            let p = dir.0.join("docker");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> \"$ASAGIRI_FAKE_DOCKER_LOG\"\n\
+                 if [ \"$ASAGIRI_FAKE_DOCKER_FAIL\" = \"1\" ]; then\n\
+                   printf 'ERROR: cannot connect to the Docker daemon\\n' >&2\n\
+                   exit 1\n\
+                 fi\n\
+                 for arg in \"$@\"; do\n\
+                   if [ \"$arg\" = \"--timeout\" ]; then\n\
+                     printf 'unknown flag: --timeout\\n\\nUsage:  docker buildx ls\\n\\nRun '\''docker buildx ls --help'\'' for more information\\n' >&2\n\
+                     exit 125\n\
+                   fi\n\
+                 done\n\
+                 if [ \"$ASAGIRI_FAKE_DOCKER_SLEEP\" = \"1\" ]; then\n\
+                   sleep 30\n\
+                 fi\n\
+                 printf '{\"Name\":\"asagiri-build\",\"Driver\":\"docker-container\",\"Nodes\":[{\"Name\":\"asagiri-build0\",\"Endpoint\":\"asagiri\"}]}\\n'\n\
+                 exit 0\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+
+        #[cfg(windows)]
+        let fake_docker = {
+            let p = dir.0.join("docker.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\n\
+                 echo %*>> \"%ASAGIRI_FAKE_DOCKER_LOG%\"\r\n\
+                 if \"%ASAGIRI_FAKE_DOCKER_FAIL%\"==\"1\" (\r\n\
+                   >&2 echo ERROR: cannot connect to the Docker daemon\r\n\
+                   exit /b 1\r\n\
+                 )\r\n\
+                 :argloop\r\n\
+                 if \"%~1\"==\"\" goto doneargs\r\n\
+                 if \"%~1\"==\"--timeout\" (\r\n\
+                   >&2 echo unknown flag: --timeout\r\n\
+                   >&2 echo.\r\n\
+                   >&2 echo Usage:  docker buildx ls\r\n\
+                   >&2 echo.\r\n\
+                   >&2 echo Run 'docker buildx ls --help' for more information\r\n\
+                   exit /b 125\r\n\
+                 )\r\n\
+                 shift\r\n\
+                 goto argloop\r\n\
+                 :doneargs\r\n\
+                 if \"%ASAGIRI_FAKE_DOCKER_SLEEP%\"==\"1\" (\r\n\
+                   ping -n 31 127.0.0.1 >nul\r\n\
+                 )\r\n\
+                 echo {\"Name\":\"asagiri-build\",\"Driver\":\"docker-container\",\"Nodes\":[{\"Name\":\"asagiri-build0\",\"Endpoint\":\"asagiri\"}]}\r\n\
+                 exit /b 0\r\n",
+            )
+            .unwrap();
+            p
+        };
+
+        let make_cmd = |extra_env: Option<(&'static str, &'static str)>| {
+            let docker = fake_docker.clone();
+            let log = log_path.clone();
+            move |args: &[&str]| -> io::Result<Command> {
+                let mut cmd = Command::new(&docker);
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+                cmd.arg("buildx")
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .env("ASAGIRI_FAKE_DOCKER_LOG", &log);
+                if let Some((k, v)) = extra_env {
+                    cmd.env(k, v);
+                }
+                Ok(cmd)
+            }
+        };
+
+        let read_calls = || -> Vec<String> {
+            std::fs::read_to_string(&log_path)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+
+        let run_fake = |extra_env: Option<(&'static str, &'static str)>,
+                        cap: Option<std::time::Duration>| {
+            let make = make_cmd(extra_env);
+            move |args: &[&str], limit: std::time::Duration| -> io::Result<(bool, String, String)> {
+                let (status, stdout, stderr) =
+                    run_with_timeout_output(make(args)?, cap.unwrap_or(limit))?;
+                Ok((status.success(), stdout, stderr))
+            }
+        };
+
+        let no_timeout = std::sync::atomic::AtomicBool::new(false);
+
+        // First poll: tries --timeout 5s, gets exit 125 "unknown flag: --timeout",
+        // retries without --timeout, succeeds, and remembers for later polls.
+        let (out1, _) = buildx_ls_run(&no_timeout, run_fake(None, None)).unwrap();
+        assert_eq!(values(&out1)[0]["Name"], "asagiri-build");
+        assert!(no_timeout.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            read_calls(),
+            vec![
+                "buildx ls --timeout 5s --format json",
+                "buildx ls --format json",
+            ]
+        );
+
+        // Second poll: goes straight to `ls --format json` without paying twice.
+        let (out2, _) = buildx_ls_run(&no_timeout, run_fake(None, None)).unwrap();
+        assert_eq!(values(&out2)[0]["Name"], "asagiri-build");
+        assert_eq!(
+            read_calls(),
+            vec![
+                "buildx ls --timeout 5s --format json",
+                "buildx ls --format json",
+                "buildx ls --format json",
+            ]
+        );
+
+        // With the flag absent, the timeout limit still kills a hung command.
+        let started = std::time::Instant::now();
+        let err = buildx_ls_run(
+            &no_timeout,
+            run_fake(
+                Some(("ASAGIRI_FAKE_DOCKER_SLEEP", "1")),
+                Some(std::time::Duration::from_millis(500)),
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+        // An unrelated buildx error does not retry or set the fallback flag.
+        let fresh_flag = std::sync::atomic::AtomicBool::new(false);
+        let calls_before = read_calls().len();
+        let err = buildx_ls_run(
+            &fresh_flag,
+            run_fake(Some(("ASAGIRI_FAKE_DOCKER_FAIL", "1")), None),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "cannot connect to the Docker daemon");
+        assert!(!fresh_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(read_calls().len(), calls_before + 1);
+    }
+
+    #[test]
+    fn forge_and_buildkit_lists_merge_newest_first_and_validate_ids() {
+        let forge = vec![json!({
+            "builder": FORGE_BUILDER,
+            "id": "f0123abcd",
+            "name": "app:dev",
+            "status": "Running",
+            "started": "2026-12-03T00:05:00Z",
+            "completed": null,
+            "steps": 3,
+            "done": 1,
+            "cached": 0,
+        })];
+        let buildkit = vec![
+            json!({
+                "builder": "asagiri-build",
+                "id": "bk1",
+                "name": "web:1",
+                "status": "Completed",
+                "started": "2026-12-03T00:06:00Z",
+            }),
+            json!({
+                "builder": "asagiri-build",
+                "id": "f0123abcd",
+                "name": "dup",
+                "status": "Completed",
+                "started": "2026-12-03T00:01:00Z",
+            }),
+        ];
+        let merged = merge_lists(forge, buildkit);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0]["id"], "bk1");
+        assert_eq!(merged[1]["id"], "f0123abcd");
+        assert_eq!(merged[1]["builder"], FORGE_BUILDER);
+        assert!(valid_build_ref(FORGE_BUILDER, "f0123abcd"));
+    }
+
+    #[test]
+    fn merge_keeps_buildx_builder_named_forge_separate_and_preserves_running_over_limit() {
+        let forge = vec![json!({
+            "builder": FORGE_BUILDER,
+            "source": FORGE_SOURCE,
+            "id": "sharedid1",
+            "name": "forge-app:1",
+            "status": "Completed",
+            "started": "2026-12-03T00:05:00Z",
+        })];
+        let buildkit_named_forge = vec![json!({
+            "builder": FORGE_BUILDER,
+            "source": BUILDKIT_SOURCE,
+            "id": "sharedid1",
+            "name": "buildx-forge-app:1",
+            "status": "Completed",
+            "started": "2026-12-03T00:04:00Z",
+        })];
+        let merged = merge_lists(forge, buildkit_named_forge);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0]["source"], FORGE_SOURCE);
+        assert_eq!(merged[1]["source"], BUILDKIT_SOURCE);
+        assert!(is_forge_source(FORGE_SOURCE));
+        assert!(!is_forge_source(BUILDKIT_SOURCE));
+        assert!(!is_forge_source(""));
+
+        // Over 300 newer finished builds must not drop an older running build.
+        let mut many_finished = Vec::new();
+        for i in 0..305 {
+            many_finished.push(json!({
+                "builder": "asagiri-build",
+                "source": BUILDKIT_SOURCE,
+                "id": format!("bkfin{i:03}"),
+                "name": format!("fin-{i}"),
+                "status": "Completed",
+                "started": format!("2026-12-03T{:02}:{:02}:00Z", i / 60, i % 60),
+            }));
+        }
+        let running = vec![json!({
+            "builder": FORGE_BUILDER,
+            "source": FORGE_SOURCE,
+            "id": "frunold1",
+            "name": "long-job:1",
+            "status": "Running",
+            "started": "2020-01-01T00:00:00Z",
+        })];
+        let capped = merge_lists(running, many_finished);
+        assert_eq!(capped.len(), 300);
+        assert!(capped.iter().any(|b| b["id"] == "frunold1" && b["status"] == "Running"));
+    }
+
+    #[test]
+    fn list_with_caches_preserves_cached_rows_and_expires_on_ttl_or_context_switch() {
+        let fc = std::sync::Mutex::new(None);
+        let bc = std::sync::Mutex::new(None);
+        let t0 = std::time::Instant::now();
+        let f1 = vec![json!({"builder": FORGE_BUILDER, "source": FORGE_SOURCE, "id": "f1", "status": "Completed", "started": "2026-12-03T00:01:00Z"})];
+        let b1 = vec![json!({"builder": "asagiri-build", "source": BUILDKIT_SOURCE, "id": "b1", "status": "Running", "started": "2026-12-03T00:02:00Z"})];
+
+        let initial = list_with_caches_at(&fc, &bc, t0, LIST_CACHE_TTL, "asagiri", || Ok(f1), || Ok(b1)).unwrap();
+        assert_eq!(initial.len(), 2);
+
+        // Within TTL on the same context: cached BuildKit rows stay visible even if Forge returns empty.
+        let preserved_bk = list_with_caches_at(
+            &fc,
+            &bc,
+            t0 + std::time::Duration::from_secs(10),
+            LIST_CACHE_TTL,
+            "asagiri",
+            || Ok(Vec::new()),
+            || Err(io::Error::other("buildx timeout")),
+        )
+        .unwrap();
+        assert_eq!(preserved_bk.len(), 1);
+        assert_eq!(preserved_bk[0]["id"], "b1");
+
+        // Context switch invalidates the old context's stale Running BuildKit rows immediately.
+        let err_ctx = list_with_caches_at(
+            &fc,
+            &bc,
+            t0 + std::time::Duration::from_secs(11),
+            LIST_CACHE_TTL,
+            "default",
+            || Ok(Vec::new()),
+            || Err(io::Error::other("cannot connect")),
+        )
+        .unwrap_err();
+        assert_eq!(err_ctx.to_string(), "cannot connect");
+
+        // Beyond TTL: stale cached BuildKit rows expire cleanly.
+        let fresh_f = vec![json!({"builder": FORGE_BUILDER, "source": FORGE_SOURCE, "id": "f2", "status": "Completed", "started": "2026-12-03T00:03:00Z"})];
+        let _ = list_with_caches_at(&fc, &bc, t0, LIST_CACHE_TTL, "asagiri", || Ok(fresh_f), || Ok(vec![json!({"builder": "asagiri-build", "source": BUILDKIT_SOURCE, "id": "b2", "status": "Running", "started": "2026-12-03T00:04:00Z"})])).unwrap();
+        let after_ttl = list_with_caches_at(
+            &fc,
+            &bc,
+            t0 + LIST_CACHE_TTL + std::time::Duration::from_secs(1),
+            LIST_CACHE_TTL,
+            "asagiri",
+            || Ok(Vec::new()),
+            || Err(io::Error::other("engine stopped")),
+        );
+        assert!(after_ttl.is_err());
+
+        // Older daemon responses missing `source` normalize to FORGE_SOURCE.
+        let legacy = normalize_forge_list(json!([{"builder": FORGE_BUILDER, "id": "flegacy1"}]));
+        assert_eq!(legacy[0]["source"], FORGE_SOURCE);
+    }
+
+    #[test]
+    fn buildkit_detail_and_layers_emit_source_and_status_and_evict_cache() {
+        let info = json!({
+            "Name": "web:1",
+            "Status": "Completed",
+            "StartedAt": "2026-12-03T00:01:00Z",
+            "CompletedAt": "2026-12-03T00:01:05Z",
+            "Context": ".",
+            "Dockerfile": "Dockerfile",
+            "NumTotalSteps": 1,
+            "NumCompletedSteps": 1,
+            "NumCachedSteps": 0,
+            "Error": null,
+            "Attachments": [],
+            "Materials": [],
+        });
+        let detail = detail_from("asagiri-build", "bk1", &info, String::new, String::new).unwrap();
+        assert_eq!(detail["source"], BUILDKIT_SOURCE);
+        assert_eq!(detail["builder"], "asagiri-build");
+        assert_eq!(detail["id"], "bk1");
+
+        let layers = layers_from("asagiri-build", "bk1", &info, |_| Err(io::Error::other("unused")));
+        assert_eq!(layers["source"], BUILDKIT_SOURCE);
+        assert_eq!(layers["status"], "Completed");
+        assert_eq!(layers["builder"], "asagiri-build");
+        assert_eq!(layers["id"], "bk1");
+
+        let cache: ListCache = std::sync::Mutex::new(Some((
+            std::time::Instant::now(),
+            "asagiri".to_owned(),
+            vec![
+                json!({"builder": "asagiri-build", "source": BUILDKIT_SOURCE, "id": "bk1"}),
+                json!({"builder": "asagiri-build", "source": BUILDKIT_SOURCE, "id": "bk2"}),
+            ],
+        )));
+        evict_from_list_cache(&cache, "bk1");
+        let guard = cache.lock().unwrap();
+        let rows = &guard.as_ref().unwrap().2;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "bk2");
     }
 }
 

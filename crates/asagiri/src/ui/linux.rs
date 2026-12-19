@@ -139,11 +139,7 @@ pub mod update {
         pub version: String,
     }
 
-    /// Whether `candidate` is a later version than `current`, as on the Mac.
-    pub fn newer(candidate: &str, current: &str) -> bool {
-        let parts = |v: &str| -> Vec<u64> { v.trim_start_matches('v').split(['.', '-']).map(|p| p.parse().unwrap_or(0)).collect() };
-        parts(candidate) > parts(current)
-    }
+    pub use crate::update::{is_test_build, newer};
 
     pub fn latest() -> io::Result<Release> {
         Err(update_note())
@@ -240,6 +236,25 @@ pub mod onboarding {
     use std::process::{Command, Stdio};
 
     const SOCKET: &str = crate::client::SERVICE_SOCKET;
+
+    /// The package's `asagiri` command; pkexec wants a full path.
+    fn asagiri_bin() -> std::path::PathBuf {
+        if let Some(exe) = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+            && let Some(dir) = exe.parent()
+        {
+            let sib = dir.join("asagiri");
+            if sib.is_file() {
+                return sib;
+            }
+        }
+        for cand in ["/run/current-system/sw/bin/asagiri", "/usr/bin/asagiri"] {
+            let p = Path::new(cand);
+            if p.is_file() {
+                return p.to_path_buf();
+            }
+        }
+        std::path::PathBuf::from("/usr/bin/asagiri")
+    }
 
     /// Each check's state for the page: "ok", "no" (fix it), "bad" (broken:
     /// fix it), "off" (can't tell until an earlier one passes) or "restart"
@@ -342,7 +357,7 @@ pub mod onboarding {
                 // Keep this independent of the running window's extraction.
                 command.arg(appimage).arg("--appimage-extract-and-run");
             }
-            None => { command.arg("/usr/bin/asagiri"); }
+            None => { command.arg(asagiri_bin()); }
         }
         let out = command.arg("host-access").args(flags).arg(&user).stdin(Stdio::null()).output()?;
         match out.status.code() {

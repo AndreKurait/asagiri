@@ -55,7 +55,7 @@ and the engine with `[profile.fast]`.
 windows` for the release bundle and `cargo xtask msi` for the installer.
 Add `--arch arm64` to any of the three for Windows on Arm
 (`target/asagiri-windows-aarch64`, `Asagiri-<version>-arm64.msi`); testing it in
-a VM on a Mac is in [docs/testing-windows-arm.md](docs/testing-windows-arm.md).
+a VM on a Mac is in [docs/testing-windows-arm.md](testing-windows-arm.md).
 
 ## Use
 

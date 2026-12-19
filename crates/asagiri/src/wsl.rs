@@ -59,15 +59,83 @@ pub fn parse_diag_report_args(args: &[String]) -> Option<(Option<PathBuf>, bool)
     Some((out, send_it))
 }
 
+#[cfg(windows)]
+fn shell_desktop_folder() -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const FOLDERID_DESKTOP: Guid = Guid {
+        data1: 0xb4bf_cc3a,
+        data2: 0xdb2c,
+        data3: 0x424c,
+        data4: [0xb0, 0x29, 0x7f, 0xe9, 0x9a, 0x87, 0xc6, 0x41],
+    };
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(rfid: *const Guid, dwFlags: u32, hToken: isize, ppszPath: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *const std::ffi::c_void);
+    }
+
+    let mut ptr: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `FOLDERID_DESKTOP` is a static shell known-folder GUID; on `S_OK`
+    // (`0`), `ptr` points to a NUL-terminated UTF-16 string freed via `CoTaskMemFree`.
+    unsafe {
+        let hr = SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, 0, &mut ptr);
+        if hr != 0 || ptr.is_null() {
+            if !ptr.is_null() {
+                CoTaskMemFree(ptr.cast());
+            }
+            return None;
+        }
+        let mut len = 0usize;
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let path = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(ptr, len)));
+        CoTaskMemFree(ptr.cast());
+        (!path.as_os_str().is_empty()).then_some(path)
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_desktop_folder() -> Option<PathBuf> {
+    None
+}
+
+fn default_windows_report_out_with(
+    shell_desktop: Option<PathBuf>,
+    home: Option<PathBuf>,
+    secs: u64,
+) -> io::Result<PathBuf> {
+    let dir = match shell_desktop.filter(|d| d.is_dir()) {
+        Some(desktop) => desktop,
+        None => {
+            let home = home.ok_or_else(|| io::Error::other("USERPROFILE is not set"))?;
+            let desktop = home.join("Desktop");
+            if desktop.is_dir() { desktop } else { home }
+        }
+    };
+    Ok(dir.join(format!("asagiri-report-{secs}.txt")))
+}
+
 fn default_windows_report_out() -> io::Result<PathBuf> {
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("USERPROFILE is not set"))?;
-    let desktop = home.join("Desktop");
+        .map(PathBuf::from);
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let dir = if desktop.is_dir() { desktop } else { home };
-    Ok(dir.join(format!("asagiri-report-{secs}.txt")))
+    default_windows_report_out_with(shell_desktop_folder(), home, secs)
 }
 
 fn redact_windows_home(text: &str) -> String {
@@ -222,10 +290,11 @@ pub(crate) fn write_stopped_marker() {
 /// pipe/stream so a running `asagiri-win.exe` updates its stopped gate, marker,
 /// WSL distro, and window/tray immediately.
 pub(crate) fn post_over_stream(mut stream: impl Read + Write, endpoint: &str) -> io::Result<()> {
-    write!(
-        stream,
+    // The Windows pipe puts each write in its own message.
+    let request = format!(
         "POST {endpoint} HTTP/1.1\r\nHost: asagiri\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-    )?;
+    );
+    stream.write_all(request.as_bytes())?;
     stream.flush()?;
     let mut r = BufReader::new(stream);
     let mut status_line = String::new();
@@ -296,10 +365,11 @@ pub(crate) fn stop_over_stream(stream: impl Read + Write) -> io::Result<()> {
 }
 
 pub(crate) fn get_json_over_stream(mut stream: impl Read + Write, endpoint: &str) -> io::Result<serde_json::Value> {
-    write!(
-        stream,
+    // The Windows pipe puts each write in its own message.
+    let request = format!(
         "GET {endpoint} HTTP/1.1\r\nHost: asagiri\r\nConnection: close\r\n\r\n"
-    )?;
+    );
+    stream.write_all(request.as_bytes())?;
     stream.flush()?;
     let mut r = BufReader::new(stream);
     let mut status_line = String::new();
@@ -428,6 +498,364 @@ pub(crate) fn wake_via_pipe(_pipe_name: &str) -> Option<io::Result<()>> {
 #[cfg(not(windows))]
 pub(crate) fn stop_via_pipe(_pipe_name: &str) -> Option<io::Result<()>> {
     None
+}
+
+/// Candidate `asagiri-win.exe` paths on Windows (`asagiri-win.exe` beside `asagiri.exe`,
+/// `..\asagiri-win.exe` above `bin\asagiri.exe`, `%LOCALAPPDATA%\Asagiri\asagiri-win.exe`,
+/// `%LOCALAPPDATA%\Programs\Asagiri\asagiri-win.exe`, and `%ProgramFiles%\Asagiri\asagiri-win.exe`),
+/// returning the first existing file (#1182).
+pub(crate) fn find_windows_asagiri_win_exe(
+    current_exe: Option<&Path>,
+    local_app_data: Option<&Path>,
+    program_files: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(exe_dir) = current_exe.and_then(Path::parent) {
+        candidates.push(exe_dir.join("asagiri-win.exe"));
+        if let Some(parent) = exe_dir.parent() {
+            candidates.push(parent.join("asagiri-win.exe"));
+        }
+    }
+    if let Some(local) = local_app_data {
+        candidates.push(local.join("Asagiri").join("asagiri-win.exe"));
+        candidates.push(local.join("Programs").join("Asagiri").join("asagiri-win.exe"));
+    }
+    if let Some(pf) = program_files {
+        candidates.push(pf.join("Asagiri").join("asagiri-win.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Command-line arguments passed when launching `asagiri-win.exe` headlessly from
+/// `asagiri engine start` or `asagiri start` (#1182).
+pub(crate) fn asagiri_win_background_args(pipe_name: &str) -> Vec<String> {
+    let mut args = vec!["--background".to_owned()];
+    if !pipe_name.is_empty() && !pipe_name.eq_ignore_ascii_case(PIPE) {
+        args.push("--pipe".to_owned());
+        args.push(pipe_name.to_owned());
+    }
+    args
+}
+
+/// Whether an error from `POST /asagiri/wake` during startup is transient while
+/// `asagiri-win.exe` and WSL 2 finish bringing the bridge and daemon up (#1182).
+pub(crate) fn is_transient_wake_error(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+    ) {
+        return true;
+    }
+    let msg = err.to_string();
+    if msg.contains("setup isn't finished") || msg.contains("moving its data") {
+        return false;
+    }
+    msg.contains("starting") || msg.contains("not answering") || msg.contains("closed the connection")
+}
+
+#[cfg(any(windows, test))]
+fn encode_os_units(s: &std::ffi::OsStr) -> Vec<u16> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        s.encode_wide().collect()
+    }
+    #[cfg(not(windows))]
+    {
+        s.to_string_lossy().encode_utf16().collect()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn append_quoted_wide_arg(out: &mut Vec<u16>, units: &[u16], is_argv0: bool) -> io::Result<()> {
+    if units.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "nul byte found in provided data",
+        ));
+    }
+    if is_argv0 {
+        if units.contains(&(b'"' as u16)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "quote found in executable path",
+            ));
+        }
+        out.push(b'"' as u16);
+        out.extend_from_slice(units);
+        out.push(b'"' as u16);
+        return Ok(());
+    }
+    let needs_quotes =
+        units.is_empty() || units.iter().any(|&u| u == b' ' as u16 || u == b'\t' as u16 || u == b'"' as u16);
+    if !needs_quotes {
+        out.extend_from_slice(units);
+        return Ok(());
+    }
+    out.push(b'"' as u16);
+    let mut slashes = 0usize;
+    for &u in units {
+        if u == b'\\' as u16 {
+            slashes += 1;
+            continue;
+        }
+        if u == b'"' as u16 {
+            out.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2 + 1));
+            slashes = 0;
+            out.push(u);
+        } else {
+            out.extend(std::iter::repeat_n(b'\\' as u16, slashes));
+            slashes = 0;
+            out.push(u);
+        }
+    }
+    out.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
+    out.push(b'"' as u16);
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_command_line(exe: &Path, args: &[String]) -> io::Result<Vec<u16>> {
+    let mut cmdline = Vec::new();
+    append_quoted_wide_arg(&mut cmdline, &encode_os_units(exe.as_os_str()), true)?;
+    for arg in args {
+        cmdline.push(b' ' as u16);
+        let units: Vec<u16> = arg.encode_utf16().collect();
+        append_quoted_wide_arg(&mut cmdline, &units, false)?;
+    }
+    cmdline.push(0);
+    Ok(cmdline)
+}
+
+#[cfg(windows)]
+mod win_proc {
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::process::ExitStatusExt;
+    use std::path::Path;
+    use std::process::ExitStatus;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+
+    #[repr(C)]
+    struct StartupInfoW {
+        cb: u32,
+        lp_reserved: *mut u16,
+        lp_desktop: *mut u16,
+        lp_title: *mut u16,
+        dw_x: u32,
+        dw_y: u32,
+        dw_x_size: u32,
+        dw_y_size: u32,
+        dw_x_count_chars: u32,
+        dw_y_count_chars: u32,
+        dw_fill_attribute: u32,
+        dw_flags: u32,
+        w_show_window: u16,
+        cb_reserved2: u16,
+        lp_reserved2: *mut u8,
+        h_std_input: *mut c_void,
+        h_std_output: *mut c_void,
+        h_std_error: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct ProcessInformation {
+        h_process: *mut c_void,
+        h_thread: *mut c_void,
+        dw_process_id: u32,
+        dw_thread_id: u32,
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    const _: () = {
+        assert!(std::mem::size_of::<StartupInfoW>() == 104);
+        assert!(std::mem::size_of::<ProcessInformation>() == 24);
+    };
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateProcessW(
+            lpApplicationName: *const u16,
+            lpCommandLine: *mut u16,
+            lpProcessAttributes: *const c_void,
+            lpThreadAttributes: *const c_void,
+            bInheritHandles: i32,
+            dwCreationFlags: u32,
+            lpEnvironment: *const c_void,
+            lpCurrentDirectory: *const u16,
+            lpStartupInfo: *const StartupInfoW,
+            lpProcessInformation: *mut ProcessInformation,
+        ) -> i32;
+        fn WaitForSingleObject(hHandle: *mut c_void, dwMilliseconds: u32) -> u32;
+        fn GetExitCodeProcess(hProcess: *mut c_void, lpExitCode: *mut u32) -> i32;
+        fn CloseHandle(hObject: *mut c_void) -> i32;
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct DetachedChild {
+        process: *mut c_void,
+        #[cfg(test)]
+        pid: u32,
+    }
+
+    impl DetachedChild {
+        #[cfg(test)]
+        pub(crate) fn pid(&self) -> u32 {
+            self.pid
+        }
+
+        pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            // SAFETY: `self.process` is a valid process handle owned until `Drop`.
+            let wait = unsafe { WaitForSingleObject(self.process, 0) };
+            if wait == WAIT_TIMEOUT {
+                return Ok(None);
+            }
+            if wait != WAIT_OBJECT_0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut code = 0u32;
+            // SAFETY: `self.process` has signalled exit and `code` is writable.
+            if unsafe { GetExitCodeProcess(self.process, &mut code) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Some(ExitStatus::from_raw(code)))
+        }
+    }
+
+    impl Drop for DetachedChild {
+        fn drop(&mut self) {
+            if !self.process.is_null() {
+                // SAFETY: `self.process` is owned exclusively by this struct.
+                unsafe {
+                    CloseHandle(self.process);
+                }
+            }
+        }
+    }
+
+    /// Spawns `exe` detached with `bInheritHandles = FALSE` and no standard
+    /// handles so piped or redirected callers of `asagiri.exe` never hang waiting
+    /// on EOF from a long-lived background `asagiri-win.exe` process.
+    pub(crate) fn spawn_detached_null(exe: &Path, args: &[String]) -> io::Result<DetachedChild> {
+        let mut app = super::encode_os_units(exe.as_os_str());
+        if app.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "nul byte found in executable path",
+            ));
+        }
+        app.push(0);
+        let mut cmdline = super::build_windows_command_line(exe, args)?;
+
+        // SAFETY: `StartupInfoW` and `ProcessInformation` match Win32 layout;
+        // `app` and mutable `cmdline` are valid NUL-terminated UTF-16 buffers,
+        // and `bInheritHandles = 0` prevents inheriting caller pipe handles.
+        unsafe {
+            let mut si: StartupInfoW = std::mem::zeroed();
+            si.cb = std::mem::size_of::<StartupInfoW>() as u32;
+            let mut pi: ProcessInformation = std::mem::zeroed();
+            let ok = CreateProcessW(
+                app.as_ptr(),
+                cmdline.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+                std::ptr::null(),
+                std::ptr::null(),
+                &si,
+                &mut pi,
+            );
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if !pi.h_thread.is_null() {
+                CloseHandle(pi.h_thread);
+            }
+            Ok(DetachedChild {
+                process: pi.h_process,
+                #[cfg(test)]
+                pid: pi.dw_process_id,
+            })
+        }
+    }
+}
+
+/// Starts Asagiri's engine on Windows so `\\.\pipe\asagiri` is actively served by
+/// `asagiri-win.exe` and the WSL daemon answers `POST /asagiri/wake` before returning
+/// `Ok(())` (#1182). When `asagiri-win.exe` is not running yet, launches it with
+/// `--background` (tray-only, without opening Asagiri's window) and waits for the
+/// named pipe and engine to come up.
+#[cfg(windows)]
+pub(crate) fn start_windows_engine(pipe_name: &str) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+
+    if let Some(res) = wake_via_pipe(pipe_name) {
+        match res {
+            Ok(()) => {
+                clear_stopped_marker();
+                return Ok(());
+            }
+            Err(e) if !is_transient_wake_error(&e) => return Err(e),
+            Err(_) => {}
+        }
+    }
+
+    let _distro = distro()
+        .ok_or_else(|| io::Error::other("Asagiri isn't set up yet. Open Asagiri from the Start menu first"))?;
+    clear_stopped_marker();
+
+    let exe = std::env::current_exe().ok();
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let asagiri_win = find_windows_asagiri_win_exe(exe.as_deref(), local.as_deref(), pf.as_deref()).ok_or_else(|| {
+        io::Error::other(
+            "Asagiri's pipe service (asagiri-win.exe) isn't running and could not be found. Open Asagiri from the Start menu first",
+        )
+    })?;
+
+    let args = asagiri_win_background_args(pipe_name);
+    let mut child = win_proc::spawn_detached_null(&asagiri_win, &args)
+        .map_err(|e| io::Error::other(format!("could not start {} ({e})", asagiri_win.display())))?;
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut last_err: Option<io::Error> = None;
+    while Instant::now() < deadline {
+        if let Some(res) = wake_via_pipe(pipe_name) {
+            match res {
+                Ok(()) => {
+                    clear_stopped_marker();
+                    return Ok(());
+                }
+                Err(e) if !is_transient_wake_error(&e) => return Err(e),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if let Ok(Some(status)) = child.try_wait()
+            && !status.success()
+        {
+            if let Some(Ok(())) = wake_via_pipe(pipe_name) {
+                clear_stopped_marker();
+                return Ok(());
+            }
+            return Err(io::Error::other(format!(
+                "asagiri-win.exe exited ({status}) before {pipe_name} became ready; open Asagiri for details"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    Err(last_err.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("timed out waiting for Asagiri's pipe ({pipe_name}); open Asagiri from the Start menu for details"),
+        )
+    }))
 }
 
 /// Usage text for WSL-forwarded commands when `-h` / `--help` is passed on
@@ -972,20 +1400,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
         return Ok(());
     }
     if args.len() == 1 && args[0] == "start" {
-        if let Some(res) = wake_via_pipe(PIPE) {
-            match res {
-                Ok(()) => {
-                    clear_stopped_marker();
-                    println!("Asagiri is started");
-                    return Ok(());
-                }
-                Err(e) if !matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe) => {
-                    return Err(e);
-                }
-                Err(_) => {}
-            }
+        #[cfg(windows)]
+        {
+            start_windows_engine(&crate::client::pipe())?;
+            println!("Asagiri is started");
+            return Ok(());
         }
-        clear_stopped_marker();
+        #[cfg(not(windows))]
+        {
+            clear_stopped_marker();
+        }
     }
     let distro = distro().ok_or_else(|| io::Error::other("Asagiri isn't set up yet. Open Asagiri from the Start menu first"))?;
     // wsl.exe from System32, never one found in the current folder.
@@ -997,11 +1421,26 @@ pub fn run(args: &[String]) -> io::Result<()> {
     std::process::exit(status.code().unwrap_or(1))
 }
 
+/// Strips embedded UTF-16 NULs (`\0`), byte-order marks (`\u{feff}`), and
+/// surrounding whitespace from a persisted WSL distro name (matching
+/// `crates/asagiri-win/src/setup.rs::clean_distro_name`).
+pub(crate) fn clean_distro_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|&c| c != '\0' && c != '\u{feff}').collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+pub(crate) fn distro_from_setup_json(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let json = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
+    v["distro"].as_str().and_then(clean_distro_name)
+}
+
 /// The distro setup put the engine in (crates/asagiri-win/src/setup.rs).
 pub(crate) fn distro() -> Option<String> {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Asagiri");
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("setup.json")).ok()?).ok()?;
-    v["distro"].as_str().map(str::to_owned)
+    distro_from_setup_json(&dir.join("setup.json"))
 }
 
 /// `asagiri machine shell NAME [-- CMD...]` on Windows: Asagiri's docker.exe runs
@@ -1030,12 +1469,13 @@ mod tests {
 
     struct MockPipe {
         sent: Vec<u8>,
+        writes: usize,
         reply: Cursor<Vec<u8>>,
     }
 
     impl MockPipe {
         fn new(reply: &[u8]) -> Self {
-            Self { sent: Vec::new(), reply: Cursor::new(reply.to_vec()) }
+            Self { sent: Vec::new(), writes: 0, reply: Cursor::new(reply.to_vec()) }
         }
     }
 
@@ -1047,6 +1487,7 @@ mod tests {
 
     impl Write for MockPipe {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
             self.sent.extend_from_slice(buf);
             Ok(buf.len())
         }
@@ -1054,6 +1495,42 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn windows_control_post_fits_in_one_pipe_message() {
+        for endpoint in ["/asagiri/wake", "/asagiri/stop"] {
+            let mut pipe = MockPipe::new(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            super::post_over_stream(&mut pipe, endpoint).unwrap();
+            assert_eq!(
+                pipe.writes, 1,
+                "{endpoint} request was split across pipe messages"
+            );
+            assert_eq!(
+                pipe.sent,
+                format!(
+                    "POST {endpoint} HTTP/1.1\r\nHost: asagiri\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+                .into_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn windows_control_get_fits_in_one_pipe_message() {
+        let body = r#"{"running":true}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut pipe = MockPipe::new(reply.as_bytes());
+        let json = super::get_json_over_stream(&mut pipe, "/asagiri/status").unwrap();
+        assert_eq!(json["running"], true);
+        assert_eq!(pipe.writes, 1, "GET request was split across pipe messages");
+        assert_eq!(
+            pipe.sent,
+            b"GET /asagiri/status HTTP/1.1\r\nHost: asagiri\r\nConnection: close\r\n\r\n"
+        );
     }
 
     #[test]
@@ -1325,5 +1802,344 @@ mod tests {
             merge_wslenv(Some("FOO:ASAGIRI_NATIVE_BUILD"), &["ASAGIRI_NATIVE_BUILD", "ASAGIRI_FALLBACK_EXIT"]),
             "FOO:ASAGIRI_NATIVE_BUILD:ASAGIRI_FALLBACK_EXIT"
         );
+    }
+
+    #[test]
+    fn windows_cli_report_prefers_shell_desktop_over_profile_guess() {
+        let root = std::env::temp_dir().join(format!(
+            "asagiri-wsl-report-desktop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let profile = root.join("Users").join("alice");
+        let stale_desktop = profile.join("Desktop");
+        let redirected = root.join("OneDrive - 桌面").join("Desktop");
+        std::fs::create_dir_all(&stale_desktop).unwrap();
+        std::fs::create_dir_all(&redirected).unwrap();
+
+        assert_eq!(
+            super::default_windows_report_out_with(Some(redirected.clone()), Some(profile.clone()), 1_700_000_000).unwrap(),
+            redirected.join("asagiri-report-1700000000.txt")
+        );
+        assert_eq!(
+            super::default_windows_report_out_with(Some(redirected.clone()), None, 1_700_000_000).unwrap(),
+            redirected.join("asagiri-report-1700000000.txt")
+        );
+        assert_eq!(
+            super::default_windows_report_out_with(None, Some(profile.clone()), 1_700_000_000).unwrap(),
+            stale_desktop.join("asagiri-report-1700000000.txt")
+        );
+        std::fs::remove_dir_all(&stale_desktop).unwrap();
+        assert_eq!(
+            super::default_windows_report_out_with(None, Some(profile.clone()), 1_700_000_000).unwrap(),
+            profile.join("asagiri-report-1700000000.txt")
+        );
+        assert!(super::default_windows_report_out_with(None, None, 1_700_000_000).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+
+        #[cfg(windows)]
+        {
+            let shell = super::shell_desktop_folder().expect("FOLDERID_Desktop on Windows");
+            assert!(shell.is_absolute(), "{}", shell.display());
+        }
+    }
+
+    #[test]
+    fn windows_engine_start_locates_asagiri_win_and_classifies_wake_errors() {
+        let base = std::env::temp_dir().join(format!("asagiri-win-exe-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bundle = base.join("bundle");
+        let bin = bundle.join("bin");
+        let local = base.join("LocalAppData");
+        let pf = base.join("ProgramFiles");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(local.join("Asagiri")).unwrap();
+        std::fs::create_dir_all(pf.join("Asagiri")).unwrap();
+
+        let cur_exe = bin.join("asagiri.exe");
+        std::fs::write(&cur_exe, b"cli").unwrap();
+        assert_eq!(
+            super::find_windows_asagiri_win_exe(Some(&cur_exe), Some(&local), Some(&pf)),
+            None
+        );
+
+        let pf_win = pf.join("Asagiri").join("asagiri-win.exe");
+        std::fs::write(&pf_win, b"pf").unwrap();
+        assert_eq!(
+            super::find_windows_asagiri_win_exe(Some(&cur_exe), Some(&local), Some(&pf)).as_deref(),
+            Some(pf_win.as_path())
+        );
+
+        let local_win = local.join("Asagiri").join("asagiri-win.exe");
+        std::fs::write(&local_win, b"local").unwrap();
+        assert_eq!(
+            super::find_windows_asagiri_win_exe(Some(&cur_exe), Some(&local), Some(&pf)).as_deref(),
+            Some(local_win.as_path())
+        );
+
+        let parent_win = bundle.join("asagiri-win.exe");
+        std::fs::write(&parent_win, b"parent").unwrap();
+        assert_eq!(
+            super::find_windows_asagiri_win_exe(Some(&cur_exe), Some(&local), Some(&pf)).as_deref(),
+            Some(parent_win.as_path())
+        );
+
+        let sibling_win = bin.join("asagiri-win.exe");
+        std::fs::write(&sibling_win, b"sibling").unwrap();
+        assert_eq!(
+            super::find_windows_asagiri_win_exe(Some(&cur_exe), Some(&local), Some(&pf)).as_deref(),
+            Some(sibling_win.as_path())
+        );
+
+        assert_eq!(super::asagiri_win_background_args(r"\\.\pipe\asagiri"), vec!["--background"]);
+        assert_eq!(super::asagiri_win_background_args(r"\\.\pipe\ASAGIRI"), vec!["--background"]);
+        assert_eq!(
+            super::asagiri_win_background_args(r"\\.\pipe\asagiri-custom"),
+            vec!["--background", "--pipe", r"\\.\pipe\asagiri-custom"]
+        );
+
+        assert!(super::is_transient_wake_error(&io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "eof"
+        )));
+        assert!(super::is_transient_wake_error(&io::Error::other(
+            "Asagiri's engine is starting"
+        )));
+        assert!(!super::is_transient_wake_error(&io::Error::other(
+            "Asagiri's setup isn't finished: open Asagiri to finish it"
+        )));
+        assert!(!super::is_transient_wake_error(&io::Error::other(
+            "Asagiri is moving its data to D:\\Asagiri"
+        )));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn build_windows_command_line_quotes_spaces_empty_and_rejects_nul() {
+        let exe = PathBuf::from(r"C:\Program Files\Asagiri\asagiri-win.exe");
+        let args = vec![
+            "--background".to_owned(),
+            "--pipe".to_owned(),
+            r"\\.\pipe\asagiri custom".to_owned(),
+            String::new(),
+            r#"a\"b"#.to_owned(),
+            r"C:\trailing\".to_owned(),
+            r"C:\with space\".to_owned(),
+        ];
+        let wide = super::build_windows_command_line(&exe, &args).unwrap();
+        assert_eq!(wide.last(), Some(&0));
+        let rendered = String::from_utf16(&wide[..wide.len() - 1]).unwrap();
+        assert_eq!(
+            rendered,
+            r#""C:\Program Files\Asagiri\asagiri-win.exe" --background --pipe "\\.\pipe\asagiri custom" "" "a\\\"b" C:\trailing\ "C:\with space\\""#
+        );
+
+        assert!(super::build_windows_command_line(&exe, &["bad\0arg".to_owned()]).is_err());
+        assert!(super::build_windows_command_line(std::path::Path::new("bad\0exe"), &[]).is_err());
+    }
+
+    #[test]
+    fn distro_from_setup_json_strips_utf16_nuls_and_bom() {
+        let dir = std::env::temp_dir().join(format!(
+            "asagiri-wsl-distro-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let path = dir.join("setup.json");
+        let raw_nul = br#"{"done":true,"linux":"asagiri","distro":"k\u0000i\u0000r\u0000i\u0000\r\u0000\n\u0000"}"#;
+        std::fs::write(&path, raw_nul).unwrap();
+        assert_eq!(super::distro_from_setup_json(&path).as_deref(), Some("asagiri"));
+        assert_eq!(std::fs::read(&path).unwrap(), raw_nul);
+
+        std::fs::write(&path, "{\"done\":true,\"distro\":\"\u{feff}U\\u0000b\\u0000u\\u0000n\\u0000t\\u0000u\\u0000-24.04  \"}").unwrap();
+        assert_eq!(super::distro_from_setup_json(&path).as_deref(), Some("Ubuntu-24.04"));
+
+        let mut bom_prefix = vec![0xEF, 0xBB, 0xBF];
+        bom_prefix.extend_from_slice(br#"{"done":true,"distro":"asagiri"}"#);
+        std::fs::write(&path, &bom_prefix).unwrap();
+        assert_eq!(super::distro_from_setup_json(&path).as_deref(), Some("asagiri"));
+
+        std::fs::write(&path, br#"{"done":true,"distro":"\u0000 \u0000"}"#).unwrap();
+        assert_eq!(super::distro_from_setup_json(&path), None);
+
+        std::fs::write(&path, b"{not valid json").unwrap();
+        assert_eq!(super::distro_from_setup_json(&path), None);
+        assert_eq!(super::distro_from_setup_json(&dir.join("missing.json")), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_detached_spawn_child_noop() {
+        let Ok(sleep_ms) = std::env::var("ASAGIRI_TEST_CHILD_SLEEP_MS") else {
+            return;
+        };
+        if let Some(ready) = std::env::var_os("ASAGIRI_TEST_CHILD_READY") {
+            let _ = std::fs::write(ready, b"alive");
+        }
+        let ms: u64 = sleep_ms.parse().unwrap_or(20_000);
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_detached_spawn_does_not_inherit_caller_pipes() {
+        use std::ffi::c_void;
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const WAIT_TIMEOUT: u32 = 0x0000_0102;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut c_void;
+            fn WaitForSingleObject(hHandle: *mut c_void, dwMilliseconds: u32) -> u32;
+            fn TerminateProcess(hProcess: *mut c_void, uExitCode: u32) -> i32;
+            fn CloseHandle(hObject: *mut c_void) -> i32;
+        }
+
+        if std::env::var_os("ASAGIRI_TEST_DETACHED_PARENT").is_some() {
+            let exe = std::env::current_exe().unwrap();
+            let ready = PathBuf::from(std::env::var_os("ASAGIRI_TEST_CHILD_READY").unwrap());
+            let pid_file = PathBuf::from(std::env::var_os("ASAGIRI_TEST_CHILD_PID").unwrap());
+            let child_args = vec![
+                "--exact".to_owned(),
+                "wsl::tests::windows_detached_spawn_child_noop".to_owned(),
+                "--nocapture".to_owned(),
+            ];
+            let mut child = super::win_proc::spawn_detached_null(&exe, &child_args).unwrap();
+            let wait_until = Instant::now() + Duration::from_secs(10);
+            while !ready.is_file() {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("detached child exited before writing ready marker: {status}");
+                }
+                assert!(Instant::now() < wait_until, "timed out waiting for detached child");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(child.try_wait().unwrap().is_none(), "child should still be running");
+            std::fs::write(&pid_file, child.pid().to_string()).unwrap();
+            println!("parent-stdout");
+            eprintln!("parent-stderr");
+            let _ = io::stdout().flush();
+            let _ = io::stderr().flush();
+            std::process::exit(0);
+        }
+
+        struct Cleanup {
+            dir: PathBuf,
+            pid_file: PathBuf,
+        }
+
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(text) = std::fs::read_to_string(&self.pid_file)
+                    && let Ok(pid) = text.trim().parse::<u32>()
+                {
+                    // SAFETY: `pid` came from the child we spawned; `OpenProcess` returns
+                    // NULL if the process already exited.
+                    unsafe {
+                        let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+                        if !h.is_null() {
+                            TerminateProcess(h, 1);
+                            WaitForSingleObject(h, 5000);
+                            CloseHandle(h);
+                        }
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "asagiri-wsl-pipe-inherit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ready_file = dir.join("child.ready");
+        let pid_file = dir.join("child.pid");
+        let _cleanup = Cleanup {
+            dir: dir.clone(),
+            pid_file: pid_file.clone(),
+        };
+
+        let exe = std::env::current_exe().unwrap();
+        let mut parent = Command::new(&exe)
+            .args([
+                "--exact",
+                "wsl::tests::windows_detached_spawn_does_not_inherit_caller_pipes",
+                "--nocapture",
+            ])
+            .env("ASAGIRI_TEST_DETACHED_PARENT", "1")
+            .env("ASAGIRI_TEST_CHILD_READY", &ready_file)
+            .env("ASAGIRI_TEST_CHILD_PID", &pid_file)
+            .env("ASAGIRI_TEST_CHILD_SLEEP_MS", "20000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let mut out_pipe = parent.stdout.take().unwrap();
+        let mut err_pipe = parent.stderr.take().unwrap();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (err_tx, err_rx) = mpsc::channel();
+        let out_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let res = out_pipe.read_to_end(&mut buf).map(|_| buf);
+            let _ = out_tx.send(res);
+        });
+        let err_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let res = err_pipe.read_to_end(&mut buf).map(|_| buf);
+            let _ = err_tx.send(res);
+        });
+
+        let started = Instant::now();
+        let stdout = out_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stdout pipe hung waiting for detached child to exit")
+            .unwrap();
+        let stderr = err_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stderr pipe hung waiting for detached child to exit")
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(5), "pipe EOF took too long: {elapsed:?}");
+
+        let _ = out_reader.join();
+        let _ = err_reader.join();
+        let status = parent.wait().unwrap();
+        assert!(status.success(), "parent failed: {status}");
+        assert!(String::from_utf8_lossy(&stdout).contains("parent-stdout"));
+        assert!(String::from_utf8_lossy(&stderr).contains("parent-stderr"));
+
+        // Confirm the long-lived grandchild was still alive when both pipes hit EOF.
+        let child_pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        // SAFETY: `child_pid` was written by our parent helper after spawning the child.
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, child_pid);
+            assert!(!h.is_null(), "detached child exited prematurely");
+            let wait = WaitForSingleObject(h, 0);
+            assert_eq!(wait, WAIT_TIMEOUT, "detached child should still be running after pipe EOF");
+            TerminateProcess(h, 1);
+            WaitForSingleObject(h, 5000);
+            CloseHandle(h);
+        }
     }
 }

@@ -10,8 +10,8 @@
 #              the full `asagiri` package is built too, else only `asagiri-lite`
 #     window   asagiri built with --features window for this arch (glibc, GTK 3,
 #              WebKitGTK 4.1); with it the full package gets the window as
-#              /usr/lib/asagiri/asagiri-window, its launcher and icons, and depends
-#              on GTK and WebKitGTK. Without it, `asagiri ui` says there's none.
+#              /usr/lib/asagiri/asagiri-window, its launcher and icons, and recommends
+#              GTK and WebKitGTK. Without it, `asagiri ui` says there's none.
 # Packages:
 #   asagiri-lite  the engine: asagiri, asagiri-init, the systemd unit        (~2 MB)
 #   asagiri       the same plus the docker CLI, Compose and buildx      (~60 MB)
@@ -159,10 +159,12 @@ Homepage: https://andrekurait.github.io/asagiri
 Conflicts: $other
 Replaces: $other
 $([ "$full" = 1 ] || echo "Suggests: docker-cli | docker.io")
-Depends: libc6 (>= $libc_min), libgcc-s1, ca-certificates$([ "$full" = 1 ] && [ -n "$window" ] && echo ", libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0")
+Depends: libc6 (>= $libc_min), libgcc-s1, ca-certificates
 $(# apparmor: apparmor_parser, with which the engine loads its container
   # profile on a host with AppArmor enabled (crates/asagiri/src/daemon/apparmor.rs).
-  r=apparmor; [ "$full" = 1 ] && [ -n "$window" ] && r="$r, pkexec | policykit-1"; echo "Recommends: $r")
+  # GTK 3 and WebKitGTK 4.1 sit in Recommends so desktop apt installs them by
+  # default while headless servers can pass --no-install-recommends.
+  r=apparmor; [ "$full" = 1 ] && [ -n "$window" ] && r="$r, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, pkexec | policykit-1"; echo "Recommends: $r")
 Description: Tiny, fast container runtime (Docker API)$([ "$full" = 1 ] || echo ", engine only")
  Asagiri runs containers on this machine's kernel and speaks the Docker API on
  /run/asagiri/docker.sock for users in the asagiri group. No VM, no daemon other

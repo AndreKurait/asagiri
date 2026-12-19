@@ -154,7 +154,7 @@ host_test() { # name full(0|1)
   esac
   check "host-access starts the engine and adds the account to the asagiri group" "systemctl is-enabled -q asagiri && systemctl is-active -q asagiri && id -nG asagiri-acl-test | grep -qw asagiri"
   check_command "service delegates container tasks without an aggregate task ceiling" service_task_policy
-  for _ in $(seq 30); do [ -S /run/asagiri/docker.sock ] && break; sleep 1; done
+  engine_ready
   check "socket /run/asagiri/docker.sock, group asagiri, mode 660" "test -S /run/asagiri/docker.sock && stat -c '%G %a' /run/asagiri/docker.sock | grep -q '^asagiri 660'"
   check "an account without host-access is refused" "! setpriv --reuid=asagiri-acl-other --regid=asagiri-acl-other --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping"
   userdel asagiri-acl-other >/dev/null 2>&1
@@ -164,7 +164,7 @@ host_test() { # name full(0|1)
     check "without ACLs, an old session still needs its new group" "! setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping"
   fi
   check "a new session has access through its group" "setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --init-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
-  check "group access survives an engine restart" "systemctl restart asagiri && for i in \$(seq 30); do [ -S /run/asagiri/docker.sock ] && break; sleep 1; done; setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --init-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
+  check "group access survives an engine restart" "systemctl restart asagiri && engine_ready && setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --init-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
   if [ "$access_status" -eq 0 ]; then
     check "ACL access also survives the restart" "setpriv --reuid=asagiri-acl-test --regid=asagiri-acl-test --clear-groups curl -fs --unix-socket /run/asagiri/docker.sock http://asagiri/_ping | grep -q OK"
   fi

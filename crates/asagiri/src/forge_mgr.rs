@@ -231,6 +231,7 @@ fn bundled_candidates() -> Vec<PathBuf> {
         "/var/lib/asagiri/forge/bin/asagiri-forge",
         "/usr/libexec/asagiri/asagiri-forge",
         "/usr/lib/asagiri/asagiri-forge",
+        "/run/current-system/sw/bin/asagiri-forge",
         "/usr/local/bin/asagiri-forge",
         "/usr/bin/asagiri-forge",
     ] {
@@ -287,13 +288,13 @@ fn probe_binary_uncached(path: &Path) -> Option<ForgeBinary> {
     if is_asagiri_multicall(path) {
         return None;
     }
-    let out = Command::new(path)
-        .args(["version", "--json"])
+    let mut cmd = Command::new(path);
+    cmd.args(["version", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    crate::fdclean::close_extra_fds(&mut cmd);
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -487,15 +488,17 @@ fn connect_worker_with(bin: &ForgeBinary, state_dir: &Path) -> io::Result<UnixSt
     }
     fs::create_dir_all(&build_state)?;
 
-    let mut child = Command::new(&bin.path)
-        .arg("worker")
+    let mut cmd = Command::new(&bin.path);
+    cmd.arg("worker")
         .arg("--socket")
         .arg(&sock_path)
         .arg("--state")
         .arg(&build_state)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    crate::fdclean::close_extra_fds(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("spawn {}: {e}", bin.path.display())))?;
 
@@ -697,14 +700,16 @@ pub fn clear_cached_update() {
 
 // ---- Independent Release Feed & Verified Atomic Installer ----
 
-fn http_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+fn http_agent_for(url: &str) -> ureq::Agent {
+    let mut cfg = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_per_read(Some(Duration::from_secs(60)))
         .user_agent(concat!("asagiri/", env!("CARGO_PKG_VERSION")))
-        .tls_config(asagiri_image::tls_config(&asagiri_image::roots::trusted()))
-        .build()
-        .into()
+        .tls_config(asagiri_image::tls_config(&asagiri_image::roots::trusted()));
+    if let Some(p) = crate::daemon::proxy::ureq_for_url(url) {
+        cfg = cfg.proxy(p);
+    }
+    asagiri_image::agent_from_config(cfg.build())
 }
 
 fn is_loopback_http(url: &str) -> bool {
@@ -814,15 +819,16 @@ pub fn fetch_latest_release() -> io::Result<ForgeRelease> {
         ));
     };
     validate_feed_or_download_url(feed_url, override_url.as_deref())?;
-    let body = http_agent()
+    let mut resp = http_agent_for(feed_url)
         .get(feed_url)
         .call()
-        .map_err(io::Error::other)?
+        .map_err(|e| crate::update::format_ureq_call_error(feed_url, e))?;
+    let body = resp
         .body_mut()
         .with_config()
         .limit(64 << 10)
         .read_to_vec()
-        .map_err(io::Error::other)?;
+        .map_err(|e| crate::update::format_ureq_body_error(feed_url, e))?;
     let mut rel: ForgeRelease = serde_json::from_slice(&body)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{feed_url}: {e}")))?;
     rel.version = rel.version.trim().trim_start_matches('v').to_owned();
@@ -954,7 +960,10 @@ pub fn install_release(rel: &ForgeRelease) -> io::Result<ForgeBinary> {
     let _cleanup = StagingCleanup(staging.clone());
 
     let archive_path = staging.join("download.bin");
-    let mut resp = http_agent().get(&rel.url).call().map_err(io::Error::other)?;
+    let mut resp = http_agent_for(&rel.url)
+        .get(&rel.url)
+        .call()
+        .map_err(|e| crate::update::format_ureq_call_error(&rel.url, e))?;
     let mut reader = resp.body_mut().with_config().limit(MAX_FORGE_DOWNLOAD + 1).reader();
     let mut out = fs::OpenOptions::new()
         .write(true)
@@ -965,7 +974,9 @@ pub fn install_release(rel: &ForgeRelease) -> io::Result<ForgeBinary> {
     let mut buf = vec![0u8; 256 << 10];
     let mut total = 0u64;
     loop {
-        let n = reader.read(&mut buf)?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| crate::update_err::format_io_error(&rel.url, e, false))?;
         if n == 0 {
             break;
         }
@@ -1431,5 +1442,453 @@ mod tests {
         assert!(probe_binary(&link).is_none());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn spawn_connect_proxy() -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::BufRead as _;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen_srv = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let seen_conn = std::sync::Arc::clone(&seen_srv);
+                std::thread::spawn(move || {
+                    let Ok(mut client_write) = client.try_clone() else { return };
+                    let mut reader = BufReader::new(client);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    loop {
+                        let mut h = String::new();
+                        if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut parts = req_line.split_whitespace();
+                    if parts.next() != Some("CONNECT") {
+                        let _ = client_write.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                    let Some(target) = parts.next().map(str::to_owned) else { return };
+                    seen_conn.lock().unwrap().push(target.clone());
+                    let Ok(mut upstream) = std::net::TcpStream::connect(&target) else {
+                        let _ = client_write.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+                        return;
+                    };
+                    if client_write.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() {
+                        return;
+                    }
+                    let buffered = reader.buffer().to_vec();
+                    if !buffered.is_empty() && upstream.write_all(&buffered).is_err() {
+                        return;
+                    }
+                    let mut client_read = reader.into_inner();
+                    let Ok(mut upstream_read) = upstream.try_clone() else { return };
+                    let t = std::thread::spawn(move || {
+                        let _ = io::copy(&mut upstream_read, &mut client_write);
+                        let _ = client_write.shutdown(std::net::Shutdown::Write);
+                    });
+                    let _ = io::copy(&mut client_read, &mut upstream);
+                    let _ = upstream.shutdown(std::net::Shutdown::Write);
+                    let _ = t.join();
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    #[test]
+    fn honours_relayed_daemon_proxy_custom_settings_no_proxy_and_cli_env() {
+        let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::daemon::proxy::reset_for_test();
+        let tmp = std::env::temp_dir().join(format!("asagiri-forge-proxy-{}", random_hex(6).unwrap()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let prev_vars: Vec<(&str, Option<std::ffi::OsString>)> = [
+            "ASAGIRI_FORGE_DIR",
+            "ASAGIRI_FORGE_BIN",
+            "ASAGIRI_FORGE_UPDATE_URL",
+            "ASAGIRI_FORGE_PUBLIC_KEY",
+            "ASAGIRI_FORGE_ALLOW_LOOPBACK_HTTP",
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ]
+        .into_iter()
+        .map(|k| (k, std::env::var_os(k)))
+        .collect();
+
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_hex: String = kp.public_key().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+
+        let script = b"#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"name\":\"asagiri-forge\",\"version\":\"0.4.1\",\"protocol\":1}\\n'\n  exit 0\nfi\nexit 1\n";
+        let archive = make_tgz("bin/asagiri-forge", script);
+        let sha256: String = Sha256::digest(&archive).iter().map(|b| format!("{b:02x}")).collect();
+        let sig = b64::encode(kp.sign(&archive).as_ref());
+
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let origin_port = origin_addr.port();
+        let base = format!("http://{origin_addr}");
+        let feed_body = json!({
+            "version": "0.4.1",
+            "url": format!("{base}/asagiri-forge.tar.gz"),
+            "sha256": sha256,
+            "signature": sig,
+            "notes": "Proxy support",
+        })
+        .to_string();
+        let archive_srv = archive.clone();
+        std::thread::spawn(move || {
+            for mut stream in origin.incoming().flatten() {
+                let mut req = [0u8; 2048];
+                let n = stream.read(&mut req).unwrap_or(0);
+                let head = String::from_utf8_lossy(&req[..n]);
+                if head.starts_with("GET /feed.json") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{feed_body}",
+                        feed_body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if head.starts_with("GET /asagiri-forge.tar.gz") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        archive_srv.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(&archive_srv);
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        // Reserve a guaranteed-closed port to stand in for Windows' unreachable 127.0.0.1:7890 inside WSL2.
+        let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let (relay_port, relay_seen) = spawn_connect_proxy();
+        let (custom_port, custom_seen) = spawn_connect_proxy();
+        let (env_port, env_seen) = spawn_connect_proxy();
+
+        let install_dir = tmp.join("forge-install");
+        // SAFETY: serialized under `TEST_ENV_LOCK` in unit tests.
+        unsafe {
+            for k in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "ASAGIRI_FORGE_BIN"] {
+                std::env::remove_var(k);
+            }
+            std::env::set_var("ASAGIRI_FORGE_DIR", &install_dir);
+            std::env::set_var("ASAGIRI_FORGE_UPDATE_URL", format!("{base}/feed.json"));
+            std::env::set_var("ASAGIRI_FORGE_PUBLIC_KEY", &pub_hex);
+        }
+
+        // 1. Relayed Windows/daemon proxy (`set_host` + `set_relay`) with env vars unset:
+        //    routes feed check, archive install, and `tools::download` through `relay_port`.
+        crate::daemon::proxy::set_host(crate::daemon::proxy::Effective {
+            http: Some(format!("http://127.0.0.1:{dead_port}")),
+            https: Some(format!("http://127.0.0.1:{dead_port}")),
+            no_proxy: vec![],
+            pac: false,
+        });
+        crate::daemon::proxy::set_relay(HashMap::from([(dead_port, relay_port)]));
+        assert_eq!(
+            crate::daemon::proxy::effective_dialled().https.as_deref(),
+            Some(format!("http://127.0.0.1:{relay_port}").as_str())
+        );
+
+        let chk = check_update().unwrap();
+        assert_eq!(chk.latest, "0.4.1");
+        let installed = install_latest().unwrap();
+        assert_eq!(installed.version, "0.4.1");
+        let tool_dest = tmp.join("tool.tgz");
+        crate::tools::download(&crate::tools::agent(), &format!("{base}/asagiri-forge.tar.gz"), &tool_dest, &mut |_| {}).unwrap();
+        assert_eq!(fs::read(&tool_dest).unwrap(), archive);
+        let relayed = relay_seen.lock().unwrap().clone();
+        assert_eq!(
+            relayed,
+            vec![origin_addr.to_string(), origin_addr.to_string(), origin_addr.to_string(), origin_addr.to_string()],
+            "check_update, install_latest (feed + archive), and tools::download must all tunnel through the WSL relay: {relayed:?}"
+        );
+
+        // 2. Custom proxy in Settings -> Network routes feed check and archive install through `custom_port`.
+        crate::daemon::proxy::reset_for_test();
+        let proxy_json = tmp.join("proxy.json");
+        crate::daemon::proxy::set_test_path(Some(proxy_json.clone()));
+        crate::daemon::proxy::save(&json!({
+            "mode": "custom",
+            "http": format!("127.0.0.1:{custom_port}"),
+            "https": format!("http://127.0.0.1:{custom_port}"),
+            "no_proxy": "",
+            "containers": false,
+        }))
+        .unwrap();
+        let _ = fs::remove_dir_all(&install_dir);
+        invalidate_probe_cache();
+        assert_eq!(check_update().unwrap().latest, "0.4.1");
+        assert_eq!(install_latest().unwrap().version, "0.4.1");
+        assert_eq!(custom_seen.lock().unwrap().len(), 3, "feed check + install feed + archive through custom proxy");
+
+        // 3. `no_proxy` matching target host (both `host:port` and bare host) bypasses a dead proxy.
+        for rule in [format!("127.0.0.1:{origin_port}"), "127.0.0.1".to_owned()] {
+            crate::daemon::proxy::save(&json!({
+                "mode": "custom",
+                "http": format!("http://127.0.0.1:{dead_port}"),
+                "https": format!("http://127.0.0.1:{dead_port}"),
+                "no_proxy": format!("example.corp, {rule}"),
+                "containers": false,
+            }))
+            .unwrap();
+            assert_eq!(check_update().unwrap().latest, "0.4.1", "no_proxy rule {rule} must bypass dead proxy");
+        }
+        // Non-matching port in `no_proxy` must NOT bypass the proxy (so dead_port fails).
+        crate::daemon::proxy::save(&json!({
+            "mode": "custom",
+            "http": format!("http://127.0.0.1:{dead_port}"),
+            "https": format!("http://127.0.0.1:{dead_port}"),
+            "no_proxy": format!("127.0.0.1:{}", origin_port.wrapping_add(1)),
+            "containers": false,
+        }))
+        .unwrap();
+        assert!(check_update().is_err(), "non-matching host:port in no_proxy must still use proxy");
+
+        // 4. Settings -> Network `"mode": "none"` overrides `HTTPS_PROXY` from the environment.
+        unsafe {
+            std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{dead_port}"));
+            std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{dead_port}"));
+        }
+        crate::daemon::proxy::save(&json!({
+            "mode": "none",
+            "http": "",
+            "https": "",
+            "no_proxy": "",
+            "containers": false,
+        }))
+        .unwrap();
+        assert_eq!(check_update().unwrap().latest, "0.4.1", "mode=none must disable env proxy");
+
+        // 5. Standalone CLI path (no daemon proxy state) honours `HTTPS_PROXY` and `NO_PROXY` from env.
+        crate::daemon::proxy::reset_for_test();
+        unsafe {
+            std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{env_port}"));
+            std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{env_port}"));
+            std::env::remove_var("NO_PROXY");
+        }
+        let _ = fs::remove_dir_all(&install_dir);
+        invalidate_probe_cache();
+        assert_eq!(check_update().unwrap().latest, "0.4.1");
+        assert_eq!(install_latest().unwrap().version, "0.4.1");
+        assert_eq!(env_seen.lock().unwrap().len(), 3, "standalone CLI must honour HTTPS_PROXY/HTTP_PROXY");
+
+        unsafe {
+            std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{dead_port}"));
+            std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{dead_port}"));
+            std::env::set_var("NO_PROXY", format!("localhost,127.0.0.1:{origin_port}"));
+        }
+        assert_eq!(check_update().unwrap().latest, "0.4.1", "standalone CLI must honour NO_PROXY");
+
+        crate::daemon::proxy::reset_for_test();
+        unsafe {
+            for (k, v) in prev_vars {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn worker_does_not_inherit_listening_sockets() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::fs::PermissionsExt;
+
+        // Run in an isolated subprocess so stripping FD_CLOEXEC from `raw_listener`
+        // cannot race with unrelated tests spawning subprocesses on parallel threads.
+        const CHILD: &str = "ASAGIRI_TEST_FORGE_FD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "forge_mgr::tests::worker_does_not_inherit_listening_sockets",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("asagiri-forge-fd-{}", random_hex(6).unwrap()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let mock_bin = tmp.join("mock-asagiri-forge");
+        let worker_py = r#"#!/usr/bin/env python3
+import json, os, socket, struct, sys
+args = sys.argv[1:]
+if args == ["version", "--json"]:
+    print(json.dumps({"name": "asagiri-forge", "version": "0.9.9", "protocol": 1}))
+    sys.exit(0)
+sock_path = args[args.index("--socket") + 1]
+try:
+    os.unlink(sock_path)
+except FileNotFoundError:
+    pass
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(8)
+running = True
+while running:
+    conn, _ = srv.accept()
+    with conn:
+        while True:
+            hdr = conn.recv(4)
+            if len(hdr) < 4:
+                break
+            (n,) = struct.unpack("<I", hdr)
+            buf = b""
+            while len(buf) < n:
+                chunk = conn.recv(n - len(buf))
+                if not chunk:
+                    break
+                buf += chunk
+            msg = json.loads(buf.decode())
+            op = msg.get("op")
+            if op == "ping":
+                rep = json.dumps({"ok": True, "protocol": 1, "version": "0.9.9"}).encode()
+                conn.sendall(struct.pack("<I", len(rep)) + rep)
+            elif op == "shutdown":
+                rep = json.dumps({"ok": True}).encode()
+                conn.sendall(struct.pack("<I", len(rep)) + rep)
+                running = False
+                break
+"#;
+        fs::write(&mock_bin, worker_py).unwrap();
+        fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Create a raw TCP listener deliberately stripped of FD_CLOEXEC.
+        let (raw_listener, port) = unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0);
+            let owned = OwnedFd::from_raw_fd(fd);
+            let one: libc::c_int = 1;
+            libc::setsockopt(
+                owned.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEADDR,
+                (&one as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+            let mut sin: libc::sockaddr_in = std::mem::zeroed();
+            sin.sin_family = libc::AF_INET as libc::sa_family_t;
+            sin.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+            #[cfg(target_os = "macos")]
+            {
+                sin.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
+            }
+            assert_eq!(
+                libc::bind(
+                    owned.as_raw_fd(),
+                    (&sin as *const libc::sockaddr_in).cast(),
+                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                ),
+                0
+            );
+            assert_eq!(libc::listen(owned.as_raw_fd(), 8), 0);
+            assert_eq!(libc::fcntl(owned.as_raw_fd(), libc::F_SETFD, 0), 0);
+            let mut bound: libc::sockaddr_in = std::mem::zeroed();
+            let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+            assert_eq!(
+                libc::getsockname(owned.as_raw_fd(), (&mut bound as *mut libc::sockaddr_in).cast(), &mut len),
+                0
+            );
+            (owned, u16::from_be(bound.sin_port))
+        };
+
+        let bin = probe_binary_uncached(&mock_bin).expect("probe mock asagiri-forge");
+        let state_dir = tmp.join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+        let rpc_sock = connect_worker_with(&bin, &state_dir).expect("spawn mock asagiri-forge worker");
+        drop(rpc_sock);
+
+        // Drop the parent's listener while the spawned asagiri-forge worker stays alive (#1089).
+        drop(raw_listener);
+        assert!(worker_running(&state_dir), "asagiri-forge worker must still be running");
+
+        let rebound = TcpListener::bind(("127.0.0.1", port))
+            .expect("published port must rebind cleanly while asagiri-forge worker stays alive");
+        drop(rebound);
+
+        shutdown_worker_in(&state_dir);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn fetch_latest_release_formats_blocked_tls_handshake_and_preserves_http_500() {
+        let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_url = std::env::var_os("ASAGIRI_FORGE_UPDATE_URL");
+        let prev_allow = std::env::var_os("ASAGIRI_FORGE_ALLOW_LOOPBACK_HTTP");
+
+        // 1. Corrupted TLS handshake (0xff bytes injected before ServerHello).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(&[0xffu8; 256]);
+                let _ = stream.flush();
+            }
+        });
+        unsafe {
+            std::env::set_var("ASAGIRI_FORGE_UPDATE_URL", format!("https://{addr}/latest-forge.json"));
+        }
+        let err = fetch_latest_release().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Couldn't reach 127.0.0.1: the connection was interrupted before a secure session started. A firewall, VPN or web filter may be blocking it."
+        );
+
+        // 2. HTTP 500 stays a distinct HTTP status error.
+        let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = http_listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+        unsafe {
+            std::env::set_var("ASAGIRI_FORGE_UPDATE_URL", format!("http://{http_addr}/latest-forge.json"));
+            std::env::set_var("ASAGIRI_FORGE_ALLOW_LOOPBACK_HTTP", "1");
+        }
+        let http_err = fetch_latest_release().unwrap_err();
+        assert!(http_err.to_string().contains("500"), "expected HTTP 500, got {http_err}");
+
+        unsafe {
+            match prev_url {
+                Some(v) => std::env::set_var("ASAGIRI_FORGE_UPDATE_URL", v),
+                None => std::env::remove_var("ASAGIRI_FORGE_UPDATE_URL"),
+            }
+            match prev_allow {
+                Some(v) => std::env::set_var("ASAGIRI_FORGE_ALLOW_LOOPBACK_HTTP", v),
+                None => std::env::remove_var("ASAGIRI_FORGE_ALLOW_LOOPBACK_HTTP"),
+            }
+        }
     }
 }

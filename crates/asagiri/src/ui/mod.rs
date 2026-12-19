@@ -38,6 +38,10 @@ use linux::{import, setup, update};
 
 mod announce;
 mod assemble;
+// Linux's window never updates itself: only untouched (fresh) is used there.
+// update.rs's tests check the file `asagiri update --when-away` makes with it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod away;
 mod lang;
 #[cfg(unix)]
 mod term;
@@ -50,6 +54,7 @@ mod detail;
 mod hub;
 mod k8s;
 mod lastlogs;
+mod storage_prune;
 mod logins;
 mod weblogin;
 mod needs;
@@ -128,6 +133,8 @@ struct PageCmd {
     cmd: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    source: String,
     /// A container's ID, or a share's number: the page sends either as text
     /// or as a number.
     #[serde(default, deserialize_with = "text_or_number")]
@@ -170,14 +177,31 @@ fn menu_state() -> std::sync::MutexGuard<'static, MenuState> {
 /// A container's local address, as the page builds it: its chosen
 /// `dev.asagiri.domain`, else Compose's service.project, else its name. None
 /// unless that is a plain host name (weburl::plain_name): a label is
-/// anyone's text, and the address is opened from the menu.
-fn local_url(c: &serde_json::Value) -> Option<String> {
+/// anyone's text, and the address is opened from the menu. When HTTPS is on,
+/// names `tls::ours` refuses fall back to HTTP if the HTTP router serves,
+/// else None.
+fn local_url(c: &serde_json::Value, rports: Option<&serde_json::Value>) -> Option<String> {
+    let suffix = if crate::daemon::dns::installed() { "asagiri.local" } else { "asagiri.localhost" };
+    local_url_with(c, suffix, crate::daemon::tls::trusted(), rports)
+}
+
+fn local_url_with(c: &serde_json::Value, suffix: &str, https: bool, rports: Option<&serde_json::Value>) -> Option<String> {
     if c["Ports"].as_array().is_none_or(|p| p.is_empty()) {
         return None;
     }
-    let suffix = if crate::daemon::dns::installed() { "asagiri.local" } else { "asagiri.localhost" };
-    let scheme = if crate::daemon::tls::trusted() { "https" } else { "http" };
-    Some(format!("{scheme}://{}.{suffix}", local_name(c)?))
+    let fqdn = format!("{}.{suffix}", local_name(c)?);
+    let scheme = if https && crate::daemon::tls::ours(&fqdn) { "https" } else { "http" };
+    let r = rports.and_then(|v| v.get(scheme)).filter(|v| v.is_object());
+    if r.is_some_and(|r| r["running"].as_bool() == Some(false) || r["serving"].as_bool() == Some(false)) {
+        return None;
+    }
+    let port = r
+        .and_then(|r| {
+            let p = r["port"].as_u64()?;
+            (p > 0 && r["default"].as_u64() != Some(p)).then(|| format!(":{p}"))
+        })
+        .unwrap_or_default();
+    Some(format!("{scheme}://{fqdn}{port}"))
 }
 
 /// The name part of [`local_url`], lower-cased, or None when it is not a
@@ -187,7 +211,7 @@ fn local_name(c: &serde_json::Value) -> Option<String> {
     let label = |k: &str| c["Labels"][k].as_str().unwrap_or("");
     let host = if !label("dev.asagiri.domain").trim().is_empty() {
         crate::weburl::chosen_domain(label("dev.asagiri.domain"))
-    } else if !label("com.docker.compose.project").is_empty() {
+    } else if !label("com.docker.compose.project").is_empty() && !label("com.docker.compose.service").is_empty() {
         format!("{}.{}", label("com.docker.compose.service"), label("com.docker.compose.project")).to_ascii_lowercase()
     } else {
         c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_ascii_lowercase()
@@ -356,7 +380,7 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                     _ => continue,
                 };
                 spawn_op(move || {
-                    let result = expect_done(client::request(method, &path, None));
+                    let result = expect_done(&action, client::request(method, &path, None));
                     // Refused to start (a port taken): the container's page says why.
                     if let (Err(e), "start") = (&result, action.as_str()) {
                         emit(serde_json::json!({"type": "startfailed", "id": id, "error": e.to_string()}).to_string());
@@ -453,11 +477,16 @@ fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
 
 /// A container action's answer. Docker's 304 is "already so": Stop on a
 /// stopped container, or Start on a running one, as a second click while a
-/// stop waits its turn, or `docker` getting there first. That's what was
-/// asked for; it has no body, so it showed as an empty red toast.
-fn expect_done(r: io::Result<client::Response>) -> io::Result<()> {
+/// stop waits its turn, or `docker` getting there first. Stop on a `--rm`
+/// container that already exited and removed itself answers 404, which is
+/// likewise already stopped.
+fn expect_done(action: &str, r: io::Result<client::Response>) -> io::Result<()> {
     let r = r?;
-    if r.ok() || r.status == 304 { Ok(()) } else { Err(io::Error::other(r.error())) }
+    if r.ok() || r.status == 304 || (action == "stop" && r.status == 404) {
+        Ok(())
+    } else {
+        Err(io::Error::other(r.error()))
+    }
 }
 
 /// An action's outcome: errors become a toast, and a log line saying what
@@ -476,7 +505,11 @@ fn path_escape(s: &str) -> String {
 /// Opens a URL, file or folder the way the system would on a double-click.
 pub(crate) fn open(target: impl AsRef<std::ffi::OsStr>) {
     let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
-    let _ = std::process::Command::new(opener).arg(target).spawn();
+    let mut cmd = std::process::Command::new(opener);
+    cmd.arg(target);
+    #[cfg(target_os = "linux")]
+    crate::fontconfig::restore_user_env(&mut cmd);
+    let _ = cmd.spawn();
 }
 
 /// Shows a file selected in its folder: Finder on the Mac, the file manager
@@ -511,10 +544,12 @@ pub(crate) fn state_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Asagiri opening for the first time on this account: no settings were saved
-/// before this run. Worked out on the first read, before anything is saved.
+/// before this run (when the window was last on screen and `asagiri update
+/// --when-away` don't count: away.rs, untouched). Worked out on the first
+/// read, before anything is saved.
 fn fresh() -> bool {
     static FRESH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FRESH.get_or_init(|| prefs_path().is_some_and(|p| !p.exists()))
+    *FRESH.get_or_init(|| prefs_path().is_some_and(|p| !p.exists() || std::fs::read(&p).is_ok_and(|b| away::untouched(&b))))
 }
 
 /// The language step, once: on a first start, or after an update that
@@ -533,14 +568,20 @@ fn prefs_path() -> Option<std::path::PathBuf> {
     Some(dir.join("ui.json"))
 }
 
-/// The settings, with the defaults for what the person hasn't picked: Asagiri
-/// starts dark until Settings → Appearance says otherwise.
-pub(crate) fn prefs() -> serde_json::Value {
+/// Raw settings from ~/.asagiri/ui.json without spawning `launchctl`.
+fn prefs_raw() -> serde_json::Value {
     fresh();
     let mut p: serde_json::Value = prefs_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| serde_json::json!({}));
     if !p.is_object() {
         p = serde_json::json!({});
     }
+    p
+}
+
+/// The settings, with the defaults for what the person hasn't picked: Asagiri
+/// starts dark until Settings → Appearance says otherwise.
+pub(crate) fn prefs() -> serde_json::Value {
+    let mut p = prefs_raw();
     if p.get("theme").is_none() {
         p["theme"] = "dark".into();
     }
@@ -677,20 +718,120 @@ fn trf(en: &str, vars: &[(&str, &dyn std::fmt::Display)]) -> String {
 }
 
 /// The window let go of its page (mac.rs / gtk.rs, Settings → Closing the
-/// window → Close): the terminals, the log and the live figures it followed
-/// end with it, as when the window quits. The page asks for what it needs
-/// again when it next loads.
+/// window → Close, or renderer termination): the terminals, the logs and the
+/// live figures it followed end with it, as when the window quits. The page
+/// asks for what it needs again when it next loads.
 fn page_gone() {
     term::handle("closeall", "", &serde_json::Value::Null, emit);
     detail::stop_logs();
     detail::stop_stats();
+    k8s::stop_logs();
+    *STORAGE_RO_SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Maximum scripts queued while a WebView reloads before `"ready"` arrives.
+const MAX_QUEUED: usize = 64;
+
+/// Queues `js` when the page is mid-reload (`slot` is `Some`), or returns it
+/// for immediate evaluation when the page is live (`slot` is `None`).
+pub(super) fn queue_or_pass(slot: &mut Option<std::collections::VecDeque<String>>, js: String) -> Option<String> {
+    let Some(queued) = slot.as_mut() else {
+        return Some(js);
+    };
+    if queued.len() >= MAX_QUEUED {
+        queued.pop_front();
+    }
+    queued.push_back(js);
+    None
+}
+
+/// Caps automatic WebView renderer reloads after OS process termination so an
+/// immediate crash loop stops instead of spinning endlessly.
+///
+/// Uses wall-clock timestamps (`SystemTime`) rather than monotonic `Instant`,
+/// because macOS and Linux monotonic clocks pause during system sleep while
+/// overnight wake/memory-pressure kills happen hours apart.
+#[derive(Debug)]
+pub(super) struct ReloadGuard {
+    max_reloads: usize,
+    window: Duration,
+    recent: std::collections::VecDeque<std::time::SystemTime>,
+}
+
+impl ReloadGuard {
+    pub(super) const MAX_RELOADS: usize = 3;
+    pub(super) const WINDOW: Duration = Duration::from_secs(60);
+
+    pub(super) const fn new() -> Self {
+        Self::with_limits(Self::MAX_RELOADS, Self::WINDOW)
+    }
+
+    pub(super) const fn with_limits(max_reloads: usize, window: Duration) -> Self {
+        Self { max_reloads, window, recent: std::collections::VecDeque::new() }
+    }
+
+    pub(super) fn allow(&mut self) -> bool {
+        self.allow_at(std::time::SystemTime::now())
+    }
+
+    pub(super) fn allow_at(&mut self, now: std::time::SystemTime) -> bool {
+        // Drop timestamps outside the sliding window, or ahead of `now` if
+        // the system clock moved backwards so reloads cannot wedge.
+        self.recent.retain(|&at| now.duration_since(at).is_ok_and(|elapsed| elapsed < self.window));
+        if self.recent.len() >= self.max_reloads {
+            return false;
+        }
+        self.recent.push_back(now);
+        true
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.recent.clear();
+    }
+}
+
+/// Transitions host-side page state when the WebView renderer process ends:
+/// cleans up active streams/terminals first (before borrowing thread-local
+/// `RefCell` state), then checks [`ReloadGuard`] and updates `queued` /
+/// `needs_reload` via [`begin_terminated_reload`].
+pub(super) fn prepare_terminated_reload(
+    guard: &std::cell::RefCell<ReloadGuard>,
+    queued: &std::cell::RefCell<Option<std::collections::VecDeque<String>>>,
+    needs_reload: &std::cell::Cell<bool>,
+) -> bool {
+    page_gone();
+    begin_terminated_reload(&mut guard.borrow_mut(), &mut queued.borrow_mut(), needs_reload)
+}
+
+/// Updates `queued` / `needs_reload` against `guard` for a renderer process
+/// termination: allows an immediate reload (`true`) or defers to reopen (`false`).
+pub(super) fn begin_terminated_reload(
+    guard: &mut ReloadGuard,
+    queued: &mut Option<std::collections::VecDeque<String>>,
+    needs_reload: &std::cell::Cell<bool>,
+) -> bool {
+    if !guard.allow() {
+        *queued = None;
+        needs_reload.set(true);
+        return false;
+    }
+    queued.get_or_insert_with(std::collections::VecDeque::new);
+    needs_reload.set(false);
+    true
 }
 
 fn set_pref(name: &str, value: serde_json::Value) {
-    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "stopEngineOnQuit" | "updateAuto" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeToTray" | "closeButton" | "startAtLogin" | "stopOnQuit") {
+    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "stopEngineOnQuit" | "updateAuto" | "updateAway" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeToTray" | "closeButton" | "startAtLogin" | "stopOnQuit") {
         return;
     }
     let Some(path) = prefs_path() else { return };
+    // Its writes and `asagiri update --when-away`'s take turns (uiprefs.rs).
+    // Where the OS can't lock the file it still saves, as it did before the
+    // lock, and says so in the log once.
+    let (held, unlocked) = crate::uiprefs::settings_lock_or_here(&path);
+    if let Some(e) = unlocked {
+        diag::warn!("settings: saved without the file lock", error = e);
+    }
     let mut all = prefs();
     if !all.is_object() {
         all = serde_json::json!({});
@@ -711,8 +852,9 @@ fn set_pref(name: &str, value: serde_json::Value) {
         }
     }
     all[name] = value;
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, all.to_string()).and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
+    let saved = crate::uiprefs::write(&path, &all);
+    drop(held);
+    if saved.is_err() {
         emit(notice("error", &tr("Could not save the setting to ~/.asagiri/ui.json")));
     }
     if name == "lang" {
@@ -725,6 +867,169 @@ fn set_pref(name: &str, value: serde_json::Value) {
     if name == "closeToTray" {
         window::set_close_to_tray(close_to_tray);
     }
+}
+
+/// The Mac's window is on screen: shown, and not closed since (mac.rs).
+/// Minimised or hidden with ⌘H still counts. What "seen" means for
+/// `lastSeen` (away.rs); Windows keeps its own (asagiri-win's app.rs).
+#[cfg(target_os = "macos")]
+static ON_SCREEN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// In-memory `lastSeen` seeded once at startup so the AppKit main thread never
+/// reads `ui.json`, spawns `launchctl`, or takes the file lock in [`window_shown`].
+#[cfg(target_os = "macos")]
+static LAST_SEEN: std::sync::Mutex<Option<Option<u64>>> = std::sync::Mutex::new(None);
+#[cfg(target_os = "macos")]
+static PENDING_LAST_SEEN: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+#[cfg(target_os = "macos")]
+static LAST_SEEN_SAVING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(super) fn seed_last_seen() {
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    SEEDED.call_once(|| {
+        let val = prefs_raw()["lastSeen"].as_u64();
+        let mut slot = LAST_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(val);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn current_last_seen() -> Option<u64> {
+    seed_last_seen();
+    LAST_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).flatten()
+}
+
+#[cfg(target_os = "macos")]
+fn swap_last_seen(now: u64) -> Option<u64> {
+    seed_last_seen();
+    let mut slot = LAST_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let prev = slot.flatten();
+    *slot = Some(Some(now));
+    prev
+}
+
+/// Persists `lastSeen` asynchronously through a coalescing single-flight worker
+/// so UI threads stay non-blocking and later timestamps never get overwritten by earlier ones.
+#[cfg(target_os = "macos")]
+fn enqueue_last_seen(now: u64) {
+    *PENDING_LAST_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+    if LAST_SEEN_SAVING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if std::thread::Builder::new()
+        .name("asagiri-last-seen".into())
+        .spawn(|| loop {
+            let next = PENDING_LAST_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            let Some(ts) = next else {
+                LAST_SEEN_SAVING.store(false, Ordering::Release);
+                if PENDING_LAST_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+                    && !LAST_SEEN_SAVING.swap(true, Ordering::AcqRel)
+                {
+                    continue;
+                }
+                return;
+            };
+            save_last_seen(ts);
+        })
+        .is_err()
+    {
+        LAST_SEEN_SAVING.store(false, Ordering::Release);
+    }
+}
+
+/// The window came on screen (mac.rs: at launch and in show_window). Keeps
+/// when it was last seen for the check that follows, then writes now
+/// (away.rs). A page that stayed loaded while the window was closed
+/// (`page_kept`) has nothing coming that would check, so after two weeks away
+/// it checks now; a new page checks when it loads.
+#[cfg(target_os = "macos")]
+pub(super) fn window_shown(page_kept: bool) {
+    if ON_SCREEN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let now = now_ms();
+    let before = swap_last_seen(now);
+    let away = away::shown(before, now);
+    enqueue_last_seen(now);
+    if away && page_kept {
+        std::thread::spawn(|| feed_check(false));
+    }
+}
+
+/// The window closed (mac.rs, `windowWillClose:`).
+#[cfg(target_os = "macos")]
+pub(super) fn window_closed() {
+    ON_SCREEN.store(false, Ordering::SeqCst);
+}
+
+/// `lastSeen` in ui.json, quietly: no notice when it can't be saved, none of
+/// the defaults prefs() fills in, and not through set_pref, whose names are
+/// the page's to save.
+#[cfg(target_os = "macos")]
+fn save_last_seen(now: u64) {
+    let Some(path) = prefs_path() else { return };
+    // A first start is told apart before the file first exists.
+    fresh();
+    save_last_seen_at(&path, now);
+}
+
+/// Writes `lastSeen` at `path` only when `ui.json` is missing (`NotFound`) or a
+/// valid JSON object; leaves corrupted, unreadable, or non-object files untouched.
+#[cfg(target_os = "macos")]
+fn save_last_seen_at(path: &std::path::Path, now: u64) {
+    let (_held, unlocked) = crate::uiprefs::settings_lock_or_here(path);
+    if let Some(e) = unlocked {
+        diag::warn!("lastSeen: saved without the file lock", error = e);
+    }
+    let mut all = match crate::uiprefs::read(path) {
+        Ok(v) => v,
+        Err(e) => {
+            diag::warn!("lastSeen: not saved so existing settings stay untouched", path = path.display(), error = e);
+            return;
+        }
+    };
+    all["lastSeen"] = now.into();
+    if let Err(e) = crate::uiprefs::write(path, &all) {
+        diag::warn!("lastSeen: could not write settings", path = path.display(), error = e);
+    }
+}
+
+/// An automatic check's `away`: the whole days since the window was last on
+/// screen, when that is two weeks or more and the person lets Asagiri update first
+/// (Settings → About; `asagiri update --when-away`). Never triggers while the window
+/// is off screen. Read before this check notes the window on screen again.
+#[cfg(target_os = "macos")]
+fn away_now() -> Option<u64> {
+    if !ON_SCREEN.load(Ordering::SeqCst) {
+        return None;
+    }
+    let p = prefs_raw();
+    let now = now_ms();
+    let saved = current_last_seen().or_else(|| p["lastSeen"].as_u64());
+    let days = away::days(away::since(saved, now), now);
+    if !ON_SCREEN.load(Ordering::SeqCst) {
+        return None;
+    }
+    let _ = swap_last_seen(now);
+    enqueue_last_seen(now);
+    days.filter(|_| p["updateAway"] != false && p["updateAuto"] != false)
+}
+
+/// An update event with `away` when there is one; without the field
+/// otherwise, as before.
+fn with_away(mut ev: serde_json::Value, away: Option<u64>) -> String {
+    if let Some(days) = away {
+        ev["away"] = days.into();
+    }
+    ev.to_string()
 }
 
 
@@ -862,6 +1167,14 @@ fn storage_status() {
     }
 }
 
+/// Settings > Storage: the engine's disk usage (images, containers, volumes,
+/// build cache), as `docker system df` reports it, for the usage bar.
+fn disk_usage() {
+    let mut v = client::get_background("/asagiri/disk-usage").unwrap_or_else(|_| serde_json::json!({}));
+    v["type"] = "diskusage".into();
+    emit(v.to_string());
+}
+
 /// Volumes view: reads each volume's disk usage asynchronously without waking
 /// a sleeping VM or blocking `refresh()`. Single-flight with coalesced re-run
 /// so repeated UI messages never accumulate background threads.
@@ -894,6 +1207,27 @@ fn spawn_volume_sizes() {
             }
         }
     });
+}
+
+static BUILDS: crate::builds::singleflight::SingleFlight =
+    crate::builds::singleflight::SingleFlight::new();
+
+fn emit_builds() {
+    emit(
+        match crate::builds::list() {
+            Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
+            Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
+        }
+        .to_string(),
+    );
+}
+
+/// Builds view: reads BuildKit's build history single-flight with one
+/// coalesced re-run so slow `docker buildx` queries never pile up or drop a
+/// refresh asked for mid-flight (#1016). The page asks only while the Builds
+/// view is open and visible.
+fn spawn_builds() {
+    BUILDS.spawn(emit_builds);
 }
 
 /// Validates a proposed storage folder and emits `storagecheck` to the page.
@@ -1062,35 +1396,11 @@ fn storage_reclaim(tx: Sender<Cmd>) {
 }
 
 fn storage_prune(tx: Sender<Cmd>) {
-    let mut freed = 0u64;
-    let mut containers = 0usize;
-    let mut images = 0usize;
-    let mut err: Option<String> = None;
-    for (endpoint, kind) in [("/containers/prune", "c"), ("/images/prune", "i"), ("/build/prune?all=1", "b")] {
-        match client::request("POST", endpoint, None) {
-            Ok(r) if r.ok() => {
-                let v = r.json();
-                freed = freed.saturating_add(v["SpaceReclaimed"].as_u64().unwrap_or(0));
-                if kind == "c" {
-                    containers = v["ContainersDeleted"].as_array().map_or(0, Vec::len);
-                } else if kind == "i" {
-                    images = v["ImagesDeleted"].as_array().map_or(0, Vec::len);
-                }
-            }
-            Ok(r) => {
-                err = Some(r.error());
-                break;
-            }
-            Err(e) => {
-                err = Some(e.to_string());
-                break;
-            }
-        }
-    }
-    let ev = match err {
-        Some(e) => serde_json::json!({"type": "storagepruned", "error": e}),
-        None => serde_json::json!({"type": "storagepruned", "freed": freed, "containers": containers, "images": images}),
-    };
+    let ev = storage_prune::run_with(|endpoint| match client::request("POST", endpoint, None) {
+        Ok(r) if r.ok() => Ok(r.json()),
+        Ok(r) => Err(r.error()),
+        Err(e) => Err(e.to_string()),
+    });
     emit(ev.to_string());
     storage_status();
     let _ = tx.send(Cmd::Refresh);
@@ -1245,8 +1555,19 @@ fn setup_tools() {
 /// to by default (`DOCKER_CONTEXT`, else the CLI config's current context).
 /// Set by the card's ×-in-the-chip: stops a download in progress.
 static UPDATE_CANCEL: AtomicBool = AtomicBool::new(false);
-/// A download is running; a second Download waits for it.
+/// A download or staged-update install is running; overlapping calls skip.
 static UPDATE_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Background (`!manual`) update check single-flight guard (`ready_background` + `recheck`).
+static BG_UPDATE_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Manual (`Check for Updates…` / `Check now`) update check single-flight guard.
+static MANUAL_UPDATE_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Engine restart single-flight guard across `restart_engine_now` and `update_restart`.
+static ENGINE_RESTART_RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(super) fn update_in_flight() -> bool {
+    UPDATE_RUNNING.load(Ordering::Acquire) || ENGINE_RESTART_RUNNING.load(Ordering::Acquire)
+}
 
 /// About's update row: what the last check found. `state` is uptodate,
 /// available, package (Linux: a new .deb or .rpm), test, dev or error.
@@ -1262,6 +1583,10 @@ fn update_state(state: &str, latest: Option<&str>, error: Option<String>) {
 /// version again. With "Check for updates automatically" off, only a manual
 /// check asks the feed.
 fn update_check(manual: bool) {
+    let flag = if manual { &MANUAL_UPDATE_CHECK_RUNNING } else { &BG_UPDATE_CHECK_RUNNING };
+    let Some(_check_guard) = crate::update::try_enter_single_flight(flag) else {
+        return;
+    };
     // Once, when the window opens: an older `asagiri` that terminals run instead
     // of this one is how an update or reinstall seems not to have happened.
     if !manual && !crate::flavor::dev()
@@ -1277,12 +1602,15 @@ fn update_check(manual: bool) {
         emit(serde_json::json!({"type": "enginestale", "version": v}).to_string());
     }
     std::thread::spawn(move || forge_check_bg(manual));
-    feed_check(manual);
+    feed_check_inner(manual);
 }
 
 /// Restarts the engine on this build, and tells the page: the engine toast
 /// once it answers as this version, else the error and the card again.
 fn restart_engine_now() {
+    let Some(_restart_guard) = crate::update::try_enter_single_flight(&ENGINE_RESTART_RUNNING) else {
+        return;
+    };
     let began = std::time::Instant::now();
     match update::restart_engine(env!("CARGO_PKG_VERSION")) {
         Ok(v) => {
@@ -1304,7 +1632,22 @@ fn restart_engine_now() {
 
 /// Whether the feed has a newer release, and one already staged; the
 /// window's check and the 6-hourly one (recheck.rs).
-fn feed_check(manual: bool) {    // Asagiri Dev is rebuilt from source, never updated from the feed, unless
+fn feed_check(manual: bool) {
+    let flag = if manual { &MANUAL_UPDATE_CHECK_RUNNING } else { &BG_UPDATE_CHECK_RUNNING };
+    let Some(_check_guard) = crate::update::try_enter_single_flight(flag) else {
+        return;
+    };
+    feed_check_inner(manual);
+}
+
+fn feed_check_inner(manual: bool) {
+    // Two weeks away from the window (away.rs), read before this check counts
+    // as the window being seen. The Mac only: Linux's window never updates itself.
+    #[cfg(target_os = "macos")]
+    let away = if manual { None } else { away_now() };
+    #[cfg(not(target_os = "macos"))]
+    let away: Option<u64> = None;
+    // Asagiri Dev is rebuilt from source, never updated from the feed, unless
     // ASAGIRI_UPDATE_URL names a test feed (to try the update card and What's new).
     if !update::configured() {
         update_state("source", None, None);
@@ -1317,9 +1660,9 @@ fn feed_check(manual: bool) {    // Asagiri Dev is rebuilt from source, never up
         update_state("dev", None, None);
         return;
     }
-    // A test build (0.1.8-dev.42, scripts/ci/test-version.sh) isn't updated
-    // from the feed either: it would "update" back to the release it came from.
-    if env!("CARGO_PKG_VERSION").contains("-dev") {
+    // A test or RC build (0.3.1-rc.1028, or legacy 0.1.8-dev.42, scripts/ci/test-version.sh)
+    // isn't updated from the feed either: it would update away from the build under test.
+    if update::is_test_build(env!("CARGO_PKG_VERSION")) {
         if manual {
             emit(notice("ok", &trf("Asagiri {version} is a test build: it doesn't update itself", &[("version", &env!("CARGO_PKG_VERSION"))])));
         }
@@ -1327,16 +1670,21 @@ fn feed_check(manual: bool) {    // Asagiri Dev is rebuilt from source, never up
         return;
     }
     if let Some(v) = update::staged() {
-        emit(serde_json::json!({"type": "updateready", "version": v}).to_string());
+        emit(with_away(serde_json::json!({"type": "updateready", "version": v}), away));
         return;
     }
     if !manual && prefs()["updateAuto"] == false {
         return;
     }
     recheck::checked();
-    // Linux's asagiri comes from a .deb or .rpm: the feed only says whether a
-    // newer one exists, and About links to the releases page, so no card.
-    if cfg!(target_os = "linux") {
+    // Linux's asagiri comes from a .deb or .rpm, and Homebrew's formula lives in
+    // Cellar: the feed only says whether a newer one exists, so no self-update
+    // card is shown.
+    #[cfg(target_os = "macos")]
+    let package_managed = update::managed_by_homebrew_formula();
+    #[cfg(not(target_os = "macos"))]
+    let package_managed = cfg!(target_os = "linux");
+    if package_managed {
         match update::latest() {
             Ok(r) => update_state("package", update::newer(&r.version, env!("CARGO_PKG_VERSION")).then_some(r.version.as_str()), None),
             Err(e) => update_state("error", None, Some(e.to_string())),
@@ -1348,7 +1696,7 @@ fn feed_check(manual: bool) {    // Asagiri Dev is rebuilt from source, never up
         Ok(r) if update::newer(&r.version, env!("CARGO_PKG_VERSION")) => {
             let r = with_announce(r);
             update_state("available", Some(&r.version), None);
-            emit(serde_json::json!({"type": "update", "release": r, "current": env!("CARGO_PKG_VERSION"), "manual": manual}).to_string());
+            emit(with_away(serde_json::json!({"type": "update", "release": r, "current": env!("CARGO_PKG_VERSION"), "manual": manual}), away));
         }
         Ok(r) => {
             update_state("uptodate", None, None);
@@ -1392,37 +1740,58 @@ fn announce_installed(_: Option<update::Release>) {
 /// Download on the card: fetches, checks and stages the release in the
 /// background, reporting progress a few times a second.
 fn update_download() {
-    if UPDATE_RUNNING.swap(true, Ordering::SeqCst) {
+    update_download_with(emit);
+}
+
+fn update_download_with(emit_fn: fn(String)) {
+    let Some(run_guard) = crate::update::try_enter_single_flight(&UPDATE_RUNNING) else {
+        emit_fn(serde_json::json!({"type": "updateerror", "error": "an update is already in progress"}).to_string());
         return;
-    }
+    };
     UPDATE_CANCEL.store(false, Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("asagiri-update".into()).spawn(|| {
-        let result = update::latest().and_then(|r| {
-            let mut last = std::time::Instant::now() - Duration::from_secs(1);
-            update::download(
-                &r,
-                &mut |got, total| {
-                    if last.elapsed() >= Duration::from_millis(250) {
-                        last = std::time::Instant::now();
-                        emit(serde_json::json!({"type": "updateprogress", "got": got, "total": total}).to_string());
-                    }
-                },
-                &UPDATE_CANCEL,
-            )
-            .map(|()| r.version)
-        });
-        UPDATE_RUNNING.store(false, Ordering::SeqCst);
-        emit(match result {
+    if let Err(e) = std::thread::Builder::new().name("asagiri-update".into()).spawn(move || {
+        let result = {
+            let _guard = run_guard;
+            update::latest().and_then(|r| {
+                let mut last = std::time::Instant::now() - Duration::from_secs(1);
+                update::download(
+                    &r,
+                    &mut |got, total| {
+                        if last.elapsed() >= Duration::from_millis(250) {
+                            last = std::time::Instant::now();
+                            emit_fn(serde_json::json!({"type": "updateprogress", "got": got, "total": total}).to_string());
+                        }
+                    },
+                    &UPDATE_CANCEL,
+                )
+                .map(|()| r.version)
+            })
+        };
+        emit_fn(match result {
             Ok(v) => serde_json::json!({"type": "updateready", "version": v}).to_string(),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => r#"{"type":"updatecancelled"}"#.to_owned(),
             Err(e) => serde_json::json!({"type": "updateerror", "error": e.to_string()}).to_string(),
         });
-    });
+    }) {
+        emit_fn(serde_json::json!({"type": "updateerror", "error": format!("could not start the update download: {e}")}).to_string());
+    }
 }
 
 /// Restart now: the staged app goes in, the engine restarts on it, and the
 /// new window opens once this one has quit.
 fn update_restart() {
+    update_restart_with(emit);
+}
+
+fn update_restart_with(emit_fn: fn(String)) {
+    let Some(_run_guard) = crate::update::try_enter_single_flight(&UPDATE_RUNNING) else {
+        emit_fn(serde_json::json!({"type": "updateerror", "error": "an update is already in progress"}).to_string());
+        return;
+    };
+    let Some(_restart_guard) = crate::update::try_enter_single_flight(&ENGINE_RESTART_RUNNING) else {
+        emit_fn(serde_json::json!({"type": "updateerror", "error": "an engine restart is already in progress"}).to_string());
+        return;
+    };
     match update::install_staged() {
         Ok(version) => {
             // A failed activation is logged; the new window offers its
@@ -1433,7 +1802,7 @@ fn update_restart() {
             reopen_after_exit();
             window::quit();
         }
-        Err(e) => emit(serde_json::json!({"type": "updateerror", "error": e.to_string()}).to_string()),
+        Err(e) => emit_fn(serde_json::json!({"type": "updateerror", "error": e.to_string()}).to_string()),
     }
 }
 
@@ -1712,12 +2081,19 @@ fn refresh(connected: &mut bool) {
     })();
     match lists {
         Ok(v) => {
+            let rports = client::get_background("/asagiri/domains").ok();
             menu_state().running = v["containers"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|c| c["State"] == "running")
-                .map(|c| (c["Id"].as_str().unwrap_or("").to_owned(), c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned(), local_url(c)))
+                .map(|c| {
+                    (
+                        c["Id"].as_str().unwrap_or("").to_owned(),
+                        c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned(),
+                        local_url(c, rports.as_ref()),
+                    )
+                })
                 .collect();
             emit(v.to_string());
             vm_panel(connected);
@@ -2088,10 +2464,79 @@ mod tests {
         assert_eq!(local_name(&c(serde_json::json!({"dev.asagiri.domain": "Api.MyApp.asagiri.local, b"}), "x")).as_deref(), Some("api.myapp"));
         assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x")).as_deref(), Some("web.shop"));
         assert_eq!(local_name(&c(serde_json::json!({}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop"}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": ""}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"dev.asagiri.domain": "chosen", "com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x")).as_deref(), Some("chosen"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop"}), "bad name")), None);
         for hostile in ["outside.example/#", "x@outside.example", "outside.example?", "\"><img src=x onerror=alert(1)>", "a b"] {
             assert_eq!(local_name(&c(serde_json::json!({"dev.asagiri.domain": hostile}), "web")), None, "{hostile:?}");
         }
         assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "x/#"}), "x")), None);
+    }
+
+    /// The menu's full local URL path: mirrors `localUrl()` for project-only /
+    /// empty-service fallback, HTTPS vs HTTP fallback when `tls::ours` refuses
+    /// a host (`_`, label-edge `-`, or >253-byte FQDN), and router serving state.
+    #[test]
+    fn menu_local_url_matches_tls_and_router_rules() {
+        use super::local_url_with;
+        let c = |labels: serde_json::Value, name: &str| serde_json::json!({"Names": [format!("/{name}")], "Labels": labels, "Ports": [{"PrivatePort": 80}]});
+        let rp = |http_port: u16, http_run: bool, http_srv: bool, https_port: u16, https_run: bool, https_srv: bool| {
+            serde_json::json!({
+                "http": {"port": http_port, "default": 80, "running": http_run, "serving": http_srv},
+                "https": {"port": https_port, "default": 443, "running": https_run, "serving": https_srv},
+            })
+        };
+        let both = rp(80, true, true, 443, true, true);
+        let supa = c(serde_json::json!({"com.docker.compose.project": "my-project"}), "supabase_kong_my-project");
+        let empty_svc = c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": ""}), "My_App");
+        let dot = c(serde_json::json!({"com.docker.compose.project": "my-project"}), "Lo.Dot");
+        let compose = c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x");
+        let lead_dash = c(serde_json::json!({}), "a.-b");
+        let trail_dash = c(serde_json::json!({}), "a-.b");
+        let no_ports = serde_json::json!({"Names": ["/web"], "Labels": {}, "Ports": []});
+
+        assert_eq!(local_url_with(&no_ports, "asagiri.local", true, Some(&both)), None);
+
+        // HTTPS off: HTTP for all plain names.
+        assert_eq!(local_url_with(&supa, "asagiri.localhost", false, Some(&both)).as_deref(), Some("http://supabase_kong_my-project.asagiri.localhost"));
+        assert_eq!(local_url_with(&empty_svc, "asagiri.localhost", false, Some(&both)).as_deref(), Some("http://my_app.asagiri.localhost"));
+        assert_eq!(local_url_with(&dot, "asagiri.localhost", false, Some(&both)).as_deref(), Some("http://lo.dot.asagiri.localhost"));
+
+        // HTTPS on: TLS-refused names fall back to HTTP; dotted TLS-valid names use HTTPS.
+        assert_eq!(local_url_with(&supa, "asagiri.local", true, Some(&both)).as_deref(), Some("http://supabase_kong_my-project.asagiri.local"));
+        assert_eq!(local_url_with(&empty_svc, "asagiri.local", true, Some(&both)).as_deref(), Some("http://my_app.asagiri.local"));
+        assert_eq!(local_url_with(&lead_dash, "asagiri.local", true, Some(&both)).as_deref(), Some("http://a.-b.asagiri.local"));
+        assert_eq!(local_url_with(&trail_dash, "asagiri.local", true, Some(&both)).as_deref(), Some("http://a-.b.asagiri.local"));
+        assert_eq!(local_url_with(&dot, "asagiri.local", true, Some(&both)).as_deref(), Some("https://lo.dot.asagiri.local"));
+        assert_eq!(local_url_with(&compose, "asagiri.local", true, Some(&both)).as_deref(), Some("https://web.shop.asagiri.local"));
+        assert_eq!(local_url_with(&supa, "asagiri.local", true, None).as_deref(), Some("http://supabase_kong_my-project.asagiri.local"));
+
+        // Non-default router ports follow the selected scheme.
+        let custom = rp(8080, true, true, 8443, true, true);
+        assert_eq!(local_url_with(&supa, "asagiri.local", true, Some(&custom)).as_deref(), Some("http://supabase_kong_my-project.asagiri.local:8080"));
+        assert_eq!(local_url_with(&dot, "asagiri.local", true, Some(&custom)).as_deref(), Some("https://lo.dot.asagiri.local:8443"));
+
+        // HTTP router off or paused: TLS-refused names get no address, TLS-valid names keep HTTPS.
+        for http_down in [rp(80, false, false, 443, true, true), rp(80, true, false, 443, true, true)] {
+            assert_eq!(local_url_with(&supa, "asagiri.local", true, Some(&http_down)), None);
+            assert_eq!(local_url_with(&lead_dash, "asagiri.local", true, Some(&http_down)), None);
+            assert_eq!(local_url_with(&dot, "asagiri.local", true, Some(&http_down)).as_deref(), Some("https://lo.dot.asagiri.local"));
+        }
+
+        // HTTPS router paused while HTTP serves: HTTPS names get None, HTTP-fallback names still work.
+        let https_paused = rp(80, true, true, 443, true, false);
+        assert_eq!(local_url_with(&dot, "asagiri.local", true, Some(&https_paused)), None);
+        assert_eq!(local_url_with(&supa, "asagiri.local", true, Some(&https_paused)).as_deref(), Some("http://supabase_kong_my-project.asagiri.local"));
+
+        // Name valid as plain_name (<=253) whose full FQDN exceeds 253 bytes (refused by tls::ours).
+        let long_host = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(53));
+        let long_c = c(serde_json::json!({}), &long_host);
+        assert_eq!(
+            local_url_with(&long_c, "asagiri.localhost", true, Some(&both)).as_deref(),
+            Some(format!("http://{long_host}.asagiri.localhost").as_str()),
+        );
+        assert_eq!(local_url_with(&long_c, "asagiri.localhost", true, Some(&rp(80, true, false, 443, true, true))), None);
     }
 
     /// Stop on a stopped container, or Start on a running one (a second
@@ -2101,11 +2546,28 @@ mod tests {
     fn a_container_already_so_is_done_not_an_empty_error() {
         use super::{client::Response, expect_done};
         let answer = |status: u16, body: &str| Ok(Response { status, body: body.as_bytes().to_vec() });
-        assert!(expect_done(answer(304, "")).is_ok(), "already stopped, or already running");
-        assert!(expect_done(answer(204, "")).is_ok());
-        let refused = expect_done(answer(409, r#"{"message":"cannot start a paused container, try unpause instead"}"#));
+        assert!(expect_done("stop", answer(304, "")).is_ok(), "already stopped, or already running");
+        assert!(expect_done("start", answer(304, "")).is_ok());
+        assert!(expect_done("start", answer(204, "")).is_ok());
+        let refused = expect_done("start", answer(409, r#"{"message":"cannot start a paused container, try unpause instead"}"#));
         assert_eq!(refused.unwrap_err().to_string(), "cannot start a paused container, try unpause instead");
-        assert!(expect_done(Err(std::io::Error::other("no engine"))).is_err());
+        assert!(expect_done("stop", Err(std::io::Error::other("no engine"))).is_err());
+    }
+
+    #[test]
+    fn stop_treats_404_as_done_while_other_actions_keep_404_error() {
+        use super::{client::Response, expect_done};
+        let not_found = || Ok(Response { status: 404, body: br#"{"message":"No such container: gone"}"#.to_vec() });
+        assert!(expect_done("stop", not_found()).is_ok(), "stopping an auto-removed --rm container is done");
+        assert!(expect_done("stop", Ok(Response { status: 304, body: Vec::new() })).is_ok());
+        assert_eq!(
+            expect_done("stop", Ok(Response { status: 500, body: Vec::new() })).unwrap_err().to_string(),
+            "HTTP 500"
+        );
+        for action in ["start", "restart", "pause", "unpause"] {
+            let err = expect_done(action, not_found()).unwrap_err();
+            assert_eq!(err.to_string(), "No such container: gone", "{action} must fail on 404");
+        }
     }
 
     #[test]
@@ -2119,6 +2581,14 @@ mod tests {
         assert_eq!(pull_error("network error: timed out", "alpine", "latest"), "network error: timed out");
     }
 
+    /// The account menu's SSO lookup exactly as the page sends it: its
+    /// request number as text, which every system's window reads.
+    #[test]
+    fn the_sso_lookup_reaches_its_handler() {
+        let msg: super::PageCmd = serde_json::from_str(r#"{"cmd":"ssodiscover","value":"ada@acme.dev","id":"3"}"#).unwrap();
+        assert_eq!((msg.cmd.as_str(), msg.value.as_str(), msg.id.as_str()), ("ssodiscover", Some("ada@acme.dev"), "3"));
+    }
+
     #[test]
     fn page_command_ids_may_be_numbers() {
         let msg: super::PageCmd = serde_json::from_str(r#"{"cmd":"unshare","id":7}"#).unwrap();
@@ -2127,6 +2597,12 @@ mod tests {
         assert_eq!(msg.id, "8");
         let msg: super::PageCmd = serde_json::from_str(r#"{"cmd":"refresh"}"#).unwrap();
         assert_eq!(msg.id, "");
+        let msg: super::PageCmd = serde_json::from_str(r#"{"cmd":"share","name":"3000","value":{"name":"demo","auth":"pass123"}}"#).unwrap();
+        assert_eq!((msg.cmd.as_str(), msg.name.as_str(), msg.value["auth"].as_str()), ("share", "3000", Some("pass123")));
+        let msg: super::PageCmd = serde_json::from_str(r#"{"cmd":"sharelock","id":"4","value":"next-pass"}"#).unwrap();
+        assert_eq!((msg.cmd.as_str(), msg.id.as_str(), msg.value.as_str()), ("sharelock", "4", Some("next-pass")));
+        let msg: super::PageCmd = serde_json::from_str(r#"{"cmd":"sharelock","id":"4","value":null}"#).unwrap();
+        assert!(msg.value.is_null());
     }
 
     use super::brand;
@@ -2162,6 +2638,34 @@ mod tests {
         // Check for updates automatically stays off across launches.
         super::set_pref("updateAuto", false.into());
         assert_eq!(super::prefs()["updateAuto"], false);
+        // So does Update first after two weeks away; when the window was last
+        // on screen is the app's to write, never the page's.
+        super::set_pref("updateAway", false.into());
+        assert_eq!(super::prefs()["updateAway"], false);
+        super::set_pref("lastSeen", 5.into());
+        assert_eq!(super::prefs().get("lastSeen"), None);
+        #[cfg(target_os = "macos")]
+        {
+            super::save_last_seen(1_800_000_000_000);
+            let p = super::prefs();
+            assert_eq!((p["lastSeen"].as_u64(), p["updateAway"].as_bool(), p["font"].as_str()), (Some(1_800_000_000_000), Some(false), Some("Georgia")), "the other settings stay");
+
+            // Corrupted or non-object ui.json must never be wiped by save_last_seen_at.
+            let bad = dir.join("bad-ui.json");
+            std::fs::write(&bad, b"not json").unwrap();
+            super::save_last_seen_at(&bad, 1_900_000_000_000);
+            assert_eq!(std::fs::read(&bad).unwrap(), b"not json");
+
+            let non_obj = dir.join("arr-ui.json");
+            std::fs::write(&non_obj, b"[1,2]").unwrap();
+            super::save_last_seen_at(&non_obj, 1_900_000_000_000);
+            assert_eq!(std::fs::read(&non_obj).unwrap(), b"[1,2]");
+
+            // Off-screen recheck must never emit away.
+            let was_on = super::ON_SCREEN.swap(false, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(super::away_now(), None);
+            super::ON_SCREEN.store(was_on, std::sync::atomic::Ordering::SeqCst);
+        }
         super::set_pref("forgeSkip", "0.1.1".into());
         super::set_pref("forgeSnoozeUntil", 1700000000000u64.into());
         assert_eq!(super::prefs()["forgeSkip"], "0.1.1");
@@ -2192,6 +2696,28 @@ mod tests {
         super::set_pref("crashReports", false.into());
         assert_eq!(super::prefs().get("crashReportsSince"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn busy_update_guards_emit_updateerror_instead_of_dropping() {
+        static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        fn record(s: String) {
+            EMITTED.lock().unwrap().push(s);
+        }
+        EMITTED.lock().unwrap().clear();
+
+        let _upd = crate::update::try_enter_single_flight(&super::UPDATE_RUNNING).expect("update flag free");
+        super::update_download_with(record);
+        super::update_restart_with(record);
+        drop(_upd);
+
+        let _eng = crate::update::try_enter_single_flight(&super::ENGINE_RESTART_RUNNING).expect("engine flag free");
+        super::update_restart_with(record);
+        drop(_eng);
+
+        let events: Vec<serde_json::Value> = EMITTED.lock().unwrap().drain(..).map(|s| serde_json::from_str(&s).unwrap()).collect();
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|e| e["type"] == "updateerror"));
     }
 
     #[test]
@@ -2314,11 +2840,164 @@ mod tests {
         assert!(super::brands::IMAGES.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(super::brands::BRANDS.windows(2).all(|w| w[0].0 < w[1].0));
     }
+
+    #[test]
+    fn fresh_page_ready_on_containers_does_not_query_builds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static BUILDS_QUERIES: AtomicUsize = AtomicUsize::new(0);
+        fn count_builds() {
+            BUILDS_QUERIES.fetch_add(1, Ordering::AcqRel);
+        }
+        fn noop_ready(_: &super::Sender<super::Cmd>, _: bool) {}
+
+        BUILDS_QUERIES.store(0, Ordering::Release);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut emitted = Vec::new();
+
+        super::page_gone();
+        super::handle_with(
+            r#"{"cmd":"ready"}"#,
+            &tx,
+            false,
+            Some("containers"),
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert_eq!(emitted, vec![r#"{"type":"view","view":"containers"}"#]);
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 0);
+        assert!(!super::BUILDS.is_busy());
+
+        // Default view (None -> page starts on Containers) also runs no builds query.
+        emitted.clear();
+        super::handle_with(
+            r#"{"cmd":"ready"}"#,
+            &tx,
+            false,
+            None,
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert!(emitted.is_empty());
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 0);
+        assert!(!super::BUILDS.is_busy());
+
+        // Explicit "builds" request through the same handler still triggers it.
+        super::handle_with(
+            r#"{"cmd":"builds"}"#,
+            &tx,
+            false,
+            Some("containers"),
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 1);
+    }
 }
 
 /// A command from the page. `autostart` and `view` are the window's: the
 /// page's "ready" acts on them.
 fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
+    handle_with(text, tx, autostart, view, emit, spawn_builds, ready_background);
+}
+
+fn ready_background(tx: &Sender<Cmd>, autostart: bool) {
+    // Listing the fonts takes a second or two the first time: done
+    // now, off the main thread, so Settings has them at once.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        fonts_event();
+    });
+    emit(serde_json::json!({"type": "prefs", "prefs": prefs()}).to_string());
+    // ASAGIRI_STAR_PROMPT=1 shows the star card now, asked before or not (for testing).
+    if std::env::var_os("ASAGIRI_STAR_PROMPT").is_some() {
+        emit(r#"{"type":"starprompt"}"#.to_owned());
+    }
+    ask_language();
+    // The first time the app opens: ask, once, whether to use *.asagiri.local (the Mac only, so far).
+    if cfg!(target_os = "macos") && !crate::flavor::dev() && !crate::daemon::dns::installed() && prefs()["domainsAsked"] != true {
+        set_pref("domainsAsked", true.into());
+        emit(r#"{"type":"welcome"}"#.to_owned());
+    }
+    std::thread::spawn(storage_status);
+    // A crash since the window last opened, for the page to
+    // offer a report; crash files go if the person allowed it.
+    std::thread::spawn(|| {
+        if let Some(crash) = diag::report::last_crash() {
+            emit(crash.to_string());
+        }
+    });
+    diag::report::spawn_crash_sender(Duration::from_secs(5), None);
+    // A newer release, checked when the window opens and every 6
+    // hours after (recheck.rs), quietly; one already downloaded; an
+    // engine still on an older build.
+    std::thread::spawn(|| update_check(false));
+    recheck::start(|| {
+        feed_check(false);
+        forge_check_bg(false);
+    });
+    // Another engine is here and nobody has chosen: ask once which
+    // builder docker build uses (after the welcome, if that shows).
+    std::thread::spawn(|| {
+        if let Some(engine) = crate::buildwith::ask() {
+            emit(serde_json::json!({"type": "buildask", "engine": engine}).to_string());
+        }
+        emit(crate::buildwith::event());
+    });
+    // Subprocess and socket probes run off the main UI thread so the
+    // window stays responsive from its first frame.
+    let tx = tx.clone();
+    let _ = std::thread::Builder::new().name("asagiri-ready".into()).spawn(move || {
+        // Asagiri Lite: fetch the docker CLI, Compose and buildx the
+        // first time, unless this Mac already has a docker CLI.
+        if crate::tools::lite() && !crate::tools::installed() && !other_docker_cli() {
+            setup_tools();
+        }
+        emit(domains_event());
+        emit_docker_state();
+        // Linux: Asagiri checks it can run containers for this account
+        // first; until it can, the page shows the setup checklist and
+        // nothing starts (its Open Asagiri sends "onbopen").
+        #[cfg(target_os = "linux")]
+        {
+            let checks = linux::onboarding::checks();
+            if linux::onboarding::needed(&checks) {
+                emit(checks.to_string());
+                return;
+            }
+        }
+        // The Mac: the first launch's steps that failed wait in the same
+        // checklist, over a window that works (the engine starts anyway).
+        #[cfg(target_os = "macos")]
+        {
+            let checks = macsetup::checks();
+            if macsetup::needed(&checks) {
+                emit(checks.to_string());
+            }
+        }
+        let _ = tx.send(Cmd::Refresh);
+        // Opening the window reaches the engine (starting its service if it
+        // isn't running) but doesn't wake it: asleep, it reads Ready, and the
+        // next docker command or action wakes it. One someone stopped waits
+        // for Start, unless quitting stopped it (stopOnQuit).
+        if (autostart || cfg!(target_os = "macos") || stop_on_quit()) && (!engine_stopped() || stop_on_quit()) {
+            let _ = tx.send(Cmd::Connect);
+        }
+    });
+}
+
+fn handle_with(
+    text: &str,
+    tx: &Sender<Cmd>,
+    autostart: bool,
+    view: Option<&str>,
+    mut emit_ev: impl FnMut(String),
+    spawn_builds_fn: fn(),
+    ready_bg: fn(&Sender<Cmd>, bool),
+) {
     let msg = match serde_json::from_str::<PageCmd>(text) {
         Ok(m) => m,
         // Said, not dropped quietly: a command the page sent wrong did nothing.
@@ -2391,7 +3070,9 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             Ok(())
         }
         "updaterestart" => {
-            std::thread::spawn(update_restart);
+            if let Err(e) = std::thread::Builder::new().name("asagiri-update-restart".into()).spawn(update_restart) {
+                emit(serde_json::json!({"type": "updateerror", "error": format!("could not start the update restart: {e}")}).to_string());
+            }
             Ok(())
         }
         // What's new: the feed names the page; notes_url_ok says which open.
@@ -2469,23 +3150,18 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         // The Builds view: BuildKit's history, read only while the view is open.
         "builds" => {
-            std::thread::spawn(|| {
-                emit(match crate::builds::list() {
-                    Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
-                    Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
-                }.to_string())
-            });
+            spawn_builds_fn();
             Ok(())
         }
         "build" => {
-            let (builder, id) = (msg.name, msg.id);
+            let (source, builder, id) = (msg.source, msg.name, msg.id);
             std::thread::spawn(move || {
-                emit(match crate::builds::detail(&builder, &id) {
+                emit(match crate::builds::detail_for(&source, &builder, &id) {
                     Ok(mut b) => {
                         b["type"] = "build".into();
                         b
                     }
-                    Err(e) => serde_json::json!({"type": "build", "builder": builder, "id": id, "error": {"message": e.to_string()}, "steps": [], "failed": true}),
+                    Err(e) => serde_json::json!({"type": "build", "builder": builder, "source": source, "id": id, "error": {"message": e.to_string()}, "steps": [], "failed": true}),
                 }.to_string())
             });
             Ok(())
@@ -2495,12 +3171,13 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             let name = msg.name;
             std::thread::spawn(move || {
                 let mut last = (String::new(), 255u8);
-                let r = crate::scan::scan(&name, &mut |phase, pct| {
+                let mut on_progress = |phase: &str, pct: u8| {
                     if (phase, pct) != (last.0.as_str(), last.1) {
                         last = (phase.to_owned(), pct);
                         emit(serde_json::json!({"type": "scanprogress", "name": name, "phase": phase, "pct": pct}).to_string());
                     }
-                });
+                };
+                let r = crate::scan_cli::run_scan(&name, &mut on_progress);
                 emit(match r {
                     Ok(res) => serde_json::json!({"type": "scanresult", "name": name, "result": res}),
                     Err(e) => serde_json::json!({"type": "scanresult", "name": name, "error": e.to_string()}),
@@ -2546,14 +3223,16 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             Ok(())
         }
         "share" => {
-            sharing::open(msg.name, msg.value.as_str().unwrap_or_default().to_owned(), msg.action == "reserve");
+            sharing::open_cmd(msg.name, &msg.value, msg.action == "reserve");
             Ok(())
         }
-        // A Kubernetes service or pod: value {ip, port, label}.
+        // A Kubernetes service or pod: value {ip, port, label, name?, auth?}.
         "k8sshare" => {
-            let v = &msg.value;
-            let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
-            sharing::open_k8s(msg.name, v["ip"].as_str().unwrap_or_default().to_owned(), port, v["label"].as_str().unwrap_or_default().to_owned(), v["name"].as_str().unwrap_or_default().to_owned());
+            sharing::open_k8s_cmd(msg.name, &msg.value);
+            Ok(())
+        }
+        "sharelock" => {
+            sharing::set_auth(msg.id.parse().unwrap_or(0), msg.value.as_str().map(str::to_owned));
             Ok(())
         }
         "shareusage" => {
@@ -2600,6 +3279,11 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         "sharelogout" => {
             sharing::sign_out();
+            Ok(())
+        }
+        // The account menu's SSO: which company a work email belongs to.
+        "ssodiscover" => {
+            sharing::discover(msg.value.as_str().unwrap_or_default().to_owned(), msg.id);
             Ok(())
         }
         // The built-in terminal: its shells, and its own clipboard and links.
@@ -2652,28 +3336,25 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         // Builds → Layers: the image a build made.
         "buildlayers" => {
-            let (builder, id) = (msg.name, msg.id);
+            let (source, builder, id) = (msg.source, msg.name, msg.id);
             std::thread::spawn(move || {
-                emit(match crate::builds::layers(&builder, &id) {
+                emit(match crate::builds::layers_for(&source, &builder, &id) {
                     Ok(mut l) => {
                         l["type"] = "buildlayers".into();
                         l
                     }
-                    Err(e) => serde_json::json!({"type": "buildlayers", "builder": builder, "id": id, "error": e.to_string()}),
+                    Err(e) => serde_json::json!({"type": "buildlayers", "builder": builder, "source": source, "id": id, "error": e.to_string()}),
                 }.to_string())
             });
             Ok(())
         }
         "rmbuild" => {
-            let (builder, id) = (msg.name, msg.id);
+            let (source, builder, id) = (msg.source, msg.name, msg.id);
             std::thread::spawn(move || {
-                if let Err(e) = crate::builds::remove(&builder, &id) {
+                if let Err(e) = crate::builds::remove_for(&source, &builder, &id) {
                     emit(notice("error", &trf("Couldn't remove the build: {error}", &[("error", &e)])));
                 }
-                emit(match crate::builds::list() {
-                    Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
-                    Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
-                }.to_string())
+                spawn_builds_fn();
             });
             Ok(())
         }
@@ -2820,6 +3501,11 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         "volumesizes" => {
             spawn_volume_sizes();
+            Ok(())
+        }
+        // Settings > Storage: what uses Asagiri's space, without waking the VM.
+        "diskusage" => {
+            std::thread::spawn(disk_usage);
             Ok(())
         }
         "storagepick" => {
@@ -3150,94 +3836,13 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         // The page is loaded, so events sent from now on will land.
         "ready" => {
-            // Listing the fonts takes a second or two the first time: done
-            // now, off the main thread, so Settings has them at once.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                fonts_event();
-            });
             if let Some(v) = view {
                 let mut ev = String::from(r#"{"type":"view","view":"#);
                 json_str(&mut ev, v);
                 ev.push('}');
-                emit(ev);
+                emit_ev(ev);
             }
-            emit(serde_json::json!({"type": "prefs", "prefs": prefs()}).to_string());
-            // ASAGIRI_STAR_PROMPT=1 shows the star card now, asked before or not (for testing).
-            if std::env::var_os("ASAGIRI_STAR_PROMPT").is_some() {
-                emit(r#"{"type":"starprompt"}"#.to_owned());
-            }
-            ask_language();
-            // The first time the app opens: ask, once, whether to use *.asagiri.local (the Mac only, so far).
-            if cfg!(target_os = "macos") && !crate::flavor::dev() && !crate::daemon::dns::installed() && prefs()["domainsAsked"] != true {
-                set_pref("domainsAsked", true.into());
-                emit(r#"{"type":"welcome"}"#.to_owned());
-            }
-            std::thread::spawn(storage_status);
-            // A crash since the window last opened, for the page to
-            // offer a report; crash files go if the person allowed it.
-            std::thread::spawn(|| {
-                if let Some(crash) = diag::report::last_crash() {
-                    emit(crash.to_string());
-                }
-            });
-            diag::report::spawn_crash_sender(Duration::from_secs(5), None);
-            // A newer release, checked when the window opens and every 6
-            // hours after (recheck.rs), quietly; one already downloaded; an
-            // engine still on an older build.
-            std::thread::spawn(|| update_check(false));
-            recheck::start(|| {
-                feed_check(false);
-                forge_check_bg(false);
-            });
-            // Another engine is here and nobody has chosen: ask once which
-            // builder docker build uses (after the welcome, if that shows).
-            std::thread::spawn(|| {
-                if let Some(engine) = crate::buildwith::ask() {
-                    emit(serde_json::json!({"type": "buildask", "engine": engine}).to_string());
-                }
-                emit(crate::buildwith::event());
-            });
-            // Subprocess and socket probes run off the main UI thread so the
-            // window stays responsive from its first frame.
-            let tx = tx.clone();
-            let _ = std::thread::Builder::new().name("asagiri-ready".into()).spawn(move || {
-                // Asagiri Lite: fetch the docker CLI, Compose and buildx the
-                // first time, unless this Mac already has a docker CLI.
-                if crate::tools::lite() && !crate::tools::installed() && !other_docker_cli() {
-                    setup_tools();
-                }
-                emit(domains_event());
-                emit_docker_state();
-                // Linux: Asagiri checks it can run containers for this account
-                // first; until it can, the page shows the setup checklist and
-                // nothing starts (its Open Asagiri sends "onbopen").
-                #[cfg(target_os = "linux")]
-                {
-                    let checks = linux::onboarding::checks();
-                    if linux::onboarding::needed(&checks) {
-                        emit(checks.to_string());
-                        return;
-                    }
-                }
-                // The Mac: the first launch's steps that failed wait in the same
-                // checklist, over a window that works (the engine starts anyway).
-                #[cfg(target_os = "macos")]
-                {
-                    let checks = macsetup::checks();
-                    if macsetup::needed(&checks) {
-                        emit(checks.to_string());
-                    }
-                }
-                let _ = tx.send(Cmd::Refresh);
-                // Opening the window reaches the engine (starting its service if it
-                // isn't running) but doesn't wake it: asleep, it reads Ready, and the
-                // next docker command or action wakes it. One someone stopped waits
-                // for Start, unless quitting stopped it (stopOnQuit).
-                if (autostart || cfg!(target_os = "macos") || stop_on_quit()) && (!engine_stopped() || stop_on_quit()) {
-                    let _ = tx.send(Cmd::Connect);
-                }
-            });
+            ready_bg(tx, autostart);
             Ok(())
         }
         // The Linux setup checklist: check again, fix one or "all", open the
@@ -3332,6 +3937,23 @@ mod event_filter_tests {
     }
 }
 
+#[cfg(test)]
+mod update_guard_tests {
+    use super::update;
+
+    #[test]
+    fn rc_and_dev_versions_are_test_builds_and_order_cleanly() {
+        assert!(update::is_test_build("0.3.1-rc.1028"));
+        assert!(update::is_test_build("0.1.8-dev.42"));
+        assert!(update::is_test_build("0.0.1-rc.0"));
+        assert!(!update::is_test_build("0.3.0"));
+        assert!(!update::is_test_build("0.3.1"));
+        assert!(!update::is_test_build("0.0.0"));
+        assert!(update::newer("0.3.1-rc.1028", "0.3.0"));
+        assert!(update::newer("0.3.1", "0.3.1-rc.1028"));
+    }
+}
+
 /// What's new's Read more: the feed names the page, so only one of
 /// Asagiri's releases on GitHub is opened.
 fn notes_url_ok(url: &str) -> bool {
@@ -3362,5 +3984,90 @@ mod notes_url_tests {
         ] {
             assert!(!notes_url_ok(bad), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod webview_reload_tests {
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+    use std::time::{Duration, SystemTime};
+
+    use super::{MAX_QUEUED, ReloadGuard, begin_terminated_reload, queue_or_pass};
+
+    #[test]
+    fn reload_guard_allows_three_reloads_per_window_and_recovers_after_expiry() {
+        let mut guard = ReloadGuard::new();
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+
+        assert!(guard.allow_at(t0));
+        assert!(guard.allow_at(t0 + Duration::from_secs(10)));
+        assert!(guard.allow_at(t0 + Duration::from_secs(20)));
+        // Fourth termination within the 60 s window stops the crash loop.
+        assert!(!guard.allow_at(t0 + Duration::from_secs(59)));
+
+        // Exactly at +60 s the first entry has expired, freeing one slot.
+        assert!(guard.allow_at(t0 + ReloadGuard::WINDOW));
+        assert!(!guard.allow_at(t0 + Duration::from_secs(61)));
+
+        // Hours later (e.g. overnight wake kills), all prior entries have expired.
+        let morning = t0 + Duration::from_secs(14 * 3600);
+        assert!(guard.allow_at(morning));
+        assert!(guard.allow_at(morning + Duration::from_secs(1)));
+        assert!(guard.allow_at(morning + Duration::from_secs(2)));
+        assert!(!guard.allow_at(morning + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn reload_guard_recovers_if_clock_moves_backwards_and_resets_cleanly() {
+        let mut guard = ReloadGuard::new();
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+
+        assert!(guard.allow_at(t0));
+        assert!(guard.allow_at(t0 + Duration::from_secs(1)));
+        assert!(guard.allow_at(t0 + Duration::from_secs(2)));
+        assert!(!guard.allow_at(t0 + Duration::from_secs(3)));
+
+        // Clock stepping backwards evicts ahead-of-now entries rather than wedging.
+        let earlier = t0 - Duration::from_secs(120);
+        assert!(guard.allow_at(earlier));
+
+        guard.reset();
+        assert!(guard.allow_at(earlier));
+        assert!(guard.allow_at(earlier));
+        assert!(guard.allow_at(earlier));
+        assert!(!guard.allow_at(earlier));
+    }
+
+    #[test]
+    fn begin_terminated_reload_manages_queue_and_needs_reload_across_cap() {
+        let mut guard = ReloadGuard::new();
+        let mut queued: Option<VecDeque<String>> = None;
+        let needs_reload = Cell::new(false);
+
+        for _ in 0..3 {
+            assert!(begin_terminated_reload(&mut guard, &mut queued, &needs_reload));
+            assert!(queued.is_some());
+            assert!(!needs_reload.get());
+        }
+
+        // Simulate scripts buffered before the fourth crash trips the guard.
+        assert!(queue_or_pass(&mut queued, "asagiri.on({})".into()).is_none());
+        assert!(!begin_terminated_reload(&mut guard, &mut queued, &needs_reload));
+        assert!(queued.is_none());
+        assert!(needs_reload.get());
+        assert_eq!(queue_or_pass(&mut queued, "asagiri.on(1)".into()).as_deref(), Some("asagiri.on(1)"));
+    }
+
+    #[test]
+    fn queue_or_pass_bounds_buffered_scripts_while_reloading() {
+        let mut queued = Some(VecDeque::new());
+        for i in 0..(MAX_QUEUED + 5) {
+            assert!(queue_or_pass(&mut queued, format!("s{i}")).is_none());
+        }
+        let q = queued.unwrap();
+        assert_eq!(q.len(), MAX_QUEUED);
+        assert_eq!(q.front().map(String::as_str), Some("s5"));
+        assert_eq!(q.back().map(String::as_str), Some("s68"));
     }
 }

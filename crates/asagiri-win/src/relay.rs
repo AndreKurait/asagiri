@@ -94,9 +94,11 @@ impl Relay {
         self.changed.notify_all();
         if !already_dead {
             let child = self.child.clone();
-            let _ = std::thread::Builder::new().name("asagiri-hostrelay-reap".into()).spawn(move || {
+            if !crate::win::spawn_logged("asagiri-hostrelay-reap", move || {
                 let _ = wait_or_kill_wsl(&child, CLOSE_GRACE);
-            });
+            }) {
+                let _ = wait_or_kill_wsl(&self.child, Duration::ZERO);
+            }
         }
     }
 }
@@ -180,7 +182,7 @@ fn start(distro: Option<String>, asagiri: String) -> io::Result<Arc<Relay>> {
         let _ = hostrelay::send(&relay.out, hostrelay::LISTEN_HOST, 0, &[]);
     }
     let r = relay.clone();
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-hostrelay", move || {
         let (a, p, h) = (r.clone(), r.clone(), r.clone());
         let end = hostrelay::dial_side_with_host(
             output,
@@ -214,7 +216,10 @@ fn start(distro: Option<String>, asagiri: String) -> io::Result<Arc<Relay>> {
         };
         let status = wait_or_kill_wsl(&child_slot, EXIT_WAIT);
         log_once(format!("host relay ended: {end}, {status}"));
-    });
+    }) {
+        relay.close();
+        return Err(e);
+    }
     Ok(relay)
 }
 
@@ -268,7 +273,7 @@ pub fn ensure_started() {
         }
         *last = Some(Instant::now());
     }
-    let _ = std::thread::Builder::new().name("asagiri-hostrelay-start".into()).spawn(move || {
+    crate::win::spawn_logged("asagiri-hostrelay-start", move || {
         let _ = ensure_relay(distro, asagiri);
     });
 }
@@ -288,14 +293,18 @@ pub fn stop() {
 pub fn renew() {
     let old = lock(&RELAY).take();
     *lock(&LAST_START) = None;
-    let _ = std::thread::Builder::new().name("asagiri-hostrelay-renew".into()).spawn(move || {
+    let old_fallback = old.clone();
+    if !crate::win::spawn_logged("asagiri-hostrelay-renew", move || {
         if let Some(old) = old {
             old.close();
         }
         if let Some((distro, asagiri)) = current_distro_and_asagiri() {
             let _ = ensure_relay(distro, asagiri);
         }
-    });
+    }) && let Some(old) = old_fallback
+    {
+        old.close();
+    }
 }
 
 /// For each Windows loopback proxy port, the distro's port that leads to it,

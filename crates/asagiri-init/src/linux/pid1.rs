@@ -71,12 +71,12 @@ fn close_inherited_one_by_one(first: u32, last: u32) -> io::Result<()> {
 /// The loop of `close_inherited_one_by_one` under the hard limit `hard`.
 /// Without one (RLIM_INFINITY), a range that ends below a kept descriptor
 /// is bounded by it, and one that runs to the end closes up to the bound
-/// upstream's `close_from` uses, so a start on a kernel before close_range
+/// upstream's `close_from_except` uses, so a start on a kernel before close_range
 /// (5.9) never fails here. The working directory check after the chdir
 /// stays the guard against a descriptor left open.
 fn close_one_by_one_below(first: u32, last: u32, hard: libc::rlim_t) -> io::Result<()> {
     if hard == libc::RLIM_INFINITY && last == u32::MAX {
-        super::sys::close_from(first.min(libc::c_int::MAX as u32) as RawFd);
+        super::sys::close_from_except(first.min(libc::c_int::MAX as u32) as RawFd, None);
         return Ok(());
     }
     let end = hard.min(libc::c_int::MAX as libc::rlim_t).min((last as libc::rlim_t).saturating_add(1));

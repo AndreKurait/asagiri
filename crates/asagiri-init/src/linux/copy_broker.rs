@@ -83,7 +83,7 @@ impl<'a> Broker<'a> {
             drop(ours);
             let code = match job(client, child, paths) {
                 Ok(()) => 0,
-                Err(error) => { eprintln!("asagiri-init: copy: {error}"); 1 }
+                Err(error) => { eprintln!("asagiri-init: copy: {}", asagiri_proto::fmt_err_chain(&error)); 1 }
             };
             // SAFETY: leave the fork without copied parent destructors.
             unsafe { libc::_exit(code); }
@@ -363,7 +363,7 @@ fn job(client: OwnedFd, control: OwnedFd, paths: &Paths) -> io::Result<()> {
     let reply = match result {
         Ok(reply) if reply.len() <= MAX_REPLY => reply,
         Ok(_) => error_reply("copy metadata exceeds the reply limit"),
-        Err(error) => error_reply(&error.to_string()),
+        Err(error) => error_reply(&asagiri_proto::fmt_err_chain(&error)),
     };
     let mut packet = Vec::with_capacity(reply.len() + 1);
     packet.push(b'F');

@@ -173,6 +173,15 @@ impl Vm {
     }
 
     fn start_in(cfg: Config, dir: PathBuf) -> io::Result<Vm> {
+        if let Some(port) = cfg
+            .cmdline
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("asagiri.mirror_port="))
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|&p| p > 0)
+        {
+            let _ = std::fs::write(dir.join("mirror-port"), format!("{port}\n"));
+        }
         let (sender, events) = mpsc::channel();
         // The agent's first dial: the host's control connection.
         let control = UnixListener::bind(dir.join(format!("h{}.sock", cfg.agent_port)))?;

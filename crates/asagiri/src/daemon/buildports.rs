@@ -26,6 +26,42 @@ use crate::forge_rpc::{Cancel, Digest, Error, Ulimit, b64, error_to_json, recv_f
 
 use super::engine::{Engine, StepNetwork, StepSpec};
 
+/// Built-in `/etc/hosts` lines for a Forge `RUN` step so `host.docker.internal`,
+/// `host.asagiri.internal`, and `gateway.docker.internal` resolve just like
+/// `Engine::start` (mapped by `asagiri-init` on Linux bridge and `--network host`).
+pub(super) fn step_extra_hosts(wsl_host_active: bool) -> [String; 2] {
+    let host_ip = if wsl_host_active {
+        crate::hostrelay::WSL_HOST_ADDR_STR
+    } else {
+        super::ports::HOST_ADDR
+    };
+    [
+        format!("{host_ip}\thost.docker.internal host.asagiri.internal"),
+        format!("{host_ip}\tgateway.docker.internal"),
+    ]
+}
+
+/// Merges Settings -> Network -> "Pass to containers" proxy variables into a
+/// build step's environment without overriding or shadowing any proxy variable
+/// (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, or lowercase counterpart) already
+/// present from image `ENV`, Dockerfile `ENV`, or `--build-arg`.
+pub(super) fn step_env_with_proxy(step_env: &[String], proxy_env: Vec<String>) -> Vec<String> {
+    if proxy_env.is_empty() {
+        return step_env.to_vec();
+    }
+    let mut env = step_env.to_vec();
+    for p in proxy_env {
+        let key = p.split('=').next().unwrap_or_default();
+        if !step_env
+            .iter()
+            .any(|e| e.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(key)))
+        {
+            env.push(p);
+        }
+    }
+    env
+}
+
 /// The media type of every layer made here: an uncompressed tar.
 const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
 
@@ -195,6 +231,31 @@ struct PipelinedStep {
     resolved: Mutex<Option<Result<(String, u64), String>>>,
 }
 
+struct EphemeralTar {
+    hex: String,
+    lower: Vec<String>,
+    materialized: Mutex<Option<(PathBuf, u64)>>,
+}
+
+enum StepLayerStream {
+    Vm(asagiri_vmm::VsockStream),
+    #[cfg(test)]
+    Test(OwnedFd),
+}
+
+impl StepLayerStream {
+    fn try_clone_file(&self) -> io::Result<File> {
+        match self {
+            StepLayerStream::Vm(s) => Ok(File::from(s.fd.try_clone()?)),
+            #[cfg(test)]
+            StepLayerStream::Test(fd) => Ok(File::from(fd.try_clone()?)),
+        }
+    }
+}
+
+#[cfg(test)]
+type StepLayerHook = Arc<dyn Fn(&str, &[String], &str) -> Result<OwnedFd, Error> + Send + Sync>;
+
 impl PipelinedStep {
     fn wait(&self) -> Result<(String, u64), Error> {
         let maybe_h = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -251,6 +312,7 @@ pub struct Ports {
     known: Mutex<HashMap<String, Known>>,
     step_mounts: Mutex<HashMap<String, String>>,
     pins: Arc<Mutex<Vec<asagiri_image::store::Pin>>>,
+    layer_pins: Mutex<HashMap<String, super::engine::OwnedLayerPin>>,
     pub ssh_session: Option<String>,
     pub cancel: Cancel,
     pub state_dir: Option<PathBuf>,
@@ -259,17 +321,25 @@ pub struct Ports {
     streams: Mutex<HashMap<u64, std::thread::JoinHandle<Result<(), Error>>>>,
     created_blobs: Mutex<Vec<String>>,
     staged_layers: Mutex<Vec<String>>,
+    promoted_layers: Mutex<std::collections::HashSet<String>>,
     ephemeral_layers: Mutex<Vec<String>>,
+    ephemeral_tars: Mutex<HashMap<String, Arc<EphemeralTar>>>,
+    ephemeral_dir: Mutex<Option<PathBuf>>,
     adopted_in_build: Mutex<std::collections::HashSet<String>>,
     pipelined: Mutex<HashMap<String, Arc<PipelinedStep>>>,
     views: Mutex<HashMap<u64, MountedView>>,
     /// How many times this build decompressed a pulled layer whole.
     unpacked: AtomicU64,
+    /// Verified unpacked layer digests to evict after `pins` release in `Drop`.
+    evict_on_drop: Mutex<Vec<String>>,
+    #[cfg(test)]
+    test_step_layer: Mutex<Option<StepLayerHook>>,
 }
 
 impl Drop for Ports {
     fn drop(&mut self) {
         self.cleanup_all_views();
+        self.cleanup_ephemeral_dir();
         let pipes: Vec<Arc<PipelinedStep>> = self
             .pipelined
             .lock()
@@ -306,6 +376,22 @@ impl Drop for Ports {
             .collect();
         for h in streams {
             let _ = h.join();
+        }
+        // Advance forge_epoch before releasing build pins so any concurrent
+        // Engine::prune_blobs sees the transition and refreshes cache_records.
+        self.engine.bump_forge_epoch();
+        self.pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.layer_pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let to_evict = std::mem::take(&mut *self.evict_on_drop.lock().unwrap_or_else(|e| e.into_inner()));
+        for d in to_evict {
+            if self.engine.store.verified_layer_entry(&d).is_some() {
+                self.engine.store.evict_unpacked_blob(&d);
+            }
+        }
+        let cap = self.engine.store.layer_tar_cap_bytes();
+        let (evicted, freed) = self.engine.store.evict_layer_tars(cap);
+        if evicted > 0 {
+            crate::diag::info!("evicted cached layer tars", evicted = evicted, bytes = freed, cap = cap);
         }
     }
 }
@@ -429,6 +515,7 @@ impl Ports {
         Ports {
             engine,
             pins: Arc::new(Mutex::new(Vec::new())),
+            layer_pins: Mutex::new(HashMap::new()),
             known: Mutex::new(HashMap::new()),
             step_mounts: Mutex::new(HashMap::new()),
             ssh_session: None,
@@ -439,11 +526,17 @@ impl Ports {
             streams: Mutex::new(HashMap::new()),
             created_blobs: Mutex::new(Vec::new()),
             staged_layers: Mutex::new(Vec::new()),
+            promoted_layers: Mutex::new(std::collections::HashSet::new()),
             ephemeral_layers: Mutex::new(Vec::new()),
+            ephemeral_tars: Mutex::new(HashMap::new()),
+            ephemeral_dir: Mutex::new(None),
             adopted_in_build: Mutex::new(std::collections::HashSet::new()),
             pipelined: Mutex::new(HashMap::new()),
             views: Mutex::new(HashMap::new()),
             unpacked: AtomicU64::new(0),
+            evict_on_drop: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            test_step_layer: Mutex::new(None),
         }
     }
 
@@ -457,6 +550,109 @@ impl Ports {
             .collect();
         for v in views {
             v.cleanup();
+        }
+    }
+
+    fn cleanup_ephemeral_dir(&self) {
+        if let Some(dir) = self.ephemeral_dir.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    fn open_step_layer(&self, id: &str, layers: &[String], mount_targets: &str) -> Result<StepLayerStream, Error> {
+        #[cfg(test)]
+        if let Some(hook) = self.test_step_layer.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return hook(id, layers, mount_targets).map(StepLayerStream::Test);
+        }
+        self.engine
+            .step_layer(id, layers, mount_targets)
+            .map(StepLayerStream::Vm)
+            .map_err(engine_error)
+    }
+
+    fn ensure_ephemeral_dir(&self) -> io::Result<PathBuf> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut guard = self.ephemeral_dir.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = guard.as_ref()
+            && dir.is_dir()
+        {
+            return Ok(dir.clone());
+        }
+        let base = match &self.state_dir {
+            Some(s) => s.join("build/ephemeral"),
+            None => super::state_dir()
+                .map(|s| s.join("build/ephemeral"))
+                .unwrap_or_else(|_| std::env::temp_dir()),
+        };
+        std::fs::create_dir_all(&base)?;
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("eph-{pid}-{token}-{}", super::engine::random_hex(6)));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {
+                    *guard = Some(dir.clone());
+                    return Ok(dir);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate ephemeral layer directory",
+        ))
+    }
+
+    fn ensure_ephemeral_tar(&self, digest: &str) -> Result<Option<(PathBuf, u64)>, Error> {
+        let eph = self
+            .ephemeral_tars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(digest)
+            .cloned();
+        let Some(eph) = eph else {
+            return Ok(None);
+        };
+        let mut guard = eph.materialized.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((path, size)) = guard.as_ref()
+            && path.is_file()
+        {
+            return Ok(Some((path.clone(), *size)));
+        }
+        let dir = self.ensure_ephemeral_dir()?;
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        let part_path = dir.join(format!("{}.tar.part-{token}", eph.hex));
+        let final_path = dir.join(format!("{}.tar", eph.hex));
+        let written = (|| -> Result<u64, Error> {
+            let out_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&part_path)?;
+            let mut writer = io::BufWriter::with_capacity(256 * 1024, out_file);
+            let s = self.open_step_layer(&format!("layer:{}", eph.hex), &eph.lower, "")?;
+            let mut sf = s.try_clone_file()?;
+            guest_answer(&mut sf)?;
+            let bytes = io::copy(&mut Chunks { inner: &mut sf, left: 0, done: false }, &mut writer)?;
+            let mut ignored_times = Vec::new();
+            io::Read::read_to_end(&mut Chunks { inner: &mut sf, left: 0, done: false }, &mut ignored_times)?;
+            guest_answer(&mut sf)?;
+            let mut out_file = writer.into_inner().map_err(|e| Error::Io(e.into_error()))?;
+            out_file.flush()?;
+            drop(out_file);
+            std::fs::rename(&part_path, &final_path)?;
+            Ok(bytes)
+        })();
+        match written {
+            Ok(size) => {
+                *guard = Some((final_path.clone(), size));
+                Ok(Some((final_path, size)))
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part_path);
+                Err(e)
+            }
         }
     }
 
@@ -483,7 +679,7 @@ impl Ports {
             }
             let Ok(bytes) = self.engine.store.read_config(&image.config_digest) else { continue };
             let Ok(cfg) = serde_json::from_slice::<Value>(&bytes) else { continue };
-            let diff_ids = cfg["rootfs"]["diff_ids"].as_array().cloned().unwrap_or_default();
+            let diff_ids = asagiri_image::diffid::config_diff_ids(&cfg).cloned().unwrap_or_default();
             if diff_ids.len() != image.layers.len() {
                 continue;
             }
@@ -500,6 +696,10 @@ impl Ports {
         Ok(())
     }
 
+    fn layer_present(&self, digest: &str, size: u64, diff_id: &str) -> bool {
+        self.engine.store.has_blob(digest, size) || self.engine.has_unpacked_layer(digest, diff_id)
+    }
+
     fn info(&self, layer: &LayerId) -> Result<Known, Error> {
         if let Some(k) = self.lock().get(&layer.0) {
             return Ok(k.clone());
@@ -509,6 +709,18 @@ impl Ports {
             return Ok(k.clone());
         }
         let d = Digest::parse(&layer.0).map_err(|_| bad_digest(&layer.0))?;
+        if let Some(entry) = self.engine.store.verified_layer_entry(d.as_str())
+            && let Some(ref did_str) = entry.diff_id
+            && let Ok(did) = Digest::parse(did_str)
+        {
+            let k = Known {
+                diff_id: did,
+                media_type: entry.media_type,
+                size: entry.size,
+            };
+            self.lock().insert(layer.0.clone(), k.clone());
+            return Ok(k);
+        }
         let path = self.engine.store.blob_path(d.as_str())?;
         match std::fs::metadata(&path) {
             Ok(m) => {
@@ -525,7 +737,7 @@ impl Ports {
             known
                 .iter()
                 .filter(|(_, k)| &k.diff_id == diff_id)
-                .find(|(d, k)| self.engine.store.has_blob(d, k.size))
+                .find(|(d, k)| self.layer_present(d, k.size, k.diff_id.as_str()))
                 .map(|(d, _)| LayerId(d.clone()))
         };
         if let Some(l) = hit(&self.lock()) {
@@ -536,7 +748,11 @@ impl Ports {
             return Ok(Some(l));
         }
         let own = LayerId(diff_id.as_str().to_owned());
-        Ok(self.info(&own).ok().filter(|k| self.engine.store.has_blob(&own.0, k.size)).map(|_| own))
+        Ok(self
+            .info(&own)
+            .ok()
+            .filter(|k| self.layer_present(&own.0, k.size, k.diff_id.as_str()))
+            .map(|_| own))
     }
 
     fn finish_nosync(&self, ingest: asagiri_image::store::Ingest) -> Result<(String, u64), Error> {
@@ -549,6 +765,11 @@ impl Ports {
     fn pin(&self, digest: &str) {
         let p = self.engine.store.pin(digest);
         self.pins.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+        let mut lpins = self.layer_pins.lock().unwrap_or_else(|e| e.into_inner());
+        if !lpins.contains_key(digest) {
+            let gp = self.engine.pin_layers_owned(std::slice::from_ref(&digest.to_owned()));
+            lpins.insert(digest.to_owned(), gp);
+        }
     }
 
     fn sync_created_blobs(&self) -> io::Result<()> {
@@ -569,11 +790,19 @@ impl Ports {
     }
 
     fn copy_out(&self, digest: &str, k: &Known, out: &mut dyn Write) -> Result<u64, Error> {
-        let blob_path = self.engine.store.blob_path(digest)?;
-        if k.media_type != TAR {
-            self.unpacked.fetch_add(1, Ordering::Relaxed);
+        match self.engine.store.verified_blob_path(digest) {
+            Ok(blob_path) if blob_path.is_file() => {
+                if k.media_type != TAR {
+                    self.unpacked.fetch_add(1, Ordering::Relaxed);
+                }
+                copy_blob_out(&blob_path, digest, k, out)
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                self.engine.pack_layer(digest, out).map_err(Error::Io)
+            }
+            Ok(_) => self.engine.pack_layer(digest, out).map_err(Error::Io),
+            Err(e) => Err(Error::Io(e)),
         }
-        copy_blob_out(&blob_path, digest, k, out)
     }
 
     fn cache_folder(&self, id: &str, sharing: Sharing, locks: &mut Vec<Arc<Mutex<()>>>) -> CacheUse {
@@ -805,7 +1034,11 @@ impl Ports {
     pub fn find_layer(&self, diff_id: &Digest) -> Result<Option<LayerId>, Error> {
         let Some(l) = self.find_unpinned(diff_id)? else { return Ok(None) };
         self.pin(&l.0);
-        Ok(self.info(&l).ok().filter(|k| self.engine.store.has_blob(&l.0, k.size)).map(|_| l))
+        Ok(self
+            .info(&l)
+            .ok()
+            .filter(|k| self.layer_present(&l.0, k.size, k.diff_id.as_str()))
+            .map(|_| l))
     }
 
     pub fn diff_id(&self, layer: &LayerId) -> Result<Digest, Error> {
@@ -817,24 +1050,51 @@ impl Ports {
 
     #[cfg_attr(not(any(test, feature = "build-test-routes")), allow(dead_code))]
     pub fn read_layer(&self, layer: &LayerId, out: &mut dyn Write) -> Result<u64, Error> {
+        if let Some((path, size)) = self.ensure_ephemeral_tar(&layer.0)? {
+            let mut file = io::BufReader::with_capacity(256 * 1024, File::open(&path)?);
+            let copied = io::copy(&mut file, out)?;
+            if copied != size {
+                return Err(Error::Mismatch(format!(
+                    "layer {} read {copied} bytes, expected {size}",
+                    layer.0
+                )));
+            }
+            return Ok(copied);
+        }
         if let Some(actual) = self.resolve_pipelined(&layer.0)? {
+            self.pin(&actual);
             let resolved = LayerId(actual);
             let k = self.info(&resolved)?;
             return self.copy_out(&resolved.0, &k, out);
         }
+        self.pin(&layer.0);
         let k = self.info(layer)?;
         self.copy_out(&layer.0, &k, out)
     }
 
     pub fn layer_file(&self, layer: &LayerId) -> Option<PathBuf> {
+        match self.ensure_ephemeral_tar(&layer.0) {
+            Ok(Some((path, _))) => return Some(path),
+            Ok(None) => {}
+            Err(e) => {
+                crate::diag::warn!("an ephemeral layer was not written out as a file", layer = layer.0, error = format!("{e}"));
+                return None;
+            }
+        }
         if let Ok(Some(actual)) = self.resolve_pipelined(&layer.0) {
+            self.pin(&actual);
             return self.layer_file_direct(&LayerId(actual));
         }
+        self.pin(&layer.0);
         self.layer_file_direct(layer)
     }
 
     fn layer_file_direct(&self, layer: &LayerId) -> Option<PathBuf> {
         let k = self.info(layer).ok()?;
+        let blob_present = self.engine.store.blob_path(&layer.0).is_ok_and(|p| p.is_file());
+        if !blob_present {
+            return None;
+        }
         if k.media_type == TAR {
             return Digest::parse(&layer.0)
                 .is_ok_and(|d| d == k.diff_id)
@@ -876,7 +1136,8 @@ impl Ports {
         }
         let layers: Vec<String> = lower.iter().rev().map(|l| l.0.clone()).collect();
         if mode == "ephemeral" {
-            let eph_digest = format!("sha256:{}{}", super::engine::random_hex(16), super::engine::random_hex(16));
+            let eph_hex = format!("{}{}", super::engine::random_hex(16), super::engine::random_hex(16));
+            let eph_digest = format!("sha256:{eph_hex}");
             let result = (|| {
                 let targets = self.step_mounts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id).unwrap_or_default();
                 let stream = self.engine.step_adopt_ephemeral(&id, &eph_digest, &layers, &targets).map_err(engine_error)?;
@@ -888,6 +1149,14 @@ impl Ports {
                 let folder_times = parse_folder_times(&times)?;
                 let d = Digest::parse(&eph_digest).map_err(|_| bad_digest(&eph_digest))?;
                 self.lock().insert(eph_digest.clone(), Known { diff_id: d, media_type: TAR.into(), size: 0 });
+                self.ephemeral_tars.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    eph_digest.clone(),
+                    Arc::new(EphemeralTar {
+                        hex: eph_hex,
+                        lower: layers.clone(),
+                        materialized: Mutex::new(None),
+                    }),
+                );
                 self.ephemeral_layers.lock().unwrap_or_else(|e| e.into_inner()).push(eph_digest.clone());
                 self.adopted_in_build.lock().unwrap_or_else(|e| e.into_inner()).insert(eph_digest.clone());
                 if let Ok(vm) = self.engine.vm() {
@@ -926,6 +1195,7 @@ impl Ports {
                 let handle = std::thread::Builder::new()
                     .name("asagiri-stepdiff-bg".into())
                     .spawn(move || -> Result<(String, u64), Error> {
+                        let _awake = engine.hold_awake();
                         let s = engine.step_layer(&format!("layer:{temp_hex_bg}"), &layers_bg, "").map_err(engine_error)?;
                         let mut sf = File::from(s.fd.try_clone()?);
                         guest_answer(&mut sf)?;
@@ -992,34 +1262,46 @@ impl Ports {
                 if temp_id != actual {
                     if let Err(e) = self.engine.step_adopt_opts(&format!("rename:{temp_hex}:{actual}"), &actual, false) {
                         crate::diag::warn!("pipelined step layer rename skipped", from = temp_id, to = actual, error = format!("{e:?}"));
-                    } else if let Ok(vm) = self.engine.vm() {
-                        let _ = vm.has_layer(&actual, &actual);
+                    } else {
+                        if let Ok(vm) = self.engine.vm() {
+                            let _ = vm.has_layer(&actual, &actual);
+                        }
+                        self.staged_layers.lock().unwrap_or_else(|e| e.into_inner()).push(actual.clone());
                     }
                 }
                 self.ephemeral_layers.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x != &temp_id);
-                self.staged_layers.lock().unwrap_or_else(|e| e.into_inner()).push(actual.clone());
                 *l = LayerId(actual);
             }
         }
 
         let cfg: Value = serde_json::from_slice(&image.config).map_err(|e| Error::Refused(format!("image config: {e}")))?;
-        let diff_ids: Vec<&str> = cfg["rootfs"]["diff_ids"]
-            .as_array()
+        let diff_ids: Vec<&str> = asagiri_image::diffid::config_diff_ids(&cfg)
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         if diff_ids.len() != image.layers.len() {
             return Err(Error::Mismatch(format!("the config names {} layers, the image has {}", diff_ids.len(), image.layers.len())));
         }
         let mut layers = Vec::with_capacity(image.layers.len());
+        let mut record_checks: Vec<(String, String, u64)> = Vec::new();
         for (l, want) in image.layers.iter().zip(&diff_ids) {
             let k = self.info(l)?;
             if k.diff_id.as_str() != *want {
                 return Err(Error::Mismatch(format!("layer {} is {}, the config says {want}", l.0, k.diff_id)));
             }
-            if !self.engine.store.has_blob(&l.0, k.size) {
+            if !self.layer_present(&l.0, k.size, want) {
                 return Err(Error::NotFound(format!("layer {}", l.0)));
             }
-            layers.push(asagiri_image::Layer { digest: l.0.clone(), size: k.size, media_type: k.media_type });
+            let unpacked_bytes = self
+                .engine
+                .store
+                .verified_layer_entry(&l.0)
+                .and_then(|e| e.unpacked_bytes)
+                .or_else(|| self.engine.store.known_unpacked_len(&l.0))
+                .or_else(|| (k.media_type == TAR).then_some(k.size));
+            if let Some(ub) = unpacked_bytes {
+                record_checks.push((l.0.clone(), (*want).to_owned(), ub));
+            }
+            layers.push(asagiri_image::Layer::new(l.0.clone(), k.size, k.media_type));
         }
         let mut ingest = self.engine.store.ingest()?;
         ingest.write_all(&image.config)?;
@@ -1033,15 +1315,62 @@ impl Ports {
             .into_iter()
             .map(|d| format!("-{d}"))
             .collect();
-        for d in std::mem::take(&mut *self.staged_layers.lock().unwrap_or_else(|e| e.into_inner())) {
+        let staged = std::mem::take(&mut *self.staged_layers.lock().unwrap_or_else(|e| e.into_inner()));
+        for d in &staged {
             layer_ops.push(format!("+{d}"));
         }
-        if !layer_ops.is_empty()
-            && let Err(e) = self.engine.sync_build_layers(&layer_ops)
-        {
-            crate::diag::warn!("layer commit sync reported an error", error = format!("{e:?}"));
+        let mut promoted_ok = false;
+        if !layer_ops.is_empty() {
+            match self.engine.sync_build_layers(&layer_ops) {
+                Ok(true) => {
+                    promoted_ok = true;
+                    {
+                        let mut promoted = self.promoted_layers.lock().unwrap_or_else(|e| e.into_inner());
+                        promoted.extend(staged.iter().cloned());
+                    }
+                    for d in &staged {
+                        self.engine.note_durable_unpacked(d, d);
+                    }
+                    if let Ok(vm) = self.engine.vm() {
+                        for d in &staged {
+                            vm.note_unpacked_layer(d, d);
+                        }
+                    }
+                }
+                Ok(false) => {
+                    crate::diag::warn!("layer commit sync skipped because VM is not awake");
+                }
+                Err(e) => {
+                    crate::diag::warn!("layer commit sync reported an error", error = format!("{e:?}"));
+                }
+            }
         }
         self.sync_created_blobs()?;
+        // Filter updates down to layers actually committed (`.done`) in the
+        // guest store. Never treat `NO_SYNC` `.staging` layers as committed
+        // unless `sync_build_layers` returned `Ok(true)`.
+        let promoted_set = self.promoted_layers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let unpacked_updates: Vec<(String, String, u64)> = record_checks
+            .into_iter()
+            .filter(|(d, want, _)| {
+                (promoted_ok && staged.iter().any(|s| s == d))
+                    || promoted_set.contains(d)
+                    || self
+                        .engine
+                        .store
+                        .verified_layer_entry(d)
+                        .is_some_and(|e| e.diff_id.as_deref() == Some(want.as_str()))
+                    || self.engine.has_durable_guest_unpack(d, want)
+                    || (!self.engine.store.blob_path(d).is_ok_and(|p| p.is_file())
+                        && self.engine.has_unpacked_layer(d, want))
+            })
+            .collect();
+        for l in &mut layers {
+            if let Some((_, did, ub)) = unpacked_updates.iter().find(|(d, _, _)| d == &l.digest) {
+                l.diff_id = Some(did.clone());
+                l.unpacked_bytes = Some(*ub);
+            }
+        }
         let names: Vec<String> = if image.names.is_empty() {
             vec![config_digest.clone()]
         } else {
@@ -1055,6 +1384,13 @@ impl Ports {
             self.engine.store.put_image(asagiri_image::archive::from_config(name.clone(), &config_digest, &cfg, layers.clone()))?;
             self.engine.emit_image("tag", &config_digest, &name);
         }
+        if !unpacked_updates.is_empty() {
+            self.engine.store.mark_layers_unpacked(&unpacked_updates)?;
+            let mut evict = self.evict_on_drop.lock().unwrap_or_else(|e| e.into_inner());
+            for (d, _, _) in &unpacked_updates {
+                evict.push(d.clone());
+            }
+        }
         Digest::parse(&config_digest).map_err(|_| bad_digest(&config_digest))
     }
 
@@ -1063,7 +1399,7 @@ impl Ports {
     fn resolved(&self, reference: &str, image: &asagiri_image::Image) -> Result<ResolvedImage, Error> {
         let parse = |d: &str| Digest::parse(d).map_err(|_| bad_digest(d));
         let cfg: Value = serde_json::from_slice(&self.engine.store.read_config(&image.config_digest)?).map_err(|e| Error::Io(io::Error::other(e)))?;
-        let diff_ids = cfg["rootfs"]["diff_ids"].as_array().cloned().unwrap_or_default();
+        let diff_ids = asagiri_image::diffid::config_diff_ids(&cfg).cloned().unwrap_or_default();
         if diff_ids.len() != image.layers.len() {
             return Err(Error::Mismatch(format!("{reference}: the config names {} layers, the manifest {}", diff_ids.len(), image.layers.len())));
         }
@@ -1083,23 +1419,23 @@ impl Ports {
     }
 
     fn resolve_local(&self, reference: &str, name: &str, platforms: &[&str]) -> Result<Option<ResolvedImage>, Error> {
-        let find = || -> Result<Option<asagiri_image::Image>, Error> {
-            Ok(self.engine.store.find(name)?.filter(|i| platforms.contains(&i.platform.as_str())))
-        };
-        let mut image = find()?;
-        while let Some(i) = image {
-            self.pin(&i.config_digest);
-            for l in &i.layers {
+        let r = asagiri_image::Reference::parse(name).ok();
+        let found = self.engine.store.with_images(|images| {
+            let found = images
+                .iter()
+                .find(|i| i.name == name || i.digest == name || r.as_ref().is_some_and(|r| i.matches(r)))
+                .filter(|i| platforms.contains(&i.platform.as_str()))
+                .cloned()?;
+            self.pin(&found.config_digest);
+            for l in &found.layers {
                 self.pin(&l.digest);
             }
-            match find()? {
-                Some(again) if again.config_digest == i.config_digest && again.layers == i.layers => {
-                    return self.resolved(reference, &again).map(Some);
-                }
-                other => image = other,
-            }
+            Some(found)
+        })?;
+        match found {
+            Some(i) => self.resolved(reference, &i).map(Some),
+            None => Ok(None),
         }
-        Ok(None)
     }
 
     pub fn resolve(&self, reference: &str, platform: &Platform) -> Result<ResolvedImage, Error> {
@@ -1129,9 +1465,13 @@ impl Ports {
             .map_err(|e| match e {
                 asagiri_image::registry::Error::NotFound(m) => Error::NotFound(m),
                 asagiri_image::registry::Error::Cancelled => Error::Io(io::Error::other(crate::forge_rpc::CANCELED)),
-                e => Error::Io(io::Error::other(e.to_string())),
+                e => Error::Io(io::Error::other(super::api::format_registry_transport_error(&e, &r.registry, true))),
             })?;
         self.engine.emit_image("pull", &image.config_digest, &image.name);
+        self.pin(&image.config_digest);
+        for l in &image.layers {
+            self.pin(&l.digest);
+        }
         match self.resolve_local(reference, &image.name, &[&image.platform])? {
             Some(resolved) => Ok(resolved),
             None => self.resolved(reference, &image),
@@ -1223,9 +1563,17 @@ impl Ports {
             }
             "open_layer" => {
                 let mut l = LayerId(params["layer"].as_str().unwrap_or_default().to_owned());
+                if let Some((path, size)) = self.ensure_ephemeral_tar(&l.0)? {
+                    let f = File::open(&path)?;
+                    return Ok((
+                        json!({"size": size, "diff_id": Value::Null, "stream_token": Value::Null}),
+                        vec![OwnedFd::from(f)],
+                    ));
+                }
                 if let Some(actual) = self.resolve_pipelined(&l.0)? {
                     l = LayerId(actual);
                 }
+                self.pin(&l.0);
                 let k = self.info(&l)?;
                 if let Some(path) = self.layer_file(&l)
                     && let Ok(f) = File::open(&path)
@@ -1236,9 +1584,15 @@ impl Ports {
                         vec![OwnedFd::from(f)],
                     ));
                 }
+                let host_blob = self.engine.store.verified_blob_path(&l.0).is_ok_and(|p| p.is_file());
                 let (token, r_fd) = self.spawn_layer_stream(&l.0, &k)?;
+                let diff_id_json = if host_blob {
+                    json!(k.diff_id.as_str())
+                } else {
+                    Value::Null
+                };
                 Ok((
-                    json!({"diff_id": k.diff_id.as_str(), "stream_token": token}),
+                    json!({"diff_id": diff_id_json, "stream_token": token}),
                     vec![r_fd],
                 ))
             }
@@ -1480,7 +1834,8 @@ impl Ports {
                     media_type: layer.media_type.clone(),
                     size: layer.size,
                 };
-                if !self.engine.store.has_blob(layer.digest.as_str(), layer.size) {
+                self.pin(layer.digest.as_str());
+                if !self.layer_present(layer.digest.as_str(), layer.size, layer.diff_id.as_str()) {
                     return Err(Error::NotFound(format!("layer {}", layer.digest)));
                 }
                 self.lock().entry(layer.digest.as_str().to_owned()).or_insert_with(|| k.clone());
@@ -1561,18 +1916,27 @@ impl Ports {
     }
 
     fn spawn_layer_stream(&self, digest: &str, k: &Known) -> Result<(u64, OwnedFd), Error> {
-        let blob_path = self.engine.store.blob_path(digest)?;
-        if k.media_type != TAR {
+        let blob_path = match self.engine.store.verified_blob_path(digest) {
+            Ok(p) if p.is_file() => Some(p),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => None,
+            Ok(_) => None,
+            Err(e) => return Err(Error::Io(e)),
+        };
+        if blob_path.is_some() && k.media_type != TAR {
             self.unpacked.fetch_add(1, Ordering::Relaxed);
         }
         let (r_sock, mut w_sock) = UnixStream::pair()?;
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let digest_owned = digest.to_owned();
         let k_owned = k.clone();
+        let engine = Arc::clone(&self.engine);
         let handle = std::thread::Builder::new()
             .name("asagiri-layer-stream".into())
             .spawn(move || {
-                let res = copy_blob_out(&blob_path, &digest_owned, &k_owned, &mut w_sock).map(|_| ());
+                let res = match blob_path {
+                    Some(path) => copy_blob_out(&path, &digest_owned, &k_owned, &mut w_sock).map(|_| ()),
+                    None => engine.pack_layer(&digest_owned, &mut w_sock).map(|_| ()).map_err(Error::Io),
+                };
                 let _ = w_sock.shutdown(std::net::Shutdown::Both);
                 res
             })?;
@@ -2129,6 +2493,7 @@ pub(super) fn golden_build(
             "variant": if host.architecture == "arm64" { "v8" } else { "" },
         },
         "extra_platforms": extra,
+        "ephemeral_layer_files": true,
     });
     send_frame(&sock, &op_req, &[cancel_r.as_raw_fd()])?;
     drop(cancel_r);
@@ -2276,7 +2641,7 @@ mod tests {
                 "localhost:1/base:1".into(),
                 &cfg,
                 &config,
-                vec![asagiri_image::Layer { digest: layer, size, media_type: TAR.into() }],
+                vec![asagiri_image::Layer::new(layer, size, TAR.into())],
             );
             image.digest = cfg.clone();
             engine.store.put_image(image).unwrap();
@@ -2358,7 +2723,7 @@ mod tests {
             name.into(),
             &cfg,
             &config,
-            vec![asagiri_image::Layer { digest: layer, size, media_type: "application/vnd.oci.image.layer.v1.tar+gzip".into() }],
+            vec![asagiri_image::Layer::new(layer, size, "application/vnd.oci.image.layer.v1.tar+gzip".into())],
         );
         image.digest = cfg.clone();
         engine.store.put_image(image).unwrap();
@@ -2424,15 +2789,538 @@ mod tests {
             assert_eq!(read_f(&ports, &l), b"second");
         }
         let path = kept(&second).remove(0);
+        let old_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         let at = bytes.windows(6).position(|w| w == b"second").unwrap();
         bytes[at..at + 6].copy_from_slice(b"SECOND");
-        std::fs::write(&path, &bytes).unwrap();
+        // Advance mtime explicitly so coarse-tick filesystems (like Linux ext4)
+        // always observe a changed stat tuple after an in-place same-size write.
+        let mut tampered = File::create(&path).unwrap();
+        tampered.write_all(&bytes).unwrap();
+        tampered.set_modified(old_mtime + Duration::from_secs(60)).unwrap();
+        drop(tampered);
         {
             let ports = Ports::new(engine.clone());
             let l = ports.find_layer(&second).unwrap().unwrap();
             assert_eq!(read_f(&ports, &l), b"second");
+            assert_eq!(ports.unpacked.load(Ordering::Relaxed), 1, "tampered kept layer must re-unpack");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ephemeral_layers_materialize_on_demand_and_clean_up_on_drop() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = std::env::temp_dir().join(format!("asagiri-eph-lazy-{}", super::super::engine::random_hex(8)));
+        let state_dir = root.join("state");
+        let engine_dir = root.join("engine");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let engine = super::super::engine::boot_without_vm(&engine_dir);
+
+        let tar_bytes = {
+            let mut b = tar::Builder::new(Vec::new());
+            let mut h = tar::Header::new_ustar();
+            h.set_size(3);
+            h.set_mode(0o644);
+            b.append_data(&mut h, "a.txt", &b"hi\n"[..]).unwrap();
+            b.into_inner().unwrap()
+        };
+
+        let eph_hex = "a1".repeat(32);
+        let eph_digest = format!("sha256:{eph_hex}");
+        let bad_hex = "b2".repeat(32);
+        let bad_digest = format!("sha256:{bad_hex}");
+        let lower_layer = format!("sha256:{}", "0c".repeat(32));
+
+        let calls = Arc::new(AtomicU64::new(0));
+        let calls_hook = Arc::clone(&calls);
+        let tar_hook = tar_bytes.clone();
+        let want_lower = lower_layer.clone();
+        let want_good_id = format!("layer:{eph_hex}");
+        let want_bad_id = format!("layer:{bad_hex}");
+
+        let mut ports = Ports::new(engine);
+        ports.state_dir = Some(state_dir.clone());
+        *ports.test_step_layer.lock().unwrap() = Some(Arc::new(move |id, layers, targets| {
+            assert_eq!(layers, std::slice::from_ref(&want_lower));
+            assert_eq!(targets, "");
+            calls_hook.fetch_add(1, Ordering::SeqCst);
+            let (host_end, mut guest_end) = UnixStream::pair()?;
+            if id == want_good_id {
+                let payload = tar_hook.clone();
+                std::thread::spawn(move || {
+                    let mut frame = Vec::new();
+                    asagiri_proto::Msg::CopyDone.encode(&mut frame);
+                    guest_end.write_all(&frame).unwrap();
+                    super::super::api::send_chunks(&mut io::Cursor::new(&payload), &mut guest_end).unwrap();
+                    guest_end.write_all(&0u32.to_le_bytes()).unwrap();
+                    guest_end.write_all(&frame).unwrap();
+                });
+                Ok(OwnedFd::from(host_end))
+            } else if id == want_bad_id {
+                std::thread::spawn(move || {
+                    let mut frame = Vec::new();
+                    asagiri_proto::Msg::CopyDone.encode(&mut frame);
+                    guest_end.write_all(&frame).unwrap();
+                    guest_end.write_all(&16u32.to_le_bytes()).unwrap();
+                    guest_end.write_all(b"short").unwrap();
+                });
+                Ok(OwnedFd::from(host_end))
+            } else {
+                panic!("unexpected step_layer id {id}");
+            }
+        }));
+
+        let register = |ports: &Ports, hex: &str, digest: &str| {
+            let d = Digest::parse(digest).unwrap();
+            ports.lock().insert(
+                digest.to_owned(),
+                Known { diff_id: d, media_type: TAR.into(), size: 0 },
+            );
+            ports.ephemeral_tars.lock().unwrap().insert(
+                digest.to_owned(),
+                Arc::new(EphemeralTar {
+                    hex: hex.to_owned(),
+                    lower: vec![lower_layer.clone()],
+                    materialized: Mutex::new(None),
+                }),
+            );
+        };
+        register(&ports, &eph_hex, &eph_digest);
+        register(&ports, &bad_hex, &bad_digest);
+
+        let eph_id = LayerId(eph_digest.clone());
+        let expected_placeholder = Digest::parse(&eph_digest).unwrap();
+
+        // Lazy: nothing is materialized or created on disk until a caller asks to read it.
+        assert_eq!(ports.diff_id(&eph_id).unwrap(), expected_placeholder);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(!state_dir.join("build/ephemeral").exists());
+
+        // 1. `layer_file` materializes once into a 0700 build folder as a 0600 tar file.
+        let path = ports.layer_file(&eph_id).expect("materialized ephemeral tar path");
+        assert!(path.is_file());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let eph_dir = path.parent().unwrap().to_path_buf();
+        assert_eq!(std::fs::metadata(&eph_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(ports.layer_file(&eph_id).as_deref(), Some(path.as_path()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "second layer_file call must reuse cached tar");
+        assert_eq!(ports.diff_id(&eph_id).unwrap(), expected_placeholder);
+
+        // 2. `read_layer` streams the cached tar and checks its byte length.
+        let mut out = Vec::new();
+        let n = ports.read_layer(&eph_id, &mut out).unwrap();
+        assert_eq!(n, tar_bytes.len() as u64);
+        assert_eq!(out, tar_bytes);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 3. `open_layer` RPC returns `diff_id: null`, exact `size`, `stream_token: null`, and an fd.
+        let (s1, _s2) = UnixStream::pair().unwrap();
+        let writer = Arc::new(Mutex::new(s1));
+        let (ok, mut fds) = ports
+            .handle_rpc(7, "open_layer", &json!({"layer": eph_digest}), Vec::new(), &writer)
+            .unwrap();
+        assert!(ok["diff_id"].is_null(), "ephemeral open_layer must omit diff_id: {ok}");
+        assert!(ok["stream_token"].is_null(), "{ok}");
+        assert_eq!(ok["size"].as_u64(), Some(tar_bytes.len() as u64));
+        assert_eq!(fds.len(), 1);
+        let mut via_fd = Vec::new();
+        File::from(fds.remove(0)).read_to_end(&mut via_fd).unwrap();
+        assert_eq!(via_fd, tar_bytes);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 4. Truncated guest stream removes its `.tar.part-*` file cleanly.
+        assert!(ports.ensure_ephemeral_tar(&bad_digest).is_err());
+        let entries: Vec<_> = std::fs::read_dir(&eph_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec![format!("{eph_hex}.tar")]);
+
+        // 5. Dropping `Ports` removes the entire build-scoped `eph_dir`.
+        drop(ports);
+        assert!(!eph_dir.exists(), "Ports::drop must delete ephemeral_dir");
+        let remaining: Vec<_> = std::fs::read_dir(state_dir.join("build/ephemeral"))
+            .unwrap()
+            .collect();
+        assert!(remaining.is_empty(), "build/ephemeral must be empty after drop: {remaining:?}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn step_hosts_and_proxy_env_preserve_explicit_overrides() {
+        assert_eq!(
+            step_extra_hosts(false),
+            [
+                "198.19.248.254\thost.docker.internal host.asagiri.internal".to_owned(),
+                "198.19.248.254\tgateway.docker.internal".to_owned(),
+            ]
+        );
+        assert_eq!(
+            step_extra_hosts(true),
+            [
+                "192.168.65.254\thost.docker.internal host.asagiri.internal".to_owned(),
+                "192.168.65.254\tgateway.docker.internal".to_owned(),
+            ]
+        );
+
+        let proxy_env = super::super::proxy::container_env_for(&super::super::proxy::Effective {
+            http: Some("http://127.0.0.1:8888".into()),
+            https: Some("http://localhost:8889".into()),
+            no_proxy: vec!["corp.internal".into()],
+            pac: false,
+        });
+        assert_eq!(proxy_env.len(), 6);
+        assert!(proxy_env.contains(&"HTTP_PROXY=http://host.docker.internal:8888".to_owned()));
+        assert!(proxy_env.contains(&"HTTPS_PROXY=http://host.docker.internal:8889".to_owned()));
+
+        // Empty proxy env ("Pass to containers" disabled) leaves step env untouched.
+        let base = vec!["PATH=/usr/bin:/bin".to_owned()];
+        assert_eq!(step_env_with_proxy(&base, Vec::new()), base);
+
+        // No proxy vars in step env: all 6 container proxy vars are injected.
+        let merged = step_env_with_proxy(&base, proxy_env.clone());
+        assert_eq!(merged.len(), 7);
+        assert!(merged.contains(&"http_proxy=http://host.docker.internal:8888".to_owned()));
+        assert!(merged.contains(&"https_proxy=http://host.docker.internal:8889".to_owned()));
+
+        // Explicit uppercase HTTP_PROXY (Dockerfile ENV or --build-arg) blocks both
+        // HTTP_PROXY and lowercase http_proxy so curl/wget/Go do not prefer http_proxy.
+        let with_upper_http = vec![
+            "PATH=/usr/bin:/bin".to_owned(),
+            "HTTP_PROXY=http://dockerfile:3128".to_owned(),
+        ];
+        let merged_http = step_env_with_proxy(&with_upper_http, proxy_env.clone());
+        assert!(merged_http.contains(&"HTTP_PROXY=http://dockerfile:3128".to_owned()));
+        assert!(!merged_http.iter().any(|e| e.starts_with("http_proxy=")), "{merged_http:?}");
+        assert!(merged_http.contains(&"HTTPS_PROXY=http://host.docker.internal:8889".to_owned()));
+        assert!(merged_http.contains(&"NO_PROXY=corp.internal,localhost,127.0.0.1,.asagiri.local,.asagiri.localhost,host.docker.internal".to_owned()));
+
+        // Explicit lowercase https_proxy and no_proxy block their uppercase counterparts too.
+        let with_lower = vec![
+            "https_proxy=http://arg:8443".to_owned(),
+            "no_proxy=.internal".to_owned(),
+        ];
+        let merged_lower = step_env_with_proxy(&with_lower, proxy_env);
+        assert!(merged_lower.contains(&"https_proxy=http://arg:8443".to_owned()));
+        assert!(!merged_lower.iter().any(|e| e.starts_with("HTTPS_PROXY=")), "{merged_lower:?}");
+        assert!(!merged_lower.iter().any(|e| e.starts_with("NO_PROXY=")), "{merged_lower:?}");
+        assert!(merged_lower.contains(&"HTTP_PROXY=http://host.docker.internal:8888".to_owned()));
+    }
+
+    #[test]
+    fn post_build_drop_evicts_oldest_layer_tars_and_next_build_regenerates_from_blob() {
+        let root = std::env::temp_dir().join(format!("asagiri-ports-evict-{}", super::super::engine::random_hex(8)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::super::engine::boot_without_vm(&root);
+        let body1 = vec![b'1'; 16_384];
+        let body2 = vec![b'2'; 16_384];
+        let d1 = pulled(&engine, "localhost:1/evict1:1", &body1);
+        let d2 = pulled(&engine, "localhost:1/evict2:1", &body2);
+
+        let img1 = engine.store.find("localhost:1/evict1:1").unwrap().unwrap();
+        let img2 = engine.store.find("localhost:1/evict2:1").unwrap().unwrap();
+        let l1_blob = &img1.layers[0];
+        let l2_blob = &img2.layers[0];
+
+        let fetch_via_rpc = |ports: &Ports, layer: &asagiri_image::Layer, diff_id: &Digest| -> Vec<u8> {
+            let (s1, _s2) = UnixStream::pair().unwrap();
+            let writer = Arc::new(Mutex::new(s1));
+            let (ok, mut fds) = ports
+                .handle_rpc(
+                    1,
+                    "fetch_layer",
+                    &json!({
+                        "layer": {
+                            "digest": layer.digest,
+                            "media_type": layer.media_type,
+                            "size": layer.size,
+                            "diff_id": diff_id.as_str(),
+                        }
+                    }),
+                    Vec::new(),
+                    &writer,
+                )
+                .unwrap();
+            assert!(ok["stream_token"].is_null(), "expected cached tar fd: {ok}");
+            assert_eq!(fds.len(), 1);
+            let mut a = tar::Archive::new(File::from(fds.remove(0)));
+            for entry in a.entries().unwrap() {
+                let mut entry = entry.unwrap();
+                if entry.path_bytes().as_ref() == b"etc/f" {
+                    let mut out = Vec::new();
+                    entry.read_to_end(&mut out).unwrap();
+                    return out;
+                }
+            }
+            panic!("missing etc/f in fetched layer");
+        };
+
+        // Build 1 fetches both pulled layers; while Ports lives, both tars remain pinned and intact.
+        let ports1 = Ports::new(engine.clone());
+        assert_eq!(fetch_via_rpc(&ports1, l1_blob, &d1), body1);
+        let sz1 = engine.store.layer_tar_size(&l1_blob.digest);
+        assert!(sz1 > 0);
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(fetch_via_rpc(&ports1, l2_blob, &d2), body2);
+        let sz2 = engine.store.layer_tar_size(&l2_blob.digest);
+        assert_eq!(sz2, sz1);
+        assert_eq!(ports1.unpacked.load(Ordering::Relaxed), 2);
+
+        // Configure cap for only one tar; while ports1 still holds pins, neither tar can be evicted.
+        engine.store.set_layer_tar_cap_bytes(sz2);
+        assert_eq!(engine.store.evict_layer_tars(sz2), (0, 0));
+        assert!(engine.store.layer_tar_path(&l1_blob.digest).unwrap().exists());
+        assert!(engine.store.layer_tar_path(&l2_blob.digest).unwrap().exists());
+
+        // Dropping ports1 releases pins and evicts oldest tar (l1) down to cap while keeping newest (l2).
+        drop(ports1);
+        assert_eq!(engine.store.layer_tar_size(&l1_blob.digest), 0);
+        assert_eq!(engine.store.layer_tar_size(&l2_blob.digest), sz2);
+        assert!(engine.store.has_blob(&l1_blob.digest, l1_blob.size), "canonical compressed blob stays");
+
+        // Build 2 transparently regenerates evicted l1 from blobs/sha256 with exact diff_id verification.
+        std::thread::sleep(Duration::from_millis(25));
+        let ports2 = Ports::new(engine.clone());
+        assert_eq!(fetch_via_rpc(&ports2, l1_blob, &d1), body1);
+        assert_eq!(ports2.unpacked.load(Ordering::Relaxed), 1);
+        assert_eq!(engine.store.layer_tar_size(&l1_blob.digest), sz1);
+        // While l1 is pinned by ports2, unpinned bytes equal sz2 <= cap so l2 stays;
+        // once ports2 drops and releases l1's pin, Ports::drop evicts older l2 and keeps l1.
+        assert_eq!(engine.store.layer_tar_size(&l2_blob.digest), sz2);
+        drop(ports2);
+        assert_eq!(engine.store.layer_tar_size(&l1_blob.digest), sz1);
+        assert_eq!(engine.store.layer_tar_size(&l2_blob.digest), 0);
+
+        // Build 3 with cap = 0: l1 is spared while pinned in ports3, then evicted on Ports::drop.
+        engine.store.set_layer_tar_cap_bytes(0);
+        let ports3 = Ports::new(engine.clone());
+        assert_eq!(fetch_via_rpc(&ports3, l1_blob, &d1), body1);
+        assert_eq!(ports3.unpacked.load(Ordering::Relaxed), 0, "l1 is already warm on disk");
+        assert_eq!(engine.store.evict_layer_tars(0), (0, 0));
+        assert_eq!(engine.store.layer_tar_size(&l1_blob.digest), sz1);
+        drop(ports3);
+        assert_eq!(engine.store.layer_tar_size(&l1_blob.digest), 0);
+        assert!(engine.store.has_blob(&l1_blob.digest, l1_blob.size));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn evicted_layers_resolve_pack_via_engine_and_evict_after_pins_drop() {
+        let root = std::env::temp_dir().join(format!("asagiri-bp-evicted-{}", super::super::engine::random_hex(8)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::super::engine::boot_without_vm(&root);
+        engine.store.use_native_checks();
+
+        let make_tar = |name: &str, body: &[u8]| {
+            let mut b = tar::Builder::new(Vec::new());
+            let mut h = tar::Header::new_ustar();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            b.append_data(&mut h, name, body).unwrap();
+            b.into_inner().unwrap()
+        };
+        let base_tar = make_tar("base.txt", b"from-evicted-base");
+        let base_diff = asagiri_image::store::sha256_digest(&base_tar);
+        let base_gz = {
+            let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            z.write_all(&base_tar).unwrap();
+            z.finish().unwrap()
+        };
+        let put = |bytes: &[u8]| {
+            let mut w = engine.store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let (base_digest, base_gz_size) = put(&base_gz);
+        let base_cfg = json!({
+            "os": "linux",
+            "architecture": asagiri_image::Platform::host_linux().architecture,
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&base_diff]},
+        });
+        let (base_cfg_digest, _) = put(&serde_json::to_vec(&base_cfg).unwrap());
+        let mut base_layer = asagiri_image::Layer::new(
+            base_digest.clone(),
+            base_gz_size,
+            "application/vnd.oci.image.layer.v1.tar+gzip".into(),
+        );
+        base_layer.diff_id = Some(base_diff.clone());
+        base_layer.unpacked_bytes = Some(base_tar.len() as u64);
+        let mut base_img = asagiri_image::archive::from_config("base:evicted".into(), &base_cfg_digest, &base_cfg, vec![base_layer]);
+        base_img.digest = base_cfg_digest.clone();
+        engine.store.put_image(base_img).unwrap();
+        assert!(engine.store.evict_unpacked_blob(&base_digest) >= base_gz_size);
+        assert!(!engine.store.has_blob(&base_digest, base_gz_size));
+
+        let step_tar = make_tar("step.txt", b"committed-step-layer");
+        let step_diff = asagiri_image::store::sha256_digest(&step_tar);
+        let (step_digest, step_size) = put(&step_tar);
+
+        let expected_base_digest = base_digest.clone();
+        let expected_base_diff = base_diff.clone();
+        let expected_step_digest = step_digest.clone();
+        let expected_step_diff = step_diff.clone();
+        let expected_base_tar = base_tar.clone();
+        engine
+            .has_layer_fixture
+            .set(Box::new(move |d, diff| {
+                (d == expected_base_digest && diff == expected_base_diff)
+                    || (d == expected_step_digest && diff == expected_step_diff)
+            }))
+            .ok()
+            .unwrap();
+        let pack_digest = base_digest.clone();
+        engine
+            .pack_layer_fixture
+            .set(Box::new(move |d, out| {
+                assert_eq!(d, pack_digest);
+                out.write_all(&expected_base_tar)?;
+                Ok(expected_base_tar.len() as u64)
+            }))
+            .ok()
+            .unwrap();
+
+        let ports = Ports::new(engine.clone());
+        let found_base = ports
+            .find_layer(&Digest::parse(&base_diff).unwrap())
+            .unwrap()
+            .expect("evicted base layer must resolve");
+        assert_eq!(found_base.0, base_digest);
+
+        // Concurrent `docker rmi` removes the base image while `Ports` holds it:
+        // `Ports` must pin `found_base` in `Engine::retained_layers()` too so
+        // `prune_layers` cannot delete the guest-only evicted layer mid-build.
+        engine.store.remove_image("base:evicted").unwrap();
+        assert!(
+            engine.retained_layers().unwrap().contains(&base_digest),
+            "Ports must hold evicted base layer in Engine::retained_layers after concurrent rmi"
+        );
+
+        let mut streamed = Vec::new();
+        let n = ports.read_layer(&found_base, &mut streamed).unwrap();
+        assert_eq!(n, base_tar.len() as u64);
+        assert_eq!(streamed, base_tar);
+
+        let (s1, _s2) = UnixStream::pair().unwrap();
+        let writer = Arc::new(Mutex::new(s1));
+        let (ok, mut fds) = ports
+            .handle_rpc(9, "open_layer", &json!({"layer": base_digest}), Vec::new(), &writer)
+            .unwrap();
+        assert!(ok["diff_id"].is_null(), "repacked open_layer must omit diff_id: {ok}");
+        let stream_token = ok["stream_token"].as_u64().expect("stream_token");
+        let mut rpc_tar = Vec::new();
+        File::from(fds.remove(0)).read_to_end(&mut rpc_tar).unwrap();
+        ports
+            .handle_rpc(10, "finish_open_layer", &json!({"stream_token": stream_token}), Vec::new(), &writer)
+            .unwrap();
+        assert_eq!(rpc_tar, base_tar);
+
+        // Pin `step_digest` inside `Ports.pins`, record a synchronous durable
+        // guest unpack, then record an image using the evicted base layer and
+        // committed step layer: `record_image` queues eviction on drop, keeps the
+        // pinned blob intact until `Ports` drops, and evicts once `Ports::drop` runs.
+        ports
+            .pins
+            .lock()
+            .unwrap()
+            .push(engine.store.pin(&step_digest));
+        engine.note_durable_unpacked(&step_digest, &step_diff);
+        ports
+            .lock()
+            .insert(
+                step_digest.clone(),
+                Known {
+                    diff_id: Digest::parse(&step_diff).unwrap(),
+                    media_type: TAR.into(),
+                    size: step_size,
+                },
+            );
+        let child_cfg = serde_json::to_vec(&json!({
+            "os": "linux",
+            "architecture": asagiri_image::Platform::host_linux().architecture,
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&base_diff, &step_diff]},
+        }))
+        .unwrap();
+        ports
+            .record_image(ImageRecord {
+                config: child_cfg,
+                layers: vec![found_base, LayerId(step_digest.clone())],
+                names: vec!["child:built".into()],
+            })
+            .unwrap();
+        assert_eq!(engine.store.evict_unpacked_blob(&step_digest), 0);
+        assert!(
+            engine.store.has_blob(&step_digest, step_size),
+            "pinned layer must not be evicted before Ports drops"
+        );
+        drop(ports);
+        assert!(
+            !engine.store.blob_path(&step_digest).unwrap().exists(),
+            "queued layer must be evicted once Ports::drop clears pins"
+        );
+
+        // Blocking #2: an uncommitted `.staging` layer (`staged_layers`) whose
+        // `sync_build_layers` did not commit (`Ok(false)` while VM is asleep)
+        // must NEVER be marked unpacked or evicted on `Ports::drop`, even if
+        // `has_layer_fixture` (simulating `.staging`) returns `true`.
+        let staging_tar = make_tar("staging.txt", b"uncommitted-staging-layer");
+        let staging_diff = asagiri_image::store::sha256_digest(&staging_tar);
+        let engine_staging = super::super::engine::boot_without_vm(&root.join("staging"));
+        let (staging_digest, staging_size) = {
+            let mut w = engine_staging.store.ingest().unwrap();
+            w.write_all(&staging_tar).unwrap();
+            w.finish().unwrap()
+        };
+        let expected_staging_d = staging_digest.clone();
+        let expected_staging_diff = staging_diff.clone();
+        engine_staging
+            .has_layer_fixture
+            .set(Box::new(move |d, diff| d == expected_staging_d && diff == expected_staging_diff))
+            .ok()
+            .unwrap();
+        let staging_ports = Ports::new(engine_staging.clone());
+        staging_ports
+            .staged_layers
+            .lock()
+            .unwrap()
+            .push(staging_digest.clone());
+        staging_ports
+            .lock()
+            .insert(
+                staging_digest.clone(),
+                Known {
+                    diff_id: Digest::parse(&staging_diff).unwrap(),
+                    media_type: TAR.into(),
+                    size: staging_size,
+                },
+            );
+        let staging_cfg = serde_json::to_vec(&json!({
+            "os": "linux",
+            "architecture": asagiri_image::Platform::host_linux().architecture,
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&staging_diff]},
+        }))
+        .unwrap();
+        staging_ports
+            .record_image(ImageRecord {
+                config: staging_cfg,
+                layers: vec![LayerId(staging_digest.clone())],
+                names: vec!["staged:uncommitted".into()],
+            })
+            .unwrap();
+        let stored_uncommitted = engine_staging.store.find("staged:uncommitted").unwrap().unwrap();
+        assert_eq!(stored_uncommitted.layers[0].diff_id, None, "uncommitted .staging layer must not record diff_id");
+        drop(staging_ports);
+        assert!(
+            engine_staging.store.has_blob(&staging_digest, staging_size),
+            "uncommitted .staging host blob must not be evicted when sync_build_layers returns Ok(false)"
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -821,7 +821,7 @@ pub(crate) fn docker_args(rest: &[String]) -> Vec<String> {
 /// `asagiri.exe` on Windows falls back to `docker.exe build`.
 #[cfg(unix)]
 fn fallback_exit_without_docker() -> Option<i32> {
-    if client::docker_cli().is_some() {
+    if client::docker_cli().is_some() || crate::docker::has_any_buildx() {
         return None;
     }
     std::env::var("ASAGIRI_FALLBACK_EXIT").ok().and_then(|v| v.parse::<i32>().ok())
@@ -838,7 +838,7 @@ fn fallback(rest: &[String], reason: &str, consumed: Option<Consumed>, held: &[H
     if let Some(code) = fallback_exit_without_docker() {
         std::process::exit(code);
     }
-    if let Some(missing) = crate::docker::buildkit_missing(needs_buildx(rest).as_deref()) {
+    if let Some(missing) = crate::docker::buildkit_missing_for(needs_buildx(rest).as_deref(), crate::docker::has_builder_arg(rest)) {
         eprintln!("ERROR: asagiri build cannot fall back to BuildKit: {missing}");
         std::process::exit(1);
     }

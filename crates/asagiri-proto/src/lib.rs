@@ -13,7 +13,29 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec::Vec;
+
+/// Formats `err` together with its [`core::error::Error::source`] chain so
+/// wrapper errors (such as `tar::Entry::unpack_in`'s `"failed to unpack \`...\`"`)
+/// preserve the underlying OS error (`"No space left on device (os error 28)"`,
+/// `"Read-only file system (os error 30)"`) without repeating text already
+/// present in the outer message (#1143).
+pub fn fmt_err_chain(err: &(dyn core::error::Error + 'static)) -> String {
+    let mut out = alloc::format!("{err}");
+    let mut cur = err.source();
+    for _ in 0..16 {
+        let Some(src) = cur else { break };
+        let part = alloc::format!("{src}");
+        let trimmed = part.trim();
+        if !trimmed.is_empty() && !out.contains(trimmed) {
+            out.push_str(": ");
+            out.push_str(trimmed);
+        }
+        cur = src.source();
+    }
+    out
+}
 
 /// vsock port the host listens on; the guest dials it once it is ready.
 pub const HOST_PORT: u32 = 1024;
@@ -83,8 +105,11 @@ pub const ROOT_CLEANUP_PENDING: &str = "container root cleanup is pending";
 /// `media_type` from `LayerBegin` (both sides sniff the blob's first bytes)
 /// and adds the verified `diff_id` to `LayerStatus` and `LayerStored`, so the
 /// host verifies unpacked guest layers.
+/// 20 adds `store_id` to `Hello` (after `bundled_criu_present`),
+/// `LayerInventoryQuery` / `LayerInventory` and `copy_op::PACK_LAYER`: an
+/// older agent's `Hello` lacks `store_id`.
 /// Upgrade host and guest together.
-pub const PROTOCOL: u16 = 19;
+pub const PROTOCOL: u16 = 20;
 
 /// Most names a `DnsRename` may carry: a name, its aliases and a hostname.
 pub const MAX_DNS_NAMES: usize = 256;
@@ -247,7 +272,7 @@ impl UnpackMeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Msg<'a> {
     /// Guest → host, sent once on connect.
-    Hello(Hello),
+    Hello(Hello<'a>),
     /// Either direction; the peer answers with `Pong` carrying the same value.
     Ping(u64),
     Pong(u64),
@@ -447,6 +472,12 @@ pub enum Msg<'a> {
     /// to exec its program once secondary networks are attached. Answered by
     /// `Ack` or `Error`.
     StartExec { id: &'a str },
+    /// Host → guest: list all verified `.done` unpacked layers in the guest
+    /// layer store. Answered by `LayerInventory` or `Error`.
+    LayerInventoryQuery,
+    /// Guest → host: one `<hex>\t<diff_id>\t<unpacked_bytes>` line per `.done`
+    /// layer in `<paths.layers>` (omitting `.staging` leftovers).
+    LayerInventory(StrList<'a>),
     /// Success, for requests with nothing else to say.
     Ack,
 }
@@ -547,6 +578,12 @@ pub mod copy_op {
     /// without reading file bodies or generating a tar stream.
     /// Answers `CopyDone`, `folder_times` chunks, empty chunk, `CopyDone`.
     pub const STEP_ADOPT_EPHEMERAL: u8 = 14;
+    /// Packs an already-unpacked verified guest layer (`layers/<hex>`) back
+    /// into an OCI layer tar stream over `COPY_PORT` (`id` = layer digest or
+    /// 64-hex): validates `<hex>.done` exists, chroots into `layers/<hex>`,
+    /// answers `CopyDone`, streams deterministic OCI tar chunks + `0u32`, then
+    /// `CopyDone` (or `Error`).
+    pub const PACK_LAYER: u8 = 15;
 }
 
 pub mod copy_flags {
@@ -707,7 +744,7 @@ pub struct Stats {
 
 /// What the guest knows about its own boot, in nanoseconds of CLOCK_BOOTTIME.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Hello {
+pub struct Hello<'a> {
     pub protocol: u16,
     /// When PID 1 started running.
     pub init_start_ns: u64,
@@ -718,6 +755,9 @@ pub struct Hello {
     pub mem_available_kib: u64,
     /// The agent can see the packaged CRIU binary after switching roots.
     pub bundled_criu_present: bool,
+    /// Persistent 32-hex store identifier from `<DATA>/.store-id`. On the
+    /// wire after `bundled_criu_present`, from protocol 20.
+    pub store_id: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1099,7 +1139,7 @@ impl<'a> StrList<'a> {
     }
 }
 
-mod kind {
+pub mod kind {
     pub const HELLO: u16 = 1;
     pub const PING: u16 = 2;
     pub const PONG: u16 = 3;
@@ -1175,6 +1215,9 @@ mod kind {
     pub const TRIM_DISK: u16 = 91;
     pub const DISK_TRIMMED: u16 = 92;
     pub const START_EXEC: u16 = 93;
+    // Kiri numbers these two 90 and 91, which Asagiri already uses.
+    pub const LAYER_INVENTORY_QUERY: u16 = 94;
+    pub const LAYER_INVENTORY: u16 = 95;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1313,17 +1356,45 @@ fn encode_raw_reply(out: &mut Vec<u8>, kind: u16, count: u32, raw: &[u8]) {
     });
 }
 
-/// Whether `frame` is of a kind the guest answers with no reply
-/// (`CancelStart`, `SetEgressRoutes`): one that doesn't decode is then
-/// dropped, not answered with an `Error` the host would read as the next
-/// request's reply. `DnsRename` is not one: Asagiri's agent answers it with `Ack`.
+/// Whether `frame` is of a kind the host sends without waiting for a reply:
+/// one that doesn't decode is then dropped, not answered with an `Error` the
+/// host would read as the next request's reply.
+///
+/// Every kind the host writes with `send` (and never reads an answer for)
+/// belongs here, not only the ones added after a protocol bump: a frame
+/// truncated in flight of any of them would otherwise answer the *next*
+/// request. `DnsRename` is not one: Asagiri's agent answers it with `Ack`.
 pub fn takes_no_reply(frame: &[u8]) -> bool {
-    frame.len() >= HEADER && matches!(u16::from_le_bytes([frame[4], frame[5]]), kind::CANCEL_START | kind::SET_EGRESS_ROUTES)
+    frame.len() >= HEADER
+        && matches!(
+            u16::from_le_bytes([frame[4], frame[5]]),
+            kind::SHUTDOWN
+                | kind::KILL
+                | kind::REMOVE
+                | kind::SET_TIME
+                | kind::INPUT
+                | kind::CLOSE_STDIN
+                | kind::RESIZE
+                | kind::RETAIN
+                | kind::REMOVE_VOLUME
+                | kind::UNPUBLISH
+                | kind::REMOVE_BRIDGE
+                | kind::RETAIN_LAYERS
+                | kind::USAGE_QUERY
+                | kind::FS_EVENTS
+                | kind::CANCEL_START
+                | kind::SET_EGRESS_ROUTES
+        )
 }
 
 /// Encodes a `Usage` reply from the sender's lines.
 pub fn encode_usage<S: AsRef<str>>(out: &mut Vec<u8>, lines: &[S]) {
     encode_reply_lines(out, kind::USAGE, lines);
+}
+
+/// Encodes a `LayerInventory` reply from the sender's `<hex>\t<diff_id>\t<unpacked_bytes>` lines.
+pub fn encode_layer_inventory<S: AsRef<str>>(out: &mut Vec<u8>, lines: &[S]) {
+    encode_reply_lines(out, kind::LAYER_INVENTORY, lines);
 }
 
 /// Encodes a `Top` reply from the sender's lines.
@@ -1450,6 +1521,7 @@ impl Msg<'_> {
                     put_u64(o, v);
                 }
                 o.push(u8::from(h.bundled_criu_present));
+                put_str(o, h.store_id);
             }),
             Msg::Ping(v) => frame(out, kind::PING, |o| put_u64(o, v)),
             Msg::Pong(v) => frame(out, kind::PONG, |o| put_u64(o, v)),
@@ -1643,6 +1715,8 @@ impl Msg<'_> {
                 put_u64(o, capacity);
             }),
             Msg::StartExec { id } => frame(out, kind::START_EXEC, |o| put_str(o, id)),
+            Msg::LayerInventoryQuery => frame(out, kind::LAYER_INVENTORY_QUERY, |_| {}),
+            Msg::LayerInventory(lines) => encode_raw_reply(out, kind::LAYER_INVENTORY, lines.count, lines.raw),
             Msg::Listening(lines) => encode_raw_reply(out, kind::LISTENING, lines.count, lines.raw),
             Msg::NetAttach { id, ifname, net } => frame(out, kind::NET_ATTACH, |o| {
                 put_str(o, id);
@@ -1811,14 +1885,19 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
     let kind = u16::from_le_bytes([frame[4], frame[5]]);
     let mut r = Reader { buf: &frame[HEADER..], pos: 0 };
     Ok(match kind {
-        kind::HELLO => Msg::Hello(Hello {
-            protocol: r.u16()?,
-            init_start_ns: r.u64()?,
-            ready_ns: r.u64()?,
-            mem_total_kib: r.u64()?,
-            mem_available_kib: r.u64()?,
-            bundled_criu_present: r.remaining() > 0 && r.u8()? != 0,
-        }),
+        kind::HELLO => {
+            let protocol = r.u16()?;
+            let init_start_ns = r.u64()?;
+            let ready_ns = r.u64()?;
+            let mem_total_kib = r.u64()?;
+            let mem_available_kib = r.u64()?;
+            let bundled_criu_present = r.remaining() > 0 && r.u8()? != 0;
+            // Asagiri 20 added `store_id` after the CRIU byte. An older agent
+            // sends none, so its Hello still decodes and `check_protocol`
+            // refuses it by version rather than as truncated.
+            let store_id = if protocol >= 20 { r.str()? } else { "" };
+            Msg::Hello(Hello { protocol, init_start_ns, ready_ns, mem_total_kib, mem_available_kib, bundled_criu_present, store_id })
+        }
         kind::PING => Msg::Ping(r.u64()?),
         kind::PONG => Msg::Pong(r.u64()?),
         kind::SHUTDOWN => Msg::Shutdown,
@@ -1975,6 +2054,8 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
         kind::TRIM_DISK => Msg::TrimDisk,
         kind::DISK_TRIMMED => Msg::DiskTrimmed { trimmed: r.u64()?, in_use: r.u64()?, capacity: r.u64()? },
         kind::START_EXEC => Msg::StartExec { id: r.str()? },
+        kind::LAYER_INVENTORY_QUERY => Msg::LayerInventoryQuery,
+        kind::LAYER_INVENTORY => Msg::LayerInventory(r.list()?),
         kind::NET_ATTACH => Msg::NetAttach {
             id: r.str()?,
             ifname: r.str()?,
@@ -2081,15 +2162,16 @@ mod tests {
     #[test]
     fn hello_without_runtime_flag_decodes_as_absent() {
         let mut wire = Vec::new();
+        // Protocol 19: from 20 on, `store_id` follows the CRIU byte.
         frame(&mut wire, kind::HELLO, |body| {
-            body.extend_from_slice(&PROTOCOL.to_le_bytes());
+            body.extend_from_slice(&19u16.to_le_bytes());
             for value in [11, 22, 33, 44] {
                 put_u64(body, value);
             }
         });
         assert_eq!(decode(&wire).unwrap(), Msg::Hello(Hello {
-            protocol: PROTOCOL, init_start_ns: 11, ready_ns: 22,
-            mem_total_kib: 33, mem_available_kib: 44, bundled_criu_present: false,
+            protocol: 19, init_start_ns: 11, ready_ns: 22,
+            mem_total_kib: 33, mem_available_kib: 44, bundled_criu_present: false, store_id: "",
         }));
     }
 
@@ -2118,7 +2200,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        round(Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4, bundled_criu_present: true }));
+        round(Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4, bundled_criu_present: true, store_id: "0123456789abcdef0123456789abcdef" }));
         round(Msg::Ping(7));
         round(Msg::Pong(7));
         round(Msg::Shutdown);
@@ -2269,7 +2351,7 @@ mod tests {
         const { assert!(PROTOCOL >= 19) };
         for old in [0, 6, 7, 18, PROTOCOL + 1] {
             let mut buf = Vec::new();
-            Msg::Hello(Hello { protocol: old, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4, bundled_criu_present: false }).encode(&mut buf);
+            Msg::Hello(Hello { protocol: old, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4, bundled_criu_present: false, store_id: "0123456789abcdef0123456789abcdef" }).encode(&mut buf);
             let Msg::Hello(h) = decode(&buf).unwrap() else { panic!() };
             let e = check_protocol(h.protocol).unwrap_err().to_string();
             assert!(e.contains(&format!("protocol {old}")) && e.contains(&format!("speaks {PROTOCOL}")), "{e}");
@@ -2292,9 +2374,72 @@ mod tests {
         // that speaks 16, which never answers `starting`).
         const { assert!(PROTOCOL >= 17) };
         let mut buf = Vec::new();
-        Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4, bundled_criu_present: false }).encode(&mut buf);
+        Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4, bundled_criu_present: false, store_id: "" }).encode(&mut buf);
         let Msg::Hello(h) = decode(&buf).unwrap() else { panic!() };
         assert_eq!(h.protocol, PROTOCOL);
+    }
+
+    #[test]
+    fn hello_store_id_layer_inventory_and_pack_layer_protocol_20() {
+        const { assert!(PROTOCOL >= 20) };
+        assert_eq!(copy_op::PACK_LAYER, 15);
+
+        let store_id = "deadbeef0123456789abcdef00112233";
+        round(Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns: 10, ready_ns: 20, mem_total_kib: 30, mem_available_kib: 40, bundled_criu_present: true, store_id }));
+        round(Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns: 10, ready_ns: 20, mem_total_kib: 30, mem_available_kib: 40, bundled_criu_present: false, store_id }));
+
+        // A protocol-19 Hello (CRIU byte, no store_id) decodes cleanly so
+        // check_protocol rejects it with ProtocolMismatch instead of Truncated.
+        let mut legacy = Vec::new();
+        frame(&mut legacy, kind::HELLO, |o| {
+            o.extend_from_slice(&19u16.to_le_bytes());
+            for v in [10u64, 20, 30, 40] {
+                put_u64(o, v);
+            }
+            o.push(1);
+        });
+        let Msg::Hello(h19) = decode(&legacy).unwrap() else { panic!() };
+        assert_eq!((h19.protocol, h19.bundled_criu_present, h19.store_id), (19, true, ""));
+        assert!(check_protocol(h19.protocol).is_err());
+
+        // A protocol-20 Hello truncated before store_id fails decoding, with
+        // or without the CRIU byte.
+        for criu in [None, Some(0u8)] {
+            let mut trunc = Vec::new();
+            frame(&mut trunc, kind::HELLO, |o| {
+                o.extend_from_slice(&PROTOCOL.to_le_bytes());
+                for v in [10u64, 20, 30, 40] {
+                    put_u64(o, v);
+                }
+                o.extend(criu);
+            });
+            assert_eq!(decode(&trunc), Err(DecodeError::Truncated));
+        }
+
+        // LayerInventoryQuery and LayerInventory round-trip.
+        round(Msg::LayerInventoryQuery);
+        let mut inv = Vec::new();
+        let entries = [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\t4096",
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\t\t8192",
+        ];
+        encode_layer_inventory(&mut inv, &entries);
+        let Msg::LayerInventory(list) = decode(&inv).unwrap() else { panic!() };
+        assert_eq!(list.iter().collect::<Vec<_>>(), entries);
+        let mut again = Vec::new();
+        Msg::LayerInventory(list).encode(&mut again);
+        assert_eq!(inv, again);
+        // An inventory too large for one frame is an explicit error, not a
+        // silently shortened list.
+        let mut big = Vec::new();
+        encode_layer_inventory(&mut big, &alloc::vec!["x".repeat(160); 9000]);
+        assert_eq!(decode(&big).unwrap(), Msg::Error(OVERSIZED_REPLY));
+
+        // copy_op::PACK_LAYER Copy frame round-trip.
+        let mut copy_buf = Vec::new();
+        encode_copy::<&str>(&mut copy_buf, copy_op::PACK_LAYER, "sha256:0123", "", 0, &[], "", &[]);
+        let Msg::Copy(spec) = decode(&copy_buf).unwrap() else { panic!() };
+        assert_eq!((spec.op, spec.id, spec.path, spec.flags), (copy_op::PACK_LAYER, "sha256:0123", "", 0));
     }
 
     #[test]
@@ -2392,6 +2537,113 @@ mod tests {
         let Msg::SetEgressRoutes(routes) = decode(&buf).unwrap() else { panic!() };
         assert!(routes.len() > 1000 && routes.len() < many.len());
         assert!(routes.iter().zip(&many).all(|(a, b)| a == b));
+    }
+
+    /// Every kind the host writes without waiting for a reply is dropped when
+    /// it doesn't decode, not answered: an answer would be read as the next
+    /// request's reply. A kind that does get a reply still does.
+    #[test]
+    fn every_fire_and_forget_frame_is_known_to_take_no_reply() {
+        let one_way = [
+            kind::SHUTDOWN,
+            kind::KILL,
+            kind::REMOVE,
+            kind::SET_TIME,
+            kind::INPUT,
+            kind::CLOSE_STDIN,
+            kind::RESIZE,
+            kind::RETAIN,
+            kind::REMOVE_VOLUME,
+            kind::UNPUBLISH,
+            kind::REMOVE_BRIDGE,
+            kind::RETAIN_LAYERS,
+            kind::USAGE_QUERY,
+            kind::FS_EVENTS,
+            kind::CANCEL_START,
+            kind::SET_EGRESS_ROUTES,
+        ];
+        let request_reply = [
+            kind::PING,
+            kind::STATS_REQUEST,
+            kind::LAYER_QUERY,
+            kind::LAYER_BEGIN,
+            kind::RUN,
+            kind::EXEC,
+            kind::FS_STAT_REQUEST,
+            kind::FS_LIST_REQUEST,
+            kind::FS_READ,
+            kind::COPY,
+            kind::UPDATE,
+            kind::FREEZE,
+            kind::STATS_QUERY,
+            kind::TOP_QUERY,
+            kind::NET_ATTACH,
+            kind::NET_DETACH,
+            kind::PUBLISH,
+            kind::LISTEN_QUERY,
+            kind::ROUTE,
+            kind::UPLINK_QUERY,
+            kind::USB_NODES_QUERY,
+            kind::AWAIT_START,
+            kind::FS_READ_LINK,
+            kind::SET_UPLINK,
+            // Asagiri's agent answers a rename with `Ack`, which the host waits for.
+            kind::DNS_RENAME,
+            kind::DISK_USAGE_QUERY,
+            kind::TRIM_DISK,
+            kind::START_EXEC,
+            kind::LAYER_INVENTORY_QUERY,
+        ];
+        let guest_to_host = [
+            kind::HELLO,
+            kind::PONG,
+            kind::ERROR,
+            kind::STATS,
+            kind::LAYER_STATUS,
+            kind::LAYER_STORED,
+            kind::STARTED,
+            kind::OUTPUT,
+            kind::EXITED,
+            kind::FS_STAT,
+            kind::FS_LIST,
+            kind::FS_DATA,
+            kind::MEMORY_PRESSURE,
+            kind::COPY_STAT,
+            kind::COPY_DONE,
+            kind::CONTAINER_STATS,
+            kind::TOP,
+            kind::ACK,
+            kind::INPUT_CONSUMED,
+            kind::LISTENING,
+            kind::UPLINK,
+            kind::USAGE,
+            kind::USB_NODES,
+            kind::DISK_USAGE,
+            kind::DISK_TRIMMED,
+            kind::LAYER_INVENTORY,
+            kind::CLEANUP_PENDING,
+            kind::CLEANUP_DONE,
+            kind::START_REJECTED,
+            kind::USAGE_TOO_LARGE,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for k in one_way {
+            assert!(seen.insert(k), "duplicate kind {k}");
+            let mut cut = vec![0u8; HEADER];
+            cut[0..4].copy_from_slice(&((HEADER - 4) as u32).to_le_bytes());
+            cut[4..6].copy_from_slice(&k.to_le_bytes());
+            assert!(takes_no_reply(&cut), "kind {k} must take no reply");
+        }
+        for k in request_reply.into_iter().chain(guest_to_host) {
+            assert!(seen.insert(k), "duplicate kind {k}");
+            let mut cut = vec![0u8; HEADER];
+            cut[0..4].copy_from_slice(&((HEADER - 4) as u32).to_le_bytes());
+            cut[4..6].copy_from_slice(&k.to_le_bytes());
+            assert!(!takes_no_reply(&cut), "kind {k} gets a reply");
+        }
+        assert_eq!(seen.len(), 75, "every defined protocol kind must be classified");
+        assert!(!takes_no_reply(&[]), "a frame shorter than its header has no kind");
+        assert!(!takes_no_reply(&[0u8; HEADER - 1]), "a partial header has no kind");
     }
 
     #[test]
@@ -2576,5 +2828,64 @@ mod tests {
                 assert!(got.len() <= MAX_BODY && got.len() >= MAX_BODY - 3);
             }
         }
+    }
+
+    #[test]
+    fn fmt_err_chain_preserves_nested_os_errors_without_duplicates() {
+        #[derive(Debug)]
+        struct Wrapped {
+            outer: &'static str,
+            inner: std::io::Error,
+        }
+        impl core::fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str(self.outer)
+            }
+        }
+        impl core::error::Error for Wrapped {
+            fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+                Some(&self.inner)
+            }
+        }
+
+        // Plain OS error has no `.source()` and stays verbatim.
+        let plain = std::io::Error::from_raw_os_error(28);
+        let plain_str = plain.to_string();
+        assert_eq!(fmt_err_chain(&plain), plain_str);
+
+        // `tar::Entry::unpack_in` pattern: `io::Error::new(kind, Wrapped { outer, inner: os_err })`.
+        for errno in [28, 30, 13] {
+            let os_err = std::io::Error::from_raw_os_error(errno);
+            let want_os = os_err.to_string();
+            let tar_like = std::io::Error::new(
+                os_err.kind(),
+                Wrapped {
+                    outer: "failed to unpack `/var/lib/asagiri/layers/.tmp-abc/usr/local/lib/foo.js`",
+                    inner: os_err,
+                },
+            );
+            let got = fmt_err_chain(&tar_like);
+            assert_eq!(
+                got,
+                format!("failed to unpack `/var/lib/asagiri/layers/.tmp-abc/usr/local/lib/foo.js`: {want_os}"),
+                "errno {errno}"
+            );
+        }
+
+        // Outer message that already includes the inner text does not repeat it, while still walking deeper sources.
+        let root_os = std::io::Error::from_raw_os_error(28);
+        let want_root = root_os.to_string();
+        let mid = std::io::Error::new(
+            root_os.kind(),
+            Wrapped { outer: "failed to unpack `/tmp/layer/a`", inner: root_os },
+        );
+        let dup_outer = Wrapped {
+            outer: "context: failed to unpack `/tmp/layer/a`",
+            inner: mid,
+        };
+        assert_eq!(
+            fmt_err_chain(&dup_outer),
+            format!("context: failed to unpack `/tmp/layer/a`: {want_root}")
+        );
     }
 }

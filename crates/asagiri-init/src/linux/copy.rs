@@ -4,15 +4,17 @@
 //! private namespace containing the agent's shared root), so links resolve
 //! inside the container and nothing outside it is reachable.
 
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use asagiri_proto::layertar::{self, Entry, Kind};
 use asagiri_proto::{COPY_PORT, CopySpec, FsEntry, Msg, StrList, copy_flags, copy_op};
 
 use super::container::{self, Paths};
@@ -116,16 +118,26 @@ fn clean_mount_target(target: &str) -> String {
 fn parse_mount_access(list: StrList<'_>) -> io::Result<Vec<MountAccess>> {
     let mut out = Vec::with_capacity(list.len());
     for m in list.iter() {
+        let bad = || io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount {m:?}"));
         let f: Vec<&str> = m.split('\t').collect();
-        if f.len() != 3 && f.len() != 7 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount {m:?}")));
+        if !matches!(f.len(), 3 | 4 | 7 | 8) {
+            return Err(bad());
         }
-        let (given_target, words) = (f[1], f[2]);
+        let (src, given_target, words) = (f[0], f[1], f[2]);
         if !given_target.starts_with('/') || given_target.split('/').any(|c| c == "..") {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount target {given_target}")));
         }
         let flags: Vec<&str> = words.split(',').filter(|w| !w.is_empty()).collect();
         let tmpfs = flags.contains(&"tmpfs");
+        if matches!(f.len(), 4 | 8) {
+            let Some(sub) = f[f.len() - 1].strip_prefix("subpath=") else {
+                return Err(bad());
+            };
+            container::validate_subpath(sub)?;
+            if tmpfs || !src.starts_with("/var/lib/asagiri/volumes/") || src.split('/').any(|c| c == "..") {
+                return Err(bad());
+            }
+        }
         let ro = if tmpfs { container::tmpfs_flags(&flags) & libc::MS_RDONLY != 0 } else { flags.contains(&"ro") };
         out.push(MountAccess { target: PathBuf::from(clean_mount_target(given_target)), ro, tmpfs });
     }
@@ -978,8 +990,8 @@ fn layer_job(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::Res
 }
 
 /// The operations on the layer store itself, which take no container root
-/// from the agent (Forge build steps, layer unpacks and deltas; the ids
-/// `-`, `layer:<hex>` and `rename:...` name no container). None for every
+/// from the agent (Forge build steps, layer unpacks, packs and deltas; the
+/// ids `-`, `layer:<hex>`, `rename:...` and layer digests name no container). None for every
 /// other operation. The broker runs these before it asks for a root.
 fn store_job(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> Option<io::Result<()>> {
     Some(match spec.op {
@@ -990,6 +1002,7 @@ fn store_job(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> Option<
         copy_op::LAYER_DELTA => layer_delta(conn, spec, paths),
         copy_op::LAYER_UNPACK => layer_unpack(conn, spec, paths),
         copy_op::LAYER_XATTRS => layer_xattrs(conn, spec, paths),
+        copy_op::PACK_LAYER => pack_layer_job(conn, spec, paths),
         _ => return None,
     })
 }
@@ -1026,6 +1039,9 @@ fn upper_job(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths, in_use: bo
 fn import_upper(mut reader: impl Read, base: &Path) -> io::Result<()> {
     let upper = base.join("upper");
     let staging = base.join("upper.import");
+    if let Some(containers_dir) = base.parent() {
+        super::rmtree::drain_trash_for_space(containers_dir, super::rmtree::LOW_SPACE_TRASH_THRESHOLD, false);
+    }
     fs::create_dir_all(base)?;
     match super::rmtree::remove_tree(&staging) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -1185,7 +1201,7 @@ fn step_layer(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::Re
         }
         Err(e) => {
             conn.write_all(&0u32.to_le_bytes())?;
-            reply_error(conn, &e.to_string())
+            reply_error(conn, &asagiri_proto::fmt_err_chain(&e))
         }
     }
 }
@@ -1271,7 +1287,7 @@ fn step_adopt_ephemeral(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths)
             conn.write_all(&0u32.to_le_bytes())?;
             done(conn)
         }
-        Err(e) => reply_error(conn, &e.to_string()),
+        Err(e) => reply_error(conn, &asagiri_proto::fmt_err_chain(&e)),
     }
 }
 
@@ -1289,7 +1305,7 @@ fn sync_layers(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::R
             }
             res
         }
-        Err(e) => reply_error(conn, &e.to_string()),
+        Err(e) => reply_error(conn, &asagiri_proto::fmt_err_chain(&e)),
     }
 }
 
@@ -1352,7 +1368,7 @@ fn layer_unpack(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::
         io::copy(&mut chunks, &mut io::sink())?;
         let diff_id = match diff_id {
             Ok(d) => d,
-            Err(e) => return reply_error(conn, &e.to_string()),
+            Err(e) => return reply_error(conn, &asagiri_proto::fmt_err_chain(&e)),
         };
         done(conn)?;
         conn.write_all(format!("{diff_id}\n").as_bytes())?;
@@ -1363,6 +1379,7 @@ fn layer_unpack(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::
         }
         return reply_error(conn, "dropped: the layer's diff_id is not the image's");
     }
+    super::rmtree::drain_trash_for_space(&paths.layers, super::rmtree::LOW_SPACE_TRASH_THRESHOLD, false);
     let unpacked = super::layers::unpack_streamed(&mut chunks, digest, media_type, &paths.layers);
     // Whatever happened, the rest of the blob is read, so the answer lines
     // up; a host that went away leaves nothing behind.
@@ -1374,7 +1391,7 @@ fn layer_unpack(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::
     }
     let (diff_id, folder) = match unpacked {
         Ok((d, f, _)) => (d, f),
-        Err(e) => return reply_error(conn, &e.to_string()),
+        Err(e) => return reply_error(conn, &asagiri_proto::fmt_err_chain(&e)),
     };
     done(conn)?;
     conn.write_all(format!("{diff_id}\n").as_bytes())?;
@@ -1389,7 +1406,10 @@ fn layer_unpack(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::
         Ok(()) => done(conn),
         Err(e) => {
             let _ = super::rmtree::remove_all(&folder);
-            reply_error(conn, &e.to_string())
+            if super::rmtree::is_enospc(&e) {
+                super::rmtree::drain_trash_for_space(&paths.layers, 0, true);
+            }
+            reply_error(conn, &asagiri_proto::fmt_err_chain(&e))
         }
     }
 }
@@ -1406,8 +1426,253 @@ fn layer_delta(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::R
     let made = super::layers::receive_delta_opts(&mut chunks, base, new, &removed, &paths.layers, sync);
     match made {
         Ok(_) => done(conn),
-        Err(e) => reply_error(conn, &e.to_string()),
+        Err(e) => reply_error(conn, &asagiri_proto::fmt_err_chain(&e)),
     }
+}
+
+/// `copy_op::PACK_LAYER`: validates `spec.id` and its `.done` marker, chroots
+/// into `<paths.layers>/<hex>/`, and streams a deterministic OCI tar over
+/// `COPY_PORT` (`CopyDone` -> `CHUNKED` stream -> `0u32` -> `CopyDone`).
+fn pack_layer_job(conn: &mut fs::File, spec: &CopySpec<'_>, paths: &Paths) -> io::Result<()> {
+    let hex = super::layers::hex(spec.id)?;
+    let done_mark = paths.layers.join(format!("{hex}.done"));
+    if !fs::symlink_metadata(&done_mark).is_ok_and(|m| m.file_type().is_file()) {
+        return reply_error(conn, &format!("layer {hex} is not unpacked"));
+    }
+    let layer_dir = paths.layers.join(hex);
+    if !fs::symlink_metadata(&layer_dir).is_ok_and(|m| m.file_type().is_dir()) {
+        return reply_error(conn, &format!("layer {hex} is missing"));
+    }
+    let c = sys::cstr(&layer_dir)?;
+    // SAFETY: `c` is a valid NUL-terminated path to the verified layer directory.
+    unsafe {
+        sys::check(libc::chroot(c.as_ptr()) as _, "chroot")?;
+        sys::check(libc::chdir(c"/".as_ptr()) as _, "chdir")?;
+    }
+    done(conn)?;
+    let stream_res = {
+        let mut out = BufWriter::with_capacity(256 * 1024, ChunkWriter(&mut *conn));
+        pack_layer_dir(Path::new("/"), &mut out).and_then(|()| out.flush())
+    };
+    conn.write_all(&0u32.to_le_bytes())?;
+    match stream_res {
+        Ok(()) => done(conn),
+        Err(e) => reply_error(conn, &asagiri_proto::fmt_err_chain(&e)),
+    }
+}
+
+/// Streams the directory tree under `root` as a deterministic OCI layer tar:
+/// depth-first sorted lexicographically, translating overlayfs `0:0` char
+/// whiteouts and `trusted.overlay.opaque` directories, deduplicating hard links,
+/// preserving nanosecond `mtime`, and keeping `security.*` / `user.*` xattrs
+/// while stripping `trusted.*`.
+fn pack_layer_dir(root: &Path, mut out: impl Write) -> io::Result<()> {
+    let mut head = Vec::with_capacity(layertar::BLOCK * 4);
+    let mut links: HashMap<(u64, u64), Vec<u8>> = HashMap::new();
+    let mut stack: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    if is_opaque(root) {
+        head.clear();
+        layertar::header(&mut head, &Entry::whiteout(b".wh..wh..opq"));
+        out.write_all(&head)?;
+    }
+    push_sorted_children(root, b"", &mut stack)?;
+
+    while let Some((path, rel)) = stack.pop() {
+        let meta = fs::symlink_metadata(&path)?;
+        let ft = meta.file_type();
+        if ft.is_socket() {
+            continue;
+        }
+        if is_whiteout(&meta) {
+            let wh_name = whiteout_rel(&rel);
+            head.clear();
+            layertar::header(&mut head, &Entry::whiteout(&wh_name));
+            out.write_all(&head)?;
+            continue;
+        }
+
+        let mut kind = if ft.is_dir() {
+            Kind::Dir
+        } else if ft.is_symlink() {
+            Kind::Symlink
+        } else if ft.is_char_device() {
+            Kind::Char
+        } else if ft.is_block_device() {
+            Kind::Block
+        } else if ft.is_fifo() {
+            Kind::Fifo
+        } else {
+            Kind::File
+        };
+        let mut link = if kind == Kind::Symlink {
+            fs::read_link(&path)?.into_os_string().into_vec()
+        } else {
+            Vec::new()
+        };
+        let name = if kind == Kind::Dir { [rel.as_slice(), b"/"].concat() } else { rel.clone() };
+        let mut size = if kind == Kind::File { meta.len() } else { 0 };
+        if kind != Kind::Dir && meta.nlink() > 1 {
+            match links.get(&(meta.dev(), meta.ino())) {
+                Some(first) => {
+                    kind = Kind::HardLink;
+                    link = first.clone();
+                    size = 0;
+                }
+                None => {
+                    links.insert((meta.dev(), meta.ino()), name.clone());
+                }
+            }
+        }
+
+        let xattrs = collect_layer_xattrs(&path)?;
+        let pax_mtime = format_pax_mtime(meta.mtime(), meta.mtime_nsec());
+        let mut records: Vec<(&str, &[u8])> = Vec::with_capacity(xattrs.len() + usize::from(pax_mtime.is_some()));
+        if let Some(ref mt) = pax_mtime {
+            records.push(("mtime", mt.as_bytes()));
+        }
+        for (k, v) in &xattrs {
+            records.push((k.as_str(), v.as_slice()));
+        }
+        let (devmajor, devminor) = if matches!(kind, Kind::Char | Kind::Block) {
+            let rdev = meta.rdev();
+            (libc::major(rdev), libc::minor(rdev))
+        } else {
+            (0, 0)
+        };
+        let e = Entry {
+            name: &name,
+            kind,
+            link: &link,
+            mode: meta.mode() & 0o7777,
+            uid: u64::from(meta.uid()),
+            gid: u64::from(meta.gid()),
+            size,
+            mtime: meta.mtime(),
+            devmajor,
+            devminor,
+            records: &records,
+        };
+        head.clear();
+        layertar::header(&mut head, &e);
+        out.write_all(&head)?;
+
+        if kind == Kind::File && size > 0 {
+            let mut f = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+                .open(&path)?;
+            let copied = io::copy(&mut (&mut f).take(size), &mut out)?;
+            if copied != size {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("/{} shrank while packing layer", String::from_utf8_lossy(&rel)),
+                ));
+            }
+            out.write_all(&[0u8; layertar::BLOCK][..layertar::padding(size)])?;
+        } else if kind == Kind::Dir {
+            if is_opaque(&path) {
+                let opq = [rel.as_slice(), b"/.wh..wh..opq"].concat();
+                head.clear();
+                layertar::header(&mut head, &Entry::whiteout(&opq));
+                out.write_all(&head)?;
+            }
+            push_sorted_children(&path, &rel, &mut stack)?;
+        }
+    }
+
+    out.write_all(&layertar::END)?;
+    Ok(())
+}
+
+fn push_sorted_children(dir: &Path, rel: &[u8], stack: &mut Vec<(PathBuf, Vec<u8>)>) -> io::Result<()> {
+    let mut children: Vec<(Vec<u8>, PathBuf)> = fs::read_dir(dir)?
+        .map(|res| {
+            let entry = res?;
+            let name = entry.file_name().into_vec();
+            Ok((name, entry.path()))
+        })
+        .collect::<io::Result<_>>()?;
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in children.into_iter().rev() {
+        let child_rel = if rel.is_empty() { name } else { [rel, b"/", &name].concat() };
+        stack.push((path, child_rel));
+    }
+    Ok(())
+}
+
+fn whiteout_rel(rel: &[u8]) -> Vec<u8> {
+    match rel.iter().rposition(|b| *b == b'/') {
+        Some(i) => [&rel[..=i], b".wh.", &rel[i + 1..]].concat(),
+        None => [b".wh.", rel].concat(),
+    }
+}
+
+fn format_pax_mtime(sec: i64, nsec: i64) -> Option<String> {
+    let nsec = nsec.clamp(0, 999_999_999);
+    if nsec == 0 {
+        return None;
+    }
+    let total = i128::from(sec) * 1_000_000_000 + i128::from(nsec);
+    let neg = total < 0;
+    let abs = total.unsigned_abs();
+    let whole = abs / 1_000_000_000;
+    let frac = (abs % 1_000_000_000) as u32;
+    let frac_full = format!("{frac:09}");
+    let frac_trimmed = frac_full.trim_end_matches('0');
+    if neg {
+        Some(format!("-{whole}.{frac_trimmed}"))
+    } else {
+        Some(format!("{whole}.{frac_trimmed}"))
+    }
+}
+
+fn collect_layer_xattrs(path: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let c = sys::cstr(path)?;
+    let mut names = vec![0u8; 4096];
+    let n = loop {
+        // SAFETY: valid NUL-terminated path; fills at most `names.len()` bytes.
+        let n = unsafe { libc::llistxattr(c.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
+        if n >= 0 {
+            break n as usize;
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::ENOTSUP | libc::ENODATA) => return Ok(Vec::new()),
+            Some(libc::ERANGE) if names.len() < 1 << 20 => names.resize(names.len() * 4, 0),
+            _ => return Err(e),
+        }
+    };
+    let mut out = Vec::new();
+    for name in names[..n].split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        if !super::layers::xattr_from_input(name) {
+            continue;
+        }
+        let Ok(name_str) = std::str::from_utf8(name) else {
+            continue;
+        };
+        let Ok(cname) = std::ffi::CString::new(name) else {
+            continue;
+        };
+        let mut val = vec![0u8; 256];
+        let vlen = loop {
+            // SAFETY: valid NUL-terminated path and attribute name; fills at most `val.len()` bytes.
+            let m = unsafe { libc::lgetxattr(c.as_ptr(), cname.as_ptr(), val.as_mut_ptr().cast(), val.len()) };
+            if m >= 0 {
+                break Some(m as usize);
+            }
+            let e = io::Error::last_os_error();
+            match e.raw_os_error() {
+                Some(libc::ENODATA | libc::ENOTSUP) => break None,
+                Some(libc::ERANGE) if val.len() < 1 << 20 => val.resize(val.len() * 4, 0),
+                _ => return Err(e),
+            }
+        };
+        if let Some(len) = vlen {
+            val.truncate(len);
+            out.push((format!("SCHILY.xattr.{name_str}"), val));
+        }
+    }
+    Ok(out)
 }
 
 /// Writes each buffer as one `len: u32 LE | bytes` chunk (see `Chunks`).
@@ -2024,6 +2289,7 @@ mod tests {
             "",
             &[
                 "/v/sub\t/app/sub/\tro",
+                "/var/lib/asagiri/volumes/spt/_data\t/app/sub/cfg\tcreate,ro\tsubpath=sub/cfg",
                 "/v/app\t/app\tcreate,copyup",
                 "tmpfs\t/tmp\ttmpfs,noexec,ro",
                 "tmpfs\t/run\ttmpfs,ro,rw",
@@ -2038,12 +2304,20 @@ mod tests {
                 MountAccess { target: PathBuf::from("/tmp"), ro: true, tmpfs: true },
                 MountAccess { target: PathBuf::from("/run"), ro: false, tmpfs: true },
                 MountAccess { target: PathBuf::from("/app/sub"), ro: true, tmpfs: false },
+                MountAccess { target: PathBuf::from("/app/sub/cfg"), ro: true, tmpfs: false },
             ]
         );
-        let mut bad = Vec::new();
-        asagiri_proto::encode_copy(&mut bad, copy_op::IN, "c1", "/", 0, &[], "", &["/src\t../escape\tro"]);
-        let Msg::Copy(bad_spec) = asagiri_proto::decode(&bad).unwrap() else { panic!() };
-        assert!(parse_mount_access(bad_spec.mounts).is_err());
+        for bad_line in [
+            "/src\t../escape\tro",
+            "/host/dir\t/x\tro\tsubpath=sub",
+            "tmpfs\t/x\ttmpfs\tsubpath=sub",
+            "/var/lib/asagiri/volumes/v/_data\t/x\tcreate\tsubpath=../escape",
+        ] {
+            let mut bad = Vec::new();
+            asagiri_proto::encode_copy(&mut bad, copy_op::IN, "c1", "/", 0, &[], "", &[bad_line]);
+            let Msg::Copy(bad_spec) = asagiri_proto::decode(&bad).unwrap() else { panic!() };
+            assert!(parse_mount_access(bad_spec.mounts).is_err(), "{bad_line:?}");
+        }
     }
 
     #[test]
@@ -2156,5 +2430,485 @@ mod tests {
         t.join().unwrap();
         assert_eq!(sizes, vec![PACED_CHUNK, 1234]);
         assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn pack_layer_helpers_format_pax_mtime_and_whiteouts() {
+        assert_eq!(whiteout_rel(b"gone"), b".wh.gone");
+        assert_eq!(whiteout_rel(b"etc/gone"), b"etc/.wh.gone");
+        assert_eq!(whiteout_rel(b"a/b/c"), b"a/b/.wh.c");
+
+        assert_eq!(format_pax_mtime(0, 0), None);
+        assert_eq!(format_pax_mtime(1_700_000_000, 0), None);
+        assert_eq!(format_pax_mtime(-5, 0), None);
+        assert_eq!(format_pax_mtime(0, 1), Some("0.000000001".to_owned()));
+        assert_eq!(format_pax_mtime(1_700_000_000, 123_456_000), Some("1700000000.123456".to_owned()));
+        assert_eq!(format_pax_mtime(-1, 750_000_000), Some("-0.25".to_owned()));
+        assert_eq!(format_pax_mtime(-2, 250_000_000), Some("-1.75".to_owned()));
+    }
+
+    #[test]
+    fn pack_layer_preserves_subsecond_pax_mtime_and_lexicographical_order() {
+        let dir = std::env::temp_dir().join(format!("asagiri-pack-subsec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("z-dir")).unwrap();
+        fs::write(dir.join("z-dir/file"), b"nested").unwrap();
+        fs::write(dir.join("a-file"), b"top").unwrap();
+
+        let set_time = |p: &Path, sec: i64, nsec: i64| {
+            let c = sys::cstr(p).unwrap();
+            let t = [libc::timespec { tv_sec: sec, tv_nsec: nsec }, libc::timespec { tv_sec: sec, tv_nsec: nsec }];
+            // SAFETY: valid NUL-terminated path and two timespec structs.
+            sys::check(unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) } as _, "utimensat").unwrap();
+        };
+        set_time(&dir.join("a-file"), -1, 750_000_000);
+        set_time(&dir.join("z-dir/file"), 1_700_000_005, 987_654_321);
+
+        let mut tar1 = Vec::new();
+        pack_layer_dir(&dir, &mut tar1).unwrap();
+        let mut tar2 = Vec::new();
+        pack_layer_dir(&dir, &mut tar2).unwrap();
+        assert_eq!(tar1, tar2, "pack_layer_dir output must be deterministic");
+
+        let mut archive = tar::Archive::new(tar1.as_slice());
+        let mut seen = Vec::new();
+        let mut mtimes = std::collections::HashMap::new();
+        for res in archive.entries().unwrap() {
+            let mut entry = res.unwrap();
+            let name = String::from_utf8(entry.path_bytes().into_owned()).unwrap();
+            if let Some(pax) = entry.pax_extensions().unwrap() {
+                for ext in pax {
+                    let ext = ext.unwrap();
+                    if ext.key() == Ok("mtime") {
+                        mtimes.insert(name.clone(), String::from_utf8(ext.value_bytes().to_vec()).unwrap());
+                    }
+                }
+            }
+            seen.push(name);
+        }
+        assert_eq!(seen, vec!["a-file", "z-dir/", "z-dir/file"]);
+        assert_eq!(mtimes.get("a-file").map(String::as_str), Some("-0.25"));
+        assert_eq!(mtimes.get("z-dir/file").map(String::as_str), Some("1700000005.987654321"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pack_layer_round_trip_untar_in_to_pack_layer_job_to_untar_in() {
+        // SAFETY: plain getter.
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("skipped: needs root for chroot, devices, owners, and trusted/security xattrs");
+            return;
+        }
+        use sha2::{Digest, Sha256};
+        use std::os::unix::net::UnixStream;
+
+        let base = std::env::temp_dir().join(format!("asagiri-pack-roundtrip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let layers_root = base.join("layers");
+        let repacked_root = base.join("repacked");
+        fs::create_dir_all(&layers_root).unwrap();
+        fs::create_dir_all(&repacked_root).unwrap();
+
+        let hex = "a".repeat(64);
+        let digest = format!("sha256:{hex}");
+        let diff_id = format!("sha256:{}", "b".repeat(64));
+        let paths = Paths {
+            layers: layers_root.clone(),
+            containers: base.join("containers"),
+            cgroup: base.join("cgroup"),
+        };
+
+        // Build rich input OCI layer tar using `asagiri_proto::layertar`.
+        // VFS_CAP_REVISION_2 (20 bytes) with CAP_NET_BIND_SERVICE permitted + effective.
+        let cap: &[u8] = &[1, 0, 0, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let bin_xattr: &[u8] = b"line1\nline2\0end";
+        let input_tar = {
+            let mut out = Vec::new();
+            let mut emit = |e: Entry<'_>, body: &[u8]| {
+                layertar::header(&mut out, &e);
+                if !body.is_empty() {
+                    out.extend_from_slice(body);
+                    out.resize(out.len() + layertar::padding(body.len() as u64), 0);
+                }
+            };
+            let dir_entry = |name: &'static [u8], mode: u32| Entry {
+                name,
+                kind: Kind::Dir,
+                link: b"",
+                mode,
+                uid: 0,
+                gid: 0,
+                size: 0,
+                mtime: 1_700_000_010,
+                devmajor: 0,
+                devminor: 0,
+                records: &[],
+            };
+            for d in [
+                &b"deep/"[..],
+                b"deep/l1/",
+                b"deep/l1/l2/",
+                b"deep/l1/l2/l3/",
+                b"deep/l1/l2/l3/l4/",
+                b"deep/l1/l2/l3/l4/bin/",
+                b"dev/",
+                b"etc/",
+                b"hl/",
+                b"hl/sub/",
+                b"ipc/",
+                b"opaque/",
+                b"sgid-dir/",
+                b"sym/",
+            ] {
+                let mode = if d == b"sgid-dir/" { 0o2755 } else { 0o755 };
+                emit(dir_entry(d, mode), b"");
+            }
+            let suid_recs = [
+                ("SCHILY.xattr.security.capability", cap),
+                ("SCHILY.xattr.user.note", bin_xattr),
+            ];
+            emit(
+                Entry {
+                    name: b"deep/l1/l2/l3/l4/bin/suid-tool",
+                    kind: Kind::File,
+                    link: b"",
+                    mode: 0o4755,
+                    uid: 1000,
+                    gid: 2000,
+                    size: 11,
+                    mtime: 1_700_000_020,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &suid_recs,
+                },
+                b"suid-binary",
+            );
+            emit(
+                Entry {
+                    name: b"dev/blk",
+                    kind: Kind::Block,
+                    link: b"",
+                    mode: 0o660,
+                    uid: 0,
+                    gid: 6,
+                    size: 0,
+                    mtime: 1_700_000_025,
+                    devmajor: 8,
+                    devminor: 0,
+                    records: &[],
+                },
+                b"",
+            );
+            emit(
+                Entry {
+                    name: b"dev/nullish",
+                    kind: Kind::Char,
+                    link: b"",
+                    mode: 0o666,
+                    uid: 0,
+                    gid: 0,
+                    size: 0,
+                    mtime: 1_700_000_026,
+                    devmajor: 1,
+                    devminor: 3,
+                    records: &[],
+                },
+                b"",
+            );
+            emit(Entry::whiteout(b"etc/.wh.gone"), b"");
+            let hl_recs = [("SCHILY.xattr.user.hl", &b"one"[..])];
+            emit(
+                Entry {
+                    name: b"hl/a",
+                    kind: Kind::File,
+                    link: b"",
+                    mode: 0o640,
+                    uid: 123,
+                    gid: 456,
+                    size: 17,
+                    mtime: 1_700_000_030,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &hl_recs,
+                },
+                b"shared-inode-data",
+            );
+            emit(
+                Entry {
+                    name: b"hl/b",
+                    kind: Kind::HardLink,
+                    link: b"hl/a",
+                    mode: 0o640,
+                    uid: 123,
+                    gid: 456,
+                    size: 0,
+                    mtime: 1_700_000_030,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &[],
+                },
+                b"",
+            );
+            emit(
+                Entry {
+                    name: b"hl/sub/c",
+                    kind: Kind::HardLink,
+                    link: b"hl/a",
+                    mode: 0o640,
+                    uid: 123,
+                    gid: 456,
+                    size: 0,
+                    mtime: 1_700_000_030,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &[],
+                },
+                b"",
+            );
+            emit(
+                Entry {
+                    name: b"ipc/pipe",
+                    kind: Kind::Fifo,
+                    link: b"",
+                    mode: 0o600,
+                    uid: 42,
+                    gid: 43,
+                    size: 0,
+                    mtime: 1_700_000_040,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &[],
+                },
+                b"",
+            );
+            emit(Entry::whiteout(b"opaque/.wh..wh..opq"), b"");
+            emit(
+                Entry {
+                    name: b"opaque/kept",
+                    kind: Kind::File,
+                    link: b"",
+                    mode: 0o644,
+                    uid: 0,
+                    gid: 0,
+                    size: 4,
+                    mtime: 1_700_000_045,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &[],
+                },
+                b"kept",
+            );
+            emit(
+                Entry {
+                    name: b"sgid-dir/sgid-bin",
+                    kind: Kind::File,
+                    link: b"",
+                    mode: 0o2755,
+                    uid: 0,
+                    gid: 500,
+                    size: 4,
+                    mtime: 1_700_000_050,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &[],
+                },
+                b"sgid",
+            );
+            emit(
+                Entry {
+                    name: b"sym/dangling",
+                    kind: Kind::Symlink,
+                    link: b"/nonexistent/../escape",
+                    mode: 0o777,
+                    uid: 0,
+                    gid: 0,
+                    size: 0,
+                    mtime: 1_700_000_055,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &[],
+                },
+                b"",
+            );
+            emit(
+                Entry {
+                    name: b"sym/rel",
+                    kind: Kind::Symlink,
+                    link: b"../hl/a",
+                    mode: 0o777,
+                    uid: 0,
+                    gid: 0,
+                    size: 0,
+                    mtime: 1_700_000_060,
+                    devmajor: 0,
+                    devminor: 0,
+                    records: &[],
+                },
+                b"",
+            );
+            out.extend_from_slice(&layertar::END);
+            out
+        };
+
+        let layer_dir = layers_root.join(&hex);
+        fs::create_dir_all(&layer_dir).unwrap();
+        super::super::layers::untar_in(&input_tar[..], &layer_dir, || false).unwrap();
+
+        // Plant overlayfs-internal `trusted.*` xattrs that must be stripped when packing.
+        let c_opaque_kept = sys::cstr(layer_dir.join("opaque/kept")).unwrap();
+        // SAFETY: valid NUL-terminated path and xattr strings.
+        sys::check(
+            unsafe { libc::lsetxattr(c_opaque_kept.as_ptr(), c"trusted.overlay.redirect".as_ptr(), b"/outside".as_ptr().cast(), 8, 0) } as _,
+            "set trusted.overlay.redirect",
+        )
+        .unwrap();
+        sys::check(
+            unsafe { libc::lsetxattr(c_opaque_kept.as_ptr(), c"trusted.overlay.metacopy".as_ptr(), b"".as_ptr().cast(), 0, 0) } as _,
+            "set trusted.overlay.metacopy",
+        )
+        .unwrap();
+
+        let run_pack_job = |id: &str| -> Result<Vec<u8>, String> {
+            let (mut host_sock, guest_sock) = UnixStream::pair().unwrap();
+            let mut guest_file = fs::File::from(std::os::fd::OwnedFd::from(guest_sock));
+            let id_owned = id.to_owned();
+            let paths_clone = Paths {
+                layers: paths.layers.clone(),
+                containers: paths.containers.clone(),
+                cgroup: paths.cgroup.clone(),
+            };
+            let handle = std::thread::spawn(move || {
+                // Isolate this thread's `/` and cwd so `chroot` in `pack_layer_job` does not affect the test process.
+                // SAFETY: `unshare(CLONE_FS)` detaches only this thread's fs struct.
+                sys::check(unsafe { libc::unshare(libc::CLONE_FS) } as _, "unshare CLONE_FS").unwrap();
+                let mut req = Vec::new();
+                asagiri_proto::encode_copy::<&str>(&mut req, copy_op::PACK_LAYER, &id_owned, "", copy_flags::CHUNKED, &[], "", &[]);
+                let Msg::Copy(spec) = asagiri_proto::decode(&req).unwrap() else { panic!() };
+                if let Err(e) = pack_layer_job(&mut guest_file, &spec, &paths_clone) {
+                    let _ = reply_error(&mut guest_file, &asagiri_proto::fmt_err_chain(&e));
+                }
+            });
+
+            let mut frame = Vec::new();
+            read_frame(&mut host_sock, &mut frame).unwrap();
+            match asagiri_proto::decode(&frame).unwrap() {
+                Msg::CopyDone => {}
+                Msg::Error(e) => {
+                    handle.join().unwrap();
+                    return Err(e.to_owned());
+                }
+                other => panic!("unexpected start frame: {other:?}"),
+            }
+            let mut tar_bytes = Vec::new();
+            Chunks::new(&mut host_sock).read_to_end(&mut tar_bytes).unwrap();
+            read_frame(&mut host_sock, &mut frame).unwrap();
+            match asagiri_proto::decode(&frame).unwrap() {
+                Msg::CopyDone => {
+                    handle.join().unwrap();
+                    Ok(tar_bytes)
+                }
+                Msg::Error(e) => {
+                    handle.join().unwrap();
+                    Err(e.to_owned())
+                }
+                other => panic!("unexpected end frame: {other:?}"),
+            }
+        };
+
+        // 1. Layer with `.staging` only (no `.done`) must be refused.
+        fs::write(layers_root.join(format!("{hex}.staging")), diff_id.as_bytes()).unwrap();
+        let err = run_pack_job(&digest).unwrap_err();
+        assert!(err.contains("is not unpacked"), "unexpected error: {err}");
+        let err_bad = run_pack_job("not-a-digest").unwrap_err();
+        assert!(err_bad.contains("bad layer digest"), "unexpected error: {err_bad}");
+
+        // 2. Commit `.done` marker and stream packed OCI tar twice to check determinism.
+        fs::write(layers_root.join(format!("{hex}.done")), diff_id.as_bytes()).unwrap();
+        let packed1 = run_pack_job(&digest).unwrap();
+        let packed2 = run_pack_job(&hex).unwrap();
+        assert_eq!(Sha256::digest(&packed1), Sha256::digest(&packed2), "packed layer stream must be deterministic");
+
+        // Verify no `trusted.*` PAX records exist in the stream and entries follow depth-first order.
+        let mut entry_names = Vec::new();
+        {
+            let raw_pax: super::super::tarnum::RawPaxSlot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let mut archive = tar::Archive::new(super::super::tarnum::GoNumbers::with_pax(
+                packed1.as_slice(),
+                std::rc::Rc::clone(&raw_pax),
+            ));
+            for entry in archive.entries().unwrap() {
+                let entry = entry.unwrap();
+                let pax_bytes = raw_pax.borrow_mut().take();
+                entry_names.push(String::from_utf8(entry.path_bytes().into_owned()).unwrap());
+                if let Some(raw) = pax_bytes {
+                    let xattrs = super::super::tarnum::pax_xattrs(&raw, |_| true).unwrap();
+                    assert!(
+                        !xattrs.iter().any(|(k, _)| k.as_bytes().starts_with(b"trusted.")),
+                        "trusted xattr leaked in PAX stream: {xattrs:?}"
+                    );
+                }
+            }
+        }
+        assert!(entry_names.contains(&"etc/.wh.gone".to_owned()), "{entry_names:?}");
+        assert!(entry_names.contains(&"opaque/.wh..wh..opq".to_owned()), "{entry_names:?}");
+
+        // 3. Unpack `packed1` into `repacked_root` and verify full fidelity.
+        super::super::layers::untar_in(&packed1[..], &repacked_root, || false).unwrap();
+
+        let meta = |rel: &str| fs::symlink_metadata(repacked_root.join(rel)).unwrap();
+        let get_xattr = |rel: &str, attr: &std::ffi::CStr| -> Option<Vec<u8>> {
+            let c = sys::cstr(repacked_root.join(rel)).unwrap();
+            let mut v = vec![0u8; 256];
+            // SAFETY: valid path and xattr name.
+            let n = unsafe { libc::lgetxattr(c.as_ptr(), attr.as_ptr(), v.as_mut_ptr().cast(), v.len()) };
+            (n >= 0).then(|| v[..n as usize].to_vec())
+        };
+
+        let suid = meta("deep/l1/l2/l3/l4/bin/suid-tool");
+        assert_eq!((suid.uid(), suid.gid(), suid.mode() & 0o7777), (1000, 2000, 0o4755));
+        assert_eq!(fs::read(repacked_root.join("deep/l1/l2/l3/l4/bin/suid-tool")).unwrap(), b"suid-binary");
+        assert_eq!(get_xattr("deep/l1/l2/l3/l4/bin/suid-tool", c"user.note").as_deref(), Some(bin_xattr));
+        assert_eq!(get_xattr("deep/l1/l2/l3/l4/bin/suid-tool", c"security.capability").as_deref(), Some(cap));
+
+        assert_eq!(meta("sgid-dir").mode() & 0o7777, 0o2755);
+        let sgid = meta("sgid-dir/sgid-bin");
+        assert_eq!((sgid.uid(), sgid.gid(), sgid.mode() & 0o7777), (0, 500, 0o2755));
+        assert_eq!(fs::read(repacked_root.join("sgid-dir/sgid-bin")).unwrap(), b"sgid");
+
+        let (ha, hb, hc) = (meta("hl/a"), meta("hl/b"), meta("hl/sub/c"));
+        assert_eq!((ha.dev(), ha.ino(), ha.nlink()), (hb.dev(), hb.ino(), 3));
+        assert_eq!((ha.dev(), ha.ino(), hc.nlink()), (hc.dev(), hc.ino(), 3));
+        assert_eq!((ha.uid(), ha.gid(), ha.mode() & 0o7777), (123, 456, 0o640));
+        assert_eq!(fs::read(repacked_root.join("hl/sub/c")).unwrap(), b"shared-inode-data");
+        assert_eq!(get_xattr("hl/a", c"user.hl").as_deref(), Some(&b"one"[..]));
+
+        assert!(meta("sym/rel").file_type().is_symlink());
+        assert_eq!(fs::read_link(repacked_root.join("sym/rel")).unwrap(), Path::new("../hl/a"));
+        assert!(meta("sym/dangling").file_type().is_symlink());
+        assert_eq!(fs::read_link(repacked_root.join("sym/dangling")).unwrap(), Path::new("/nonexistent/../escape"));
+
+        let fifo = meta("ipc/pipe");
+        assert!(fifo.file_type().is_fifo());
+        assert_eq!((fifo.uid(), fifo.gid(), fifo.mode() & 0o7777), (42, 43, 0o600));
+
+        let chr = meta("dev/nullish");
+        assert!(chr.file_type().is_char_device());
+        assert_eq!((libc::major(chr.rdev()), libc::minor(chr.rdev()), chr.mode() & 0o7777), (1, 3, 0o666));
+
+        let blk = meta("dev/blk");
+        assert!(blk.file_type().is_block_device());
+        assert_eq!((libc::major(blk.rdev()), libc::minor(blk.rdev()), blk.uid(), blk.gid(), blk.mode() & 0o7777), (8, 0, 0, 6, 0o660));
+
+        assert!(is_whiteout(&meta("etc/gone")));
+        assert!(!repacked_root.join("etc/.wh.gone").exists());
+
+        assert!(is_opaque(&repacked_root.join("opaque")));
+        assert!(!repacked_root.join("opaque/.wh..wh..opq").exists());
+        assert_eq!(fs::read(repacked_root.join("opaque/kept")).unwrap(), b"kept");
+        assert_eq!(get_xattr("opaque/kept", c"trusted.overlay.redirect"), None);
+        assert_eq!(get_xattr("opaque/kept", c"trusted.overlay.metacopy"), None);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

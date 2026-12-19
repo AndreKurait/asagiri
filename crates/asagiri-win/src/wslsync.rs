@@ -792,6 +792,104 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// install.sh's unit is the Linux package's (packaging/linux/asagiri.service)
+    /// on Asagiri's WSL socket, which stays the daemon's home socket that
+    /// asagiri-win's bridge reads (serve.rs), with the `asagiri` group only.
+    #[test]
+    fn wsl_install_sh_unit_matches_linux_host() {
+        const WSL_SOCK: &str = "/var/lib/asagiri-daemon/.asagiri/run/docker.sock";
+        let dir = std::env::temp_dir().join(format!("asagiri-wsl-install-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (bundle, root, tools) = (dir.join("bundle"), dir.join("root"), dir.join("tools"));
+        for d in [
+            &bundle,
+            &root.join("etc"),
+            &root.join("run/systemd/system"),
+            &tools,
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::fs::copy(repo_root.join("contrib/wsl/install.sh"), bundle.join("install.sh")).unwrap();
+        let cli_log = dir.join("cli-calls.log");
+        std::fs::write(
+            bundle.join("asagiri"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = install-cli ]; then\n  echo \"$*\" >> '{}'\n  mkdir -p '{}' '{}'\n  ln -sfn '{}' '{}'\n  ln -sfn '{}' '{}'\n  ln -sfn '{}' '{}'\n  exit 0\nfi\nexit 0\n",
+                cli_log.display(),
+                root.join("usr/local/lib/asagiri/cli/bin").display(),
+                root.join("usr/local/lib/asagiri/cli/cli-plugins").display(),
+                root.join("usr/local/lib/asagiri/cli/docker").display(),
+                root.join("usr/local/bin/docker").display(),
+                root.join("usr/local/lib/asagiri/cli/cli-plugins/docker-compose").display(),
+                root.join("usr/local/lib/docker/cli-plugins/docker-compose").display(),
+                root.join("usr/local/lib/asagiri/cli/cli-plugins/docker-buildx").display(),
+                root.join("usr/local/lib/docker/cli-plugins/docker-buildx").display(),
+            ),
+        )
+        .unwrap();
+        std::fs::write(bundle.join("asagiri-init"), "#!/bin/sh\nexit 0\n").unwrap();
+        for b in ["install.sh", "asagiri", "asagiri-init"] {
+            std::fs::set_permissions(bundle.join(b), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let sysctl_log = dir.join("systemctl.log");
+        std::fs::write(
+            tools.join("systemctl"),
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", sysctl_log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(tools.join("systemctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap_or_default());
+
+        // 1. `install.sh` with `asagiri` group matches `packaging/linux/asagiri.service` directive-for-directive.
+        std::fs::write(root.join("etc/group"), "root:x:0:\nasagiri:x:990:\n").unwrap();
+        let out = Command::new("sh")
+            .arg(bundle.join("install.sh"))
+            .env("PATH", &path)
+            .env("ASAGIRI_INSTALL_ROOT", &root)
+            .env("ASAGIRI_SYSTEMD_DIR", root.join("run/systemd/system"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("Asagiri runs in WSL on {WSL_SOCK}"));
+
+        let strip_comments = |s: &str| -> Vec<String> {
+            s.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let pkg_unit = std::fs::read_to_string(repo_root.join("packaging/linux/asagiri.service"))
+            .unwrap()
+            .replace("ExecStart=/usr/bin/asagiri daemon", "ExecStart=/usr/local/bin/asagiri daemon")
+            .replace("/run/asagiri/docker.sock", WSL_SOCK);
+        let wsl_unit = std::fs::read_to_string(root.join("etc/systemd/system/asagiri.service")).unwrap();
+        assert_eq!(strip_comments(&wsl_unit), strip_comments(&pkg_unit), "install.sh unit drifted from packaging/linux/asagiri.service");
+        assert!(wsl_unit.contains(&format!("[ \"$$(readlink /run/docker.sock)\" = {WSL_SOCK} ]")), "{wsl_unit}");
+        assert!(wsl_unit.contains("TasksMax=infinity") && wsl_unit.contains("LimitNPROC=infinity") && wsl_unit.contains("LimitCORE=infinity"));
+
+        // 2. A `docker` group changes nothing: the socket group stays `asagiri`. `--with-docker-cli` runs `install-cli`.
+        std::fs::write(root.join("etc/group"), "root:x:0:\ndocker:x:131:\nasagiri:x:990:\n").unwrap();
+        std::fs::create_dir_all(root.join("usr/local/lib/docker/cli-plugins")).unwrap();
+        let out = Command::new("sh")
+            .arg(bundle.join("install.sh"))
+            .arg("--with-docker-cli")
+            .env("PATH", &path)
+            .env("ASAGIRI_INSTALL_ROOT", &root)
+            .env("ASAGIRI_SYSTEMD_DIR", root.join("run/systemd/system"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let wsl_unit_docker = std::fs::read_to_string(root.join("etc/systemd/system/asagiri.service")).unwrap();
+        assert!(wsl_unit_docker.contains("Environment=ASAGIRI_SOCKET_GROUP=asagiri\n"), "{wsl_unit_docker}");
+        assert!(!wsl_unit_docker.contains("ASAGIRI_SOCKET_GROUP=docker"), "{wsl_unit_docker}");
+        assert!(String::from_utf8_lossy(&std::fs::read(&cli_log).unwrap()).contains("install-cli --if-missing --root"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -828,5 +926,8 @@ mod ro_tests {
         }
         assert_eq!(parse_enabled_distros(br#"{"distros":["Ubuntu","--shutdown","bad:name","NixOS"]}"#), vec!["Ubuntu".to_owned(), "NixOS".to_owned()]);
         assert!(!sync_script(Path::new("C:/Users/x/AppData/Local/Asagiri"), "", true).contains('\\'));
+        // The distro that runs the engine is not offered for integration: its
+        // socket is root-only (contrib/wsl/install.sh).
+        assert!(parse_wsl_distros(b"asagiri\nUbuntu\ndocker-desktop\n", Some("Ubuntu")).is_empty());
     }
 }

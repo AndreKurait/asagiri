@@ -54,7 +54,8 @@ mod hostrelay;
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../../asagiri/src/dockerctx.rs"]
 mod dockerctx;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod win;
 // The window's USB view, through usbipd-win.
 #[cfg(windows)]
@@ -110,6 +111,12 @@ mod wslconfig;
 #[cfg(any(windows, test))]
 #[path = "../../asagiri/src/weburl.rs"]
 mod weburl;
+// The window's settings file (ui.json), read and written in turn, shared
+// with the Mac and Linux window.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../../asagiri/src/uiprefs.rs"]
+mod uiprefs;
 // Asagiri Dev's names (the window on Windows is always Asagiri) and Share, the
 // Mac's own files: crates/asagiri/src/flavor.rs and share.rs. Share's roots
 // come from crates/asagiri-image/src/roots.rs, mounted here directly as
@@ -135,6 +142,14 @@ mod announce;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod update;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../../asagiri/src/update_err.rs"]
+mod update_err;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../../asagiri/src/version.rs"]
+mod version;
 // Windows inbound published-port forwarder (UDP and non-loopback host-IP TCP
 // to WSL 2's eth0 IPv4 address): tested on any host.
 #[cfg(any(windows, test))]
@@ -204,6 +219,23 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    // Uninstalling, too: remove Asagiri-managed CLI plugins from
+    // %USERPROFILE%\.docker\cli-plugins and any legacy Asagiri cliPluginsExtraDirs.
+    if std::env::args().any(|a| a == "--uninstall-plugins") {
+        let Some(dir) = dockerctx::docker_dir() else {
+            return std::process::ExitCode::SUCCESS;
+        };
+        let exe = std::env::current_exe().ok();
+        let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+        let plugins = dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+        return match dockerctx::uninstall_windows_cli_plugins(&dir, plugins.as_deref(), local.as_deref()) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                serve::log(&format!("uninstall: cli-plugins: {e}"));
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // An update Later staged that the last quit didn't install: in now, and
     // the helper opens the new Asagiri once this process has gone.
     // A staged update goes in before anything else, once: if the helper
@@ -238,6 +270,8 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
     client::set_pipe(&cfg.pipe);
+    update::clean_stale();
+    setup::clean_stale_downloads();
     if !setup {
         engine::heal_docker_config(&cfg.pipe);
     }
@@ -271,6 +305,7 @@ fn main() -> std::process::ExitCode {
     if background && !setup {
         engine::send(engine::Cmd::Revive);
     }
+    engine::seed_last_seen();
     let result = app::run(
         !background || setup,
         setup,

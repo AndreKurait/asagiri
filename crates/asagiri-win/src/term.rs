@@ -114,7 +114,7 @@ pub fn handle(action: &str, id: &str, value: &Value, emit: fn(String)) {
             let quick = host_shells();
             let default = quick.first().map_or_else(String::new, |s| s.id.clone());
             emit(termwire::shells(&quick, &default));
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("asagiri-term-shells", move || {
                 let list = refresh_shells();
                 let default = list.first().map_or_else(String::new, |s| s.id.clone());
                 emit(termwire::shells(&list, &default));
@@ -177,7 +177,7 @@ fn end(s: Session) {
     end_running(console, process);
 }
 
-fn start_open(id: &str, value: &Value, emit: fn(String), list_shells: impl FnOnce() -> Vec<Shell> + Send + 'static) -> std::thread::JoinHandle<()> {
+fn start_open(id: &str, value: &Value, emit: fn(String), list_shells: impl FnOnce() -> Vec<Shell> + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
     let (cols, rows) = termwire::size(value);
     let asked = value["shell"].as_str().unwrap_or("").to_owned();
     let seq = NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -185,8 +185,9 @@ fn start_open(id: &str, value: &Value, emit: fn(String), list_shells: impl FnOnc
         end(old);
     }
     let id = id.to_owned();
+    let id_err = id.clone();
     // Listing WSL's distros runs wsl.exe: not on the window's thread.
-    std::thread::spawn(move || {
+    let opening = crate::win::spawn_thread("asagiri-term-open", move || {
         let list = list_shells();
         if !live(&id, seq) {
             return;
@@ -203,16 +204,26 @@ fn start_open(id: &str, value: &Value, emit: fn(String), list_shells: impl FnOnc
         {
             emit(termwire::exit(&id, None, Some(&e.to_string())));
         }
-    })
+    });
+    if opening.is_err() && with(|s| s.get(&id_err).is_some_and(|s| s.seq == seq) && s.remove(&id_err).is_some()) {
+        emit(termwire::exit(&id_err, None, Some("Could not start terminal thread")));
+    }
+    opening.ok()
 }
 
 fn end_running(console: Arc<Console>, process: Arc<OwnedHandle>) {
     // ClosePseudoConsole can wait for its output to be read: off the window's thread.
-    std::thread::spawn(move || {
+    let proc_fallback = process.clone();
+    let con_fallback = console.clone();
+    if !crate::win::spawn_logged("asagiri-term-close", move || {
         console.close();
         // SAFETY: the process handle is open while process holds it.
         unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
-    });
+    }) {
+        // SAFETY: the process handle is open while proc_fallback holds it.
+        unsafe { TerminateProcess(proc_fallback.as_raw_handle() as HANDLE, 1) };
+        con_fallback.close();
+    }
 }
 
 /// A program on its own pseudo console, for a sign-in that wants a terminal
@@ -242,31 +253,41 @@ pub fn captured(program: &std::path::Path, args: &[&str]) -> std::io::Result<(st
     };
     let (input, typed) = channel::<Vec<u8>>();
     let mut writer = File::from(typed_w);
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-term-cap-in", move || {
         for bytes in typed {
             if writer.write_all(&bytes).is_err() {
                 break;
             }
         }
-    });
+    }) {
+        // SAFETY: the process handle is open while process holds it.
+        unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+        console.close();
+        return Err(e);
+    }
     let (exit_tx, exit) = channel();
     {
-        let (console, process) = (console.clone(), process.clone());
-        std::thread::spawn(move || {
-            let h = process.as_raw_handle() as HANDLE;
+        let (console_w, process_w) = (console.clone(), process.clone());
+        if let Err(e) = crate::win::spawn_thread("asagiri-term-cap-wait", move || {
+            let h = process_w.as_raw_handle() as HANDLE;
             let mut c = 0u32;
-            // SAFETY: the handle stays open while process is held.
+            // SAFETY: the handle stays open while process_w is held.
             unsafe {
                 WaitForSingleObject(h, INFINITE);
                 GetExitCodeProcess(h, &mut c);
             }
-            console.close();
+            console_w.close();
             let _ = exit_tx.send(Some(c as i32));
-        });
+        }) {
+            // SAFETY: the process handle is open while process holds it.
+            unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+            console.close();
+            return Err(e);
+        }
     }
     let (out_tx, output) = channel();
     let mut screen = File::from(screen_r);
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-term-cap-out", move || {
         let mut buf = vec![0u8; 16 * 1024];
         loop {
             match screen.read(&mut buf) {
@@ -278,7 +299,12 @@ pub fn captured(program: &std::path::Path, args: &[&str]) -> std::io::Result<(st
                 }
             }
         }
-    });
+    }) {
+        // SAFETY: the process handle is open while process holds it.
+        unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+        console.close();
+        return Err(e);
+    }
     let stop = Box::new(move || {
         // SAFETY: the process handle is open while this closure holds it.
         unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
@@ -415,34 +441,43 @@ fn open(id: &str, seq: u64, command: &str, emit: fn(String)) -> std::io::Result<
     }
 
     let mut writer = File::from(typed_w);
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-term-in", move || {
         for bytes in typed {
             if writer.write_all(&bytes).is_err() {
                 break;
             }
         }
-    });
+    }) {
+        end_running(console, process);
+        return Err(e);
+    }
 
     // The shell ending: close its console, which ends the screen pipe.
     let code = Arc::new(Mutex::new(None));
     let waiter = {
-        let (code, console, process) = (code.clone(), console.clone(), process.clone());
-        std::thread::spawn(move || {
-            let h = process.as_raw_handle() as HANDLE;
+        let (code, console_w, process_w) = (code.clone(), console.clone(), process.clone());
+        match crate::win::spawn_thread("asagiri-term-wait", move || {
+            let h = process_w.as_raw_handle() as HANDLE;
             let mut c = 0u32;
-            // SAFETY: the handle stays open while process is held.
+            // SAFETY: the handle stays open while process_w is held.
             unsafe {
                 WaitForSingleObject(h, INFINITE);
                 GetExitCodeProcess(h, &mut c);
             }
             *code.lock().unwrap_or_else(PoisonError::into_inner) = Some(c as i32);
-            console.close();
-        })
+            console_w.close();
+        }) {
+            Ok(h) => h,
+            Err(e) => {
+                end_running(console, process);
+                return Err(e);
+            }
+        }
     };
 
     let id = id.to_owned();
     let mut screen = File::from(screen_r);
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-term-out", move || {
         let mut buf = vec![0u8; 64 * 1024];
         'read: loop {
             let mut filled = match screen.read(&mut buf) {
@@ -486,7 +521,10 @@ fn open(id: &str, seq: u64, command: &str, emit: fn(String)) -> std::io::Result<
         if mine {
             emit(termwire::exit(&id, *code.lock().unwrap_or_else(PoisonError::into_inner), None));
         }
-    });
+    }) {
+        end_running(console, process);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -551,7 +589,7 @@ pub fn paste(done: impl FnOnce(String) + Send + 'static) {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     const CF_UNICODETEXT: u32 = 13;
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("asagiri-term-paste", move || {
         // SAFETY: the clipboard is opened, read and closed here; the locked
         // memory is a NUL-terminated UTF-16 string while it stays locked.
         let text = unsafe {
@@ -709,7 +747,7 @@ mod tests {
         entered1_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         handle("close", "w2", &serde_json::json!({}), record);
         release1.send(()).unwrap();
-        closed.join().unwrap();
+        closed.expect("terminal thread").join().unwrap();
         assert!(!with(|s| s.contains_key("w2")));
 
         // 2. Stale open#1 finishing after newer open#2 must not replace open#2; early input while opening arrives.
@@ -732,12 +770,12 @@ mod tests {
         entered_b_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         handle("input", "w3", &Value::String(termwire::b64(b"set /a 138*7\r")), record);
         release_b.send(()).unwrap();
-        newer.join().unwrap();
+        newer.expect("terminal thread").join().unwrap();
         output_until(&rx, "w3", "966");
 
         // Now release stale open#1 and verify open#2 still answers on w3.
         release_a.send(()).unwrap();
-        older.join().unwrap();
+        older.expect("terminal thread").join().unwrap();
         handle("input", "w3", &Value::String(termwire::b64(b"set /a 19+23\r")), record);
         output_until(&rx, "w3", "42");
         handle("close", "w3", &serde_json::json!({}), record);

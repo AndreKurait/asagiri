@@ -278,7 +278,7 @@ pub fn pick_file(title: &str, filters: &[(String, String)], done: impl FnOnce(Op
         bare.push_back(Box::new(move |hwnd| {
             // SAFETY: on the window's thread, where COM is initialised (run).
             let path = unsafe { open_dialog(hwnd, &title, &filters) }.ok().flatten();
-            std::thread::spawn(move || done(path));
+            crate::win::spawn_logged("asagiri-pick-file", move || done(path));
         }));
     }
     wake_ui();
@@ -297,7 +297,7 @@ pub fn pick_folder(title: &str, done: impl FnOnce(Option<std::path::PathBuf>) + 
         bare.push_back(Box::new(move |hwnd| {
             // SAFETY: on the window's thread, where COM is initialised (run).
             let path = unsafe { folder_dialog(hwnd, &title) }.ok().flatten();
-            std::thread::spawn(move || done(path));
+            crate::win::spawn_logged("asagiri-pick-folder", move || done(path));
         }));
     }
     wake_ui();
@@ -500,11 +500,19 @@ impl Ui {
             SetTimer(Some(self.hwnd), TIMER_FOREGROUND, 400, None);
         }
         self.sync_webview_visibility();
+        // On screen for the person: `lastSeen` (away.rs). Not during setup,
+        // which can span a Windows restart: a ui.json made in its first run
+        // would tell the next run's language step Asagiri had opened before.
+        let seen = !was_visible && !in_setup();
         if std::mem::replace(&mut self.started, true) {
-            if !was_visible && !in_setup() {
+            if seen {
                 crate::engine::window_shown();
+                crate::update::window_shown(true);
             }
             return None;
+        }
+        if seen {
+            crate::update::window_shown(false);
         }
         self.released = false;
         self.error_page = false;

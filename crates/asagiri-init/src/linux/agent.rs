@@ -79,11 +79,20 @@ impl HostDns {
     }
 }
 
-pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
+pub fn serve(conn: File, paths: &Paths) -> io::Result<()> {
     // The VM agent is already PID 1. On a Linux host, orphaned descendants
     // of host-PID containers (including ones without --init) belong to
     // this agent and its existing waitpid loop, not an unrelated host init.
     super::pid1::adopt_orphans()?;
+    let served = serve_loop(conn, paths);
+    // However the agent leaves its loop (Shutdown, SIGTERM, the daemon gone,
+    // or an error), the `.trash` reaper is stopped so its descriptors in the
+    // data disk are released before unmount; leftovers are swept next boot.
+    super::rmtree::stop_trash_reaper();
+    served
+}
+
+fn serve_loop(mut conn: File, paths: &Paths) -> io::Result<()> {
     let sigfd = child_signals()?;
     // In the VM a DHCP lease gives the uplink and DNS; on a Linux host the
     // host has them already.
@@ -130,12 +139,16 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
     let mut dns = super::dns::Dns::default();
     dns.relay = !host_process;
     let forward = super::relay::listen()?;
-    // host.docker.internal's relay to the Mac (VM only). A Linux host maps
-    // that name to the bridge gateway and redirects nothing here, so the
-    // listener would only be a port open to the LAN and a clash with any
-    // host service on it.
-    let host_bound = if host_process { None } else { Some(super::relay::listen_host_bound(net::HOST_RELAY_PORT)?) };
-    let mut egress = if host_process { None } else { Some(super::relay::listen_host_bound(net::EGRESS_RELAY_PORT)?) };
+    // host.docker.internal (`:1026`) and host egress (`:1038`) relays to the
+    // Mac (VM only), served in a forked worker process (#1085) so kernel
+    // sockets (such as `mount(2)` for an NFS or CIFS volume) never deadlock
+    // against this single-threaded event loop. A Linux host maps
+    // host.docker.internal to the bridge gateway and redirects nothing here.
+    let mut vm_relays = if host_process {
+        None
+    } else {
+        Some(super::relay::start_vm_relays(net::HOST_ADDR, net::HOST_RELAY_PORT, net::EGRESS_RELAY_PORT)?)
+    };
     let framed = super::relay::listen_framed()?;
     let buildkit = super::relay::listen_vsock(asagiri_proto::BUILDKIT_PORT)?;
     let ssh_agent = super::relay::listen_ssh_agent()?;
@@ -169,12 +182,15 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
     let mut chunk = vec![0u8; MAX_OUTPUT_CHUNK];
     let mut fs_buf = Vec::new();
     let mut fs_events = fsnotify::Pending::default();
+    let mut devsync = super::devsync::DevSync::default();
+    super::rmtree::init_trash(&paths.containers.parent().unwrap_or(&paths.containers).join(".trash"));
 
     loop {
         roots.start(paths, std::time::Instant::now());
         volumes.start(std::time::Instant::now());
         copy_jobs.advance(paths, |id| copy_view(&procs, id));
         root_events(&roots, &procs, &mut conn, &mut out)?;
+        reconcile_devsync(&mut devsync, &procs);
         fds.clear();
         fds.push(libc::pollfd { fd: conn.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: sigfd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
@@ -184,8 +200,6 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
         fds.push(libc::pollfd { fd: forward.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: framed.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: buildkit.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        fds.push(libc::pollfd { fd: host_bound.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
-        fds.push(libc::pollfd { fd: egress.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: ssh_agent.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: engine_api.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: copies.as_raw_fd(), events: libc::POLLIN, revents: 0 });
@@ -196,6 +210,7 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
         fds.push(libc::pollfd { fd: term.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: firewall.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: link_events.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
+        fds.push(libc::pollfd { fd: devsync.fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: measuring.as_ref().map_or(-1, super::usage::Job::fd), events: libc::POLLIN, revents: 0 });
         for r in &relays {
             r.interest(&mut fds);
@@ -284,6 +299,10 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                 net::link_route_changed(l);
                 continue;
             }
+            if pfd.fd == devsync.fd() {
+                devsync.on_readable();
+                continue;
+            }
             if measuring.as_ref().is_some_and(|j| j.fd() == pfd.fd) {
                 // The child is reaped like any other (`reap`).
                 if let Some(lines) = measuring.as_mut().and_then(super::usage::Job::read) {
@@ -344,18 +363,6 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
             }
             if let Some(l) = engine_api.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
                 while let Some(r) = super::relay::accept_engine(l) {
-                    relays.push(r);
-                }
-                continue;
-            }
-            if let Some(l) = host_bound.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
-                while let Some(r) = super::relay::accept_host_bound(l, super::net::HOST_ADDR, super::net::HOST_RELAY_PORT) {
-                    relays.push(r);
-                }
-                continue;
-            }
-            if let Some(l) = egress.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
-                while let Some(r) = super::relay::accept_egress(l, super::net::HOST_ADDR) {
                     relays.push(r);
                 }
                 continue;
@@ -431,6 +438,11 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
         if fds[1].revents != 0 {
             drain_signals(&sigfd);
             reap(&mut procs, &mut dns, &roots, &mut copy_jobs, &mut volumes);
+        }
+        if !host_process && super::relay::take_vm_relays_crash() {
+            vm_relays = super::relay::start_vm_relays(net::HOST_ADDR, net::HOST_RELAY_PORT, net::EGRESS_RELAY_PORT)
+                .inspect_err(|e| eprintln!("asagiri-init: restarting VM host relays: {e}"))
+                .ok();
         }
 
         // A private PID 1's exit makes the kernel kill its descendants.
@@ -534,6 +546,10 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                     let diff_id = layers::recorded_diff_id(&paths.layers, digest);
                     Msg::LayerStatus { present: layers::present(&paths.layers, digest), diff_id: diff_id.as_deref().unwrap_or("") }.encode(&mut out)
                 }
+                Ok(Msg::LayerInventoryQuery) => match encode_layer_inventory(&paths.layers, &mut out) {
+                    Ok(()) => {}
+                    Err(e) => Msg::Error(&format!("layer inventory: {}", asagiri_proto::fmt_err_chain(&e))).encode(&mut out),
+                },
                 // The blob follows the frame on the same stream.
                 Ok(Msg::LayerBegin(begin)) => match layers::receive(&mut conn, &begin, &paths.layers) {
                     Ok(stored) => Msg::LayerStored(asagiri_proto::LayerStored {
@@ -542,7 +558,7 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                         diff_id: &stored.diff_id,
                     })
                     .encode(&mut out),
-                    Err(e) => Msg::Error(&format!("unpack {}: {e}", begin.digest)).encode(&mut out),
+                    Err(e) => Msg::Error(&format!("unpack {}: {}", begin.digest, asagiri_proto::fmt_err_chain(&e))).encode(&mut out),
                 },
                 Ok(Msg::Run(spec)) if procs.contains_key(spec.id) || roots.removing(spec.id) => {
                     Msg::Error(&format!("container {} is running or being cleaned up", spec.id)).encode(&mut out);
@@ -578,9 +594,10 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                         let cloned_ns = sys::boottime_ns();
                         Msg::Started { id: &run.id, pid: run.pid as u32, starting: false }.encode(&mut out);
                         procs.insert(run.id.clone(), new_proc(run, received_ns, cloned_ns));
+                        reconcile_devsync(&mut devsync, &procs);
                     }
                     Err(e) if super::startup::rejected(&e) => Msg::StartRejected(&e.to_string()).encode(&mut out),
-                    Err(e) => Msg::Error(&format!("run {}: {e}", spec.id)).encode(&mut out),
+                    Err(e) => Msg::Error(&container::start_error(&format!("run {}", spec.id), &e)).encode(&mut out),
                 },
                 Ok(Msg::Exec(spec)) if procs.contains_key(spec.exec_id) => {
                     Msg::Error(&format!("exec {} is running or being cleaned up", spec.exec_id)).encode(&mut out);
@@ -595,7 +612,7 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                                 Msg::Started { id: &run.id, pid: run.pid as u32, starting: false }.encode(&mut out);
                                 procs.insert(run.id.clone(), new_proc(run, received_ns, cloned_ns));
                             }
-                            Err(e) => Msg::Error(&format!("exec in {}: {e}", spec.container_id)).encode(&mut out),
+                            Err(e) => Msg::Error(&container::start_error(&format!("exec in {}", spec.container_id), &e)).encode(&mut out),
                         },
                     }
                 }
@@ -725,9 +742,9 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                 }
                 Ok(Msg::SetEgressRoutes(routes)) => {
                     let parsed = net::parse_egress_routes(routes);
-                    if !host_process && !parsed.is_empty() && egress.is_none() {
-                        egress = super::relay::listen_host_bound(net::EGRESS_RELAY_PORT)
-                            .inspect_err(|e| eprintln!("asagiri-init: no egress relay listener: {e}"))
+                    if !host_process && net::has_active_egress(&parsed) && vm_relays.is_none() {
+                        vm_relays = super::relay::start_vm_relays(net::HOST_ADDR, net::HOST_RELAY_PORT, net::EGRESS_RELAY_PORT)
+                            .inspect_err(|e| eprintln!("asagiri-init: no VM host relays: {e}"))
                             .ok();
                     }
                     dns.prefer_relay = !host_process && net::egress_prefers_dns_relay(&parsed);
@@ -915,13 +932,16 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                     Ok((in_use, capacity)) => Msg::DiskUsage { in_use, capacity }.encode(&mut out),
                     Err(e) => Msg::Error(&format!("disk usage: {e}")).encode(&mut out),
                 },
-                Ok(Msg::TrimDisk) => match super::trim::trim(super::DATA) {
-                    Ok(trimmed) => {
-                        let (in_use, capacity) = super::trim::stat(super::DATA).unwrap_or((0, 0));
-                        Msg::DiskTrimmed { trimmed, in_use, capacity }.encode(&mut out);
+                Ok(Msg::TrimDisk) => {
+                    super::rmtree::drain_trash(Path::new(super::rmtree::DATA_TRASH));
+                    match super::trim::trim(super::DATA) {
+                        Ok(trimmed) => {
+                            let (in_use, capacity) = super::trim::stat(super::DATA).unwrap_or((0, 0));
+                            Msg::DiskTrimmed { trimmed, in_use, capacity }.encode(&mut out);
+                        }
+                        Err(e) => Msg::Error(&format!("trim: {e}")).encode(&mut out),
                     }
-                    Err(e) => Msg::Error(&format!("trim: {e}")).encode(&mut out),
-                },
+                }
                 Ok(Msg::SetUplink { ip, prefix, gateway, dns: dns_ip }) => match dhcp.as_mut() {
                     _ if host_process => Msg::Error("set uplink is only for the VM").encode(&mut out),
                     Some(d) => match d.apply_static(ip, prefix, gateway, dns_ip) {
@@ -1026,15 +1046,34 @@ pub fn serve(mut conn: File, paths: &Paths) -> io::Result<()> {
                 Ok(other) => Msg::Error(&format!("unexpected {other:?}")).encode(&mut out),
                 // A frame the host expects no reply to gets none, decoded
                 // or not: an answer would be read as the next one's reply.
-                Err(e) if asagiri_proto::takes_no_reply(&frame) => {
-                    eprintln!("asagiri-init: dropped a bad no-reply frame: {e:?}");
-                    continue;
+                Err(e) => {
+                    if !reply_to_bad_frame(&frame, e, &mut out) {
+                        continue;
+                    }
                 }
-                Err(e) => Msg::Error(&format!("bad frame: {e:?}")).encode(&mut out),
             }
             conn.write_all(&out)?;
         }
     }
+}
+
+fn encode_layer_inventory(layers_dir: &Path, out: &mut Vec<u8>) -> io::Result<()> {
+    let entries = layers::inventory(layers_dir)?;
+    let lines: Vec<String> = entries
+        .into_iter()
+        .map(|(hex, diff_id, unpacked_bytes)| format!("{hex}\t{diff_id}\t{unpacked_bytes}"))
+        .collect();
+    asagiri_proto::encode_layer_inventory(out, &lines);
+    Ok(())
+}
+
+fn reply_to_bad_frame(frame: &[u8], e: asagiri_proto::DecodeError, out: &mut Vec<u8>) -> bool {
+    if asagiri_proto::takes_no_reply(frame) {
+        eprintln!("asagiri-init: dropped a bad no-reply frame: {e:?}");
+        return false;
+    }
+    Msg::Error(&format!("bad frame: {e:?}")).encode(out);
+    true
 }
 
 /// A PSI trigger: readable (POLLPRI) when tasks stall on memory for 50 ms
@@ -1144,6 +1183,18 @@ fn root_events(roots: &Roots, procs: &Procs, conn: &mut File, out: &mut Vec<u8>)
     }
     if !out.is_empty() { conn.write_all(out)?; }
     Ok(())
+}
+
+/// Keeps `/dev/loop*` in step for running `devsync loop` machines. This agent
+/// answers `Run` only once a container's root is in place (`startup::wait`),
+/// so every entry it holds has entered its root.
+fn reconcile_devsync(devsync: &mut super::devsync::DevSync, procs: &Procs) {
+    devsync.reconcile(
+        procs
+            .values()
+            .filter(|p| p.exited.is_none() && p.run.container.is_none() && p.run.devsync_loop)
+            .map(|p| (p.run.pid, p.run.id.as_str(), true)),
+    );
 }
 
 /// Writes as much pending input as the process will take without blocking,
@@ -1368,6 +1419,10 @@ fn reap(procs: &mut Procs, dns: &mut super::dns::Dns, roots: &Roots, copies: &mu
         } else {
             continue;
         };
+        // The VM relay worker and the `.trash` reaper are children too:
+        // each notes its own pid and ignores every other.
+        super::relay::exited(pid);
+        super::rmtree::exited(pid);
         if !copies.reaped(pid, code) && !roots.reaped(pid, code, std::time::Instant::now())
             && !volumes.reaped(pid, code, std::time::Instant::now()) && record_exit(procs, pid, code) {
             // Drop the PID-owned resolver before another spawn can reuse this
@@ -1510,6 +1565,68 @@ mod cleanup_tests {
         procs.get_mut("c1").unwrap().exited = Some((0, 0));
         assert!(!rename_allowed(&procs, "c1", "asagiri1", ip));
     }
+
+    #[test]
+    fn undecodable_fire_and_forget_frames_are_dropped_while_ping_stays_in_lockstep() {
+        use asagiri_proto::{HEADER, Msg, kind};
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        let (s_host, s_conn) = UnixStream::pair().unwrap();
+        let mut host: std::fs::File = std::os::fd::OwnedFd::from(s_host).into();
+        let mut conn: std::fs::File = std::os::fd::OwnedFd::from(s_conn).into();
+        let guest = std::thread::spawn(move || {
+            let mut frame = Vec::new();
+            let mut out = Vec::new();
+            while super::read_frame(&mut conn, &mut frame).unwrap() {
+                out.clear();
+                match asagiri_proto::decode(&frame) {
+                    Ok(Msg::Ping(v)) => Msg::Pong(v).encode(&mut out),
+                    Ok(other) => panic!("unexpected decoded message: {other:?}"),
+                    Err(e) => {
+                        if !super::reply_to_bad_frame(&frame, e, &mut out) {
+                            continue;
+                        }
+                    }
+                }
+                conn.write_all(&out).unwrap();
+            }
+        });
+
+        let truncated = |k: u16| -> [u8; HEADER] {
+            let mut f = [0u8; HEADER];
+            f[0..4].copy_from_slice(&((HEADER - 4) as u32).to_le_bytes());
+            f[4..6].copy_from_slice(&k.to_le_bytes());
+            f
+        };
+
+        for k in [kind::REMOVE, kind::INPUT, kind::REMOVE_VOLUME, kind::UNPUBLISH] {
+            host.write_all(&truncated(k)).unwrap();
+        }
+        let mut ping = Vec::new();
+        Msg::Ping(41).encode(&mut ping);
+        host.write_all(&ping).unwrap();
+
+        // A corrupt request-reply frame still yields Msg::Error so its caller does not hang.
+        host.write_all(&truncated(kind::RUN)).unwrap();
+
+        let mut ping2 = Vec::new();
+        Msg::Ping(42).encode(&mut ping2);
+        host.write_all(&ping2).unwrap();
+
+        let mut reply = Vec::new();
+        assert!(super::read_frame(&mut host, &mut reply).unwrap());
+        assert_eq!(asagiri_proto::decode(&reply), Ok(Msg::Pong(41)));
+
+        assert!(super::read_frame(&mut host, &mut reply).unwrap());
+        assert!(matches!(asagiri_proto::decode(&reply), Ok(Msg::Error(m)) if m.starts_with("bad frame:")));
+
+        assert!(super::read_frame(&mut host, &mut reply).unwrap());
+        assert_eq!(asagiri_proto::decode(&reply), Ok(Msg::Pong(42)));
+
+        drop(host);
+        guest.join().unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -1548,5 +1665,44 @@ mod tty_tests {
         assert!(!super::polling_paused(true, recent), "exited process never waits TTY_HUP_WAIT");
         assert!(!super::polling_paused(false, expired));
         assert!(!super::polling_paused(false, None));
+    }
+}
+
+#[cfg(test)]
+mod layer_inventory_tests {
+    #[test]
+    fn layer_inventory_query_encodes_only_done_layers_with_exact_diff_id() {
+        let dir = std::env::temp_dir().join(format!("asagiri-agent-inv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let done_hex = "a".repeat(64);
+        let stage_hex = "b".repeat(64);
+        let diff_id = format!("sha256:{}", "c".repeat(64));
+
+        std::fs::create_dir_all(dir.join(&done_hex)).unwrap();
+        std::fs::write(dir.join(&done_hex).join("payload"), b"hello").unwrap();
+        std::fs::write(dir.join(format!("{done_hex}.done")), diff_id.as_bytes()).unwrap();
+
+        std::fs::create_dir_all(dir.join(&stage_hex)).unwrap();
+        std::fs::write(dir.join(&stage_hex).join("staged"), b"skip").unwrap();
+        std::fs::write(dir.join(format!("{stage_hex}.staging")), format!("sha256:{}\n99999\n", "d".repeat(64))).unwrap();
+
+        let mut query = Vec::new();
+        asagiri_proto::Msg::LayerInventoryQuery.encode(&mut query);
+        assert_eq!(asagiri_proto::decode(&query), Ok(asagiri_proto::Msg::LayerInventoryQuery));
+
+        let mut reply = Vec::new();
+        super::encode_layer_inventory(&dir, &mut reply).unwrap();
+        let Ok(asagiri_proto::Msg::LayerInventory(list)) = asagiri_proto::decode(&reply) else {
+            panic!("expected LayerInventory");
+        };
+        let items: Vec<&str> = list.iter().collect();
+        assert_eq!(items.len(), 1, "{items:?}");
+        let parts: Vec<&str> = items[0].split('\t').collect();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], done_hex);
+        assert_eq!(parts[1], diff_id);
+        let _: u64 = parts[2].parse().unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

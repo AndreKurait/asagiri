@@ -18,11 +18,11 @@
 use std::io::{self, Write};
 #[cfg(target_os = "macos")]
 use std::io::Read;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, test))]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::Command;
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(any(target_os = "macos", unix, test)), allow(unused_imports))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_os = "macos")]
@@ -61,36 +61,17 @@ pub struct Release {
     pub announce: Option<serde_json::Value>,
 }
 
-/// Whether `v` reads as a version: `[v]N(.N)*`, optionally `-` and
-/// dot-separated alphanumeric identifiers (`0.1.8-dev.42`).
-fn is_version(v: &str) -> bool {
-    let s = v.strip_prefix('v').unwrap_or(v);
-    let (core, pre) = match s.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (s, None),
-    };
-    let numeric = |seg: &str| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit());
-    let ident = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    core.split('.').all(numeric) && pre.is_none_or(|p| p.split('.').all(ident))
+#[allow(dead_code)]
+pub fn is_test_build(v: &str) -> bool {
+    crate::version::is_test_build(v)
 }
 
-/// `1.2.10` > `1.2.9`; a missing part counts as 0, and a test build
-/// (`0.1.8-dev.42`, scripts/ci/test-version.sh) sorts above its release.
-/// A string that isn't a version is never newer, and nothing is newer
-/// than one.
+/// `1.2.10` > `1.2.9`; a missing part counts as 0. Pre-releases (`0.3.1-rc.42`,
+/// scripts/ci/test-version.sh) sort after `0.3.0` and before `0.3.1`, while
+/// legacy `-dev` builds (`0.1.8-dev.42`) sort above their release. A string
+/// that isn't a version is never newer, and nothing is newer than one.
 pub fn newer(candidate: &str, current: &str) -> bool {
-    if !is_version(candidate) || !is_version(current) {
-        return false;
-    }
-    let parts = |v: &str| -> Vec<u64> { v.trim_start_matches('v').split(['.', '-']).map(|p| p.parse().unwrap_or(0)).collect() };
-    let (a, b) = (parts(candidate), parts(current));
-    for i in 0..a.len().max(b.len()) {
-        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
-        if x != y {
-            return x > y;
-        }
-    }
-    false
+    crate::version::newer(candidate, current)
 }
 
 /// The same guard the registry client (`asagiri-image/src/connect.rs`) uses: a
@@ -98,16 +79,68 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 /// `asagiri update`'s feed check or download forever.
 const STALL: std::time::Duration = std::time::Duration::from_secs(60);
 
+// Asagiri has no default feed (the URL is configured), so this agent is
+// built for no particular URL and picks no proxy.
+#[cfg_attr(not(test), allow(dead_code))]
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    agent_for("")
+}
+
+fn agent_for(url: &str) -> ureq::Agent {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut cfg = ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(10)))
         .timeout_per_read(Some(STALL))
         .user_agent(concat!("asagiri/", env!("CARGO_PKG_VERSION")))
         // The system's roots merged with webpki's, like the registry client
         // (#303); the feed often sits behind a corporate proxy's CA.
-        .tls_config(asagiri_image::tls_config(&asagiri_image::roots::trusted()))
-        .build()
-        .into()
+        .tls_config(asagiri_image::tls_config(&asagiri_image::roots::trusted()));
+    #[cfg(unix)]
+    if let Some(p) = crate::daemon::proxy::ureq_for_url(url) {
+        cfg = cfg.proxy(p);
+    }
+    #[cfg(not(unix))]
+    let _ = url;
+    asagiri_image::agent_from_config(cfg.build())
+}
+
+pub(crate) fn format_ureq_call_error(url: &str, err: ureq::Error) -> io::Error {
+    format_ureq_error(url, err, true)
+}
+
+pub(crate) fn format_ureq_body_error(url: &str, err: ureq::Error) -> io::Error {
+    format_ureq_error(url, err, false)
+}
+
+fn format_ureq_error(url: &str, err: ureq::Error, before_headers: bool) -> io::Error {
+    let is_tls = match &err {
+        ureq::Error::Tls(_) | ureq::Error::TlsRequired => true,
+        ureq::Error::Rustls(r) => !matches!(
+            r,
+            rustls::Error::InvalidCertificate(_) | rustls::Error::InvalidCertRevocationList(_)
+        ),
+        ureq::Error::Io(io_err) => {
+            if let Some(r) = io_err.get_ref().and_then(|src| src.downcast_ref::<rustls::Error>()) {
+                !matches!(
+                    r,
+                    rustls::Error::InvalidCertificate(_) | rustls::Error::InvalidCertRevocationList(_)
+                )
+            } else {
+                crate::update_err::is_tls_handshake_io_error(url, io_err, before_headers)
+            }
+        }
+        _ => false,
+    };
+    if is_tls {
+        #[cfg(unix)]
+        crate::diag::warn!(
+            "update TLS handshake interrupted",
+            host = crate::update_err::extract_host(url).unwrap_or("unknown"),
+            raw = err
+        );
+        return io::Error::other(crate::update_err::blocked_tls_message(url));
+    }
+    io::Error::other(err)
 }
 
 pub fn latest() -> io::Result<Release> {
@@ -117,7 +150,13 @@ pub fn latest() -> io::Result<Release> {
 
 fn latest_from(url: &str) -> io::Result<Release> {
     let release = (|| -> io::Result<Release> {
-        let body = agent().get(url).call().map_err(io::Error::other)?.body_mut().with_config().limit(64 << 10).read_to_vec().map_err(io::Error::other)?;
+        let mut resp = agent_for(url).get(url).call().map_err(|e| format_ureq_call_error(url, e))?;
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(64 << 10)
+            .read_to_vec()
+            .map_err(|e| format_ureq_body_error(url, e))?;
         serde_json::from_slice(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{url}: {e}")))
     })();
     #[cfg(unix)]
@@ -128,10 +167,147 @@ fn latest_from(url: &str) -> io::Result<Release> {
     release
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub const HOMEBREW_UPDATE_MESSAGE: &str = "Asagiri was installed with Homebrew; update it with brew upgrade asagiri";
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HomebrewFormulaLayout {
+    pub prefix: PathBuf,
+    pub opt_bundle: PathBuf,
+    pub opt_equivalent: PathBuf,
+    pub from_cellar: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_asagiri_formula_name(s: &str) -> bool {
+    s == "asagiri" || s.starts_with("asagiri@")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Parses a Homebrew formula `Asagiri.app` path under either
+/// `<prefix>/Cellar/asagiri/<version>/libexec/Asagiri.app[/...]` or
+/// `<prefix>/opt/asagiri/libexec/Asagiri.app[/...]`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn homebrew_formula_layout(path: &Path) -> Option<HomebrewFormulaLayout> {
+    use std::path::Component::Normal;
+    let norm = lexical_normalize(path);
+    let comps: Vec<_> = norm.components().collect();
+    for i in 0..comps.len() {
+        if comps[i] == Normal(std::ffi::OsStr::new("Cellar"))
+            && let Some(Normal(formula)) = comps.get(i + 1).copied()
+            && let Some(formula_s) = formula.to_str()
+            && is_asagiri_formula_name(formula_s)
+            && let Some(Normal(ver)) = comps.get(i + 2).copied()
+            && !ver.is_empty()
+            && comps.get(i + 3) == Some(&Normal(std::ffi::OsStr::new("libexec")))
+            && let Some(Normal(bundle)) = comps.get(i + 4).copied()
+            && bundle.to_str().is_some_and(|b| b.eq_ignore_ascii_case("Asagiri.app"))
+        {
+            let prefix: PathBuf = comps[..i].iter().map(|c| c.as_os_str()).collect();
+            if prefix.as_os_str().is_empty() {
+                continue;
+            }
+            let opt_bundle = prefix.join("opt").join(formula).join("libexec").join(bundle);
+            let tail: PathBuf = comps[i + 5..].iter().map(|c| c.as_os_str()).collect();
+            let opt_equivalent = if tail.as_os_str().is_empty() {
+                opt_bundle.clone()
+            } else {
+                opt_bundle.join(tail)
+            };
+            return Some(HomebrewFormulaLayout {
+                prefix,
+                opt_bundle,
+                opt_equivalent,
+                from_cellar: true,
+            });
+        }
+        if comps[i] == Normal(std::ffi::OsStr::new("opt"))
+            && let Some(Normal(formula)) = comps.get(i + 1).copied()
+            && let Some(formula_s) = formula.to_str()
+            && is_asagiri_formula_name(formula_s)
+            && comps.get(i + 2) == Some(&Normal(std::ffi::OsStr::new("libexec")))
+            && let Some(Normal(bundle)) = comps.get(i + 3).copied()
+            && bundle.to_str().is_some_and(|b| b.eq_ignore_ascii_case("Asagiri.app"))
+        {
+            let prefix: PathBuf = comps[..i].iter().map(|c| c.as_os_str()).collect();
+            if prefix.as_os_str().is_empty() {
+                continue;
+            }
+            let opt_bundle = prefix.join("opt").join(formula).join("libexec").join(bundle);
+            return Some(HomebrewFormulaLayout {
+                prefix,
+                opt_bundle,
+                opt_equivalent: norm,
+                from_cellar: false,
+            });
+        }
+    }
+    None
+}
+
+/// Whether `app_path` (a `Asagiri.app` bundle or a path inside one) belongs to a
+/// Homebrew formula installation (`Cellar/asagiri/<version>/libexec/Asagiri.app` or
+/// `opt/asagiri/libexec/Asagiri.app`). Homebrew cask installs live in `/Applications`
+/// and return `false`.
+#[cfg(any(target_os = "macos", test))]
+pub fn is_homebrew_formula_bundle(app_path: &Path) -> bool {
+    if homebrew_formula_layout(app_path).is_some() {
+        return true;
+    }
+    std::fs::canonicalize(app_path)
+        .ok()
+        .is_some_and(|canon| homebrew_formula_layout(&canon).is_some())
+}
+
+/// Rewrites a versioned Homebrew Cellar bundle path
+/// (`<prefix>/Cellar/asagiri/<version>/libexec/Asagiri.app/...`) to its stable
+/// `<prefix>/opt/asagiri/libexec/Asagiri.app/...` counterpart whenever that `opt`
+/// bundle exists on disk, so `brew upgrade asagiri` never leaves stale Cellar
+/// version directories in persisted user configuration.
+#[cfg(any(target_os = "macos", test))]
+pub fn normalize_homebrew_cellar_path(path: &Path) -> PathBuf {
+    if let Some(layout) = homebrew_formula_layout(path)
+        && layout.from_cellar
+        && layout.opt_bundle.exists()
+    {
+        return layout.opt_equivalent;
+    }
+    path.to_path_buf()
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn ensure_self_updatable(app_path: &Path) -> io::Result<()> {
+    if is_homebrew_formula_bundle(app_path) {
+        return Err(io::Error::other(HOMEBREW_UPDATE_MESSAGE));
+    }
+    Ok(())
+}
+
+/// Whether the running macOS binary comes from a Homebrew formula bundle.
+#[cfg(target_os = "macos")]
+pub fn managed_by_homebrew_formula() -> bool {
+    app().is_ok_and(|a| is_homebrew_formula_bundle(&a))
+}
+
 /// The running Asagiri.app.
 #[cfg(target_os = "macos")]
 pub fn app() -> io::Result<PathBuf> {
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = std::env::current_exe().map(|e| e.canonicalize().unwrap_or(e))?;
     let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf);
     app.ok_or_else(|| io::Error::other("Asagiri updates replace Asagiri.app; this binary is not running from one"))
 }
@@ -143,12 +319,38 @@ fn stage_dir(app: &Path) -> io::Result<PathBuf> {
     Ok(app.parent().ok_or_else(|| io::Error::other("Asagiri.app has no parent directory"))?.join(".asagiri-update"))
 }
 
+/// RAII single-flight guard backed by an [`AtomicBool`], ensuring overlapping
+/// background update checks, downloads, staged installs, or engine restarts
+/// never run concurrently.
+#[cfg_attr(not(any(target_os = "macos", unix, test)), allow(dead_code))]
+pub(crate) struct SingleFlightGuard<'a>(&'a AtomicBool);
+
+impl Drop for SingleFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", unix, test)), allow(dead_code))]
+pub(crate) fn try_enter_single_flight(flag: &AtomicBool) -> Option<SingleFlightGuard<'_>> {
+    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| SingleFlightGuard(flag))
+}
+
+#[cfg(target_os = "macos")]
+static STAGE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
 /// Downloads `release`, checks it and stages it for `install_staged`.
 /// `progress` gets the bytes so far and the total when the server says;
 /// setting `cancel` stops the download.
 #[cfg(target_os = "macos")]
 pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), cancel: &AtomicBool) -> io::Result<()> {
+    let Some(_stage_guard) = try_enter_single_flight(&STAGE_IN_FLIGHT) else {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "an update download or install is already in progress"));
+    };
     let app = app()?;
+    ensure_self_updatable(&app)?;
     if !newer(&release.version, env!("CARGO_PKG_VERSION")) {
         return Err(io::Error::other(format!("Asagiri {} is not newer than this {}", release.version, env!("CARGO_PKG_VERSION"))));
     }
@@ -172,7 +374,7 @@ pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), c
 fn fetch_and_check(release: &Release, app: &Path, dir: &Path, progress: &mut dyn FnMut(u64, Option<u64>), cancel: &AtomicBool) -> io::Result<()> {
     // Download, hashing as it streams to disk.
     let tgz = dir.join("Asagiri.tar.gz");
-    let mut resp = agent().get(&release.url).call().map_err(io::Error::other)?;
+    let mut resp = agent_for(&release.url).get(&release.url).call().map_err(|e| format_ureq_call_error(&release.url, e))?;
     let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     let mut body = resp.body_mut().with_config().limit(MAX_DOWNLOAD).reader();
     let mut out = std::fs::File::create(&tgz)?;
@@ -183,7 +385,7 @@ fn fetch_and_check(release: &Release, app: &Path, dir: &Path, progress: &mut dyn
         if cancel.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
-        let n = body.read(&mut buf)?;
+        let n = body.read(&mut buf).map_err(|e| crate::update_err::format_io_error(&release.url, e, false))?;
         if n == 0 {
             break;
         }
@@ -219,19 +421,85 @@ fn unpack_archive(tgz: &Path, unpacked: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn staged_in(dir: &Path, current: &str) -> Option<String> {
+    let version = std::fs::read_to_string(dir.join("version")).ok()?.trim().to_owned();
+    (dir.join("Asagiri.app").is_dir() && newer(&version, current)).then_some(version)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn ignorable_clean_error(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn clean_stale_at(dir: &Path, current: &str) {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    if staged_in(dir, current).is_none() {
+        if let Err(e) = std::fs::remove_dir_all(dir)
+            && !ignorable_clean_error(&e)
+        {
+            #[cfg(unix)]
+            crate::diag::warn!("stale update cleanup failed", path = dir.display(), error = e);
+            #[cfg(not(unix))]
+            let _ = e;
+        }
+        return;
+    }
+    for name in ["Asagiri.old.app", "Asagiri.tar.gz", "unpacked"] {
+        let p = dir.join(name);
+        if let Ok(m) = std::fs::symlink_metadata(&p) {
+            let res = if m.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+            if let Err(e) = res
+                && !ignorable_clean_error(&e)
+            {
+                #[cfg(unix)]
+                crate::diag::warn!("stale update remnant cleanup failed", path = p.display(), error = e);
+                #[cfg(not(unix))]
+                let _ = e;
+            }
+        }
+    }
+}
+
+/// Removes `<app.parent()>/.asagiri-update` when staged data is no longer newer
+/// than this build or holds partial remnants (`Asagiri.old.app`, `.tar.gz`,
+/// `unpacked/`) without a valid newer staged app. Silently ignores permission
+/// and read-only filesystem errors. Never touches `~/Downloads`.
+#[cfg(target_os = "macos")]
+pub fn clean_stale() {
+    let Some(_stage_guard) = try_enter_single_flight(&STAGE_IN_FLIGHT) else { return };
+    let Ok(app) = app() else { return };
+    if is_homebrew_formula_bundle(&app) {
+        return;
+    }
+    let Ok(dir) = stage_dir(&app) else { return };
+    clean_stale_at(&dir, env!("CARGO_PKG_VERSION"));
+}
+
 /// The staged update's version, when there is one newer than this build.
 #[cfg(target_os = "macos")]
 pub fn staged() -> Option<String> {
-    let dir = stage_dir(&app().ok()?).ok()?;
-    let version = std::fs::read_to_string(dir.join("version")).ok()?.trim().to_owned();
-    (dir.join("Asagiri.app").is_dir() && newer(&version, env!("CARGO_PKG_VERSION"))).then_some(version)
+    let app = app().ok()?;
+    if is_homebrew_formula_bundle(&app) {
+        return None;
+    }
+    let dir = stage_dir(&app).ok()?;
+    staged_in(&dir, env!("CARGO_PKG_VERSION"))
 }
 
 /// Swaps the staged app in for the running one, checking it again first:
 /// the folder sat on disk since the download. Returns its version.
 #[cfg(target_os = "macos")]
 pub fn install_staged() -> io::Result<String> {
+    let Some(_stage_guard) = try_enter_single_flight(&STAGE_IN_FLIGHT) else {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "an update download or install is already in progress"));
+    };
     let app = app()?;
+    ensure_self_updatable(&app)?;
     let dir = stage_dir(&app)?;
     let Some(version) = staged() else {
         return Err(io::Error::other("no update is staged"));
@@ -284,8 +552,11 @@ pub fn restart_engine(expect: &str) -> io::Result<String> {
 /// without bringing the engine up (#602). Returns once it answers.
 #[cfg(target_os = "macos")]
 pub fn start_engine() -> io::Result<()> {
+    static START_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = START_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     start_engine_with(
         || engine_answers(std::time::Duration::from_millis(250)),
+        || crate::client::socket().ok().is_some_and(|s| crate::daemon::is_daemon_locked(&s)),
         crate::setup::start_agent,
         spawn_daemon,
         std::thread::sleep,
@@ -294,8 +565,18 @@ pub fn start_engine() -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "macos", test))]
+const AGENT_START_POLLS: usize = 600;
+#[cfg(any(target_os = "macos", test))]
+const DIRECT_SPAWN_POLLS: usize = 200;
+#[cfg(any(target_os = "macos", test))]
+const LOCKED_DAEMON_EXTRA_POLLS: usize = 600;
+#[cfg(any(target_os = "macos", test))]
+const ENGINE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[cfg(any(target_os = "macos", test))]
 fn start_engine_with(
     mut alive: impl FnMut() -> bool,
+    mut daemon_locked: impl FnMut() -> bool,
     start_agent: impl FnOnce() -> io::Result<bool>,
     spawn_daemon: impl FnOnce() -> io::Result<()>,
     mut sleep: impl FnMut(std::time::Duration),
@@ -303,6 +584,31 @@ fn start_engine_with(
 ) -> io::Result<()> {
     if alive() {
         return Ok(());
+    }
+    // Each probe is bounded (engine_answers takes up to 250 ms, not upstream's
+    // connect-only check), so every wait below also ends at the wall-clock
+    // time its poll count stands for.
+    let within = |polls: usize| {
+        let deadline = std::time::Instant::now() + ENGINE_POLL_INTERVAL * polls as u32;
+        move || std::time::Instant::now() < deadline
+    };
+    if daemon_locked() {
+        let more = within(AGENT_START_POLLS + LOCKED_DAEMON_EXTRA_POLLS);
+        for _ in 0..AGENT_START_POLLS + LOCKED_DAEMON_EXTRA_POLLS {
+            if alive() {
+                return Ok(());
+            }
+            if !daemon_locked() || !more() {
+                break;
+            }
+            sleep(ENGINE_POLL_INTERVAL);
+        }
+        if alive() {
+            return Ok(());
+        }
+        if daemon_locked() {
+            return Err(io::Error::other(format!("asagiri daemon did not start; see {}", log_display())));
+        }
     }
     #[cfg(unix)]
     crate::diag::info!("starting the engine");
@@ -314,26 +620,71 @@ fn start_engine_with(
         false
     });
     if agent_started {
-        for _ in 0..50 {
+        let more = within(AGENT_START_POLLS);
+        for _ in 0..AGENT_START_POLLS {
             if alive() {
                 return Ok(());
             }
-            sleep(std::time::Duration::from_millis(50));
+            if !more() {
+                break;
+            }
+            sleep(ENGINE_POLL_INTERVAL);
+        }
+        if alive() {
+            return Ok(());
+        }
+        // If `daemon.lock` is held, the LaunchAgent daemon is actively booting
+        // (for example restoring many containers): keep waiting for `alive()`
+        // instead of spawning a competing second daemon.
+        if daemon_locked() {
+            let more = within(LOCKED_DAEMON_EXTRA_POLLS);
+            for _ in 0..LOCKED_DAEMON_EXTRA_POLLS {
+                sleep(ENGINE_POLL_INTERVAL);
+                if alive() {
+                    return Ok(());
+                }
+                if !daemon_locked() || !more() {
+                    break;
+                }
+            }
+            if alive() {
+                return Ok(());
+            }
+            if daemon_locked() {
+                return Err(io::Error::other(format!("asagiri daemon did not start; see {}", log_display())));
+            }
         }
         #[cfg(unix)]
         crate::diag::warn!("LaunchAgent kickstart did not bring up engine; starting daemon directly");
     }
-    spawn_daemon()?;
+    if !daemon_locked() {
+        spawn_daemon()?;
+    }
     // Each probe is bounded (engine_answers), and so is the whole wait.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    for _ in 0..200 {
+    for _ in 0..DIRECT_SPAWN_POLLS {
         if alive() {
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
             break;
         }
-        sleep(std::time::Duration::from_millis(50));
+        sleep(ENGINE_POLL_INTERVAL);
+    }
+    if daemon_locked() {
+        let more = within(LOCKED_DAEMON_EXTRA_POLLS);
+        for _ in 0..LOCKED_DAEMON_EXTRA_POLLS {
+            if alive() {
+                return Ok(());
+            }
+            if !daemon_locked() || !more() {
+                break;
+            }
+            sleep(ENGINE_POLL_INTERVAL);
+        }
+    }
+    if alive() {
+        return Ok(());
     }
     Err(io::Error::other(format!("asagiri daemon did not start; see {}", log_display())))
 }
@@ -365,7 +716,8 @@ fn spawn_daemon() -> io::Result<()> {
         return Err(io::Error::other("the daemon log is not this user's regular file"));
     }
     log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let exe = std::env::current_exe().map(|e| normalize_homebrew_cellar_path(&e.canonicalize().unwrap_or(e)))?;
+    let mut cmd = Command::new(exe);
     cmd.arg("daemon").stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // SAFETY: setsid is async-signal-safe and runs in the child before exec.
     unsafe {
@@ -499,8 +851,10 @@ fn has_cpu(head: &[u8], want: u32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-const USAGE: &str = "usage: asagiri update [--check] [--forge [-y|--yes]]";
-#[cfg(any(target_os = "linux", windows))]
+const USAGE: &str = "usage: asagiri update [--check] [--forge [-y|--yes]] | --when-away [on|off]";
+#[cfg(windows)]
+const USAGE: &str = "usage: asagiri update --check | --forge [-y|--yes] | --when-away [on|off]";
+#[cfg(target_os = "linux")]
 const USAGE: &str = "usage: asagiri update --check | --forge [-y|--yes]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -516,20 +870,51 @@ struct CliFlags {
     check: bool,
     forge: bool,
     yes: bool,
+    when_away: Option<WhenAway>,
+}
+
+/// `--when-away`: alone it says the setting; `on` or `off` sets it. On
+/// Linux every form says why there is no such setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+enum WhenAway {
+    Show,
+    Set(bool),
+    /// Followed by a word that is neither.
+    Bad,
 }
 
 fn parse_cli_flags(args: &[String]) -> CliFlags {
     let mut f = CliFlags::default();
-    for a in args {
-        match a.as_str() {
+    let mut args = args.iter().map(String::as_str).peekable();
+    while let Some(a) = args.next() {
+        match a {
             "-h" | "--help" => f.help = true,
             "--check" => f.check = true,
             "--forge" => f.forge = true,
             "-y" | "--yes" => f.yes = true,
-            _ => {}
+            "--when-away" => {
+                f.when_away = Some(match args.next_if(|v| !v.starts_with('-')) {
+                    None => WhenAway::Show,
+                    Some(v) => when_away_value(v),
+                });
+            }
+            _ => {
+                if let Some(v) = a.strip_prefix("--when-away=") {
+                    f.when_away = Some(when_away_value(v));
+                }
+            }
         }
     }
     f
+}
+
+fn when_away_value(v: &str) -> WhenAway {
+    match v {
+        "on" => WhenAway::Set(true),
+        "off" => WhenAway::Set(false),
+        _ => WhenAway::Bad,
+    }
 }
 
 trait ForgeUpdater {
@@ -587,9 +972,14 @@ impl ForgeUpdater for LiveForgeUpdater {
 }
 
 pub fn run(args: &[String]) -> io::Result<()> {
-    run_with_hooks(
+    #[cfg(target_os = "macos")]
+    let homebrew_formula = managed_by_homebrew_formula();
+    #[cfg(not(target_os = "macos"))]
+    let homebrew_formula = false;
+    run_with_all_hooks(
         args,
         crate::flavor::dev(),
+        homebrew_formula,
         env!("CARGO_PKG_VERSION"),
         &mut io::stdout(),
         latest,
@@ -602,14 +992,7 @@ fn run_with_lookup(args: &[String], dev: bool, current: &str, out: &mut dyn Writ
     run_with_hooks(args, dev, current, out, lookup, None)
 }
 
-fn format_forge_available(status: &ForgeStatus) -> Option<String> {
-    let latest = status.latest.as_deref()?;
-    Some(match status.current.as_deref() {
-        Some(cur) => format!("Forge (asagiri-forge) {latest} is available (installed: {cur}). Run `asagiri update --forge` to install it."),
-        None => format!("Forge (asagiri-forge) {latest} is available (not installed). Run `asagiri update --forge` to install it."),
-    })
-}
-
+#[cfg(test)]
 fn run_with_hooks(
     args: &[String],
     dev: bool,
@@ -618,9 +1001,32 @@ fn run_with_hooks(
     lookup: impl FnOnce() -> io::Result<Release>,
     forge: Option<&dyn ForgeUpdater>,
 ) -> io::Result<()> {
+    run_with_all_hooks(args, dev, false, current, out, lookup, forge)
+}
+
+fn format_forge_available(status: &ForgeStatus) -> Option<String> {
+    let latest = status.latest.as_deref()?;
+    Some(match status.current.as_deref() {
+        Some(cur) => format!("Forge (asagiri-forge) {latest} is available (installed: {cur}). Run `asagiri update --forge` to install it."),
+        None => format!("Forge (asagiri-forge) {latest} is available (not installed). Run `asagiri update --forge` to install it."),
+    })
+}
+
+fn run_with_all_hooks(
+    args: &[String],
+    dev: bool,
+    homebrew_formula: bool,
+    current: &str,
+    out: &mut dyn Write,
+    lookup: impl FnOnce() -> io::Result<Release>,
+    forge: Option<&dyn ForgeUpdater>,
+) -> io::Result<()> {
     let flags = parse_cli_flags(args);
     if flags.help {
         return writeln!(out, "{USAGE}");
+    }
+    if let Some(w) = flags.when_away {
+        return when_away(w, out);
     }
     if flags.forge {
         if let Some(f) = forge {
@@ -632,7 +1038,87 @@ fn run_with_hooks(
         return Err(io::Error::other(format!("{} doesn't update itself: rebuild it with `cargo xtask app-dev`", crate::flavor::APP)));
     }
     let release = lookup()?;
-    run_release(flags, &release, current, out, forge)
+    run_release(flags, homebrew_formula, &release, current, out, forge)
+}
+
+/// What `asagiri update --when-away on|off` says it now does.
+#[cfg(any(target_os = "macos", windows, test))]
+const WHEN_AWAY_ON: &str = "Update first after two weeks away is on: when Asagiri hasn't been opened for 14 days, it downloads the newest version as it opens, and still asks before it restarts.";
+#[cfg(any(target_os = "macos", windows, test))]
+const WHEN_AWAY_OFF: &str = "Update first after two weeks away is off: Asagiri offers the update on its card and waits for you to download it.";
+
+/// `asagiri update --when-away [on|off]`: whether the window downloads the
+/// newest Asagiri by itself when it opens after two weeks away (`updateAway` in
+/// the window's ui.json, as Settings → About saves it; ui/away.rs).
+fn when_away(w: WhenAway, out: &mut dyn Write) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (w, out);
+        Err(io::Error::other("Asagiri on Linux is updated by the system's package manager, so it never downloads an update itself"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = ui_json().ok_or_else(|| io::Error::other("can't find the folder Asagiri keeps its window's settings in"))?;
+        when_away_at(&path, w, out)
+    }
+}
+
+/// The window's settings: in Asagiri's folder in the home directory on the Mac
+/// (as the window's own prefs_path), in %LOCALAPPDATA%\Asagiri on Windows (as
+/// asagiri-win's).
+#[cfg(target_os = "macos")]
+fn ui_json() -> Option<PathBuf> {
+    crate::ui::state_dir().map(|d| d.join("ui.json"))
+}
+#[cfg(windows)]
+fn ui_json() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Asagiri").join("ui.json"))
+}
+
+/// Says or sets `updateAway` in the ui.json at `path`, keeping every other
+/// setting in it as it is. A ui.json made here holds that setting alone,
+/// which both windows still take as a first start (ui/away.rs, untouched),
+/// so the window opening for the first time afterwards still asks for the
+/// language.
+#[cfg(any(target_os = "macos", windows, test))]
+fn when_away_at(path: &Path, w: WhenAway, out: &mut dyn Write) -> io::Result<()> {
+    let on = match w {
+        WhenAway::Bad => return Err(io::Error::new(io::ErrorKind::InvalidInput, "--when-away takes on or off")),
+        WhenAway::Show => {
+            let off = read_ui_json(path)?.get("updateAway") == Some(&serde_json::Value::Bool(false));
+            return writeln!(out, "{}", if off { "off" } else { "on" });
+        }
+        WhenAway::Set(on) => on,
+    };
+    #[cfg(any(target_os = "macos", windows))]
+    let (_held, _) = crate::uiprefs::settings_lock_or_here(path);
+    let mut saved = read_ui_json(path)?;
+    saved.insert("updateAway".to_owned(), on.into());
+    #[cfg(any(target_os = "macos", windows))]
+    crate::uiprefs::write(path, &serde_json::Value::Object(saved))?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::Value::Object(saved).to_string()).and_then(|()| std::fs::rename(&tmp, path))?;
+    }
+    writeln!(out, "{}", if on { WHEN_AWAY_ON } else { WHEN_AWAY_OFF })
+}
+
+/// ui.json's settings, none when the window has never saved any. A file that
+/// isn't settings is left alone rather than written over.
+#[cfg(any(target_os = "macos", windows, test))]
+fn read_ui_json(path: &Path) -> io::Result<serde_json::Map<String, serde_json::Value>> {
+    match std::fs::read(path) {
+        Ok(b) => match serde_json::from_slice(&b) {
+            Ok(serde_json::Value::Object(m)) => Ok(m),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} isn't a settings file Asagiri can read; change it in Settings → About instead", path.display()))),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+    }
 }
 
 fn report_forge_status(out: &mut dyn Write, status: &ForgeStatus) -> io::Result<()> {
@@ -648,11 +1134,14 @@ fn report_forge_status(out: &mut dyn Write, status: &ForgeStatus) -> io::Result<
 
 fn run_release(
     flags: CliFlags,
+    homebrew_formula: bool,
     release: &Release,
     current: &str,
     out: &mut dyn Write,
     forge: Option<&dyn ForgeUpdater>,
 ) -> io::Result<()> {
+    #[cfg(not(any(target_os = "macos", test)))]
+    let _ = homebrew_formula;
     if !newer(&release.version, current) {
         writeln!(out, "Asagiri {current} is up to date")?;
         if let Some(f) = forge
@@ -666,6 +1155,20 @@ fn run_release(
         return Ok(());
     }
     writeln!(out, "Asagiri {} is available (this is {current}){}", release.version, if release.notes.is_empty() { String::new() } else { format!(": {}", release.notes) })?;
+    #[cfg(any(target_os = "macos", test))]
+    if homebrew_formula {
+        if !flags.check {
+            return Err(io::Error::other(HOMEBREW_UPDATE_MESSAGE));
+        }
+        writeln!(out, "{HOMEBREW_UPDATE_MESSAGE}")?;
+        if let Some(f) = forge
+            && let Ok(Some(status)) = f.check()
+            && status.update_available
+        {
+            report_forge_status(out, &status)?;
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     writeln!(out, "download the new .deb or .rpm from https://github.com/AndreKurait/asagiri/releases and install it as before")?;
     #[cfg(windows)]
@@ -783,8 +1286,10 @@ mod tests {
     #[test]
     fn help_skips_release_lookup() {
         #[cfg(target_os = "macos")]
-        assert_eq!(USAGE, "usage: asagiri update [--check] [--forge [-y|--yes]]");
-        #[cfg(any(target_os = "linux", windows))]
+        assert_eq!(USAGE, "usage: asagiri update [--check] [--forge [-y|--yes]] | --when-away [on|off]");
+        #[cfg(windows)]
+        assert_eq!(USAGE, "usage: asagiri update --check | --forge [-y|--yes] | --when-away [on|off]");
+        #[cfg(target_os = "linux")]
         assert_eq!(USAGE, "usage: asagiri update --check | --forge [-y|--yes]");
 
         for dev in [false, true] {
@@ -793,6 +1298,7 @@ mod tests {
                 (&["-h"], true),
                 (&["--check", "--help"], true),
                 (&["--forge", "--help"], true),
+                (&["--when-away", "off", "--help"], true),
                 (&[], false),
                 (&["--check"], false),
             ] {
@@ -839,10 +1345,15 @@ mod tests {
         assert!(!newer("1.0.0", "1.0"));
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.1.0", "0.2.0"));
-        // A test build (scripts/ci/test-version.sh) sorts above its release.
+        // Legacy -dev test builds sort above their release; -rc builds sort between X.Y.Z-1 and X.Y.Z.
         assert!(newer("0.1.8-dev.42", "0.1.8"));
         assert!(!newer("0.1.8", "0.1.8-dev.42"));
         assert!(newer("0.1.8-dev.43", "0.1.8-dev.42"));
+        assert!(newer("0.3.1-rc.1028", "0.3.0"));
+        assert!(!newer("0.3.0", "0.3.1-rc.1028"));
+        assert!(newer("0.3.1", "0.3.1-rc.1028"));
+        assert!(!newer("0.3.1-rc.1028", "0.3.1"));
+        assert!(newer("0.3.1-rc.1029", "0.3.1-rc.1028"));
         for bad in ["", "vv1.0.0", "1.+2.0", "1.2.", "1.2.0-", "1.2.0-rc..1", "99.0.0/../../evil", "99.0.0\\evil"] {
             assert!(!newer(bad, "0.2.0"), "accepted invalid candidate {bad:?}");
             assert!(!newer("99.0.0", bad), "accepted invalid current {bad:?}");
@@ -1011,8 +1522,9 @@ mod tests {
     }
 
     /// Regression test for #602: when `launchctl kickstart` exits 0 without
-    /// actually starting the daemon, `start_engine` waits 2.5s (`50 * 50ms`),
-    /// then spawns the daemon directly and polls for up to 10s (`200 * 50ms`).
+    /// actually starting the daemon (`daemon_locked` stays false), `start_engine`
+    /// waits 30s (`600 * 50ms`), then spawns the daemon directly and polls for
+    /// up to 10s (`200 * 50ms`).
     #[test]
     fn start_engine_falls_back_to_direct_spawn_when_kickstart_leaves_daemon_down() {
         use std::cell::Cell;
@@ -1027,6 +1539,7 @@ mod tests {
                 polls.set(n);
                 n >= 4
             },
+            || false,
             || Ok(true),
             || {
                 spawned.set(true);
@@ -1046,11 +1559,12 @@ mod tests {
             || {
                 let n = polls.get() + 1;
                 polls.set(n);
-                spawned.get() && n >= 55
+                spawned.get() && n >= 606
             },
+            || false,
             || Ok(true),
             || {
-                assert_eq!(total_ms.get(), 2500, "fallback runs after 50 * 50ms");
+                assert_eq!(total_ms.get(), 30_000, "fallback runs after 600 * 50ms");
                 spawned.set(true);
                 Ok(())
             },
@@ -1063,13 +1577,395 @@ mod tests {
         let total_ms = Cell::new(0u64);
         let err = super::start_engine_with(
             || false,
+            || false,
             || Ok(true),
             || Ok(()),
             |d: Duration| total_ms.set(total_ms.get() + d.as_millis() as u64),
             || "/custom/daemon.log".into(),
         )
         .unwrap_err();
-        assert_eq!(total_ms.get(), 12_500);
+        assert_eq!(total_ms.get(), 40_000);
         assert!(err.to_string().contains("/custom/daemon.log"), "{err}");
+    }
+
+    #[test]
+    fn start_engine_waits_for_slow_launch_agent_and_held_daemon_lock() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        // 1. LaunchAgent takes ~7.5s (`150 * 50ms`, > old 2.5s cap) to bring up engine:
+        // must never spawn a second daemon.
+        let total_ms = Cell::new(0u64);
+        let spawned = Cell::new(false);
+        super::start_engine_with(
+            || total_ms.get() >= 7_500,
+            || total_ms.get() < 7_500,
+            || Ok(true),
+            || {
+                spawned.set(true);
+                Ok(())
+            },
+            |d: Duration| total_ms.set(total_ms.get() + d.as_millis() as u64),
+            || "/tmp/daemon.log".into(),
+        )
+        .unwrap();
+        assert!(!spawned.get(), "slow LaunchAgent startup must never spawn a second daemon");
+        assert_eq!(total_ms.get(), 7_500);
+
+        // 2. Even past 30s (`42s`), if `daemon.lock` is held by the starting LaunchAgent
+        // daemon, `start_engine` keeps waiting for `alive()` instead of calling `spawn_daemon`.
+        let total_ms = Cell::new(0u64);
+        let spawned = Cell::new(false);
+        super::start_engine_with(
+            || total_ms.get() >= 42_000,
+            || true,
+            || Ok(true),
+            || {
+                spawned.set(true);
+                Ok(())
+            },
+            |d: Duration| total_ms.set(total_ms.get() + d.as_millis() as u64),
+            || "/tmp/daemon.log".into(),
+        )
+        .unwrap();
+        assert!(!spawned.get(), "must never call spawn_daemon while daemon.lock is held");
+        assert_eq!(total_ms.get(), 42_000);
+
+        // 3. If `daemon.lock` is already held before `start_engine` begins, neither
+        // `start_agent` nor `spawn_daemon` runs while waiting for the starting daemon.
+        let total_ms = Cell::new(0u64);
+        let kicked = Cell::new(false);
+        let spawned = Cell::new(false);
+        super::start_engine_with(
+            || total_ms.get() >= 5_000,
+            || true,
+            || {
+                kicked.set(true);
+                Ok(true)
+            },
+            || {
+                spawned.set(true);
+                Ok(())
+            },
+            |d: Duration| total_ms.set(total_ms.get() + d.as_millis() as u64),
+            || "/tmp/daemon.log".into(),
+        )
+        .unwrap();
+        assert!(!kicked.get() && !spawned.get());
+        assert_eq!(total_ms.get(), 5_000);
+    }
+
+    #[test]
+    fn single_flight_guard_blocks_overlapping_update_and_releases_on_drop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let flag = AtomicBool::new(false);
+        let first = super::try_enter_single_flight(&flag).expect("first caller acquires guard");
+        assert!(flag.load(Ordering::Acquire));
+        assert!(super::try_enter_single_flight(&flag).is_none(), "concurrent caller must be rejected");
+        drop(first);
+        assert!(!flag.load(Ordering::Acquire));
+        let second = super::try_enter_single_flight(&flag).expect("subsequent caller acquires guard after drop");
+        drop(second);
+    }
+
+    #[test]
+    fn homebrew_formula_bundle_detection_normalization_and_self_update_guard() {
+        use std::path::Path;
+        use super::{
+            HOMEBREW_UPDATE_MESSAGE, ensure_self_updatable, is_homebrew_formula_bundle,
+            normalize_homebrew_cellar_path, run_with_all_hooks,
+        };
+
+        for formula_path in [
+            "/opt/homebrew/Cellar/asagiri/0.3.0/libexec/Asagiri.app",
+            "/opt/homebrew/Cellar/asagiri/0.3.0/libexec/Asagiri.app/Contents/MacOS/asagiri",
+            "/usr/local/Cellar/asagiri/0.3.0/libexec/Asagiri.app/Contents/Resources/bin/docker",
+            "/opt/homebrew/opt/asagiri/libexec/Asagiri.app",
+            "/opt/homebrew/opt/asagiri/libexec/Asagiri.app/Contents/Info.plist",
+        ] {
+            let p = Path::new(formula_path);
+            assert!(is_homebrew_formula_bundle(p), "expected Homebrew formula bundle: {formula_path}");
+            let err = ensure_self_updatable(p).unwrap_err();
+            assert_eq!(err.to_string(), HOMEBREW_UPDATE_MESSAGE);
+        }
+
+        for non_formula in [
+            "/Applications/Asagiri.app",
+            "/Applications/Asagiri.app/Contents/MacOS/asagiri",
+            "/opt/homebrew/Caskroom/asagiri/0.3.0/Asagiri.app",
+            "/Applications/Asagiri Dev.app",
+            "/usr/bin/asagiri",
+        ] {
+            let p = Path::new(non_formula);
+            assert!(!is_homebrew_formula_bundle(p), "must not treat {non_formula} as Homebrew formula bundle");
+            ensure_self_updatable(p).unwrap();
+        }
+
+        // Filesystem Cellar -> opt normalization when opt/asagiri/libexec/Asagiri.app exists.
+        let root = std::env::temp_dir().join(format!("asagiri-brew-norm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cellar_v1 = root.join("Cellar/asagiri/0.3.0");
+        let app_v1 = cellar_v1.join("libexec/Asagiri.app/Contents/Resources/bin/cli-plugins");
+        std::fs::create_dir_all(&app_v1).unwrap();
+        std::fs::create_dir_all(root.join("opt")).unwrap();
+
+        // Without opt/asagiri present yet, path stays on Cellar so it never points at a missing opt link.
+        let cellar_contents = cellar_v1.join("libexec/Asagiri.app/Contents");
+        assert_eq!(normalize_homebrew_cellar_path(&cellar_contents), cellar_contents);
+
+        // Once opt/asagiri points at Cellar/asagiri/0.3.0, persisted paths normalize to opt/asagiri.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&cellar_v1, root.join("opt/asagiri")).unwrap();
+            assert_eq!(
+                normalize_homebrew_cellar_path(&cellar_contents),
+                root.join("opt/asagiri/libexec/Asagiri.app/Contents"),
+            );
+            assert_eq!(
+                normalize_homebrew_cellar_path(&app_v1.join("docker-compose")),
+                root.join("opt/asagiri/libexec/Asagiri.app/Contents/Resources/bin/cli-plugins/docker-compose"),
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        // CLI update guard: `--check` advises `brew upgrade asagiri` and succeeds;
+        // `asagiri update` refuses to overwrite Homebrew's Cellar with the exact message.
+        let rel = || {
+            Ok(Release {
+                version: "0.3.1".into(),
+                url: "https://example.invalid/Asagiri-0.3.1-arm64.tar.gz".into(),
+                sha256: "0".repeat(64),
+                notes: String::new(),
+                notes_url: String::new(),
+                announce: None,
+            })
+        };
+        let mut check_out = Vec::new();
+        run_with_all_hooks(&["--check".into()], false, true, "0.3.0", &mut check_out, rel, None).unwrap();
+        let check_txt = String::from_utf8(check_out).unwrap();
+        assert!(check_txt.contains("Asagiri 0.3.1 is available"), "{check_txt}");
+        assert!(check_txt.contains(HOMEBREW_UPDATE_MESSAGE), "{check_txt}");
+
+        let mut apply_out = Vec::new();
+        let err = run_with_all_hooks(&[], false, true, "0.3.0", &mut apply_out, rel, None).unwrap_err();
+        assert_eq!(err.to_string(), HOMEBREW_UPDATE_MESSAGE);
+    }
+
+    #[test]
+    fn when_away_takes_on_or_off_and_keeps_the_other_flags() {
+        use super::{CliFlags, WhenAway, parse_cli_flags};
+        let p = |v: &[&str]| parse_cli_flags(&v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(p(&["--when-away"]).when_away, Some(WhenAway::Show));
+        assert_eq!(p(&["--when-away", "on"]).when_away, Some(WhenAway::Set(true)));
+        assert_eq!(p(&["--when-away", "off"]).when_away, Some(WhenAway::Set(false)));
+        assert_eq!(p(&["--when-away=off"]).when_away, Some(WhenAway::Set(false)));
+        assert_eq!(p(&["--when-away", "maybe"]).when_away, Some(WhenAway::Bad));
+        assert_eq!(p(&["--when-away="]).when_away, Some(WhenAway::Bad));
+        // A flag after it is a flag, not its value.
+        let f = p(&["--when-away", "--help"]);
+        assert_eq!((f.when_away, f.help), (Some(WhenAway::Show), true));
+        assert_eq!(p(&["--check", "--forge", "-y"]), CliFlags { check: true, forge: true, yes: true, ..CliFlags::default() });
+        assert_eq!(p(&[]).when_away, None);
+    }
+
+    /// The setting goes into the window's own ui.json: read, one key
+    /// changed, the rest kept, written through a temporary file.
+    #[test]
+    fn when_away_reads_and_changes_one_key_of_ui_json() {
+        use super::{WHEN_AWAY_OFF, WHEN_AWAY_ON, WhenAway, when_away_at};
+        let dir = std::env::temp_dir().join(format!("asagiri-when-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Asagiri").join("ui.json");
+        let run = |w| {
+            let mut out = Vec::new();
+            when_away_at(&path, w, &mut out).map(|()| String::from_utf8(out).unwrap())
+        };
+        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+
+        // Before the window ever saved a setting: on, and nothing written.
+        assert_eq!(run(WhenAway::Show).unwrap(), "on\n");
+        assert!(!path.exists(), "saying the setting writes nothing");
+        // Turned off then: a ui.json with that setting alone, which the
+        // window still takes as its first start (the language step).
+        assert_eq!(run(WhenAway::Set(false)).unwrap(), format!("{WHEN_AWAY_OFF}\n"));
+        assert_eq!(read(), serde_json::json!({"updateAway": false}));
+        #[cfg(target_os = "macos")]
+        assert!(crate::ui::away::untouched(&std::fs::read(&path).unwrap()), "the window must still see a first start");
+        assert_eq!(run(WhenAway::Show).unwrap(), "off\n");
+
+        // The window's settings stay as they are.
+        std::fs::write(&path, r#"{"theme":"light","lang":"de","lastSeen":1700000000000,"updateAway":false,"columnWidths":{"c":[1,2]}}"#).unwrap();
+        assert_eq!(run(WhenAway::Set(true)).unwrap(), format!("{WHEN_AWAY_ON}\n"));
+        assert_eq!(read(), serde_json::json!({"theme": "light", "lang": "de", "lastSeen": 1700000000000u64, "updateAway": true, "columnWidths": {"c": [1, 2]}}));
+        assert_eq!(run(WhenAway::Show).unwrap(), "on\n");
+        assert!(!path.with_extension("json.tmp").exists(), "the temporary file is renamed into place");
+
+        // Neither on nor off: refused, the file untouched.
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(run(WhenAway::Bad).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // A file that isn't settings is left alone, not written over.
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(run(WhenAway::Set(false)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(run(WhenAway::Show).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&path).unwrap(), b"not json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Linux's asagiri comes from a package: there is no such setting there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn when_away_on_linux_says_the_package_manager_updates_asagiri() {
+        for args in [&["--when-away"][..], &["--when-away", "off"]] {
+            let args = args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+            let mut out = Vec::new();
+            let err = run_with_lookup(&args, false, "0.3.0", &mut out, || panic!("no feed lookup")).unwrap_err();
+            assert!(err.to_string().contains("package manager"), "{err}");
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn clean_stale_removes_old_or_partial_stages_and_keeps_valid_newer_and_downloads() {
+        let root = std::env::temp_dir().join(format!("asagiri-update-clean-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let stage = root.join(".asagiri-update");
+        let downloads = root.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        let keep_dl = downloads.join("Asagiri-0.1.0.dmg");
+        std::fs::write(&keep_dl, b"user file").unwrap();
+
+        // 1. Staged version equal or older than current is removed.
+        std::fs::create_dir_all(stage.join("Asagiri.app")).unwrap();
+        std::fs::write(stage.join("version"), "0.2.0\n").unwrap();
+        super::clean_stale_at(&stage, "0.2.0");
+        assert!(!stage.exists(), "equal version stage must be removed");
+        assert!(keep_dl.is_file(), "Downloads must never be touched");
+
+        // 2. Partial .tar.gz / unpacked / Asagiri.old.app without a valid newer staged dir is removed.
+        std::fs::create_dir_all(stage.join("unpacked")).unwrap();
+        std::fs::create_dir_all(stage.join("Asagiri.old.app")).unwrap();
+        std::fs::write(stage.join("Asagiri.tar.gz"), b"partial").unwrap();
+        super::clean_stale_at(&stage, "0.2.0");
+        assert!(!stage.exists(), "partial remnants without valid staged dir must be removed");
+
+        // 3. Valid newer staged update is preserved, while leftover Asagiri.old.app / .tar.gz / unpacked are removed.
+        std::fs::create_dir_all(stage.join("Asagiri.app")).unwrap();
+        std::fs::write(stage.join("version"), "0.3.0").unwrap();
+        std::fs::create_dir_all(stage.join("Asagiri.old.app")).unwrap();
+        std::fs::write(stage.join("Asagiri.tar.gz"), b"old tgz").unwrap();
+        super::clean_stale_at(&stage, "0.2.0");
+        assert!(stage.join("Asagiri.app").is_dir(), "newer staged app must stay");
+        assert!(stage.join("version").is_file(), "newer version marker must stay");
+        assert!(!stage.join("Asagiri.old.app").exists(), "old backup alongside valid stage removed");
+        assert!(!stage.join("Asagiri.tar.gz").exists(), "leftover tgz alongside valid stage removed");
+
+        // 4. Unwritable stage directory ignores PermissionDenied silently (except root).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_parent = root.join("ro");
+            let ro_stage = ro_parent.join(".asagiri-update");
+            std::fs::create_dir_all(ro_stage.join("Asagiri.old.app")).unwrap();
+            std::fs::set_permissions(&ro_parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+            super::clean_stale_at(&ro_stage, "0.2.0");
+            std::fs::set_permissions(&ro_parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tls_handshake_errors_name_host_while_non_tls_errors_pass_through() {
+        use crate::update_err::{blocked_tls_message, extract_host, format_io_error};
+        use super::{format_ureq_body_error, format_ureq_call_error};
+
+        let feed = "https://updates.example.com/latest-mac-arm64.json";
+        let expected = "Couldn't reach updates.example.com: the connection was interrupted before a secure session started. A firewall, VPN or web filter may be blocking it.";
+
+        // Host extraction across standard, port, userinfo, IPv6, and non-network URLs.
+        assert_eq!(extract_host(feed), Some("updates.example.com"));
+        assert_eq!(extract_host("https://user@updates.example.com:8443/feed.json?v=1"), Some("updates.example.com"));
+        assert_eq!(extract_host("https://127.0.0.1:1234/latest.json"), Some("127.0.0.1"));
+        assert_eq!(extract_host("https://[::1]:8443/latest.json"), Some("::1"));
+        assert_eq!(extract_host("file:///tmp/latest.json"), None);
+        assert_eq!(extract_host(""), None);
+        assert_eq!(blocked_tls_message(feed), expected);
+        assert_eq!(
+            blocked_tls_message("file:///tmp/latest.json"),
+            "Couldn't reach the update server: the connection was interrupted before a secure session started. A firewall, VPN or web filter may be blocking it."
+        );
+
+        // TLS handshake errors translate to the plain-language host message.
+        for raw in [
+            io::Error::new(io::ErrorKind::InvalidData, "received corrupt message of type InvalidContentType"),
+            io::Error::other("io: received corrupt message of type InvalidContentType"),
+            io::Error::other("received corrupt message"),
+            io::Error::other("tls: handshake failed"),
+            io::Error::other("io: tls handshake eof"),
+            io::Error::new(io::ErrorKind::UnexpectedEof, "UnexpectedEof"),
+            io::Error::from(io::ErrorKind::UnexpectedEof),
+        ] {
+            let formatted = format_io_error(feed, raw, true);
+            assert_eq!(formatted.to_string(), expected);
+        }
+
+        // Direct rustls::Error::InvalidMessage(InvalidContentType) wrapped inside ureq::Error::Io.
+        let rustls_io = io::Error::new(
+            io::ErrorKind::InvalidData,
+            rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType),
+        );
+        assert_eq!(format_ureq_call_error(feed, ureq::Error::Io(rustls_io)).to_string(), expected);
+        assert_eq!(format_ureq_call_error(feed, ureq::Error::Tls("handshake failed")).to_string(), expected);
+
+        // Normal non-TLS errors (HTTP 404/500, DNS, refused, timeout, cert trust, plain HTTP EOF, /utils/ path) stay distinct.
+        assert_eq!(format_ureq_call_error(feed, ureq::Error::StatusCode(404)).to_string(), "http status: 404");
+        assert_eq!(format_ureq_call_error(feed, ureq::Error::StatusCode(500)).to_string(), "http status: 500");
+        assert_eq!(format_ureq_call_error(feed, ureq::Error::HostNotFound).to_string(), "host not found");
+        assert_eq!(
+            format_io_error(feed, io::Error::new(io::ErrorKind::ConnectionRefused, "connection refused"), true).to_string(),
+            "connection refused"
+        );
+        assert_eq!(
+            format_io_error("https://updates.example.com/utils/latest.json", io::Error::other("404 not found"), true).to_string(),
+            "404 not found"
+        );
+        assert_eq!(
+            format_io_error("http://127.0.0.1:8080/latest.json", io::Error::from(io::ErrorKind::UnexpectedEof), true).to_string(),
+            io::Error::from(io::ErrorKind::UnexpectedEof).to_string()
+        );
+        // Post-header body UnexpectedEof and InvalidCertificate stay distinct too.
+        assert_eq!(
+            format_ureq_body_error(feed, ureq::Error::Io(io::Error::from(io::ErrorKind::UnexpectedEof))).to_string(),
+            format!("io: {}", io::Error::from(io::ErrorKind::UnexpectedEof))
+        );
+        let cert_err = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        assert!(format_ureq_call_error(feed, ureq::Error::Rustls(cert_err)).to_string().contains("invalid peer certificate"));
+
+        // Live TLS socket test: injecting 0xff bytes (exact #1278 repro) and immediate EOF.
+        for reply in [&[0xffu8; 256][..], &[][..]] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let payload = reply.to_vec();
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    if !payload.is_empty() {
+                        let _ = stream.write_all(&payload);
+                        let _ = stream.flush();
+                    }
+                }
+            });
+            let url = format!("https://{addr}/latest.json");
+            let err = latest_from(&url).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Couldn't reach 127.0.0.1: the connection was interrupted before a secure session started. A firewall, VPN or web filter may be blocking it.",
+                "live TLS failure for payload len {} gave {err}",
+                reply.len()
+            );
+        }
     }
 }

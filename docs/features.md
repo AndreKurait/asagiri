@@ -186,8 +186,17 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   alone (`asagiri machine delete` removes it)
 - **The app**: `cargo xtask app` builds `Asagiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `asagiri setup` (docker context,
-  LaunchAgent, build builder) and the window; `asagiri update` installs new
-  releases after checking their SHA-256 and signature
+  LaunchAgent, build builder, and linking Compose and buildx into
+  `~/.docker/cli-plugins` only when no plugin of that name is already
+  installed, leaving other engines' plugins untouched and removing any earlier
+  Asagiri entry from `cliPluginsExtraDirs`; `asagiri setup --uninstall` removes
+  Asagiri's plugin links) and the window; `asagiri update` installs new
+  releases after checking their SHA-256 and signature. When an update feed is
+  configured (`ASAGIRI_UPDATE_URL`; there is none by default, and then nothing
+  is checked or downloaded), after 14 days without the window on screen (macOS
+  and Windows) the automatic check downloads a newer release by itself behind
+  a whole-window "update first" screen and asks before it restarts
+  (Settings › About or `asagiri update --when-away off`)
 - **Linux hosts**: the same `asagiri` with no VM — the agent runs on the host's
   kernel (`cargo xtask linux`, `contrib/linux/asagiri.service`); arm64 and
   x86-64; `tests/linux-host.sh` checks it. Packaged as `.deb` and `.rpm`
@@ -328,3 +337,15 @@ To trust a private certificate authority for your share server only, set `ASAGIR
   (`asagiri build https://…/project.git`) or whose Dockerfile has
   `ADD <git address>` goes to BuildKit for now, with a line saying why.
   Everything else is built by Forge as before.
+
+- **Linux: a stale user fontconfig cache (`~/.cache/fontconfig`) can stall
+  WebKit2GTK on first window launch.** On some Ubuntu-based desktops, stale
+  `~/.cache/fontconfig/*.cache-*` files cause WebKit2GTK's `WebKitWebProcess`
+  to spin in user space before first paint. If the local window page has not
+  loaded after 5 seconds while `~/.cache/fontconfig` is populated, `asagiri ui`
+  logs a warning to `~/.asagiri/logs/ui.log`, records a bypass stamp, and
+  restarts the window with an isolated cache in `~/.asagiri/cache/ui` without
+  deleting your files (`asagiri doctor` notes the active bypass). Run
+  `fc-cache -rf` (or move `~/.cache/fontconfig` aside) to rebuild your user
+  fontconfig cache for all desktop apps; Asagiri retires the bypass automatically
+  once the cache changes.

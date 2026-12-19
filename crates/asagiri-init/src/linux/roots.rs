@@ -24,6 +24,16 @@ struct Root {
     /// Unpacked layer hex digests mounted as lowerdirs for this root, kept
     /// safe from live `RetainLayers` until the mount goes away.
     layers: Vec<String>,
+    /// SELinux `context=` mount label active on this overlay mount.
+    mount_label: Option<String>,
+}
+
+impl Root {
+    /// A mounted root must be mounted again for a newly requested SELinux
+    /// `mount_label`; an unlabeled user (a copy) shares any mount.
+    fn needs_relabel(&self, mount_label: Option<&str>) -> bool {
+        self.mounted && mount_label.is_some() && self.mount_label.as_deref() != mount_label
+    }
 }
 
 #[derive(Default)]
@@ -53,24 +63,33 @@ pub(super) struct Roots(RefCell<State>);
 
 impl Roots {
     pub fn acquire(&self, paths: &Paths, id: &str, layers: StrList<'_>) -> io::Result<PathBuf> {
-        self.lease(paths, id, Some(layers), false, false)
+        self.lease(paths, id, Some(layers), false, false, None)
     }
 
     /// As [`Roots::acquire`]. When `writable` is true (containers without
     /// `--read-only`), refuses a read-only / `emergency_ro` upper filesystem
     /// or read-only overlay fallback. `volatile` is for ephemeral single-shot
     /// build `RUN` steps whose upper layer is synced once at build commit
-    /// rather than on every in-step `fsync`.
-    pub fn acquire_opts(&self, paths: &Paths, id: &str, layers: StrList<'_>, writable: bool, volatile: bool) -> io::Result<PathBuf> {
-        self.lease(paths, id, Some(layers), writable, volatile)
+    /// rather than on every in-step `fsync`. The overlay is mounted with
+    /// SELinux `context="<mount_label>"` when `mount_label` is `Some`.
+    pub fn acquire_opts_labeled(
+        &self,
+        paths: &Paths,
+        id: &str,
+        layers: StrList<'_>,
+        writable: bool,
+        volatile: bool,
+        mount_label: Option<&str>,
+    ) -> io::Result<PathBuf> {
+        self.lease(paths, id, Some(layers), writable, volatile, mount_label)
     }
 
     /// Diff/commit read the upper directory, without requiring another mount.
     pub fn hold_upper(&self, paths: &Paths, id: &str) -> io::Result<PathBuf> {
-        self.lease(paths, id, None, false, false)
+        self.lease(paths, id, None, false, false, None)
     }
 
-    fn lease(&self, paths: &Paths, id: &str, layers: Option<StrList<'_>>, writable: bool, volatile: bool) -> io::Result<PathBuf> {
+    fn lease(&self, paths: &Paths, id: &str, layers: Option<StrList<'_>>, writable: bool, volatile: bool, mount_label: Option<&str>) -> io::Result<PathBuf> {
         container::valid_id(id)?;
         let mut state = self.0.borrow_mut();
         if state.entries.get(id).is_some_and(|root| root.remove) {
@@ -79,12 +98,25 @@ impl Roots {
         if state.workers.contains(id) || state.entries.get(id).is_some_and(|root| root.retired.is_some()) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, asagiri_proto::ROOT_CLEANUP_PENDING));
         }
+        // A start that asks for an SELinux label on a root mounted without it
+        // (a copy into a created container) or with another one: an idle root
+        // is unmounted by its owned worker and the retried start mounts it
+        // labeled; a root a copy still uses is refused rather than shared.
+        let relabel = layers.is_some().then(|| state.entries.get(id).filter(|root| root.needs_relabel(mount_label)).map(|root| root.users)).flatten();
+        if let Some(users) = relabel {
+            if users > 0 {
+                return Err(io::Error::new(io::ErrorKind::ResourceBusy, "container root is in use by a copy without its SELinux label; retry once the copy ends"));
+            }
+            state.workers.enqueue(id);
+            state.events.push((id.to_owned(), true));
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, asagiri_proto::ROOT_CLEANUP_PENDING));
+        }
         let mounted = state.entries.get(id).is_some_and(|root| root.mounted);
         let mut lowers = None;
         if let Some(layers) = layers.filter(|_| !mounted) {
             // Do not count a failed mount as a lease. An existing upper-only
             // reader, if any, keeps its own lease unchanged.
-            container::mount_rootfs_opts(paths, id, layers, writable, volatile)?;
+            container::mount_rootfs_opts_labeled(paths, id, layers, writable, volatile, mount_label)?;
             lowers = Some(layers.iter().filter_map(|d| super::layers::hex(d).ok().map(str::to_owned)).collect());
         } else if mounted && writable && layers.is_some() {
             // An idle or shared overlay mounted earlier: refuse a writable
@@ -100,7 +132,10 @@ impl Roots {
         }
         let root = state.entries.entry(id.to_owned()).or_default();
         root.mounted |= layers.is_some();
-        if let Some(lowers) = lowers { root.layers = lowers; }
+        if let Some(lowers) = lowers {
+            root.layers = lowers;
+            root.mount_label = mount_label.map(str::to_owned);
+        }
         root.users += 1;
         Ok(paths.containers.join(id).join(if layers.is_some() { "rootfs" } else { "upper" }))
     }
@@ -276,5 +311,19 @@ mod tests {
         // An upper-only lease (diff/commit) mounts no lowerdirs.
         roots.0.borrow_mut().entries.insert("b".into(), Root { users: 1, ..Root::default() });
         assert!(roots.in_use_layers().is_empty());
+    }
+
+    #[test]
+    fn a_newly_requested_selinux_label_mounts_the_root_again() {
+        let lbl = "system_u:object_r:container_file_t:s0:c1,c2";
+        assert!(!Root::default().needs_relabel(Some(lbl)), "nothing mounted: the first mount takes the label");
+        let labeled = Root { users: 1, mounted: true, mount_label: Some(lbl.into()), ..Root::default() };
+        assert!(!labeled.needs_relabel(None), "an unlabeled user (docker cp) shares the labeled mount");
+        assert!(!labeled.needs_relabel(Some(lbl)), "the same label shares it");
+        assert!(labeled.needs_relabel(Some("system_u:object_r:container_file_t:s0:c3,c4")), "another label mounts again");
+        // Mounted unlabeled first (docker cp into a stopped container), then started with a label.
+        let unlabeled = Root { mounted: true, ..Root::default() };
+        assert!(!unlabeled.needs_relabel(None));
+        assert!(unlabeled.needs_relabel(Some(lbl)));
     }
 }
