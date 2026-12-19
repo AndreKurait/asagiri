@@ -12116,10 +12116,24 @@ mod network_option_tests {
         io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
         let (digest, _) = w.finish().unwrap();
         engine.store.put_image(asagiri_image::archive::from_config("demo:local".into(), &digest, &cfg, Vec::new())).unwrap();
-        let body = serde_json::to_vec(&json!({"Image": "demo:local"})).unwrap();
-        let created = super::create(&Request::internal("POST", "/containers/create", &[], body), &engine).unwrap();
+        // The environment, labels and name of a container stay out of it.
+        let body = serde_json::to_vec(&json!({"Image": "demo:local", "Env": ["DB_PASSWORD=metrics-secret-env"], "Labels": {"metrics-label-key": "metrics-secret-label"}})).unwrap();
+        let created = super::create(&Request::internal("POST", "/containers/create", &[("name", "metrics-secret-name")], body), &engine).unwrap();
         assert!(created["Id"].as_str().unwrap_or_default().len() >= 32);
         let m = super::metrics(&engine);
+        for secret in ["metrics-secret-env", "DB_PASSWORD", "metrics-label-key", "metrics-secret-label", "metrics-secret-name", "demo:local"] {
+            assert!(!m.contains(secret), "{secret} in {m}");
+        }
+        // Only these counts, the one label a fixed state word.
+        for line in m.lines().filter(|l| !l.starts_with('#')) {
+            let (name, value) = line.rsplit_once(' ').expect(line);
+            assert!(value.parse::<u64>().is_ok(), "{line}");
+            let base = name.split('{').next().unwrap_or_default();
+            assert!(["asagiri_containers", "asagiri_containers_total", "asagiri_images", "asagiri_image_bytes", "asagiri_volumes", "asagiri_networks"].contains(&base), "{line}");
+            if let Some(label) = name.strip_prefix("asagiri_containers{") {
+                assert!(["state=\"created\"}", "state=\"running\"}", "state=\"paused\"}", "state=\"exited\"}", "state=\"restarting\"}", "state=\"removing\"}", "state=\"dead\"}"].contains(&label), "{line}");
+            }
+        }
         let nets = engine.lock_net().all().len();
         let vols = engine.volume_list().len();
         assert!(m.contains("asagiri_containers{state=\"created\"} 1"), "{m}");
