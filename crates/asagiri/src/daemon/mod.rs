@@ -115,6 +115,12 @@ fn socket_path_for(override_path: Option<&std::ffi::OsStr>, service: impl FnOnce
     home_socket_path_for(home)
 }
 
+/// Whether Forge (the native builder) is on: the setting, or
+/// `ASAGIRI_NATIVE_BUILD`. Nothing starts an `asagiri-forge` worker while not.
+pub(crate) fn forge_on() -> bool {
+    nativebuild::enabled(None)
+}
+
 /// Where a daemon run by this user (not root's Linux service) puts its
 /// socket: `~/.asagiri/run/docker.sock`. Only a path: the daemon listens on
 /// [`socket_path`] alone.

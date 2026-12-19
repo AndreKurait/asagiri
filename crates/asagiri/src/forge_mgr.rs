@@ -440,9 +440,31 @@ pub fn worker_running(state_dir: &Path) -> bool {
 
 /// Connects to the persistent `asagiri-forge worker` for `state_dir`, spawning it
 /// on demand or hot-swapping an older worker if the active binary changed.
+/// While Forge is off nothing is run, not even `asagiri-forge version` to
+/// look at the binary: only a worker already running is used (lead s3a
+/// item f).
 pub fn connect_worker(state_dir: &Path) -> Result<UnixStream, ConnectError> {
+    if !crate::daemon::forge_on() {
+        return connect_running(state_dir).map_err(ConnectError::Io);
+    }
     let bin = best_binary().ok_or(ConnectError::NotInstalled)?;
     connect_worker_with(&bin, state_dir).map_err(ConnectError::Io)
+}
+
+/// What a caller is told when Forge is off and no worker runs.
+pub const FORGE_OFF_NOT_STARTED: &str = "Forge is off: no asagiri-forge worker was started";
+
+/// The worker already running for `state_dir`, if it speaks this protocol;
+/// never starts, stops or replaces one.
+fn connect_running(state_dir: &Path) -> io::Result<UnixStream> {
+    let sock_path = socket_path(state_dir)?;
+    if let Ok(sock) = UnixStream::connect(&sock_path)
+        && let Ok(pong) = ping_stream(&sock, Some(Duration::from_secs(2)))
+        && pong["protocol"].as_u64() == Some(u64::from(PROTOCOL_VERSION))
+    {
+        return Ok(sock);
+    }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, FORGE_OFF_NOT_STARTED))
 }
 
 fn connect_worker_with(bin: &ForgeBinary, state_dir: &Path) -> io::Result<UnixStream> {
@@ -1074,13 +1096,16 @@ pub fn install_release(rel: &ForgeRelease) -> io::Result<ForgeBinary> {
         && worker_running(&state)
     {
         shutdown_worker_in(&state);
-        // Immediately warm the hot-swapped worker so live status shows the new version running.
-        let installed_meta = ForgeBinary {
-            path: final_bin.clone(),
-            version: probed.version.clone(),
-            protocol: probed.protocol,
-        };
-        let _ = connect_worker_with(&installed_meta, &state);
+        // Immediately warm the hot-swapped worker so live status shows the new
+        // version running; while Forge is off the old one is only stopped.
+        if crate::daemon::forge_on() {
+            let installed_meta = ForgeBinary {
+                path: final_bin.clone(),
+                version: probed.version.clone(),
+                protocol: probed.protocol,
+            };
+            let _ = connect_worker_with(&installed_meta, &state);
+        }
     }
 
     Ok(ForgeBinary {
@@ -1710,6 +1735,91 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// Lead s3a item f: while Forge is off nothing starts `asagiri-forge`, not
+    /// the step-cache reads and prunes, with a step cache on disk; a worker
+    /// that already runs is still used.
+    #[test]
+    fn no_forge_worker_is_started_while_forge_is_off() {
+        let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Beside the test binary: the fake runs if anything starts it.
+        let tmp = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-forge-off-{}", random_hex(6).unwrap()));
+        let state = tmp.join("state");
+        fs::create_dir_all(state.join("build/steps")).unwrap();
+        let marker = tmp.join("forge-was-run");
+        let fake = tmp.join("asagiri-forge");
+        fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", marker.display())).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let prev: Vec<_> = ["ASAGIRI_FORGE_BIN", "ASAGIRI_NATIVE_BUILD"].into_iter().map(|k| (k, std::env::var_os(k))).collect();
+        // SAFETY: serialized under TEST_ENV_LOCK. ASAGIRI_NATIVE_BUILD=0 is Forge off.
+        unsafe {
+            std::env::set_var("ASAGIRI_FORGE_BIN", &fake);
+            std::env::set_var("ASAGIRI_NATIVE_BUILD", "0");
+        }
+        invalidate_probe_cache();
+
+        // What buildcache's WorkerSteps (Storage, `docker system df`, build
+        // prune) and the engine's blob prune call.
+        assert!(matches!(connect_worker(&state), Err(ConnectError::Io(e)) if e.to_string() == FORGE_OFF_NOT_STARTED));
+        assert_eq!(cache_records(&state).unwrap_err().to_string(), FORGE_OFF_NOT_STARTED);
+        assert_eq!(cache_prune(&state, &["k".into()], &[]).unwrap_err().to_string(), FORGE_OFF_NOT_STARTED);
+        assert!(!marker.exists(), "asagiri-forge was run: {}", fs::read_to_string(&marker).unwrap_or_default());
+        assert!(!worker_running(&state));
+
+        // A worker already running (this binary's mock) is used, not replaced.
+        let sock_path = socket_path(&state).unwrap();
+        let mut worker = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "forge_mgr::tests::mock_forge_worker", "--test-threads=1"])
+            .env("ASAGIRI_TEST_MOCK_FORGE_SOCKET", &sock_path)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !worker_running(&state) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(connect_worker(&state).is_ok(), "the running worker is used");
+        assert!(!marker.exists(), "asagiri-forge was run: {}", fs::read_to_string(&marker).unwrap_or_default());
+        shutdown_worker_in(&state);
+        let _ = worker.wait();
+
+        // SAFETY: as above.
+        unsafe {
+            for (k, v) in prev {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        invalidate_probe_cache();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// The mock `asagiri-forge worker` of worker_does_not_inherit_listening_sockets
+    /// and no_forge_worker_is_started_while_forge_is_off, run as this test binary: answers ping and shutdown on its socket. Does
+    /// nothing in an ordinary test run.
+    #[test]
+    fn mock_forge_worker() {
+        let Some(sock_path) = std::env::var_os("ASAGIRI_TEST_MOCK_FORGE_SOCKET") else { return };
+        let _ = fs::remove_file(&sock_path);
+        let srv = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+        for conn in srv.incoming() {
+            let Ok(conn) = conn else { continue };
+            while let Ok(Some((msg, _))) = forge_rpc::recv_frame(&conn) {
+                match msg["op"].as_str() {
+                    Some("ping") => {
+                        let _ = forge_rpc::send_frame(&conn, &json!({"ok": true, "protocol": 1, "version": "0.9.9"}), &[]);
+                    }
+                    Some("shutdown") => {
+                        let _ = forge_rpc::send_frame(&conn, &json!({"ok": true}), &[]);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[test]

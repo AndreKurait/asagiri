@@ -2131,15 +2131,18 @@ mod tests {
         let _env_guard = crate::forge_mgr::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_bin = std::env::var_os("ASAGIRI_FORGE_BIN");
         let prev_no = std::env::var_os("ASAGIRI_FORGE_NO_AUTO_INSTALL");
+        let prev_native = std::env::var_os("ASAGIRI_NATIVE_BUILD");
         let base = std::env::temp_dir().join(format!(
             "asagiri-no-autoinstall-{}",
             super::super::engine::random_hex(6)
         ));
         std::fs::create_dir_all(&base).unwrap();
-        // SAFETY: serialized under TEST_ENV_LOCK.
+        // SAFETY: serialized under TEST_ENV_LOCK. Forge is turned on: while
+        // it is off nothing looks for asagiri-forge at all.
         unsafe {
             std::env::set_var("ASAGIRI_FORGE_BIN", base.join("missing-asagiri-forge"));
             std::env::set_var("ASAGIRI_FORGE_NO_AUTO_INSTALL", "1");
+            std::env::set_var("ASAGIRI_NATIVE_BUILD", "1");
         }
         let Err(Ok(v)) = connect_or_auto_install(&base, Some(true)) else {
             panic!("expected fallback JSON when asagiri-forge is missing and auto-install disabled");
@@ -2156,6 +2159,10 @@ mod tests {
             match prev_no {
                 Some(v) => std::env::set_var("ASAGIRI_FORGE_NO_AUTO_INSTALL", v),
                 None => std::env::remove_var("ASAGIRI_FORGE_NO_AUTO_INSTALL"),
+            }
+            match prev_native {
+                Some(v) => std::env::set_var("ASAGIRI_NATIVE_BUILD", v),
+                None => std::env::remove_var("ASAGIRI_NATIVE_BUILD"),
             }
         }
         let _ = std::fs::remove_dir_all(&base);
