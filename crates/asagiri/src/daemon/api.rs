@@ -4981,11 +4981,8 @@ fn matches_exposed(c: &Container, filters: &[PortFilter]) -> bool {
     if c.spec.ports.iter().any(|b| filters.iter().any(|pf| pf.matches(b.container_port, &b.proto))) {
         return true;
     }
-    c.spec.exposed.iter().any(|key| {
-        let (port_str, proto) = key.split_once('/').unwrap_or((key.as_str(), "tcp"));
-        let Ok(port) = port_str.parse::<u16>() else { return false };
-        filters.iter().any(|pf| pf.matches(port, proto))
-    })
+    // Asagiri keeps exposed ports as TCP port numbers (Spec::exposed).
+    c.spec.exposed.iter().any(|port| filters.iter().any(|pf| pf.matches(*port, "tcp")))
 }
 
 fn list(req: &Request, engine: &Engine) -> Result<Value, Error> {
