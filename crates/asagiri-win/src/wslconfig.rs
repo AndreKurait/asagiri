@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 
 use crate::engine::{emit, notice, tr, trf};
 
+mod memory_as_set;
+
+use memory_as_set::as_set;
+
 fn path() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".wslconfig"))
 }
@@ -292,19 +296,6 @@ fn running() -> Option<(u64, u64)> {
     Some((cpus, kib >> 10))
 }
 
-/// The memory the VM runs with, as Settings shows it. Linux reports less
-/// than WSL gave it: the kernel keeps some back, 1.2 GB of 64 GB, more than
-/// rounding up to a whole GB makes good, and Settings said "up to 63 GB"
-/// and offered a restart that changed nothing. Up to a sixteenth under
-/// the setting is the setting; anything else is rounded up to a whole GB.
-fn as_set(running_mib: u64, set_mib: u64) -> u64 {
-    if running_mib <= set_mib && running_mib + set_mib / 16 >= set_mib {
-        set_mib
-    } else {
-        running_mib.div_ceil(1024) * 1024
-    }
-}
-
 fn event() -> Value {
     let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let max_cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
@@ -400,16 +391,6 @@ pub fn restart() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_vm_running_as_set_shows_its_setting() {
-        // WSL given 64 GB: Linux's MemTotal is 65843312 kB.
-        assert_eq!(as_set(65843312 >> 10, 65536), 65536);
-        assert_eq!(as_set(8000, 8192), 8192);
-        // Given less, or more, than the setting now says: what it has.
-        assert_eq!(as_set(65843312 >> 10, 32768), 63 * 1024);
-        assert_eq!(as_set(16000, 65536), 16 * 1024);
-    }
 
     #[test]
     fn reads_sizes() {
