@@ -23,7 +23,9 @@ use zeroize::Zeroizing;
 use crate::browser_settings::Settings;
 use crate::local_api::{Client, Control};
 
-const PASSWORD_MAX: usize = 256;
+mod password_start;
+use password_start::{PASSWORD_MAX, password_start};
+
 const BODY_LIMIT: usize = 64 * 1024;
 const RESPONSE_LIMIT: usize = 512 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
@@ -150,8 +152,8 @@ fn verify(authorization: &str, stored: &str) -> bool {
     if !scheme.eq_ignore_ascii_case("Basic") { return false; }
     let Ok(decoded) = STANDARD.decode(encoded) else { return false; };
     let decoded = Zeroizing::new(decoded);
-    let Some(separator) = decoded.iter().position(|b| *b == b':') else { return false; };
-    if &decoded[..separator] != b"asagiri" || decoded.len() - separator - 1 > PASSWORD_MAX { return false; }
+    // The user name and the password length (proofs/asagiri-browser-password-start.rs).
+    let Some(start) = password_start(&decoded) else { return false; };
     let Ok(hash) = PasswordHash::new(stored) else { return false; };
     let Ok(params) = Params::try_from(&hash) else { return false; };
     let defaults = Params::default();
@@ -161,7 +163,7 @@ fn verify(authorization: &str, stored: &str) -> bool {
         || params.m_cost() != defaults.m_cost() || params.t_cost() != defaults.t_cost()
         || params.p_cost() != defaults.p_cost()
     { return false; }
-    Argon2::default().verify_password(&decoded[separator + 1..], &hash).is_ok()
+    Argon2::default().verify_password(&decoded[start..], &hash).is_ok()
 }
 
 async fn handle(request: Request<Incoming>, context: Context) -> Reply {
