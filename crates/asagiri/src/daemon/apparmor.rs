@@ -28,6 +28,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod option_kind;
+
+use option_kind::{OptionKind, option_kind};
+
 /// The profile containers get by default.
 pub const DEFAULT_PROFILE: &str = "asagiri-default";
 
@@ -76,15 +80,24 @@ pub enum Choice<'a> {
 /// `apparmor=` and `apparmor:` both, as the docker CLI sends either; an
 /// empty name is the default, as with Docker.
 pub fn choice(security_opt: &[String]) -> Result<Choice<'_>, String> {
-    let Some(value) = security_opt.iter().rev().find_map(|o| o.strip_prefix("apparmor=").or_else(|| o.strip_prefix("apparmor:"))) else {
-        return Ok(Choice::Default);
-    };
-    match value.trim() {
-        "" => Ok(Choice::Default),
-        "unconfined" => Ok(Choice::Unconfined),
-        v if v.len() <= 255 && v.bytes().all(|b| b.is_ascii_graphic()) => Ok(Choice::Named(v)),
-        v => Err(format!("invalid AppArmor profile name {v:?}")),
+    let (value, kind) = read_option(security_opt);
+    match kind {
+        OptionKind::Default => Ok(Choice::Default),
+        OptionKind::Unconfined => Ok(Choice::Unconfined),
+        OptionKind::Named => Ok(Choice::Named(value)),
+        OptionKind::Invalid => Err(format!("invalid AppArmor profile name {value:?}")),
     }
+}
+
+/// The value of the last AppArmor entry of `--security-opt`, trimmed (empty
+/// when there is none), and what it asks for.
+fn read_option(security_opt: &[String]) -> (&str, OptionKind) {
+    let value = security_opt
+        .iter()
+        .rev()
+        .find_map(|o| o.strip_prefix("apparmor=").or_else(|| o.strip_prefix("apparmor:")))
+        .map_or("", str::trim);
+    (value, option_kind(value.as_bytes()))
 }
 
 /// The profile a container's processes (its start and its execs) run under,

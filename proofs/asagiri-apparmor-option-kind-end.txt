@@ -1,0 +1,6 @@
+    proof {
+        if unconfined {
+            assert(value@ =~= unconfined_word());
+        }
+    }
+    if unconfined
