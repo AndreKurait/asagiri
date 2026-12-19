@@ -19,8 +19,10 @@ use sha2::{Digest, Sha256};
 use super::{inroot, sys};
 
 mod digest_hex_start;
+mod whiteout_kind;
 mod xattr_from_input;
 use digest_hex_start::digest_hex_start;
+use whiteout_kind::{Whiteout, whiteout_kind};
 pub use xattr_from_input::xattr_from_input;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1050,17 +1052,18 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
         let entry_pax = raw_pax.borrow_mut().take();
         let path = entry.path()?.into_owned();
         let name = path.file_name().map(|n| n.as_bytes()).unwrap_or_default();
-        if let Some(hidden) = name.strip_prefix(b".wh.") {
+        let whiteout = whiteout_kind(name);
+        if whiteout != Whiteout::Plain {
             whiteout_count += 1;
             if whiteout_count > MAX_LAYER_WHITEOUTS {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, format!("layer exceeds {MAX_LAYER_WHITEOUTS} whiteout entries")));
             }
             // `.wh.`, `.wh..` and `.wh...` would hide the directory itself or its parent.
-            if matches!(hidden, b"" | b"." | b"..") {
+            if whiteout == Whiteout::Escapes {
                 return Err(escapes());
             }
             let parent = whiteout_dir(dest, path.parent().unwrap_or(Path::new("")))?;
-            if hidden == b".wh..opq" {
+            if whiteout == Whiteout::Opaque {
                 let p = sys::cstr(&parent)?;
                 // SAFETY: valid NUL-terminated path, name and a 1-byte value.
                 let ret = unsafe {
@@ -1068,7 +1071,8 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
                 };
                 sys::check(ret as _, "mark opaque")?;
             } else {
-                let target = parent.join(std::ffi::OsStr::from_bytes(hidden));
+                // `Hide`: `.wh.` and at least one byte more (proved).
+                let target = parent.join(std::ffi::OsStr::from_bytes(&name[4..]));
                 super::rmtree::remove_entry(&target);
                 sys::mknod(&sys::cstr(&target)?, libc::S_IFCHR, 0, 0)?;
             }
