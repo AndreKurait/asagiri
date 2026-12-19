@@ -1,0 +1,4 @@
+        if bytes[index] != head[index] {
+            proof {
+                assert(bytes@.subrange(0, head@.len() as int)[index as int] == bytes@[index as int]);
+            }

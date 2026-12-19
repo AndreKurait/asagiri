@@ -1,0 +1,4 @@
+    proof {
+        assert(bytes@.subrange(0, head@.len() as int) =~= head@);
+    }
+    let pid_start = index;
