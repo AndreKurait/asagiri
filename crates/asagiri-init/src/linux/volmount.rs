@@ -20,8 +20,9 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-/// Where volumes live; nothing outside it is ever mounted over.
-const ROOT: &str = "/var/lib/asagiri/volumes/";
+mod in_volume_store;
+
+use in_volume_store::in_volume_store;
 
 /// Data directory of Asagiri's Kubernetes (`k3s`) named volume.
 pub const K8S_VOLUME_DATA: &str = "/var/lib/asagiri/volumes/asagiri-k8s/_data";
@@ -518,7 +519,7 @@ pub fn prepare_or_ensure(
     data: &str,
     defer_network: bool,
 ) -> io::Result<Option<DeferredMount>> {
-    if !path.starts_with(ROOT) || path.split('/').any(|c| c == "..") || has_wire_sep(path) {
+    if !in_volume_store(path) {
         return Err(invalid("volume mount outside the volume store"));
     }
     let flags = u64::from_str_radix(flags_hex, 16).map_err(|_| invalid("bad volume mount flags"))? as libc::c_ulong;
