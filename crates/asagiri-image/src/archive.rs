@@ -18,6 +18,8 @@ use crate::store::{Image, Layer, RunConfig, Store};
 // (proofs/image-archive-*.json).
 mod entry_admission;
 use entry_admission::{Admission, entry_admission};
+mod read_plan;
+use read_plan::{ReadPlan, read_plan};
 
 /// Largest JSON file kept in memory while reading an archive.
 const MAX_JSON: u64 = 4 << 20;
@@ -222,22 +224,22 @@ impl<R> BoundedReader<R> {
 
 impl<R: Read> Read for BoundedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
+        match read_plan(buf.len(), self.read, self.limit) {
+            ReadPlan::Nothing => Ok(0),
+            ReadPlan::Probe => {
+                let mut probe = [0u8; 1];
+                if self.inner.read(&mut probe)? == 0 {
+                    Ok(0)
+                } else {
+                    Err(invalid(format!("archive exceeds the {}-byte limit", self.limit)))
+                }
+            }
+            ReadPlan::Take(cap) => {
+                let n = self.inner.read(&mut buf[..cap])?;
+                self.read += n as u64;
+                Ok(n)
+            }
         }
-        let remaining = self.limit.saturating_sub(self.read);
-        if remaining == 0 {
-            let mut probe = [0u8; 1];
-            return if self.inner.read(&mut probe)? == 0 {
-                Ok(0)
-            } else {
-                Err(invalid(format!("archive exceeds the {}-byte limit", self.limit)))
-            };
-        }
-        let cap = (buf.len() as u64).min(remaining) as usize;
-        let n = self.inner.read(&mut buf[..cap])?;
-        self.read += n as u64;
-        Ok(n)
     }
 }
 
