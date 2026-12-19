@@ -6542,7 +6542,6 @@ mod tests {
         let image = asagiri_image::Image {
             mirror: None,
             local_tag: false,
-            mirror: None,
             name: "alpine:1".into(),
             digest: "sha256:0123".into(),
             index_digest: None,

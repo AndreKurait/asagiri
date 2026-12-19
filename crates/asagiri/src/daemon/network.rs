@@ -1214,7 +1214,7 @@ fn avoided() -> Vec<HostNet> {
 /// This computer's interfaces and Windows' networks (pool.rs), as host
 /// networks to keep clear of.
 fn computer_networks() -> Vec<HostNet> {
-    super::pool::avoid().into_iter().map(|(net, mask)| HostNet { net, mask, dev: "this computer's network".into(), saved: false }).collect()
+    super::pool::avoid().into_iter().map(|(net, mask)| HostNet { net, mask, addr: net.to_be_bytes(), dev: "this computer's network".into(), saved: false }).collect()
 }
 
 /// (network, mask) of each, as `pick` compares them.
