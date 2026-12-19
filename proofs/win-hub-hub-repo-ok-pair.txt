@@ -1,0 +1,6 @@
+            proof {
+                assert(dot_pair(repo@, index as int));
+            }
+            return false;
+        }
+        index += 1;

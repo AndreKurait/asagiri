@@ -24,6 +24,9 @@ mod tagorder;
 // The rows as the page gets them, typed: the Mac and Linux window's own file.
 #[path = "../../asagiri/src/ui/hubrows.rs"]
 mod hubrows;
+// The checks on a name the page sends, each proved for every input.
+mod hub_repo_ok;
+use hub_repo_ok::hub_repo_ok;
 
 /// How long an answer is used without asking Docker Hub again.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -135,7 +138,7 @@ fn search(term: &str) -> Result<Value, String> {
 fn tags(repo: &str) -> Result<Vec<String>, String> {
     // A repository name as the page sends it: no way to smuggle a different
     // URL, or a curl option, in.
-    if repo.is_empty() || repo.starts_with('-') || repo.contains("..") || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b)) {
+    if !hub_repo_ok(repo.as_bytes()) {
         return Err("not a Docker Hub repository name".to_owned());
     }
     let repo = if repo.contains('/') { repo.to_owned() } else { format!("library/{repo}") };
