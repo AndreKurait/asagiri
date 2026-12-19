@@ -1273,6 +1273,9 @@ mod tests {
         );
         local_layer.diff_id = Some(orig_diff);
         local_layer.unpacked_bytes = Some(orig_tar.len() as u64);
+        // Only a layer a registry can give back is evicted (Kiri issue 1478):
+        // this one stands for one whose registry no longer answers.
+        local_layer.source = Some("registry.invalid/myapp".into());
         let local = asagiri_image::archive::from_config("localhost:5000/myapp:evicted".into(), &cfg_digest, &cfg, vec![local_layer]);
         store.put_image(local).unwrap();
         assert!(store.evict_unpacked_blob(&local_d) >= local_sz);
@@ -1363,6 +1366,10 @@ mod tests {
         let mut l2 = asagiri_image::Layer::new(d2.clone(), sz2, "application/vnd.oci.image.layer.v1.tar+gzip".into());
         l2.diff_id = Some(diff2.clone());
         l2.unpacked_bytes = Some(tar2.len() as u64);
+        // Only a layer a registry can give back is evicted (Kiri issue 1478):
+        // these stand for ones whose registry no longer answers.
+        l1.source = Some("registry.invalid/multi".into());
+        l2.source = Some("registry.invalid/multi".into());
         let img = asagiri_image::archive::from_config("localhost:5000/multi:v1".into(), &cfg_digest, &cfg, vec![l1, l2]);
         engine.store.put_image(img).unwrap();
 

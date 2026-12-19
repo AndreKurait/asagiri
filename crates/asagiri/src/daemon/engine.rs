@@ -17854,6 +17854,8 @@ mod unpack_answer_tests {
         );
         layer.diff_id = Some(diff.clone());
         layer.unpacked_bytes = Some(tar.len() as u64);
+        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+        layer.source = Some("registry.invalid/base".into());
         let img = asagiri_image::archive::from_config("base:evicted".into(), &cfg_digest, &cfg, vec![layer.clone()]);
         engine.store.put_image(img).unwrap();
         assert!(engine.store.evict_unpacked_blob(&layer_digest) >= layer_size);
@@ -17918,6 +17920,8 @@ mod unpack_answer_tests {
                 l.diff_id = Some(diff.to_owned());
                 l.unpacked_bytes = Some(ub);
             }
+            // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+            l.source = Some("registry.invalid/base".into());
             let mut img = asagiri_image::archive::from_config(name.into(), &cfg_d, &cfg, vec![l]);
             img.digest = cfg_d;
             img
@@ -17998,6 +18002,8 @@ mod unpack_answer_tests {
         );
         layer.diff_id = Some(diff);
         layer.unpacked_bytes = Some(layer_size);
+        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+        layer.source = Some("registry.invalid/base".into());
         let mut img = asagiri_image::archive::from_config("evicted-pin:1".into(), &cfg_digest, &cfg, vec![layer]);
         img.digest = cfg_digest;
         engine.store.put_image(img).unwrap();
@@ -18055,11 +18061,13 @@ mod unpack_answer_tests {
             cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
             let (cfg_digest, _) = cw.finish().unwrap();
 
-            let layer = asagiri_image::Layer::new(
+            let mut layer = asagiri_image::Layer::new(
                 layer_digest.clone(),
                 layer_size,
                 "application/vnd.oci.image.layer.v1.tar".into(),
             );
+            // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+            layer.source = Some("registry.invalid/base".into());
             let img = asagiri_image::archive::from_config(name.into(), &cfg_digest, &cfg, vec![layer]);
             engine.store.put_image(img).unwrap();
             (layer_digest, layer_size, diff, tar.len() as u64)

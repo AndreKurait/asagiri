@@ -283,11 +283,13 @@ mod tests {
         cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
         let (cfg_digest, _) = cw.finish().unwrap();
 
-        let layer = asagiri_image::Layer::new(
+        let mut layer = asagiri_image::Layer::new(
             layer_digest.clone(),
             layer_size,
             "application/vnd.oci.image.layer.v1.tar".into(),
         );
+        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+        layer.source = Some("registry.invalid/base".into());
         let img = asagiri_image::archive::from_config("raw-staging:1".into(), &cfg_digest, &cfg, vec![layer]);
         store.put_image(img.clone()).unwrap();
 

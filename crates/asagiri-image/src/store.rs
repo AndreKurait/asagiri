@@ -144,6 +144,14 @@ impl Image {
         (d != self.config_digest).then(|| format!("{}@{d}", self.repo()))
     }
 
+    /// The repository the blob of layer `l` of this image can be fetched from
+    /// again: the one its pull recorded, or for an image pulled before that
+    /// was kept, the repository it is still named in with its registry digest.
+    /// None for a layer loaded, built or committed here.
+    pub fn layer_source(&self, l: &Layer) -> Option<String> {
+        l.source.clone().or_else(|| self.repo_digest().and_then(|_| Reference::parse(self.repo()).ok()).map(|r| r.name()))
+    }
+
     /// This image under another name (`docker tag`). Its registry digests
     /// belong to its repository: in another one it has none until a push.
     pub fn tagged(&self, name: String) -> Image {
@@ -1440,9 +1448,10 @@ impl Store {
     /// The blobs only the replaced record used (with the config retained,
     /// its raw manifest and index) go, as [`Store::remove_image`] deletes
     /// them: nothing would name them any more (Kiri-864).
-    pub fn put_image(&self, image: Image) -> io::Result<()> {
+    pub fn put_image(&self, mut image: Image) -> io::Result<()> {
         let _index = self.lock_index()?;
         let mut images = self.read_or_repair_index()?;
+        Self::fill_layer_sources(&images, &mut image);
         let replaced = Self::update_image_index(&mut images, image);
         self.write_index(&images)?;
         self.delete_unused_image_blobs(&replaced, &images, &[]);
@@ -1468,7 +1477,9 @@ impl Store {
                     fs::rename(src, dest)?;
                 }
             }
-            replaced.extend(Self::update_image_index(&mut images, image.clone()));
+            let mut image = image.clone();
+            Self::fill_layer_sources(&images, &mut image);
+            replaced.extend(Self::update_image_index(&mut images, image));
         }
         self.write_index(&images)?;
         self.delete_unused_image_blobs(&replaced, &images, &[]);
@@ -1476,6 +1487,21 @@ impl Store {
     }
 
     /// Returns the records `image` replaced under its name.
+    /// A layer of a build or a load that a pull also brought keeps the
+    /// repository that pull recorded: the blob is the same bytes, so it can
+    /// still be fetched from there after the pulled image is removed
+    /// ([`Store::evict_unpacked_blob`] keeps the blobs of layers with no
+    /// source). `images` is the index before `image` goes in, the record it
+    /// replaces included.
+    fn fill_layer_sources(images: &[Image], image: &mut Image) {
+        if image.repo_digest().is_some() {
+            return;
+        }
+        for l in image.layers.iter_mut().filter(|l| l.source.is_none()) {
+            l.source = images.iter().find_map(|i| i.layers.iter().find(|k| k.digest == l.digest).and_then(|k| i.layer_source(k)));
+        }
+    }
+
     fn update_image_index(images: &mut Vec<Image>, image: Image) -> Vec<Image> {
         let replaced: Vec<Image> = images.iter().filter(|i| i.name == image.name).cloned().collect();
         let displaced = images.iter().find(|i| i.name == image.name && i.config_digest != image.config_digest).cloned();
@@ -1906,10 +1932,28 @@ impl Store {
     /// cached `layer-tars/<hex>` under `BLOB_LOCK` once durably unpacked in the
     /// guest. Never evicts a blob currently pinned in `PINNED`. Returns bytes
     /// removed from host disk.
+    ///
+    /// Never evicts the blob of a layer that an image holds with no registry
+    /// to fetch it from again ([`Image::layer_source`]: loaded, built or
+    /// committed here). The guest can only re-pack such a layer into a tar
+    /// with other bytes, so `docker save` and push would send a diff ID the
+    /// image's config does not name (Kiri issue 1478).
     pub fn evict_unpacked_blob(&self, digest: &str) -> u64 {
         let Ok(hex) = digest_hex(digest) else { return 0 };
         let Ok(path) = self.blob_path(digest) else { return 0 };
-        let freed = {
+        let key = hex.to_ascii_lowercase();
+        // The index lock is held to the removal (index before blob, the
+        // usual order) so an image that adds such a holder cannot come in
+        // between the check and the removal.
+        let freed = self.with_images(|images| {
+            let held_here = images.iter().any(|i| {
+                i.layers
+                    .iter()
+                    .any(|l| digest_hex(&l.digest).is_ok_and(|h| h.eq_ignore_ascii_case(&key)) && i.layer_source(l).is_none())
+            });
+            if held_here {
+                return 0;
+            }
             let _one = BLOB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             if pinned(&path) {
                 return 0;
@@ -1922,7 +1966,8 @@ impl Store {
             };
             let removed_tar = self.remove_layer_tar_sized(digest);
             removed_blob.saturating_add(removed_tar)
-        };
+        });
+        let Ok(freed) = freed else { return 0 };
         if freed > 0 {
             self.with_stamps(|s| s.remove(&hex.to_ascii_lowercase()));
             crate::compress::forget_gzip_meta(&self.root, &[digest.to_owned()]);
@@ -4186,7 +4231,9 @@ mod integ_tests {
             img.digest = cfg.0;
             img
         };
-        let img_evicted = make_img("evicted:1", &l_evicted, &d_evicted);
+        // Pulled: only a layer with a registry to fetch it from is evicted.
+        let mut img_evicted = make_img("evicted:1", &l_evicted, &d_evicted);
+        img_evicted.layers[0].source = Some("registry.invalid/evicted".into());
         let img_asleep = make_img("asleep:1", &l_asleep, &d_asleep);
         let img_missing = make_img("missing:1", &l_missing, &d_missing);
         let d_nocfg = sha256_digest(b"tar-nocfg");
@@ -4269,6 +4316,67 @@ mod integ_tests {
         let rep_empty_host_gone = store.reconcile_guest_layers_report(store_id_2, &inv_empty_asleep).unwrap();
         assert_eq!(rep_empty_host_gone.removed.len(), 1);
         assert_eq!(rep_empty_host_gone.removed[0].name, "asleep:1");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Kiri issue 1478: the guest can only re-pack an unpacked layer into a
+    /// tar with other bytes, so a blob no registry can give back stays.
+    #[test]
+    fn eviction_keeps_blobs_of_layers_no_registry_can_give_back() {
+        let (root, store) = fresh("evict-local");
+        let local = put_blob(&store, b"layer-loaded-here");
+        let pulled = put_blob(&store, b"layer-pulled");
+        let base = put_blob(&store, b"layer-pulled-then-built-on");
+        let shared = put_blob(&store, b"layer-loaded-then-pulled");
+        let named = put_blob(&store, b"layer-of-an-older-pull");
+        // As `docker load`, a build or a commit leaves it: the config's
+        // digest, no registry digest, no source on the layer.
+        let here = |name: &str, l: &(String, u64)| {
+            let mut i = image(&store, name, std::slice::from_ref(l));
+            i.digest = i.config_digest.clone();
+            i
+        };
+        let from_registry = |name: &str, l: &(String, u64)| {
+            let mut i = here(name, l);
+            i.layers[0].source = Some("registry.invalid/base".into());
+            i
+        };
+        store.put_image(here("loaded:1", &local)).unwrap();
+        store.put_image(from_registry("pulled:1", &pulled)).unwrap();
+        // A build on a pulled base records the base layer with no source:
+        // it takes the one the pull recorded.
+        store.put_image(from_registry("pulled:2", &base)).unwrap();
+        store.put_image(here("built:1", &base)).unwrap();
+        assert_eq!(store.find("built:1").unwrap().unwrap().layers[0].source.as_deref(), Some("registry.invalid/base"));
+        // Loaded before any pull brought it: that image has no registry for it.
+        store.put_image(here("loaded:2", &shared)).unwrap();
+        store.put_image(from_registry("pulled:3", &shared)).unwrap();
+        // Pulled before the source was kept: named in its repository with a
+        // registry digest (`image` gives it one).
+        store.put_image(image(&store, "registry.invalid/old:1", std::slice::from_ref(&named))).unwrap();
+
+        assert_eq!(store.evict_unpacked_blob(&local.0), 0, "a loaded layer's blob is its only copy");
+        assert!(store.has_blob(&local.0, local.1));
+        assert_eq!(store.evict_unpacked_blob(&shared.0), 0, "loaded:2 holds it with no registry to ask");
+        assert!(store.has_blob(&shared.0, shared.1));
+        assert!(store.evict_unpacked_blob(&pulled.0) >= pulled.1);
+        assert!(!store.blob_path(&pulled.0).unwrap().exists());
+        assert!(store.evict_unpacked_blob(&base.0) >= base.1);
+        assert!(!store.blob_path(&base.0).unwrap().exists());
+        assert!(store.evict_unpacked_blob(&named.0) >= named.1);
+        assert!(!store.blob_path(&named.0).unwrap().exists());
+
+        // The built image still knows where its base layer comes from once
+        // the pulled image is gone.
+        store.remove_image("pulled:2").unwrap();
+        assert_eq!(store.find("built:1").unwrap().unwrap().layers[0].source.as_deref(), Some("registry.invalid/base"));
+
+        // Once the image that had no registry for it is gone, the blob can go.
+        store.remove_image("loaded:2").unwrap();
+        assert!(store.has_blob(&shared.0, shared.1), "still referenced by pulled:3");
+        assert!(store.evict_unpacked_blob(&shared.0) >= shared.1);
+        assert!(!store.blob_path(&shared.0).unwrap().exists());
 
         fs::remove_dir_all(&root).unwrap();
     }
