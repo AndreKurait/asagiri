@@ -14,6 +14,11 @@ use crate::reference::Reference;
 use crate::registry::Platform;
 use crate::store::{Image, Layer, RunConfig, Store};
 
+// Each child module below holds one function that Verus proves
+// (proofs/image-archive-*.json).
+mod entry_admission;
+use entry_admission::{Admission, entry_admission};
+
 /// Largest JSON file kept in memory while reading an archive.
 const MAX_JSON: u64 = 4 << 20;
 /// Maximum number of tar entries allowed in a single image archive.
@@ -117,11 +122,17 @@ fn load_platforms_capped(
         let declared = entry.header().size()?;
         // Refuse an oversized single entry or a multi-entry cumulative bomb
         // on the header before writing bytes to disk.
-        entry_size_ok(&path, declared, max_archive_bytes)?;
-        declared_total = declared_total
-            .checked_add(declared)
-            .filter(|&sum| sum <= max_archive_bytes)
-            .ok_or_else(|| invalid(format!("archive entries exceed the {max_archive_bytes}-byte limit")))?;
+        declared_total = match entry_admission(declared, declared_total, max_archive_bytes) {
+            Admission::Admitted(sum) => sum,
+            Admission::EntryTooBig => {
+                return Err(invalid(format!(
+                    "{path} is {declared} bytes; one archive entry may be at most {max_archive_bytes}"
+                )));
+            }
+            Admission::TotalTooBig => {
+                return Err(invalid(format!("archive entries exceed the {max_archive_bytes}-byte limit")));
+            }
+        };
         if path == "manifest.json" || path == "index.json" || path == "oci-layout" {
             let mut buf = Vec::new();
             (&mut entry).take(MAX_JSON + 1).read_to_end(&mut buf)?;
@@ -193,15 +204,6 @@ fn load_platforms_capped(
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
-
-/// Refuses an archive entry whose header declares more than `limit` bytes
-/// before copying its body to disk.
-fn entry_size_ok(path: &str, declared: u64, limit: u64) -> io::Result<()> {
-    if declared > limit {
-        return Err(invalid(format!("{path} is {declared} bytes; one archive entry may be at most {limit}")));
-    }
-    Ok(())
 }
 
 /// Caps total bytes read from an archive stream (stopping gzip/zstd zip bombs,
@@ -941,14 +943,6 @@ pub fn from_config(name: String, config_digest: &str, config: &Value, layers: Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Single-entry boundary check: exactly MAX_IMAGE_UNPACK_BYTES is accepted
-    /// and one byte over is refused.
-    #[test]
-    fn an_entry_larger_than_the_image_ceiling_is_refused() {
-        assert!(entry_size_ok("layer.tar", MAX_IMAGE_UNPACK_BYTES, MAX_IMAGE_UNPACK_BYTES).is_ok());
-        assert!(entry_size_ok("layer.tar", MAX_IMAGE_UNPACK_BYTES + 1, MAX_IMAGE_UNPACK_BYTES).is_err());
-    }
 
     fn count_files(dir: &std::path::Path) -> usize {
         std::fs::read_dir(dir).map(|it| it.filter_map(Result::ok).count()).unwrap_or(0)
