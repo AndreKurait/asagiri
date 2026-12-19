@@ -890,6 +890,7 @@ fn restart(running: &[String]) -> io::Error {
     super::nfs::unmount();
     if let Ok(socket) = super::socket_path() {
         let _ = std::fs::remove_file(&socket);
+        #[cfg(target_os = "linux")]
         let _ = std::fs::remove_file(super::caller::container_socket(&socket));
     }
     match std::env::current_exe() {
