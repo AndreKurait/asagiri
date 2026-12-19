@@ -303,6 +303,9 @@ pub fn data_header(stream: u32, len: usize) -> [u8; HEADER + 4] {
     data_header_bytes(stream, len, kind::DATA)
 }
 
+mod reader_take;
+use reader_take::take_bytes;
+
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -310,8 +313,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
-        let end = self.pos.checked_add(n).ok_or(DecodeError::Truncated)?;
-        let s = self.buf.get(self.pos..end).ok_or(DecodeError::Truncated)?;
+        let (s, end) = take_bytes(self.buf, self.pos, n).ok_or(DecodeError::Truncated)?;
         self.pos = end;
         Ok(s)
     }
