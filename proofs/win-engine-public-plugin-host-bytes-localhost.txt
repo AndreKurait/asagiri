@@ -1,0 +1,15 @@
+            proof {
+                if !(label@ =~= localhost()) {
+                    assert(label@.subrange(0, 9) =~= localhost());
+                }
+                if label@.len() == 10 && label@[9] == 52 {
+                    assert(label@ =~= localhost().push(52u8));
+                }
+                if label@.len() == 10 && label@[9] == 54 {
+                    assert(label@ =~= localhost().push(54u8));
+                }
+                assert(!valid_label(s@.subrange(start as int, next_dot(s@, start as int))));
+            }
+            return false;
+        }
+        if end == s.len() {

@@ -1,0 +1,18 @@
+            // The last label, the top level: a name has at least one label before it.
+            proof {
+                assert(localhost().push(52u8).subrange(0, 9) =~= localhost());
+                assert(localhost().push(54u8).subrange(0, 9) =~= localhost());
+                assert(XN@ =~= xn());
+                assert(LOCALDOMAIN@ =~= localdomain());
+                assert(LOCAL@ =~= local());
+                assert(INTERNAL@ =~= internal());
+                assert(LAN@ =~= lan());
+                assert(HOME@ =~= home());
+                assert(CORP@ =~= corp());
+                assert(HOME_ARPA@ =~= home_arpa());
+                assert(UNDER_HOME_ARPA@ =~= seq![46u8] + home_arpa());
+                if start > 0 {
+                    assert(s@[start - 1] == 46);
+                }
+                assert(valid_label(label@));
+            }

@@ -1,0 +1,4 @@
+        proof {
+            lemma_next_dot_is(s@, start as int, end as int);
+        }
+        let label = &s[start..end];

@@ -44,10 +44,12 @@ mod weblogin;
 mod storage_prune_seq;
 // Pure decisions proved for every input with Verus (proofs/win-engine-*).
 mod notes_url_bytes_ok;
+mod public_plugin_host_bytes;
 mod roots_need_sending;
 mod unanswered_state;
 
 use notes_url_bytes_ok::notes_url_bytes_ok;
+use public_plugin_host_bytes::public_plugin_host_bytes;
 use roots_need_sending::roots_need_sending;
 use unanswered_state::unanswered_state;
 
@@ -611,31 +613,7 @@ fn safe_plugin_url_host(url: &str) -> Option<String> {
 /// A public DNS name: the rule the engine's own `public_host` uses for the
 /// addresses a plugin may have the window open.
 fn public_plugin_host(s: &str) -> bool {
-    let labels: Vec<&str> = s.split('.').collect();
-    if s.len() > 253 || labels.len() < 2 {
-        return false;
-    }
-    let valid_label = |l: &&str| {
-        (1..=63).contains(&l.len())
-            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && !matches!(*l, "localhost" | "localhost4" | "localhost6")
-    };
-    if !labels.iter().all(valid_label) {
-        return false;
-    }
-    let Some(&tld) = labels.last() else {
-        return false;
-    };
-    let valid_tld = (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase()))
-        || tld
-            .strip_prefix("xn--")
-            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
-    valid_tld
-        && !matches!(tld, "localdomain" | "localhost" | "local" | "internal" | "lan" | "home" | "corp")
-        && s != "home.arpa"
-        && !s.ends_with(".home.arpa")
+    public_plugin_host_bytes(s.as_bytes())
 }
 
 /// Plugin `id` may have the window open `url` (whose host is `host`): the page one of
@@ -3332,7 +3310,7 @@ mod notes_url_tests {
 
 #[cfg(test)]
 mod plugin_open_tests {
-    use super::{plugin_may_open, public_plugin_host, safe_plugin_url_host};
+    use super::{plugin_may_open, safe_plugin_url_host};
     use serde_json::json;
 
     fn may(p: &serde_json::Value, id: &str, url: &str) -> bool {
@@ -3408,16 +3386,6 @@ mod plugin_open_tests {
     fn a_host_with_a_colon_left_after_the_port_is_refused() {
         assert_eq!(safe_plugin_url_host("https://a:b:443/x"), None);
         assert_eq!(safe_plugin_url_host("https://web-80.example.com:443/x").as_deref(), Some("web-80.example.com"));
-    }
-
-    #[test]
-    fn public_host_names_only() {
-        for ok in ["example.com", "web-8080.example.co.uk", "site.xn--p1ai"] {
-            assert!(public_plugin_host(ok), "{ok}");
-        }
-        for bad in ["", "intranet", "localhost", "app.localhost", "box.local", "svc.internal", "router.lan", "x.home.arpa", "127.0.0.1", "*.example.com", "-a.example.com"] {
-            assert!(!public_plugin_host(bad), "{bad}");
-        }
     }
 
     #[test]
