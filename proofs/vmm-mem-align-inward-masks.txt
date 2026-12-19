@@ -1,0 +1,7 @@
+    proof {
+        lemma_mask();
+        if off as int + 16383 > usize::MAX {
+            lemma_top(off, len);
+        }
+    }
+    let start = 
