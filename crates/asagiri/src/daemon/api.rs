@@ -10335,7 +10335,9 @@ mod resources_disk_tests {
             "DELETE /asagiri/storage/old",
             "POST /asagiri/proxy",
             "PUT /asagiri/proxy/system",
-            "POST /asagiri/registries",
+            // Asagiri's registry settings endpoints (upstream: /asagiri/registries).
+            "POST /asagiri/registry-mirrors",
+            "POST /asagiri/daemon-config",
             "POST /asagiri/domains",
             "DELETE /asagiri/domains",
             "POST /asagiri/resources",
