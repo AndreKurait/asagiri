@@ -447,7 +447,8 @@ mod tests {
     use crate::daemon::cri::store::PodRec;
 
     fn mk_tmp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("asagiri-cni-gc-{tag}-{}", std::process::id()));
+        // Beside the test binary: Asagiri's Linux CI mounts /tmp noexec.
+        let p = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-cni-gc-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();

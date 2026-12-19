@@ -17,6 +17,7 @@ impl Node {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        own_group(&root);
         Node { root: fs::canonicalize(&root).unwrap() }
     }
 
@@ -27,6 +28,7 @@ impl Node {
             if !at.exists() {
                 fs::create_dir(&at).unwrap();
                 fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+                own_group(&at);
             }
         }
         at
@@ -37,6 +39,7 @@ impl Node {
         self.dir(p.parent().unwrap().strip_prefix(&self.root).unwrap().to_str().unwrap());
         fs::write(&p, text).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+        own_group(&p);
         p
     }
 
@@ -49,6 +52,17 @@ impl Node {
     fn cni(&self, conf: &str, bins: &[&str]) -> Cni {
         let settings = Settings { conf_dir: self.root.join(conf), bin_dirs: bins.iter().map(|b| self.root.join(b)).collect() };
         Cni::new(settings, Trust::below(&self.root, unsafe { libc::geteuid() }))
+    }
+}
+
+/// Group write on a `root:root` path is allowed for root's trust (the
+/// Kubernetes packages' 0775 `/etc/cni`). Asagiri's Linux CI runs the tests
+/// as root, so the fixture's paths get another group, as a user's would,
+/// and the group-write refusals are still what is tested.
+fn own_group(path: &Path) {
+    // SAFETY: getegid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 && unsafe { libc::getegid() } == 0 {
+        std::os::unix::fs::chown(path, None, Some(1)).unwrap();
     }
 }
 

@@ -593,7 +593,8 @@ mod tests {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("asagiri-cni-4b3-{}", std::process::id()));
+        // Beside the test binary: Asagiri's Linux CI mounts /tmp noexec.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-cni-4b3-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let bin_dir = dir.join("bin");
         let log_dir = dir.join("log");
