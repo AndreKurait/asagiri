@@ -8073,25 +8073,15 @@ mod tests {
             w.write_all(bytes).unwrap();
             w.finish().unwrap()
         };
-        let mut raw_tar = tar::Builder::new(Vec::new());
-        let mut h = tar::Header::new_ustar();
-        h.set_size(3);
-        h.set_mode(0o644);
-        h.set_entry_type(tar::EntryType::Regular);
-        raw_tar.append_data(&mut h, "etc/hi", &b"hi\n"[..]).unwrap();
-        let raw_tar = raw_tar.into_inner().unwrap();
-        let mut layer_gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        layer_gz.write_all(&raw_tar).unwrap();
-        let layer_gz = layer_gz.finish().unwrap();
+        // No layers, and a config that lists none: Asagiri prepares a loaded
+        // image's layers in the guest, which this engine has not booted (see
+        // engine.rs image_load_reports_layer_preparation_failure_without_success).
         let config = json!({
             "os": "linux", "architecture": "amd64", "created": "2026-01-01T00:00:00Z",
             "config": {"Cmd": ["echo", "hi"]},
-            "rootfs": {"type": "layers", "diff_ids": [asagiri_image::store::sha256_digest(&raw_tar)]},
+            "rootfs": {"type": "layers", "diff_ids": []},
         });
         let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
-        // No layers: Asagiri prepares a loaded image's layers in the guest,
-        // which this engine has not booted (see engine.rs
-        // image_load_reports_layer_preparation_failure_without_success).
         let image = asagiri_image::archive::from_config("demo:gz".into(), &cfg, &config, Vec::new());
         let mut plain = Vec::new();
         asagiri_image::archive::save(&engine.store, &[image], &mut plain).unwrap();
