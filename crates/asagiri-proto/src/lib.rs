@@ -1247,13 +1247,15 @@ pub fn encode_net_attach<S: AsRef<str>>(out: &mut Vec<u8>, id: &str, ifname: &st
 /// past what one frame carries (tens of thousands of CIDRs) are left out whole: a
 /// frame over `MAX_FRAME` would make the guest declare the VM lost, while a
 /// route left out only means its destination is not relayed through the host.
-pub fn encode_set_egress_routes<S: AsRef<str>>(out: &mut Vec<u8>, routes: &[S]) {
+/// Returns how many routes were left out, for the sender to log.
+pub fn encode_set_egress_routes<S: AsRef<str>>(out: &mut Vec<u8>, routes: &[S]) -> usize {
     let (mut left, mut fit) = (MAX_LIST_BYTES, 0);
     for r in routes {
         let Some(rest) = left.checked_sub(4 + r.as_ref().len()) else { break };
         (left, fit) = (rest, fit + 1);
     }
     frame(out, kind::SET_EGRESS_ROUTES, |out| StrList::put(out, &routes[..fit]));
+    routes.len() - fit
 }
 
 /// Encodes an endpoint DNS rename from the sender's names.
@@ -2382,15 +2384,16 @@ mod tests {
         // an error that the host would take as the reply to its next request.
         const { assert!(PROTOCOL >= 19) };
         let mut buf = Vec::new();
-        encode_set_egress_routes(&mut buf, &["10.0.5.0/24"]);
+        assert_eq!(encode_set_egress_routes(&mut buf, &["10.0.5.0/24"]), 0);
         assert!(takes_no_reply(&buf));
         // A routing table too big for one frame still makes a frame the guest accepts.
         let many: Vec<String> = (0..100_000u32).map(|i| format!("{}.{}.{}.0/24", 10 + (i >> 16), (i >> 8) & 255, i & 255)).collect();
         let mut buf = Vec::new();
-        encode_set_egress_routes(&mut buf, &many);
+        let left_out = encode_set_egress_routes(&mut buf, &many);
         assert!(buf.len() <= MAX_FRAME);
         let Msg::SetEgressRoutes(routes) = decode(&buf).unwrap() else { panic!() };
         assert!(routes.len() > 1000 && routes.len() < many.len());
+        assert_eq!(left_out, many.len() - routes.len(), "the sender is told how many were left out");
         assert!(routes.iter().zip(&many).all(|(a, b)| a == b));
     }
 
