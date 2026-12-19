@@ -2,6 +2,10 @@
 
 use std::fmt;
 
+mod valid_path_component;
+
+use valid_path_component::valid_path_component;
+
 /// Docker Hub's name for itself in references, and the host its API lives on.
 const DOCKER_HUB: &str = "docker.io";
 const DOCKER_HUB_API: &str = "registry-1.docker.io";
@@ -91,18 +95,7 @@ impl Reference {
         // archive supplies would close a string wherever it is written.
         // Docker's grammar (`distribution/reference` `pathComponent`):
         // `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`.
-        let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-        let valid_sep = |sep: &str| {
-            matches!(sep, "." | "_" | "__") || (!sep.is_empty() && sep.bytes().all(|b| b == b'-'))
-        };
-        let valid_seg = |s: &str| {
-            s.as_bytes().first().is_some_and(|&b| alnum(b))
-                && s.as_bytes().last().is_some_and(|&b| alnum(b))
-                && s.split(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-                    .filter(|sep| !sep.is_empty())
-                    .all(valid_sep)
-        };
-        if crate::settings::authority(&registry).is_err() || !valid_host(&registry) || repository.is_empty() || !repository.split('/').all(valid_seg) {
+        if crate::settings::authority(&registry).is_err() || !valid_host(&registry) || repository.is_empty() || !repository.split('/').all(|s| valid_path_component(s.as_bytes())) {
             return Err(bad());
         }
         Ok(Reference { registry, repository, reference })
