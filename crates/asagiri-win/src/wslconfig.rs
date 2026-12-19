@@ -12,8 +12,10 @@ use serde_json::{Value, json};
 use crate::engine::{emit, notice, tr, trf};
 
 mod memory_as_set;
+mod size_mib;
 
 use memory_as_set::as_set;
+use size_mib::size_mib;
 
 fn path() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".wslconfig"))
@@ -206,15 +208,7 @@ fn record_distro_selection(distro: &str, on: bool) -> io::Result<(Vec<String>, V
 fn mib(v: &str) -> Option<u64> {
     let v = v.trim().to_ascii_uppercase();
     let digits = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
-    let n: u64 = v[..digits].parse().ok()?;
-    match v[digits..].trim().trim_end_matches('B') {
-        "T" => Some(n << 20),
-        "G" => Some(n << 10),
-        "M" => Some(n),
-        "K" => Some(n >> 10),
-        "" => Some(n >> 20),
-        _ => None,
-    }
+    size_mib(v[..digits].as_bytes(), v[digits..].trim().trim_end_matches('B').as_bytes())
 }
 
 /// A key's value under `[wsl2]`.
@@ -398,6 +392,10 @@ mod tests {
         assert_eq!(mib("8192MB"), Some(8192));
         assert_eq!(mib("4g"), Some(4096));
         assert_eq!(mib("lots"), None);
+        // Too big for u64 MiB: no size (WSL's default, half the PC), not a wrapped one.
+        assert_eq!(mib("17592186044416T"), None);
+        assert_eq!(mib("18014398509481985GB"), None);
+        assert_eq!(mib("17592186044415T"), Some(18_446_744_073_708_503_040));
     }
 
     #[test]
