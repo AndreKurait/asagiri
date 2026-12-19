@@ -1492,6 +1492,9 @@ button.st-chip { cursor: pointer; } button.st-chip:hover { border-color: color-m
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .dialog.alert > .ico.info { --ink: var(--blue); } }
 :root[data-theme="light"] .dialog.alert > .ico.info { --ink: var(--blue); }
 /* Removing: a red tint, not a block of red. */
+.scrim.ports-scrim { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+#ports-form { max-height: calc(100% - 32px); grid-template-rows: auto auto auto minmax(0, 1fr) auto; overflow: hidden; }
+.port-list { display: grid; gap: 10px; align-content: start; overflow-y: auto; min-height: 0; padding: 2px; margin: -2px; }
 .port-row { display: grid; grid-template-columns: 1fr 18px 1fr 74px 30px; gap: 8px; align-items: center; }
 .port-row input, .port-row select { height: 30px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: var(--fs) ui-monospace, "SF Mono", Menlo, monospace; min-width: 0; }
 .port-row .arrow { color: var(--faint); text-align: center; }
@@ -4350,6 +4353,49 @@ function probePrompt() {
   send("exec", { id: d.id, path: d.term.probed });
 }
 
+/* Tab: no shell waits behind the prompt, so the container is asked what the word before the caret can become:
+   a command on PATH for a command's own name, a file anywhere else. A word with $ or ~, or inside quotes, is left as typed. */
+function completeTerm(input) {
+  const d = ui.detail, at = input.selectionStart;
+  if (!d || at !== input.selectionEnd) return;
+  const raw = input.value.slice(0, at).match(/(?:\\.|[^\s\\;|&<>()])*$/)[0], before = input.value.slice(0, at - raw.length);
+  const name = /(^|[;|&(])\s*$/.test(before) && !raw.includes("/");
+  // A quote still open once the closed ones are gone: the word began before its last space.
+  const open = /['"`]/.test(before.replace(/\\./g, "").replace(/'[^']*'|"[^"]*"|`[^`]*`/g, ""));
+  if (open || /['"`$~]/.test(raw.replace(/\\./g, "")) || (name && !raw)) return;
+  const word = raw.replace(/\\(.)/g, "$1");
+  // Not `wrapped`: an answer that comes late must not bring back the folder it was asked in.
+  const path = (d.term.cwd ? `cd -- ${shq(d.term.cwd)} 2>/dev/null\n` : "") + `p=${shq(word)}\n` + (name
+    ? `(IFS=:; for d in $PATH; do for f in "$d/$p"*; do if [ -f "$f" ] && [ -x "$f" ]; then printf '%s \\n' "\${f##*/}"; fi; done; done)`
+    : `for f in "$p"*; do if [ -d "$f" ]; then printf '%s/\\n' "$f"; elif [ -e "$f" ] || [ -L "$f" ]; then printf '%s \\n' "$f"; fi; done`) + "\n:";
+  d.term.completing = { path, word, raw, at, value: input.value };
+  send("exec", { id: d.id, path });
+}
+function finishComplete(c, output) {
+  const input = termEl.querySelector("#term-in");
+  // Typed on since: the answer is for a line that is gone.
+  if (input.value !== c.value || input.selectionStart !== c.at || input.selectionEnd !== c.at) return;
+  const found = [...new Set(output.split("\n"))].filter((f) => f.length > c.word.length && f.startsWith(c.word));
+  if (!found.length) return;
+  // Each line ends in what follows the name: a space, or a folder's slash.
+  const names = found.map((f) => f.replace(/ $/, "")), end = found.length === 1 && found[0].endsWith(" ") ? " " : "";
+  let common = names[0];
+  for (const f of names) while (!f.startsWith(common)) common = common.slice(0, -1);
+  common = common.replace(/[\uD800-\uDBFF]$/, ""); // Never half an emoji.
+  if (common.length + end.length > c.word.length) {
+    const text = common.replace(/[\s\\'"`$&|;<>()*?[\]{}!#~]/g, "\\$&") + end;
+    input.setRangeText(text, c.at - c.raw.length, c.at, "end");
+    return;
+  }
+  const block = document.createElement("div");
+  block.innerHTML = `<div class="cmd"><span class="ps1"></span><span class="typed"></span></div><div class="body"></div>`;
+  block.querySelector(".ps1").textContent = ps1(ui.detail.term, ui.detail.info);
+  block.querySelector(".typed").textContent = c.value;
+  block.querySelector(".body").textContent = names.slice(0, 200).join("\n") + (found.length > 200 ? "\n…" : "");
+  termEl.querySelector("#term-out").append(block);
+  scrollTermToPrompt();
+}
+
 function runCommand(cmd) {
   const d = ui.detail, out = $("term-out") ?? termEl.querySelector("#term-out");
   termHistories.set(d.id, d.term.history);
@@ -4384,6 +4430,13 @@ function streamExec(e) {
 }
 
 function finishExec(e) {
+  // A Tab completion's answer: it has no block of its own.
+  const c = ui.detail.term.completing;
+  if (c?.path === e.cmd) {
+    ui.detail.term.completing = null;
+    if (e.code === 0) finishComplete(c, e.output.replace(/\r\n/g, "\n"));
+    return;
+  }
   const out = termEl.querySelector("#term-out");
   // The reply names the command it ran, so it finds its own block.
   const block = [...out.querySelectorAll("[data-pending]")].find((b) => b.dataset.pending === e.cmd);
@@ -4429,6 +4482,7 @@ termEl.querySelector("#term-in").addEventListener("input", scrollTermToPrompt);
 termEl.querySelector("#term-in").addEventListener("keydown", (ev) => {
   if (ev.key === "Tab" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
     ev.preventDefault();
+    if (!ev.shiftKey && !ev.repeat) completeTerm(ev.target);
     return;
   }
   if (ev.key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
@@ -4840,6 +4894,7 @@ function welcome() {
   const scrim = document.createElement("div");
   scrim.className = "scrim";
   const draw = () => {
+    const startAtLogin = prefs.startAtLogin ?? !LINUX;
     scrim.innerHTML = `<div class="dialog" role="dialog" aria-labelledby="welcome-title" style="width:min(520px,calc(100% - 32px))">
       <h3 id="welcome-title">${tr("How should you reach your containers?")}</h3>
       <div class="choices">
@@ -4853,6 +4908,8 @@ function welcome() {
       ${pick === "local" && !WIN ? `<div class="admin-note"><span class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></span>
         <span><b>${tr("macOS will ask for an administrator password next.")}</b> ${tr("To make names like {name} work, Asagiri adds one small settings file to your Mac ({path}), and changing system settings always needs an administrator. Asagiri uses the password only for that, once. It never sees the password: macOS handles it.", { name: '<span class="mono">myapp.asagiri.local</span>', path: '<span class="mono">/etc/resolver/asagiri.local</span>' })}</span></div>` : ""}
       <p>${tr("You can change this later in Settings → Domains.")}</p>
+      ${WIN || LINUX ? "" : `<div class="pref" style="margin-bottom:14px"><span class="t">${tr("Start Asagiri at sign-in")}</span><span class="d">${tr("Start Asagiri in the background when you sign in.")}</span>
+        <div class="seg" role="group" aria-label="${tr("Start Asagiri at sign-in")}"><button data-startlogin="0" aria-pressed="${!startAtLogin}">${tr("Off")}</button><button data-startlogin="1" aria-pressed="${startAtLogin}">${tr("On")}</button></div></div>`}
       <div class="row-end"><span></span><button class="btn primary" id="welcome-go">${tr("Continue")}</button></div>
     </div>`;
   };
@@ -4861,6 +4918,9 @@ function welcome() {
   scrim.addEventListener("click", (ev) => {
     const c = ev.target.closest("[data-pick]");
     if (c) { pick = c.dataset.pick; draw(); return; }
+    // The same Off/On as Settings → Appearance; setPref saves it and this redraws with the new choice.
+    const sl = ev.target.closest("[data-startlogin]");
+    if (sl) { setPref("startAtLogin", sl.dataset.startlogin === "1"); draw(); return; }
     if (ev.target.id === "welcome-go") {
       if (pick === "local") send("domains", { value: true });
       scrim.remove();
@@ -7697,16 +7757,18 @@ function openPorts(id) {
       <select id="pp-${i}" aria-label="${tr("Protocol")}"><option${r.proto === "tcp" ? " selected" : ""}>tcp</option><option${r.proto === "udp" ? " selected" : ""}>udp</option></select>
       <button class="btn sm" data-del="${i}" aria-label="${tr("Remove this port")}">×</button></div>`;
   const scrim = document.createElement("div");
-  scrim.className = "scrim";
+  scrim.className = "scrim ports-scrim";
   const draw = () => {
+    const prevTop = $("port-list")?.scrollTop || 0;
     scrim.innerHTML = html`<form class="dialog" id="ports-form">
       <h3>${tr("Ports for {name}", { name })}</h3>
       <p>${tr("Port on your {host} (localhost) → port inside the container. Leave the {host} side empty to pick a free one.", { host: tr(HOST) })}${c.State === "running" ? " " + tr("The container keeps running.") : ""}</p>
       <div class="port-head"><span>${tr(HOST)}</span><span></span><span>${tr("Container")}</span><span>${tr("Protocol")}</span><span></span></div>
-      ${raw(rows.map(row).join(""))}
+      <div class="port-list" id="port-list">${raw(rows.map(row).join(""))}</div>
       <div class="row-end"><button class="btn sm" type="button" id="ports-add">${tr("Add port")}</button>
         <span><button class="btn" type="button" id="ports-cancel">${tr("Cancel")}</button> <button class="btn primary" type="submit">${tr("Save")}</button></span></div>
     </form>`;
+    if (prevTop) $("port-list").scrollTop = prevTop;
   };
   const read = () => rows.forEach((r, i) => { r.host = $(`ph-${i}`)?.value.trim() ?? r.host; r.container = $(`pc-${i}`)?.value.trim() ?? r.container; r.proto = $(`pp-${i}`)?.value ?? r.proto; });
   draw();
@@ -7714,7 +7776,15 @@ function openPorts(id) {
   const close = () => scrim.remove();
   scrim.addEventListener("click", (ev) => {
     if (ev.target === scrim || ev.target.id === "ports-cancel") return close();
-    if (ev.target.id === "ports-add") { read(); rows.push({ host: "", container: "", proto: "tcp" }); draw(); return; }
+    if (ev.target.id === "ports-add") {
+      read();
+      rows.push({ host: "", container: "", proto: "tcp" });
+      draw();
+      const list = $("port-list");
+      if (list) list.scrollTop = list.scrollHeight;
+      $(`ph-${rows.length - 1}`)?.focus();
+      return;
+    }
     const del = ev.target.closest("[data-del]");
     if (del) { read(); rows.splice(+del.dataset.del, 1); draw(); }
   });

@@ -1894,7 +1894,9 @@ impl Bridge {
                 let b = self.clone();
                 let name = String::from_utf8_lossy(&data).into_owned();
                 if !crate::win::spawn_logged("asagiri-pipe-dial", move || dialled(&b, id, &name)) {
-                    let _ = self.send(DIAL, id, b"-no thread to open the pipe");
+                    // An empty answer is a refusal; `send` could block this thread,
+                    // the one that reads the bridge's replies.
+                    self.send_ctl(DIAL, id);
                 }
                 continue;
             }

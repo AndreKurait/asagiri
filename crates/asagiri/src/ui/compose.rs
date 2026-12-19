@@ -5168,6 +5168,17 @@ fn action(cli: Cli, name: &str, what: &str) -> Result<(), Fault> {
     }
 }
 
+/// A project action from the tray (Start all, Stop all, Restart all), with
+/// the error as the window would show it: what Compose said goes through the
+/// project's hider, and no stand-in token is left in it.
+pub fn tray_action(cli: Cli, store: Store, name: &str, what: &str) -> Result<(), String> {
+    match action(cli, name, what) {
+        Ok(()) => Ok(()),
+        Err(Fault::Said(e)) => Err(untoken(&hider_of(cli, store, name).hide(&action_error(&e)))),
+        Err(Fault::Own(e)) => Err(untoken(&e)),
+    }
+}
+
 /// A fresh, private (mode 700) and empty folder to run a command in that
 /// names no folder of its own (`-p` alone, or `-f -`): Compose reads the
 /// `.env` of the folder it runs in, and none is ever there. Made per call,
