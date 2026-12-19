@@ -82,7 +82,10 @@ fn trim_if_freed(
 }
 
 fn run(mountpoint: &str) {
-    let mut last_bfree = free_bytes(mountpoint);
+    // No floor before the first wake: it always trims, so a disk without
+    // discard ends this worker at once (tests/trim-process.rs). Later wakes
+    // trim only when blocks were freed (Kiri-1241).
+    let mut last_bfree = None;
     thread::sleep(FIRST_TRIM);
     loop {
         let current = free_bytes(mountpoint);
