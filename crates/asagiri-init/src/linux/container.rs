@@ -2330,20 +2330,16 @@ fn write_etc_files(spec: &RunSpec<'_>, base: &std::path::Path, upstream: &[[u8; 
 /// Returns `None` in the macOS VM (keep `198.19.248.254`) and for `--network none`
 /// on a plain Linux host.
 fn host_etc_target(host_process: bool, wsl_relay_active: bool, host_net: bool, gateway: [u8; 4]) -> Option<String> {
-    if !host_process {
-        return None;
-    }
-    if wsl_relay_active {
-        return Some(net::ip_str(net::WSL_HOST_ADDR));
-    }
-    if host_net {
-        Some("127.0.0.1".to_owned())
-    } else if gateway != [0; 4] {
-        Some(net::ip_str(gateway))
-    } else {
-        None
+    match host_etc_choice(host_process, wsl_relay_active, host_net, gateway) {
+        HostEtcTarget::Keep => None,
+        HostEtcTarget::WslRelay => Some(net::ip_str(net::WSL_HOST_ADDR)),
+        HostEtcTarget::Loopback => Some("127.0.0.1".to_owned()),
+        HostEtcTarget::Gateway => Some(net::ip_str(gateway)),
     }
 }
+
+mod host_etc_choice;
+use host_etc_choice::{HostEtcTarget, host_etc_choice};
 
 /// The container's resolv.conf. On a user-defined network the embedded DNS
 /// at 127.0.0.11 is the only nameserver, as with Docker (it forwards to
