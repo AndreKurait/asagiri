@@ -2370,10 +2370,51 @@ const HOST_UDP_BACKLOG: usize = 256 * 1024;
 /// back on that stream, so the client hears from the address it dialled.
 /// A session quiet for as long as one on a published port ends here: the
 /// stream's end closes the guest's side.
+///
+/// Each dial takes one of [`MAX_HOST_UDP_SESSIONS`] permits for as long as
+/// its session lasts; a dial with none left is closed at once, with a line
+/// in the log.
 pub fn serve_host_udp(stream: asagiri_vmm::VsockStream) {
+    let Some(permit) = host_udp_permit() else {
+        shutdown_fd(stream.fd.as_raw_fd(), libc::SHUT_RDWR);
+        return;
+    };
     let _ = std::thread::Builder::new().name("asagiri-host-udp".into()).spawn(move || {
+        let _permit = permit;
         let _ = host_udp(stream);
     });
+}
+
+/// Host-bound UDP sessions open at once, one thread each; the guest opens
+/// one per client address, so this bounds what a container can make the
+/// daemon hold.
+const MAX_HOST_UDP_SESSIONS: usize = 256;
+static HOST_UDP_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+static NO_HOST_UDP_PERMIT: Throttled = Throttled::new();
+
+/// One open host-bound UDP session.
+struct HostUdpPermit;
+
+impl Drop for HostUdpPermit {
+    fn drop(&mut self) {
+        HOST_UDP_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn host_udp_permit() -> Option<HostUdpPermit> {
+    let mut current = HOST_UDP_SESSIONS.load(Ordering::Relaxed);
+    loop {
+        if current >= MAX_HOST_UDP_SESSIONS {
+            if let Some(skipped) = NO_HOST_UDP_PERMIT.due(Instant::now()) {
+                crate::diag::warn!("a UDP session to the Mac was refused: too many are open", limit = MAX_HOST_UDP_SESSIONS, open = current, also_refused = skipped);
+            }
+            return None;
+        }
+        match HOST_UDP_SESSIONS.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => return Some(HostUdpPermit),
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 /// Whether UDP to `host.docker.internal` is relayed to this Mac's loopback:
@@ -5352,6 +5393,21 @@ mod tests {
         assert!(expected_relay_error(&io::Error::from(io::ErrorKind::ConnectionRefused)));
         assert!(!expected_relay_error(&vm_relay_refused(io::Error::from(io::ErrorKind::ConnectionRefused))));
         assert!(expected_relay_error(&vm_relay_refused(io::Error::from(io::ErrorKind::PermissionDenied))));
+    }
+
+    #[test]
+    fn host_udp_permits_are_bounded_and_released() {
+        use super::{HOST_UDP_SESSIONS, MAX_HOST_UDP_SESSIONS, host_udp_permit};
+        let held: Vec<_> = (0..MAX_HOST_UDP_SESSIONS).map(|_| host_udp_permit().expect("permit below limit")).collect();
+        assert_eq!(MAX_HOST_UDP_SESSIONS, 256);
+        assert!(host_udp_permit().is_none(), "a dial past the pool is refused");
+        assert!(host_udp_permit().is_none(), "and keeps being refused while the pool is full");
+        drop(held);
+        assert_eq!(HOST_UDP_SESSIONS.load(Ordering::Relaxed), 0);
+        let one = host_udp_permit().expect("a released permit is taken again");
+        assert_eq!(HOST_UDP_SESSIONS.load(Ordering::Relaxed), 1);
+        drop(one);
+        assert_eq!(HOST_UDP_SESSIONS.load(Ordering::Relaxed), 0);
     }
 
     #[test]
