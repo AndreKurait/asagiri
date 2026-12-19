@@ -9,6 +9,10 @@ use std::sync::{Mutex, TryLockError};
 // Proved for every input by proofs/win-wslsync-sh-quote.
 mod sh_quote;
 pub(crate) use sh_quote::sh_quote;
+// Whether a name is one WSL distro name; proved for every input by
+// proofs/win-wslsync-valid-distro-name.
+mod valid_distro_name;
+pub(crate) use valid_distro_name::valid_distro_name;
 
 /// Asagiri Linux's own files, as this version has them.
 const ASAGIRI_START: &str = include_str!("../../../contrib/wsl/asagiri-linux/asagiri-start");
@@ -129,16 +133,6 @@ fn base64(bytes: &[u8]) -> String {
 /// with the script as one argument, as given.
 pub fn wsl_sh<'a>(distro: &'a str, script: &'a str) -> [&'a str; 8] {
     ["-d", distro, "-u", "root", "-e", "sh", "-c", script]
-}
-
-/// Whether `name` is a valid single-component WSL distro name.
-pub fn valid_distro_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.starts_with('-')
-        && !name.contains(['/', '\\', '\0', ':', '*', '?', '"', '<', '>', '|'])
-        && !name.bytes().any(|b| b.is_ascii_control())
 }
 
 /// Decodes `wsl.exe` output (UTF-16LE with or without BOM, or UTF-8),
@@ -911,13 +905,7 @@ mod ro_tests {
     }
 
     #[test]
-    fn validates_distro_names_and_sync_script_has_no_backslash() {
-        for bad in ["", ".", "..", "-e", "--shutdown", "a/b", r"a\b", "bad:distro", "bad*distro", "bad?distro", "bad\"distro", "bad|distro"] {
-            assert!(!valid_distro_name(bad), "expected false for {bad:?}");
-        }
-        for good in ["Ubuntu", "Ubuntu-24.04", "NixOS", "Arch_Linux", "my.distro"] {
-            assert!(valid_distro_name(good), "expected true for {good:?}");
-        }
+    fn filters_distro_names_and_sync_script_has_no_backslash() {
         assert_eq!(parse_enabled_distros(br#"{"distros":["Ubuntu","--shutdown","bad:name","NixOS"]}"#), vec!["Ubuntu".to_owned(), "NixOS".to_owned()]);
         assert!(!sync_script(Path::new("C:/Users/x/AppData/Local/Asagiri"), "", true).contains('\\'));
         // The distro that runs the engine is not offered for integration: its
