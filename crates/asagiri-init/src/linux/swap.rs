@@ -78,7 +78,9 @@ pub(super) fn ensure(path: &Path, mib: u64, page: usize) -> io::Result<bool> {
             _ => Ok(false),
         };
     }
-    let len = mib.checked_shl(20).ok_or_else(|| io::Error::from_raw_os_error(libc::EFBIG))?;
+    // A size whose bytes do not fit in 64 bits is too big (a shift would
+    // drop its high bits and make a smaller file).
+    let len = mib.checked_mul(1 << 20).ok_or_else(|| io::Error::from_raw_os_error(libc::EFBIG))?;
     if len < (page as u64).saturating_mul(10) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "swap file smaller than kernel minimum (10 pages)"));
     }
@@ -172,6 +174,19 @@ mod tests {
             assert_eq!(u32::from_ne_bytes(h[1028..1032].try_into().unwrap()) as u64, (1u64 << 30) / page as u64 - 1, "last page");
             assert_eq!(&h[1032..1036], &[0; 4], "no bad pages");
             assert_eq!(&h[page - 10..], b"SWAPSPACE2");
+        }
+    }
+
+    /// `asagiri.swap=17592186045440` (2^44 + 1024 MiB) is refused as too
+    /// big, never wrapped to a 1 GiB file, and nothing is made.
+    #[test]
+    fn a_size_past_64_bits_of_bytes_is_too_big() {
+        let path = std::env::temp_dir().join(format!("asagiri-swap-big-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        for mib in [1u64 << 44, (1 << 44) + 1024, u64::MAX] {
+            let e = ensure(&path, mib, 4096).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::EFBIG), "{mib}");
+            assert!(!path.exists(), "{mib}");
         }
     }
 
