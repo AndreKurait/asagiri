@@ -1,0 +1,15 @@
+    let blocks = bytes / block_size;
+    proof {
+        lemma_fundamental_div_mod(bytes as int, block_size as int);
+        lemma_mod_bound(bytes as int, block_size as int);
+        assert(blocks as int * block_size as int <= bytes as int) by (nonlinear_arith)
+            requires
+                bytes as int == block_size as int * (bytes as int / block_size as int) + bytes as int % block_size as int,
+                0 <= bytes as int % block_size as int,
+                blocks as int == bytes as int / block_size as int;
+        assert((bytes as int) < (blocks as int + 1) * block_size as int) by (nonlinear_arith)
+            requires
+                bytes as int == block_size as int * (bytes as int / block_size as int) + bytes as int % block_size as int,
+                (bytes as int % block_size as int) < block_size as int,
+                blocks as int == bytes as int / block_size as int;
+    }

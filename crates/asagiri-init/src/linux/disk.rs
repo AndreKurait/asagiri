@@ -7,7 +7,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod grow_plan;
 mod superblock;
+use grow_plan::{GrowPlan, grow_plan};
 use superblock::{EXT4_SUPER_LEN, Invalid, Superblock, parse_superblock};
 
 const EXT4_SUPER_OFFSET: u64 = 1024;
@@ -260,16 +262,15 @@ pub(crate) fn grow_device(device: &Path, mountpoint: &Path) -> io::Result<()> {
     {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected ext4 data device or superblock"));
     }
-    let blocks = bytes / stat.f_bsize as u64;
-    if current == 0 || current > blocks {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid ext4 block count for the data device"));
-    }
-    if blocks == current {
-        return Ok(());
-    }
-    if sb.has_sparse_super2() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, NeedsOfflineResize));
-    }
+    // sb.block_size is stat.f_bsize here (checked above), never 0.
+    let blocks = match grow_plan(bytes, current, sb.block_size, sb.has_sparse_super2()) {
+        GrowPlan::InvalidBlockCount => {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid ext4 block count for the data device"));
+        }
+        GrowPlan::Unchanged => return Ok(()),
+        GrowPlan::NeedsOffline => return Err(io::Error::new(io::ErrorKind::Unsupported, NeedsOfflineResize)),
+        GrowPlan::Resize(blocks) => blocks,
+    };
     // SAFETY: fs is the mounted ext4 directory and blocks is a valid u64.
     super::sys::check(
         unsafe { libc::ioctl(fs.as_raw_fd(), EXT4_IOC_RESIZE_FS, &blocks) } as _,
