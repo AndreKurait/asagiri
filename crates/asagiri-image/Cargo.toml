@@ -17,13 +17,14 @@ serde_json = "1"
 sha2 = "0.11"
 tar = "0.4"
 # ureq keeps its ring provider and the platform verifier ("rustls",
-# "platform-verifier"): Asagiri's clients built on RootCerts::PlatformVerifier
-# need both; connect.rs's tls_config also hands ring to every agent it builds
-# on the merged roots.
+# "platform-verifier"): the registry, update and tools clients are built on
+# RootCerts::PlatformVerifier (registry::platform_tls); connect.rs's
+# tls_config also hands ring to every agent it builds on the merged roots.
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # The system's root certificates (macOS keychain, Windows store, /etc/ssl),
-# merged with the bundled Mozilla set for registries, updates and Share (#303).
+# merged with the bundled Mozilla set (roots.rs, Kiri-303): for the clients
+# not on the platform verifier, and the Windows roots sent to the WSL engine.
 # roots.rs is self-contained (rustls-pki-types, rustls-native-certs, the
 # bundled set only): asagiri-win compiles it by path, without asagiri-image.
 rustls-native-certs = "0.8"

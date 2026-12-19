@@ -485,27 +485,23 @@ fn origin_of(url: &str) -> Option<(bool, String, u16)> {
 const IDLE: Duration = Duration::from_secs(90);
 
 /// The process's one agent, so its connection pool outlives a pull. It is
-/// built again only when the proxy settings, the registry settings or the
-/// host's roots change.
+/// built again only when the proxy settings or the registry settings change.
 fn shared_agent(settings: &RegistrySettings) -> ureq::Agent {
-    static AGENT: Mutex<Option<(ProxyChoice, RegistrySettings, u64, ureq::Agent)>> = Mutex::new(None);
+    static AGENT: Mutex<Option<(ProxyChoice, RegistrySettings, ureq::Agent)>> = Mutex::new(None);
     let chosen = PROXY_SOURCE.get().and_then(|f| f());
-    // A host's roots arriving (asagiri-win, from the Windows store) builds the
-    // agent again too.
-    let roots = crate::roots::generation();
     let mut slot = AGENT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((c, policy, g, agent)) = slot.as_ref()
-        && *c == chosen && policy == settings && *g == roots
+    if let Some((c, policy, agent)) = slot.as_ref()
+        && *c == chosen && policy == settings
     {
         return agent.clone();
     }
     let mut cfg = ureq::Agent::config_builder()
-        // Verified against the merged roots (the system's store and the
-        // bundled set), so corporate proxies and private CAs the OS trusts
-        // work (Kiri-303). A registry's own CA from the settings, and the
-        // hosts allowed to skip verification, are chosen per connection
-        // (connect.rs).
-        .tls_config(crate::tls_config(&crate::roots::trusted()))
+        // Verified by the platform (the macOS trust settings, the Windows
+        // store, the Linux system roots), with its own distrust and
+        // revocation rules: owner commit 64abbba1. A registry's own CA from
+        // the settings, and the hosts allowed to skip verification, are
+        // chosen per connection (connect.rs).
+        .tls_config(platform_tls())
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(15)))
         .max_idle_age(IDLE)
@@ -520,8 +516,15 @@ fn shared_agent(settings: &RegistrySettings) -> ureq::Agent {
     // Happy Eyeballs rather than ureq's one address after another, so an
     // IPv6 address without a working route does not stall the pull.
     let agent = ureq::Agent::with_parts(cfg.build(), crate::connect::registry_connector(settings.clone()), ureq::unversioned::resolver::DefaultResolver::default());
-    *slot = Some((chosen, settings.clone(), roots, agent.clone()));
+    *slot = Some((chosen, settings.clone(), agent.clone()));
     agent
+}
+
+/// TLS verified by the platform's verifier (rustls-platform-verifier through
+/// ureq), not a root list of Asagiri's: what the registry, update and tools
+/// clients use (owner commit 64abbba1).
+pub fn platform_tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build()
 }
 
 /// Bearer tokens (and Basic answers) by registry, repository, actions and
@@ -3592,17 +3595,20 @@ mod tests {
         (host, served)
     }
 
-    /// The shared pull agent verifies against the merged roots, every one
-    /// of them and in order, not the bundled set only (#303).
+    /// The shared pull agent is verified by the platform, not by a list of
+    /// roots (owner commit 64abbba1; upstream's merged roots, Kiri-303, are
+    /// not used for pulls), and so is the agent built for other settings.
     #[test]
-    fn the_shared_agent_trusts_the_merged_roots() {
-        let agent = shared_agent(&RegistrySettings::default());
-        let ureq::tls::RootCerts::Specific(certs) = agent.config().tls_config().root_certs() else {
-            panic!("the shared agent must trust a list of roots of its own");
-        };
-        let roots = crate::roots::trusted();
-        assert_eq!(certs.len(), roots.len());
-        assert!(certs.iter().zip(roots.iter()).all(|(a, b)| a.der() == b.as_ref()));
+    fn the_shared_agent_uses_the_platform_verifier() {
+        for settings in [RegistrySettings::default(), RegistrySettings::new(&["registry.test:5000".to_owned()], 1, 1).unwrap()] {
+            let agent = shared_agent(&settings);
+            assert!(
+                matches!(agent.config().tls_config().root_certs(), ureq::tls::RootCerts::PlatformVerifier),
+                "{:?}",
+                agent.config().tls_config().root_certs()
+            );
+            assert!(!agent.config().tls_config().disable_verification());
+        }
     }
 
     /// A registry of one image whose manifest declares each layer with the

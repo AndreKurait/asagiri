@@ -103,9 +103,9 @@ fn agent() -> ureq::Agent {
         .timeout_connect(Some(std::time::Duration::from_secs(10)))
         .timeout_per_read(Some(STALL))
         .user_agent(concat!("asagiri/", env!("CARGO_PKG_VERSION")))
-        // The system's roots merged with webpki's, like the registry client
-        // (#303); the feed often sits behind a corporate proxy's CA.
-        .tls_config(asagiri_image::tls_config(&asagiri_image::roots::trusted()))
+        // Verified by the platform, like the registry client (owner commit
+        // 64abbba1); the feed often sits behind a corporate proxy's CA.
+        .tls_config(asagiri_image::registry::platform_tls())
         .build()
         .into()
 }
@@ -818,17 +818,14 @@ mod tests {
         }
     }
 
-    /// The update agent verifies against the merged roots, every one of
-    /// them and in order, not the bundled set only (#303).
+    /// The update agent is verified by the platform, not by a list of roots
+    /// (owner commit 64abbba1; upstream's merged roots, Kiri-303, are not used
+    /// for updates).
     #[test]
-    fn the_update_agent_trusts_the_merged_roots() {
+    fn the_update_agent_uses_the_platform_verifier() {
         let agent = super::agent();
-        let ureq::tls::RootCerts::Specific(certs) = agent.config().tls_config().root_certs() else {
-            panic!("the update agent must trust a list of roots of its own");
-        };
-        let roots = asagiri_image::roots::trusted();
-        assert_eq!(certs.len(), roots.len());
-        assert!(certs.iter().zip(roots.iter()).all(|(a, b)| a.der() == b.as_ref()));
+        assert!(matches!(agent.config().tls_config().root_certs(), ureq::tls::RootCerts::PlatformVerifier), "{:?}", agent.config().tls_config().root_certs());
+        assert!(!agent.config().tls_config().disable_verification());
     }
 
     #[test]
