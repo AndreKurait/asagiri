@@ -283,7 +283,7 @@ pub fn mark_dead(ns: &str, cid: &str, exit_code: u32) {
             task.init.exit = Some((exit_code, meta::now()));
         }
         task.init.cancel_io();
-        for (_, x) in task.execs.iter() {
+        for x in task.execs.values() {
             x.cancel_io();
         }
         task.execs.clear();

@@ -765,7 +765,7 @@ fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
     }
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = from_hex(pair[0]).ok_or_else(|| "invalid hex character".to_owned())?;
         let lo = from_hex(pair[1]).ok_or_else(|| "invalid hex character".to_owned())?;
         out.push((hi << 4) | lo);

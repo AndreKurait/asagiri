@@ -148,10 +148,10 @@ impl Cni {
         };
         let entries = config::list(&real).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((seen, Ok(net))) = last.as_ref() {
-            if *seen == entries {
-                return Ok(net.clone());
-            }
+        if let Some((seen, Ok(net))) = last.as_ref()
+            && *seen == entries
+        {
+            return Ok(net.clone());
         }
         let net = self.load(dir, &entries).map(Arc::new);
         *last = Some((entries, net.clone()));

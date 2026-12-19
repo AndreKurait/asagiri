@@ -126,7 +126,7 @@ pub fn build_image(_manifest: &Manifest, dir: &Path) -> Result<String, String> {
 pub fn spawn_container(manifest: &Manifest, dir: &Path) -> io::Result<(Child, String)> {
     let run = manifest.run.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "static plugin has no [run]"))?;
     let image = if run.builds() {
-        build_image(manifest, dir).map_err(|e| io::Error::other(e))?
+        build_image(manifest, dir).map_err(io::Error::other)?
     } else {
         run.image.clone()
     };

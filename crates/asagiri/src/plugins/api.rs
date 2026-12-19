@@ -235,20 +235,20 @@ pub fn route(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream) -> Option<
         ("GET", "/asagiri/plugins/catalog") => {
             let mut items = Vec::new();
             let mut seen = std::collections::HashSet::new();
-            if let Ok(dir) = std::env::var("ASAGIRI_PLUGIN_CATALOG") {
-                if let Ok(rd) = std::fs::read_dir(&dir) {
-                    let mut paths: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-                    paths.sort();
-                    for path in paths {
-                        if let Ok(mut p) = plugins.prompt(&path) {
-                            if let Some(id) = p["id"].as_str() {
-                                seen.insert(id.to_owned());
-                            }
-                            if let Some(obj) = p.as_object_mut() {
-                                obj.insert("path".into(), json!(path.to_string_lossy()));
-                            }
-                            items.push(p);
+            if let Ok(dir) = std::env::var("ASAGIRI_PLUGIN_CATALOG")
+                && let Ok(rd) = std::fs::read_dir(&dir)
+            {
+                let mut paths: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+                paths.sort();
+                for path in paths {
+                    if let Ok(mut p) = plugins.prompt(&path) {
+                        if let Some(id) = p["id"].as_str() {
+                            seen.insert(id.to_owned());
                         }
+                        if let Some(obj) = p.as_object_mut() {
+                            obj.insert("path".into(), json!(path.to_string_lossy()));
+                        }
+                        items.push(p);
                     }
                 }
             }

@@ -3460,10 +3460,10 @@ impl Engine {
             if let Some(keep) = self.guest_keeps() {
                 let _ = vm.retain(&keep);
             }
-            if let Some(layers) = self.retained_layers() {
-                if vm.retain_layers(&layers).is_ok() && self.record_retained_layers(&layers) > 0 {
-                    self.mark_disk_dirty();
-                }
+            if let Some(layers) = self.retained_layers()
+                && vm.retain_layers(&layers).is_ok() && self.record_retained_layers(&layers) > 0
+            {
+                self.mark_disk_dirty();
             }
         }
     }
@@ -9152,10 +9152,10 @@ impl Engine {
             (c.status == Status::Running, c.link)
         };
         if running {
-            if let Err(e) = self.link_of(link)?.update(&id, limits.wire()) {
-                if self.is_running(&id) || !e.to_string().contains("is not running") {
-                    return Err(e.into());
-                }
+            if let Err(e) = self.link_of(link)?.update(&id, limits.wire())
+                && (self.is_running(&id) || !e.to_string().contains("is not running"))
+            {
+                return Err(e.into());
             }
         }
         {
@@ -9482,14 +9482,14 @@ impl Engine {
     /// A frozen process cannot handle a signal; Docker thaws it first.
     fn thaw_for_signal(&self, id: &str) {
         if self.is_paused(id) {
-            if let Some(vm) = self.awake_container_link(id) {
-                if vm.freeze(id, false).is_ok() {
-                    if let Some(c) = self.lock().containers.get_mut(id) {
-                        c.paused = false;
-                    }
-                    self.health_resume(id);
-                    self.changed.notify_all();
+            if let Some(vm) = self.awake_container_link(id)
+                && vm.freeze(id, false).is_ok()
+            {
+                if let Some(c) = self.lock().containers.get_mut(id) {
+                    c.paused = false;
                 }
+                self.health_resume(id);
+                self.changed.notify_all();
             }
         }
     }

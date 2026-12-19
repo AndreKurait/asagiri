@@ -235,7 +235,7 @@ fn init_ctx(engine: Arc<Engine>) -> io::Result<Arc<Ctx>> {
     let meta = engine.meta.clone();
     let uuid = server_uuid(engine.store.root())?;
     let cri = super::cri::State::open(engine.store.root());
-    let keepers = Arc::new(super::keepers::Keepers::default());
+    let keepers = Arc::new(super::keepers::Keepers);
     #[cfg(target_os = "linux")]
     if crate::node::node_mode()
         && let Err(e) = keepers.ensure_daemon_lock()

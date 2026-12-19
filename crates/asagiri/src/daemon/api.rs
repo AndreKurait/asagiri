@@ -184,38 +184,35 @@ fn targets_protected_plugin_container(req: &Request, engine: &Engine, m: &str, p
             return true;
         }
     }
-    if m == "POST" && p == "/commit" {
-        if let Some(id) = req.query("container") {
-            if is_protected_plugin_container(engine, id) {
+    if m == "POST" && p == "/commit"
+        && let Some(id) = req.query("container")
+        && is_protected_plugin_container(engine, id)
+    {
+        return true;
+    }
+    if m == "POST" && p.starts_with("/networks/") && (p.ends_with("/connect") || p.ends_with("/disconnect"))
+        && let Ok(v) = serde_json::from_slice::<Value>(&req.body)
+        && let Some(id) = v["Container"].as_str()
+        && is_protected_plugin_container(engine, id)
+    {
+        return true;
+    }
+    if m == "POST" && p == "/containers/create"
+        && let Ok(v) = serde_json::from_slice::<Value>(&req.body)
+    {
+        let hc = &v["HostConfig"];
+        for field in ["PidMode", "NetworkMode", "IpcMode", "UTSMode"] {
+            if let Some(target) = hc[field].as_str().and_then(|s| s.strip_prefix("container:"))
+                && is_protected_plugin_container(engine, target)
+            {
                 return true;
             }
         }
-    }
-    if m == "POST" && p.starts_with("/networks/") && (p.ends_with("/connect") || p.ends_with("/disconnect")) {
-        if let Ok(v) = serde_json::from_slice::<Value>(&req.body) {
-            if let Some(id) = v["Container"].as_str() {
-                if is_protected_plugin_container(engine, id) {
+        if let Some(arr) = hc["VolumesFrom"].as_array() {
+            for item in arr.iter().filter_map(Value::as_str) {
+                let target = item.split(':').next().unwrap_or(item);
+                if is_protected_plugin_container(engine, target) {
                     return true;
-                }
-            }
-        }
-    }
-    if m == "POST" && p == "/containers/create" {
-        if let Ok(v) = serde_json::from_slice::<Value>(&req.body) {
-            let hc = &v["HostConfig"];
-            for field in ["PidMode", "NetworkMode", "IpcMode", "UTSMode"] {
-                if let Some(target) = hc[field].as_str().and_then(|s| s.strip_prefix("container:")) {
-                    if is_protected_plugin_container(engine, target) {
-                        return true;
-                    }
-                }
-            }
-            if let Some(arr) = hc["VolumesFrom"].as_array() {
-                for item in arr.iter().filter_map(Value::as_str) {
-                    let target = item.split(':').next().unwrap_or(item);
-                    if is_protected_plugin_container(engine, target) {
-                        return true;
-                    }
                 }
             }
         }
@@ -544,17 +541,16 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
                     _ => {}
                 }
                 let allow_anyway = req.header("x-asagiri-anyway").is_some() && matches!(caller, Caller::Host);
-                if !allow_anyway {
-                    if let Ok((img, is_plugin)) = engine.with(id, |c| {
+                if !allow_anyway
+                    && let Ok((img, is_plugin)) = engine.with(id, |c| {
                         (c.spec.image.clone(), crate::plugins::runtime::is_plugin_container(&c.name))
-                    }) {
-                        if !is_plugin {
-                            let checks = engine.plugins.run_checks("before-run", &img);
-                            if let Some(b) = checks.iter().find(|c| c.answer == "block") {
-                                http::error(w, 403, &format!("{} blocked starting {}: {}", b.plugin_name, img, b.reason))?;
-                                return Ok(Next::KeepAlive);
-                            }
-                        }
+                    })
+                    && !is_plugin
+                {
+                    let checks = engine.plugins.run_checks("before-run", &img);
+                    if let Some(b) = checks.iter().find(|c| c.answer == "block") {
+                        http::error(w, 403, &format!("{} blocked starting {}: {}", b.plugin_name, img, b.reason))?;
+                        return Ok(Next::KeepAlive);
                     }
                 }
                 let result = super::builder::start(engine, id);
@@ -574,17 +570,16 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             }
             ("POST", "restart") => {
                 let allow_anyway = req.header("x-asagiri-anyway").is_some() && matches!(caller, Caller::Host);
-                if !allow_anyway {
-                    if let Ok((img, is_plugin)) = engine.with(id, |c| {
+                if !allow_anyway
+                    && let Ok((img, is_plugin)) = engine.with(id, |c| {
                         (c.spec.image.clone(), crate::plugins::runtime::is_plugin_container(&c.name))
-                    }) {
-                        if !is_plugin {
-                            let checks = engine.plugins.run_checks("before-run", &img);
-                            if let Some(b) = checks.iter().find(|c| c.answer == "block") {
-                                http::error(w, 403, &format!("{} blocked restarting {}: {}", b.plugin_name, img, b.reason))?;
-                                return Ok(Next::KeepAlive);
-                            }
-                        }
+                    })
+                    && !is_plugin
+                {
+                    let checks = engine.plugins.run_checks("before-run", &img);
+                    if let Some(b) = checks.iter().find(|c| c.answer == "block") {
+                        http::error(w, 403, &format!("{} blocked restarting {}: {}", b.plugin_name, img, b.reason))?;
+                        return Ok(Next::KeepAlive);
                     }
                 }
                 let t = stop_timeout(req, engine, id);
@@ -6918,7 +6913,7 @@ mod tests {
         assert_eq!(revalidate_and_refresh_mounts(&engine, &guest, &[], false, true).unwrap(), guest);
         assert!(revalidate_and_refresh_mounts(&engine, &guest, &[], false, false).is_err(), "a Docker container has no image volume");
         for bad in [
-            format!("/etc\t/data\timage,ro"),
+            "/etc\t/data\timage,ro".to_string(),
             format!("{a}\t/data\timage"),
             format!("{a}\tdata\timage,ro"),
             format!("{a}\t/data/../etc\timage,ro"),
@@ -6928,7 +6923,7 @@ mod tests {
             format!("sha256:{}\t/data\timage,ro", "A".repeat(64)),
             format!("{a},\t/data\timage,ro"),
         ] {
-            assert!(revalidate_mounts_for(&engine, &[bad.clone()], &[], |_| None, false).is_err(), "{bad:?}");
+            assert!(revalidate_mounts_for(&engine, std::slice::from_ref(&bad), &[], |_| None, false).is_err(), "{bad:?}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

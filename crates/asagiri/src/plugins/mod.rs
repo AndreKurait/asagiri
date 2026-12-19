@@ -552,10 +552,10 @@ impl Plugins {
             if safe_upgrade {
                 if let Some(prev) = g.installed.get(&id) {
                     for (k, v) in &prev.settings {
-                        if let Some(def) = m.settings.iter().find(|s| s.key == *k && !s.secret()) {
-                            if let Ok(clean) = def.check(v) {
-                                merged.insert(k.clone(), clean);
-                            }
+                        if let Some(def) = m.settings.iter().find(|s| s.key == *k && !s.secret())
+                            && let Ok(clean) = def.check(v)
+                        {
+                            merged.insert(k.clone(), clean);
                         }
                     }
                 }
@@ -727,12 +727,11 @@ impl Plugins {
                 for (k, v) in &checked_secrets {
                     check_vals.insert(k.clone(), Value::String(v.clone()));
                 }
-                if let Ok(res) = self.run_job(id, json!({"kind": "settings.check", "values": check_vals})) {
-                    if res.get("ok") == Some(&Value::Bool(false)) {
-                        if let Some(errs) = res.get("errors").and_then(Value::as_object) {
-                            return Err(SettingsError::Fields(errs.clone()));
-                        }
-                    }
+                if let Ok(res) = self.run_job(id, json!({"kind": "settings.check", "values": check_vals}))
+                    && res.get("ok") == Some(&Value::Bool(false))
+                    && let Some(errs) = res.get("errors").and_then(Value::as_object)
+                {
+                    return Err(SettingsError::Fields(errs.clone()));
                 }
             }
         }
@@ -1109,16 +1108,15 @@ impl Plugins {
         match PluginProc::start(&manifest, &dir, &settings, spawner.as_ref(), on_call, on_log) {
             Ok(proc) => {
                 let mut still_on = false;
-                if let Ok(mut g) = self.inner.lock() {
-                    if let Some(inst) = g.installed.get_mut(id) {
-                        if inst.on {
-                            still_on = true;
-                            inst.state = "ready".into();
-                            inst.error.clear();
-                            g.procs.insert(id.to_owned(), Arc::clone(&proc));
-                            broadcast_plugins_locked(&mut g);
-                        }
-                    }
+                if let Ok(mut g) = self.inner.lock()
+                    && let Some(inst) = g.installed.get_mut(id)
+                    && inst.on
+                {
+                    still_on = true;
+                    inst.state = "ready".into();
+                    inst.error.clear();
+                    g.procs.insert(id.to_owned(), Arc::clone(&proc));
+                    broadcast_plugins_locked(&mut g);
                 }
                 if !still_on {
                     proc.stop();
@@ -1271,17 +1269,17 @@ impl Plugins {
             }
             let why = args["why"].as_str().unwrap_or("").trim().chars().take(160).collect::<String>();
             if let Ok(mut g) = self.inner.lock() {
-                if let Some(inst) = g.installed.get_mut(id) {
-                    if let Some(entry) = inst.shares.get_mut(target).and_then(Value::as_object_mut) {
-                        entry.insert("state".into(), json!(state));
-                        if why.is_empty() {
-                            entry.remove("why");
-                        } else {
-                            entry.insert("why".into(), json!(why));
-                        }
-                        if let Some(u) = args["url"].as_str().filter(|s| !s.is_empty()) {
-                            entry.insert("url".into(), json!(u.trim().chars().take(256).collect::<String>()));
-                        }
+                if let Some(inst) = g.installed.get_mut(id)
+                    && let Some(entry) = inst.shares.get_mut(target).and_then(Value::as_object_mut)
+                {
+                    entry.insert("state".into(), json!(state));
+                    if why.is_empty() {
+                        entry.remove("why");
+                    } else {
+                        entry.insert("why".into(), json!(why));
+                    }
+                    if let Some(u) = args["url"].as_str().filter(|s| !s.is_empty()) {
+                        entry.insert("url".into(), json!(u.trim().chars().take(256).collect::<String>()));
                     }
                 }
                 self.save_locked(&g);
@@ -1441,10 +1439,10 @@ impl Plugins {
                 let text = args["text"].as_str().unwrap_or("").chars().take(120).collect::<String>();
                 let tone = valid_tone(args["tone"].as_str());
                 let mut ev = json!({ "type": "plugin-notice", "id": id, "text": text, "tone": tone });
-                if let Some(btn) = args.get("button").and_then(Value::as_object) {
-                    if let (Some(label), Some(go)) = (btn.get("label").and_then(Value::as_str), btn.get("go").and_then(Value::as_str)) {
-                        ev["button"] = json!({ "label": label.chars().take(24).collect::<String>(), "go": go });
-                    }
+                if let Some(btn) = args.get("button").and_then(Value::as_object)
+                    && let (Some(label), Some(go)) = (btn.get("label").and_then(Value::as_str), btn.get("go").and_then(Value::as_str))
+                {
+                    ev["button"] = json!({ "label": label.chars().take(24).collect::<String>(), "go": go });
                 }
                 broadcast_locked(&mut g, ev);
                 push_activity(&mut g, id, "notify", true, t0.elapsed(), &text);
@@ -1673,7 +1671,7 @@ pub fn folder_sha256(dir: &Path) -> Result<String, String> {
         if total > MAX_PLUGIN_TOTAL_BYTES {
             return Err("plugin folder exceeds 64 MB size limit".into());
         }
-        h.update(&meta.len().to_le_bytes());
+        h.update(meta.len().to_le_bytes());
         let mut file = fs::File::open(&f).map_err(|e| format!("failed to open {}: {e}", f.display()))?;
         let mut buf = [0u8; 8192];
         loop {

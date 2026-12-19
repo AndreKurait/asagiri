@@ -536,13 +536,13 @@ pub fn icon_viewbox(svg: &[u8]) -> String {
     let lower = text.to_ascii_lowercase();
     if let Some(i) = lower.find("viewbox=") {
         let after = &text[i + 8..];
-        if let Some(quote) = after.chars().next().filter(|c| *c == '"' || *c == '\'') {
-            if let Some(end) = after[1..].find(quote) {
-                let raw = after[1..1 + end].trim();
-                let parts: Vec<&str> = raw.split_whitespace().collect();
-                if parts.len() == 4 && parts.iter().all(|p| p.parse::<f64>().is_ok_and(|n| n.is_finite())) {
-                    return parts.join(" ");
-                }
+        if let Some(quote) = after.chars().next().filter(|c| *c == '"' || *c == '\'')
+            && let Some(end) = after[1..].find(quote)
+        {
+            let raw = after[1..1 + end].trim();
+            let parts: Vec<&str> = raw.split_whitespace().collect();
+            if parts.len() == 4 && parts.iter().all(|p| p.parse::<f64>().is_ok_and(|n| n.is_finite())) {
+                return parts.join(" ");
             }
         }
     }
@@ -713,11 +713,11 @@ pub fn parse(text: &str, icon: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Manif
         if !m.icon.is_empty() {
             if !safe_file_name(&m.icon) {
                 p.add("mark icon: a file name in the plugin's folder");
-            } else if let Some(bytes) = icon(&m.icon) {
-                if let Some(path_tag) = icon_path(&bytes) {
-                    mark.svg = path_tag;
-                    mark.vb = icon_viewbox(&bytes);
-                }
+            } else if let Some(bytes) = icon(&m.icon)
+                && let Some(path_tag) = icon_path(&bytes)
+            {
+                mark.svg = path_tag;
+                mark.vb = icon_viewbox(&bytes);
             }
         }
     }
@@ -1091,12 +1091,11 @@ impl Manifest {
         let mut out = Vec::new();
         for s in &self.needs.sites {
             if let Some(key) = s.strip_prefix('$') {
-                if let Some(url) = settings.get(key).and_then(Value::as_str) {
-                    if let Some(host) = url_host(url) {
-                        if !out.contains(&host) {
-                            out.push(host);
-                        }
-                    }
+                if let Some(url) = settings.get(key).and_then(Value::as_str)
+                    && let Some(host) = url_host(url)
+                    && !out.contains(&host)
+                {
+                    out.push(host);
                 }
             } else if !out.contains(s) {
                 out.push(s.clone());
@@ -1111,14 +1110,12 @@ impl Manifest {
     pub fn dynamic_sites(&self, settings: &serde_json::Map<String, Value>) -> Vec<String> {
         let mut out = Vec::new();
         for s in &self.needs.sites {
-            if let Some(key) = s.strip_prefix('$') {
-                if let Some(url) = settings.get(key).and_then(Value::as_str) {
-                    if let Some(host) = url_host(url) {
-                        if !out.contains(&host) {
-                            out.push(host);
-                        }
-                    }
-                }
+            if let Some(key) = s.strip_prefix('$')
+                && let Some(url) = settings.get(key).and_then(Value::as_str)
+                && let Some(host) = url_host(url)
+                && !out.contains(&host)
+            {
+                out.push(host);
             }
         }
         out

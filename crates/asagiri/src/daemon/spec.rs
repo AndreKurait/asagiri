@@ -539,15 +539,15 @@ pub fn lower(oci: &Value, owner: Owner, image: &str) -> Result<Lowered, Refusal>
         }
         // `rro` (recursively read-only) makes the mount and all submounts read-only;
         // `nro` (CRI non-recursive read-only) remounts only the mount point itself read-only.
-        let rro = opts.iter().any(|o| *o == "rro");
+        let rro = opts.contains(&"rro");
         if rro && matches!(prop, Some("slave" | "rslave" | "shared" | "rshared")) {
             return no(format!("mounts: {dst}: recursive read-only (rro) requires private propagation"));
         }
-        let ro = rro || opts.iter().any(|o| *o == "ro");
-        let nro = ro && !rro && opts.iter().any(|o| *o == "nro");
-        let has_z = opts.iter().any(|o| *o == "z");
-        let has_big_z = opts.iter().any(|o| *o == "Z");
-        let idmap = opts.iter().any(|o| *o == "idmap");
+        let ro = rro || opts.contains(&"ro");
+        let nro = ro && !rro && opts.contains(&"nro");
+        let has_z = opts.contains(&"z");
+        let has_big_z = opts.contains(&"Z");
+        let idmap = opts.contains(&"idmap");
         if has_z && has_big_z {
             return no(format!("mounts: {dst}: cannot set both z and Z SELinux relabel options"));
         }

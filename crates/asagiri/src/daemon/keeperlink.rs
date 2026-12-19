@@ -235,9 +235,7 @@ impl KeeperLink {
         {
             let mut pending = self.shared.pending.lock().unwrap_or_else(|e| e.into_inner());
             let mut ob = self.shared.outbox.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(e) = ob.push_whole(&wire) {
-                return Err(e);
-            }
+            ob.push_whole(&wire)?;
             pending.insert(call_id, tx);
         }
         self.shared.wake();

@@ -509,11 +509,11 @@ fn handle_plugin_cmd(action: String, id: String, value: serde_json::Value) {
     }
     std::thread::spawn(move || match action.as_str() {
         "list" => {
-            if let Ok(r) = client::request("GET", "/asagiri/plugins", None) {
-                if r.ok() {
-                    let v = r.json();
-                    emit(serde_json::json!({ "type": "plugins", "plugins": v["plugins"] }).to_string());
-                }
+            if let Ok(r) = client::request("GET", "/asagiri/plugins", None)
+                && r.ok()
+            {
+                let v = r.json();
+                emit(serde_json::json!({ "type": "plugins", "plugins": v["plugins"] }).to_string());
             }
         }
         "job" => {
@@ -612,28 +612,27 @@ fn handle_plugin_cmd(action: String, id: String, value: serde_json::Value) {
         }
         "open" => {
             let url = value["url"].as_str().unwrap_or("");
-            if !url.is_empty() && crate::plugins::is_safe_url(url) {
-                if let Ok(r) = client::request("GET", "/asagiri/plugins", None) {
-                    if r.ok() {
-                        let allowed = r.json()["plugins"].as_array().is_some_and(|arr| {
-                            arr.iter().any(|p| {
-                                p["id"] == id
-                                    && crate::plugins::manifest::url_host(url).is_some_and(|h| {
-                                        // The page a setting says its value comes from: that exact
-                                        // address, on a public host. A plugin that is switched off
-                                        // still needs its key made, so this one doesn't ask for `on`.
-                                        setting_link(p, url, &h)
-                                            || (p["on"] == true
-                                                && (p["sites"].as_array().is_some_and(|s| s.iter().any(|x| x == &h))
-                                                    || p["homepage"].as_str().and_then(crate::plugins::manifest::url_host).is_some_and(|home| home == h)
-                                                    || plugin_share_host(p, &id, &h)))
-                                    })
+            if !url.is_empty() && crate::plugins::is_safe_url(url)
+                && let Ok(r) = client::request("GET", "/asagiri/plugins", None)
+                && r.ok()
+            {
+                let allowed = r.json()["plugins"].as_array().is_some_and(|arr| {
+                    arr.iter().any(|p| {
+                        p["id"] == id
+                            && crate::plugins::manifest::url_host(url).is_some_and(|h| {
+                                // The page a setting says its value comes from: that exact
+                                // address, on a public host. A plugin that is switched off
+                                // still needs its key made, so this one doesn't ask for `on`.
+                                setting_link(p, url, &h)
+                                    || (p["on"] == true
+                                        && (p["sites"].as_array().is_some_and(|s| s.iter().any(|x| x == &h))
+                                            || p["homepage"].as_str().and_then(crate::plugins::manifest::url_host).is_some_and(|home| home == h)
+                                            || plugin_share_host(p, &id, &h)))
                             })
-                        });
-                        if allowed {
-                            open(url);
-                        }
-                    }
+                    })
+                });
+                if allowed {
+                    open(url);
                 }
             }
         }
@@ -664,27 +663,27 @@ fn handle_plugin_cmd(action: String, id: String, value: serde_json::Value) {
             } else {
                 format!("/asagiri/plugins/activity?{}", qs.join("&"))
             };
-            if let Ok(r) = client::request("GET", &path, None) {
-                if r.ok() {
-                    let j = r.json();
-                    emit(serde_json::json!({
-                        "type": "plugin-activity",
-                        "id": id,
-                        "filter": filter.unwrap_or("all"),
-                        "offset": j["offset"].as_u64().unwrap_or(0),
-                        "total": j["total"].as_u64(),
-                        "seq": seq,
-                        "counts": j["counts"],
-                        "lines": j["lines"],
-                    }).to_string());
-                }
+            if let Ok(r) = client::request("GET", &path, None)
+                && r.ok()
+            {
+                let j = r.json();
+                emit(serde_json::json!({
+                    "type": "plugin-activity",
+                    "id": id,
+                    "filter": filter.unwrap_or("all"),
+                    "offset": j["offset"].as_u64().unwrap_or(0),
+                    "total": j["total"].as_u64(),
+                    "seq": seq,
+                    "counts": j["counts"],
+                    "lines": j["lines"],
+                }).to_string());
             }
         }
         "catalog" => {
-            if let Ok(r) = client::request("GET", "/asagiri/plugins/catalog", None) {
-                if r.ok() {
-                    emit(serde_json::json!({ "type": "plugin-catalog", "plugins": r.json()["plugins"] }).to_string());
-                }
+            if let Ok(r) = client::request("GET", "/asagiri/plugins/catalog", None)
+                && r.ok()
+            {
+                emit(serde_json::json!({ "type": "plugin-catalog", "plugins": r.json()["plugins"] }).to_string());
             }
         }
         _ => {}

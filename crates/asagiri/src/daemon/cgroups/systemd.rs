@@ -216,11 +216,11 @@ impl SystemdClient {
         }
         loop {
             let msg = read_message(&mut self.stream)?;
-            if msg.msg_type == MSG_SIGNAL {
-                if let Some(j) = parse_job_removed(&msg) {
-                    if j.job == job_path { return check_job_result(j); }
-                    self.push_pending_job(j);
-                }
+            if msg.msg_type == MSG_SIGNAL
+                && let Some(j) = parse_job_removed(&msg)
+            {
+                if j.job == job_path { return check_job_result(j); }
+                self.push_pending_job(j);
             }
         }
     }
