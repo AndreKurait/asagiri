@@ -20,11 +20,13 @@ use super::http::{self, Request};
 use super::time;
 
 mod parse_link_bounds;
+mod path_within;
 mod upload_compression;
 mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
 
 use parse_link_bounds::parse_link_bounds;
+use path_within::path_within;
 use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
 use valid_hosts_name_bytes::valid_hosts_name_bytes;
@@ -2728,7 +2730,7 @@ const MAC_SHARES: &[&str] = &["/Users", "/Volumes", "/private", "/tmp", "/var/fo
 
 fn mac_shared(src: &str) -> bool {
     let clean = lexical_path(src);
-    MAC_SHARES.iter().any(|s| clean.strip_prefix(s).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    MAC_SHARES.iter().any(|s| path_within(clean.as_bytes(), s.as_bytes()))
 }
 
 /// Resolves the deepest existing prefix of `clean` (an already `lexical_path`-normalized
@@ -3423,10 +3425,10 @@ fn guest_share_path(src: &str, root: &str) -> bool {
     }
     let clean = lexical_path(src);
     let r = lexical_path(root);
-    clean == r
-        || clean.strip_prefix(&r).is_some_and(|rest| rest.starts_with('/'))
+    // The share or beneath it, `/`, or an ancestor of the share.
+    path_within(clean.as_bytes(), r.as_bytes())
         || clean == "/"
-        || r.strip_prefix(&clean).is_some_and(|rest| rest.starts_with('/'))
+        || path_within(r.as_bytes(), clean.as_bytes())
         || is_proc_magic_path(&clean)
 }
 
