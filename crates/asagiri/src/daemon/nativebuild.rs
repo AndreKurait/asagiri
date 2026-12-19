@@ -2564,7 +2564,13 @@ mod tests {
             .iter()
             .filter(|b| b["status"] != "Running" && b["name"].as_str().is_some_and(|n| n.starts_with("hist-")))
             .count();
-        assert_eq!(completed_hist, MAX_HISTORY);
+        // The tracker is the process's: a fallback record another test's failed
+        // save keeps, or a build being saved, is listed too, and being newer
+        // than these takes one of the MAX_HISTORY places.
+        let finished = listed.iter().filter(|b| b["status"] != "Running").count();
+        assert_eq!(finished, MAX_HISTORY);
+        let foreign = finished - completed_hist;
+        assert!(foreign < MAX_HISTORY / 2, "{foreign} finished builds from other tests");
 
         running.discard();
         let _ = std::fs::remove_dir_all(&base);
