@@ -27,8 +27,10 @@ use crate::forge_rpc::{Cancel, Digest, Error, Ulimit, b64, error_to_json, recv_f
 use super::engine::{Engine, StepNetwork, StepSpec};
 
 mod mount_number;
+mod mount_target_ok;
 
 use mount_number::mount_number;
+use mount_target_ok::mount_target_ok;
 
 /// Built-in `/etc/hosts` lines for a Forge `RUN` step so `host.docker.internal`,
 /// `host.asagiri.internal`, and `gateway.docker.internal` resolve just like
@@ -842,7 +844,7 @@ impl Ports {
         #[cfg(target_os = "linux")]
         let mut staged: Vec<super::bindstage::Staged> = Vec::new();
         for m in &step.mounts {
-            if !m.target.starts_with('/') || m.target.contains(['\t', '\n']) || m.target.split('/').any(|c| c == "..") {
+            if !mount_target_ok(m.target.as_bytes()) {
                 return Err(Error::Refused(format!("bad mount target {:?}", m.target)));
             }
             let ro = if m.read_only { ",ro" } else { "" };
