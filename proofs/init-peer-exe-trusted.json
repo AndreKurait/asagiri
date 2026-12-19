@@ -20,7 +20,9 @@
     {"name": "directory-accepted", "before": "if candidate.is_file\n", "after": "if !candidate.is_file || candidate.is_file\n"},
     {"name": "inode-ignored", "before": "candidate.ino == exe_ino", "after": "candidate.ino == candidate.ino"},
     {"name": "daemon-inode-ignored", "before": "exe_ino == daemon_ino &&", "after": "exe_ino == exe_ino &&"},
-    {"name": "skip-first-candidate", "before": "let mut index = 0;", "after": "let mut index = 1;"}
+    {"name": "skip-first-candidate", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "candidate-device-from-record", "before": "candidate.dev == exe_dev", "after": "candidate.dev == daemon_dev"},
+    {"name": "daemon-needs-both-nonzero", "before": "(daemon_dev != 0 || daemon_ino != 0)", "after": "(daemon_dev != 0 && daemon_ino != 0)"}
   ],
   "retired_tests": []
 }

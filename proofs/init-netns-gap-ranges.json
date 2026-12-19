@@ -14,7 +14,9 @@
     {"name": "middle-below-start", "before": "let middle = if lo + 1 > first { lo + 1 } else { first };", "after": "let middle = lo + 1;"},
     {"name": "keep-closed", "before": "ranges[count] = (middle as u32, (hi - 1) as u32);", "after": "ranges[count] = (middle as u32, hi as u32);"},
     {"name": "lower-gap-skipped", "before": "if first <= lo - 1 {", "after": "if first < lo - 1 {"},
-    {"name": "unsorted-keeps", "before": "if keep_a <= keep_b {", "after": "if keep_a >= keep_b {"}
+    {"name": "unsorted-keeps", "before": "if keep_a <= keep_b {", "after": "if keep_a >= keep_b {"},
+    {"name": "top-range-stops-short", "before": "ranges[count] = (above as u32, u32::MAX);", "after": "ranges[count] = (above as u32, u32::MAX - 1);"},
+    {"name": "negative-start-skips-zero", "before": "let first = if start < 0 { 0 }", "after": "let first = if start < 0 { 1 }"}
   ],
   "retired_tests": []
 }

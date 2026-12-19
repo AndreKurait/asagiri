@@ -48,6 +48,16 @@
       "name": "equal-refused",
       "before": "client.len() == init.len() ||",
       "after": "client.len() > init.len() &&"
+    },
+    {
+      "name": "last-byte-instead-of-next",
+      "before": "client[init.len()] == b'/'",
+      "after": "client[client.len() - 1] == b'/'"
+    },
+    {
+      "name": "empty-init-accepts-all",
+      "before": "client.len() == init.len() ||",
+      "after": "client.len() == init.len() || init.len() == 0 ||"
     }
   ],
   "retired_tests": []
