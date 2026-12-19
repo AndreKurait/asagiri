@@ -77,7 +77,6 @@ stage_engine() { # root unitdir
     echo "no $bindir/asagiri-forge: linking asagiri-forge to asagiri" >&2
     ln -sf asagiri "$1/usr/bin/asagiri-forge"
   fi
-  ln -sf asagiri-forge "$1/usr/bin/kfg"
   install -m 644 "$here/asagiri.service" "$1/$2/asagiri.service"
   # The password prompt for `asagiri host-access` (the window's setup checklist).
   install -D -m 644 "$here/dev.asagiri.host-access.policy" "$1/usr/share/polkit-1/actions/dev.asagiri.host-access.policy"

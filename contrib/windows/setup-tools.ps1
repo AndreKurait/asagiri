@@ -44,7 +44,7 @@ function Install-BundledTool([string]$relativePath) {
 }
 Install-BundledTool "bin\docker.exe"
 Install-BundledTool "bin\asagiri.exe"
-foreach ($alias in "asagiri-forge.exe", "kfg.exe") {
+foreach ($alias in "asagiri-forge.exe") {
   $aliasPath = Join-Path $bin $alias
   if ((Test-Path -LiteralPath $aliasPath -PathType Leaf) -and
       (Get-FileHash -LiteralPath $aliasPath).Hash -eq (Get-FileHash -LiteralPath (Join-Path $bin "asagiri.exe")).Hash) { continue }

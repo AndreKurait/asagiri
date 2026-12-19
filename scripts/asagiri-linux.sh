@@ -38,7 +38,6 @@ if [ -s "$bin/asagiri-forge" ]; then
 else
   ln -sf asagiri "$root/usr/local/bin/asagiri-forge"
 fi
-ln -sf asagiri-forge "$root/usr/local/bin/kfg"
 install -m 644 "$repo/contrib/wsl/asagiri-linux/wsl.conf" "$root/etc/wsl.conf"
 # Bundle zoneinfo and /etc/localtime so WSL 2's Windows-to-Linux timezone sync
 # finds /usr/share/zoneinfo and common `-v /etc/localtime:...` bind mounts

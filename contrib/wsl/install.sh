@@ -79,9 +79,6 @@ if [ -x "$here/asagiri-forge" ]; then
 elif [ ! -e /usr/local/bin/asagiri-forge ] && [ ! -L /usr/local/bin/asagiri-forge ]; then
   ln -s asagiri /usr/local/bin/asagiri-forge
 fi
-if [ ! -e /usr/local/bin/kfg ] && [ ! -L /usr/local/bin/kfg ]; then
-  ln -s asagiri-forge /usr/local/bin/kfg
-fi
 if [ -d /run/systemd/system ]; then
   cat > /etc/systemd/system/asagiri.service <<UNIT
 [Unit]

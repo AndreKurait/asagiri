@@ -94,7 +94,6 @@ install -D -m 755 %{SOURCE21} %{buildroot}%{_bindir}/asagiri-forge
 %else
 ln -sf asagiri %{buildroot}%{_bindir}/asagiri-forge
 %endif
-ln -sf asagiri-forge %{buildroot}%{_bindir}/kfg
 install -D -m 644 %{SOURCE2} %{buildroot}%{_unitdir}/asagiri.service
 install -D -m 644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 644 %{SOURCE4} %{buildroot}%{_licensedir}/%{name}/NOTICE
@@ -265,7 +264,6 @@ exit 0
 %{_bindir}/asagiri
 %{_bindir}/asagiri-init
 %{_bindir}/asagiri-forge
-%{_bindir}/kfg
 %{_unitdir}/asagiri.service
 %{_datadir}/polkit-1/actions/dev.asagiri.host-access.policy
 %{_prefix}/lib/NetworkManager/conf.d/asagiri.conf

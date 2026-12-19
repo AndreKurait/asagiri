@@ -617,7 +617,7 @@ fn is_asagiri_forge_target(target: &Path, state_dir: Option<&Path>) -> bool {
         || state_dir.is_some_and(|st| target.starts_with(st))
 }
 
-const FORGE_CLI_NAMES: &[&str] = &["asagiri-forge", "kfg"];
+const FORGE_CLI_NAMES: &[&str] = &["asagiri-forge"];
 
 fn ensure_forge_cli_link_one(ours: &Path, name: &str, app_asagiri: &Path, state_dir: Option<&Path>) {
     let forge_link = ours.join(name);
@@ -1785,7 +1785,7 @@ mod tests {
 
         super::ensure_forge_cli_link(&ours, &app_asagiri, Some(&state));
         assert_eq!(std::fs::read_link(ours.join("asagiri-forge")).unwrap(), app_asagiri);
-        assert_eq!(std::fs::read_link(ours.join("kfg")).unwrap(), app_asagiri);
+        assert!(std::fs::symlink_metadata(ours.join("kfg")).is_err(), "no kfg alias");
 
         // Older ~/.asagiri/forge/bin/asagiri-forge symlink is refreshed to multicall app_asagiri.
         let link = ours.join("asagiri-forge");
@@ -1796,15 +1796,10 @@ mod tests {
 
         // External standalone binary symlink (e.g. Homebrew) is preserved.
         let ext = std::path::PathBuf::from("/opt/homebrew/bin/asagiri-forge");
-        let ext_kfg = std::path::PathBuf::from("/opt/homebrew/bin/kfg");
-        let kfg_link = ours.join("kfg");
         std::fs::remove_file(&link).unwrap();
-        std::fs::remove_file(&kfg_link).unwrap();
         std::os::unix::fs::symlink(&ext, &link).unwrap();
-        std::os::unix::fs::symlink(&ext_kfg, &kfg_link).unwrap();
         super::ensure_forge_cli_link(&ours, &app_asagiri, Some(&state));
         assert_eq!(std::fs::read_link(&link).unwrap(), ext);
-        assert_eq!(std::fs::read_link(&kfg_link).unwrap(), ext_kfg);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

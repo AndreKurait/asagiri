@@ -425,9 +425,7 @@ fn forge_multicall_name(argv0: Option<&str>) -> Option<&'static str> {
     let raw = argv0.filter(|s| !s.is_empty())?;
     let file = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file);
-    if stem.eq_ignore_ascii_case("kfg") {
-        Some("kfg")
-    } else if stem.eq_ignore_ascii_case("asagiri-forge") {
+    if stem.eq_ignore_ascii_case("asagiri-forge") {
         Some("asagiri-forge")
     } else {
         None
@@ -1091,12 +1089,6 @@ mod tests {
             ("asagiri-forge.exe", "asagiri-forge"),
             (r"C:\Users\alice\AppData\Local\Asagiri\bin\asagiri-forge.exe", "asagiri-forge"),
             (r"C:\Asagiri\BIN\ASAGIRI-FORGE.EXE", "asagiri-forge"),
-            ("kfg", "kfg"),
-            ("/usr/bin/kfg", "kfg"),
-            ("/Users/alice/.asagiri/bin/kfg", "kfg"),
-            ("kfg.exe", "kfg"),
-            (r"C:\Users\alice\AppData\Local\Asagiri\bin\kfg.exe", "kfg"),
-            (r"C:\Asagiri\BIN\KFG.EXE", "kfg"),
         ] {
             assert_eq!(super::forge_multicall_name(Some(yes)), Some(want), "{yes}");
         }
@@ -1105,6 +1097,10 @@ mod tests {
             "/Applications/Asagiri.app/Contents/MacOS/asagiri",
             "asagiri.exe",
             "asagiri-forge-worker",
+            // Asagiri installs no kfg alias (lead decision for s2b).
+            "kfg",
+            "/usr/bin/kfg",
+            r"C:\Asagiri\BIN\KFG.EXE",
             "",
         ] {
             assert_eq!(super::forge_multicall_name(Some(no)), None, "{no}");

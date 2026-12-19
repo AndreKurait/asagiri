@@ -1089,7 +1089,7 @@ fn update_macos_cli_symlink(target: &Path) {
     if !cli_bin.is_dir() {
         return;
     }
-    for name in ["asagiri-forge", "kfg"] {
+    for name in ["asagiri-forge"] {
         let link = cli_bin.join(name);
         if let Ok(meta) = fs::symlink_metadata(&link) {
             if !meta.file_type().is_symlink() {
@@ -1097,7 +1097,7 @@ fn update_macos_cli_symlink(target: &Path) {
             }
             if let Ok(existing) = fs::read_link(&link) {
                 let s = existing.to_string_lossy();
-                // Keep `~/.asagiri/bin/{asagiri-forge,kfg} -> Asagiri.app/Contents/MacOS/asagiri` (multicall)
+                // Keep `~/.asagiri/bin/asagiri-forge -> Asagiri.app/Contents/MacOS/asagiri` (multicall)
                 // and any external standalone binary untouched.
                 if s.ends_with("/MacOS/asagiri")
                     || (!existing.starts_with(&state) && !s.contains("Asagiri.app"))
