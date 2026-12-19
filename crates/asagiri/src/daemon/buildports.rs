@@ -26,6 +26,10 @@ use crate::forge_rpc::{Cancel, Digest, Error, Ulimit, b64, error_to_json, recv_f
 
 use super::engine::{Engine, StepNetwork, StepSpec};
 
+mod mount_number;
+
+use mount_number::mount_number;
+
 /// Built-in `/etc/hosts` lines for a Forge `RUN` step so `host.docker.internal`,
 /// `host.asagiri.internal`, and `gateway.docker.internal` resolve just like
 /// `Engine::start` (mapped by `asagiri-init` on Linux bridge and `--network host`).
@@ -2176,7 +2180,9 @@ fn parse_step_request(v: &Value, fds: Vec<OwnedFd>, cancel: Cancel) -> Result<St
     for m in v["mounts"].as_array().into_iter().flatten() {
         let target = m["target"].as_str().unwrap_or_default().to_owned();
         let read_only = m["read_only"].as_bool().unwrap_or(false);
-        let num = |k: &str, d: u64| m[k].as_u64().unwrap_or(d) as u32;
+        let num = |k: &str, d: u32| {
+            mount_number(m[k].as_u64(), d).ok_or_else(|| Error::Refused(format!("mount {k} {} does not fit in 32 bits", m[k])))
+        };
         let kind = match m["kind"].as_str().unwrap_or_default() {
             "tmpfs" => MountKind::Tmpfs,
             "tmpfs_sized" => MountKind::TmpfsSized { bytes: m["bytes"].as_u64().unwrap_or(0) },
@@ -2205,9 +2211,9 @@ fn parse_step_request(v: &Value, fds: Vec<OwnedFd>, cancel: Cancel) -> Result<St
                     Some("locked") => Sharing::Locked,
                     _ => Sharing::Shared,
                 },
-                uid: num("uid", 0),
-                gid: num("gid", 0),
-                mode: num("mode", 0o755),
+                uid: num("uid", 0)?,
+                gid: num("gid", 0)?,
+                mode: num("mode", 0o755)?,
                 seed: m["seed"].as_object().map(|s| {
                     (
                         layers_of(s.get("layers").unwrap_or(&Value::Null)),
@@ -2223,16 +2229,16 @@ fn parse_step_request(v: &Value, fds: Vec<OwnedFd>, cancel: Cancel) -> Result<St
                     .ok_or_else(|| Error::Refused("secret mount: invalid data_b64".into()))?;
                 MountKind::Secret {
                     data,
-                    uid: num("uid", 0),
-                    gid: num("gid", 0),
-                    mode: num("mode", 0o400),
+                    uid: num("uid", 0)?,
+                    gid: num("gid", 0)?,
+                    mode: num("mode", 0o400)?,
                 }
             }
             "ssh_agent" => MountKind::SshAgent {
                 id: m["id"].as_str().unwrap_or_default().to_owned(),
-                uid: num("uid", 0),
-                gid: num("gid", 0),
-                mode: num("mode", 0o600),
+                uid: num("uid", 0)?,
+                gid: num("gid", 0)?,
+                mode: num("mode", 0o600)?,
             },
             other => return Err(Error::Unsupported(format!("unknown step mount kind {other:?}"))),
         };
@@ -2391,13 +2397,16 @@ pub(super) fn try_steps(body: &[u8], engine: &Arc<Engine>) -> Result<Value, supe
         let mut mounts = Vec::new();
         for m in s["mounts"].as_array().into_iter().flatten() {
             let text = |k: &str| m[k].as_str().unwrap_or_default().to_owned();
-            let num = |k: &str, d: u64| m[k].as_u64().unwrap_or(d) as u32;
+            let num = |k: &str, d: u32| {
+                mount_number(m[k].as_u64(), d)
+                    .ok_or_else(|| super::engine::Error::BadRequest(format!("mount {k} {} does not fit in 32 bits", m[k])))
+            };
             let kind = match m["type"].as_str().unwrap_or_default() {
                 "tmpfs" => MountKind::Tmpfs,
                 "host" => MountKind::HostBind { path: PathBuf::from(text("path")), handle: None },
                 "layers" => MountKind::Bind { layers: base_layers.clone(), path: text("path") },
                 "ssh" => return Err(super::engine::Error::BadRequest("an ssh mount needs a build's ssh session".into())),
-                "secret" => MountKind::Secret { data: text("data").into_bytes(), uid: num("uid", 0), gid: num("gid", 0), mode: num("mode", 0o400) },
+                "secret" => MountKind::Secret { data: text("data").into_bytes(), uid: num("uid", 0)?, gid: num("gid", 0)?, mode: num("mode", 0o400)? },
                 _ => MountKind::CacheFolder {
                     id: text("id"),
                     sharing: match m["sharing"].as_str() {
@@ -2405,9 +2414,9 @@ pub(super) fn try_steps(body: &[u8], engine: &Arc<Engine>) -> Result<Value, supe
                         Some("private") => Sharing::Private,
                         _ => Sharing::Shared,
                     },
-                    uid: num("uid", 0),
-                    gid: num("gid", 0),
-                    mode: num("mode", 0o755),
+                    uid: num("uid", 0)?,
+                    gid: num("gid", 0)?,
+                    mode: num("mode", 0o755)?,
                     seed: m["seed"].as_str().map(|p| (base_layers.clone(), p.to_owned())),
                     prune_first: m["prune"].as_bool() == Some(true),
                 },
@@ -3328,5 +3337,14 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_step_mount_owner_beyond_32_bits_is_refused_not_wrapped() {
+        let step = |uid: u64| json!({"mounts": [{"target": "/run/ssh", "kind": "ssh_agent", "id": "default", "uid": uid}]});
+        let parsed = parse_step_request(&step(1000), Vec::new(), Cancel::default()).unwrap();
+        assert!(matches!(parsed.mounts[0].kind, MountKind::SshAgent { uid: 1000, gid: 0, mode: 0o600, .. }), "{:?}", parsed.mounts);
+        let wrapped = parse_step_request(&step(4294967296), Vec::new(), Cancel::default());
+        assert!(matches!(wrapped, Err(Error::Refused(_))), "{wrapped:?}");
     }
 }
