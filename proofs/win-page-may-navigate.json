@@ -10,7 +10,9 @@
     {"name": "any-prefix", "before": "u[4] == b':'", "after": "u[3] == b'a'"},
     {"name": "short-data", "before": "u.len() >= 5", "after": "u.len() >= 4"},
     {"name": "blank-typo", "before": "uri == \"about:blank\"", "after": "uri == \"about:blank/\""},
-    {"name": "drop-empty", "before": "uri.is_empty() || ", "after": ""}
+    {"name": "drop-empty", "before": "uri.is_empty() || ", "after": ""},
+    {"name": "review-page-length-only", "before": "uri == page ||", "after": "uri.len() == page.len() ||"},
+    {"name": "review-first-byte-range", "before": "u[0] == b'd'", "after": "u[0] >= b'd'"}
   ],
   "retired_tests": []
 }
