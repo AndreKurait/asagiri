@@ -371,7 +371,7 @@ impl<'a> Reader<'a> {
 /// `header`, so a reader can size exactly one read for the rest.
 pub fn frame_len(header: &[u8; 4]) -> Result<usize, DecodeError> {
     let len = u32::from_le_bytes(*header) as usize;
-    if len < 2 || len + 4 > MAX_FRAME {
+    if len < 2 || len > MAX_FRAME - 4 {
         return Err(DecodeError::TooLarge(len));
     }
     Ok(len + 4)
