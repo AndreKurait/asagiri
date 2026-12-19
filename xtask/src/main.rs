@@ -1817,9 +1817,9 @@ mod tests {
 
     /// Which superblocks pass is proved for every input
     /// (proofs/xtask-main-ext4-template-flaw.rs); this checks the wrapper's
-    /// mapping of a flaw to an InvalidData error naming the image.
+    /// mapping of each flaw to an InvalidData error naming the image.
     #[test]
-    fn ext4_template_superblock_flaw_becomes_an_invalid_data_error() {
+    fn ext4_template_superblock_validator_checks_magic_state_and_features() {
         let p = Path::new("data.img");
         let mut sb = [0u8; 1024];
         let err = check_ext4_template_superblock(&sb, p).unwrap_err();
@@ -1830,6 +1830,25 @@ mod tests {
         sb[0x3a..0x3c].copy_from_slice(&0x0001u16.to_le_bytes());
         sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
         check_ext4_template_superblock(&sb, p).unwrap();
+
+        // sparse_super2 (0x0200) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&(0x0010u32 | 0x0200u32).to_le_bytes());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template must not enable sparse_super2 (compat 0x00000210)");
+
+        // Missing resize_inode (0x0010) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&0u32.to_le_bytes());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template is missing resize_inode (compat 0x00000000)");
+
+        // Error state (0x0002) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
+        sb[0x3a..0x3c].copy_from_slice(&0x0003u16.to_le_bytes());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template superblock has error state 0x0003");
     }
 
     #[test]

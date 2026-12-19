@@ -15,7 +15,10 @@
     {"name": "allow-sparse-super2", "before": "compat & 0x0200 != 0", "after": "false"},
     {"name": "inverted-resize-check", "before": "compat & 0x0010 == 0", "after": "compat & 0x0010 != 0"},
     {"name": "drop-top-compat-byte", "before": "((sb[0x5f] as u32) << 24)", "after": "((sb[0x5f] as u32) << 16)"},
-    {"name": "misreport-sparse-as-resize", "before": "Some(Ext4Flaw::SparseSuper2(compat))", "after": "Some(Ext4Flaw::NoResizeInode(compat))"}
+    {"name": "misreport-sparse-as-resize", "before": "Some(Ext4Flaw::SparseSuper2(compat))", "after": "Some(Ext4Flaw::NoResizeInode(compat))"},
+    {"name": "bad-magic-reports-zero", "before": "Some(Ext4Flaw::BadMagic(magic))", "after": "Some(Ext4Flaw::BadMagic(0))"},
+    {"name": "resize-mask-widened", "before": "compat & 0x0010 == 0", "after": "compat & 0x0030 == 0"},
+    {"name": "clean-template-refused", "before": "    None\n}", "after": "    Some(Ext4Flaw::NoResizeInode(compat))\n}"}
   ],
   "retired_tests": []
 }
