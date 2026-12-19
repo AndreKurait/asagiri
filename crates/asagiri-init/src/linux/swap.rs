@@ -12,6 +12,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
+// mkswap's header, version 1: the page count at 1028 and the magic at the
+// end of the first page.
+mod header;
+use header::header;
+
 /// Where the swap file lives: the data disk's top, beside `layers` and
 /// `containers`, so nothing that sweeps those touches it.
 pub(super) const FILE: &str = "/var/lib/asagiri/swapfile";
@@ -105,17 +110,6 @@ pub(super) fn ensure(path: &Path, mib: u64, page: usize) -> io::Result<bool> {
     Ok(true)
 }
 
-/// mkswap's header, version 1: the page count at 1028 and the magic at the
-/// end of the first page.
-pub(super) fn header(len: u64, page: usize) -> Vec<u8> {
-    let mut h = vec![0u8; page];
-    let last_page = u32::try_from((len / page as u64).saturating_sub(1)).unwrap_or(u32::MAX);
-    h[1024..1028].copy_from_slice(&1u32.to_ne_bytes());
-    h[1028..1032].copy_from_slice(&last_page.to_ne_bytes());
-    h[page - 10..].copy_from_slice(b"SWAPSPACE2");
-    h
-}
-
 fn write_header(mut f: &File, len: u64, page: usize) -> io::Result<()> {
     f.seek(SeekFrom::Start(0))?;
     f.write_all(&header(len, page))
@@ -165,15 +159,15 @@ mod tests {
         assert_eq!(requested("asagiri.swapfile=1"), None);
     }
 
+    /// The header's numbers are in this machine's byte order, as mkswap
+    /// writes them; the rest of the header is proved for every length and
+    /// page size (proofs/init-swap-header.json).
     #[test]
     fn the_header_is_mkswaps() {
         for page in [4096, 16384] {
             let h = header(1 << 30, page);
-            assert_eq!(h.len(), page);
             assert_eq!(&h[1024..1028], &1u32.to_ne_bytes(), "version 1");
             assert_eq!(u32::from_ne_bytes(h[1028..1032].try_into().unwrap()) as u64, (1u64 << 30) / page as u64 - 1, "last page");
-            assert_eq!(&h[1032..1036], &[0; 4], "no bad pages");
-            assert_eq!(&h[page - 10..], b"SWAPSPACE2");
         }
     }
 
