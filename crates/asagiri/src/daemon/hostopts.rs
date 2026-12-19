@@ -125,7 +125,7 @@ pub fn with_floor(key: &str, given: &[String]) -> Vec<String> {
     let mut out: Vec<String> = floor.iter().map(|p| (*p).to_owned()).collect();
     for p in given {
         let clean = p.trim_end_matches('/');
-        if !clean.is_empty() && !out.iter().any(|o| o == clean) {
+        if !clean.is_empty() && !out.iter().any(|o| o.trim_end_matches('/') == clean) {
             out.push(p.clone());
         }
     }
@@ -1019,6 +1019,12 @@ mod tests {
         for bad in ["relative", "/a/../etc", "/a\tb"] {
             assert!(guest_lines(&json!({"MaskedPaths": [bad]}), false).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_path_given_with_and_without_a_trailing_slash_is_added_once() {
+        let masked = with_floor("MaskedPaths", &["/foo/".to_owned(), "/foo".to_owned(), "/foo//".to_owned()]);
+        assert_eq!(masked[MASKED.len()..], ["/foo/"]);
     }
 
     #[test]
