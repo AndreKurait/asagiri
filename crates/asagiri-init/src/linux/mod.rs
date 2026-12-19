@@ -34,6 +34,7 @@ mod roots;
 mod rosetta;
 mod seccomp;
 mod custom_seccomp;
+mod decimal_u64;
 mod startup;
 mod selinux;
 mod stepdiff;
@@ -56,6 +57,7 @@ use std::path::PathBuf;
 
 use asagiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
 
+use decimal_u64::decimal_u64;
 use holder_is_orphan::holder_is_orphan;
 use sys::{boottime_ns, check, mount};
 
@@ -1331,9 +1333,9 @@ fn parse_vmstat_balloon_kib(s: &str, page_kib: u64) -> Option<u64> {
     let mut deflate = None;
     for line in s.lines() {
         if let Some(v) = line.strip_prefix("balloon_inflate ") {
-            inflate = v.trim().parse::<u64>().ok();
+            inflate = decimal_u64(v.trim().as_bytes());
         } else if let Some(v) = line.strip_prefix("balloon_deflate ") {
-            deflate = v.trim().parse::<u64>().ok();
+            deflate = decimal_u64(v.trim().as_bytes());
         }
     }
     Some(inflate?.saturating_sub(deflate?).saturating_mul(page_kib))
