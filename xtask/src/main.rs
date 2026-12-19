@@ -1453,7 +1453,12 @@ fn json_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
                 }
                 (j > from).then_some(j)
             };
+            let int = j;
             j = digits(j).ok_or_else(|| bad(i))?;
+            // JSON's integer part is 0 or starts with 1-9: the feed's readers refuse 007.
+            if b[int] == b'0' && j > int + 1 {
+                return Err(bad(int));
+            }
             if b.get(j) == Some(&b'.') {
                 j = digits(j + 1).ok_or_else(|| bad(j))?;
             }
@@ -1489,6 +1494,15 @@ mod announce_tests {
         ] {
             assert!(announce_json(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_number_with_a_leading_zero_is_not_json() {
+        for bad in [r#"{"style": "wide", "blocks": [], "n": 007}"#, r#"{"style": "wide", "blocks": [-01]}"#] {
+            assert!(announce_json(bad).is_err(), "{bad}");
+        }
+        let good = r#"{"style": "wide", "blocks": [0, -0, 0.5, 10, 0e1, 100]}"#;
+        assert_eq!(announce_json(good).unwrap(), good);
     }
 }
 
