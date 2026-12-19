@@ -482,7 +482,8 @@ mod tests {
 
     #[test]
     fn discovers_buildx_across_extra_dirs_system_dirs_and_bundled_app_dirs() {
-        let dir = std::env::temp_dir().join(format!("asagiri-buildx-dirs-{}", std::process::id()));
+        // Beside the test binary: the fake plugins run, and /tmp may be noexec.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-buildx-dirs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let home = dir.join("home");
         let docker_cfg = dir.join("custom-docker");

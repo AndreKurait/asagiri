@@ -1504,7 +1504,9 @@ mod tests {
     fn honours_relayed_daemon_proxy_custom_settings_no_proxy_and_cli_env() {
         let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::daemon::proxy::reset_for_test();
-        let tmp = std::env::temp_dir().join(format!("asagiri-forge-proxy-{}", random_hex(6).unwrap()));
+        // Beside the test binary: the downloaded asagiri-forge is run, and /tmp
+        // may be noexec (the Linux CI's --tmpfs /tmp is).
+        let tmp = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-forge-proxy-{}", random_hex(6).unwrap()));
         fs::create_dir_all(&tmp).unwrap();
 
         let prev_vars: Vec<(&str, Option<std::ffi::OsString>)> = [

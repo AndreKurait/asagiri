@@ -365,7 +365,9 @@ mod tests {
 
     #[test]
     fn prepare_before_mount_handles_e2fsck_preen_fallback_and_resize2fs() {
-        let dir = std::env::temp_dir().join(format!("asagiri-disk-mock-{}", std::process::id()));
+        // Beside the test binary: the mock tools run, and /tmp may be noexec
+        // (the Linux CI's --tmpfs /tmp is).
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-disk-mock-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let img = dir.join("grow.img");

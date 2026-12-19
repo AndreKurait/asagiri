@@ -1684,8 +1684,11 @@ mod tests {
             }
         }
 
-        let dir =
-            TempDir(std::env::temp_dir().join(format!("asagiri-fake-docker-{}", std::process::id())));
+        // Beside the test binary: the fake docker runs, and /tmp may be noexec
+        // (the Linux CI's --tmpfs /tmp is).
+        let dir = TempDir(
+            std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-fake-docker-ls-{}", std::process::id())),
+        );
         let _ = std::fs::remove_dir_all(&dir.0);
         std::fs::create_dir_all(&dir.0).unwrap();
         let log_path = dir.0.join("calls.log");
