@@ -1,0 +1,10 @@
+        while j < distrusted.len() && !found
+            invariant
+                0 <= index < roots@.len(),
+                0 <= j <= distrusted@.len(),
+                forall|a: &T, b: &T| #[trigger] same.requires((a, b)),
+                forall|a: &T, b: &T, r1: bool, r2: bool| #[trigger] same.ensures((a, b), r1) && #[trigger] same.ensures((a, b), r2) ==> r1 == r2,
+                found ==> exists|k: int| 0 <= k < j && #[trigger] same.ensures((&roots@[index as int], &distrusted@[k]), true),
+                !found ==> forall|k: int| 0 <= k < j ==> !(#[trigger] same.ensures((&roots@[index as int], &distrusted@[k]), true)),
+            decreases distrusted@.len() - j,
+        {

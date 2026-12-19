@@ -51,6 +51,9 @@ use same_root_of::same_root_of;
 #[path = "roots/unhex_bytes.rs"]
 mod unhex_bytes;
 use unhex_bytes::unhex_bytes;
+#[path = "roots/without_matching.rs"]
+mod without_matching;
+use without_matching::without_matching;
 
 /// The mode `var` (an environment lookup) asks for. Every value other than
 /// `webpki` — including an unset variable — keeps the merged roots.
@@ -150,13 +153,15 @@ fn same_root(c: &CertificateDer<'_>, d: &CertificateDer<'_>) -> bool {
 /// `roots` without any certificate that is one of `distrusted` (see
 /// [`same_root`]).
 pub fn without(
-    mut roots: Vec<CertificateDer<'static>>,
+    roots: Vec<CertificateDer<'static>>,
     distrusted: &[CertificateDer<'static>],
 ) -> Vec<CertificateDer<'static>> {
-    if !distrusted.is_empty() {
-        roots.retain(|c| !distrusted.iter().any(|d| same_root(c, d)));
+    if distrusted.is_empty() {
+        return roots;
     }
-    roots
+    let mut kept = Vec::with_capacity(roots.len());
+    without_matching(&roots, distrusted, same_root, &mut kept);
+    kept.into_iter().cloned().collect()
 }
 
 /// The roots a Windows host adds to the engine in WSL: the Windows store's
