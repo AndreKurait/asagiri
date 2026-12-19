@@ -1515,7 +1515,9 @@ mod tests {
         assert_eq!(mode, 0o600, "daemon.lock must be 0600, got {mode:o}");
         assert!(is_daemon_locked(&sock));
 
-        let listener = bind_api_socket(&sock, None, #[cfg(target_os = "linux")] false).unwrap();
+        // Not bind_api_socket: its umask(0o177) is process-wide, and folders
+        // other tests make meanwhile would come out with no search bit.
+        let listener = UnixListener::bind(&sock).unwrap();
         let sock_ino_before = std::fs::metadata(&sock).unwrap().ino();
 
         // A second daemon attempt while the first holds `daemon.lock` returns `Ok(None)`
