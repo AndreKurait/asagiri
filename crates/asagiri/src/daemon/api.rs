@@ -2557,7 +2557,13 @@ fn port_bindings(body: &Value, image_cfg: &Value) -> Result<Vec<super::ports::Bi
             for b in list.as_array().into_iter().flatten() {
                 let host_port = match b["HostPort"].as_str().unwrap_or("") {
                     "" => 0,
-                    p => p.parse().map_err(|_| Error::BadRequest(format!("invalid host port {p}")))?,
+                    // Digits only, as for the container port: u16's parser
+                    // would take "+8080", which Docker refuses.
+                    p => p
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|_| p.bytes().all(|b| b.is_ascii_digit()))
+                        .ok_or_else(|| Error::BadRequest(format!("invalid host port {p}")))?,
                 };
                 out.push(super::ports::Binding {
                     container_port,
@@ -8580,6 +8586,16 @@ mod tests {
         assert_eq!(keys, vec!["443/tcp", "5353/udp", "80/tcp"]);
         assert_eq!(exposed_ports(&keys), vec![80, 443]);
         assert_eq!(exposed_ports(&exposed_port_keys(&body, &Value::Null)), vec![443]);
+    }
+
+    /// A host port is digits, as a container port is: "+8080" is refused
+    /// like Docker refuses it, not bound as 8080.
+    #[test]
+    fn host_ports_with_a_sign_are_refused() {
+        let with = |host_port: &str| json!({"HostConfig": {"PortBindings": {"80/tcp": [{"HostPort": host_port}]}}});
+        assert_eq!(port_bindings(&with("8080"), &Value::Null).unwrap()[0].host_port, 8080);
+        assert_eq!(port_bindings(&with(""), &Value::Null).unwrap()[0].host_port, 0);
+        assert!(matches!(port_bindings(&with("+8080"), &Value::Null), Err(Error::BadRequest(_))));
     }
 
     #[test]
