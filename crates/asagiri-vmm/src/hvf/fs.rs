@@ -18,6 +18,24 @@ use crate::Share;
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
 
+mod macos_to_linux_errno;
+use macos_to_linux_errno::{LINUX_ENODATA, LINUX_ENOSYS, LINUX_EOPNOTSUPP, macos_to_linux_errno};
+
+// The Darwin numbers the proved table uses are the ones `libc` compiles.
+const _: () = {
+    assert!(macos_to_linux_errno::MACOS_EDEADLK == libc::EDEADLK);
+    assert!(macos_to_linux_errno::MACOS_EAGAIN == libc::EAGAIN);
+    assert!(macos_to_linux_errno::MACOS_ENOTSUP == libc::ENOTSUP);
+    assert!(macos_to_linux_errno::MACOS_ELOOP == libc::ELOOP);
+    assert!(macos_to_linux_errno::MACOS_ENAMETOOLONG == libc::ENAMETOOLONG);
+    assert!(macos_to_linux_errno::MACOS_ENOTEMPTY == libc::ENOTEMPTY);
+    assert!(macos_to_linux_errno::MACOS_EDQUOT == libc::EDQUOT);
+    assert!(macos_to_linux_errno::MACOS_ENOSYS == libc::ENOSYS);
+    assert!(macos_to_linux_errno::MACOS_EILSEQ == libc::EILSEQ);
+    assert!(macos_to_linux_errno::MACOS_ENOATTR == libc::ENOATTR);
+    assert!(macos_to_linux_errno::MACOS_EOPNOTSUPP == libc::EOPNOTSUPP);
+};
+
 const FUSE_KERNEL_VERSION: u32 = 7;
 const FUSE_KERNEL_MINOR_VERSION: u32 = 31;
 
@@ -79,9 +97,7 @@ const FATTR_MTIME_NOW: u32 = 1 << 8;
 
 // Linux errno values that differ from macOS Darwin
 const LINUX_ENOENT: i32 = 2;
-const LINUX_EIO: i32 = 5;
 const LINUX_EBADF: i32 = 9;
-const LINUX_EAGAIN: i32 = 11;
 #[cfg(test)]
 const LINUX_EEXIST: i32 = 17;
 const LINUX_EISDIR: i32 = 21;
@@ -89,13 +105,6 @@ const LINUX_EINVAL: i32 = 22;
 const LINUX_EROFS: i32 = 30;
 #[cfg(test)]
 const LINUX_ERANGE: i32 = 34;
-const LINUX_ENAMETOOLONG: i32 = 36;
-const LINUX_ENOSYS: i32 = 38;
-const LINUX_ENOTEMPTY: i32 = 39;
-const LINUX_ELOOP: i32 = 40;
-const LINUX_ENODATA: i32 = 61;
-const LINUX_EOPNOTSUPP: i32 = 95;
-const LINUX_EDQUOT: i32 = 122;
 
 // Linux RENAME_* flags (include/uapi/linux/fs.h) and macOS renamex_np flags
 const LINUX_RENAME_NOREPLACE: u32 = 1 << 0;
@@ -125,21 +134,6 @@ const LINUX_O_NOFOLLOW: u32 = 0o100000;
 const ROOT_INODE: u64 = 1;
 const ENTRY_TTL_SECS: u64 = 1;
 const ATTR_TTL_SECS: u64 = 1;
-
-pub fn macos_to_linux_errno(e: i32) -> i32 {
-    match e {
-        libc::EAGAIN => LINUX_EAGAIN,
-        libc::ENAMETOOLONG => LINUX_ENAMETOOLONG,
-        libc::ENOTEMPTY => LINUX_ENOTEMPTY,
-        libc::ENOSYS => LINUX_ENOSYS,
-        libc::ENOTSUP | libc::EOPNOTSUPP => LINUX_EOPNOTSUPP,
-        libc::ELOOP => LINUX_ELOOP,
-        libc::EDQUOT => LINUX_EDQUOT,
-        libc::ENOATTR => LINUX_ENODATA,
-        other if other > 0 && other <= 34 => other,
-        _ => LINUX_EIO,
-    }
-}
 
 pub fn linux_to_macos_open_flags(lf: u32) -> libc::c_int {
     let mut mf = match lf & LINUX_O_ACCMODE {
@@ -1446,10 +1440,7 @@ mod tests {
     }
 
     #[test]
-    fn translates_macos_errnos_and_linux_open_flags() {
-        assert_eq!(macos_to_linux_errno(libc::ENOTEMPTY), LINUX_ENOTEMPTY);
-        assert_eq!(macos_to_linux_errno(libc::EAGAIN), LINUX_EAGAIN);
-        assert_eq!(macos_to_linux_errno(libc::ENOSYS), LINUX_ENOSYS);
+    fn translates_linux_open_flags() {
         let mf = linux_to_macos_open_flags(2 | LINUX_O_CREAT | LINUX_O_TRUNC | LINUX_O_NOFOLLOW);
         assert_ne!(mf & libc::O_RDWR, 0);
         assert_ne!(mf & libc::O_CREAT, 0);
@@ -1543,9 +1534,6 @@ mod tests {
 
     #[test]
     fn virtio_fs_xattrs_rename2_and_dead_node_safety() {
-        assert_eq!(macos_to_linux_errno(libc::ENOTSUP), LINUX_EOPNOTSUPP);
-        assert_eq!(macos_to_linux_errno(libc::ERANGE), LINUX_ERANGE);
-
         let dir = std::env::temp_dir().join(format!("asagiri-hvf-fs-xattr-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
