@@ -2577,6 +2577,13 @@ mod tests {
         for row in [&image, &alias, &other_alias, &unrelated] {
             store.put_image(row.clone()).unwrap();
         }
+        // The base layer it shares with the pulled image keeps that pull's
+        // repository, so it can be fetched again once the pull is gone.
+        let mut unrelated = unrelated;
+        for l in unrelated.layers.iter_mut().filter(|l| image.layers.iter().any(|k| k.digest == l.digest)) {
+            l.source = Some("registry.example/java".into());
+        }
+        assert!(unrelated.layers.iter().any(|l| l.source.is_some()), "the fixture shares a layer");
         let removed = store.remove_image_references(&image.config_digest, None).unwrap();
         assert_eq!(removed.len(), 3);
         assert!(removed.iter().all(|row| row.config_digest == image.config_digest));
