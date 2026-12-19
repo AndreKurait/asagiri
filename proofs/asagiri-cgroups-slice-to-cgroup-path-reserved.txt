@@ -1,0 +1,23 @@
+    proof {
+        let stem = stem_of(slice@);
+        let w_system = seq![b's', b'y', b's', b't', b'e', b'm'];
+        let w_user = seq![b'u', b's', b'e', b'r'];
+        let w_init = seq![b'i', b'n', b'i', b't'];
+        root_matches(stem, root_len as int, w_system);
+        root_matches(stem, root_len as int, w_user);
+        root_matches(stem, root_len as int, w_init);
+        if root_len == 6 {
+            assert(system == (stem.subrange(0, 6) =~= w_system));
+        } else {
+            assert(stem.subrange(0, root_len as int) != w_system);
+        }
+        if root_len == 4 {
+            assert(user == (stem.subrange(0, 4) =~= w_user));
+            assert(init == (stem.subrange(0, 4) =~= w_init));
+        } else {
+            assert(stem.subrange(0, root_len as int) != w_user);
+            assert(stem.subrange(0, root_len as int) != w_init);
+        }
+        assert((system || user || init) == reserved(stem));
+    }
+    if system || user || init {

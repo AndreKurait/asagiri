@@ -1,0 +1,10 @@
+    while char_index < stem_len
+        invariant
+            0 <= char_index <= stem_len,
+            stem_len == slice@.len() - 6,
+            has_suffix(slice@),
+            suffix@ == suffix_bytes(),
+            shape_ok(stem_of(slice@)),
+            forall|k: int| 0 <= k < char_index ==> #[trigger] allowed(stem_of(slice@)[k]),
+        decreases stem_len - char_index,
+    {

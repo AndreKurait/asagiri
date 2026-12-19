@@ -1,0 +1,4 @@
+            proof {
+                assert(!allowed(stem_of(slice@)[char_index as int]));
+            }
+            return Err(SliceError::InvalidCharacters);

@@ -1,0 +1,12 @@
+    while root_len < stem_len && slice[root_len] != b'-'
+        invariant
+            0 <= root_len <= stem_len,
+            stem_len == slice@.len() - 6,
+            has_suffix(slice@),
+            suffix@ == suffix_bytes(),
+            shape_ok(stem_of(slice@)),
+            chars_ok(stem_of(slice@)),
+            !has_pair(stem_of(slice@), b'.'),
+            forall|k: int| 0 <= k < root_len ==> stem_of(slice@)[k] != b'-',
+        decreases stem_len - root_len,
+    {

@@ -1,0 +1,5 @@
+        if slice[stem_len + suffix_index] != suffix[suffix_index] {
+            proof {
+                assert(slice@.subrange(stem_len as int, slice@.len() as int)[suffix_index as int]
+                    == slice@[stem_len + suffix_index]);
+            }

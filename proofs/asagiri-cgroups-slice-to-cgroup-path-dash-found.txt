@@ -1,0 +1,4 @@
+        if slice[dash_index - 1] == b'-' && slice[dash_index] == b'-' {
+            proof {
+                assert(pair_at(stem_of(slice@), dash_index as int, b'-'));
+            }

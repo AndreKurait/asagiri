@@ -1,0 +1,4 @@
+    let suffix: [u8; 6] = [b'.', b's', b'l', b'i', b'c', b'e'];
+    proof {
+        assert(suffix@ =~= suffix_bytes());
+    }

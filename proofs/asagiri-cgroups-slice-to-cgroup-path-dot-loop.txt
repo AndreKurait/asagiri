@@ -1,0 +1,11 @@
+    while dot_index < stem_len
+        invariant
+            1 <= dot_index <= stem_len,
+            stem_len == slice@.len() - 6,
+            has_suffix(slice@),
+            suffix@ == suffix_bytes(),
+            shape_ok(stem_of(slice@)),
+            chars_ok(stem_of(slice@)),
+            forall|k: int| 1 <= k < dot_index ==> !#[trigger] pair_at(stem_of(slice@), k, b'.'),
+        decreases stem_len - dot_index,
+    {
