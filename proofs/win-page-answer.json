@@ -1,0 +1,18 @@
+{
+  "summary": "The webview's page server answers with the page exactly for GET (ASCII case ignored) of https://asagiri.invalid/ and with 404 for every other method or address.",
+  "source": "crates/asagiri-win/src/page/request.rs",
+  "signature": "pub(crate) fn answer(method: &str, uri: &str) -> Answer {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "any-method", "before": "if get && uri == PAGE_URL", "after": "if uri == PAGE_URL"},
+    {"name": "any-address", "before": "if get && uri == PAGE_URL", "after": "if get"},
+    {"name": "longer-method", "before": "m.len() == 3", "after": "m.len() >= 3"},
+    {"name": "case-sensitive", "before": "(m[0] == b'G' || m[0] == b'g')", "after": "m[0] == b'G'"},
+    {"name": "wrong-letter", "before": "(m[2] == b'T' || m[2] == b't')", "after": "(m[2] == b'T' || m[2] == b'u')"},
+    {"name": "other-host", "before": "\"https://asagiri.invalid/\";", "after": "\"https://asagiri.localhost/\";"},
+    {"name": "review-either-condition", "before": "get && uri == PAGE_URL", "after": "get || uri == PAGE_URL"},
+    {"name": "review-extra-middle-byte", "before": "(m[1] == b'E' || m[1] == b'e')", "after": "(m[1] == b'E' || m[1] == b'e' || m[1] == b'.')"}
+  ],
+  "retired_tests": []
+}

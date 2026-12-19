@@ -1,0 +1,17 @@
+{
+  "summary": "wsl --terminate is offered a distro only when the named distro is exactly Asagiri's own; any other name, case, length or no name gives none.",
+  "source": "crates/asagiri-win/src/refuse/terminate.rs",
+  "signature": "pub(crate) fn terminate_target<'a>(distro: Option<&'a str>, asagiri_distro: &str) -> Option<&'a str> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "any-distro", "before": "Some(d) if d == asagiri_distro => Some(d),", "after": "Some(d) => Some(d),"},
+    {"name": "inverted", "before": "if d == asagiri_distro", "after": "if d != asagiri_distro"},
+    {"name": "own-name-refused", "before": "=> Some(d),", "after": "=> None,"},
+    {"name": "review-length-only", "before": "d == asagiri_distro =>", "after": "d.len() == asagiri_distro.len() =>"},
+    {"name": "review-pass-other-through", "before": "_ => None,", "after": "_ => distro,"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_win::refuse::tests::terminate_target_only_allows_asagiri_distro", "covered_by": "result == match distro { Some(d) => if d@ == asagiri_distro@ { Some(d) } else { None }, None => None } (the test's eight inputs are its witnesses in main)"}
+  ]
+}

@@ -20,8 +20,19 @@
 //! the host with 404; nothing is written to disk, and the address exists
 //! only inside this webview, so no other program or web page can reach it.
 
-/// The page's address.
-pub const PAGE_URL: &str = "https://asagiri.invalid/";
+mod navigation;
+// PAGE_URL is spelled `&'static str` there: Verus refuses the elided form.
+#[allow(clippy::redundant_static_lifetimes)]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod request;
+
+// The page's address (PAGE_URL), and what the handler answers a request
+// with (answer), proved for every method and address (page/request.rs).
+pub(crate) use request::PAGE_URL;
+// Only app.rs (Windows) calls them; their unit test is the proof.
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use request::{answer, Answer};
+
 /// The WebResourceRequested filter: the whole host, so the handler sees
 /// (and refuses) whatever else is asked of it.
 pub const FILTER: &str = "https://asagiri.invalid/*";
@@ -29,25 +40,13 @@ pub const FILTER: &str = "https://asagiri.invalid/*";
 pub const PAGE_HEADERS: &str = "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 pub const NOT_FOUND_HEADERS: &str = "Cache-Control: no-store";
 
-/// What the handler answers a request for `uri` with.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Answer {
-    /// 200 with the page.
-    Page,
-    /// 404, nothing else.
-    NotFound,
-}
-
-pub fn answer(method: &str, uri: &str) -> Answer {
-    if method.eq_ignore_ascii_case("GET") && uri == PAGE_URL { Answer::Page } else { Answer::NotFound }
-}
-
 /// Whether the window may go to `uri`. Only the page; and the error page,
 /// which NavigateToString starts as `about:blank` or a `data:` address,
 /// only when the host itself is showing it (`string_load`). Anything else
-/// (a dropped link, a slip in the page) is cancelled.
+/// (a dropped link, a slip in the page) is cancelled. Proved for every
+/// address in page/navigation.rs.
 pub fn may_navigate(uri: &str, string_load: bool) -> bool {
-    uri == PAGE_URL || (string_load && (uri.is_empty() || uri == "about:blank" || uri.starts_with("data:")))
+    navigation::may_navigate(uri, PAGE_URL, string_load)
 }
 
 /// Whether a web message came from the page (and not from the error page
@@ -84,14 +83,9 @@ if this comes back, please report it with that log.</p>"
 mod tests {
     use super::*;
 
+    // Which requests get the page: proofs/win-page-answer.rs, every input.
     #[test]
-    fn only_the_page_address_is_answered_with_the_page() {
-        assert_eq!(answer("GET", PAGE_URL), Answer::Page);
-        assert_eq!(answer("get", PAGE_URL), Answer::Page);
-        for uri in ["https://asagiri.invalid/index.html", "https://asagiri.invalid/?x=1", "https://asagiri.invalid/favicon.ico", "http://asagiri.invalid/", "https://asagiri.invalid.example/", "https://other.invalid/"] {
-            assert_eq!(answer("GET", uri), Answer::NotFound, "{uri}");
-        }
-        assert_eq!(answer("POST", PAGE_URL), Answer::NotFound);
+    fn the_filter_and_headers_cover_the_page() {
         assert!(FILTER.starts_with(PAGE_URL) && FILTER.ends_with("/*"));
         assert!(PAGE_HEADERS.contains("text/html; charset=utf-8") && PAGE_HEADERS.contains("no-store") && NOT_FOUND_HEADERS.contains("no-store"));
     }
@@ -104,15 +98,12 @@ mod tests {
         assert!(PAGE_URL.starts_with("https://"), "a secure context");
     }
 
+    // Every address: proofs/win-page-may-navigate.rs. What stays is that
+    // the wrapper passes PAGE_URL and `string_load` through.
     #[test]
-    fn navigation_stays_on_the_page() {
+    fn navigation_and_messages_use_the_page_address() {
         assert!(may_navigate(PAGE_URL, false));
-        for uri in ["https://example.com/", "http://asagiri.invalid/", "https://asagiri.invalid/x", "file:///C:/Windows/win.ini", "data:text/html,<script>1</script>", "about:blank", "", "javascript:1"] {
-            assert!(!may_navigate(uri, false), "{uri}");
-        }
-        // The error page, shown by the host itself.
-        assert!(may_navigate("about:blank", true) && may_navigate("data:text/html;charset=utf-8,x", true));
-        assert!(!may_navigate("https://example.com/", true));
+        assert!(!may_navigate("about:blank", false) && may_navigate("about:blank", true));
         assert!(from_page(PAGE_URL) && !from_page("about:blank") && !from_page("https://example.com/"));
     }
 
