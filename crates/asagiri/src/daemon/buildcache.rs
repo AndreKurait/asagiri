@@ -296,7 +296,10 @@ pub fn prune(c: &Caches, s: &Selection) -> (Vec<String>, u64) {
             if total <= keep {
                 return false;
             }
-            total = total.saturating_sub(i.size);
+            // A shared entry was not counted and its layer stays: removing it frees nothing.
+            if !i.shared {
+                total = total.saturating_sub(i.size);
+            }
             true
         });
     }
@@ -669,6 +672,19 @@ mod tests {
         assert_eq!(prune(&c, &Selection { id: Some(k1[..10].to_owned()), ..Selection::default() }), (vec![k1], 10));
         let (gone, _) = prune(&c, &Selection { kind: Some("exec.cachemount".into()), private: true, ..Selection::default() });
         assert_eq!(gone, ["d".repeat(64)]);
+    }
+
+    #[test]
+    fn keep_storage_is_not_met_by_removing_shared_entries() {
+        let fx = Fixture::new("keep-shared");
+        let (theirs, mine) = (fx.layer(b"a tar an image names"), fx.layer(b"used later"));
+        fx.image_naming("app:1", &theirs);
+        let steps = steps_with(&[(1, &theirs, 1000), (2, &mine, 2000)]);
+        let c = Caches { steps: &steps, ..fx.caches(&nothing_in_use) };
+        // Only `mine` (10 bytes) counts against the 5 to keep. The older entry
+        // shares the image's layer: removing it frees nothing, so `mine` goes too.
+        assert_eq!(prune(&c, &Selection { all: true, keep: Some(5), ..Selection::default() }), (vec![key_hex(1), key_hex(2)], 10));
+        assert!(fx.has(&theirs) && !fx.has(&mine));
     }
 
     #[test]
