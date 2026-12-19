@@ -12,6 +12,9 @@ use std::path::Path;
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
 
+mod hole_range;
+use hole_range::{APFS_BLOCK_SIZE, hole_range};
+
 const VIRTIO_BLK_F_BLK_SIZE: u64 = 1 << 6;
 const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 const VIRTIO_BLK_F_DISCARD: u64 = 1 << 13;
@@ -27,7 +30,6 @@ const VIRTIO_BLK_S_IOERR: u8 = 1;
 const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 
 const SECTOR_SIZE: u64 = 512;
-const APFS_BLOCK_SIZE: u64 = 4096;
 
 #[repr(C)]
 struct Fpunchhole {
@@ -108,16 +110,15 @@ impl VirtioBlk {
     }
 
     fn punch_hole(&self, byte_off: u64, byte_len: u64) {
-        let start = (byte_off + APFS_BLOCK_SIZE - 1) & !(APFS_BLOCK_SIZE - 1);
-        let end = byte_off.saturating_add(byte_len) & !(APFS_BLOCK_SIZE - 1);
-        if end <= start {
+        // `hole_range` keeps both values within `off_t` (proofs/vmm-blk-hole-range.rs).
+        let Some((start, len)) = hole_range(byte_off, byte_len) else {
             return;
-        }
+        };
         let mut arg = Fpunchhole {
             fp_flags: 0,
             reserved: 0,
             fp_offset: start as libc::off_t,
-            fp_length: (end - start) as libc::off_t,
+            fp_length: len as libc::off_t,
         };
         // SAFETY: `F_PUNCHHOLE` takes `*mut Fpunchhole` on macOS.
         unsafe {
