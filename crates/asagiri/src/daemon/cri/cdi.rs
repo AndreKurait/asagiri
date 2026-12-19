@@ -211,8 +211,20 @@ fn clean_abs_path(p: &str) -> bool {
         && !Path::new(p).components().any(|c| matches!(c, Component::ParentDir))
 }
 
+/// `p` is a clean absolute path strictly inside the directory `prefix` (which
+/// ends in `/`). The textual prefix test alone is not enough: `/dev/.`,
+/// `/dev//` and `/dev/./` start with `/dev/` but name `/dev` itself, so `p` must
+/// also have more path components than `prefix`.
 fn clean_under(p: &str, prefix: &str) -> bool {
-    clean_abs_path(p) && p.starts_with(prefix) && p != prefix
+    clean_abs_path(p)
+        && p.starts_with(prefix)
+        && Path::new(p).components().count() > Path::new(prefix).components().count()
+}
+
+/// `p` is a clean absolute path that names something below the root, so a
+/// mount there cannot cover the whole container root (`/`, `//`, `/.`, `/./`).
+fn clean_mount_target(p: &str) -> bool {
+    clean_abs_path(p) && Path::new(p).components().any(|c| matches!(c, Component::Normal(_)))
 }
 
 fn check_perms(raw: &str) -> Result<String, String> {
@@ -358,7 +370,7 @@ fn apply_edits(edits: &ContainerEdits, label: &str, out: &mut ResolvedEdits) -> 
         }
     }
     for m in &edits.mounts {
-        if !clean_abs_path(&m.container_path) || m.container_path == "/" {
+        if !clean_mount_target(&m.container_path) {
             return Err(format!("CDI {label}: invalid mount containerPath {:?}", m.container_path));
         }
         let kind = match m.kind.as_str() {
@@ -524,5 +536,23 @@ mod tests {
         assert!(resolve_in(&["vendor.com/missing=0".into()], std::slice::from_ref(&base)).is_err());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn refuses_paths_that_name_the_directory_itself() {
+        for p in ["/dev/", "/dev/.", "/dev//", "/dev/./", "/dev/.//."] {
+            assert!(!clean_under(p, "/dev/"), "{p:?} names /dev itself");
+        }
+        assert!(!clean_under("/var/lib/kubelet/.", "/var/lib/kubelet/"));
+        for p in ["/dev/null", "/dev/./null", "/dev/dri/card0"] {
+            assert!(clean_under(p, "/dev/"), "{p:?} is inside /dev");
+        }
+        assert!(clean_under("/var/lib/kubelet/x", "/var/lib/kubelet/"));
+        for p in ["/", "//", "/.", "/./", "/.//."] {
+            assert!(!clean_mount_target(p), "{p:?} names the container root");
+        }
+        for p in ["/usr/lib/x", "/./opt", "/dev/shm"] {
+            assert!(clean_mount_target(p), "{p:?} is below the root");
+        }
     }
 }
