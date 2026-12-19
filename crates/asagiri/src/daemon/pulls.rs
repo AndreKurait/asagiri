@@ -53,9 +53,15 @@ pub struct Follower {
 static JOBS: LazyLock<Mutex<HashMap<String, Arc<Job>>>> = LazyLock::new(Default::default);
 
 /// Resolves a `?platform=` query parameter to the exact [`Platform`] a pull
-/// will fetch, so the dedup key and `run_pull` always agree.
+/// will fetch, so the dedup key and `run_pull` always agree. Asagiri's
+/// Platform keeps a variant; arm64's default `v8` is dropped, as
+/// containerd's platform normalization does, since it names the same pull.
 pub fn resolve_platform(platform: Option<&str>) -> Platform {
-    platform.filter(|p| !p.is_empty()).and_then(Platform::parse).unwrap_or_else(Platform::host_linux)
+    let mut p = platform.filter(|p| !p.is_empty()).and_then(Platform::parse).unwrap_or_else(Platform::host_linux);
+    if p.architecture == "arm64" && matches!(p.variant.as_deref(), Some("v8" | "8")) {
+        p.variant = None;
+    }
+    p
 }
 
 /// Normalizes an `X-Registry-Auth` header for pull deduplication: absent,
