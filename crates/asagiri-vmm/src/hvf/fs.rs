@@ -18,6 +18,8 @@ use crate::Share;
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
 
+mod batch_forget_count;
+use batch_forget_count::batch_forget_count;
 mod macos_to_linux_errno;
 use macos_to_linux_errno::{LINUX_ENODATA, LINUX_ENOSYS, LINUX_EOPNOTSUPP, macos_to_linux_errno};
 
@@ -462,8 +464,9 @@ impl VirtioFs {
         }
         if opcode == FUSE_BATCH_FORGET {
             if body.len() >= 8 {
-                let count = u32::from_le_bytes(body[0..4].try_into().unwrap()) as usize;
-                for i in 0..count {
+                let count = u32::from_le_bytes(body[0..4].try_into().unwrap());
+                // Visit only the entries the body holds, not every declared one.
+                for i in 0..batch_forget_count(body.len(), count) {
                     let off = 8 + i * 16;
                     if off + 16 <= body.len() {
                         let ino = u64::from_le_bytes(body[off..off + 8].try_into().unwrap());
