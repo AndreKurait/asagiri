@@ -10,6 +10,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+mod fallback_errno;
+
+use fallback_errno::fallback_errno;
+
 const WAIT: Duration = Duration::from_secs(3);
 
 struct Group(File);
@@ -211,7 +215,7 @@ fn signal_tree(group: &Group, deadline: Instant) -> io::Result<()> {
 }
 
 fn fallback_allowed(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::ENOENT | libc::EOPNOTSUPP))
+    fallback_errno(error.raw_os_error())
 }
 
 fn kill_open(group: &Group, force_pidfds: bool, deadline: Instant) -> io::Result<()> {

@@ -112,9 +112,9 @@ mod unit {
         for error in [libc::ENOENT, libc::EOPNOTSUPP] {
             assert!(fallback_allowed(&io::Error::from_raw_os_error(error)));
         }
-        for error in [libc::EACCES, libc::EPERM, libc::EROFS, libc::EINVAL, libc::EIO, libc::ENOTDIR] {
-            assert!(!fallback_allowed(&io::Error::from_raw_os_error(error)), "{error}");
-        }
+        // Every other errno is refused by proofs/init-cgroup-kill-fallback-errno.rs;
+        // this checks that the wrapper passes the error's own errno.
+        assert!(!fallback_allowed(&io::Error::from_raw_os_error(libc::EACCES)));
     }
 
     #[test]
