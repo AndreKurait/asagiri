@@ -289,6 +289,12 @@ mod tests {
     }
 
     #[test]
+    fn defaults_are_dockers() {
+        let h = Healthcheck::default();
+        assert_eq!((h.interval(), h.timeout(), h.start_period(), h.start_interval(), h.retries()), (Duration::from_secs(30), Duration::from_secs(30), Duration::ZERO, Duration::from_secs(5), 3));
+    }
+
+    #[test]
     fn the_container_overrides_the_image_field_by_field() {
         let image = Healthcheck { test: vec!["CMD".into(), "true".into()], interval: 5, timeout: 6, start_period: 7, start_interval: 8, retries: 9 };
         assert_eq!(merge(None, Some(image.clone())), Some(image.clone()));
@@ -338,6 +344,14 @@ mod tests {
         assert_eq!(h.log.len(), LOG_ENTRIES);
         assert_eq!(h.ps_word(), "unhealthy");
         assert_eq!(Health::default().ps_word(), "health: starting");
+    }
+
+    #[test]
+    fn next_wait_switches_to_the_normal_interval_at_the_end_of_startup_grace() {
+        let check = Healthcheck { start_period: 10_000_000_000, start_interval: 1_000_000_000, ..Default::default() };
+        let h = Health::default();
+        assert_eq!(h.next_wait(Duration::from_secs(3), &check), Duration::from_secs(1));
+        assert_eq!(h.next_wait(Duration::from_secs(10), &check), DEFAULT_INTERVAL);
     }
 
     #[test]

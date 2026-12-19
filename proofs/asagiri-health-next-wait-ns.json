@@ -9,17 +9,46 @@
     "assertion failed"
   ],
   "mutants": [
-    {"name": "grace-includes-its-end", "before": "since_start_ns < start_period_ns as u128", "after": "since_start_ns <= start_period_ns as u128"},
-    {"name": "grace-ignores-status", "before": "if starting && since_start_ns", "after": "if since_start_ns"},
-    {"name": "no-floor", "before": "MIN_REMAINING_NS { MIN_REMAINING_NS } else { remaining }", "after": "MIN_REMAINING_NS { remaining } else { remaining }"},
-    {"name": "max-instead-of-min", "before": "if start_interval_ns < floored", "after": "if start_interval_ns > floored"},
-    {"name": "floor-in-microseconds", "before": "MIN_REMAINING_NS: u64 = 1_000_000", "after": "MIN_REMAINING_NS: u64 = 1_000"},
-    {"name": "uncapped-start-interval", "before": "{ start_interval_ns } else { floored }", "after": "{ start_interval_ns } else { start_interval_ns }"}
-  ],
-  "retired_tests": [
     {
-      "test": "asagiri::daemon::health::tests::next_wait_switches_to_the_normal_interval_at_the_end_of_startup_grace",
-      "covered_by": "ensures: in_grace ==> min(start interval, max(remaining, 1 ms)) (3 s of 10 s: 1 s); !in_grace ==> interval (at exactly 10 s: the 30 s default from asagiri-health-effective-settings); Health::default() is starting"
+      "name": "grace-includes-its-end",
+      "before": "since_start_ns < start_period_ns as u128",
+      "after": "since_start_ns <= start_period_ns as u128"
+    },
+    {
+      "name": "grace-ignores-status",
+      "before": "if starting && since_start_ns",
+      "after": "if since_start_ns"
+    },
+    {
+      "name": "no-floor",
+      "before": "MIN_REMAINING_NS { MIN_REMAINING_NS } else { remaining }",
+      "after": "MIN_REMAINING_NS { remaining } else { remaining }"
+    },
+    {
+      "name": "max-instead-of-min",
+      "before": "if start_interval_ns < floored",
+      "after": "if start_interval_ns > floored"
+    },
+    {
+      "name": "floor-in-microseconds",
+      "before": "MIN_REMAINING_NS: u64 = 1_000_000",
+      "after": "MIN_REMAINING_NS: u64 = 1_000"
+    },
+    {
+      "name": "uncapped-start-interval",
+      "before": "{ start_interval_ns } else { floored }",
+      "after": "{ start_interval_ns } else { start_interval_ns }"
+    },
+    {
+      "name": "outside-grace-uses-start-interval",
+      "before": "} else {\n        interval_ns",
+      "after": "} else {\n        start_interval_ns"
+    },
+    {
+      "name": "half-remaining",
+      "before": "(start_period_ns as u128 - since_start_ns) as u64;",
+      "after": "(start_period_ns as u128 - since_start_ns) as u64 / 2;"
     }
-  ]
+  ],
+  "retired_tests": []
 }
