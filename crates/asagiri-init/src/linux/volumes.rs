@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use super::{container, removal::Removals};
 
+mod valid_volume_name;
+
+use valid_volume_name::valid_volume_name;
+
 const PREFIX: &str = ".removing-";
 
 pub(super) struct Volumes {
@@ -37,8 +41,7 @@ impl Volumes {
     }
 
     fn detach(&mut self, name: &str, release: impl FnOnce(&Path) -> bool) -> io::Result<()> {
-        if !name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
+        if !valid_volume_name(name) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad volume name"));
         }
         let source = self.root.join(name);
