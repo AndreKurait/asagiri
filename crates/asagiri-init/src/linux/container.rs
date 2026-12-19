@@ -5468,11 +5468,6 @@ fn mount_container_filesystems(
     Ok(())
 }
 
-/// The default `nofile` soft and hard limit the daemon sends when a run sets
-/// no `--ulimit nofile=...` of its own (`1024:1048576` for build `RUN` steps,
-/// `1048576:1048576` for containers).
-const DEFAULT_NOFILE: u64 = 1_048_576;
-const STEP_DEFAULT_NOFILE_SOFT: u64 = 1024;
 const DEFAULT_PING_MAX: u64 = 2_147_483_647;
 
 /// The highest group id in the `/proc/self/gid_map` extent that maps 0,
@@ -5492,29 +5487,11 @@ fn ping_group_max(gid_map: &str) -> u64 {
     DEFAULT_PING_MAX
 }
 
-/// Caps the default `nofile` limit (`1048576:1048576`) to `rlim_max` when the
-/// engine's own hard limit is lower (as in a user namespace or a nested
-/// container with a `524288` ceiling, where raising past it is refused). An
-/// explicit `--ulimit nofile=...` is left as given, so a lower value applies
-/// and one above `rlim_max` still fails with the kernel's error.
-fn cap_default_nofile(rlimits: &mut [(u32, u64, u64)], rlim_max: u64) -> bool {
-    let mut capped = false;
-    if rlim_max > 0 && rlim_max < DEFAULT_NOFILE {
-        for (res, soft, hard) in rlimits {
-            if *res == libc::RLIMIT_NOFILE as u32
-                && *hard == DEFAULT_NOFILE
-                && (*soft == DEFAULT_NOFILE || *soft == STEP_DEFAULT_NOFILE_SOFT)
-            {
-                *hard = rlim_max;
-                if *soft > rlim_max {
-                    *soft = rlim_max;
-                }
-                capped = true;
-            }
-        }
-    }
-    capped
-}
+mod cap_default_nofile;
+use cap_default_nofile::cap_default_nofile;
+
+// The resource number the proved nofile cap uses is the one `libc` compiles.
+const _: () = assert!(cap_default_nofile::RLIMIT_NOFILE == libc::RLIMIT_NOFILE as u32);
 
 /// Applies resource limits, falling back to the engine's own hard `nofile`
 /// limit if the default `1048576` is refused with `EPERM` (Kiri-597).
@@ -7586,38 +7563,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// In a user namespace or nested container whose hard `nofile` limit is
-    /// below the default `1048576` (Kiri-597), only the default `nofile` entry is
-    /// clamped to `rlim_max`; explicit `--ulimit nofile=...` values and other
-    /// resources stay untouched.
+    /// The ping group range ends at the last gid of the root mapping, at most
+    /// the default, and is the default when nothing maps root. (The nofile cap of Kiri-597 is proved
+    /// for every input: proofs/init-container-cap-default-nofile.json.)
     #[test]
-    fn cap_default_nofile_clamps_only_the_default_nofile_limit() {
-        let nofile = libc::RLIMIT_NOFILE as u32;
-        let nproc = libc::RLIMIT_NPROC as u32;
-        let mut lims = vec![(nproc, 100, 200), (nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)];
-        assert!(super::cap_default_nofile(&mut lims, 524_288));
-        assert_eq!(lims, [(nproc, 100, 200), (nofile, 524_288, 524_288)]);
-
-        let mut step_lims = vec![(nofile, super::STEP_DEFAULT_NOFILE_SOFT, super::DEFAULT_NOFILE)];
-        assert!(super::cap_default_nofile(&mut step_lims, 524_288));
-        assert_eq!(step_lims, [(nofile, super::STEP_DEFAULT_NOFILE_SOFT, 524_288)]);
-
-        let mut tiny_host = vec![(nofile, super::STEP_DEFAULT_NOFILE_SOFT, super::DEFAULT_NOFILE)];
-        assert!(super::cap_default_nofile(&mut tiny_host, 512));
-        assert_eq!(tiny_host, [(nofile, 512, 512)]);
-
-        let mut high_host = vec![(nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)];
-        assert!(!super::cap_default_nofile(&mut high_host, super::DEFAULT_NOFILE));
-        assert!(!super::cap_default_nofile(&mut high_host, 2_097_152));
-        assert!(!super::cap_default_nofile(&mut high_host, 0));
-        assert_eq!(high_host, [(nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)]);
-
-        let mut explicit = vec![(nofile, 65_536, 65_536), (nofile, 600_000, 600_000), (nofile, 65_536, super::DEFAULT_NOFILE)];
-        assert!(!super::cap_default_nofile(&mut explicit, 524_288));
-        assert_eq!(
-            explicit,
-            [(nofile, 65_536, 65_536), (nofile, 600_000, 600_000), (nofile, 65_536, super::DEFAULT_NOFILE)]
-        );
+    fn ping_group_max_reads_the_root_gid_mapping() {
         assert_eq!(super::ping_group_max("         0          0 4294967295\n"), super::DEFAULT_PING_MAX);
         assert_eq!(super::ping_group_max("         0          0      65536\n"), 65_535);
         assert_eq!(super::ping_group_max("         0       1000          1\n         1     100000      65536\n"), 0);
