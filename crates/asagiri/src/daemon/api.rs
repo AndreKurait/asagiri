@@ -8910,7 +8910,7 @@ mod network_option_tests {
         assert_eq!(pids_set.pids_max, 256);
         assert_eq!(limits_from(&json!({"PidsLimit": 0}), Default::default()).unwrap().pids_max, 0);
         assert_eq!(limits_from(&json!({"PidsLimit": -1}), Default::default()).unwrap().pids_max, 0);
-        assert_eq!(limits_from(&json!({"PidsLimit": 0}), pids_set).unwrap().pids_max, 256);
+        assert_eq!(limits_from(&json!({"PidsLimit": 0}), pids_set.clone()).unwrap().pids_max, 256);
         assert_eq!(limits_from(&json!({"PidsLimit": -1}), pids_set).unwrap().pids_max, 256);
         assert!(matches!(restart_policy(&json!({"Name": "on-failure", "MaximumRetryCount": big}), false), Err(Error::BadRequest(_))));
         assert!(matches!(restart_policy(&json!({"Name": "on-failure", "MaximumRetryCount": u64::MAX}), false), Err(Error::BadRequest(_))));

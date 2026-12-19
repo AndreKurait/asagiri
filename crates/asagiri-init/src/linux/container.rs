@@ -4927,7 +4927,9 @@ mod tests {
     fn a_uid_with_no_passwd_entry_gets_group_0() {
         // core/user-additional-gids; the primary group among the
         // supplementary ones is hostopts' (supplementary_groups).
-        if super::lookup_gid_for_uid(48_213).is_none() {
+        // Asagiri reads the account files through hostopts (resolve_user_in).
+        let passwd = super::super::hostopts::account_file("/etc/passwd").unwrap_or_default();
+        if !passwd.lines().any(|l| l.split(':').nth(2) == Some("48213")) {
             assert_eq!(super::resolve_user("48213").unwrap(), (48_213, 0));
         }
     }
