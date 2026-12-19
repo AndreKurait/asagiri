@@ -54,10 +54,12 @@ use crate::engine::{emit, notice, trf};
 pub(crate) mod feed;
 mod feed_url;
 mod msi_name;
+mod msi_url;
 mod wsl;
 
 use feed_url::{FeedUrl, check_feed_url};
 use msi_name::valid_msi_name;
+use msi_url::{MsiUrl, msi_url_name};
 
 /// Where an unsigned build that cannot verify an update sends the user.
 #[cfg(windows)]
@@ -148,29 +150,19 @@ fn allowed_url(url: &str) -> io::Result<()> {
 /// builds), no credentials or query/fragment tricks, and a clean
 /// `Asagiri-*.msi` filename.
 fn allowed_msi_url(url: &str) -> io::Result<String> {
-    if url.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains('\\') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update MSI URL"));
-    }
-    let path = if cfg!(debug_assertions) && let Some(rest) = url.strip_prefix("file:///") {
-        if rest.contains(['?', '#']) {
+    let start = match msi_url_name(url.as_bytes(), cfg!(debug_assertions)) {
+        MsiUrl::Name(start) => start,
+        MsiUrl::Invalid => return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update MSI URL")),
+        MsiUrl::FileQuery => {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected query or fragment in file MSI URL"));
         }
-        rest
-    } else if let Some(rest) = url.strip_prefix("https://") {
-        if rest.contains(['?', '#']) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected query or fragment in MSI URL"));
-        }
-        let Some((authority, p)) = rest.split_once('/') else {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "MSI URL has no filename path"));
-        };
-        if authority.is_empty() || authority.contains('@') {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid authority in MSI URL"));
-        }
-        p
-    } else {
-        return Err(io::Error::other(format!("the update MSI URL {url} is not https")));
+        MsiUrl::Query => return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected query or fragment in MSI URL")),
+        MsiUrl::NoPath => return Err(io::Error::new(io::ErrorKind::InvalidInput, "MSI URL has no filename path")),
+        MsiUrl::BadAuthority => return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid authority in MSI URL")),
+        MsiUrl::NotHttps => return Err(io::Error::other(format!("the update MSI URL {url} is not https"))),
     };
-    let file_name = path.rsplit('/').next().unwrap_or("");
+    // After the URL's last '/', an ASCII byte, so a character boundary.
+    let file_name = &url[start..];
     if !valid_msi_filename(file_name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
