@@ -19,9 +19,11 @@ use super::filters::Filters;
 use super::http::{self, Request};
 use super::time;
 
+mod upload_compression;
 mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
 
+use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
 use valid_hosts_name_bytes::valid_hosts_name_bytes;
 
@@ -6656,29 +6658,6 @@ pub(super) fn archive_get(req: &Request, engine: &Engine, id: &str, caller: &Cal
     Ok(Next::KeepAlive)
 }
 
-/// `docker cp` into a container: the body is a tar archive, streamed to the
-/// guest as it arrives.
-#[derive(Debug, PartialEq)]
-enum Upload {
-    Tar,
-    Gzip,
-    Zstd,
-    Unsupported(&'static str),
-}
-
-/// What an archive upload (`docker cp` in, `docker load`) is, from its first
-/// bytes. Docker accepts tar, gzip, bzip2, xz and zstd here; anything that
-/// isn't compressed is tar.
-fn upload_compression(head: &[u8]) -> Upload {
-    match head {
-        [0x1f, 0x8b, ..] => Upload::Gzip,
-        [b'B', b'Z', b'h', ..] => Upload::Unsupported("bzip2"),
-        [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Upload::Unsupported("xz"),
-        [0x28, 0xb5, 0x2f, 0xfd, ..] => Upload::Zstd,
-        _ => Upload::Tar,
-    }
-}
-
 /// A read of the upload failed. A damaged gzip or zstd archive is the
 /// client's input, as a damaged tar is (the guest refuses that one with 400).
 fn upload_error(gzip: bool, e: io::Error) -> Error {
@@ -9427,16 +9406,6 @@ mod tests {
         assert_eq!(caps(json!(["NET_ADMIN"]), json!(["ALL"])), bit("NET_ADMIN"));
         assert_eq!(caps(json!(["NET_ADMIN"]), json!(["NET_ADMIN"])), default_caps_mask() | bit("NET_ADMIN"));
         assert_eq!(caps(json!([]), json!(["MKNOD"])), default_caps_mask() & !bit("MKNOD"));
-    }
-
-    #[test]
-    fn archive_uploads_are_sniffed() {
-        assert_eq!(upload_compression(&[0x1f, 0x8b, 8, 0, 0, 0]), Upload::Gzip);
-        assert_eq!(upload_compression(b"BZh91A"), Upload::Unsupported("bzip2"));
-        assert_eq!(upload_compression(&[0xfd, b'7', b'z', b'X', b'Z', 0]), Upload::Unsupported("xz"));
-        assert_eq!(upload_compression(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0]), Upload::Zstd);
-        assert_eq!(upload_compression(b"etc/ho"), Upload::Tar);
-        assert_eq!(upload_compression(b""), Upload::Tar);
     }
 
     /// `docker image inspect` shows the image's `config.Labels` (#206): a
