@@ -30,8 +30,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 mod padding;
+mod pax_record_len;
 mod split_ustar;
 pub use padding::{BLOCK, padding};
+use pax_record_len::pax_record_len;
 use split_ustar::split_ustar;
 
 /// What Go's `Writer.Close` writes after the last entry.
@@ -166,21 +168,13 @@ fn template(e: &Entry<'_>, name: &[u8], to_ascii: bool) -> [u8; BLOCK] {
 
 /// Go's `formatPAXRecord`: `<len> <key>=<value>\n`, the length counting itself.
 fn pax_record(out: &mut Vec<u8>, key: &str, value: &[u8]) {
-    let base = key.len() + value.len() + 3;
-    let mut size = base + decimal_len(base);
-    if decimal_len(size) + base != size {
-        size = base + decimal_len(size);
-    }
+    let size = pax_record_len(key.len() + value.len() + 3);
     out.extend_from_slice(itoa(size as i128).as_bytes());
     out.push(b' ');
     out.extend_from_slice(key.as_bytes());
     out.push(b'=');
     out.extend_from_slice(value);
     out.push(b'\n');
-}
-
-fn decimal_len(n: usize) -> usize {
-    itoa(n as i128).len()
 }
 
 fn itoa(n: i128) -> String {
