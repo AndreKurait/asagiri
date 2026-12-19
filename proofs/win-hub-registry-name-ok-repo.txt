@@ -1,0 +1,13 @@
+    while index < name.len()
+        invariant
+            0 < slash,
+            slash + 1 < name@.len(),
+            slash + 1 <= index <= name@.len(),
+            name@[slash as int] == b'/',
+            name@[slash + 1] != b'-',
+            name@[slash + 1] != b'/',
+            forall|j: int| 0 <= j < slash ==> host_byte(#[trigger] name@[j]),
+            forall|j: int| slash < j < index ==> repo_byte(#[trigger] name@[j]),
+            forall|j: int| slash < j < index ==> !(#[trigger] dot_pair(name@, j)),
+        decreases name@.len() - index,
+    {

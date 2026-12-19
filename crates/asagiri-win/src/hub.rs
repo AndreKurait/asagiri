@@ -29,6 +29,8 @@ mod hub_repo_ok;
 use hub_repo_ok::hub_repo_ok;
 mod on_registry_bytes;
 use on_registry_bytes::on_registry_bytes;
+mod registry_name_ok;
+use registry_name_ok::registry_name_ok;
 
 /// How long an answer is used without asking Docker Hub again.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -178,12 +180,10 @@ fn on_registry(name: &str) -> bool {
 /// them: asked anonymously; a Bearer challenge is answered with the token
 /// its realm gives; the list is read a page at a time (up to 20).
 fn registry_tags(name: &str) -> Result<Vec<String>, String> {
-    let (host, repo) = name.split_once('/').ok_or("not a registry image name")?;
-    let host_ok = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b));
-    let repo_ok = !repo.is_empty() && !repo.contains("..") && !repo.starts_with(['-', '/']) && repo.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/".contains(&b));
-    if !host_ok || !repo_ok {
+    if !registry_name_ok(name.as_bytes()) {
         return Err("not a registry image name".to_owned());
     }
+    let (host, repo) = name.split_once('/').ok_or("not a registry image name")?;
     let base = format!("https://{host}");
     let mut url = format!("{base}/v2/{repo}/tags/list?n=1000");
     let mut token: Option<String> = None;

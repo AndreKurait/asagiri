@@ -1,0 +1,13 @@
+            proof {
+                assert(dot_pair(name@, index as int));
+                assert forall|k: int| #[trigger] split_ok(name@, k) implies false by {
+                    if k < slash {
+                        assert(host_byte(name@[k]));
+                    } else if k > slash {
+                        assert(host_byte(name@[slash as int]));
+                    }
+                }
+            }
+            return false;
+        }
+        index += 1;
