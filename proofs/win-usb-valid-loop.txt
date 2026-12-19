@@ -1,0 +1,7 @@
+    while index < bus.len()
+        invariant
+            0 <= index <= bus@.len() <= 16,
+            dash == bus@.len() || (dash < index && bus@[dash as int] == b'-'),
+            forall|i: int| 0 <= i < index && i != dash ==> digit(#[trigger] bus@[i]),
+        decreases bus@.len() - index,
+    {
