@@ -3502,12 +3502,13 @@ mod tests {
                 put_u32(o, u32::from_be_bytes([172, 17, 0, 2]));
                 put_u32(o, to_port);
             });
-            decode(&buf)
+            buf
         };
-        let Ok(Msg::Publish(p)) = publish(65535, 65535) else { panic!("u16::MAX ports must decode") };
+        let largest = publish(65535, 65535);
+        let Ok(Msg::Publish(p)) = decode(&largest) else { panic!("u16::MAX ports must decode") };
         assert_eq!((p.host_port, p.to_port), (65535, 65535));
         for (host_port, to_port) in [(65536, 80), (8080, 65536), (0x1_0050, 80), (8080, u32::MAX)] {
-            assert_eq!(publish(host_port, to_port), Err(DecodeError::Truncated), "{host_port} -> {to_port}");
+            assert_eq!(decode(&publish(host_port, to_port)), Err(DecodeError::Truncated), "{host_port} -> {to_port}");
         }
     }
 
