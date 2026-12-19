@@ -496,34 +496,14 @@ fn verify_ext4_template(path: &Path) -> io::Result<()> {
 }
 
 fn check_ext4_template_superblock(sb: &[u8; 1024], path: &Path) -> io::Result<()> {
-    let magic = u16::from_le_bytes([sb[0x38], sb[0x39]]);
-    if magic != 0xEF53 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: unexpected ext4 superblock magic 0x{magic:04x}", path.display()),
-        ));
-    }
-    let state = u16::from_le_bytes([sb[0x3a], sb[0x3b]]);
-    if state & 0x0002 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: ext4 template superblock has error state 0x{state:04x}", path.display()),
-        ));
-    }
-    let compat = u32::from_le_bytes([sb[0x5c], sb[0x5d], sb[0x5e], sb[0x5f]]);
-    if compat & 0x0200 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: ext4 template must not enable sparse_super2 (compat 0x{compat:08x})", path.display()),
-        ));
-    }
-    if compat & 0x0010 == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: ext4 template is missing resize_inode (compat 0x{compat:08x})", path.display()),
-        ));
-    }
-    Ok(())
+    let why = match ext4_template_flaw(sb) {
+        None => return Ok(()),
+        Some(Ext4Flaw::BadMagic(magic)) => format!("unexpected ext4 superblock magic 0x{magic:04x}"),
+        Some(Ext4Flaw::ErrorState(state)) => format!("ext4 template superblock has error state 0x{state:04x}"),
+        Some(Ext4Flaw::SparseSuper2(compat)) => format!("ext4 template must not enable sparse_super2 (compat 0x{compat:08x})"),
+        Some(Ext4Flaw::NoResizeInode(compat)) => format!("ext4 template is missing resize_inode (compat 0x{compat:08x})"),
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: {why}", path.display())))
 }
 
 const MACOS_MIN_VERSION: &str = "12.3";
@@ -977,7 +957,9 @@ fn msi(root: &Path, arch: WinArch) -> io::Result<()> {
 /// as download.docker.com served it), checked before anything is bundled.
 #[path = "../../crates/asagiri/src/cli_pins.rs"]
 mod cli_pins;
+mod ext4_template_flaw;
 mod macho;
+use ext4_template_flaw::{Ext4Flaw, ext4_template_flaw};
 use cli_pins::{WIN_ARM64_BUILDX, WIN_ARM64_COMPOSE, WIN_ARM64_DOCKER_SRC, WIN_BUILDX, WIN_COMPOSE, WIN_DOCKER_CLI};
 
 /// Downloads `url` into the cache once; returns the cached path.
@@ -1774,29 +1756,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Which superblocks pass is proved for every input
+    /// (proofs/xtask-main-ext4-template-flaw.rs); this checks the wrapper's
+    /// mapping of a flaw to an InvalidData error naming the image.
     #[test]
-    fn ext4_template_superblock_validator_checks_magic_state_and_features() {
+    fn ext4_template_superblock_flaw_becomes_an_invalid_data_error() {
         let p = Path::new("data.img");
         let mut sb = [0u8; 1024];
-        assert!(check_ext4_template_superblock(&sb, p).is_err(), "bad magic rejected");
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: unexpected ext4 superblock magic 0x0000");
 
         sb[0x38..0x3a].copy_from_slice(&0xEF53u16.to_le_bytes());
         sb[0x3a..0x3c].copy_from_slice(&0x0001u16.to_le_bytes());
         sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
         check_ext4_template_superblock(&sb, p).unwrap();
-
-        // sparse_super2 (0x0200) must be rejected.
-        sb[0x5c..0x60].copy_from_slice(&(0x0010u32 | 0x0200u32).to_le_bytes());
-        assert!(check_ext4_template_superblock(&sb, p).is_err());
-
-        // Missing resize_inode (0x0010) must be rejected.
-        sb[0x5c..0x60].copy_from_slice(&0u32.to_le_bytes());
-        assert!(check_ext4_template_superblock(&sb, p).is_err());
-
-        // Error state (0x0002) must be rejected.
-        sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
-        sb[0x3a..0x3c].copy_from_slice(&0x0003u16.to_le_bytes());
-        assert!(check_ext4_template_superblock(&sb, p).is_err());
     }
 
     #[test]

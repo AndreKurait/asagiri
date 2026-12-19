@@ -1,0 +1,7 @@
+    proof {
+        lemma_le16(sb[0x38], sb[0x39]);
+        lemma_le16(sb[0x3a], sb[0x3b]);
+        lemma_le32(sb[0x5c], sb[0x5d], sb[0x5e], sb[0x5f]);
+        lemma_masks();
+    }
+    let magic =
