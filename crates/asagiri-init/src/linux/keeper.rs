@@ -3114,6 +3114,21 @@ mod tests {
         dir
     }
 
+    /// The `asagiri-pods` cgroup the ctl-loop tests start holders in, made
+    /// as a CRI holder Run from the daemon makes it: the daemon sends
+    /// `cgroup_parent` (default `/asagiri-pods`), and `ensure_cgroup_parent`
+    /// creates the chain, handing controllers down where it can. A Run
+    /// without one, as these tests send, instead delegates controllers from
+    /// the cgroup root itself (`containers_cgroup`), which needs that root
+    /// empty: the agent's startup (`host_cgroup`) empties it, but a test
+    /// inside a container (Asagiri's Linux CI) shares the namespace root
+    /// with cargo and the shell, so the write fails with EBUSY; whichever
+    /// test got there first failed and the others found the cgroup made.
+    fn pods_cgroup(cg_root: &Path) -> PathBuf {
+        super::super::ensure_cgroup_parent(cg_root, "/asagiri-pods")
+            .unwrap_or_else(|e| panic!("create {}/asagiri-pods: {e}", cg_root.display()))
+    }
+
     fn make_record(pod_id: &str, pid: u32, starttime: u64, exe_dev: u64, exe_ino: u64) -> KeeperRecord {
         KeeperRecord {
             pod_id: pod_id.to_owned(),
@@ -3274,16 +3289,23 @@ mod tests {
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
         let copy_md = std::fs::metadata(&copy).unwrap();
 
-        let mut child = Command::new(&copy).arg("30").spawn().unwrap();
+        // argv[0] "sleep": on Alpine/BusyBox `/bin/sleep` is a link to
+        // `busybox`, which picks the applet by argv[0]; under the copy's name
+        // it exits at once ("applet not found") and `/proc/<pid>/exe` of the
+        // zombie is gone. Coreutils `sleep` ignores argv[0].
+        let mut child = Command::new(&copy).arg0("sleep").arg("30").spawn().unwrap();
         let cpid = child.id();
         // Wait until execve completes so `/proc/<cpid>/exe` points to `copy`.
         let deadline = Instant::now() + Duration::from_secs(2);
+        let mut running_copy = false;
         while Instant::now() < deadline {
             if proc_exe_id(cpid).is_some_and(|(d, i, _)| (d, i) == (copy_md.dev(), copy_md.ino())) {
+                running_copy = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(running_copy, "child {cpid} never ran the copied binary {} (exited: {:?})", copy.display(), child.try_wait());
         let st = proc_starttime(cpid).expect("child starttime");
         let rec = make_record(&pod, cpid, st, copy_md.dev(), copy_md.ino());
         write_record_atomic(&dir, &rec).unwrap();
@@ -3872,7 +3894,7 @@ mod tests {
         let paths = Paths {
             layers: data.join("layers"),
             containers: data.join("pods").join(&pod),
-            cgroup: cg_root.join("asagiri-pods"),
+            cgroup: pods_cgroup(&cg_root),
             cgroup_root: cg_root.clone(),
             run_dir: dir.join("c"),
             record_extra_cgroups: false,
@@ -4038,7 +4060,7 @@ mod tests {
         let paths = Paths {
             layers: data.join("layers"),
             containers: data.join("pods").join(&pod),
-            cgroup: cg_root.join("asagiri-pods"),
+            cgroup: pods_cgroup(&cg_root),
             cgroup_root: cg_root.clone(),
             run_dir: dir.join("c"),
             record_extra_cgroups: false,
@@ -4140,6 +4162,7 @@ mod tests {
         if unsafe { libc::geteuid() } != 0 {
             return;
         }
+        let cg_root = super::super::cgroup2_root().unwrap_or_else(|_| PathBuf::from("/sys/fs/cgroup"));
         let root = std::env::temp_dir().join(format!("asagiri-kpr-3c1-{}", std::process::id()));
         let data = std::env::temp_dir().join(format!("asagiri-kpr-3c1-data-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -4181,8 +4204,8 @@ mod tests {
         let paths = Paths {
             layers: data.join("layers"),
             containers: data.join("pods").join(&pod),
-            cgroup: super::super::cgroup2_root().unwrap_or_else(|_| PathBuf::from("/sys/fs/cgroup")).join("asagiri-pods"),
-            cgroup_root: super::super::cgroup2_root().unwrap_or_else(|_| PathBuf::from("/sys/fs/cgroup")),
+            cgroup: pods_cgroup(&cg_root),
+            cgroup_root: cg_root,
             run_dir: dir.join("c"),
             record_extra_cgroups: false,
         };
