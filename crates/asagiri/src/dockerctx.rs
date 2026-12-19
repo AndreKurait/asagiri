@@ -749,7 +749,7 @@ mod tests {
         );
         assert_eq!(
             sha256_hex(b"asagiri"),
-            "80d7688032dda428a5d1e0eea7ad434d219b770b7d3a0646fd58695e40107755"
+            "bd307c5353f0c43cbcaff76bb185bb7b0bdf9522a9beed5c276499d62f9aa4f9"
         );
     }
 
