@@ -5453,6 +5453,7 @@ Used by:
 - asagiri-share-proto 0.0.0
 - asagiri-vmm 0.0.0
 - asagiri-win 0.0.0
+- asagiri-zstd 0.0.0
 - xtask 0.0.0
 - async-trait 0.1.92 (https://github.com/dtolnay/async-trait)
 - dispatch2 0.3.1 (https://github.com/madsmtm/objc2)
@@ -5484,7 +5485,7 @@ Used by:
 - serde 1.0.229 (https://github.com/serde-rs/serde)
 - serde_core 1.0.229 (https://github.com/serde-rs/serde)
 - serde_derive 1.0.229 (https://github.com/serde-rs/serde)
-- serde_json 1.0.154 (https://github.com/serde-rs/json)
+- serde_json 1.0.157 (https://github.com/serde-rs/json)
 - serde_repr 0.1.21 (https://github.com/dtolnay/serde-repr)
 - shlex 2.0.1 (https://github.com/comex/rust-shlex)
 - simdutf8 0.1.5 (https://github.com/rusticstuff/simdutf8)
@@ -7625,6 +7626,32 @@ For more information, please refer to <http://unlicense.org/>
 zlib License
 ----------------------------------------------------------------------
 Used by:
+- zlib-rs 0.6.8 (https://github.com/trifectatechfoundation/zlib-rs)
+
+(C) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+
+
+zlib License
+----------------------------------------------------------------------
+Used by:
 - nanorand 0.7.0 (https://github.com/Absolucy/nanorand-rs)
 
 The zlib/libpng License
@@ -7687,32 +7714,6 @@ the following restrictions:
     misrepresented as being the original software.
 
 3.  This notice may not be removed or altered from any source distribution.
-
-
-zlib License
-----------------------------------------------------------------------
-Used by:
-- zlib-rs 0.6.8 (https://github.com/trifectatechfoundation/zlib-rs)
-
-(C) 2024 Trifecta Tech Foundation
-
-This software is provided 'as-is', without any express or implied
-warranty. In no event will the authors be held liable for any damages
-arising from the use of this software.
-
-Permission is granted to anyone to use this software for any purpose,
-including commercial applications, and to alter it and redistribute it
-freely, subject to the following restrictions:
-
-1. The origin of this software must not be misrepresented; you must not
-   claim that you wrote the original software. If you use this software
-   in a product, an acknowledgment in the product documentation would be
-   appreciated but is not required.
-
-2. Altered source versions must be plainly marked as such, and must not be
-   misrepresented as being the original software.
-
-3. This notice may not be removed or altered from any source distribution.
 
 
 
