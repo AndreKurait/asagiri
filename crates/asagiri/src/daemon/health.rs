@@ -15,12 +15,6 @@ mod next_wait_ns;
 use effective_settings::effective_settings;
 use next_wait_ns::next_wait_ns;
 
-/// Docker's defaults for a field left at 0.
-pub const DEFAULT_INTERVAL: Duration = Duration::from_nanos(effective_settings::DEFAULT_INTERVAL_NS);
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_nanos(effective_settings::DEFAULT_TIMEOUT_NS);
-pub const DEFAULT_START_PERIOD: Duration = Duration::from_nanos(effective_settings::DEFAULT_START_PERIOD_NS);
-pub const DEFAULT_START_INTERVAL: Duration = Duration::from_nanos(effective_settings::DEFAULT_START_INTERVAL_NS);
-pub const DEFAULT_RETRIES: u32 = effective_settings::DEFAULT_RETRIES;
 /// Results kept in `State.Health.Log`.
 pub const LOG_ENTRIES: usize = 5;
 /// Output kept per result; more is cut and marked with `...`.
@@ -111,6 +105,7 @@ impl Healthcheck {
         effective_settings(self.interval, self.timeout, self.start_period, self.start_interval, self.retries)
     }
 
+    #[cfg(test)]
     pub fn interval(&self) -> Duration {
         Duration::from_nanos(self.settings().0)
     }
@@ -271,6 +266,9 @@ pub fn valid_filter(v: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const DEFAULT_INTERVAL: Duration = Duration::from_nanos(effective_settings::DEFAULT_INTERVAL_NS);
+    const DEFAULT_TIMEOUT: Duration = Duration::from_nanos(effective_settings::DEFAULT_TIMEOUT_NS);
 
     fn probe(code: i64) -> Probe {
         Probe { start: String::new(), end: String::new(), exit_code: code, output: String::new() }

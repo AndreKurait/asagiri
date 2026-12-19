@@ -17,6 +17,8 @@ pub const LAYER_UNPACK_MAX: u64 = 64 << 30;
 /// - `Gzip`: `2048 * read` clamped to `[1 GiB, 64 GiB]`
 /// - `Zstd`: `32768 * read` clamped to `[1 GiB, 64 GiB]`
 /// - `Tar`: `read` (capped at `64 GiB`)
+// The prover reads the comparisons directly; `clamp` has no specification there.
+#[allow(clippy::manual_clamp)]
 pub fn layer_unpack_cap(format: LayerFormat, compressed: u64) -> u64 {
     // A small layer still gets 1 GiB: a few KiB of gzip can hold a large sparse file.
     match format {

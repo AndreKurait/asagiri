@@ -270,6 +270,17 @@ class ContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     RUNNER.prepare(repository.load(), repository.read)
 
+    def test_a_named_return_is_read_after_the_parameter_list(self):
+        for header, plain in (
+            ("fn pick(value: u32) -> (result: Option<u32>)", "fn pick(value: u32) -> Option<u32>"),
+            ("fn fold(step: impl Fn(u8) -> u8, seed: u8) -> (result: u8)", "fn fold(step: impl Fn(u8) -> u8, seed: u8) -> u8"),
+            ("fn fold<F: Fn(u8) -> u8>(step: F) -> (result: (u8, u8))", "fn fold<F: Fn(u8) -> u8>(step: F) -> (u8, u8)"),
+            ("fn pair(value: u8) -> (u8, u8)", "fn pair(value: u8) -> (u8, u8)"),
+            ("fn visit(step: impl Fn(u8) -> u8)", "fn visit(step: impl Fn(u8) -> u8)"),
+        ):
+            with self.subTest(header=header):
+                self.assertEqual(RUNNER._ghost_return(header), plain)
+
     def test_declarations_require_negative_controls_and_witnesses(self):
         for change, message in (
             ({"mutants": contract()["mutants"][:1]}, "two mutants"),

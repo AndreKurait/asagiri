@@ -351,15 +351,44 @@ def _normal(text):
     return re.sub(r"\s*([(),:<>\[\]&])\s*", r"\1", text)
 
 
+def _return_arrow(header):
+    """Index of the function's own `->`, the one right after its parameter
+    list; an arrow inside a generic bound or a parameter type is not it."""
+    name = re.search(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*", header)
+    at = name.end() if name else 0
+    angle = 0
+    while at < len(header):
+        if header.startswith("->", at):
+            at += 2
+            continue
+        angle += (header[at] == "<") - (header[at] == ">")
+        if header[at] == "(" and angle == 0:
+            break
+        at += 1
+    depth = 0
+    while at < len(header):
+        depth += (header[at] == "(") - (header[at] == ")")
+        at += 1
+        if depth == 0:
+            break
+    rest = header[at:]
+    return at + rest.index("->") if rest.lstrip().startswith("->") else -1
+
+
 def _ghost_return(header):
     """Drop a named return `-> (result: T)` to `-> T`."""
-    arrow = header.find("->")
+    arrow = _return_arrow(header)
     if arrow < 0:
         return header
     tail = header[arrow + 2:].strip()
     match = re.match(r"\(\s*[A-Za-z_][A-Za-z0-9_]*\s*:", tail)
-    if match and tail.endswith(")") and _balanced(tail[1:-1], "(", ")") == 0:
-        tail = tail[match.end():-1]
+    if match:
+        depth = 0
+        for close, char in enumerate(tail):
+            depth += (char == "(") - (char == ")")
+            if depth == 0:
+                tail = (tail[match.end():close] + tail[close + 1:]).strip()
+                break
     return header[:arrow] + "-> " + tail
 
 
