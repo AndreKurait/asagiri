@@ -139,10 +139,8 @@ pub const KEEPER_ROOT: &str = "/run/asagiri-keeper";
 /// daemon (or the daemon-down CLI stop path) to authorize `Attach` (R4).
 pub const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
-/// Whether `id` is a valid 64-character hex pod identifier.
-pub fn is_valid_pod_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
+mod is_valid_pod_id;
+pub use is_valid_pod_id::is_valid_pod_id;
 
 /// Identity and layout written atomically to `/run/asagiri-keeper/<pod-id>/keeper`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3471,9 +3469,6 @@ mod tests {
         assert_eq!(KeeperRecord::parse(&encoded.replace("pid=4242", "pid=0")), None, "pid 0 must fail");
         assert_eq!(KeeperRecord::parse(&encoded.replace(&pod_id, "short")), None, "non-64-hex pod_id must fail");
         assert_eq!(KeeperRecord::parse(&encoded.replace("/kubepods/burstable/pod1", "/kubepods\x00bad")), None, "control char must fail");
-        assert!(!is_valid_pod_id("not-hex"));
-        assert!(!is_valid_pod_id(&"a".repeat(63)));
-        assert!(is_valid_pod_id(&pod_id));
     }
 
     #[test]
