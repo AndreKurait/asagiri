@@ -19,24 +19,6 @@ use super::layers;
 use super::net::{self, Bridges};
 use super::sys::{self, CLONE_INTO_CGROUP, CloneArgs, Received, child_fail};
 
-/// Capabilities a container keeps; Docker's default set. All others are
-/// dropped from the bounding set before exec.
-const KEEP_CAPS: [u32; 14] = [
-    0,  // CHOWN
-    1,  // DAC_OVERRIDE
-    3,  // FOWNER
-    4,  // FSETID
-    5,  // KILL
-    6,  // SETGID
-    7,  // SETUID
-    8,  // SETPCAP
-    10, // NET_BIND_SERVICE
-    13, // NET_RAW
-    18, // SYS_CHROOT
-    27, // MKNOD
-    29, // AUDIT_WRITE
-    31, // SETFCAP
-];
 const LAST_CAP: u32 = 40;
 
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -328,10 +310,8 @@ struct HostApplied {
     selinux_shared: Option<String>,
 }
 
-/// Docker's default capability set as a mask.
-fn default_caps() -> u64 {
-    KEEP_CAPS.iter().fold(0, |m, c| m | 1 << c)
-}
+mod default_caps;
+use default_caps::default_caps;
 
 /// The child's ends of its standard streams.
 enum ChildStdio {
