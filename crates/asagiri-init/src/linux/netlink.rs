@@ -7,6 +7,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use super::sys;
 
+mod attr_next;
+
+use attr_next::attr_next;
+
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 0x1;
@@ -394,13 +398,11 @@ fn attrs(mut b: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
         if b.len() < 4 {
             return None;
         }
-        let len = u16::from_ne_bytes([b[0], b[1]]) as usize;
+        let len = u16::from_ne_bytes([b[0], b[1]]);
         let ty = u16::from_ne_bytes([b[2], b[3]]) & 0x3fff;
-        if len < 4 || len > b.len() {
-            return None;
-        }
-        let data = &b[4..len];
-        b = &b[((len + 3) & !3).min(b.len())..];
+        let next = attr_next(len, b.len())?;
+        let data = &b[4..len as usize];
+        b = &b[next..];
         Some((ty, data))
     })
 }
