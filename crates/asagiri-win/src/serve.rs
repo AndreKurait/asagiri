@@ -17,9 +17,13 @@ use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 mod containerd_api_setting;
 mod gave_up;
 mod header;
+mod is_trusted_token;
+mod is_trusted_wts_owner;
 use containerd_api_setting::containerd_api_bytes;
 use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
 use header::header;
+use is_trusted_token::is_trusted_token;
+use is_trusted_wts_owner::is_trusted_wts_owner;
 
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
 /// The same as in crates/asagiri/src/bridge.rs.
@@ -495,9 +499,6 @@ const REUSE_CHECK_EVERY: u8 = 2;
 const FULL_SNAPSHOT_EVERY: u8 = 50;
 const INITIAL_PIDS: usize = 4096;
 const MAX_PIDS: usize = 65536;
-const SYSTEM_SID: &str = "S-1-5-18";
-const ADMINS_SID: &str = "S-1-5-32-544";
-const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x0000_2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Created {
@@ -801,23 +802,6 @@ fn is_system_service_account(account: &str) -> bool {
         || a.eq_ignore_ascii_case(r".\LocalSystem")
         || a.eq_ignore_ascii_case(r"NT AUTHORITY\LocalSystem")
         || a.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
-}
-
-/// Whether an opened process token belongs to this user, SYSTEM, or elevated
-/// Administrators at Medium integrity or above.
-fn is_trusted_token(user_sid: &str, owner_sid: Option<&str>, integrity_rid: u32, current_user_sid: Option<&str>) -> bool {
-    if integrity_rid < SECURITY_MANDATORY_MEDIUM_RID {
-        return false;
-    }
-    if current_user_sid.is_some_and(|me| user_sid.eq_ignore_ascii_case(me)) {
-        return true;
-    }
-    user_sid.eq_ignore_ascii_case(SYSTEM_SID) || owner_sid.is_some_and(|o| o.eq_ignore_ascii_case(ADMINS_SID))
-}
-
-/// Whether a WTS entry's owner SID and session belong to SYSTEM in Session 0.
-fn is_trusted_wts_owner(user_sid: &str, session_id: u32) -> bool {
-    user_sid.eq_ignore_ascii_case(SYSTEM_SID) && session_id == 0
 }
 
 /// Reads a NUL-terminated UTF-16 string pointer, returning None when null.
@@ -3873,25 +3857,10 @@ try {
         let self_exe = std::env::current_exe().unwrap();
         assert!(!super::signed_by_docker(&self_exe.to_string_lossy()), "unsigned test binary must not pass Docker Authenticode check");
 
-        // Token trust: current user, SYSTEM, or elevated Administrators at >= Medium IL.
-        let me = Some("S-1-5-21-1-2-3-1000");
-        let other = "S-1-5-21-1-2-3-1001";
-        assert!(super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x2000, me));
-        assert!(super::is_trusted_token("S-1-5-21-1-2-3-1000", Some(super::ADMINS_SID), 0x3000, me));
-        assert!(super::is_trusted_token(super::SYSTEM_SID, Some(super::SYSTEM_SID), 0x4000, me));
-        assert!(super::is_trusted_token(other, Some(super::ADMINS_SID), 0x3000, me));
-        assert!(!super::is_trusted_token(other, Some(other), 0x2000, me));
-        assert!(!super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x1000, me));
-        assert!(!super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x0000, me));
-        assert!(!super::is_trusted_token("S-1-5-19", Some("S-1-5-19"), 0x4000, me));
-
-        // WTS owner/session trust: only SYSTEM in Session 0.
-        assert!(super::is_trusted_wts_owner(super::SYSTEM_SID, 0));
-        assert!(!super::is_trusted_wts_owner(super::SYSTEM_SID, 1));
-        assert!(!super::is_trusted_wts_owner("S-1-5-21-1-2-3-1000", 0));
-        assert!(!super::is_trusted_wts_owner("S-1-5-21-1-2-3-1000", 1));
-        assert!(!super::is_trusted_wts_owner(other, 1));
-        assert!(!super::is_trusted_wts_owner(other, 2));
+        // Token trust (current user, SYSTEM, or elevated Administrators at
+        // >= Medium IL) and WTS owner trust (only SYSTEM in Session 0), for
+        // every SID: proofs/win-serve-is-trusted-token.rs and
+        // proofs/win-serve-is-trusted-wts-owner.rs.
 
         // SCM service command-line and account parsing.
         assert_eq!(super::service_binary_path(r#""C:\Program Files\Docker\dockerd.exe" --run-service"#), Some(r"C:\Program Files\Docker\dockerd.exe"));
@@ -3911,14 +3880,10 @@ try {
     /// token access never match through WTS filename fallback.
     #[test]
     fn unreadable_user_process_and_denied_token_do_not_match() {
+        // This test's own user is not SYSTEM. The other SIDs and sessions:
+        // proofs/win-serve-is-trusted-wts-owner.rs.
         let me = super::current_user_sid_cached().expect("current user SID");
         assert!(!super::is_trusted_wts_owner(me, 0));
-        assert!(!super::is_trusted_wts_owner(me, 1));
-        assert!(!super::is_trusted_wts_owner(super::ADMINS_SID, 0));
-        assert!(!super::is_trusted_wts_owner("S-1-5-19", 0));
-        assert!(!super::is_trusted_wts_owner("S-1-5-20", 0));
-        assert!(super::is_trusted_wts_owner(super::SYSTEM_SID, 0));
-        assert!(!super::is_trusted_wts_owner(super::SYSTEM_SID, 1));
         assert!(!super::is_wts_system_session0(std::process::id()));
 
         // TokenTrust::Denied for a non-SYSTEM process is treated as untrusted
