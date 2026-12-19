@@ -45,6 +45,9 @@ mod mode_of;
 
 pub use mode_of::Mode;
 use mode_of::mode_of;
+#[path = "roots/same_root_of.rs"]
+mod same_root_of;
+use same_root_of::same_root_of;
 
 /// The mode `var` (an environment lookup) asks for. Every value other than
 /// `webpki` — including an unset variable — keeps the merged roots.
@@ -138,10 +141,7 @@ fn identity(der: &[u8]) -> Option<Identity<'_>> {
 /// as itself only, so the self-signed root it vouches for stays. Certificates
 /// this cannot read are compared whole.
 fn same_root(c: &CertificateDer<'_>, d: &CertificateDer<'_>) -> bool {
-    match (identity(c), identity(d)) {
-        (Some((_, subject, key)), Some((issuer, d_subject, d_key))) if issuer == d_subject => subject == d_subject && key == d_key,
-        _ => c == d,
-    }
+    same_root_of(c, d, identity(c), identity(d))
 }
 
 /// `roots` without any certificate that is one of `distrusted` (see
