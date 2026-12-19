@@ -1475,15 +1475,12 @@ fn parse_load_platform(value: &str) -> Option<Platform> {
 /// `docker load`: an image archive, plain or gzip- or zstd-compressed as Docker
 /// accepts it, stored and its layers prepared before reporting success.
 fn image_load(req: &Request, engine: &Engine, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
-    let platform = match req.query("platform").filter(|value| !value.is_empty()) {
-        Some(value) => match parse_load_platform(value) {
-            Some(platform) => Some(platform),
-            None => {
-                error_with(w, Error::BadRequest(format!("invalid platform: {value}")), "Connection: close\r\n")?;
-                return Ok(Next::Close);
-            }
-        },
-        None => None,
+    let platforms = match platforms_query(req) {
+        Ok(platforms) => platforms,
+        Err(e) => {
+            error_with(w, e, "Connection: close\r\n")?;
+            return Ok(Next::Close);
+        }
     };
     use std::io::Read;
     // Blobs land before the images are recorded: hold the collector off them.
@@ -1493,7 +1490,7 @@ fn image_load(req: &Request, engine: &Engine, w: &mut UnixStream, r: &mut BufRea
     let loaded = (&mut body).take(6).read_to_end(&mut head)
         .map_err(|e| Error::BadRequest(e.to_string()))
         .and_then(|_| upload_reader(head, &mut body))
-        .and_then(|archive| asagiri_image::archive::load_with_platform(&engine.store, archive, platform.as_ref())
+        .and_then(|archive| asagiri_image::archive::load_platforms(&engine.store, archive, &platforms)
             .map_err(|e| Error::BadRequest(e.to_string())));
     match loaded {
         Ok(images) => {
@@ -1564,10 +1561,11 @@ fn drain_rejected_load(w: &UnixStream, r: &mut BufReader<UnixStream>) {
     }
 }
 
-/// The platforms `docker save --platform` asks for: each `platform` value as
+/// The platforms `docker load --platform` and `docker save --platform` ask
+/// for, read the same way for both: each `platform` value as
 /// [`parse_load_platform`] reads it, or a JSON array of them. An empty array
 /// or a value that names no platform is a 400.
-fn save_platforms(req: &Request) -> Result<Vec<Platform>, Error> {
+fn platforms_query(req: &Request) -> Result<Vec<Platform>, Error> {
     let mut out = Vec::new();
     for raw in req.queries("platform").filter(|value| !value.is_empty()) {
         let bad = || Error::BadRequest(format!("invalid platform: {raw}"));
@@ -1591,7 +1589,7 @@ fn save_platforms(req: &Request) -> Result<Vec<Platform>, Error> {
 /// (API 1.48) sends each platform as `docker load` does; only the stored
 /// image of a requested platform is saved.
 fn image_save(req: &Request, engine: &Engine, names: &[String], w: &mut UnixStream) -> io::Result<Next> {
-    let platforms = match save_platforms(req) {
+    let platforms = match platforms_query(req) {
         Ok(platforms) => platforms,
         Err(e) => return reply(w, Err(e), 200),
     };
@@ -10235,6 +10233,42 @@ mod tests {
         let (ans, imgs) = post("oci-bad-plat", "?platform=%2F", &tagged_tar);
         assert!(ans.starts_with("HTTP/1.1 400") && ans.contains("invalid platform"), "{ans}");
         assert!(imgs.is_empty());
+
+        // A JSON array is read as `docker save` reads it; an empty one is a 400.
+        let (ans, imgs) = post("oci-array-arm", "?platform=%5B%22linux%2Farm64%22%5D", &tagged_tar);
+        assert!(ans.starts_with("HTTP/1.1 200") && ans.contains("Loaded image: demo/oci:1"), "{ans}");
+        assert_eq!(imgs[0].platform, "linux/arm64");
+        let (ans, imgs) = post("oci-empty-array", "?platform=%5B%5D", &tagged_tar);
+        assert!(ans.starts_with("HTTP/1.1 400") && ans.contains("invalid platform"), "{ans}");
+        assert!(imgs.is_empty());
+    }
+
+    /// `docker load` and `docker save` read `platform` through one helper:
+    /// one value, repeated values and a JSON array (of strings or Docker's
+    /// platform objects) all name platforms; a bad value or an empty array
+    /// is a 400.
+    #[test]
+    fn load_and_save_read_platforms_the_same_way() {
+        let read = |q: &[(&str, &str)]| platforms_query(&Request::internal("POST", "/images/load", q, Vec::new())).map(|ps| ps.iter().map(|p| p.variant.as_ref().map_or_else(|| p.to_string(), |v| format!("{p}/{v}"))).collect::<Vec<_>>());
+        assert_eq!(read(&[]).ok(), Some(vec![]));
+        assert_eq!(read(&[("platform", "")]).ok(), Some(vec![]));
+        assert_eq!(read(&[("platform", "linux/amd64")]).ok(), Some(vec!["linux/amd64".to_owned()]));
+        assert_eq!(read(&[("platform", "linux/amd64"), ("platform", "linux/arm64/v8")]).ok(), Some(vec!["linux/amd64".to_owned(), "linux/arm64/v8".to_owned()]));
+        assert_eq!(
+            read(&[("platform", r#"["linux/amd64", {"os": "linux", "architecture": "arm", "variant": "v7"}]"#)]).ok(),
+            Some(vec!["linux/amd64".to_owned(), "linux/arm/v7".to_owned()])
+        );
+        assert_eq!(read(&[("platform", r#"{"os": "linux", "architecture": "arm64"}"#)]).ok(), Some(vec!["linux/arm64".to_owned()]));
+        for bad in ["[]", "/", "[\"/\"]", "[not json", r#"{"os": "linux/x", "architecture": "amd64"}"#] {
+            match read(&[("platform", bad)]) {
+                Err(Error::BadRequest(m)) => assert!(m.contains("invalid platform"), "{bad}: {m}"),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+        match read(&[("platform", "linux/amd64"), ("platform", "/")]) {
+            Err(Error::BadRequest(_)) => {}
+            other => panic!("one bad value among good ones: {other:?}"),
+        }
     }
 
     #[test]
