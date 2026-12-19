@@ -36,6 +36,10 @@ use crate::daemon::peer::{Kind, Peer};
 
 /// Output held for one stream before it is dropped.
 const QUEUE_BYTES: usize = 8 << 20;
+/// A queued chunk shorter than this takes the next output into itself, so
+/// a stream holds at most `QUEUE_BYTES / COALESCE_BYTES + 1` chunks however
+/// small the pieces its output arrives in.
+const COALESCE_BYTES: usize = 64 << 10;
 /// After the exit, how long a stream may make no progress (a client that
 /// stopped reading, or never opened its FIFO) before its output is dropped.
 const DRAIN_STALL: Duration = Duration::from_secs(5);
@@ -423,7 +427,10 @@ impl Queue {
             return;
         }
         q.bytes += data.len();
-        q.chunks.push_back(data.to_vec());
+        match q.chunks.back_mut() {
+            Some(last) if last.len() < COALESCE_BYTES => last.extend_from_slice(data),
+            _ => q.chunks.push_back(data.to_vec()),
+        }
         drop(q);
         self.cv.notify_all();
     }
@@ -884,6 +891,22 @@ mod tests {
         q.end();
         q.push(b"late");
         assert_eq!(q.lock().chunks.len(), 1);
+    }
+
+    #[test]
+    fn small_writes_do_not_multiply_queued_chunks() {
+        let q = Queue::default();
+        for _ in 0..100_000 {
+            q.push(b"x");
+        }
+        for _ in 0..1_000 {
+            q.push(b"");
+        }
+        let s = q.lock();
+        assert_eq!(s.bytes, 100_000);
+        assert_eq!(s.chunks.iter().map(Vec::len).sum::<usize>(), s.bytes);
+        assert!(s.chunks.len() <= 1 + s.bytes / COALESCE_BYTES, "{} chunks hold {} bytes", s.chunks.len(), s.bytes);
+        assert!(s.chunks.iter().all(|c| c.iter().all(|&b| b == b'x')));
     }
 
     #[test]
