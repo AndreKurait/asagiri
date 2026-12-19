@@ -670,7 +670,7 @@ fn volume_sizes_with_ttl(engine: &Engine, ttl: Duration) -> Result<Value, Error>
         if snap.fresh_ttl && !any_missing_or_dirty {
             return Ok(json!({"sizes": volume_sizes_map(&volumes, &snap.sizes, &snap.dirty, false)}));
         }
-        let Some(measured) = vm.usage(Duration::from_secs(120)) else {
+        let Some(measured) = vm.usage(Duration::from_secs(120))? else {
             return Ok(json!({"sizes": {}}));
         };
         let du = DiskUsage::parse(&measured);
@@ -683,7 +683,7 @@ fn volume_sizes_with_ttl(engine: &Engine, ttl: Duration) -> Result<Value, Error>
         return Ok(json!({"sizes": volume_sizes_map(&volumes, &snap.sizes, &snap.dirty, false)}));
     }
     if !engine.is_stopped()
-        && let Some(measured) = engine.vm().ok().and_then(|vm| vm.usage(Duration::from_secs(120)))
+        && let Some(measured) = engine.vm().ok().map(|vm| vm.usage(Duration::from_secs(120))).transpose()?.flatten()
     {
         let du = DiskUsage::parse(&measured);
         engine.cache_volume_sizes(Some(snap.generation), du.volumes.clone());
