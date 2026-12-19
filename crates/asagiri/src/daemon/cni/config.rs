@@ -25,6 +25,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+mod plain;
+use plain::plain;
+
 /// The spec versions Asagiri speaks, oldest first.
 pub const VERSIONS: [&str; 5] = ["0.3.0", "0.3.1", "0.4.0", "1.0.0", "1.1.0"];
 
@@ -338,11 +341,6 @@ fn check((mut net, version, versions): (NetConfList, Option<String>, Vec<String>
     Ok(net)
 }
 
-/// `^[A-Za-z0-9][A-Za-z0-9_.-]*$`: a name in a bin dir, never a path.
-fn plain(kind: &str) -> bool {
-    kind.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,16 +391,6 @@ mod tests {
             ("a.conflist", r#"{"name":"n","cniVersion":1,"plugins":[{"type":"bridge"}]}"#),
         ] {
             assert!(parse(Path::new(f), text.as_bytes().to_vec()).is_err(), "{text}");
-        }
-    }
-
-    #[test]
-    fn plugin_types_are_plain_names() {
-        for good in ["bridge", "host-local", "cilium-cni", "calico_ipam", "a.b", "0"] {
-            assert!(plain(good), "{good}");
-        }
-        for bad in ["../x", "x/y", "/bin/sh", ".hidden", "-x", "_x", "a b", "a\0b", ""] {
-            assert!(!plain(bad), "{bad}");
         }
     }
 }
