@@ -12,7 +12,9 @@
     {"name": "old-unclamped-end", "before": "byte_off.saturating_add(byte_len), OFF_T_BLOCK_LIMIT)", "after": "byte_off.saturating_add(byte_len), u64::MAX)"},
     {"name": "start-rounded-down", "before": "(byte_off + APFS_BLOCK_SIZE - 1) &", "after": "(byte_off) &"},
     {"name": "empty-hole", "before": "if end <= start {", "after": "if end < start {"},
-    {"name": "sector-sized-blocks", "before": "APFS_BLOCK_SIZE: u64 = 4096", "after": "APFS_BLOCK_SIZE: u64 = 512"}
+    {"name": "sector-sized-blocks", "before": "APFS_BLOCK_SIZE: u64 = 4096", "after": "APFS_BLOCK_SIZE: u64 = 512"},
+    {"name": "review-length-as-end", "before": "Some((start, end - start))", "after": "Some((start, end))"},
+    {"name": "review-limit-one-block-lower", "before": "OFF_T_BLOCK_LIMIT: u64 = 0x7FFF_FFFF_FFFF_F000", "after": "OFF_T_BLOCK_LIMIT: u64 = 0x7FFF_FFFF_FFFF_E000"}
   ],
   "retired_tests": []
 }

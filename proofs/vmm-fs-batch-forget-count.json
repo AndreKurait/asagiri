@@ -9,7 +9,9 @@
     {"name": "ignore-declared-count", "before": "if declared < held { declared } else { held }", "after": "if false { declared } else { held }"},
     {"name": "no-header-guard", "before": "body_len < BATCH_FORGET_HEADER", "after": "body_len < 1"},
     {"name": "partial-entry", "before": "(body_len - BATCH_FORGET_HEADER) / FORGET_ONE_BYTES", "after": "(body_len - BATCH_FORGET_HEADER + 15) / FORGET_ONE_BYTES"},
-    {"name": "no-header", "before": "BATCH_FORGET_HEADER: usize = 8", "after": "BATCH_FORGET_HEADER: usize = 0"}
+    {"name": "no-header", "before": "BATCH_FORGET_HEADER: usize = 8", "after": "BATCH_FORGET_HEADER: usize = 0"},
+    {"name": "review-header-sized-entries", "before": "(body_len - BATCH_FORGET_HEADER) / FORGET_ONE_BYTES", "after": "(body_len - BATCH_FORGET_HEADER) / BATCH_FORGET_HEADER"},
+    {"name": "review-short-body-one-entry", "before": "return 0;", "after": "return 1;"}
   ],
   "retired_tests": []
 }

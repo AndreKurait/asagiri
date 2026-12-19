@@ -11,7 +11,9 @@
     {"name": "pass-36-through", "before": "other > 0 && other <= 34", "after": "other > 0 && other <= 36"},
     {"name": "drop-eopnotsupp", "before": "MACOS_ENOTSUP | MACOS_EOPNOTSUPP =>", "after": "MACOS_ENOTSUP =>"},
     {"name": "wrong-darwin-eagain", "before": "MACOS_EAGAIN: i32 = 35", "after": "MACOS_EAGAIN: i32 = 36"},
-    {"name": "wrong-linux-enodata", "before": "LINUX_ENODATA: i32 = 61", "after": "LINUX_ENODATA: i32 = 62"}
+    {"name": "wrong-linux-enodata", "before": "LINUX_ENODATA: i32 = 61", "after": "LINUX_ENODATA: i32 = 62"},
+    {"name": "review-pass-unknown-through", "before": "_ => LINUX_EIO,", "after": "_ => e,"},
+    {"name": "review-enoattr-as-eio", "before": "MACOS_ENOATTR => LINUX_ENODATA,", "after": "MACOS_ENOATTR => LINUX_EIO,"}
   ],
   "retired_tests": []
 }

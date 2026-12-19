@@ -8,7 +8,9 @@
     {"name": "old-negative-size", "before": "if end <= i64::MAX as u64", "after": "if true"},
     {"name": "old-saturated-size", "before": "_ => None,", "after": "_ => Some(-1),"},
     {"name": "refuse-largest", "before": "end <= i64::MAX as u64", "after": "end < i64::MAX as u64"},
-    {"name": "drop-length", "before": "Some(end as i64)", "after": "Some(offset as i64)"}
+    {"name": "drop-length", "before": "Some(end as i64)", "after": "Some(offset as i64)"},
+    {"name": "review-half-length", "before": "offset.checked_add(length)", "after": "offset.checked_add(length / 2)"},
+    {"name": "review-refuse-zero-length", "before": "Some(end) if end <= i64::MAX as u64", "after": "Some(end) if end <= i64::MAX as u64 && length > 0"}
   ],
   "retired_tests": []
 }

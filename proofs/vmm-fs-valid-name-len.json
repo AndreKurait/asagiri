@@ -51,6 +51,16 @@
       "name": "stop-before-name-end",
       "before": "        len += 1;",
       "after": "        len += 1;\n        if len == 3 {\n            break;\n        }"
+    },
+    {
+      "name": "review-drop-last-byte",
+      "before": "Ok(len)",
+      "after": "Ok(len - 1)"
+    },
+    {
+      "name": "review-wrong-error-code",
+      "before": "LINUX_EINVAL: i32 = 22",
+      "after": "LINUX_EINVAL: i32 = 21"
     }
   ],
   "retired_tests": []
