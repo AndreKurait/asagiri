@@ -18,7 +18,9 @@ use sha2::{Digest, Sha256};
 
 use super::{inroot, sys};
 
+mod digest_hex_start;
 mod xattr_from_input;
+use digest_hex_start::digest_hex_start;
 pub use xattr_from_input::xattr_from_input;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,11 +103,11 @@ fn upload(connection: &mut fs::File, root: &Path) -> io::Result<()> {
 }
 
 pub fn hex(digest: &str) -> io::Result<&str> {
-    let h = digest.strip_prefix("sha256:").unwrap_or(digest);
-    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad layer digest {digest}")));
+    // `start` is 0 or 7, just past the ASCII `sha256:`: a char boundary.
+    match digest_hex_start(digest) {
+        Some(start) => Ok(&digest[start..]),
+        None => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad layer digest {digest}"))),
     }
-    Ok(h)
 }
 
 pub fn dir(root: &Path, digest: &str) -> io::Result<PathBuf> {
