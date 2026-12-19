@@ -3697,7 +3697,7 @@ section "swarm: services, stacks, secrets (one node)"
 # the checks run only where none is active, and leave it as they found it.
 sw_wait() { for _ in $(seq 60); do [ "$($D service ls --filter name="$1" --format '{{.Replicas}}' 2>/dev/null)" = "$2" ] && return 0; sleep 1; done; return 1; }
 if [ "$($D info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null)" = "active" ]; then
-  for c in swarm-not-manager swarm-init swarm-info swarm-node service-converged service-replicas service-task-labels service-dns service-tasks-dns service-replaced service-scale service-update service-update-env service-rollback service-restart-none service-ingress service-host-port service-host-port-loopback service-logs secret-in-task config-in-task secret-in-use stack-deploy stack-rm swarm-leave-refused swarm-leave swarm-leave-clean; do skip "$c" "a swarm of the person's own is active"; done
+  for c in swarm-not-manager swarm-init swarm-info swarm-node service-converged service-replicas service-task-labels service-dns service-tasks-dns service-replaced service-scale service-update service-update-env service-rollback service-restart-none service-ingress service-ingress-loopback service-ingress-replicas service-ingress-scale service-host-port service-host-port-loopback service-logs secret-in-task config-in-task secret-in-use stack-deploy stack-rm swarm-leave-refused swarm-leave swarm-leave-clean; do skip "$c" "a swarm of the person's own is active"; done
 else
   SWD=$(mktemp -d)
   t swarm-not-manager "This node is not a swarm manager" $D service ls
@@ -3720,9 +3720,14 @@ else
   t service-logs "sw-web.1." $D service logs --tail 1 sw-web
   # --restart-condition none: a task that ends is not started again.
   t service-restart-none "1 Complete" bash -c "$D service create -d --name sw-once --restart-condition none --no-resolve-image alpine true >/dev/null; sleep 8; echo \$($D service ps sw-once -q | wc -l | tr -d ' ') \$($D service ps sw-once --format '{{.CurrentState}}' | cut -d' ' -f1)"
-  # Asagiri opens no listener of its own for a swarm: the ingress mode is refused,
-  # and a host-mode port is bound on loopback only (Swarm's port settings have no address).
-  t service-ingress "mode=host" $D service create -d --name sw-pub --publish 18091:80 --no-resolve-image nginx:alpine
+  # Asagiri opens no listener of its own for a swarm and runs no routing mesh: an
+  # ingress port (the default mode) is published by the one task of a one-replica
+  # service and refused with more replicas; every port is bound on loopback only
+  # (Swarm's port settings have no address).
+  t service-ingress "200" bash -c "$D service create -d --name sw-pub --publish 18091:80 --no-resolve-image nginx:alpine >/dev/null; for i in \$(seq 40); do c=\$(curl -s -o /dev/null -m 2 -w '%{http_code}' http://127.0.0.1:18091); [ \"\$c\" = 200 ] && break; sleep 1; done; echo \$c"
+  t service-ingress-loopback '"HostIp":"127.0.0.1"' bash -c "$D inspect -f '{{json .HostConfig.PortBindings}}' \$($D ps -q --filter label=com.docker.swarm.service.name=sw-pub | head -1)"
+  t service-ingress-replicas "one replica" $D service create -d --name sw-pub2 --replicas 2 --publish 18093:80 --no-resolve-image nginx:alpine
+  t service-ingress-scale "one replica" $D service scale sw-pub=2
   t service-host-port "200" bash -c "$D service create -d --name sw-host --publish published=18092,target=80,mode=host --no-resolve-image nginx:alpine >/dev/null; for i in \$(seq 40); do c=\$(curl -s -o /dev/null -m 2 -w '%{http_code}' http://127.0.0.1:18092); [ \"\$c\" = 200 ] && break; sleep 1; done; echo \$c"
   t service-host-port-loopback '"HostIp":"127.0.0.1"' bash -c "$D inspect -f '{{json .HostConfig.PortBindings}}' \$($D ps -q --filter label=com.docker.swarm.service.name=sw-host | head -1)"
   printf 'hunter2' | $D secret create sw-pw - >/dev/null

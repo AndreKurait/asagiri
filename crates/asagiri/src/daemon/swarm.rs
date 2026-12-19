@@ -175,7 +175,8 @@ struct Service {
     /// pull its image for each task.
     #[serde(default)]
     auth: String,
-    /// `Endpoint.Ports`: the spec's, `mode=host` only ([`assign_ports`]).
+    /// `Endpoint.Ports`: the spec's, each `mode=host` or, on a service with
+    /// one replica, `ingress` ([`assign_ports`]).
     #[serde(default)]
     ports: Vec<Value>,
     /// Who gave the spec, as `caller_key` writes it: tasks are created as
@@ -832,10 +833,13 @@ fn spec_networks(engine: &Engine, spec: &Value) -> Result<Vec<(String, Vec<Strin
 }
 
 /// `Endpoint.Ports`: the spec's, with each one's protocol and mode filled in.
-/// Asagiri opens no listener of its own for a swarm, so Swarm's ingress
-/// routing mesh (the default mode) is refused with a clear error; a
-/// `mode=host` port is published by its task's container on 127.0.0.1 only
-/// ([`create_body`]), as `docker run -p 127.0.0.1:PORT:PORT` would.
+/// Asagiri opens no listener of its own for a swarm and runs no routing
+/// mesh. A port in the ingress mode (the default) is taken only on a
+/// service with one replica, whose one task then publishes it as a
+/// `mode=host` port is published; with more replicas it is refused with a
+/// clear error, at create, update and scale alike. Every port is published
+/// by its task's container on 127.0.0.1 only ([`create_body`]), as
+/// `docker run -p 127.0.0.1:PORT:PORT` would.
 fn assign_ports(spec: &Value) -> Result<Vec<Value>, Fail> {
     let mut out = Vec::new();
     for p in spec["EndpointSpec"]["Ports"].as_array().into_iter().flatten() {
@@ -843,9 +847,9 @@ fn assign_ports(spec: &Value) -> Result<Vec<Value>, Fail> {
         let proto = p["Protocol"].as_str().unwrap_or("tcp").to_owned();
         p["Protocol"] = json!(proto);
         let mode = p["PublishMode"].as_str().unwrap_or("ingress").to_owned();
-        if mode != "host" {
+        if mode != "host" && replicas(spec) > 1 {
             return Err(bad(format!(
-                "Asagiri does not run Swarm's ingress routing mesh: publish port {} with mode=host (--publish published=PORT,target=PORT,mode=host), which is bound on 127.0.0.1",
+                "Asagiri does not run Swarm's ingress routing mesh, so an ingress port needs one replica: run the service with --replicas 1 or publish port {} with mode=host (--publish published=PORT,target=PORT,mode=host); either is bound on 127.0.0.1",
                 p["TargetPort"]
             )));
         }
@@ -2067,7 +2071,9 @@ fn create_body(engine: &Engine, cluster: &Cluster, svc: &Service, task: &Task, i
     mounts.extend(secret_mounts(engine, svc, task)?);
     let mut port_bindings = serde_json::Map::new();
     let mut exposed = serde_json::Map::new();
-    for p in svc.ports.iter().filter(|p| p["PublishMode"] == "host") {
+    // An ingress port is only ever on a service with one replica
+    // ([`assign_ports`]), so its one task publishes it like a host port.
+    for p in svc.ports.iter().filter(|p| p["PublishMode"] == "host" || p["PublishMode"] == "ingress") {
         let key = format!("{}/{}", p["TargetPort"].as_u64().unwrap_or(0), p["Protocol"].as_str().unwrap_or("tcp"));
         let host = p["PublishedPort"].as_u64().map(|n| n.to_string()).unwrap_or_default();
         if let Some(a) = port_bindings.entry(key.clone()).or_insert_with(|| json!([])).as_array_mut() {
@@ -2347,21 +2353,92 @@ mod tests {
     }
 
     /// Asagiri opens no listener for a swarm: a port in the ingress mode
-    /// (the default) is refused with a clear error, with or without a
-    /// published port, and a `mode=host` one is taken as given.
+    /// (the default) on a service with more than one replica is refused
+    /// with a clear error, with or without a published port, and a
+    /// `mode=host` one is taken as given.
     #[test]
     fn ingress_ports_are_refused_and_host_ports_kept() {
-        for spec in [json!({"EndpointSpec": {"Ports": [{"TargetPort": 80}]}}), json!({"EndpointSpec": {"Ports": [{"TargetPort": 81, "PublishedPort": 30000, "PublishMode": "ingress"}]}})] {
+        for spec in [
+            json!({"Mode": {"Replicated": {"Replicas": 2}}, "EndpointSpec": {"Ports": [{"TargetPort": 80}]}}),
+            json!({"Mode": {"Replicated": {"Replicas": 3}}, "EndpointSpec": {"Ports": [{"TargetPort": 81, "PublishedPort": 30000, "PublishMode": "ingress"}]}}),
+        ] {
             match assign_ports(&spec) {
-                Err(Fail::Api(Error::BadRequest(m))) => assert!(m.contains("mode=host"), "{m}"),
+                Err(Fail::Api(Error::BadRequest(m))) => assert!(m.contains("one replica") && m.contains("mode=host"), "{m}"),
                 _ => panic!("{spec}: not refused as a bad request"),
             }
         }
-        let host = json!({"EndpointSpec": {"Ports": [{"TargetPort": 3000, "PublishedPort": 3000, "PublishMode": "host"}]}});
+        let host = json!({"Mode": {"Replicated": {"Replicas": 2}}, "EndpointSpec": {"Ports": [{"TargetPort": 3000, "PublishedPort": 3000, "PublishMode": "host"}]}});
         let ports = assign_ports(&host).ok().expect("host");
         assert_eq!(ports[0]["PublishMode"], "host");
         assert_eq!(ports[0]["Protocol"], "tcp");
         assert!(assign_ports(&json!({})).ok().expect("no ports").is_empty());
+    }
+
+    /// The `HostIp` of every binding a task's container is created with.
+    fn binding_ips(body: &Value) -> Vec<String> {
+        body["HostConfig"]["PortBindings"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .flat_map(|v| v.as_array().cloned().unwrap_or_default())
+            .map(|b| b["HostIp"].as_str().unwrap_or("?").to_owned())
+            .collect()
+    }
+
+    /// A one-replica service's ingress port (the default mode) is taken and
+    /// its task publishes it on 127.0.0.1 only; so does a global service's,
+    /// which has one task on the one node.
+    #[test]
+    fn a_one_replica_ingress_port_is_published_on_loopback() {
+        for mode in [json!({"Replicated": {"Replicas": 1}}), json!({"Global": {}}), Value::Null] {
+            let spec = json!({"Name": "web", "Mode": mode, "TaskTemplate": {"ContainerSpec": {"Image": "nginx"}}, "EndpointSpec": {"Ports": [{"TargetPort": 80, "PublishedPort": 8080}]}});
+            let ports = assign_ports(&spec).ok().expect("one replica");
+            assert_eq!(ports[0]["PublishMode"], "ingress");
+            let root = std::env::temp_dir().join(format!("asagiri-swarm-ingress-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let engine = super::super::engine::boot_without_vm(&root);
+            let mut svc = service(spec);
+            svc.ports = ports;
+            let task = Task { id: "t1".into(), service: svc.id.clone(), spec: svc.spec["TaskTemplate"].clone(), ..Task::default() };
+            let body = create_body(&engine, &cluster(), &svc, &task, "nginx").expect("body");
+            assert_eq!(body["HostConfig"]["PortBindings"]["80/tcp"], json!([{"HostIp": "127.0.0.1", "HostPort": "8080"}]));
+            assert!(body["ExposedPorts"]["80/tcp"].is_object());
+            drop(engine);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Scaling a service with an ingress port past one replica is refused,
+    /// as `docker service scale` sends it: an update with the new count.
+    #[test]
+    fn scaling_an_ingress_service_up_is_refused() {
+        let one = json!({"Name": "web", "Mode": {"Replicated": {"Replicas": 1}}, "EndpointSpec": {"Ports": [{"TargetPort": 80, "PublishedPort": 8080}]}});
+        assert!(assign_ports(&one).is_ok());
+        let mut two = one.clone();
+        two["Mode"]["Replicated"]["Replicas"] = json!(2);
+        match assign_ports(&two) {
+            Err(Fail::Api(Error::BadRequest(m))) => assert!(m.contains("one replica"), "{m}"),
+            _ => panic!("scale to 2 not refused"),
+        }
+    }
+
+    /// A `mode=host` port, on any number of replicas, is still published on
+    /// 127.0.0.1 only, never on an address the spec does not have.
+    #[test]
+    fn a_host_mode_port_stays_on_loopback() {
+        let spec = json!({"Name": "web", "Mode": {"Replicated": {"Replicas": 2}}, "TaskTemplate": {"ContainerSpec": {"Image": "nginx"}}, "EndpointSpec": {"Ports": [{"TargetPort": 80, "PublishedPort": 8081, "PublishMode": "host"}, {"TargetPort": 53, "Protocol": "udp", "PublishMode": "host"}]}});
+        let root = std::env::temp_dir().join(format!("asagiri-swarm-host-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::super::engine::boot_without_vm(&root);
+        let mut svc = service(spec);
+        svc.ports = assign_ports(&svc.spec).ok().expect("host");
+        let task = Task { id: "t1".into(), service: svc.id.clone(), spec: svc.spec["TaskTemplate"].clone(), ..Task::default() };
+        let body = create_body(&engine, &cluster(), &svc, &task, "nginx").expect("body");
+        assert_eq!(binding_ips(&body), ["127.0.0.1", "127.0.0.1"]);
+        assert_eq!(body["HostConfig"]["PortBindings"]["80/tcp"][0]["HostPort"], "8081");
+        assert_eq!(body["HostConfig"]["PortBindings"]["53/udp"][0]["HostPort"], "");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Docker's defaults are filled in, ForceUpdate above all: clients

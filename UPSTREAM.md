@@ -123,7 +123,7 @@ No test run of these ports is recorded here.
 | Kiri-1005 | PAX bounds, an IPC sysctl allowlist, hub repository name checks, a pinned kernel tarball hash (not compared with kernel.org) |
 | Kiri-1028 | IRQ and RPS placement; its kernel config lines are not applied |
 | Kiri-1308 | the e2e cross-memory-attach check only; `CONFIG_CROSS_MEMORY_ATTACH` is not applied, so the check fails until it is |
-| Kiri-731 | single-node Swarm: host-mode ports published on 127.0.0.1, ingress-mode ports refused, no routing mesh |
+| Kiri-731 | single-node Swarm: host-mode ports, and ingress-mode ports on a one-replica service, published on 127.0.0.1; ingress-mode ports with more than one replica refused; no routing mesh |
 | Kiri-920 | `/metrics`, prune with `keep=N`, checkpoints; sealed secrets left out |
 | Kiri-1337 | `docker save --platform` and API 1.48; `load` unchanged |
 | Kiri-1310 | standalone Compose |

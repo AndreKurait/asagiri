@@ -168,10 +168,13 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   (parallelism, delay, stop-first or start-first, monitor, failure action)
   and rollbacks. A service's name resolves on its networks to its tasks
   (`tasks.<name>` too). `--publish` works in host mode
-  (`--publish published=PORT,target=PORT,mode=host`) and is bound on
-  127.0.0.1 only, since Swarm's port settings have no address; the ingress
-  mode (the default) is refused with an error, as Asagiri opens no listener
-  of its own for a swarm. Secrets are mounted at
+  (`--publish published=PORT,target=PORT,mode=host`), and in the ingress
+  mode (the default) on a service with one replica, whose one task
+  publishes the port; either is bound on 127.0.0.1 only, since Swarm's port
+  settings have no address. Asagiri opens no listener of its own for a
+  swarm and runs no routing mesh, so an ingress port on a service with more
+  than one replica is refused with an error at create, update and scale.
+  Secrets are mounted at
   `/run/secrets/<name>`, configs where their target says. Self-hosted
   platforms that run on Swarm, such as Dokploy, install and deploy on it.
   Not here: joining another node, autolock, job services, and a virtual IP
