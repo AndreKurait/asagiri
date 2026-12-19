@@ -1330,7 +1330,11 @@ fn set_layer_xattrs<'a>(dir: &std::path::Path, lines: impl Iterator<Item = &'a s
         let (Some(rel), Some(name), Some(hex)) = (f.next(), f.next(), f.next()) else {
             return Err("bad xattr line".into());
         };
-        let value: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+        // Two hex digits per byte; from_str_radix alone would also take "+1".
+        let value: Option<Vec<u8>> = (0..hex.len())
+            .step_by(2)
+            .map(|i| hex.get(i..i + 2).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .collect();
         let (Some(value), Ok(cname)) = (value, std::ffi::CString::new(name)) else {
             return Err("bad xattr line".into());
         };
@@ -2121,6 +2125,20 @@ mod tests {
         assert_eq!(get("dir", c"trusted.overlay.redirect"), None);
         assert_eq!(get("f", c"trusted.overlay.metacopy"), None);
         assert_eq!(get("f", c"user.kept"), Some(b"1".to_vec()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// An xattr value is two hex digits per byte, nothing else: a sign that
+    /// `u8::from_str_radix` would take ("+1" as 0x01) is a bad line.
+    #[test]
+    fn layer_xattr_values_are_only_hex_digits() {
+        let d = std::env::temp_dir().join(format!("asagiri-copy-xattr-hex-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("f"), "").unwrap();
+        for line in ["f\tuser.x\t+1", "f\tuser.x\t+f", "f\tuser.x\t31+1", "f\tuser.x\t-1", "f\tuser.x\t3"] {
+            assert_eq!(set_layer_xattrs(&d, std::iter::once(line)), Err("bad xattr line".to_string()), "{line}");
+        }
         let _ = fs::remove_dir_all(&d);
     }
 
