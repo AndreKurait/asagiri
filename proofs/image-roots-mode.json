@@ -10,8 +10,8 @@
   "mutants": [
     {
       "name": "swap-modes",
-      "before": "=> Mode::BundledOnly",
-      "after": "=> Mode::Merged"
+      "before": "                Mode::BundledOnly",
+      "after": "                Mode::Merged"
     },
     {
       "name": "other-value",
@@ -19,9 +19,14 @@
       "after": "v == \"webpkI\""
     },
     {
+      "name": "other-values-bundled",
+      "before": "            } else {\n                Mode::Merged",
+      "after": "            } else {\n                Mode::BundledOnly"
+    },
+    {
       "name": "unset-is-bundled",
-      "before": "_ => Mode::Merged",
-      "after": "None => Mode::BundledOnly,\n        _ => Mode::Merged"
+      "before": "None => Mode::Merged",
+      "after": "None => Mode::BundledOnly"
     }
   ],
   "retired_tests": [

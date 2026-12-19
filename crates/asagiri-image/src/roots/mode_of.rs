@@ -15,7 +15,13 @@ pub enum Mode {
 /// value other than exactly `webpki` keeps the merged roots.
 pub(super) fn mode_of(value: Option<&str>) -> Mode {
     match value {
-        Some(v) if v == "webpki" => Mode::BundledOnly,
-        _ => Mode::Merged,
+        Some(v) => {
+            if v == "webpki" {
+                Mode::BundledOnly
+            } else {
+                Mode::Merged
+            }
+        }
+        None => Mode::Merged,
     }
 }
