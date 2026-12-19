@@ -1,0 +1,4 @@
+        proof {
+            lemma_drop_one_more(original as nat, (width - 1 - i) as nat);
+        }
+        val /= 10;

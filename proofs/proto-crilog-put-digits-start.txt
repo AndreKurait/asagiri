@@ -1,0 +1,2 @@
+    let ghost original = val;
+    let mut i = width;

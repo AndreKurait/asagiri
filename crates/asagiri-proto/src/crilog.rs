@@ -8,7 +8,9 @@
 use crate::Stream;
 
 mod civil_from_days;
+mod put_digits;
 use civil_from_days::civil_from_days;
+use put_digits::put_digits;
 
 /// Maximum payload bytes per CRI log line before splitting (`P` then `F`).
 pub const MAX_LINE: usize = 16 * 1024;
@@ -47,16 +49,6 @@ pub fn format_rfc3339_utc(secs: i64, nsec: u32, buf: &mut [u8; RFC3339_UTC_LEN])
     put_digits(buf, 20, ns, 9);
     buf[29] = b'Z';
     buf
-}
-
-#[inline]
-fn put_digits(buf: &mut [u8], pos: usize, mut val: u32, width: usize) {
-    let mut i = width;
-    while i > 0 {
-        i -= 1;
-        buf[pos + i] = b'0' + (val % 10) as u8;
-        val /= 10;
-    }
 }
 
 /// Fixed-capacity partial-line buffer for one container stream (stdout or
