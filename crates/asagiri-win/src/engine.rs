@@ -44,8 +44,10 @@ mod weblogin;
 mod storage_prune_seq;
 // Pure decisions proved for every input with Verus (proofs/win-engine-*).
 mod roots_need_sending;
+mod unanswered_state;
 
 use roots_need_sending::roots_need_sending;
+use unanswered_state::unanswered_state;
 
 /// How often the VM panel's figures refresh. The lists refresh on events.
 const TICK: Duration = Duration::from_secs(2);
@@ -1141,11 +1143,7 @@ fn no_answer(e: &io::Error) {
 /// passed: a loaded engine, or one the bridge is starting), nothing, so
 /// the last state stays, or "booting" if none was shown yet.
 fn unanswered(kind: io::ErrorKind, shown: bool) -> Option<&'static str> {
-    match kind {
-        io::ErrorKind::TimedOut if shown => None,
-        io::ErrorKind::TimedOut => Some("booting"),
-        _ => Some("stopped"),
-    }
+    unanswered_state(kind == io::ErrorKind::TimedOut, shown)
 }
 
 /// The brand logo for an image name like `bitnami/redis:7`: first by the
