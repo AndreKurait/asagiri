@@ -2426,12 +2426,14 @@ fn entry_bytes(path: &Path) -> u64 {
 /// `scan-<pid>-<hex>`), and that process is gone. A name that carries no id
 /// is gone enough when a day old.
 fn leftover(name: &str, path: &Path) -> bool {
-    let pid = name.split(['.', '-']).find_map(|p| p.parse::<u32>().ok().filter(|n| *n > 1 && p.len() < 11));
+    let pid = name.split(['.', '-']).filter(|p| p.len() < 11).find_map(|p| p.parse::<u32>().ok());
     let old = || fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86_400);
     match pid {
         Some(p) if p == std::process::id() => false,
-        Some(p) => !crate::proc::alive(p),
-        None => old(),
+        // 0 or 1 that is not this process is no writer to ask (1 is init,
+        // always alive): its age decides, never the counter after it.
+        Some(p) if p > 1 => !crate::proc::alive(p),
+        _ => old(),
     }
 }
 
@@ -3874,6 +3876,21 @@ mod integ_tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(leftover(&name, &q), "once the writer is gone it is");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_writer_id_of_0_or_1_is_judged_by_age_not_by_the_counter() {
+        let (root, _store) = fresh("initleft");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        // The counter after the id is a process that is gone.
+        for name in [format!("{}.1.{}", "a".repeat(64), child.id()), format!("ingest.0.{}", child.id())] {
+            let q = root.join("tmp").join(&name);
+            fs::write(&q, b"half").unwrap();
+            assert!(!leftover(&name, &q), "{name}: a fresh file is kept");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
