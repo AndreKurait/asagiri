@@ -2281,6 +2281,9 @@ struct Ranges {
 impl Read for Ranges {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         use std::os::unix::fs::FileExt as _;
+        if buf.is_empty() {
+            return Ok(0);
+        }
         while let Some(&(a, b)) = self.ranges.front() {
             if a >= b {
                 self.ranges.pop_front();
@@ -3346,5 +3349,14 @@ mod tests {
         assert!(matches!(parsed.mounts[0].kind, MountKind::SshAgent { uid: 1000, gid: 0, mode: 0o600, .. }), "{:?}", parsed.mounts);
         let wrapped = parse_step_request(&step(4294967296), Vec::new(), Cancel::default());
         assert!(matches!(wrapped, Err(Error::Refused(_))), "{wrapped:?}");
+    }
+
+    #[test]
+    fn an_empty_read_of_a_pending_range_is_not_an_error() {
+        let file = File::open("/dev/null").unwrap();
+        let mut r = Ranges { file, ranges: VecDeque::from([(0, 4)]), end: layertar::END.len(), sent: 0 };
+        assert_eq!(r.read(&mut []).unwrap(), 0);
+        assert_eq!(r.ranges.front(), Some(&(0, 4)));
+        assert_eq!(r.sent, 0);
     }
 }
