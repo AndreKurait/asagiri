@@ -593,7 +593,8 @@ fn safe_plugin_url_host(url: &str) -> Option<String> {
         Some(_) => return None,
         None => auth,
     };
-    if host.is_empty() || host.starts_with('[') {
+    // No address in brackets and no ':' left in the host ("a:b:443"), as `url_host` refuses.
+    if host.is_empty() || host.starts_with('[') || host.contains(':') {
         return None;
     }
     Some(host.to_ascii_lowercase())
@@ -3425,6 +3426,12 @@ mod plugin_open_tests {
         no_share["places"]["share"] = json!([]);
         assert!(!may(&no_share, "cf", "https://web-80.example.com/"));
         assert!(may(&no_share, "cf", "https://api.cloudflare.com/x"));
+    }
+
+    #[test]
+    fn a_host_with_a_colon_left_after_the_port_is_refused() {
+        assert_eq!(safe_plugin_url_host("https://a:b:443/x"), None);
+        assert_eq!(safe_plugin_url_host("https://web-80.example.com:443/x").as_deref(), Some("web-80.example.com"));
     }
 
     #[test]
