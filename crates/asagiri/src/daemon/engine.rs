@@ -3018,7 +3018,7 @@ impl Engine {
     #[cfg(target_os = "macos")]
     pub fn mac_bind_sources(&self) -> std::collections::BTreeMap<String, u64> {
         let mut roots = std::collections::BTreeMap::<String, u64>::new();
-        for c in self.lock().containers.values().filter(|c| c.status == Status::Running) {
+        for c in self.lock().containers.values().filter(|c| watches_host_binds(c)) {
             for mount in &c.spec.mounts {
                 if let Some(path) = mount.split('\t').next().and_then(|p| p.strip_prefix("/mnt/mac")).filter(|p| p.starts_with('/')) {
                     roots.entry(path.to_owned()).and_modify(|id| *id = (*id).min(c.bind_start_event)).or_insert(c.bind_start_event);
@@ -11969,7 +11969,7 @@ mod exit_forwards_tests {
         }
 
         #[cfg(target_os = "macos")]
-        assert_eq!(engine.mac_bind_sources(), vec!["/Users/alice/app".to_owned()]);
+        assert_eq!(engine.mac_bind_sources().into_keys().collect::<Vec<_>>(), vec!["/Users/alice/app".to_owned()]);
         assert_eq!(engine.wsl_bind_sources("/mnt/"), vec!["/mnt/c/Users/alice/app".to_owned()]);
 
         // When only `asagiri-k8s` runs, no host bind watcher roots remain at all.
