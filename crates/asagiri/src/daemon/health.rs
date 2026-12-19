@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod effective_settings;
+mod next_wait_ns;
 
 use effective_settings::effective_settings;
+use next_wait_ns::next_wait_ns;
 
 /// Docker's defaults for a field left at 0.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_nanos(effective_settings::DEFAULT_INTERVAL_NS);
@@ -203,12 +205,8 @@ impl Health {
     /// (floored at 1 ms so clock skew never spins), and the interval
     /// otherwise.
     pub fn next_wait(&self, since_start: Duration, check: &Healthcheck) -> Duration {
-        const MIN_REMAINING: Duration = Duration::from_millis(1);
-        if let Some(remaining) = check.start_period().checked_sub(since_start).filter(|r| !r.is_zero() && self.status == STARTING) {
-            check.start_interval().min(remaining.max(MIN_REMAINING))
-        } else {
-            check.interval()
-        }
+        let (interval, _, start_period, start_interval, _) = check.settings();
+        Duration::from_nanos(next_wait_ns(self.status == STARTING, since_start.as_nanos(), start_period, start_interval, interval))
     }
 
     /// What `docker ps` puts in brackets after "Up …".
@@ -340,14 +338,6 @@ mod tests {
         assert_eq!(h.log.len(), LOG_ENTRIES);
         assert_eq!(h.ps_word(), "unhealthy");
         assert_eq!(Health::default().ps_word(), "health: starting");
-    }
-
-    #[test]
-    fn next_wait_switches_to_the_normal_interval_at_the_end_of_startup_grace() {
-        let check = Healthcheck { start_period: 10_000_000_000, start_interval: 1_000_000_000, ..Default::default() };
-        let h = Health::default();
-        assert_eq!(h.next_wait(Duration::from_secs(3), &check), Duration::from_secs(1));
-        assert_eq!(h.next_wait(Duration::from_secs(10), &check), DEFAULT_INTERVAL);
     }
 
     #[test]
