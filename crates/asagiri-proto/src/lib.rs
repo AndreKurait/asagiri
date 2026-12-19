@@ -2587,9 +2587,10 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
             id: r.str()?,
             udp: r.u32()? != 0,
             host_ip: r.u32()?.to_be_bytes(),
-            host_port: r.u32()? as u16,
+            // Ports travel as u32; one above u16::MAX is refused, never truncated.
+            host_port: u16::try_from(r.u32()?).map_err(|_| DecodeError::Truncated)?,
             to_ip: r.u32()?.to_be_bytes(),
-            to_port: r.u32()? as u16,
+            to_port: u16::try_from(r.u32()?).map_err(|_| DecodeError::Truncated)?,
         }),
         kind::UNPUBLISH => Msg::Unpublish { id: r.str()? },
         other => return Err(DecodeError::UnknownKind(other)),
@@ -3483,6 +3484,27 @@ mod tests {
         // Resume round-trips with call_id.
         encode_keeper_msg(101, Msg::Resume, &mut wire);
         assert_eq!(decode_keeper_frame(&wire, &mut scratch).unwrap(), (101, Msg::Resume));
+    }
+
+    #[test]
+    fn publish_with_a_port_above_u16_is_refused() {
+        let publish = |host_port: u32, to_port: u32| {
+            let mut buf = Vec::new();
+            frame(&mut buf, kind::PUBLISH, |o| {
+                put_str(o, "c1");
+                put_u32(o, 0);
+                put_u32(o, 0);
+                put_u32(o, host_port);
+                put_u32(o, u32::from_be_bytes([172, 17, 0, 2]));
+                put_u32(o, to_port);
+            });
+            decode(&buf)
+        };
+        let Ok(Msg::Publish(p)) = publish(65535, 65535) else { panic!("u16::MAX ports must decode") };
+        assert_eq!((p.host_port, p.to_port), (65535, 65535));
+        for (host_port, to_port) in [(65536, 80), (8080, 65536), (0x1_0050, 80), (8080, u32::MAX)] {
+            assert_eq!(publish(host_port, to_port), Err(DecodeError::Truncated), "{host_port} -> {to_port}");
+        }
     }
 
     #[test]
