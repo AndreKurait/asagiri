@@ -1,0 +1,6 @@
+    proof {
+        assert forall|i: int| 0 <= i < 8 implies #[trigger] endpoint@[i] == npipe_prefix()[i] by {
+            assert(0 <= i < 8);
+        }
+    }
+    index = 0;

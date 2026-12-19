@@ -16,6 +16,10 @@ use crate::flavor::{CONTEXT, Name};
 
 #[path = "singleflight.rs"]
 pub(crate) mod singleflight;
+// Pathed: asagiri-win mounts this file by path too.
+#[path = "builds/same_endpoint_bytes.rs"]
+mod same_endpoint_bytes;
+use same_endpoint_bytes::same_endpoint_bytes;
 
 /// Asagiri's BuildKit builder, a docker-container one on Asagiri's context.
 pub const BUILDER: Name = Name("asagiri-build", "asagiri-dev-build");
@@ -321,9 +325,10 @@ fn builders() -> io::Result<Vec<String>> {
     Ok(history_builders(&out, &have, existing, builtin, CONTEXT.get(), BUILDER.get(), &asagiri_host()?))
 }
 
-// Buildx preserves the spelling used when registering a Windows pipe.
+// Buildx preserves the spelling used when registering a Windows pipe
+// (proofs/asagiri-builds-same-endpoint.rs).
 fn same_endpoint(node: &str, endpoint: &str) -> bool {
-    node == endpoint || (endpoint.starts_with("npipe://") && node.replace('\\', "/").eq_ignore_ascii_case(endpoint))
+    same_endpoint_bytes(node.as_bytes(), endpoint.as_bytes())
 }
 
 /// A builder node on Asagiri's engine: on its context, on its socket or pipe,
@@ -1154,14 +1159,6 @@ mod tests {
         assert_eq!(restored["credsStore"], "fixture");
         assert_eq!(restored["aliases"]["other"], "keep");
         assert_eq!(restored["aliases"]["builder"], "buildx");
-    }
-
-    #[test]
-    fn pipe_endpoint_spelling_preserves_engine_identity() {
-        let local = "npipe:////./pipe/asagiri";
-        assert!(same_endpoint(r"NPIPE://\\.\PIPE\Asagiri", local));
-        assert!(!same_endpoint(r"npipe://\\.\pipe\docker_engine", local));
-        assert!(!same_endpoint("unix:///other.sock", "unix:///Other.sock"));
     }
 
     #[test]
