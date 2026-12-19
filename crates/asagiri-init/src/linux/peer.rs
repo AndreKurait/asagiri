@@ -295,7 +295,7 @@ fn pidfd_pid(pidfd: RawFd) -> Option<u32> {
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Pid:") {
             let pid = rest.trim().parse::<i64>().ok()?;
-            return (pid > 0).then_some(pid as u32);
+            return u32::try_from(pid).ok().filter(|&pid| pid > 0);
         }
     }
     None
