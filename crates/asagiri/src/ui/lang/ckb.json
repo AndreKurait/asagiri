@@ -1321,7 +1321,6 @@
   "What to import": "چی هاوردە بکرێت",
   "What's new": "چی نوێیە",
   "What's new in Asagiri {version}": "چی نوێیە لە Asagiri {version}",
-  "What's new in {version}": "چی نوێیە لە {version}",
   "When part of Asagiri crashes, the stack trace and the last 200 log lines before it go to Asagiri Cloud, with Asagiri's and the system's versions, the computer's model and a random ID for this install. Never your Asagiri Cloud account, and nothing from inside your containers. Your home folder, image and container names, tokens and passwords are taken out.": "کاتێک بەشێک لە Asagiri تێکدەشکێت، stack trace و دوایین 200 دێڕی لۆگی پێش ئەو دەنێردرێن بۆ Asagiri Cloud، لەگەڵ وەشانەکانی Asagiri و سیستەم، مۆدێلی کۆمپیوتەر و ID یەکی هەڕەمەکی بۆ ئەم دامەزراندنە. هەرگیز هەژماری Asagiri Cloud ەکەت نا، و هیچ شتێک لەناو کۆنتەینەرەکانتەوە نا. بوخچەی ماڵەوە، ناوی ئیمەیج و کۆنتەینەرەکان، تۆکن و وشە نهێنییەکانت لادەبرێن.",
   "When the pod restarts, it gets a new name and the link ends.": "کاتێک pod ەکە دەستپێدەکاتەوە، ناوێکی نوێ وەردەگرێت و بەستەرەکە کۆتایی دێت.",
   "Where should your containers run?": "دەتەوێت کۆنتەینەرەکانت لە کوێ کاربکەن؟",

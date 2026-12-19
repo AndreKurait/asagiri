@@ -1321,7 +1321,6 @@
   "What to import": "インポートするもの",
   "What's new": "新機能",
   "What's new in Asagiri {version}": "Asagiri {version} の新機能",
-  "What's new in {version}": "{version} の新機能",
   "When part of Asagiri crashes, the stack trace and the last 200 log lines before it go to Asagiri Cloud, with Asagiri's and the system's versions, the computer's model and a random ID for this install. Never your Asagiri Cloud account, and nothing from inside your containers. Your home folder, image and container names, tokens and passwords are taken out.": "Asagiri の一部がクラッシュすると、スタックトレースと直前のログ 200 行が、Asagiri とシステムのバージョン、コンピュータのモデル、このインストールのランダムな ID とともに Asagiri Cloud に送信されます。Asagiri Cloud アカウントやコンテナ内のものは送信されません。ホームフォルダ、イメージ名とコンテナ名、トークン、パスワードは除去されます。",
   "When the pod restarts, it gets a new name and the link ends.": "Pod が再起動すると新しい名前になり、リンクは終了します。",
   "Where should your containers run?": "コンテナをどこで実行しますか？",

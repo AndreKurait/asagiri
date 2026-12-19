@@ -1321,7 +1321,6 @@
   "What to import": "สิ่งที่จะนำเข้า",
   "What's new": "มีอะไรใหม่",
   "What's new in Asagiri {version}": "มีอะไรใหม่ใน Asagiri {version}",
-  "What's new in {version}": "มีอะไรใหม่ใน {version}",
   "When part of Asagiri crashes, the stack trace and the last 200 log lines before it go to Asagiri Cloud, with Asagiri's and the system's versions, the computer's model and a random ID for this install. Never your Asagiri Cloud account, and nothing from inside your containers. Your home folder, image and container names, tokens and passwords are taken out.": "เมื่อส่วนใดของ Asagiri ขัดข้อง stack trace และบันทึก 200 บรรทัดสุดท้ายก่อนหน้านั้นจะถูกส่งไปยัง Asagiri Cloud พร้อมเวอร์ชันของ Asagiri และระบบ รุ่นคอมพิวเตอร์ และ ID สุ่มของการติดตั้งนี้ ไม่รวมบัญชี Asagiri Cloud ของคุณ และไม่มีอะไรจากภายในคอนเทนเนอร์ โฟลเดอร์หลัก ชื่ออิมเมจและคอนเทนเนอร์ โทเค็น และรหัสผ่านของคุณจะถูกนำออก",
   "When the pod restarts, it gets a new name and the link ends.": "เมื่อพ็อดรีสตาร์ท จะได้ชื่อใหม่และลิงก์จะสิ้นสุด",
   "Where should your containers run?": "คอนเทนเนอร์ของคุณควรรันที่ไหน",

@@ -1321,7 +1321,6 @@
   "What to import": "Ce să imporți",
   "What's new": "Noutăți",
   "What's new in Asagiri {version}": "Noutăți în Asagiri {version}",
-  "What's new in {version}": "Noutăți în {version}",
   "When part of Asagiri crashes, the stack trace and the last 200 log lines before it go to Asagiri Cloud, with Asagiri's and the system's versions, the computer's model and a random ID for this install. Never your Asagiri Cloud account, and nothing from inside your containers. Your home folder, image and container names, tokens and passwords are taken out.": "Când o parte din Asagiri se blochează, stack trace-ul și ultimele 200 de linii de jurnal dinaintea blocării ajung în Asagiri Cloud, împreună cu versiunile Asagiri și ale sistemului, modelul computerului și un ID aleatoriu pentru această instalare. Niciodată contul tău Asagiri Cloud și nimic din interiorul containerelor. Dosarul personal, numele imaginilor și ale containerelor, tokenurile și parolele sunt eliminate.",
   "When the pod restarts, it gets a new name and the link ends.": "Când pod-ul repornește, primește un nume nou și linkul se încheie.",
   "Where should your containers run?": "Unde să ruleze containerele?",

@@ -1321,7 +1321,6 @@
   "What to import": "Що імпортувати",
   "What's new": "Що нового",
   "What's new in Asagiri {version}": "Що нового в Asagiri {version}",
-  "What's new in {version}": "Що нового у {version}",
   "When part of Asagiri crashes, the stack trace and the last 200 log lines before it go to Asagiri Cloud, with Asagiri's and the system's versions, the computer's model and a random ID for this install. Never your Asagiri Cloud account, and nothing from inside your containers. Your home folder, image and container names, tokens and passwords are taken out.": "Коли в якійсь частині Asagiri стається збій, трасування стека й останні 200 рядків журналу перед ним надсилаються в Asagiri Cloud разом із версіями Asagiri та системи, моделлю комп’ютера й випадковим ID цього встановлення. Ваш обліковий запис Asagiri Cloud і вміст контейнерів не надсилаються ніколи. Шлях до домашньої теки, імена образів і контейнерів, токени й паролі вилучаються.",
   "When the pod restarts, it gets a new name and the link ends.": "Під час перезапуску под отримує нове ім’я, і посилання перестає працювати.",
   "Where should your containers run?": "Де запускати контейнери?",

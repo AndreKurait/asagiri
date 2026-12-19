@@ -1321,7 +1321,6 @@
   "What to import": "چه چیزی وارد شود",
   "What's new": "تازه‌ها",
   "What's new in Asagiri {version}": "تازه‌های Asagiri {version}",
-  "What's new in {version}": "تازه‌های {version}",
   "When part of Asagiri crashes, the stack trace and the last 200 log lines before it go to Asagiri Cloud, with Asagiri's and the system's versions, the computer's model and a random ID for this install. Never your Asagiri Cloud account, and nothing from inside your containers. Your home folder, image and container names, tokens and passwords are taken out.": "وقتی بخشی از Asagiri از کار بیفتد، stack trace و 200 خط آخر لاگ پیش از آن، همراه با نسخهٔ Asagiri و سیستم، مدل رایانه و یک شناسهٔ تصادفی برای این نصب، به Asagiri Cloud می‌رود. هرگز حساب Asagiri Cloud شما و هیچ چیز از داخل کانتینرهایتان فرستاده نمی‌شود. پوشهٔ خانگی، نام ایمیج‌ها و کانتینرها، توکن‌ها و گذرواژه‌ها حذف می‌شوند.",
   "When the pod restarts, it gets a new name and the link ends.": "وقتی pod دوباره راه‌اندازی شود، نام تازه‌ای می‌گیرد و پیوند پایان می‌یابد.",
   "Where should your containers run?": "کانتینرهایتان کجا اجرا شوند؟",

@@ -1321,7 +1321,6 @@
   "What to import": "Çfarë të importohet",
   "What's new": "Çfarë ka të re",
   "What's new in Asagiri {version}": "Çfarë ka të re në Asagiri {version}",
-  "What's new in {version}": "Çfarë ka të re në {version}",
   "When part of Asagiri crashes, the stack trace and the last 200 log lines before it go to Asagiri Cloud, with Asagiri's and the system's versions, the computer's model and a random ID for this install. Never your Asagiri Cloud account, and nothing from inside your containers. Your home folder, image and container names, tokens and passwords are taken out.": "Kur një pjesë e Asagiri rrëzohet, gjurma e stack-ut dhe 200 rreshtat e fundit të regjistrit para saj shkojnë te Asagiri Cloud, me versionet e Asagiri dhe të sistemit, modelin e kompjuterit dhe një ID të rastësishme për këtë instalim. Kurrë llogaria juaj Asagiri Cloud dhe asgjë nga brenda kontejnerëve tuaj. Dosja juaj kryesore, emrat e imazheve dhe kontejnerëve, tokenet dhe fjalëkalimet hiqen.",
   "When the pod restarts, it gets a new name and the link ends.": "Kur pod-i riniset, merr një emër të ri dhe lidhja përfundon.",
   "Where should your containers run?": "Ku duhet të ekzekutohen kontejnerët tuaj?",
