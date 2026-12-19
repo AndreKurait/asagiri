@@ -20,6 +20,8 @@ use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDev
 
 mod batch_forget_count;
 use batch_forget_count::batch_forget_count;
+mod fallocate_target;
+use fallocate_target::fallocate_target;
 mod macos_to_linux_errno;
 use macos_to_linux_errno::{LINUX_ENODATA, LINUX_ENOSYS, LINUX_EOPNOTSUPP, macos_to_linux_errno};
 
@@ -104,6 +106,7 @@ const LINUX_EBADF: i32 = 9;
 const LINUX_EEXIST: i32 = 17;
 const LINUX_EISDIR: i32 = 21;
 const LINUX_EINVAL: i32 = 22;
+const LINUX_EFBIG: i32 = 27;
 const LINUX_EROFS: i32 = 30;
 #[cfg(test)]
 const LINUX_ERANGE: i32 = 34;
@@ -1146,7 +1149,8 @@ impl VirtioFs {
                 }
                 let fd = self.open_files.get(&fh).ok_or(LINUX_EBADF)?.as_raw_fd();
                 let st = fstat_fd(fd)?;
-                let want = offset.saturating_add(length) as libc::off_t;
+                // An end beyond `off_t` is refused with EFBIG, as Linux does.
+                let want: libc::off_t = fallocate_target(offset, length).ok_or(LINUX_EFBIG)?;
                 if want > st.st_size && unsafe { libc::ftruncate(fd, want) } != 0 {
                     return Err(macos_to_linux_errno(io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)));
                 }
