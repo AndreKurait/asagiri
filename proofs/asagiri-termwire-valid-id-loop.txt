@@ -1,0 +1,7 @@
+    while index < id.len()
+        invariant
+            0 <= index <= id@.len(),
+            1 <= id@.len() <= 16,
+            forall|i: int| 0 <= i < index ==> alnum(#[trigger] id@[i]),
+        decreases id@.len() - index,
+    {

@@ -1,0 +1,80 @@
+{
+  "summary": "A word's device code is found exactly when the word, with the bytes that are not an ASCII letter, digit or '-' trimmed from both ends, is four uppercase letters or digits, '-', and four more; the answer is its place in the word.",
+  "source": "crates/asagiri/src/ui/weblogin/device_code_range.rs",
+  "signature": "pub(super) fn device_code_range(word: &[u8]) -> Option<(usize, usize)> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while start < word.len() && !matches!(word[start], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-') {",
+      "file": "proofs/asagiri-weblogin-device-code-start.txt"
+    },
+    {
+      "anchor": "    while end > start && !matches!(word[end - 1], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-') {",
+      "file": "proofs/asagiri-weblogin-device-code-end.txt"
+    },
+    {
+      "anchor": "    if end - start ",
+      "file": "proofs/asagiri-weblogin-device-code-length.txt"
+    },
+    {
+      "anchor": "    while index < 9 {",
+      "file": "proofs/asagiri-weblogin-device-code-check.txt"
+    },
+    {
+      "anchor": "        if !fits {",
+      "file": "proofs/asagiri-weblogin-device-code-wrong.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "hyphen-elsewhere",
+      "before": "index == 4",
+      "after": "index == 5"
+    },
+    {
+      "name": "eight-bytes",
+      "before": "start != 9",
+      "after": "start != 8"
+    },
+    {
+      "name": "accept-lowercase",
+      "before": "{ matches!(byte, b'A'..=b'Z' | b'0'..=b'9') }",
+      "after": "{ matches!(byte, b'A'..=b'z' | b'0'..=b'9') }"
+    },
+    {
+      "name": "skip-first-position",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "no-trim-at-end",
+      "before": "        end -= 1;",
+      "after": "        break;"
+    },
+    {
+      "name": "no-trim-at-start",
+      "before": "        start += 1;",
+      "after": "        break;"
+    },
+    {
+      "name": "review-range-from-word-start",
+      "before": "Some((start, end))",
+      "after": "Some((0, end))"
+    },
+    {
+      "name": "review-refuse-digits",
+      "before": "b'A'..=b'Z' | b'0'..=b'9') }",
+      "after": "b'A'..=b'Z') }"
+    }
+  ],
+  "retired_tests": []
+}

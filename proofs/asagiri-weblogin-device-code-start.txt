@@ -1,0 +1,6 @@
+    while start < word.len() && !matches!(word[start], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-')
+        invariant
+            0 <= start <= word@.len(),
+            trimmed_away(word@, 0, start as int),
+        decreases word@.len() - start,
+    {
