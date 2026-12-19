@@ -1,0 +1,6 @@
+        proof {
+            if !fits {
+                wrong_byte(word@, start as int, index as int);
+            }
+        }
+        if !fits {
