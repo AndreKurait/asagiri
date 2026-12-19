@@ -13,6 +13,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::sys;
 
+// Each child module below holds one function that Verus proves
+// (proofs/init-relay-*.json).
+mod egress_dst_allowed;
+use egress_dst_allowed::egress_dst_allowed;
+
 /// vsock port the agent accepts forwarded connections on.
 pub const PORT: u32 = 1025;
 /// vsock port of the host's relay for UDP to `host.docker.internal`: one
@@ -599,19 +604,6 @@ pub const HOST_VSOCK_PORT: u32 = 1026;
 /// The host side listens on this vsock port for outbound TCP connections
 /// redirected from containers (split-tunnel VPN routes, network extensions).
 pub const EGRESS_VSOCK_PORT: u32 = asagiri_proto::EGRESS_TCP_PORT;
-
-/// Whether a redirected container connection's original destination may be
-/// sent to the host egress dialer: never loopback, unspecified, link-local,
-/// multicast/reserved, port 0, or `host.docker.internal` (which has its own
-/// listener).
-pub fn egress_dst_allowed(ip: [u8; 4], port: u16, host_addr: [u8; 4]) -> bool {
-    port != 0
-        && ip[0] != 0
-        && ip[0] != 127
-        && !(ip[0] == 169 && ip[1] == 254)
-        && ip[0] < 224
-        && ip != host_addr
-}
 
 /// Accepts one connection redirected by an egress route rule, reads the
 /// original IPv4 destination and port via `SO_ORIGINAL_DST`, dials the host on
@@ -1601,21 +1593,6 @@ mod tests {
         let long = format!("{}/{}", root.display(), "a".repeat(120));
         assert_eq!(super::listen_ssh_agent_at(&long).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn egress_dst_guard_rejects_local_and_allows_vpn_and_public_destinations() {
-        let host = super::super::net::HOST_ADDR;
-        assert!(!super::egress_dst_allowed([127, 0, 0, 1], 443, host));
-        assert!(!super::egress_dst_allowed([0, 0, 0, 0], 443, host));
-        assert!(!super::egress_dst_allowed([169, 254, 169, 254], 80, host));
-        assert!(!super::egress_dst_allowed([224, 0, 0, 1], 80, host));
-        assert!(!super::egress_dst_allowed([255, 255, 255, 255], 80, host));
-        assert!(!super::egress_dst_allowed(host, 80, host));
-        assert!(!super::egress_dst_allowed([10, 0, 5, 10], 0, host));
-        assert!(super::egress_dst_allowed([10, 0, 5, 10], 443, host));
-        assert!(super::egress_dst_allowed([10, 254, 99, 10], 8443, host));
-        assert!(super::egress_dst_allowed([198, 18, 2, 3], 443, host));
     }
 
     /// A forked child that holds an empty network namespace of its own, for
