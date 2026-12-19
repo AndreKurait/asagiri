@@ -633,11 +633,13 @@ pub fn make(id: &str, pod: &PodRec, c: &pb::ContainerConfig, image: &asagiri_ima
     let mut devices = Vec::new();
     let mut device_specs = Vec::new();
     let clean_under = |p: &str, prefix: &str| {
+        let path = std::path::Path::new(p);
         !p.is_empty()
             && p.starts_with(prefix)
-            && p != prefix
+            // Strictly below `prefix`: "/dev/.", "/dev//" and "/dev/./" name /dev itself.
+            && path.components().count() > std::path::Path::new(prefix).components().count()
             && !p.contains(['\t', '\n', '\r', '\0'])
-            && !std::path::Path::new(p).components().any(|c| matches!(c, std::path::Component::ParentDir))
+            && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
     };
     for d in &c.devices {
         let container_path = if d.container_path.is_empty() { d.host_path.as_str() } else { d.container_path.as_str() };
@@ -2996,5 +2998,45 @@ mod tests {
             .filter_map(|v| v.as_i64())
             .collect();
         assert!(gids.contains(&44), "{gids:?}");
+    }
+
+    #[test]
+    fn device_paths_must_lie_strictly_below_dev() {
+        let image = asagiri_image::Image {
+            name: "test:latest".into(),
+            digest: "sha256:00".into(),
+            index_digest: None,
+            local_tag: false,
+            config_digest: "sha256:11".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: String::new(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+            mirror: None,
+        };
+        let pod = PodRec { id: "p".into(), log_dir: "/var/log/pods/ns_p_uid".into(), ..Default::default() };
+        let cfg = |hp: &str, cp: &str| pb::ContainerConfig {
+            metadata: Some(pb::ContainerMetadata { name: "c".into(), attempt: 0 }),
+            command: vec!["/bin/true".into()],
+            devices: vec![pb::Device { container_path: cp.into(), host_path: hp.into(), permissions: "rw".into() }],
+            ..Default::default()
+        };
+        // Spellings of /dev (or the kubelet directory) itself, which the
+        // path's components normalise to the prefix.
+        for (hp, cp) in [
+            ("/dev/.", "/dev/x"),
+            ("/dev//", "/dev/x"),
+            ("/dev/./", "/dev/x"),
+            ("/var/lib/kubelet/.", "/dev/x"),
+            ("/dev/null", "/dev/."),
+            ("/dev/null", "/dev//"),
+        ] {
+            assert!(make("c1", &pod, &cfg(hp, cp), &image).is_err(), "device {hp}->{cp} must be rejected");
+        }
+        // An unnormalised path to a node below /dev is still taken as written.
+        let made = make("c1", &pod, &cfg("/dev//null", "/dev/./null"), &image).unwrap();
+        assert_eq!(made.rec.device_specs, vec![("/dev//null".into(), "/dev/./null".into(), "rw".into())]);
     }
 }
