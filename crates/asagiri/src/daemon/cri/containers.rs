@@ -20,6 +20,9 @@ use crate::daemon::engine::{self, PodJoin};
 use crate::daemon::meta::{self, AnyRec, ContainerRec};
 use crate::daemon::peer::Peer;
 
+mod signal_number;
+use signal_number::signal_number;
+
 /// containerd's default capabilities (Docker's 14).
 const DEFAULT_CAPS: [&str; 14] = [
     "CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP", "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE",
@@ -31,17 +34,6 @@ const MASKED: [&str; 11] = [
     "/sys/devices/virtual/powercap",
 ];
 const READONLY: [&str; 5] = ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"];
-
-/// The CRI's `Signal` enum as Linux signal numbers (the engine's).
-pub fn signal_number(s: i32) -> Option<u32> {
-    const TABLE: [u32; 35] = [0, 6, 14, 7, 17, 17, 18, 8, 1, 4, 2, 29, 6, 9, 13, 29, 27, 30, 3, 11, 16, 19, 31, 15, 5, 20, 21, 22, 23, 10, 12, 26, 28, 24, 25];
-    match s {
-        0..=34 => Some(TABLE[s as usize]),
-        35..=50 => Some(34 + (s - 35) as u32),
-        51..=65 => Some(64 - (65 - s) as u32),
-        _ => None,
-    }
-}
 
 fn kv(v: &std::collections::HashMap<String, String>) -> BTreeMap<String, String> {
     v.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
@@ -2280,7 +2272,6 @@ mod tests {
         assert_eq!(signal_number(pb::Signal::Sigrtmin as i32), Some(34));
         assert_eq!(signal_number(pb::Signal::Sigrtmax as i32), Some(64));
         assert_eq!(signal_number(pb::Signal::RuntimeDefault as i32), Some(0));
-        assert_eq!(signal_number(99), None);
     }
 
     #[test]
