@@ -105,7 +105,7 @@ Commands:
   check             Check for a newer standalone asagiri-forge release (ASAGIRI_FORGE_UPDATE_URL)
   update [-y|--yes] Download, verify, and install the latest asagiri-forge
 
-For one build:   asagiri build --builder forge|buildkit ...
+For one build:   asagiri build --builder forge|buildkit ... (forge only while Forge is on)
 For a terminal:  ASAGIRI_NATIVE_BUILD=1 (Forge) or ASAGIRI_NATIVE_BUILD=0 (BuildKit)
 The first one given wins: --builder, then ASAGIRI_NATIVE_BUILD, then this setting.
 

@@ -112,13 +112,14 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
     build it can't do yet goes to BuildKit,
     with a line saying why, and with no Forge program installed every build
     goes to BuildKit. With it off, `asagiri build` uses BuildKit, as before.
-    Three ways to turn it on: `asagiri builder use forge` (or Settings →
-    Builds → "Build with Forge"), which stays on; `ASAGIRI_NATIVE_BUILD=1` in
-    a terminal; or `asagiri build --builder forge` for one build (`asagiri`
-    is taken as another name for `forge` in both places). The first one given
-    wins: `--builder`, then `ASAGIRI_NATIVE_BUILD`, then the setting, so
-    `--builder buildkit` or `ASAGIRI_NATIVE_BUILD=0` picks BuildKit even when
-    it is on. `asagiri builder` shows which one builds. Plain `docker build`
+    Turn it on with `asagiri builder use forge` (or Settings → Builds →
+    "Build with Forge"), which stays on. While it is on,
+    `ASAGIRI_NATIVE_BUILD=1` in a terminal or `asagiri build --builder forge`
+    asks for it (`asagiri` is taken as another name for `forge` in both
+    places); while it is off, the engine refuses such a build with an error
+    and starts no Forge program. The first one given wins: `--builder`, then
+    `ASAGIRI_NATIVE_BUILD`, then the setting, so `--builder buildkit` or
+    `ASAGIRI_NATIVE_BUILD=0` picks BuildKit even when it is on. `asagiri builder` shows which one builds. Plain `docker build`
     is unchanged: `asagiri build-with docker|asagiri` only chooses which engine's
     BuildKit `docker build` runs on (another engine's, or Asagiri's), and
     never turns on Forge. Its limits, each an error that names

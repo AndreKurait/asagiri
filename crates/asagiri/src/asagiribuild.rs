@@ -341,7 +341,7 @@ Build an image from a Dockerfile, with Forge, Asagiri's own build engine, or
 with BuildKit. BuildKit is the default; Forge is off by default and needs an
 asagiri-forge you provide (ASAGIRI_FORGE_BIN). Forge reads the folder in place,
 and a build it does not cover yet goes to BuildKit, with a line saying why.
-Turn Forge on with `asagiri builder use forge`, or for one build with --builder forge.
+Turn Forge on with `asagiri builder use forge`; while it is off, --builder forge is refused.
 
 Options:
   -f, --file string          Name of the Dockerfile (default: PATH/Dockerfile; - for stdin)
