@@ -28,10 +28,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The first 20 bytes of an x86-64 ELF executable or shared object, and the
-/// bits of them that are compared: Apple's binfmt entry for Rosetta.
-pub const MAGIC: [u8; 20] = *b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00";
-pub const MASK: [u8; 20] = *b"\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff";
+mod translated;
+
+// The magic and mask of Apple's binfmt entry for Rosetta, and the match.
+use translated::{MAGIC, MASK, translated};
 
 /// Marks a step whose program runs under Rosetta, in its folder.
 pub const MARK: &str = "rosetta";
@@ -54,12 +54,6 @@ pub fn set_registered() {
 pub fn binfmt_line(interpreter: &str) -> String {
     let hex = |b: &[u8]| b.iter().map(|x| format!("\\x{x:02x}")).collect::<String>();
     format!(":rosetta:M::{}:{}:{interpreter}:PCF", hex(&MAGIC), hex(&MASK))
-}
-
-/// Whether the kernel hands a file starting with `head` to Rosetta: as
-/// binfmt_misc compares, both sides masked.
-pub fn translated(head: &[u8]) -> bool {
-    head.len() >= MAGIC.len() && head.iter().zip(MASK).zip(MAGIC).all(|((b, m), want)| b & m == want & m)
 }
 
 /// The interpreter of a `#!` script.
@@ -202,16 +196,6 @@ mod tests {
         h[16] = kind;
         h[18..20].copy_from_slice(&machine.to_le_bytes());
         h
-    }
-
-    #[test]
-    fn only_x86_64_programs_go_to_rosetta() {
-        assert!(translated(&elf(2, 2, 0x3e)), "x86-64 executable");
-        assert!(translated(&elf(2, 3, 0x3e)), "x86-64 PIE (ET_DYN)");
-        assert!(!translated(&elf(2, 2, 0xb7)), "arm64");
-        assert!(!translated(&elf(1, 2, 0x03)), "i386");
-        assert!(!translated(b"#!/bin/sh\n"));
-        assert!(!translated(&elf(2, 2, 0x3e)[..19]), "too short");
     }
 
     #[test]
