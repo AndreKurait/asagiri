@@ -49,14 +49,5 @@
       "after": "Some(true)"
     }
   ],
-  "retired_tests": [
-    {
-      "test": "asagiri::daemon::health::tests::failure_streak_saturates_and_a_success_still_recovers",
-      "covered_by": "ensures: a counted failure saturates at u32::MAX and reports Some(false) at the retry threshold; exit_code == 0 ==> (0, Some(true))"
-    },
-    {
-      "test": "asagiri::daemon::health::tests::start_period_failure_preserves_even_a_maximum_streak",
-      "covered_by": "ensures: a failure while starting and before the start period ends returns (failures, None); a failure at the end counts"
-    }
-  ]
+  "retired_tests": []
 }
