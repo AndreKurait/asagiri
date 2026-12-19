@@ -303,6 +303,8 @@ pub fn data_header(stream: u32, len: usize) -> [u8; HEADER + 4] {
     data_header_bytes(stream, len, kind::DATA)
 }
 
+mod reader_opt_u32;
+use reader_opt_u32::opt_u32_at;
 mod reader_take;
 use reader_take::take_bytes;
 
@@ -345,7 +347,9 @@ impl<'a> Reader<'a> {
 
     /// A trailing `u32` that older peers leave out: 0 when absent.
     fn opt_u32(&mut self) -> Result<u32, DecodeError> {
-        if self.pos == self.buf.len() { Ok(0) } else { self.u32() }
+        let (value, end) = opt_u32_at(self.buf, self.pos).ok_or(DecodeError::Truncated)?;
+        self.pos = end;
+        Ok(value)
     }
 
     fn str(&mut self) -> Result<&'a str, DecodeError> {
