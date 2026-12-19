@@ -1364,6 +1364,19 @@ fn publish_linux_host<T, U>(
     }
 }
 
+/// Why a bind of a localhost port below 1024 failed, when macOS refused it:
+/// XNU lets only root bind 127.0.0.1 or ::1 there (the wildcard is allowed),
+/// and the bare "Permission denied" does not say so. The requested address
+/// is kept as asked; this only explains the refusal. Kubernetes matches the
+/// same ErrorKind (engine.rs, start_k8s_lb), so the kind stays.
+fn low_loopback_denial(kind: io::ErrorKind, addr: SocketAddr, macos: bool) -> Option<String> {
+    if !macos || kind != io::ErrorKind::PermissionDenied || !addr.ip().is_loopback() || !(1..1024).contains(&addr.port()) {
+        return None;
+    }
+    let shown = if addr.is_ipv6() { format!("[{}]", addr.ip()) } else { addr.ip().to_string() };
+    Some(format!("Bind for {shown}:{} failed: macOS lets only root bind a localhost port below 1024; publish it on a host port of 1024 or higher", addr.port()))
+}
+
 /// Binds every port first (so a clash fails the start cleanly), then starts
 /// one accept thread per listener. `default_ip` is the address a binding
 /// with none of its own listens on (the network's `host_binding_ipv4`).
@@ -1403,6 +1416,11 @@ fn start_checked(
         for (ip, required) in listen_addrs(b, default_ip) {
             let addr = host_addr(&ip, port)?;
             let taken = |e: io::Error| {
+                // A low localhost port macOS refuses: say why, keep the kind
+                // (start_k8s_lb matches PermissionDenied) and the address.
+                if let Some(why) = low_loopback_denial(e.kind(), addr, cfg!(target_os = "macos")) {
+                    return io::Error::new(e.kind(), why);
+                }
                 let shown = if addr.is_ipv6() { format!("[{ip}]") } else { ip.clone() };
                 // Docker's words, then who has the port when it is not Asagiri.
                 let by = (e.kind() == io::ErrorKind::AddrInUse).then(|| holder(b.host_port, b.proto == "udp")).flatten();
@@ -4847,6 +4865,22 @@ mod tests {
         server.write_all(b"ipv6").unwrap();
         client.read_exact(&mut response).unwrap();
         assert_eq!(&response, b"ipv6");
+    }
+
+    #[test]
+    fn denied_low_loopback_ports_are_explained_only_on_macos() {
+        use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+        let at = |s: &str| s.parse::<std::net::SocketAddr>().unwrap();
+        let why = super::low_loopback_denial(PermissionDenied, at("127.0.0.1:444"), true).unwrap();
+        assert_eq!(why, "Bind for 127.0.0.1:444 failed: macOS lets only root bind a localhost port below 1024; publish it on a host port of 1024 or higher");
+        assert!(super::low_loopback_denial(PermissionDenied, at("[::1]:80"), true).unwrap().starts_with("Bind for [::1]:80 failed: macOS lets only root"));
+        // Not the macOS loopback rule: the OS error stays as it was.
+        assert_eq!(super::low_loopback_denial(PermissionDenied, at("127.0.0.1:444"), false), None);
+        assert_eq!(super::low_loopback_denial(PermissionDenied, at("127.0.0.1:1024"), true), None);
+        assert_eq!(super::low_loopback_denial(PermissionDenied, at("127.0.0.1:0"), true), None);
+        assert_eq!(super::low_loopback_denial(PermissionDenied, at("0.0.0.0:444"), true), None);
+        assert_eq!(super::low_loopback_denial(PermissionDenied, at("192.168.1.5:444"), true), None);
+        assert_eq!(super::low_loopback_denial(AddrInUse, at("127.0.0.1:444"), true), None);
     }
 
     #[test]

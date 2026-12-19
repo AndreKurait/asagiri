@@ -4,6 +4,7 @@ on:
   workflow_run: # zizmor: ignore[dangerous-triggers] only verified same-repository main Speed artifacts; bounded JSON, no downloaded code execution
     workflows: [Speed]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       run_id:

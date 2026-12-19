@@ -93,6 +93,7 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title(crate::flavor::APP.get());
     if let Some(icon) = icon() {
+        // Dialogs and other windows get it too, not only this one.
         gtk::Window::set_default_icon(&icon);
         window.set_icon(Some(&icon));
     }

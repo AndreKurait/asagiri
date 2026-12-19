@@ -190,3 +190,29 @@ and dragging moved the intact window to `(105,72)–(1026,763)`.
 The workflow run succeeded at `c19ceb508c260feb87f004b73cd4f76a0a937410`.
 That workflow revision does not establish the published MSI's build source.
 The recorded results cover Windows Server x64. Windows 10 remains open.
+The automated check is `.github/workflows/windows-setup-focus-206.yml` on
+branch `qualification/windows-setup-focus-206` at that commit; it is not on
+`main` and is pinned to dev.212. Upstream Kiri has no fix: Kiri #424 is still
+open at upstream `0d49886`, and no upstream change touches this window's
+creation, restore or drag handling. If the stuck window reproduces on
+Windows 10, also record `IsIconic` and `GetWindowPlacement` for the window,
+and whether the stuck window belongs to `msiexec` or is Asagiri's own
+`AsagiriWindow`.
+
+## Windows 11: dashboard switch with Docker Desktop running (Kiri #369, Asagiri #175)
+
+The fix is an adaptation of Kiri #828 in Asagiri PRs #428 (`e131cc2f`) and
+#458 (`ef68510a`): the dashboard repairs and selects the `asagiri` context,
+checks that the selected context points to Asagiri's pipe, and names a
+`DOCKER_CONTEXT` or `DOCKER_HOST` override instead of switching. The issue
+records hosted Windows Server 2025 runs with the dev.271 MSI; Windows 11 with
+Docker Desktop running at the same time has not been checked.
+
+On Windows 11 with Docker Desktop and Asagiri both running, give each engine
+a distinct image. With `DOCKER_CONTEXT` and `DOCKER_HOST` cleared, switch from
+Docker Desktop to Asagiri in the dashboard. In a fresh PowerShell session,
+confirm `docker context show` prints `asagiri`, `docker image ls --no-trunc`
+lists the Asagiri image with the same ID the dashboard shows, and the
+Desktop-only image is absent. Repeat with each override set and confirm the
+dashboard names the effective override and does not offer the switch. Record
+the Asagiri and Docker Desktop versions.

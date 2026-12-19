@@ -1,5 +1,16 @@
 # Windows Docker pipe handoff (#208)
 
+## Current state (2026-12-18)
+
+The patch described below is merged: commit `1bdfc4b6` landed in PR #543, merge `04d27fec`, an ancestor of main
+`41b547ca`. The windows-2025 "Windows" job of Platform builds run 49367871789 on `41b547ca`, which runs
+`cargo test --locked -p asagiri-image -p asagiri-win -p xtask`, concluded success (job conclusion only; the
+individual test output was not read). No release tag in the team's clone contains `04d27fec`. A live Docker
+Desktop start on a Windows desktop while Asagiri serves `docker_engine` with a long-lived client connected is still
+not verified; it is listed in [the native acceptance checklist](../native-acceptance-checklist.md). The text below
+is the original record; its "pending" sentence describes the state before the merge.
+
+
 Asagiri base revision `652ed1df42604de881bfa70be9dd2466059409d2`. This record applies to the working-tree patch on that base. Asagiri merge, release, and native Windows verification are pending.
 
 The retained Kiri #426 report describes Docker Desktop failing to create its first `docker_engine` instance with a `docker events` client connected and once in six idle trials. The November 19 discussion points to PR #430. The November 22 follow-up confirms the fix shipped in Kiri 0.2.3. The retained PR metadata records head `44a4b6ccb75c772eb8e9207ce1a9fba46383b69a` and merge `8e4a115ed60b3a7018598606dae46d59f44ae157` at `2026-11-22T18:56:09Z`. There were no adjacent duplicate candidates.

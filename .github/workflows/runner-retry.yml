@@ -6,6 +6,8 @@ on:
   workflow_run: # zizmor: ignore[dangerous-triggers] official main/tag workflows only; trusted checkout and provider metadata, no artifact execution
     workflows: [Platform builds, Release]
     types: [completed]
+    # Tag Release runs report the tag as their branch.
+    branches: [main, 'v*']
 
 permissions: {}
 

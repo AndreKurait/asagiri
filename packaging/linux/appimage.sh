@@ -65,14 +65,15 @@ install -D -m 755 "$bindir/asagiri" "$app/usr/bin/asagiri"
 install -m 755 "$bindir/asagiri-init" "$app/usr/bin/asagiri-init"
 install -m 755 "$window" "$app/usr/bin/asagiri-window"
 install -m 755 "$here/AppRun" "$app/AppRun"
-# The launcher runs the AppImage itself and picks up the bundled PNG and hicolor icons.
+# The launcher runs the AppImage itself. AppRun adds usr/share to
+# XDG_DATA_DIRS, so the bundled entry and hicolor icons resolve too.
 sed -e 's|^Exec=.*|Exec=asagiri|' -e 's|^Icon=.*|Icon=asagiri|' "$root/contrib/linux/asagiri.desktop" > "$app/asagiri.desktop"
 install -D -m 644 "$app/asagiri.desktop" "$app/usr/share/applications/asagiri.desktop"
-# AppImage Type 2 expects a 256x256 PNG at .DirIcon; hicolor carries every size.
+# The AppImage format expects a 256x256 PNG at .DirIcon; hicolor carries every size.
 install -m 644 "$root/brand/icon/png/asagiri-app-icon-256.png" "$app/asagiri.png"
 ln -sf asagiri.png "$app/.DirIcon"
-for s in 16 32 64 128 256 512; do
-  install -D -m 644 "$root/brand/icon/png/asagiri-app-icon-$s.png" "$app/usr/share/icons/hicolor/${s}x${s}/apps/asagiri.png"
+for size in 16 32 64 128 256 512; do
+  install -D -m 644 "$root/brand/icon/png/asagiri-app-icon-$size.png" "$app/usr/share/icons/hicolor/${size}x$size/apps/asagiri.png"
 done
 install -D -m 644 "$root/brand/icon/asagiri-app-icon.svg" "$app/usr/share/icons/hicolor/scalable/apps/asagiri.svg"
 mkdir -p "$app/usr/share/metainfo"

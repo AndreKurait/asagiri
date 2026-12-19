@@ -743,6 +743,15 @@ jobs:
           name: windows-${{ runner.arch }}
           path: ${{ runner.temp }}/bin
           retention-days: 14
+      - name: Probe whether Microsoft Defender scans files on this runner
+        # Evidence for the release Defender gate, which runs only in Release
+        # packaging: the same script checks the EICAR control and scans the
+        # binaries just built. It reports problems as warnings and a table in
+        # the job summary, and always exits 0; this step never fails the job.
+        if: github.event_name != 'push'
+        timeout-minutes: 5
+        continue-on-error: true
+        run: '& scripts/ci/windows-defender-scan.ps1 -Probe -ProbePath "$env:RUNNER_TEMP\bin"'
 
   windows_bind_watch:
     name: Windows drive bind notifications

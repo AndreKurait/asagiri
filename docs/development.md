@@ -135,7 +135,12 @@ The Linux kernel that runs containers must allow `clone3` with
 `CLONE_INTO_CGROUP`. This lets Asagiri create the container process directly
 in its target cgroup. If the kernel or a host policy blocks that operation,
 Asagiri stops startup before the workload runs. The error distinguishes an
-unavailable syscall (`ENOSYS`) from permission denial (`EPERM`).
+unavailable syscall (`ENOSYS`) from permission denial (`EPERM`). Hosts whose
+seccomp policy blocks `clone3`, such as Droidspaces on Android, are therefore
+unsupported. Upstream Kiri falls back to `clone(2)` and moves the process into
+its cgroup afterwards ([Kiri #785](https://github.com/libracoder/kiri/pull/785));
+Asagiri deliberately does not, so a container is never briefly outside its
+limits ([#267](https://github.com/AndreKurait/asagiri/issues/267)).
 
 Host–agent control requests have a 1 MiB frame budget, including the header.
 Custom seccomp JSON shares that budget with arguments, environment variables,

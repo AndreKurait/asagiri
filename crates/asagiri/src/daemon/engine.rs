@@ -2944,6 +2944,41 @@ fn check_preparation(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     if cancelled() { Err(io::Error::new(io::ErrorKind::Interrupted, "image preparation cancelled")) } else { Ok(()) }
 }
 
+/// Whether this failure to publish a Kubernetes LoadBalancer port is new:
+/// the first for the port, or a different kind of error than last time.
+/// The publisher retries at every reconciliation, and the same warning each time
+/// (a macOS low localhost port, say) would fill the log.
+fn first_failure(failed: &mut HashMap<(u16, String), io::ErrorKind>, port: (u16, String), kind: io::ErrorKind) -> bool {
+    failed.insert(port, kind) != Some(kind)
+}
+
+#[cfg(test)]
+mod k8s_lb_tests {
+    use super::first_failure;
+    use std::collections::HashMap;
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+
+    #[test]
+    fn a_denied_port_is_reported_once_until_the_reason_changes() {
+        let mut failed = HashMap::new();
+        let low = (444, "tcp".to_owned());
+        assert!(first_failure(&mut failed, low.clone(), PermissionDenied));
+        for _ in 0..10 {
+            assert!(!first_failure(&mut failed, low.clone(), PermissionDenied));
+        }
+        // Each port and protocol is its own entry.
+        assert!(first_failure(&mut failed, (444, "udp".to_owned()), PermissionDenied));
+        assert!(first_failure(&mut failed, (80, "tcp".to_owned()), PermissionDenied));
+        // A new reason is worth a new warning, and so is the old one again.
+        assert!(first_failure(&mut failed, low.clone(), AddrInUse));
+        assert!(first_failure(&mut failed, low.clone(), PermissionDenied));
+        // Forgotten (published, the Service or cluster gone, --lan toggled): reported again.
+        failed.remove(&low);
+        assert!(first_failure(&mut failed, low, PermissionDenied));
+    }
+}
+
+
 impl Engine {
     /// Boots the guest, loads saved containers and restarts the ones whose
     /// restart policy says so.
@@ -3841,15 +3876,19 @@ impl Engine {
         let me = Arc::downgrade(self);
         // `asagiri k8s set --lan on` puts them on every interface; a change rebinds them.
         let mut bound_on = String::new();
+        // Ports whose publish failed, so the warning comes once per port and
+        // reason rather than at every reconciliation, which still retries them.
+        let mut failed = HashMap::new();
         let _ = std::thread::Builder::new().name("asagiri-k8s-lb".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));
             let Some(engine) = me.upgrade() else { return };
             let node = engine.lock().containers.values().find(|c| c.status == Status::Running && is_k8s_node(c)).map(|c| (c.id.clone(), c.ip));
             let Some((id, Some(ip))) = node else {
+                failed.clear();
                 engine.clear_k8s_lb();
                 continue;
             };
-            if !engine.reconcile_k8s_lb(&id, ip, &mut bound_on) {
+            if !engine.reconcile_k8s_lb(&id, ip, &mut bound_on, &mut failed) {
                 continue;
             }
             let watch_cfg = ExecConfig {
@@ -3878,21 +3917,23 @@ impl Engine {
                         let Some(engine) = me.upgrade() else { return };
                         let still_up = engine.lock().containers.get(&id).is_some_and(|c| c.status == Status::Running && c.ip == Some(ip));
                         if !still_up {
+                            failed.clear();
                             engine.clear_k8s_lb();
                             break;
                         }
-                        let _ = engine.reconcile_k8s_lb(&id, ip, &mut bound_on);
+                        let _ = engine.reconcile_k8s_lb(&id, ip, &mut bound_on, &mut failed);
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         let Some(engine) = me.upgrade() else { return };
                         let still_up = engine.lock().containers.get(&id).is_some_and(|c| c.status == Status::Running && c.ip == Some(ip));
                         if !still_up {
+                            failed.clear();
                             engine.clear_k8s_lb();
                             break;
                         }
                         let want_ip = if crate::k8s::config().lan { "0.0.0.0" } else { "127.0.0.1" };
                         if bound_on != want_ip {
-                            let _ = engine.reconcile_k8s_lb(&id, ip, &mut bound_on);
+                            let _ = engine.reconcile_k8s_lb(&id, ip, &mut bound_on, &mut failed);
                         }
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -3918,7 +3959,9 @@ impl Engine {
         }
     }
 
-    fn reconcile_k8s_lb(&self, id: &str, ip: [u8; 4], bound_on: &mut String) -> bool {
+    /// `failed` holds the ports whose publish failed, so each warning comes
+    /// once per port and reason (see `first_failure`); they are still retried.
+    fn reconcile_k8s_lb(&self, id: &str, ip: [u8; 4], bound_on: &mut String, failed: &mut HashMap<(u16, String), io::ErrorKind>) -> bool {
         self.route_k8s(ip);
         let query = r#"jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{range .spec.ports[*]}{.port}/{.protocol} {end}{end}"#;
         let Ok((0, out)) = self.exec_capture(id, &["timeout", "-s", "KILL", "20", "kubectl", "get", "svc", "-A", "-o", query]) else {
@@ -3939,9 +3982,11 @@ impl Engine {
         }
         if bound_on != host_ip {
             lb.clear();
+            failed.clear();
             *bound_on = host_ip.to_owned();
         }
         lb.retain(|k, _| wanted.contains(k));
+        failed.retain(|k, _| wanted.contains(k));
         for (port, proto) in wanted {
             if lb.contains_key(&(port, proto.clone())) {
                 continue;
@@ -3950,8 +3995,10 @@ impl Engine {
             match super::ports::start(vm.clone(), &format!("lb-{port}-{proto}"), &[b], ip, None) {
                 Ok(fw) => {
                     crate::diag::info!("Kubernetes service published", at = format!("{host_ip}:{port}/{proto}"));
+                    failed.remove(&(port, proto.clone()));
                     lb.insert((port, proto), fw);
                 }
+                Err(e) if !first_failure(failed, (port, proto.clone()), e.kind()) => {}
                 #[cfg(target_os = "macos")]
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && host_ip == "127.0.0.1" && port < 1024 => {
                     crate::diag::warn!("macOS denied the low localhost port; set the Kubernetes Service port to 1024 or higher and keep its targetPort", at = format!("{host_ip}:{port}/{proto}"), error = e);

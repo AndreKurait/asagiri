@@ -84,8 +84,10 @@ struct Saved {
     components_on_at: Option<u64>,
     /// Why setup last stopped, kept so a restart of Asagiri doesn't lose it.
     last_error: Option<String>,
-    /// Why the first-run image could not be pulled. A blocked Docker Hub
+    /// Why the first-run test container did not pass. A blocked Docker Hub
     /// does not trap setup; failures to run a pulled image still stop it.
+    /// Either way a resumed setup repeats the test; only a test that said
+    /// hello clears it.
     test_error: Option<String>,
 }
 
@@ -613,7 +615,7 @@ fn ready_step(s: &Saved, listed: Option<&[String]>, alive: impl FnOnce() -> bool
 }
 
 /// What setup turned on and a restart did not bring.
-const COMPONENTS_STILL_OFF: &str = "WSL's optional components are still off after Windows restarted. Check that Windows Subsystem for Linux and Virtual Machine Platform are on in Windows Features, then try again";
+const COMPONENTS_STILL_OFF: &str = "Windows restarted, but its Windows Subsystem for Linux component is still off. Turn on Windows Subsystem for Linux and Virtual Machine Platform in Windows Features (optionalfeatures.exe), restart, then try again";
 
 /// current_step from what WSL answered, with the PC's checks passed in:
 /// `restarted` (since a time), `components_off`, and `installed`, the step
@@ -1123,13 +1125,21 @@ fn engine() -> io::Result<()> {
     let pull = quiet(&docker().to_string_lossy()).args(["--host", &host, "pull", "alpine"]).output()?;
     if !pull.status.success() {
         let text = String::from_utf8_lossy(&pull.stdout).into_owned() + &String::from_utf8_lossy(&pull.stderr);
+        // Not a blocked registry: this WSL's cgroup layout keeps the engine
+        // from running any container. Stop here with the engine's own words,
+        // which say how to change WSL, as a failed run does.
+        if unsupported_cgroups(&text) {
+            for l in text.lines().map(str::trim).filter(|l| !l.is_empty()).take(20) {
+                crate::serve::log(&format!("setup engine: docker: {l}"));
+            }
+            let why = test_failure(&text, false);
+            remember_test(Some(why.clone()));
+            return Err(io::Error::other(why));
+        }
         let why = test_failure(&text, true);
         log_line(&why);
         task(2, "error", &why);
-        update(|s| s.test_error = Some(why.clone()));
-        let mut s = saved();
-        s.test_error = Some(why);
-        save(&s);
+        remember_test(Some(why));
         return tools();
     }
     let out = quiet(&docker().to_string_lossy()).args(["--host", &host, "run", "--pull=never", "--rm", "alpine", "echo", "hello"]).output()?;
@@ -1142,15 +1152,31 @@ fn engine() -> io::Result<()> {
         for l in text.lines().map(str::trim).filter(|l| !l.is_empty()).take(20) {
             crate::serve::log(&format!("setup engine: docker: {l}"));
         }
-        return Err(io::Error::other(test_failure(&text, false)));
+        let why = test_failure(&text, false);
+        remember_test(Some(why.clone()));
+        return Err(io::Error::other(why));
     } else {
         task(2, "done", "hello");
-        update(|s| s.test_error = None);
-        let mut s = saved();
-        s.test_error = None;
-        save(&s);
+        remember_test(None);
     }
     tools()
+}
+
+/// How the test container went, kept for a setup resumed later: with the
+/// engine still answering, a test that failed is run again, not taken as
+/// passed (`ready_step`), and the ready page does not say it said hello.
+fn remember_test(failure: Option<String>) {
+    update(|s| s.test_error = failure.clone());
+    let mut s = saved();
+    s.test_error = failure;
+    save(&s);
+}
+
+/// Whether docker printed the engine's refusal to run on a cgroup v1 or
+/// hybrid tree (asagiri-vmm process.rs, asagiri-init linux/mod.rs), as on
+/// stock WSL 2.4 kernels.
+fn unsupported_cgroups(text: &str) -> bool {
+    text.contains("Asagiri needs cgroup v2")
 }
 
 /// Why `docker run alpine` failed, from what docker printed: the engine's
@@ -1716,6 +1742,26 @@ mod tests {
         assert!(!restart_after_admin(0, || true, || false));
     }
 
+    /// Kiri-297: the component setup turned on still reads as off after the
+    /// restart. Setup says so rather than offering the same install again.
+    #[test]
+    fn a_component_still_off_after_the_restart_is_explained() {
+        // Adapted to the merged step_from, which carries this check (Kiri-297 port).
+        use super::{step_from, Saved, Wsl, COMPONENTS_STILL_OFF};
+        let saved: Saved = serde_json::from_str(r#"{"done":false,"distro":"asagiri","componentsOnAt":123}"#).unwrap();
+        assert_eq!(saved.components_on_at, Some(123));
+        let ready = || "tools";
+        let still_off = ("welcome", Some(COMPONENTS_STILL_OFF.to_owned()));
+        assert_eq!(step_from(Wsl::There, &saved, |at| { assert_eq!(at, 123); true }, || true, ready), still_off);
+        assert_eq!(step_from(Wsl::There, &saved, |_| false, || true, ready), ("welcome", None), "not restarted yet");
+        assert_eq!(step_from(Wsl::There, &saved, |_| panic!("the component is on"), || false, ready), ("tools", None));
+        let never = Saved { components_on_at: None, ..saved };
+        assert_eq!(step_from(Wsl::There, &never, |_| panic!("setup never turned it on"), || true, ready), ("welcome", None));
+        // Older saved setups have no such field.
+        let old: Saved = serde_json::from_str(r#"{"done":false,"restartAfter":5}"#).unwrap();
+        assert_eq!(old.components_on_at, None);
+    }
+
     #[test]
     fn a_failed_test_container_says_why() {
         let pull = "Unable to find image 'alpine:latest' locally\ndocker: Error response from daemon: the proxy http://127.0.0.1:7892 refused the connection or closed it: is it running? (network error: io: Connection refused (os error 111)).\nSee 'docker run --help'.\n";
@@ -1727,6 +1773,43 @@ mod tests {
         assert_eq!(super::test_failure("docker: Error response from daemon: no space left on device.\n", false), "the test container did not run: no space left on device");
         assert_eq!(super::test_failure("something odd\n", false), "the test container did not run: something odd");
         assert_eq!(super::test_failure("", false), "the test container did not run");
+        assert!(!super::unsupported_cgroups(pull) && !super::unsupported_cgroups(run));
+    }
+
+    /// Kiri-316: on a hybrid cgroup tree the pull fails because the engine
+    /// cannot start, which is WSL's configuration, not the registry.
+    #[test]
+    fn a_hybrid_cgroup_tree_is_not_a_failed_pull() {
+        for why in [
+            "Asagiri needs cgroup v2 at /sys/fs/cgroup; this host has a hybrid hierarchy with v2 at /sys/fs/cgroup/unified",
+            "Asagiri needs cgroup v2 at /sys/fs/cgroup (this machine has cgroup v1 or a hybrid tree there)",
+            "Asagiri needs cgroup v2 at /sys/fs/cgroup; this host has a hybrid hierarchy with v2 at /sys/fs/cgroup/unified. On WSL, add `kernelCommandLine = cgroup_no_v1=all` under `[wsl2]` in %UserProfile%\\.wslconfig, then run `wsl --shutdown` (this applies to every WSL distro).",
+        ] {
+            let pull = format!("Using default tag: latest\nError response from daemon: {why}\n");
+            assert!(super::unsupported_cgroups(&pull));
+            assert_eq!(super::test_failure(&pull, false), format!("the test container did not run: {}", why.trim_end_matches('.')));
+        }
+    }
+
+    /// A test container that did not run is remembered: setup reopened while
+    /// the engine still answers /_ping runs the test again instead of going
+    /// on to the ready page, until a test says hello.
+    #[test]
+    fn a_failed_test_run_is_repeated_on_resume() {
+        // Adapted to the merged ready_step, which decides engine or tools.
+        use super::{ready_step, Saved};
+        let installed = vec!["asagiri".to_owned()];
+        for text in [
+            "Using default tag: latest\nError response from daemon: Asagiri needs cgroup v2 at /sys/fs/cgroup (this machine has cgroup v1 or a hybrid tree there)\n",
+            "docker: Error response from daemon: no space left on device.\n",
+        ] {
+            let failed = Saved { distro: Some("asagiri".into()), test_error: Some(super::test_failure(text, false)), ..Saved::default() };
+            let kept: Saved = serde_json::from_slice(&serde_json::to_vec_pretty(&failed).unwrap()).unwrap();
+            assert_eq!(kept.test_error, failed.test_error);
+            assert_eq!(ready_step(&kept, Some(installed.as_slice()), || true), "engine");
+            let passed = Saved { test_error: None, ..kept };
+            assert_eq!(ready_step(&passed, Some(installed.as_slice()), || true), "tools");
+        }
     }
 
     #[test]
