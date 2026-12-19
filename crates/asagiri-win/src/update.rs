@@ -52,7 +52,11 @@ use crate::engine::{emit, notice, trf};
 
 #[path = "../../asagiri/src/update_feed.rs"]
 pub(crate) mod feed;
+mod msi_name;
 mod wsl;
+
+use msi_name::valid_msi_name;
+
 /// Where an unsigned build that cannot verify an update sends the user.
 #[cfg(windows)]
 const RELEASES_URL: &str = "https://github.com/AndreKurait/asagiri/releases";
@@ -117,12 +121,7 @@ fn valid_sha256_hex(s: &str) -> bool {
 }
 
 fn valid_msi_filename(name: &str) -> bool {
-    name.len() > 4
-        && name.len() <= 128
-        && name.starts_with("Asagiri-")
-        && name.ends_with(".msi")
-        && !name.contains("..")
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    valid_msi_name(name.as_bytes())
 }
 
 /// Validates the configured update feed URL (`ASAGIRI_UPDATE_URL`): https
