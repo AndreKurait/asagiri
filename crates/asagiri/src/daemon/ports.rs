@@ -2474,6 +2474,7 @@ pub fn parse_macos_routes(buf: &[u8], ifname_of: impl Fn(u16) -> Option<String>)
 ///   table contributes `0.0.0.0/0` when it is a `/32` (or `/0`)
 ///   point-to-point tunnel (NECP policy-routed VPN), or its own subnet when
 ///   it has a `1..=31` netmask.
+///
 /// Tunnel prefixes that require host egress relay and narrower unscoped
 /// non-tunnel prefixes (`en0`, `en7`, `bridge0`, etc.) that override broader
 /// split-tunnel routes on macOS (#1085).

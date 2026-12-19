@@ -607,7 +607,7 @@ mod tests {
         let root = test_root("asagiri-linux-host-tz");
         let host_zinfo = root.join("fake-host-zoneinfo");
         fs::create_dir_all(host_zinfo.join("Europe")).unwrap();
-        fs::write(host_zinfo.join("Europe/London"), &UTC_TZIF2).unwrap();
+        fs::write(host_zinfo.join("Europe/London"), UTC_TZIF2).unwrap();
         let status = std::process::Command::new("/bin/sh")
             .args(["-c", &snippet])
             .env("root", &root)

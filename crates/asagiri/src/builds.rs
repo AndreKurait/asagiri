@@ -742,20 +742,23 @@ pub(crate) fn stored_pinned(store: &asagiri_image::Store, name: &str) -> io::Res
     Ok((i, manifest, config, pins))
 }
 
+/// Called by [`stored_pinned_with`] with the image found, under `INDEX_LOCK`.
+#[cfg(not(windows))]
+pub(crate) type OnFound<'a> = &'a dyn Fn(&asagiri_image::Image) -> Box<dyn std::any::Any>;
+
+/// The image, its manifest and config, the pins on its blobs, and what
+/// `on_found` returned.
+#[cfg(not(windows))]
+pub(crate) type StoredPinned = (asagiri_image::Image, Value, Value, Vec<asagiri_image::store::Pin>, Option<Box<dyn std::any::Any>>);
+
 /// As [`stored_pinned`], invoking `on_found(&image)` while `INDEX_LOCK` is held
 /// so daemon callers can acquire guest layer pins atomically against `docker rmi`.
 #[cfg(not(windows))]
 pub(crate) fn stored_pinned_with(
     store: &asagiri_image::Store,
     name: &str,
-    on_found: Option<&dyn Fn(&asagiri_image::Image) -> Box<dyn std::any::Any>>,
-) -> io::Result<(
-    asagiri_image::Image,
-    Value,
-    Value,
-    Vec<asagiri_image::store::Pin>,
-    Option<Box<dyn std::any::Any>>,
-)> {
+    on_found: Option<OnFound<'_>>,
+) -> io::Result<StoredPinned> {
     let r = asagiri_image::Reference::parse(name).ok();
     let id = name.trim_start_matches("sha256:");
     let (i, pins, extra) = store
@@ -1349,7 +1352,7 @@ mod tests {
     #[test]
     fn aliases_of_one_node_give_one_history_query() {
         let host = "unix:///Users/alice/.asagiri/run/docker.sock";
-        let buildx_ls = vec![
+        let buildx_ls = [
             json!({"Current": false, "Name": "asagiri", "Driver": "docker-container", "Nodes": [{"Name": "asagiri-build0", "Endpoint": "asagiri"}]}),
             json!({"Current": true, "Name": "asagiri-build", "Driver": "docker-container", "Nodes": [{"Name": "asagiri-build0", "Endpoint": "asagiri"}]}),
             json!({"Current": false, "Name": "default", "Driver": "docker-container", "Nodes": [{"Name": "default", "Endpoint": "default"}]}),

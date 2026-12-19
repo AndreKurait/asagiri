@@ -1282,7 +1282,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 fn decode_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     let trimmed = header_val.trim_matches(|c: char| c == ' ' || c == '\t');
-    let split = trimmed.find(|c: char| c == ' ' || c == '\t')?;
+    let split = trimmed.find([' ', '\t'])?;
     let (scheme, rest) = trimmed.split_at(split);
     if !scheme.eq_ignore_ascii_case("basic") {
         return None;
@@ -1310,7 +1310,7 @@ fn decode_base64_strict(s: &str) -> Option<Vec<u8>> {
     };
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
     let chunks = bytes.len() / 4;
-    for (ci, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (ci, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let last = ci + 1 == chunks;
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;

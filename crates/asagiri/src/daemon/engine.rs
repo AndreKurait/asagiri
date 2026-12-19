@@ -15688,7 +15688,7 @@ mod unpack_answer_tests {
         );
 
         // With VM asleep, `sync_build_layers` returns `Ok(false)` (did not run).
-        assert_eq!(engine.sync_build_layers(&[format!("+{layer_digest}")]).unwrap(), false);
+        assert!(!engine.sync_build_layers(&[format!("+{layer_digest}")]).unwrap());
 
         drop(engine);
         let _ = std::fs::remove_dir_all(&root);
@@ -15841,7 +15841,7 @@ mod disk_dirty_tests {
             name: name.into(),
             digest: format!("sha256:{}", "f".repeat(64)),
             index_digest: None,
-            config_digest: format!("sha256:{}", format!("{cfg:0>64}")),
+            config_digest: format!("sha256:{cfg:0>64}"),
             layers: layers
                 .iter()
                 .map(|d| asagiri_image::Layer::new((*d).into(), 1, "application/vnd.oci.image.layer.v1.tar".into()))

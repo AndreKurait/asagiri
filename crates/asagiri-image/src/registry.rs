@@ -1235,7 +1235,7 @@ impl Client {
         // kept, as Docker keeps it.)
         let mirror = (target.registry != name.registry).then(|| target.registry.clone());
         if mirror.is_some() {
-            fetch_config().map_err(&cleanup)?;
+            fetch_config().map_err(cleanup)?;
             let cfg_bytes = store.read_config(&config.digest).map_err(|e| cleanup(e.into()))?;
             let cfg: ImageConfig = serde_json::from_slice(&cfg_bytes).map_err(|e| cleanup(Error::Manifest(e.to_string())))?;
             if cfg.os.as_deref() != Some(platform.os.as_str()) || cfg.architecture.as_deref() != Some(platform.architecture.as_str()) {

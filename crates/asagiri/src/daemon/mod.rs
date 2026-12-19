@@ -873,6 +873,7 @@ pub(crate) fn acquire_daemon_lock(socket: &std::path::Path, wait: Duration) -> i
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(&lock_path)?;
     let _ = std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600));

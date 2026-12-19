@@ -233,9 +233,7 @@ pub fn set_auth(id: u64, auth: Option<String>) {
     };
     let protected = parsed.is_some();
     let action = with_links(|m| {
-        let Some(l) = m.get_mut(&id) else {
-            return None;
-        };
+        let l = m.get_mut(&id)?;
         l.protected = protected;
         match l.auth.clone() {
             Some(handle) => Some(Some((handle, parsed))),
