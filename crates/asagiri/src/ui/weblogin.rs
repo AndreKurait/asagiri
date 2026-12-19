@@ -30,6 +30,10 @@ use serde_json::{Value, json};
 
 use super::logins;
 
+mod valid_profile_bytes;
+
+use valid_profile_bytes::valid_profile_bytes;
+
 /// A program on a pseudo-terminal: what it prints, what to type to it, a way
 /// to stop it, and its exit code once it ends.
 pub type Run = (Receiver<Vec<u8>>, Sender<Vec<u8>>, Box<dyn Fn() + Send + Sync>, Receiver<Option<i32>>);
@@ -366,7 +370,7 @@ fn aws_error(said: &str) -> String {
 
 /// An AWS profile name as the CLI allows it, never an option.
 fn valid_profile(p: &str) -> bool {
-    !p.is_empty() && !p.starts_with('-') && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@+".contains(&b))
+    valid_profile_bytes(p.as_bytes())
 }
 
 /// The AWS CLI saying its SSO session is over.
@@ -649,14 +653,6 @@ mod tests {
         let mut it = lines(rx);
         assert_eq!(it.next().as_deref(), Some("Enter MFA code for arn:aws:iam::1:mfa/S24: "));
         drop(tx);
-    }
-
-    #[test]
-    fn a_profile_is_never_taken_as_an_option() {
-        assert!(valid_profile("dev-readonly"));
-        assert!(!valid_profile("--debug"));
-        assert!(!valid_profile("a b"));
-        assert!(!valid_profile(""));
     }
 
     #[test]
