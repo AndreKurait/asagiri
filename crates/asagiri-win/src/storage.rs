@@ -19,6 +19,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod local_drive_path;
+use local_drive_path::local_drive_path;
+
 /// The settings file, under `%LOCALAPPDATA%\Asagiri`.
 pub const FILE: &str = "storage.json";
 
@@ -161,17 +164,10 @@ fn norm_key(p: &Path) -> String {
 }
 
 /// Whether `raw` is an absolute local Windows drive path (`C:\...`),
-/// rejecting relative paths, parent traversal (`..`), and UNC shares (`\\...`).
+/// rejecting relative paths, parent traversal (`..`), and UNC shares (`\\...`)
+/// (local_drive_path.rs, after trimming).
 pub fn is_local_windows_path(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.starts_with(r"\\") || s.starts_with("//") {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || (bytes[2] != b'\\' && bytes[2] != b'/') {
-        return false;
-    }
-    !s.split(['\\', '/']).any(|seg| seg == "..")
+    local_drive_path(raw.trim().as_bytes())
 }
 
 /// Filesystems that cannot reliably hold a WSL 2 `ext4.vhdx`.
@@ -2019,11 +2015,10 @@ mod tests {
 
     #[test]
     fn validates_windows_paths_case_insensitively_and_refuses_fat_exfat_unc() {
+        // The byte rules are proved (proofs/win-storage-local-drive-path.rs); these check the trimming wrapper.
         assert!(is_local_windows_path(r"D:\Asagiri"));
-        assert!(is_local_windows_path("E:/asagiri/data"));
-        assert!(!is_local_windows_path(r"\\nas\share\asagiri"));
-        assert!(!is_local_windows_path(r"relative\asagiri"));
-        assert!(!is_local_windows_path(r"D:\Asagiri\..\Other"));
+        assert!(is_local_windows_path(" D:\\Asagiri\n"));
+        assert!(!is_local_windows_path(" relative "));
         assert!(same_path(Path::new(r"C:\Users\Me\Asagiri"), Path::new(r"c:\users\me\asagiri\")));
         assert!(is_within(Path::new(r"D:\Asagiri\sub"), Path::new(r"d:\asagiri")));
         assert!(!is_within(Path::new(r"D:\Asagiri2"), Path::new(r"d:\asagiri")));
