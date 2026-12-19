@@ -15,7 +15,9 @@ use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 
 // Pure parts, each proved for every input (proofs/win-serve-*.rs).
 mod containerd_api_setting;
+mod gave_up;
 use containerd_api_setting::containerd_api_bytes;
+use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
 
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
 /// The same as in crates/asagiri/src/bridge.rs.
@@ -75,8 +77,8 @@ const TOLD_GRACE: Duration = Duration::from_millis(1500);
 /// How long a new connection keeps starting a bridge that dies at once
 /// (wsl.exe right after Windows wakes, while WSL itself starts again)
 /// before the client is told why; one try every BRIDGE_RETRY.
-const BRIDGE_WAIT: Duration = Duration::from_secs(10);
-const BRIDGE_RETRY: Duration = Duration::from_millis(500);
+const BRIDGE_WAIT: Duration = Duration::from_millis(BRIDGE_WAIT_MS);
+const BRIDGE_RETRY: Duration = Duration::from_millis(BRIDGE_RETRY_MS);
 
 /// How long a retired bridge waits for existing connections to finish before
 /// forcibly ending its `wsl.exe` so a stuck connection cannot leak forever.
@@ -2618,7 +2620,7 @@ fn to_pipe(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, (b, id, w): 
 /// long enough (`waited`) to be told why: about BRIDGE_WAIT, rather than
 /// three tries within milliseconds while WSL was still coming back.
 fn gave_up(waited: Duration) -> bool {
-    waited + BRIDGE_RETRY > BRIDGE_WAIT
+    gave_up_ns(waited.as_nanos())
 }
 
 /// Writes the bridge's replies to the client, acknowledging them to the
