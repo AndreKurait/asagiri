@@ -1238,7 +1238,8 @@ mod tests {
     #[test]
     fn picks_highest_version_and_verifies_ed25519_signed_update_while_refusing_unsigned() {
         let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("asagiri-forge-mgr-{}", random_hex(6).unwrap()));
+        // Beside the test binary: /tmp is mounted noexec in CI and the QEMU run.
+        let tmp = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-forge-mgr-{}", random_hex(6).unwrap()));
         fs::create_dir_all(&tmp).unwrap();
 
         let b1 = probe_binary_uncached(&write_mock_forge(&tmp, "f1", "0.1.1")).unwrap();
