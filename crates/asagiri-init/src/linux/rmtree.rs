@@ -44,8 +44,8 @@ pub const INLINE_TRASH_BUDGET: Duration = Duration::from_millis(150);
 /// `Msg::Remove`) before moving any remaining directory tree into `.trash`
 /// (#1113). Empty and small containers finish in place with zero `.trash`
 /// syscalls. Asagiri removes a single container in an owned worker
-/// (`container::begin_root_cleanup`), so only the tests use it.
-#[cfg(test)]
+/// (`container::begin_root_cleanup`); the keeper's root helpers and the
+/// tests use this budget.
 pub const CONTAINER_INLINE_BUDGET: Duration = Duration::from_millis(50);
 
 /// Linux `<linux/fs.h>` `RENAME_NOREPLACE` for `renameat2(2)`.

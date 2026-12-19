@@ -75,6 +75,7 @@ fn write_limits(dir: &Path, l: &Limits) -> io::Result<()> {
 /// Missing or unsupported files on a given kernel/cgroup hierarchy are skipped
 /// gracefully rather than blocking container start.
 pub fn apply_unified(dir: &Path, entries: &[(String, String)]) -> io::Result<()> {
+    use std::io::Write;
     if entries.is_empty() || !dir.is_dir() {
         return Ok(());
     }
@@ -82,7 +83,7 @@ pub fn apply_unified(dir: &Path, entries: &[(String, String)]) -> io::Result<()>
         if !super::hostopts::is_allowed_unified(key, val) {
             continue;
         }
-        match OpenOptions::new().write(true).truncate(true).open(dir.join(key)) {
+        match fs::OpenOptions::new().write(true).truncate(true).open(dir.join(key)) {
             Ok(mut f) => {
                 if let Err(e) = f.write_all(val.as_bytes()) {
                     if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::Unsupported) {

@@ -3694,6 +3694,7 @@ mod tests {
             [0; 4],
             &["asagiri0".to_owned()],
             &[],
+            &[],
             None,
             1038,
             &[EgressRule { net: [0, 0, 0, 0], prefix: 0, bypass: false }],
@@ -3738,7 +3739,7 @@ mod tests {
             .collect();
         assert_eq!(out_ports, vec![18080, 18081]);
 
-        let batch6 = build_nat6_batch(&[], &["asagiri0".to_owned()], &[], 1026, true, &[wild, lb]);
+        let batch6 = build_nat6_batch(&[], &["asagiri0".to_owned()], &[], &[], 1026, true, &[wild, lb]);
         let out6_ports: Vec<u16> = batch6
             .iter()
             .filter(|m| msg_ty(m) == newrule && chain_of(m) == "output")
@@ -3756,7 +3757,7 @@ mod tests {
         // embedded TCP/UDP DNS on bridge gateways is never intercepted (#1352),
         // while still keeping the output loopback redirect for `--network host`.
         let dns53 = Dnat { udp: false, host_ip: [0; 4], host_port: 53, to_ip: [172, 18, 0, 2], to_port: 53 };
-        let b53 = build_nat_batch(0, host_addr, 1026, true, &[dns53], [0; 4], &["asagiri0".into()], &[], None, 1038, &[], &[], None, &[], true);
+        let b53 = build_nat_batch(0, host_addr, 1026, true, &[dns53], [0; 4], &["asagiri0".into()], &[], &[], None, 1038, &[], &[], None, &[], true);
         assert!(
             !b53.iter().any(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())),
             "wildcard TCP/53 must never install bridge prerouting DNAT"
@@ -3771,7 +3772,7 @@ mod tests {
         // 1038 still get prerouting bridge DNAT.
         let p1026 = Dnat { udp: false, host_ip: [0; 4], host_port: 1026, to_ip: [172, 18, 0, 2], to_port: 80 };
         let p1038 = Dnat { udp: false, host_ip: [0; 4], host_port: 1038, to_ip: [172, 18, 0, 2], to_port: 81 };
-        let bcol = build_nat_batch(0, host_addr, 1026, true, &[p1026, p1038], [0; 4], &["asagiri0".into()], &[], None, 1038, &[], &[], None, &[], true);
+        let bcol = build_nat_batch(0, host_addr, 1026, true, &[p1026, p1038], [0; 4], &["asagiri0".into()], &[], &[], None, 1038, &[], &[], None, &[], true);
         let col_pre: Vec<&Msg> = bcol.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())).collect();
         assert_eq!(col_pre.len(), 2, "ports 1026 and 1038 both get prerouting bridge DNAT");
         let col_out: Vec<u16> = bcol
@@ -3784,7 +3785,7 @@ mod tests {
         // NO_FIB4 fallback (`local = Some(addrs)`): emits per-address bridge DNAT
         // excluding loopback and `host_addr`.
         let addrs = [[127, 0, 0, 1], host_addr, [172, 18, 0, 1], [172, 19, 0, 1]];
-        let b_nofib = build_nat_batch(0, host_addr, 1026, true, &[wild], [0; 4], &["asagiri0".into()], &[], Some(&addrs), 1038, &[], &[], None, &[], true);
+        let b_nofib = build_nat_batch(0, host_addr, 1026, true, &[wild], [0; 4], &["asagiri0".into()], &[], &[], Some(&addrs), 1038, &[], &[], None, &[], true);
         let nofib_pre: Vec<&Msg> = b_nofib.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())).collect();
         assert_eq!(nofib_pre.len(), 2, "NO_FIB4 emits one bridge DNAT rule per non-loopback non-host_addr local IP");
     }
