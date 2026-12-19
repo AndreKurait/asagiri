@@ -30,6 +30,17 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   from the agent's launch environment, such as an enclosing seccomp filter.
   The host kernel's `kernel.io_uring_disabled` setting is a separate
   restriction. Container security options leave these restrictions in place.
+  As on Docker, a container that is not privileged gets Docker's masked paths
+  (`/proc/kcore`, `/proc/keys`, `/proc/timer_list`, `/sys/firmware` and the
+  others Docker lists) and read-only paths (`/proc/bus`, `/proc/fs`,
+  `/proc/irq`, `/proc/sys`, `/proc/sysrq-trigger`); `docker inspect` shows
+  them as `MaskedPaths` and `ReadonlyPaths`. The API's `MaskedPaths` and
+  `ReadonlyPaths` replace these lists, and
+  `--security-opt systempaths=unconfined` removes both, as `--privileged`
+  does (the Kiri-378 report: bubblewrap in a container needs it). Use it only for
+  containers you trust: it leaves `/proc/sys` writable, so root in the
+  container can change kernel settings for the whole VM, and on Linux for
+  the host itself.
 - **Networking**: a default bridge, user networks with DNS by name and
   alias, `--internal` networks (isolated by nftables and embedded DNS, with
   `-o com.docker.network.bridge.gateway_mode_ipv4=isolated` or
@@ -415,6 +426,51 @@ To trust a private certificate authority for your share server only, set `ASAGIR
   (`asagiri build https://…/project.git`) or whose Dockerfile has
   `ADD <git address>` goes to BuildKit for now, with a line saying why.
   Everything else is built by Forge as before.
+
+- **Mac: VPNs and security network extensions, through the host egress
+  relay.** Traffic that leaves the VM through Apple's NAT does not follow
+  routes a VPN or a security network extension adds on the Mac. So Asagiri
+  relays outbound IPv4 TCP for those destinations through the Asagiri
+  process on the Mac (vsock port 1038), where the Mac's own routes and
+  filters apply. By default (`auto`) it relays the prefixes the Mac routes
+  into a tunnel interface (`utun*`, `ipsec*`, `ppp*`, `gpd*`, `feth*`) plus
+  198.18.0.0/15, and it relays every destination when the tunnel takes the
+  default route, when a third-party network extension is active, or when
+  shared NAT is off. Narrower LAN routes inside a VPN prefix stay on NAT.
+  Asagiri follows routing changes while it runs, so a VPN that connects
+  later is picked up without a restart. UDP, ICMP and IPv6 still go through
+  NAT. The relay never dials the Mac's loopback, link-local or multicast
+  addresses, or the VM's own NAT subnet. Set `ASAGIRI_HOST_EGRESS` for the
+  engine to choose: `auto` (default), `always` (relay everything), `off`
+  (relay nothing), or a comma-separated CIDR list, where `!` excludes a
+  prefix (for example `10.0.0.0/8,!10.1.0.0/16`). Not verified on a real
+  split-tunnel or full-tunnel VPN, or with a security network extension
+  (Kiri-319, Kiri-367; [#149](https://github.com/AndreKurait/asagiri/issues/149),
+  [#173](https://github.com/AndreKurait/asagiri/issues/173)).
+
+- **Mac: Apple's shared NAT starts macOS Internet Sharing, which can break
+  other software.** By default the VM's network card uses Apple's shared NAT
+  (`VZNATNetworkDeviceAttachment`), which starts macOS `InternetSharing`.
+  Two problems are reported upstream. Internet Sharing adds
+  `scrub on <primary interface> all no-df` (pf anchor
+  `com.apple.internet-sharing/shared_v4`), which clears the don't-fragment
+  bit on the Mac's own traffic; on networks that drop fragments, large TLS
+  1.3 ClientHellos then fail (Kiri-350). Its DNS proxy (`mDNSResponder` on
+  `*:53`) makes Cloudflare WARP fail with `CF_DNS_PROXY_FAILURE` when WARP
+  starts after the VM; the reported workaround is to connect WARP before
+  Asagiri starts the VM (Kiri-383). To avoid both, turn shared NAT off:
+  `asagiri vm set --shared-nat off`, Settings › Network › Outbound VM
+  traffic › Host relay, `"shared_nat": false` in `~/.asagiri/vm.json`, or
+  `ASAGIRI_SHARED_NAT=0` for the engine (it takes precedence over the
+  file). It applies when the VM restarts. With shared NAT off the VM has no
+  `eth0`: outbound TCP and DNS go through the host egress relay above,
+  published ports reach containers over vsock, and ICMP and UDP other than
+  DNS cannot reach other hosts (see the next entry). `asagiri vm status` and
+  `asagiri diag` show the mode, and `asagiri vm set --shared-nat on`
+  restores the default. Whether this removes the pf rule and WARP's
+  conflict on a real Mac has not been checked
+  ([#164](https://github.com/AndreKurait/asagiri/issues/164),
+  [#184](https://github.com/AndreKurait/asagiri/issues/184)).
 
 - **Mac: ICMP (`ping`) from containers to external hosts can receive no
   replies.** Asagiri's macOS VM uses Apple's `VZNATNetworkDeviceAttachment`
