@@ -1534,19 +1534,27 @@ fn host_addrs() -> Vec<HostNet> {
     }
     let mut entries = Vec::new();
     let mut p = list;
-    while !p.is_null() {
-        // SAFETY: `p` is non-null and an entry of the list getifaddrs returned.
-        let Some(ifa) = (unsafe { p.as_ref() }) else { break };
-        // SAFETY: ifa_addr is checked non-null before its family is read.
-        if !ifa.ifa_addr.is_null() && !ifa.ifa_netmask.is_null() && i32::from(unsafe { (*ifa.ifa_addr).sa_family }) == libc::AF_INET {
-            // SAFETY: an AF_INET address and netmask are sockaddr_in.
-            let a = unsafe { (*(ifa.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr }.to_ne_bytes();
-            let m = unsafe { (*(ifa.ifa_netmask as *const libc::sockaddr_in)).sin_addr.s_addr }.to_ne_bytes();
-            // SAFETY: the interface name is NUL-terminated by getifaddrs.
-            let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
-            entries.push((name, a, m));
-        }
+    // SAFETY: each non-null `p` is an entry of the list getifaddrs returned.
+    while let Some(ifa) = unsafe { p.as_ref() } {
         p = ifa.ifa_next;
+        // SAFETY: a non-null `ifa_addr` points at a sockaddr while `list` lives.
+        let Some(sa) = (unsafe { ifa.ifa_addr.as_ref() }) else {
+            continue;
+        };
+        if ifa.ifa_name.is_null() || i32::from(sa.sa_family) != libc::AF_INET {
+            continue;
+        }
+        // SAFETY: an AF_INET address and its netmask are sockaddr_in; a null netmask is skipped.
+        let (Some(sin), Some(sinm)) = (
+            unsafe { ifa.ifa_addr.cast::<libc::sockaddr_in>().as_ref() },
+            unsafe { ifa.ifa_netmask.cast::<libc::sockaddr_in>().as_ref() },
+        ) else {
+            continue;
+        };
+        let (a, m) = (sin.sin_addr.s_addr.to_ne_bytes(), sinm.sin_addr.s_addr.to_ne_bytes());
+        // SAFETY: `ifa_name` is non-null and NUL-terminated while the list lives.
+        let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
+        entries.push((name, a, m));
     }
     // SAFETY: the list getifaddrs returned, freed once.
     unsafe { libc::freeifaddrs(list) };
@@ -2091,6 +2099,20 @@ mod tests {
         assert_eq!(default_bridge_subnet(&[], &host).unwrap(), ([172, 18, 0, 0], 16));
         // Nothing on the host: 172.17.0.0/16, as Docker uses.
         assert_eq!(default_bridge_subnet(&[], &[]).unwrap(), ([172, 17, 0, 0], 16));
+    }
+
+    /// This machine's own interface list, read through getifaddrs: every
+    /// entry is an IPv4 network named for its interface, never loopback or
+    /// an Asagiri bridge.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_addrs_reads_this_machines_ipv4_interfaces() {
+        for h in host_addrs() {
+            assert!(!h.dev.is_empty() && h.dev != "lo" && !h.dev.starts_with("asagiri"), "{}", h.dev);
+            assert_ne!(h.addr[0], 127, "{}", h.dev);
+            assert_eq!(h.net, u32::from_be_bytes(h.addr) & h.mask, "{}", h.dev);
+            assert!(!h.saved, "{}", h.dev);
+        }
     }
 
     /// Docker's store as bbolt keeps it: each bridge network's settings a
