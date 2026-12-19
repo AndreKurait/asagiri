@@ -1641,6 +1641,22 @@ mod imp {
             let _ = std::fs::remove_dir_all(&root);
         }
 
+        /// A dead keeper's pods are cleaned up only through descriptors
+        /// pinned one component at a time: a cgroup outside the pod's parent
+        /// is refused before anything is opened, and a `..` is never walked.
+        #[test]
+        fn dead_keeper_cleanup_goes_only_through_pinned_cgroup_descriptors() {
+            let cid = "b".repeat(64);
+            let parent = "/kubepods/besteffort/podx";
+            let outside = cgroup_kill_checked(&format!("/kubepods/besteffort/pody/{cid}"), parent).unwrap_err();
+            assert_eq!(outside.kind(), io::ErrorKind::PermissionDenied, "{outside}");
+            let escape = cgroup_kill_checked(&format!("{parent}/../pody/{cid}"), parent).unwrap_err();
+            assert_eq!(escape.kind(), io::ErrorKind::PermissionDenied, "{escape}");
+            for rel in ["..", "../x", "./x"] {
+                assert_eq!(open_cgroup_pinned(rel).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{rel}");
+            }
+        }
+
         #[test]
         fn procs_cgroup_validation_blocks_other_pods_and_accepts_scopes() {
             let cid = "a".repeat(64);
