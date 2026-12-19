@@ -48,6 +48,10 @@ pub const MAX_FRAME: usize = 1 << 20;
 pub const HEADER: usize = 6;
 
 const MAX_LIST_BYTES: usize = MAX_FRAME - HEADER - 4;
+/// List bytes a guest reply may carry: 8 fewer than [`MAX_LIST_BYTES`], so the
+/// reply still fits in `MAX_FRAME` after the keeper adds its 8-byte call id
+/// (`wrap_keeper_frame`).
+const MAX_REPLY_LIST_BYTES: usize = MAX_LIST_BYTES - 8;
 pub const OVERSIZED_REPLY: &str = "guest reply exceeds the 1 MiB frame limit";
 
 /// Bytes before the payload on per-pod keeper frames (design.md K14, Piece
@@ -1599,9 +1603,10 @@ fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(b);
 }
 
-/// Encodes an `Inventory` frame straight from the sender's slices.
+/// Encodes an `Inventory` reply straight from the sender's slices. One too
+/// large for a keeper frame is the explicit `OVERSIZED_REPLY` error instead.
 pub fn encode_inventory<S: AsRef<str>>(out: &mut Vec<u8>, entries: &[S]) {
-    frame(out, kind::INVENTORY, |o| StrList::put(o, entries));
+    encode_reply_lines(out, kind::INVENTORY, entries);
 }
 
 /// Total wire byte length of a keeper frame (`len | kind | call_id | payload`)
@@ -1753,13 +1758,15 @@ pub fn encode_dns_rename<S: AsRef<str>>(out: &mut Vec<u8>, id: &str, bridge: &st
 // Every item consumes at least four bytes, so an accepted count and all
 // length prefixes fit in u32. Reserve the header and count before writing
 // any records. On failure roll back just this frame, including its count.
+// The budget leaves room for the keeper's call id, so a reply wrapped by
+// `wrap_keeper_frame` is still at most `MAX_FRAME`.
 fn bounded_reply(out: &mut Vec<u8>, kind: u16, count: usize, append: impl FnOnce(&mut Vec<u8>, &mut usize) -> bool) {
     let start = out.len();
     let mut complete = false;
-    if count <= MAX_LIST_BYTES / 4 {
+    if count <= MAX_REPLY_LIST_BYTES / 4 {
         frame(out, kind, |o| {
             put_u32(o, count as u32);
-            let mut remaining = MAX_LIST_BYTES;
+            let mut remaining = MAX_REPLY_LIST_BYTES;
             complete = append(o, &mut remaining);
         });
     }
@@ -2060,10 +2067,7 @@ impl Msg<'_> {
                 put_u64(o, starttime);
             }),
             Msg::InventoryQuery => frame(out, kind::INVENTORY_QUERY, |_| {}),
-            Msg::Inventory(list) => frame(out, kind::INVENTORY, |o| {
-                put_u32(o, list.count);
-                o.extend_from_slice(list.raw);
-            }),
+            Msg::Inventory(list) => encode_raw_reply(out, kind::INVENTORY, list.count, list.raw),
             Msg::NetnsPin { pod_id } => frame(out, kind::NETNS_PIN, |o| put_str(o, pod_id)),
             Msg::NetnsPinned { path, inode } => frame(out, kind::NETNS_PINNED, |o| {
                 put_str(o, path);
@@ -2616,12 +2620,12 @@ mod tests {
             name, mode: 0o100644, size: 1, mtime: 2, mtime_nsec: 3, ino: 4,
         }).collect();
         encode_fs_list(&mut wire, &entries);
-        let oversized = "é".repeat((MAX_LIST_BYTES - 3) / 2) + "x";
-        assert_eq!(oversized.len() + HEADER + 8, MAX_FRAME + 1);
+        let oversized = "é".repeat((MAX_REPLY_LIST_BYTES - 3) / 2) + "x";
+        assert_eq!(oversized.len() + HEADER + 8, MAX_FRAME - 8 + 1);
         encode_top(&mut wire, &[oversized]);
         encode_usage(&mut wire, &alloc::vec!["x".repeat(120); 9000]);
         encode_fs_list(&mut wire, &entries[..2]);
-        let exact = "é".repeat((MAX_LIST_BYTES - 4) / 2);
+        let exact = "é".repeat((MAX_REPLY_LIST_BYTES - 4) / 2);
         encode_top(&mut wire, &[&exact]);
         encode_usage(&mut wire, &["v ü 123", "c c1 456"]);
 
@@ -2638,7 +2642,7 @@ mod tests {
         let Msg::FsList { count, raw } = next().1 else { panic!() };
         assert!(fs_entries(count, raw).eq(entries[..2].iter().copied()));
         let (len, Msg::Top(lines)) = next() else { panic!() };
-        assert_eq!(len, MAX_FRAME);
+        assert_eq!(len, MAX_FRAME - 8);
         assert!(lines.iter().eq([exact.as_str()]));
         let (_, Msg::Usage(lines)) = next() else { panic!() };
         assert!(lines.iter().eq(["v ü 123", "c c1 456"]));
@@ -3505,6 +3509,60 @@ mod tests {
         for (host_port, to_port) in [(65536, 80), (8080, 65536), (0x1_0050, 80), (8080, u32::MAX)] {
             assert_eq!(publish(host_port, to_port), Err(DecodeError::Truncated), "{host_port} -> {to_port}");
         }
+    }
+
+    #[test]
+    fn guest_list_replies_fit_a_keeper_frame_at_the_boundary() {
+        // A reply line that fills the reply budget exactly: the plain frame is
+        // MAX_FRAME - 8 and the keeper frame exactly MAX_FRAME.
+        let exact = "x".repeat(MAX_REPLY_LIST_BYTES - 4);
+        let over = "x".repeat(MAX_REPLY_LIST_BYTES - 3);
+        let mut plain = Vec::new();
+        let mut wire = Vec::new();
+        let mut scratch = Vec::new();
+        let encoders: [fn(&mut Vec<u8>, &[String]); 6] = [
+            encode_top,
+            encode_inventory,
+            encode_usage,
+            encode_layer_inventory,
+            encode_usb_nodes,
+            encode_listening,
+        ];
+        for encode in encoders {
+            plain.clear();
+            encode(&mut plain, core::slice::from_ref(&exact));
+            assert_eq!(plain.len(), MAX_FRAME - 8);
+            wrap_keeper_frame(7, &plain, &mut wire);
+            assert_eq!(wire.len(), MAX_FRAME);
+            assert_eq!(keeper_frame_len(&wire[..4].try_into().unwrap()), Ok(MAX_FRAME));
+            let (call_id, msg) = decode_keeper_frame(&wire, &mut scratch).unwrap();
+            assert_eq!(call_id, 7);
+            let lines = match msg {
+                Msg::Top(l) | Msg::Inventory(l) | Msg::Usage(l) | Msg::LayerInventory(l) | Msg::UsbNodes(l) | Msg::Listening(l) => l,
+                other => panic!("unexpected reply {other:?}"),
+            };
+            assert!(lines.iter().eq([exact.as_str()]));
+
+            // One byte more is the explicit oversized reply, which also fits.
+            plain.clear();
+            encode(&mut plain, core::slice::from_ref(&over));
+            wrap_keeper_frame(7, &plain, &mut wire);
+            assert!(wire.len() <= MAX_FRAME);
+            let (_, msg) = decode_keeper_frame(&wire, &mut scratch).unwrap();
+            assert!(matches!(msg, Msg::Error(OVERSIZED_REPLY) | Msg::UsageTooLarge), "{msg:?}");
+        }
+
+        // Re-encoding a decoded Inventory keeps the same bound.
+        let mut raw = Vec::new();
+        put_str(&mut raw, &over);
+        plain.clear();
+        Msg::Inventory(StrList { count: 1, raw: &raw }).encode(&mut plain);
+        assert_eq!(decode(&plain).unwrap(), Msg::Error(OVERSIZED_REPLY));
+        plain.clear();
+        raw.clear();
+        put_str(&mut raw, &exact);
+        Msg::Inventory(StrList { count: 1, raw: &raw }).encode(&mut plain);
+        assert_eq!(plain.len(), MAX_FRAME - 8);
     }
 
     #[test]
