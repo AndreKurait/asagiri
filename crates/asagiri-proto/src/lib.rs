@@ -1620,15 +1620,27 @@ pub fn keeper_frame_len(len_prefix: &[u8; 4]) -> Result<usize, DecodeError> {
 
 /// Wraps an already-encoded plain protocol frame (`len | kind | payload`) into
 /// a keeper frame (`len+8 | kind | call_id: u64 LE | payload`).
+///
+/// An `Error` frame is cut to [`MAX_BODY`] for plain links, 8 bytes more than
+/// a keeper frame can carry; its text is cut again at a character boundary so
+/// the keeper frame stays within `MAX_FRAME` and the peer does not drop the
+/// link over an oversized error.
 pub fn wrap_keeper_frame(call_id: u64, plain_frame: &[u8], out: &mut Vec<u8>) {
     debug_assert!(plain_frame.len() >= HEADER);
-    let body_len = (plain_frame.len() - 4 + 8) as u32;
+    let mut end = plain_frame.len();
+    if end > MAX_FRAME - 8 && plain_frame[4..6] == kind::ERROR.to_le_bytes() {
+        end = MAX_FRAME - 8;
+        while end > HEADER && plain_frame[end] & 0xc0 == 0x80 {
+            end -= 1;
+        }
+    }
+    let body_len = (end - 4 + 8) as u32;
     out.clear();
-    out.reserve(plain_frame.len() + 8);
+    out.reserve(end + 8);
     out.extend_from_slice(&body_len.to_le_bytes());
     out.extend_from_slice(&plain_frame[4..6]);
     out.extend_from_slice(&call_id.to_le_bytes());
-    out.extend_from_slice(&plain_frame[6..]);
+    out.extend_from_slice(&plain_frame[6..end]);
 }
 
 /// Encodes `msg` directly as a keeper frame with `call_id`.
@@ -3471,6 +3483,40 @@ mod tests {
         // Resume round-trips with call_id.
         encode_keeper_msg(101, Msg::Resume, &mut wire);
         assert_eq!(decode_keeper_frame(&wire, &mut scratch).unwrap(), (101, Msg::Resume));
+    }
+
+    #[test]
+    fn oversized_keeper_error_stays_within_max_frame() {
+        // `Msg::Error` fills a plain frame up to MAX_FRAME; the keeper frame's
+        // call id must not push it past the limit the peer enforces.
+        let mut plain = Vec::new();
+        let mut wire = Vec::new();
+        let mut scratch = Vec::new();
+        for ch in ["e", "é", "🦀"] {
+            for pad in 0..4 {
+                let mut huge = "p".repeat(pad);
+                while huge.len() < MAX_FRAME + 16 {
+                    huge.push_str(ch);
+                }
+                plain.clear();
+                Msg::Error(&huge).encode(&mut plain);
+                wrap_keeper_frame(9, &plain, &mut wire);
+                assert!(wire.len() <= MAX_FRAME, "error {ch} pad={pad}: {} > MAX_FRAME", wire.len());
+                assert_eq!(keeper_frame_len(&wire[..4].try_into().unwrap()), Ok(wire.len()));
+                let (call_id, msg) = decode_keeper_frame(&wire, &mut scratch).unwrap();
+                assert_eq!(call_id, 9);
+                let Msg::Error(got) = msg else { panic!("expected an Error reply") };
+                assert!(huge.starts_with(got));
+                assert!(got.len() + KEEPER_HEADER + 3 >= MAX_FRAME, "cut too far: {}", got.len());
+            }
+        }
+
+        // An error that already fits is wrapped unchanged.
+        plain.clear();
+        Msg::Error("short").encode(&mut plain);
+        wrap_keeper_frame(9, &plain, &mut wire);
+        assert_eq!(wire.len(), plain.len() + 8);
+        assert_eq!(decode_keeper_frame(&wire, &mut scratch).unwrap(), (9, Msg::Error("short")));
     }
 
     #[test]
