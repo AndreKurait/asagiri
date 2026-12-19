@@ -32,9 +32,11 @@ def tree(source, revision, stage, rename):
     import io
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(stage, filter="data")
-    git(stage, "add", "-A")
+    # Every file in the archive is tracked at that revision, including ones a
+    # .gitignore (or the caller's global excludes) matches, so add with -f.
+    git(stage, "add", "-A", "-f")
     subprocess.run([sys.executable, str(rename), str(stage)], check=True)
-    git(stage, "add", "-A")
+    git(stage, "add", "-A", "-f")
     return text(stage, "write-tree")
 
 
