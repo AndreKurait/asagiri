@@ -273,10 +273,10 @@ mod tests {
             // Memory section: 1 memory, min 1 page
             0x05, 0x03, 0x01, 0x00, 0x01,
             // Export section: memory, asagiri_alloc, asagiri_handle
-            0x07, 0x25, 0x03,
+            0x07, 0x2b, 0x03,
                 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
-                0x0a, b'k', b'i', b'r', b'i', b'_', b'a', b'l', b'l', b'o', b'c', 0x00, 0x00,
-                0x0b, b'k', b'i', b'r', b'i', b'_', b'h', b'a', b'n', b'd', b'l', b'e', 0x00, 0x01,
+                0x0d, b'a', b's', b'a', b'g', b'i', b'r', b'i', b'_', b'a', b'l', b'l', b'o', b'c', 0x00, 0x00,
+                0x0e, b'a', b's', b'a', b'g', b'i', b'r', b'i', b'_', b'h', b'a', b'n', b'd', b'l', b'e', 0x00, 0x01,
             // Code section:
             //   func 0: i32.const 32; end
             //   func 1: loop (void); br 0; end; i64.const 0; end
