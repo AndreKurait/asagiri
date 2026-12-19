@@ -17,6 +17,8 @@ use super::sys;
 // (proofs/init-relay-*.json).
 mod egress_dst_allowed;
 use egress_dst_allowed::egress_dst_allowed;
+mod loopback_port_of;
+use loopback_port_of::loopback_port_of;
 mod redirected_from;
 use redirected_from::redirected_from;
 mod redirected_from6;
@@ -1115,20 +1117,9 @@ impl HostUdp<'_> {
     /// to the Mac's loopback: refused, as a direct TCP connection is.
     fn loopback_port(&self, dst: std::net::SocketAddrV4, peer: std::net::SocketAddrV4) -> Option<u16> {
         let (ip, port) = (dst.ip().octets(), dst.port());
-        let port = if ip == self.host_addr {
-            port
-        } else if port == self.relay_port {
-            let Some((was_ip, was_port)) = super::netlink::redirected_dst((ip, port), (peer.ip().octets(), peer.port())).ok().flatten() else {
-                return None;
-            };
-            if was_ip != self.host_addr {
-                return None;
-            }
-            was_port
-        } else {
-            return None;
-        };
-        (port != self.relay_port).then_some(port)
+        loopback_port_of(ip, port, self.host_addr, self.relay_port, || {
+            super::netlink::redirected_dst((ip, port), (peer.ip().octets(), peer.port())).ok().flatten()
+        })
     }
 
     fn take(&mut self, relays: &mut Vec<Relay>, dial: &mut impl FnMut() -> io::Result<OwnedFd>) {
