@@ -19,8 +19,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod key_within;
 mod local_drive_path;
+mod path_key;
+use key_within::key_within;
 use local_drive_path::local_drive_path;
+use path_key::path_key;
 
 /// The settings file, under `%LOCALAPPDATA%\Asagiri`.
 pub const FILE: &str = "storage.json";
@@ -136,31 +140,20 @@ pub fn unavailable_for(choice: Option<&Choice>, default: &Path) -> Option<PathBu
     }
 }
 
-/// Case-insensitive normalized comparison suitable for Windows paths.
+/// Case-insensitive (ASCII) normalized comparison suitable for Windows
+/// paths: `\` and `/` alike, empty and `.` segments dropped (path_key.rs).
 pub fn same_path(a: &Path, b: &Path) -> bool {
     norm_key(a) == norm_key(b)
 }
 
-/// Whether `child` is inside `parent` (strictly or equal), case-insensitively.
+/// Whether `child` is inside `parent` (strictly or equal), compared by the
+/// same key as [`same_path`] (key_within.rs).
 pub fn is_within(child: &Path, parent: &Path) -> bool {
-    let c = norm_key(child);
-    let p = norm_key(parent);
-    if c == p {
-        return true;
-    }
-    let prefix = if p.ends_with('/') { p } else { format!("{p}/") };
-    c.starts_with(&prefix)
+    key_within(&norm_key(child), &norm_key(parent))
 }
 
-fn norm_key(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
-    let s = s.trim_end_matches('/');
-    // Preserve root drive like "c:" -> "c:/"
-    if s.len() == 2 && s.as_bytes()[1] == b':' {
-        format!("{}/", s.to_ascii_lowercase())
-    } else {
-        s.to_ascii_lowercase()
-    }
+fn norm_key(p: &Path) -> Vec<u8> {
+    path_key(p.to_string_lossy().as_bytes())
 }
 
 /// Whether `raw` is an absolute local Windows drive path (`C:\...`),
@@ -2058,6 +2051,18 @@ mod tests {
         let r = validate_target(cur, r"D:\Asagiri", 5_000_000_000, true, |_| Ok("exFAT".into()), plenty, writable);
         assert!(r.is_err());
         let _ = (Checked { needed: 0, free: 0, replaces: false }, IGNORED, MOVING, format_gb(1_000_000_000));
+    }
+
+    #[test]
+    fn validate_target_refuses_dot_and_doubled_separator_aliases_of_the_data_folder() {
+        let ok_fs = |_: &Path| Ok("NTFS".to_owned());
+        let plenty = |_: &Path| Ok(100_000_000_000u64);
+        let writable = |_: &Path, _: bool| Ok(());
+        let cur = Path::new(r"C:\Users\u\AppData\Local\Asagiri\wsl\asagiri");
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\.\asagiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("already in"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\\asagiri\.", 0, true, ok_fs, plenty, writable).unwrap_err().contains("already in"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\\asagiri\sub", 0, true, ok_fs, plenty, writable).unwrap_err().contains("inside Asagiri's data folder"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\.\Asagiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("is inside"));
     }
 
     #[test]

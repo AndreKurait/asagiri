@@ -1,0 +1,4 @@
+                proof {
+                    assert(lowered(s@.subrange(start as int, at + 1)) =~= lowered(s@.subrange(start as int, at as int)).push(lower(s@[at as int])));
+                }
+                at += 1;
