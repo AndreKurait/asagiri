@@ -62,7 +62,7 @@ E2E_USE_DOT_ASAGIRI=1 SOAK=600 tests/e2e.sh   # every check, then 600 runs watch
 Docker's commands also work as `asagiri` commands, always on Asagiri whatever
 docker context is selected: `asagiri run`, `asagiri ps`, `asagiri exec`, `asagiri logs`,
 `asagiri build`, `asagiri compose up` and the rest run the docker CLI against
-Asagiri's socket. (`asagiri import` is Asagiri's own: it brings images, volumes and
+Asagiri's socket. (`asagiri import` is Asagiri's own on macOS and Windows: it brings images, volumes and
 containers over from OrbStack or Docker Desktop.) The daemon-free tools
 that boot their own guest are `asagiri raw run|pull|images|rmi`.
 

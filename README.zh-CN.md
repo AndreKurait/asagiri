@@ -114,7 +114,7 @@ docker --context asagiri run --rm alpine echo hello
 docker --context asagiri compose up -d
 asagiri k8s start                      # 单节点 Kubernetes，作为 `asagiri` kubectl context
 asagiri machine create dev --distro ubuntu && asagiri machine shell dev
-asagiri import                         # 从 OrbStack 或 Docker Desktop 迁移镜像、卷和容器
+asagiri import                         # 从 OrbStack 或 Docker Desktop 迁移镜像、卷和容器（macOS 和 Windows）
 ```
 
 Docker 的命令同样可以作为 `asagiri` 命令使用（`asagiri run`、`asagiri ps`、`asagiri compose up` 等），并且始终指向 Asagiri。
@@ -139,7 +139,7 @@ Docker 的命令同样可以作为 `asagiri` 命令使用（`asagiri run`、`asa
 | **USB 设备（beta）** | 将串口适配器、Zigbee 棒或开发板交给容器使用。 |
 | **内存** | balloon 在运行时归还空闲内存，虚拟机空闲 60 秒后休眠。 |
 | **窗口** | 容器、镜像、卷和网络，每个容器都有实时日志、命令行和文件浏览。菜单栏图标显示运行状态。 |
-| **导入** | `asagiri import` 从 OrbStack 或 Docker Desktop 迁移镜像、卷和容器。 |
+| **导入** | `asagiri import` 从 OrbStack 或 Docker Desktop 迁移镜像、卷和容器（macOS 和 Windows）。 |
 | **更新** | Asagiri 自动更新，更新前校验每个版本的 SHA-256 和签名。 |
 
 所有参数和已知问题见 **[docs/features.md](docs/features.md)**。
@@ -183,7 +183,7 @@ Asagiri 自有命令：
 | `asagiri k8s start \| stop \| status [--json] \| delete` | 单节点 Kubernetes 集群 |
 | `asagiri machine create NAME [--distro D] \| list [--json] \| shell NAME \| stop \| delete NAME` | Linux 虚拟机 |
 | `asagiri share PORT\|CONTAINER [--name N]` | 将本地端口或容器分享到互联网 |
-| `asagiri import [orbstack \| desktop-linux]` | 迁移镜像、卷和容器 |
+| `asagiri import [orbstack \| desktop-linux]` | 迁移镜像、卷和容器（macOS 和 Windows） |
 | `asagiri domains [set --http N --https N \| reset] [--json]` | 本地域名监听的端口 |
 | `asagiri usb [list [--json]] \| attach DEVICE \| detach DEVICE` | 容器的 USB 设备（beta） |
 | `asagiri build-with [docker \| asagiri]` | 选择 `docker build` 使用的构建器 |
