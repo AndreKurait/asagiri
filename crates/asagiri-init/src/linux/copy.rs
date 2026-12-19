@@ -1113,10 +1113,9 @@ fn strip_overlay_xattrs(root: &Path) -> io::Result<()> {
 }
 
 /// Whether an extended attribute is one overlayfs reads in an upper dir,
-/// other than the opaque mark.
-fn overlay_own(name: &[u8]) -> bool {
-    name.starts_with(b"trusted.overlay.") && name != b"trusted.overlay.opaque"
-}
+/// other than the opaque mark (proved: proofs/init-copy-overlay-own.rs).
+mod overlay_own;
+use overlay_own::overlay_own;
 
 /// A build step's layer (`copy_op::STEP_LAYER`), from its upper folder.
 /// The layers below are seen as one tree: the layer itself when there is
@@ -1900,17 +1899,6 @@ mod tests {
             (entry.header().mode().unwrap(), entry.header().entry_type())
         }).collect();
         assert_eq!(got, [(0o6751, tar::EntryType::Regular), (0o1750, tar::EntryType::Directory), (0o777, tar::EntryType::Symlink)]);
-    }
-
-    #[test]
-    fn only_overlayfs_own_attributes_but_the_opaque_mark_are_stripped() {
-        assert!(overlay_own(b"trusted.overlay.redirect"));
-        assert!(overlay_own(b"trusted.overlay.metacopy"));
-        assert!(overlay_own(b"trusted.overlay.origin"));
-        assert!(!overlay_own(b"trusted.overlay.opaque"));
-        assert!(!overlay_own(b"security.capability"));
-        assert!(!overlay_own(b"user.overlay.redirect"));
-        assert!(!overlay_own(b"trusted.overlayx"));
     }
 
     /// `asagiri import` (#410): a writable layer from another engine becomes

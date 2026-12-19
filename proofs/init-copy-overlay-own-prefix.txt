@@ -1,0 +1,9 @@
+    while index < OVERLAY_PREFIX.len()
+        invariant
+            OVERLAY_PREFIX@ == overlay_prefix(),
+            opaque_name().len() == 22,
+            name@.len() >= 16,
+            0 <= index <= 16,
+            forall|k: int| 0 <= k < index ==> name@[k] == overlay_prefix()[k],
+        decreases 16 - index,
+    {
