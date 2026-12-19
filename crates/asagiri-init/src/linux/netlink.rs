@@ -3213,7 +3213,7 @@ mod tests {
         assert_eq!(asagiri_rule_handle(&udata_rule.buf[16..]), Some(42));
 
         let mut xt_info = [0u8; 32];
-        xt_info[..5].copy_from_slice(b"asagiri\0");
+        xt_info[..8].copy_from_slice(b"asagiri\0");
         let mut xt_rule = nft(NFT_MSG_NEWRULE, 0);
         xt_rule.attr_str(1, "filter").attr_str(2, "FORWARD").attr(3, &99u64.to_be_bytes());
         xt_rule.nest(4).nest(1).attr_str(1, "match").nest(2).attr_str(1, "comment").attr_be32(2, 0).attr(3, &xt_info).end().end().end();
