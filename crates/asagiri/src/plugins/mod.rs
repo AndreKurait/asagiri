@@ -2020,11 +2020,12 @@ mod tests {
 
     #[test]
     fn install_job_calls_permissions_and_settings_end_to_end() {
-        // The mock plugin is a python3 script. Asagiri's Linux test image
-        // (rust:alpine) and the Linux test VM have no python3: there the
-        // test says so and stops, as the wasm test does without its target.
+        // The mock plugin is a python3 script. The Linux test VM has no
+        // python3: there the test says so and stops, as the wasm test does
+        // without its target. Written past the test harness's capture, so
+        // the skip shows in the log of a run that passes.
         if !Command::new("python3").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
-            eprintln!("install_job_calls_permissions_and_settings_end_to_end: no python3 here; not run");
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"skipped: python3 missing (plugins install_job_calls_permissions_and_settings_end_to_end)\n");
             return;
         }
         let root = temp_dir("e2e");
@@ -2232,7 +2233,9 @@ pub extern "C" fn asagiri_handle(ptr: i32, len: i32) -> i64 {
         if !status.is_ok_and(|s| s.success()) {
             // CI runners without `rustup target add wasm32-unknown-unknown`: Wasmtime execution
             // and sandbox caps are already covered by `plugins::wasm::tests::boundary6_*` using
-            // inline Wasm modules. Skip only the `rustc` wasm32 compilation path here.
+            // inline Wasm modules. Skip only the `rustc` wasm32 compilation path here, and say so
+            // past the test harness's capture.
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"skipped: rustc or its wasm32-unknown-unknown target missing (plugins wasm_plugin_runs_in_wasmtime_with_host_calls)\n");
             let _ = fs::remove_dir_all(&root);
             return;
         }

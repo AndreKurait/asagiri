@@ -39,8 +39,9 @@ fi
   -e CARGO_INCREMENTAL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_TEST_DEBUG \
   "${ASAGIRI_CI_RUST_IMAGE:-rust:1.99.1-alpine}" sh -ec '
     # e2fsprogs(-extra): the asagiri-init root tests make, check and grow
-    # ext4 images (mkfs.ext4, e2fsck, resize2fs).
-    apk add --no-cache -q build-base e2fsprogs e2fsprogs-extra
+    # ext4 images (mkfs.ext4, e2fsck, resize2fs). python3: the plugin
+    # install test runs a mock plugin and the UI test a minifier with it.
+    apk add --no-cache -q build-base e2fsprogs e2fsprogs-extra python3
     set -- "$1" crates/*-init/Cargo.toml
     [ "$#" -eq 2 ] && [ -f "$2" ]
     mode=$1

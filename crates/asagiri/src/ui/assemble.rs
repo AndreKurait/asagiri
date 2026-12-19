@@ -556,7 +556,8 @@ mod tests {
             .status()
             .is_ok_and(|s| s.success())
         {
-            eprintln!("no {py}: skipped");
+            // Past the test harness's capture, so it shows in a passing run's log.
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("skipped: {py} missing (ui assemble the_page_tests_strip_the_page_to_the_same_bytes)\n").as_bytes());
             return;
         }
         for page in cases {
