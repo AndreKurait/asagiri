@@ -11,7 +11,11 @@ use super::ffi::{
     hv_err, hv_vm_allocate, hv_vm_deallocate, hv_vm_map, hv_vm_unmap,
 };
 
-pub const RAM_BASE: u64 = 0x8000_0000;
+mod gpa_offset;
+
+pub use gpa_offset::RAM_BASE;
+use gpa_offset::gpa_offset;
+
 pub const HOST_PAGE_SIZE: usize = 16384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,13 +121,9 @@ impl GuestMemory {
 
     #[inline]
     pub fn gpa_to_ptr(&self, gpa: u64, len: usize) -> Option<*mut u8> {
-        let off = gpa.checked_sub(RAM_BASE)?;
-        let off = usize::try_from(off).ok()?;
-        let end = off.checked_add(len)?;
-        if end > self.size {
-            return None;
-        }
-        // SAFETY: `off..end` is strictly within `self.size`.
+        let off = gpa_offset(gpa, len, self.size)?;
+        // SAFETY: `gpa_offset` keeps `off..off + len` within `self.size`
+        // (proofs/vmm-mem-gpa-offset.rs).
         Some(unsafe { self.base_ptr.add(off) })
     }
 
@@ -178,15 +178,9 @@ impl GuestMemory {
         if self.reclaim_mode == ReclaimMode::None || len < HOST_PAGE_SIZE {
             return;
         }
-        let Some(off) = gpa.checked_sub(RAM_BASE).and_then(|o| usize::try_from(o).ok()) else {
+        let Some(off) = gpa_offset(gpa, len, self.size) else {
             return;
         };
-        let Some(end) = off.checked_add(len) else {
-            return;
-        };
-        if end > self.size {
-            return;
-        }
         // Align inward to 16 KiB host page boundaries.
         let Some((aligned_start, aligned_len)) = align_inward(off, len, HOST_PAGE_SIZE) else {
             return;
