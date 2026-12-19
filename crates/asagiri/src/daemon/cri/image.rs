@@ -24,6 +24,9 @@ use crate::daemon::containerd::transfer::{self, Asker, Progress};
 use crate::daemon::containerd::{blocking, images, status, Ctx};
 use crate::daemon::meta::{ImageRec, Labels};
 
+mod numeric_uid;
+use numeric_uid::numeric_uid;
+
 /// The CRI's namespace, as containerd's.
 pub const NS: &str = "k8s.io";
 const MANAGED: (&str, &str) = ("io.cri-containerd.image", "managed");
@@ -88,10 +91,7 @@ fn user(u: &str) -> (Option<Int64Value>, String) {
     if first.is_empty() {
         return (None, String::new());
     }
-    if first.bytes().all(|b| b.is_ascii_digit())
-        && let Ok(uid) = first.parse::<u32>()
-        && uid < u32::MAX
-    {
+    if let Some(uid) = numeric_uid(first.as_bytes()) {
         return (Some(Int64Value { value: i64::from(uid) }), String::new());
     }
     (None, first.to_owned())
