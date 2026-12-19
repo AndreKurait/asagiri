@@ -20,7 +20,9 @@ use crate::daemon::engine::{self, PodJoin};
 use crate::daemon::meta::{self, AnyRec, ContainerRec};
 use crate::daemon::peer::Peer;
 
+mod plain_container_path;
 mod signal_number;
+use plain_container_path::plain_container_path;
 use signal_number::signal_number;
 
 /// containerd's default capabilities (Docker's 14).
@@ -995,12 +997,6 @@ fn clean_volume_path(p: &str) -> Option<String> {
         return None;
     }
     Some(format!("/{}", parts.join("/")))
-}
-
-/// A mount's destination: absolute, and nothing that re-shapes the guest's
-/// tab-separated mount lines.
-fn plain_container_path(p: &str) -> bool {
-    p.starts_with('/') && !p.contains(['\t', '\n', '\r', '\0']) && p.len() <= 4096
 }
 
 fn check_sub_path(p: &str) -> Result<String, Status> {
@@ -2232,15 +2228,6 @@ mod tests {
         assert_eq!(create_image(&ctx, "missing:1").err().map(|s| s.code()), Some(tonic::Code::NotFound));
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn mount_paths_cannot_reshape_the_guest_lines() {
-        assert!(plain_container_path("/data"));
-        assert!(!plain_container_path("/data\tx\trw"), "a tab in a CRI container path was taken");
-        assert!(!plain_container_path("/a\nb"));
-        assert!(!plain_container_path("/a\0"));
-        assert!(!plain_container_path("rel"));
     }
 
     #[test]
