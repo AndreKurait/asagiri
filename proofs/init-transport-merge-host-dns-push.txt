@@ -1,0 +1,9 @@
+            let ghost before = out@;
+            proof {
+                if listed {
+                    assert(before.contains(ip));
+                } else {
+                    assert(!before.contains(ip));
+                }
+            }
+            if !listed {

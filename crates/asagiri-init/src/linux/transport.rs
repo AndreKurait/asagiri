@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 
 use super::sys;
 
+mod merge_host_dns;
+use merge_host_dns::merge_host_dns;
+
 const VMADDR_CID_HOST: u32 = 2;
 
 /// The unix-socket directory when running as a host process.
@@ -135,15 +138,7 @@ pub fn host_dns() -> Vec<[u8; 4]> {
 }
 
 fn host_dns_from(resolv_conf: &str, systemd_resolv_conf: &str) -> Vec<[u8; 4]> {
-    let mut out = dns_servers(resolv_conf, true);
-    if out.iter().all(|ip| ip[0] == 127) {
-        for ip in dns_servers(systemd_resolv_conf, false) {
-            if !out.contains(&ip) {
-                out.push(ip);
-            }
-        }
-    }
-    out
+    merge_host_dns(dns_servers(resolv_conf, true), &dns_servers(systemd_resolv_conf, false))
 }
 
 /// A resolv.conf's IPv4 nameservers, keeping loopback ones (`127.0.0.0/8`)
