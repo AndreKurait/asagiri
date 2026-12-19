@@ -1,0 +1,6 @@
+    while scan < path.len()
+        invariant
+            0 <= scan <= path@.len(),
+            forall|i: int| 0 <= i < scan ==> #[trigger] path@[i] != b'\n' && path@[i] != b'\r' && path@[i] != 0u8,
+        decreases path@.len() - scan,
+    {

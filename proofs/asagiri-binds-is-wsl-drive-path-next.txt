@@ -1,0 +1,20 @@
+            proof {
+                assert forall|k: int| drive + 2 <= k < index + 1 implies !#[trigger] dot_at(path@, drive + 2, k) by {
+                    if start < k && k <= index {
+                        assert(path@[k - 1] != b'/');
+                    } else if k == start && len >= 2 {
+                        assert(path@[k + 1] != b'/');
+                        if len > 2 {
+                            assert(path@[k + 2] != b'/');
+                        }
+                    }
+                }
+                if !has_component {
+                    assert forall|k: int| drive + 2 <= k < index + 1 implies #[trigger] path@[k] == b'/' by {
+                        if k >= start {
+                            assert(k == index);
+                        }
+                    }
+                }
+            }
+            start = index + 1;
