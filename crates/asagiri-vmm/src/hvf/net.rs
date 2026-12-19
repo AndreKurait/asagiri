@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VirtQueue, VirtioDevice, VirtioMmio};
 
+mod remote_for;
 mod remote_refused;
 pub use remote_refused::GW_IP;
 use remote_refused::remote_refused;
@@ -103,16 +104,12 @@ pub fn set_gateway_port_refused(refused: fn(u16) -> bool) {
 }
 
 /// Where a guest TCP or UDP flow to `dst_ip:dst_port` goes on the Mac, or
-/// `None` when it is refused. The gateway is this Mac's 127.0.0.1, only while
-/// host loopback is on and never for a refused port.
+/// `None` when it is refused (proofs/vmm-net-remote-for.rs). The gateway is
+/// this Mac's 127.0.0.1, only while host loopback is on and never for a
+/// refused port; any other address only when `remote_refused` allows it
+/// (proofs/vmm-net-remote-refused.rs).
 fn remote_for(dst_ip: [u8; 4], dst_port: u16, loopback_on: bool, port_refused: impl Fn(u16) -> bool) -> Option<[u8; 4]> {
-    if dst_port == 0 {
-        return None;
-    }
-    if dst_ip == GW_IP {
-        return (loopback_on && !port_refused(dst_port)).then_some([127, 0, 0, 1]);
-    }
-    (!remote_refused(dst_ip)).then_some(dst_ip)
+    remote_for::remote_for(dst_ip, dst_port, loopback_on, port_refused, GW_IP, remote_refused)
 }
 
 fn gateway_remote(dst_ip: [u8; 4], dst_port: u16) -> Option<[u8; 4]> {
