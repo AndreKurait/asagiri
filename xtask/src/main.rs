@@ -385,13 +385,15 @@ fn parse_tar_octal(field: &[u8]) -> Option<usize> {
     if field.first().copied() == Some(0x80) {
         let mut n = 0usize;
         for &b in &field[1..] {
-            n = n.checked_shl(8)?.checked_add(usize::from(b))?;
+            // checked_shl only checks the shift count; checked_mul reports a value past usize.
+            n = n.checked_mul(256)?.checked_add(usize::from(b))?;
         }
         return Some(n);
     }
     let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
     let text = std::str::from_utf8(&field[..end]).ok()?.trim();
-    if text.is_empty() { Some(0) } else { usize::from_str_radix(text, 8).ok() }
+    // from_str_radix would take a leading '+', which tar's octal fields never carry.
+    if text.is_empty() { Some(0) } else if text.starts_with('+') { None } else { usize::from_str_radix(text, 8).ok() }
 }
 
 fn parse_ustar_name(hdr: &[u8]) -> Option<String> {
@@ -1754,6 +1756,20 @@ mod tests {
         assert_eq!(tar_extract_file(&raw_tar, "sbin/e2fsck").as_deref(), Some(&b"fake-e2fsck-binary"[..]));
         assert_eq!(tar_extract_file(&raw_tar, "sbin/missing"), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tar_size_fields_that_overflow_or_carry_a_sign_are_refused() {
+        let mut big = [0u8; 12];
+        big[0] = 0x80;
+        big[1] = 0x01; // base-256 2^80: past usize
+        assert_eq!(parse_tar_octal(&big), None);
+        let mut fits = [0u8; 12];
+        fits[0] = 0x80;
+        fits[11] = 0x2a;
+        assert_eq!(parse_tar_octal(&fits), Some(42));
+        assert_eq!(parse_tar_octal(b"+0000000017\0"), None);
+        assert_eq!(parse_tar_octal(b"00000000017\0"), Some(15));
     }
 
     /// Which superblocks pass is proved for every input
