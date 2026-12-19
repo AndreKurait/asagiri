@@ -933,7 +933,10 @@ mod tests {
             return;
         }
 
-        let dir = std::env::temp_dir().join(format!("asagiri-seccomp-i386-{}", std::process::id()));
+        // Beside the test binary: the probe is executed, and /tmp may be
+        // noexec (the Linux CI's --tmpfs /tmp is), where execve fails with
+        // EACCES and the child exits 123.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-seccomp-i386-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -968,7 +971,17 @@ mod tests {
                     libc::execve(c_bin.as_ptr(), argv.as_ptr(), envp.as_ptr());
                     let err = *libc::__errno_location();
                     // ENOEXEC (8) if the host kernel was compiled without CONFIG_IA32_EMULATION.
-                    libc::_exit(if err == libc::ENOEXEC { 0 } else { 123 });
+                    if err == libc::ENOEXEC {
+                        libc::_exit(0);
+                    }
+                    // Any other error names itself on stdout (no allocation in this fork).
+                    let mut msg = *b"execve errno 000\n";
+                    let e = err.clamp(0, 999);
+                    msg[13] = b'0' + (e / 100) as u8;
+                    msg[14] = b'0' + (e / 10 % 10) as u8;
+                    msg[15] = b'0' + (e % 10) as u8;
+                    libc::write(1, msg.as_ptr().cast(), msg.len());
+                    libc::_exit(123);
                 }
             }
             unsafe { libc::close(pipe_fds[1]) };
@@ -978,7 +991,7 @@ mod tests {
             let mut status = 0;
             assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
             assert!(libc::WIFEXITED(status), "{name}: child died with signal {} (status {status:#x})", libc::WTERMSIG(status));
-            assert_eq!(libc::WEXITSTATUS(status), 0, "{name}: probe failed with exit {}", libc::WEXITSTATUS(status));
+            assert_eq!(libc::WEXITSTATUS(status), 0, "{name}: probe failed with exit {} ({})", libc::WEXITSTATUS(status), String::from_utf8_lossy(&out).trim_end());
             if !out.is_empty() {
                 assert_eq!(out, b"i386-ok\n", "{name}: unexpected stdout");
             }

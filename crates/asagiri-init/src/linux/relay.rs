@@ -2544,9 +2544,14 @@ mod tests {
             // and the runtime would then exit with 0: the test would pass. A
             // hook answers a panic with the harness's own exit code instead.
             std::panic::set_hook(Box::new(|info| {
-                eprintln!("child {info}");
-                // SAFETY: exiting this fork at once, without unwinding.
-                unsafe { libc::_exit(101) };
+                // Straight to descriptor 2: the harness captures `eprintln!`
+                // per thread, and this fork exits before it would print it.
+                let msg = format!("child {info}\n");
+                // SAFETY: writing our own buffer to stderr, then exiting this fork at once, without unwinding.
+                unsafe {
+                    libc::write(2, msg.as_ptr().cast(), msg.len());
+                    libc::_exit(101);
+                }
             }));
             sys::close_now(&sys::close_ranges(&[]));
             unsafe {
@@ -2573,7 +2578,14 @@ mod tests {
             // As the VM has it (`net::uplink`): with the bridge hooks on, a
             // datagram from a bridge port reaches the UDP layer without the
             // socket the tproxy rule assigned to it (NO_SOCKET), and is dropped.
-            sys::write_file("/proc/sys/net/bridge/bridge-nf-call-iptables", "0").unwrap();
+            // The file exists only while br_netfilter is loaded: built into
+            // the VM's kernel, a module a container host (the Linux CI's
+            // Docker runner) may not have loaded, and then there are no
+            // bridge hooks to turn off. `net::uplink` writes it the same way.
+            let bridge_nf = "/proc/sys/net/bridge/bridge-nf-call-iptables";
+            if std::path::Path::new(bridge_nf).exists() {
+                sys::write_file(bridge_nf, "0").unwrap();
+            }
             netlink::install_nat_with_egress(eth0, net::HOST_ADDR, net::HOST_RELAY_PORT, true, &[], [192, 168, 64, 1], &["asagiri0".to_owned()], None, net::EGRESS_RELAY_PORT, &[], &skip).unwrap();
             netlink::install_tproxy_routing().unwrap();
             netlink::install_tproxy_routing().unwrap(); // there already
