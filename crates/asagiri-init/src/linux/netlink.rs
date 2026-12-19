@@ -9,9 +9,11 @@ use super::sys;
 
 mod attr_next;
 mod bridge_mac;
+mod nfgen;
 
 use attr_next::attr_next;
 use bridge_mac::bridge_mac;
+use nfgen::nfgen;
 
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
@@ -1002,13 +1004,6 @@ fn replacing(family: u8, body: Vec<Msg>) -> Vec<Msg> {
     let mut msgs = vec![old, del];
     msgs.extend(body);
     msgs
-}
-
-fn nfgen(family: u8, res_id: u16) -> [u8; 4] {
-    let mut b = [0u8; 4];
-    b[0] = family;
-    b[2..4].copy_from_slice(&res_id.to_be_bytes());
-    b
 }
 
 fn nft(msg: u16, flags: u16) -> Msg {
