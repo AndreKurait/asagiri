@@ -195,7 +195,9 @@ pub fn check_peer_cgroup(peer_cg: &str, own_cg: &str, pod_cgroup_parent: &str) -
     let parent = pod_cgroup_parent.trim().trim_matches('/');
 
     // Allow `asagiri.service` explicitly, or matching the keeper's own non-container cgroup.
-    let is_asagiri_service = peer == "asagiri.service" || peer.ends_with("/asagiri.service");
+    // A cgroup named `asagiri.service` inside a container cgroup is still a container's.
+    let is_asagiri_service =
+        (peer == "asagiri.service" || peer.ends_with("/asagiri.service")) && !is_container_cgroup(peer, parent);
     let own_is_container = is_container_cgroup(own, parent);
     if is_asagiri_service || (!own.is_empty() && !own_is_container && peer == own) {
         return Ok(());
@@ -354,6 +356,24 @@ mod tests {
             "/custom-pods/team-a/ctr1",
         ] {
             assert!(check_peer_cgroup(bad, own, parent).is_err(), "expected refuse for {bad}");
+        }
+    }
+
+    #[test]
+    fn cgroup_named_asagiri_service_inside_a_container_is_refused() {
+        let own = "/system.slice/asagiri.service";
+        let parent = "/custom-pods/team-a";
+
+        for bad in [
+            "/kubepods/burstable/pod1/asagiri.service",
+            "/kubepods.slice/kubepods-besteffort.slice/asagiri.service",
+            "/asagiri/abcdef/asagiri.service",
+            "/custom-pods/team-a/asagiri.service",
+        ] {
+            assert!(check_peer_cgroup(bad, own, parent).is_err(), "expected refuse for {bad}");
+        }
+        for ok in ["/system.slice/asagiri.service", "/asagiri.service"] {
+            assert!(check_peer_cgroup(ok, own, parent).is_ok(), "expected allow for {ok}");
         }
     }
 
