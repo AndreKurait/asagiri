@@ -362,7 +362,7 @@ def run(test, os_name=None):
                                   "--no-default-browser-check", f"--user-data-dir={profile}",
                                   "--virtual-time-budget=3000", "--window-size=1400,1000",
                                   "--dump-dom", f"file://{load}"],
-                                 capture_output=True, text=True, timeout=120).stdout
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120).stdout
     finally:
         os.unlink(f.name)
         if load != f.name: os.unlink(load)
