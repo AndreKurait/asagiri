@@ -113,6 +113,9 @@ function demoCommand(message) {
     running_cpus: 4, running_memory_mib: 8192, awake: true, overridden: false, max_cpus: 12, max_memory_mib: 16384 });
   if (cmd === "buildwith") return asagiri.on({ type: "buildwith", with: "asagiri", engine: null,
     ask: false, taken: false, ready: true, builder: "asagiri-build", context: "asagiri" });
+  // No build history and no Kubernetes cluster yet: the pages' own empty states.
+  if (cmd === "builds") return asagiri.on({ type: "builds", builds: [] });
+  if (cmd === "k8s" && action === "list") return asagiri.on({ type: "k8s", state: "absent", starting: false, op: null, want_port: 6443 });
   if (cmd === "mirrors") return reportRegistry();
   if (cmd === "integrations") return demoIntegrations();
   if (cmd === "setintegrations") {
