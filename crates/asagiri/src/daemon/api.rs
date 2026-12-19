@@ -8134,39 +8134,34 @@ mod tests {
             w.write_all(bytes).unwrap();
             w.finish().unwrap()
         };
+        // No layers: Asagiri prepares a loaded image's layers in the guest,
+        // which this engine has not booted (see engine.rs
+        // image_load_reports_layer_preparation_failure_without_success). The
+        // two platforms' configs differ by architecture.
         let make_manifest = |arch: &str| {
-            let mut lb = tar::Builder::new(Vec::new());
-            let payload = format!("layer-{arch}").into_bytes();
-            let mut h = tar::Header::new_ustar();
-            h.set_size(payload.len() as u64);
-            h.set_mode(0o644);
-            h.set_entry_type(tar::EntryType::Regular);
-            lb.append_data(&mut h, "etc/arch", payload.as_slice()).unwrap();
-            let layer_bytes = lb.into_inner().unwrap();
-            let (layer, layer_sz) = put(&layer_bytes);
             let cfg_bytes = serde_json::to_vec(&json!({
                 "os": "linux", "architecture": arch, "created": "2026-01-01T00:00:00Z",
                 "config": {"Cmd": [arch]},
-                "rootfs": {"type": "layers", "diff_ids": [&layer]},
+                "rootfs": {"type": "layers", "diff_ids": []},
             }))
             .unwrap();
             let (cfg, cfg_sz) = put(&cfg_bytes);
             let man_bytes = serde_json::to_vec(&json!({
                 "schemaVersion": 2,
                 "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg, "size": cfg_sz},
-                "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": layer, "size": layer_sz}],
+                "layers": [],
             }))
             .unwrap();
             let (man, man_sz) = put(&man_bytes);
-            (cfg, cfg_bytes, layer, layer_bytes, man, man_bytes, man_sz)
+            (cfg, cfg_bytes, man, man_bytes, man_sz)
         };
         let amd = make_manifest("amd64");
         let arm = make_manifest("arm64");
         let nested_bytes = serde_json::to_vec(&json!({
             "schemaVersion": 2,
             "manifests": [
-                {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": amd.4, "size": amd.6, "platform": {"os": "linux", "architecture": "amd64"}},
-                {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": arm.4, "size": arm.6, "platform": {"os": "linux", "architecture": "arm64"}},
+                {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": amd.2, "size": amd.4, "platform": {"os": "linux", "architecture": "amd64"}},
+                {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": arm.2, "size": arm.4, "platform": {"os": "linux", "architecture": "arm64"}},
             ]
         }))
         .unwrap();
@@ -8183,9 +8178,8 @@ mod tests {
                 h.set_entry_type(tar::EntryType::Regular);
                 b.append_data(&mut h, name, data).unwrap();
             };
-            for (cfg, cfg_b, layer, layer_b, man, man_b, _) in [&amd, &arm] {
+            for (cfg, cfg_b, man, man_b, _) in [&amd, &arm] {
                 add(&format!("blobs/sha256/{}", cfg.strip_prefix("sha256:").unwrap()), cfg_b);
-                add(&format!("blobs/sha256/{}", layer.strip_prefix("sha256:").unwrap()), layer_b);
                 add(&format!("blobs/sha256/{}", man.strip_prefix("sha256:").unwrap()), man_b);
             }
             add(&format!("blobs/sha256/{}", nested.strip_prefix("sha256:").unwrap()), &nested_bytes);

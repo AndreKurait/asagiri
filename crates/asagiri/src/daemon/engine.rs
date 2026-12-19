@@ -9255,12 +9255,22 @@ mod image_preparation_tests {
 
     #[test]
     fn failed_cancelled_and_panicking_preparations_release_idle() {
+        use std::io::Write;
         let f = Fixture::new();
+        // A whole image (one empty tar layer and a config that lists it):
+        // the merged prepare_image checks the diff_ids before it boots.
+        let put = |bytes: &[u8]| {
+            let mut w = f.engine.store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let (layer, size) = put(&tar::Builder::new(Vec::new()).into_inner().unwrap());
+        let (config, _) = put(&serde_json::to_vec(&serde_json::json!({"rootfs": {"type": "layers", "diff_ids": [layer]}})).unwrap());
         let image: Image = serde_json::from_value(serde_json::json!({
-            "name": "idle:test", "digest": "", "config_digest": "",
-            "layers": [{"digest": format!("sha256:{}", "a".repeat(64)), "size": 1,
+            "name": "idle:test", "digest": "", "config_digest": config,
+            "layers": [{"digest": layer, "size": size,
                 "media_type": "application/vnd.oci.image.layer.v1.tar"}],
-            "size": 1, "platform": "linux/amd64", "pulled_at": 0, "config": {}
+            "size": size, "platform": "linux/amd64", "pulled_at": 0, "config": {}
         })).unwrap();
         assert_eq!(f.engine.prepare_image(&image, &|| false).unwrap_err().to_string(), STOPPED);
         assert!(f.engine.when_idle(true, || true), "a failed boot must release preparation");
