@@ -2478,6 +2478,9 @@ mod tests {
         // A pre-existing symlink must not expose or overwrite another file.
         let unrelated = dir.join("unrelated");
         std::fs::write(&unrelated, "keep").unwrap();
+        // write() uses a fresh temp name each time (write_private_atomic), so
+        // the stale `.tmp` is left alone; put the symlink where it was.
+        std::fs::remove_file(&tmp).unwrap();
         std::os::unix::fs::symlink(&unrelated, &tmp).unwrap();
         f.write();
         assert_eq!(std::fs::read_to_string(&unrelated).unwrap(), "keep");
