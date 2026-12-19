@@ -2087,6 +2087,15 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_ipv6_socks_proxy_gets_brackets_and_the_default_port() {
+        assert_eq!(super::format_socks_proxy("::1").as_deref(), Some("socks5h://[::1]:1080"));
+        assert_eq!(super::format_socks_proxy("fd00::1").as_deref(), Some("socks5h://[fd00::1]:1080"));
+        assert_eq!(super::format_socks_proxy("[::1]:10808").as_deref(), Some("socks5h://[::1]:10808"));
+        assert_eq!(super::format_socks_proxy("[::1]").as_deref(), Some("socks5h://[::1]:1080"));
+        assert_eq!(super::format_socks_proxy("proxy.example:1081").as_deref(), Some("socks5h://proxy.example:1081"));
+    }
+
+    #[test]
     fn windows_proxy_parses_socks_and_relays_loopback_ports() {
         let reg_socks_only = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    socks=127.0.0.1:10808\r\n    ProxyOverride    REG_SZ    localhost;127.*;<local>\r\n";
         let parsed = super::parse_windows_proxy_reg(reg_socks_only);
@@ -2759,7 +2768,8 @@ fn format_socks_proxy(raw: &str) -> Option<String> {
     let has_port = if v.ends_with(']') {
         false
     } else {
-        v.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok_and(|p| p != 0))
+        // Only a name or a bracketed address carries a port: "::1" and "fd00::1" are bare IPv6.
+        v.rsplit_once(':').is_some_and(|(h, p)| (!h.contains(':') || (h.starts_with('[') && h.ends_with(']'))) && p.parse::<u16>().is_ok_and(|p| p != 0))
     };
     if has_port {
         Some(format!("socks5h://{v}"))
