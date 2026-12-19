@@ -275,6 +275,33 @@ mod tests {
     }
 
     #[test]
+    fn failure_streak_saturates_and_a_success_still_recovers() {
+        let mut health = Health { status: UNHEALTHY.into(), failing_streak: u32::MAX - 1, ..Health::default() };
+        let check = Healthcheck { retries: i64::from(u32::MAX), ..Healthcheck::default() };
+        for _ in 0..3 {
+            health.record(probe(1), Duration::from_secs(1), &check);
+            assert_eq!(health.failing_streak, u32::MAX);
+            assert_eq!(health.status, UNHEALTHY);
+        }
+        health.record(probe(0), Duration::from_secs(1), &check);
+        assert_eq!(health.failing_streak, 0);
+        assert_eq!(health.status, HEALTHY);
+        assert_eq!(health.log.len(), 4);
+    }
+
+    #[test]
+    fn start_period_failure_preserves_even_a_maximum_streak() {
+        let mut health = Health { failing_streak: u32::MAX, ..Health::default() };
+        let check = Healthcheck { start_period: 2_000_000_000, ..Healthcheck::default() };
+        health.record(probe(1), Duration::from_secs(1), &check);
+        assert_eq!(health.failing_streak, u32::MAX);
+        assert_eq!(health.status, STARTING);
+        health.record(probe(1), Duration::from_secs(2), &check);
+        assert_eq!(health.failing_streak, u32::MAX);
+        assert_eq!(health.status, UNHEALTHY);
+    }
+
+    #[test]
     fn reads_the_api_form_and_writes_it_back() {
         let v = json!({"Test": ["CMD-SHELL", "pg_isready"], "Interval": 1_000_000_000i64, "Retries": 5});
         let h = Healthcheck::from_json(&v).unwrap();
@@ -342,6 +369,18 @@ mod tests {
         assert_eq!(h.log.len(), LOG_ENTRIES);
         assert_eq!(h.ps_word(), "unhealthy");
         assert_eq!(Health::default().ps_word(), "health: starting");
+    }
+
+    #[test]
+    fn the_start_period_forgives_failures_until_the_first_success() {
+        let check = Healthcheck { retries: 1, start_period: 10_000_000_000, start_interval: 1_000_000_000, ..Default::default() };
+        let mut h = Health::default();
+        h.record(probe(1), Duration::from_secs(3), &check);
+        assert_eq!((h.status.as_str(), h.failing_streak), (STARTING, 0));
+        assert_eq!(h.next_wait(Duration::from_secs(3), &check), Duration::from_secs(1));
+        assert_eq!(h.next_wait(Duration::from_secs(11), &check), DEFAULT_INTERVAL);
+        h.record(probe(1), Duration::from_secs(11), &check);
+        assert_eq!(h.status, UNHEALTHY);
     }
 
     #[test]

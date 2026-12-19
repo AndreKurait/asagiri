@@ -1430,7 +1430,19 @@ fn json_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
                 match b.get(j) {
                     Some(b'"') => return Ok(j + 1),
                     Some(b'\\') => match b.get(j + 1) {
-                        Some(b'u') if b.get(j + 2..j + 6).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) => j += 6,
+                        // A UTF-16 surrogate escape is whole only as a high one
+                        // followed by a low one; the feed's readers refuse the rest.
+                        Some(b'u') => match json_hex4(b, j + 2).ok_or_else(|| bad(j))? {
+                            0xd800..=0xdbff => {
+                                let low = if b.get(j + 6..j + 8) == Some(&b"\\u"[..]) { json_hex4(b, j + 8) } else { None };
+                                if !low.is_some_and(|l| (0xdc00..=0xdfff).contains(&l)) {
+                                    return Err(bad(j));
+                                }
+                                j += 12;
+                            }
+                            0xdc00..=0xdfff => return Err(bad(j)),
+                            _ => j += 6,
+                        },
                         Some(c) if b"\"\\/bfnrt".contains(c) => j += 2,
                         _ => return Err(bad(j)),
                     },
@@ -1472,6 +1484,13 @@ fn json_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
     }
 }
 
+/// The UTF-16 code unit of the four hex digits at `at` in a JSON `\u` escape.
+fn json_hex4(b: &[u8], at: usize) -> Option<u16> {
+    b.get(at..at.checked_add(4)?)?
+        .iter()
+        .try_fold(0u16, |unit, &c| Some((unit << 4) | char::from(c).to_digit(16)? as u16))
+}
+
 #[cfg(test)]
 mod announce_tests {
     use super::announce_json;
@@ -1503,6 +1522,20 @@ mod announce_tests {
         }
         let good = r#"{"style": "wide", "blocks": [0, -0, 0.5, 10, 0e1, 100]}"#;
         assert_eq!(announce_json(good).unwrap(), good);
+    }
+
+    #[test]
+    fn an_unpaired_surrogate_escape_is_not_json() {
+        let wrap = |s: &str| format!(r#"{{"style": "wide", "blocks": ["{s}"]}}"#);
+        for ok in [r"\ud83e\udd80", r"\uD83E\uDD80 crab", r"\udbff\udfff", r"\ud800\udc00", r"\ud7ff", r"\ue000", r"\u00e9"] {
+            assert!(announce_json(&wrap(ok)).is_ok(), "{ok}");
+        }
+        for bad in [
+            r"\ud83e", r"\ud83e tail", r"\ud83e\u0041", r"\ud83e\ud83e", r"\ud83e\n", r"\ud83e\udd8",
+            r"\udd80", r"\udd80\ud83e", r"\udc00", r"\udfff", r"\u+123", r"\ud83e\u+d80",
+        ] {
+            assert!(announce_json(&wrap(bad)).is_err(), "{bad}");
+        }
     }
 }
 

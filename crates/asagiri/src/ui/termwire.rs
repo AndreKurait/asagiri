@@ -66,8 +66,9 @@ pub fn paste(id: &str, text: &str) -> String {
     json!({"type": "term", "ev": "paste", "id": id, "text": text}).to_string()
 }
 
-/// A link the terminal may open: http or https with a host, and nothing
-/// that would read as more than one address.
+/// A link the terminal may open: http or https with a host that starts with
+/// an ASCII letter, digit or `[`, and nothing that would read as more than
+/// one address.
 pub fn web_link(url: &str) -> bool {
     web_link_bytes(url.as_bytes())
 }
@@ -123,6 +124,19 @@ mod tests {
         }
         assert_eq!(b64(b"Asagiri"), "QXNhZ2lyaQ==");
         assert_eq!(unb64("not base64!"), None);
+    }
+
+    #[test]
+    fn a_web_link_address_starts_with_a_letter_digit_or_bracket() {
+        for ok in ["https://example.com", "http://Example.com/x", "http://9.9.9.9:80/", "https://[::1]:8080/", "http://localhost"] {
+            assert!(web_link(ok), "{ok}");
+        }
+        for bad in [
+            "https:///x", "http://:80", "https://.example.com", "http://-x", "https://@evil", "http://%2e",
+            "https://?q", "http://#x", "https://\\host", "http://_x", "https://]", "http://~x",
+        ] {
+            assert!(!web_link(bad), "{bad}");
+        }
     }
 
     #[test]

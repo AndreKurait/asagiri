@@ -17,13 +17,18 @@ spec fn address_start(s: Seq<u8>) -> int {
     if starts_https(s) { 8 } else if starts_http(s) { 7 } else { 0 }
 }
 
+// The first byte of the address: an ASCII letter, digit or '['.
+spec fn address_first(b: u8) -> bool {
+    (b'a' <= b && b <= b'z') || (b'A' <= b && b <= b'Z') || (b'0' <= b && b <= b'9') || b == b'['
+}
+
 // Visible ASCII: '!' through '~'.
 spec fn all_visible(s: Seq<u8>) -> bool {
     forall|i: int| 0 <= i < s.len() ==> 0x21 <= #[trigger] s[i] <= 0x7e
 }
 
 spec fn openable(s: Seq<u8>) -> bool {
-    address_start(s) > 0 && address_start(s) < s.len() && s[address_start(s)] != b'/'
+    address_start(s) > 0 && address_start(s) < s.len() && address_first(s[address_start(s)])
         && s.len() <= 2048 && all_visible(s)
 }
 
@@ -33,6 +38,7 @@ fn web_link_bytes(url: &[u8]) -> (result: bool)
         result ==> url@.len() <= 2048,
         result ==> all_visible(url@),
         result ==> starts_https(url@) || starts_http(url@),
+        result ==> address_first(url@[address_start(url@)]),
 {
 /* EXECUTABLE_BODY */
 }
@@ -82,6 +88,42 @@ fn main() {
     assert(!refused);
     let bad10: [u8; 7] = [b's', b's', b'h', b':', b'/', b'/', b'h'];
     let refused = web_link_bytes(&bad10);
+    assert(!refused);
+    let v6: [u8; 12] = [b'h', b't', b't', b'p', b':', b'/', b'/', b'[', b':', b':', b'1', b']'];
+    assert forall|i: int| 0 <= i < 12 implies 0x21 <= #[trigger] v6@[i] <= 0x7e by {
+        assert(0 <= i < 12);
+    }
+    let ok = web_link_bytes(&v6);
+    assert(ok);
+    let digit: [u8; 9] = [b'h', b't', b't', b'p', b's', b':', b'/', b'/', b'9'];
+    assert forall|i: int| 0 <= i < 9 implies 0x21 <= #[trigger] digit@[i] <= 0x7e by {
+        assert(0 <= i < 9);
+    }
+    let ok = web_link_bytes(&digit);
+    assert(ok);
+    let upper: [u8; 8] = [b'h', b't', b't', b'p', b':', b'/', b'/', b'Z'];
+    assert forall|i: int| 0 <= i < 8 implies 0x21 <= #[trigger] upper@[i] <= 0x7e by {
+        assert(0 <= i < 8);
+    }
+    let ok = web_link_bytes(&upper);
+    assert(ok);
+    let lower_z: [u8; 8] = [b'h', b't', b't', b'p', b':', b'/', b'/', b'z'];
+    assert forall|i: int| 0 <= i < 8 implies 0x21 <= #[trigger] lower_z@[i] <= 0x7e by {
+        assert(0 <= i < 8);
+    }
+    let ok = web_link_bytes(&lower_z);
+    assert(ok);
+    let colon: [u8; 10] = [b'h', b't', b't', b'p', b's', b':', b'/', b'/', b':', b'1'];
+    let refused = web_link_bytes(&colon);
+    assert(!refused);
+    let dot: [u8; 9] = [b'h', b't', b't', b'p', b':', b'/', b'/', b'.', b'x'];
+    let refused = web_link_bytes(&dot);
+    assert(!refused);
+    let at: [u8; 9] = [b'h', b't', b't', b'p', b':', b'/', b'/', b'@', b'x'];
+    let refused = web_link_bytes(&at);
+    assert(!refused);
+    let close: [u8; 8] = [b'h', b't', b't', b'p', b':', b'/', b'/', b']'];
+    let refused = web_link_bytes(&close);
     assert(!refused);
     let empty: [u8; 0] = [];
     let refused = web_link_bytes(&empty);
