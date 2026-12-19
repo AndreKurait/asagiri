@@ -446,7 +446,8 @@ mod tests {
     use std::path::Path;
 
     fn fake_docker(name: &str, script: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("asagiri-fake-docker-{name}-{}", std::process::id()));
+        // Beside the test binary: /tmp is mounted noexec in CI and the QEMU run.
+        let d = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-fake-docker-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("docker");
         std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -456,8 +457,12 @@ mod tests {
 
     #[test]
     fn buildx_is_found_by_asking_the_cli() {
-        assert!(!has_buildx(&fake_docker("none", "exit 1")));
-        assert!(has_buildx(&fake_docker("buildx", "[ \"$1 $2\" = \"buildx version\" ] && exit 0; exit 1")));
+        let (none, buildx) = (fake_docker("none", "exit 1"), fake_docker("buildx", "[ \"$1 $2\" = \"buildx version\" ] && exit 0; exit 1"));
+        assert!(!has_buildx(&none));
+        assert!(has_buildx(&buildx));
+        for p in [none, buildx] {
+            let _ = std::fs::remove_dir_all(p.parent().unwrap());
+        }
     }
 
     #[test]

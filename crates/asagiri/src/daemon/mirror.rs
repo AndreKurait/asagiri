@@ -421,7 +421,7 @@ fn serve_until(listener: TcpListener, stop: &AtomicBool) {
             continue;
         };
         if ACTIVE_WORKERS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MIRROR_WORKERS).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MIRROR_WORKERS).then_some(n + 1))
             .is_err()
         {
             continue;

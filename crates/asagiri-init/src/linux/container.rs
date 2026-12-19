@@ -1371,6 +1371,15 @@ pub fn remove(paths: &Paths, id: &str) -> io::Result<()> {
     unmount_root(&base.join("rootfs"))?;
     // A build step's own mounts (overlays of layers, a secret's tmpfs).
     super::stepmounts::unmount_all(&base);
+    // A container's files are a directory. Anything else at its path is
+    // refused, as remove_dir_all did, and kept for a retry: rmtree alone
+    // would unlink a regular file.
+    if let Ok(meta) = fs::symlink_metadata(&base)
+        && !meta.is_dir()
+        && !meta.file_type().is_symlink()
+    {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
     match super::rmtree::remove_tree(&base) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -2633,6 +2642,7 @@ fn normalize_rel_target(target: &Path) -> PathBuf {
 
 /// Pure path check for whether `(src, target)` is a self-bind of
 /// `/sys/fs/cgroup` onto `/sys/fs/cgroup`.
+#[cfg(test)]
 fn is_cgroup_self_bind_paths(src: &Path, target: &Path) -> bool {
     canonical_path(src) == Path::new("/sys/fs/cgroup") && normalize_rel_target(target) == Path::new("sys/fs/cgroup")
 }
@@ -5682,7 +5692,9 @@ mod tests {
     fn a_uid_with_no_passwd_entry_gets_group_0() {
         // core/user-additional-gids; the primary group among the
         // supplementary ones is hostopts' (supplementary_groups).
-        if super::lookup_gid_for_uid(48_213).is_none() {
+        // Asagiri reads the account files through hostopts (resolve_user_in).
+        let passwd = super::super::hostopts::account_file("/etc/passwd").unwrap_or_default();
+        if !passwd.lines().any(|l| l.split(':').nth(2) == Some("48213")) {
             assert_eq!(super::resolve_user("48213").unwrap(), (48_213, 0));
         }
     }

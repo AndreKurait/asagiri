@@ -33,7 +33,6 @@ if [ -x "$bin/asagiri-forge" ]; then
 else
   sudo ln -sf asagiri /usr/local/bin/asagiri-forge
 fi
-sudo ln -sf asagiri-forge /usr/local/bin/kfg
 sudo install -m 644 "$root/contrib/linux/asagiri.service" /etc/systemd/system/asagiri.service
 sudo groupadd -f asagiri
 sudo systemctl daemon-reload

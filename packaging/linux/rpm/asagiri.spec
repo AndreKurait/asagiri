@@ -100,7 +100,6 @@ install -D -m 755 %{SOURCE21} %{buildroot}%{_bindir}/asagiri-forge
 %else
 ln -sf asagiri %{buildroot}%{_bindir}/asagiri-forge
 %endif
-ln -sf asagiri-forge %{buildroot}%{_bindir}/kfg
 install -D -m 644 %{SOURCE2} %{buildroot}%{_unitdir}/asagiri.service
 install -D -m 644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 644 %{SOURCE4} %{buildroot}%{_licensedir}/%{name}/NOTICE
@@ -260,6 +259,19 @@ if [ "$1" -eq 0 ]; then
     nmcli general reload conf >/dev/null 2>&1 || :
   fi
 fi
+# firewalld: the permanent asagiri zone and asagiri-forwarding policy the
+# engine made for its bridges (asagiri-init firewall.rs) go with the package.
+# The policy first: it names the zone. With firewalld stopped, offline.
+if [ "$1" -eq 0 ]; then
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd --permanent --delete-policy=asagiri-forwarding >/dev/null 2>&1 || :
+    firewall-cmd --permanent --delete-zone=asagiri >/dev/null 2>&1 || :
+    firewall-cmd --reload >/dev/null 2>&1 || :
+  elif command -v firewall-offline-cmd >/dev/null 2>&1; then
+    firewall-offline-cmd --delete-policy=asagiri-forwarding >/dev/null 2>&1 || :
+    firewall-offline-cmd --delete-zone=asagiri >/dev/null 2>&1 || :
+  fi
+fi
 if [ "$1" -eq 0 ]; then
   echo "Asagiri is removed; its images, containers and volumes stay in /var/lib/asagiri"
 fi
@@ -271,7 +283,6 @@ exit 0
 %{_bindir}/asagiri
 %{_bindir}/asagiri-init
 %{_bindir}/asagiri-forge
-%{_bindir}/kfg
 %{_unitdir}/asagiri.service
 %{_datadir}/polkit-1/actions/dev.asagiri.host-access.policy
 %{_prefix}/lib/NetworkManager/conf.d/asagiri.conf

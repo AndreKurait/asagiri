@@ -105,7 +105,7 @@ Commands:
   check             Check for a newer standalone asagiri-forge release (ASAGIRI_FORGE_UPDATE_URL)
   update [-y|--yes] Download, verify, and install the latest asagiri-forge
 
-For one build:   asagiri build --builder forge|buildkit ...
+For one build:   asagiri build --builder forge|buildkit ... (forge only while Forge is on)
 For a terminal:  ASAGIRI_NATIVE_BUILD=1 (Forge) or ASAGIRI_NATIVE_BUILD=0 (BuildKit)
 The first one given wins: --builder, then ASAGIRI_NATIVE_BUILD, then this setting.
 
@@ -410,7 +410,7 @@ pub fn run_forge_windows(args: &[String]) -> io::Result<()> {
     run_forge_windows_as(args, None)
 }
 
-/// `asagiri forge ARGS` (or multicall `asagiri-forge.exe` / `kfg.exe ARGS`) on Windows.
+/// `asagiri forge ARGS` (or multicall `asagiri-forge.exe ARGS`) on Windows.
 #[cfg(windows)]
 pub fn run_forge_windows_as(args: &[String], multicall_prog: Option<&str>) -> io::Result<()> {
     if let Some(p) = multicall_prog {
@@ -569,14 +569,14 @@ pub fn run_forge(args: &[String]) -> io::Result<()> {
     run_forge_as(args, None)
 }
 
-/// `asagiri forge ARGS` (or multicall `asagiri-forge` / `kfg ARGS`) on Unix: handles
+/// `asagiri forge ARGS` (or multicall `asagiri-forge ARGS`) on Unix: handles
 /// `check` / `update`, shorthand `asagiri forge .`, engine/standalone routing, or
 /// execs `asagiri-forge` preserving `argv[0]`.
 #[cfg(unix)]
 pub fn run_forge_as(args: &[String], multicall_prog: Option<&str>) -> io::Result<()> {
     let env_prog = std::env::var("ASAGIRI_FORGE_PROG")
         .ok()
-        .filter(|s| matches!(s.as_str(), "kfg" | "asagiri-forge"));
+        .filter(|s| s == "asagiri-forge");
     let prog = multicall_prog.or(env_prog.as_deref());
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {

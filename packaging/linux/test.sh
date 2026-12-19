@@ -38,7 +38,7 @@ test_package() { # name full(0|1)
   echo "#### $name"
   echo "== packages"
   dpkg-deb -I "$deb" | sed -n '2,9p' | sed 's/^/     /'
-  check "deb lists asagiri, asagiri-init, asagiri-forge, kfg, unit, copyright" "dpkg-deb -c '$deb' | grep -q 'usr/bin/asagiri$' && dpkg-deb -c '$deb' | grep -q usr/bin/asagiri-init && dpkg-deb -c '$deb' | grep -q usr/bin/asagiri-forge && dpkg-deb -c '$deb' | grep -q usr/bin/kfg && dpkg-deb -c '$deb' | grep -q lib/systemd/system/asagiri.service && dpkg-deb -c '$deb' | grep -q usr/share/doc/$name/copyright"
+  check "deb lists asagiri, asagiri-init, asagiri-forge, unit, copyright" "dpkg-deb -c '$deb' | grep -q 'usr/bin/asagiri$' && dpkg-deb -c '$deb' | grep -q usr/bin/asagiri-init && dpkg-deb -c '$deb' | grep -q usr/bin/asagiri-forge && dpkg-deb -c '$deb' | grep -q lib/systemd/system/asagiri.service && dpkg-deb -c '$deb' | grep -q usr/share/doc/$name/copyright"
   check "deb requires the system CA bundle" "dpkg-deb -f '$deb' Depends | tr ',' '\n' | grep -Eq '^[[:space:]]*ca-certificates[[:space:]]*$'"
   check "deb carries LICENSE and NOTICE" "dpkg-deb -c '$deb' | grep -q usr/share/doc/$name/LICENSE && dpkg-deb -c '$deb' | grep -q usr/share/doc/$name/NOTICE"
   if [ "$full" = 1 ]; then
@@ -50,8 +50,10 @@ test_package() { # name full(0|1)
     check "deb carries no docker CLI" "! dpkg-deb -c '$deb' | grep -q libexec/asagiri"
   fi
   check "deb maintainer scripts" "rm -rf '$tmp/deb-ctl' && dpkg-deb -e '$deb' '$tmp/deb-ctl' && test -x '$tmp/deb-ctl/postinst' -a -x '$tmp/deb-ctl/prerm' -a -x '$tmp/deb-ctl/postrm'"
+  check "deb removal forgets the firewalld zone and policy" "grep -q -- '--delete-policy=asagiri-forwarding' '$tmp/deb-ctl/postrm' && grep -q -- '--delete-zone=asagiri' '$tmp/deb-ctl/postrm'"
   rpm -qpi "$rpm" 2>/dev/null | grep -E '^(Name|Version|Release|Architecture|License|Size|Summary)' | sed 's/^/     /'
-  check "rpm lists asagiri, asagiri-init, asagiri-forge, kfg, unit, licences" "rpm -qpl '$rpm' | grep -q '^/usr/bin/asagiri$' && rpm -qpl '$rpm' | grep -q /usr/bin/asagiri-init && rpm -qpl '$rpm' | grep -q /usr/bin/asagiri-forge && rpm -qpl '$rpm' | grep -q /usr/bin/kfg && rpm -qpl '$rpm' | grep -q /usr/lib/systemd/system/asagiri.service && rpm -qpl '$rpm' | grep -q LICENSE && rpm -qpl '$rpm' | grep -q NOTICE"
+  check "rpm lists asagiri, asagiri-init, asagiri-forge, unit, licences" "rpm -qpl '$rpm' | grep -q '^/usr/bin/asagiri$' && rpm -qpl '$rpm' | grep -q /usr/bin/asagiri-init && rpm -qpl '$rpm' | grep -q /usr/bin/asagiri-forge && rpm -qpl '$rpm' | grep -q /usr/lib/systemd/system/asagiri.service && rpm -qpl '$rpm' | grep -q LICENSE && rpm -qpl '$rpm' | grep -q NOTICE"
+  check "rpm removal forgets the firewalld zone and policy" "rpm -qp --scripts '$rpm' | grep -q -- '--delete-policy=asagiri-forwarding' && rpm -qp --scripts '$rpm' | grep -q -- '--delete-zone=asagiri'"
   check "rpm declares the bounded GNU engine dependencies" "rpm -qp --requires '$rpm' | grep -q '^glibc.* >= 2.34$' && rpm -qp --requires '$rpm' | grep -q '^libgcc' && ! rpm -qp --requires '$rpm' | grep -v -E '^(rpmlib|shadow-utils|/bin/sh|/usr/sbin/update-alternatives|rtld|glibc|libgcc|ca-certificates)'"
   check "rpm requires the system CA bundle" "rpm -qp --requires '$rpm' | grep -Fxq ca-certificates"
   if [ "$full" = 1 ] && rpm -qpl "$rpm" | grep -q '^/usr/lib/asagiri/asagiri-window$'; then

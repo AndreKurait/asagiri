@@ -142,18 +142,6 @@ fn status_of(e: Error) -> (u16, String) {
         Error::BadRequest(m) => (400, m),
         Error::Unauthorized(m) => (401, m),
         Error::Forbidden(m) => (403, m),
-        Error::Io(e) => (500, e.to_string()),
-    }
-}
-
-#[cfg(test)]
-fn status_of(e: Error) -> (u16, String) {
-    match e {
-        Error::NotFound(m) => (404, m),
-        Error::Conflict(m) => (409, m),
-        Error::BadRequest(m) => (400, m),
-        Error::Unauthorized(m) => (401, m),
-        Error::Forbidden(m) => (403, m),
         Error::Io(e) => (500, asagiri_proto::fmt_err_chain(&e)),
     }
 }
@@ -2455,7 +2443,7 @@ pub(super) fn guest_bind_source(src: &str) -> Result<String, Error> {
     Ok(mac_source(src)?.map_or_else(|| src.to_owned(), |real| format!("{MAC_ROOT}{real}")))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn fresh_bind_sources(guest: &[String], info: &[Value]) -> Vec<String> {
     fresh_bind_sources_with(guest, info, super::binds::engine_socket, cfg!(target_os = "macos"))
 }
@@ -4272,18 +4260,6 @@ pub(super) fn create(req: &Request, engine: &Engine) -> Result<Value, Error> {
 const SECCOMP_UNCONFINED_WARNING: &str =
     "seccomp=unconfined lifts the default syscall filter, but Asagiri keeps its host boundary: io_uring and vsock sockets stay blocked";
 
-/// A create as an integrated WSL distro (or, with `None`, this machine's
-/// programs) makes it (tests).
-#[cfg(test)]
-pub(super) fn create_for(req: &Request, engine: &Engine, wsl_distro: Option<&str>) -> Result<Value, Error> {
-    let record_distro = wsl_distro.filter(|d| super::binds::valid_distro_name(d)).map(str::to_owned);
-    let caller = match wsl_distro {
-        Some(d) => Caller::Wsl(d.to_owned()),
-        None => Caller::Host,
-    };
-    create_with_kind(req, engine, &caller, false, record_distro)
-}
-
 fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_service: bool, record_distro: Option<String>) -> Result<Value, Error> {
     let wsl_distro = caller.wsl_distro();
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
@@ -5082,7 +5058,7 @@ fn list(req: &Request, engine: &Engine) -> Result<Value, Error> {
         }
         // Rows that are not listed still anchor `before` and `since`.
         if (!all && c.status != Status::Running) || is_task == Some(true) {
-            return Some((time::unix(c.created), c.id.clone(), None));
+            return Some((c.created, c.id.clone(), None));
         }
         let labels = if c.spec.labels.is_object() { c.spec.labels.clone() } else { json!({}) };
         let keep = f.any("id", |v| c.id.starts_with(v))
@@ -5100,7 +5076,7 @@ fn list(req: &Request, engine: &Engine) -> Result<Value, Error> {
             && matches_published(c, &publish_filters)
             && matches_exposed(c, &expose_filters);
         if !keep {
-            return Some((time::unix(c.created), c.id.clone(), None));
+            return Some((c.created, c.id.clone(), None));
         }
         let mut row = json!({
             "Id": c.id,
@@ -5128,7 +5104,7 @@ fn list(req: &Request, engine: &Engine) -> Result<Value, Error> {
         if let Some(distro) = spec_wsl_distro(&c.spec) {
             row["AsagiriWslDistro"] = json!(distro);
         }
-        Some((time::unix(c.created), c.id.clone(), Some(row)))
+        Some((c.created, c.id.clone(), Some(row)))
     });
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let anchor_pos = |id: &str| {
@@ -6921,18 +6897,6 @@ mod tests {
             ),
             (
                 "ordinary",
-                json!({"Name": "", "MaximumRetryCount": 2}),
-                400,
-                retry_only,
-            ),
-            (
-                "ordinary",
-                json!({"Name": "", "MaximumRetryCount": -1}),
-                400,
-                negative,
-            ),
-            (
-                "ordinary",
                 json!({"Name": "on-failure", "MaximumRetryCount": -1}),
                 400,
                 negative,
@@ -6945,6 +6909,15 @@ mod tests {
                 "{policy}: {response}"
             );
             assert_eq!(stored(key), before, "{policy}");
+        }
+        // A policy with no name leaves the container's policy alone, whatever
+        // its retry count, as Docker does (ops.rs update; tests/restart-policy.py
+        // checks it against Docker 28.0.4). Upstream refuses these with 400.
+        for policy in [json!({"Name": "", "MaximumRetryCount": 2}), json!({"Name": "", "MaximumRetryCount": -1})] {
+            let before = stored("ordinary");
+            let response = update("ordinary", json!({"RestartPolicy": policy}));
+            assert!(response.starts_with("HTTP/1.1 200 "), "{policy}: {response}");
+            assert_eq!(stored("ordinary"), before, "{policy}");
         }
         let response = update("auto-remove", json!({"RestartPolicy": {"Name": "no"}}));
         assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -7614,7 +7587,6 @@ mod tests {
         let image = asagiri_image::Image {
             mirror: None,
             local_tag: false,
-            mirror: None,
             name: "alpine:1".into(),
             digest: "sha256:0123".into(),
             index_digest: None,
@@ -9015,6 +8987,8 @@ mod tests {
         }
 
         // 2. Chunked request with trailers followed by GET /_ping on the same connection.
+        // The logins below go to a closed local port, not Docker Hub: the
+        // test must not need the network (the QEMU run has none).
         {
             let (mut client, server) = UnixStream::pair().unwrap();
             let served = std::thread::spawn({
@@ -9024,7 +8998,7 @@ mod tests {
             client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             client
                 .write_all(
-                    b"POST /auth HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nX-Checksum: 1\r\n\r\nGET /_ping HTTP/1.1\r\nHost: d\r\nConnection: close\r\n\r\n",
+                    b"POST /auth HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n1f\r\n{\"serveraddress\":\"127.0.0.1:1\"}\r\n0\r\nX-Checksum: 1\r\n\r\nGET /_ping HTTP/1.1\r\nHost: d\r\nConnection: close\r\n\r\n",
                 )
                 .unwrap();
             let mut got = Vec::new();
@@ -9045,12 +9019,12 @@ mod tests {
             });
             client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             client
-                .write_all(b"POST /auth HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+                .write_all(b"POST /auth HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: 31\r\nConnection: close\r\n\r\n")
                 .unwrap();
             let mut interim = [0u8; 25];
             client.read_exact(&mut interim).unwrap();
             assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
-            client.write_all(b"{}").unwrap();
+            client.write_all(br#"{"serveraddress":"127.0.0.1:1"}"#).unwrap();
             let mut rest = Vec::new();
             client.read_to_end(&mut rest).unwrap();
             drop(client);
@@ -9171,25 +9145,15 @@ mod tests {
             w.write_all(bytes).unwrap();
             w.finish().unwrap()
         };
-        let mut raw_tar = tar::Builder::new(Vec::new());
-        let mut h = tar::Header::new_ustar();
-        h.set_size(3);
-        h.set_mode(0o644);
-        h.set_entry_type(tar::EntryType::Regular);
-        raw_tar.append_data(&mut h, "etc/hi", &b"hi\n"[..]).unwrap();
-        let raw_tar = raw_tar.into_inner().unwrap();
-        let mut layer_gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        layer_gz.write_all(&raw_tar).unwrap();
-        let layer_gz = layer_gz.finish().unwrap();
+        // No layers, and a config that lists none: Asagiri prepares a loaded
+        // image's layers in the guest, which this engine has not booted (see
+        // engine.rs image_load_reports_layer_preparation_failure_without_success).
         let config = json!({
             "os": "linux", "architecture": "amd64", "created": "2026-01-01T00:00:00Z",
             "config": {"Cmd": ["echo", "hi"]},
-            "rootfs": {"type": "layers", "diff_ids": [asagiri_image::store::sha256_digest(&raw_tar)]},
+            "rootfs": {"type": "layers", "diff_ids": []},
         });
         let (cfg, _) = put(&serde_json::to_vec(&config).unwrap());
-        // No layers: Asagiri prepares a loaded image's layers in the guest,
-        // which this engine has not booted (see engine.rs
-        // image_load_reports_layer_preparation_failure_without_success).
         let image = asagiri_image::archive::from_config("demo:gz".into(), &cfg, &config, Vec::new());
         let mut plain = Vec::new();
         asagiri_image::archive::save(&engine.store, &[image], &mut plain).unwrap();
@@ -9242,39 +9206,34 @@ mod tests {
             w.write_all(bytes).unwrap();
             w.finish().unwrap()
         };
+        // No layers: Asagiri prepares a loaded image's layers in the guest,
+        // which this engine has not booted (see engine.rs
+        // image_load_reports_layer_preparation_failure_without_success). The
+        // two platforms' configs differ by architecture.
         let make_manifest = |arch: &str| {
-            let mut lb = tar::Builder::new(Vec::new());
-            let payload = format!("layer-{arch}").into_bytes();
-            let mut h = tar::Header::new_ustar();
-            h.set_size(payload.len() as u64);
-            h.set_mode(0o644);
-            h.set_entry_type(tar::EntryType::Regular);
-            lb.append_data(&mut h, "etc/arch", payload.as_slice()).unwrap();
-            let layer_bytes = lb.into_inner().unwrap();
-            let (layer, layer_sz) = put(&layer_bytes);
             let cfg_bytes = serde_json::to_vec(&json!({
                 "os": "linux", "architecture": arch, "created": "2026-01-01T00:00:00Z",
                 "config": {"Cmd": [arch]},
-                "rootfs": {"type": "layers", "diff_ids": [&layer]},
+                "rootfs": {"type": "layers", "diff_ids": []},
             }))
             .unwrap();
             let (cfg, cfg_sz) = put(&cfg_bytes);
             let man_bytes = serde_json::to_vec(&json!({
                 "schemaVersion": 2,
                 "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg, "size": cfg_sz},
-                "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": layer, "size": layer_sz}],
+                "layers": [],
             }))
             .unwrap();
             let (man, man_sz) = put(&man_bytes);
-            (cfg, cfg_bytes, layer, layer_bytes, man, man_bytes, man_sz)
+            (cfg, cfg_bytes, man, man_bytes, man_sz)
         };
         let amd = make_manifest("amd64");
         let arm = make_manifest("arm64");
         let nested_bytes = serde_json::to_vec(&json!({
             "schemaVersion": 2,
             "manifests": [
-                {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": amd.4, "size": amd.6, "platform": {"os": "linux", "architecture": "amd64"}},
-                {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": arm.4, "size": arm.6, "platform": {"os": "linux", "architecture": "arm64"}},
+                {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": amd.2, "size": amd.4, "platform": {"os": "linux", "architecture": "amd64"}},
+                {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": arm.2, "size": arm.4, "platform": {"os": "linux", "architecture": "arm64"}},
             ]
         }))
         .unwrap();
@@ -9291,9 +9250,8 @@ mod tests {
                 h.set_entry_type(tar::EntryType::Regular);
                 b.append_data(&mut h, name, data).unwrap();
             };
-            for (cfg, cfg_b, layer, layer_b, man, man_b, _) in [&amd, &arm] {
+            for (cfg, cfg_b, man, man_b, _) in [&amd, &arm] {
                 add(&format!("blobs/sha256/{}", cfg.strip_prefix("sha256:").unwrap()), cfg_b);
-                add(&format!("blobs/sha256/{}", layer.strip_prefix("sha256:").unwrap()), layer_b);
                 add(&format!("blobs/sha256/{}", man.strip_prefix("sha256:").unwrap()), man_b);
             }
             add(&format!("blobs/sha256/{}", nested.strip_prefix("sha256:").unwrap()), &nested_bytes);
@@ -10370,17 +10328,21 @@ mod network_option_tests {
         assert!(matches!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": big}), Default::default()), Err(Error::BadRequest(_))));
         assert!(matches!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": u64::MAX}), Default::default()), Err(Error::BadRequest(_))));
         assert_eq!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": 50_000}), Default::default()).unwrap().cpu_period, 50_000);
+        // Asagiri keeps the period as given, for inspect: 0 (none) is the
+        // kernel's 100 ms in the guest (asagiri-init cgroup.rs).
         assert_eq!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": 0}), Default::default()).unwrap().cpu_period, 0);
-        assert!(matches!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": -1}), Default::default()), Err(Error::BadRequest(_))));
+        assert_eq!(limits_from(&json!({"CpuQuota": 100_000, "CpuPeriod": -1}), Default::default()).unwrap().cpu_period, 0);
         assert!(matches!(limits_from(&json!({"PidsLimit": big}), Default::default()), Err(Error::BadRequest(_))));
         assert!(matches!(limits_from(&json!({"PidsLimit": u64::MAX}), Default::default()), Err(Error::BadRequest(_))));
         let pids_set = limits_from(&json!({"PidsLimit": 256}), Default::default()).unwrap();
         assert_eq!(pids_set.pids_max, 256);
         assert_eq!(limits_from(&json!({"PidsLimit": 0}), Default::default()).unwrap().pids_max, 0);
         assert_eq!(limits_from(&json!({"PidsLimit": -1}), Default::default()).unwrap().pids_max, 0);
-        // An update with 0 or -1 clears the limit (Kiri-1219).
+        // An update with 0 or -1 clears the limit (Kiri-1219), as Docker's
+        // `--pids-limit -1` does (resource_updates_remove_limits_and_preserve_omitted_values).
         assert_eq!(limits_from(&json!({"PidsLimit": 0}), pids_set.clone()).unwrap().pids_limit(), Some(0));
-        assert_eq!(limits_from(&json!({"PidsLimit": -1}), pids_set).unwrap().pids_limit(), Some(0));
+        assert_eq!(limits_from(&json!({"PidsLimit": -1}), pids_set.clone()).unwrap().pids_limit(), Some(0));
+        assert_eq!(limits_from(&json!({}), pids_set).unwrap().pids_max, 256);
         assert!(matches!(restart_policy(&json!({"Name": "on-failure", "MaximumRetryCount": big}), false), Err(Error::BadRequest(_))));
         assert!(matches!(restart_policy(&json!({"Name": "on-failure", "MaximumRetryCount": u64::MAX}), false), Err(Error::BadRequest(_))));
         assert_eq!(restart_policy(&json!({"Name": "on-failure", "MaximumRetryCount": 5}), false).unwrap().max_retries, 5);
@@ -12196,7 +12158,9 @@ mod resources_disk_tests {
             "DELETE /asagiri/storage/old",
             "POST /asagiri/proxy",
             "PUT /asagiri/proxy/system",
-            "POST /asagiri/registries",
+            // Asagiri's registry settings endpoints (upstream: /asagiri/registries).
+            "POST /asagiri/registry-mirrors",
+            "POST /asagiri/daemon-config",
             "POST /asagiri/domains",
             "DELETE /asagiri/domains",
             "POST /asagiri/resources",

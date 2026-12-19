@@ -1100,7 +1100,7 @@ fn update_macos_cli_symlink(target: &Path) {
     if !cli_bin.is_dir() {
         return;
     }
-    for name in ["asagiri-forge", "kfg"] {
+    for name in ["asagiri-forge"] {
         let link = cli_bin.join(name);
         if let Ok(meta) = fs::symlink_metadata(&link) {
             if !meta.file_type().is_symlink() {
@@ -1108,7 +1108,7 @@ fn update_macos_cli_symlink(target: &Path) {
             }
             if let Ok(existing) = fs::read_link(&link) {
                 let s = existing.to_string_lossy();
-                // Keep `~/.asagiri/bin/{asagiri-forge,kfg} -> Asagiri.app/Contents/MacOS/asagiri` (multicall)
+                // Keep `~/.asagiri/bin/asagiri-forge -> Asagiri.app/Contents/MacOS/asagiri` (multicall)
                 // and any external standalone binary untouched.
                 if s.ends_with("/MacOS/asagiri")
                     || (!existing.starts_with(&state) && !s.contains("Asagiri.app"))
@@ -1249,7 +1249,8 @@ mod tests {
     #[test]
     fn picks_highest_version_and_verifies_ed25519_signed_update_while_refusing_unsigned() {
         let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("asagiri-forge-mgr-{}", random_hex(6).unwrap()));
+        // Beside the test binary: /tmp is mounted noexec in CI and the QEMU run.
+        let tmp = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-forge-mgr-{}", random_hex(6).unwrap()));
         fs::create_dir_all(&tmp).unwrap();
 
         let b1 = probe_binary_uncached(&write_mock_forge(&tmp, "f1", "0.1.1")).unwrap();

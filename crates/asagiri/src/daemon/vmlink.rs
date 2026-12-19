@@ -1137,8 +1137,13 @@ impl VmLink {
 
     /// Sets the IPv4 CIDR prefixes (`a.b.c.d/prefix`) whose outbound container
     /// TCP connections the guest redirects to the host egress dialer. No reply.
+    /// Routes past one frame are left out (asagiri_proto); that is logged.
     pub fn set_egress_routes<S: AsRef<str>>(&self, routes: &[S]) -> io::Result<()> {
-        self.send(|o| asagiri_proto::encode_set_egress_routes(o, routes))
+        let mut left_out = 0;
+        let sent = self.send(|o| left_out = asagiri_proto::encode_set_egress_routes(o, routes));
+        static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        note_left_out_routes(&LOGGED, left_out, routes.len());
+        sent
     }
 
     /// The Mac's wall clock, for the guest. Sent at boot, and again while it
@@ -1525,10 +1530,40 @@ fn read_frame(conn: &mut File, buf: &mut Vec<u8>) -> io::Result<()> {
     read_exact_blocking(fd, &mut buf[4..])
 }
 
+/// Logs egress routes that did not fit one `SetEgressRoutes` frame, with the
+/// count: once for each new count (a table resent unchanged on every route
+/// change is not logged again), never silently. True when it logged.
+fn note_left_out_routes(logged: &std::sync::atomic::AtomicUsize, left_out: usize, total: usize) -> bool {
+    let before = logged.swap(left_out, std::sync::atomic::Ordering::Relaxed);
+    if left_out == 0 || before == left_out {
+        return false;
+    }
+    crate::diag::warn!(
+        "egress routes left out: more than one message carries; their destinations are not relayed through this computer",
+        left_out = left_out,
+        sent = total - left_out
+    );
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn egress_routes_left_out_are_logged_once_with_the_count() {
+        let logged = std::sync::atomic::AtomicUsize::new(0);
+        assert!(!note_left_out_routes(&logged, 0, 10), "all fit: nothing to say");
+        assert!(note_left_out_routes(&logged, 7, 100), "left out: logged");
+        assert!(!note_left_out_routes(&logged, 7, 100), "the same table again: once");
+        assert!(note_left_out_routes(&logged, 9, 102), "a new count is logged");
+        assert!(!note_left_out_routes(&logged, 0, 10));
+        assert!(note_left_out_routes(&logged, 9, 102), "left out again after fitting");
+        // The count comes from the encoder, which never drops silently.
+        let many: Vec<String> = (0..100_000u32).map(|i| format!("{}.{}.{}.0/24", 10 + (i >> 16), (i >> 8) & 255, i & 255)).collect();
+        assert!(asagiri_proto::encode_set_egress_routes(&mut Vec::new(), &many) > 0);
+    }
 
     #[test]
     fn oversized_guest_replies_preserve_reply_order_and_connection() {
