@@ -2451,6 +2451,9 @@ mod tests {
         let mut layer = Layer::new(orig_digest.clone(), orig_size, "application/vnd.oci.image.layer.v1.tar+gzip".into());
         layer.diff_id = Some(orig_diff.clone());
         layer.unpacked_bytes = Some(orig_tar.len() as u64);
+        // A pulled layer whose registry no longer answers at save time: the
+        // one case left where the save rebuilds it from the guest.
+        layer.source = Some("registry.invalid/evicted-save".into());
         let image = from_config("evicted-save:1".into(), &cfg_digest, &cfg_val, vec![layer]);
         store.put_image(image.clone()).unwrap();
 
@@ -2484,6 +2487,65 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Kiri issue 1478: a loaded layer stays on the host once the guest has
+    /// unpacked it, so `docker save` sends the bytes the image's config
+    /// names and the buildpacks lifecycle finds its layers by diff ID.
+    #[test]
+    fn save_after_unpack_sends_a_loaded_layer_as_loaded() {
+        use crate::diffid::testing::{layer_tar, sha256};
+
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap();
+        let app_tar = layer_tar("workspace/app.jar", b"jar-bytes\n");
+        let app_diff = sha256(&app_tar);
+        let cfg = serde_json::to_vec(&json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "config": {"Cmd": ["/cnb/process/web"]},
+            "rootfs": {"type": "layers", "diff_ids": [&app_diff]},
+        }))
+        .unwrap();
+        let manifest = serde_json::to_vec(&json!([{
+            "Config": "config.json",
+            "RepoTags": ["pack.local/app:1"],
+            "Layers": ["app.tar"],
+        }]))
+        .unwrap();
+        let add_file = |b: &mut tar::Builder<Vec<u8>>, name: &str, bytes: &[u8]| {
+            let mut h = tar::Header::new_gnu();
+            h.set_path(name).unwrap();
+            h.set_size(bytes.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append(&h, bytes).unwrap();
+        };
+        let mut sb = tar::Builder::new(Vec::new());
+        add_file(&mut sb, "config.json", &cfg);
+        add_file(&mut sb, "app.tar", &app_tar);
+        add_file(&mut sb, "manifest.json", &manifest);
+        let loaded = load(&store, sb.into_inner().unwrap().as_slice()).unwrap();
+        let layer = loaded[0].layers[0].digest.clone();
+
+        // The guest has unpacked it: recorded as the engine records it, then
+        // offered for eviction as the engine offers it.
+        store.mark_layers_unpacked(&[(layer.clone(), app_diff.clone(), app_tar.len() as u64)]).unwrap();
+        assert_eq!(store.evict_unpacked_blob(&layer), 0);
+        assert!(store.blob_path(&layer).unwrap().is_file());
+
+        let image = store.find("pack.local/app:1").unwrap().unwrap();
+        let pack = |_: &str, _: &mut dyn Write| -> io::Result<u64> { panic!("a loaded layer was rebuilt from the guest") };
+        let mut tarball = Vec::new();
+        save_with_pack(&store, std::slice::from_ref(&image), &mut tarball, Some(&pack)).unwrap();
+
+        // Saved as it was loaded: same config, so the same image ID and diff IDs.
+        let dst = Store::open(dir.join("dst")).unwrap();
+        let again = load(&dst, tarball.as_slice()).unwrap();
+        assert_eq!(again[0].config_digest, image.config_digest);
+        assert_eq!(dst.checked_diff_ids(&again[0]).unwrap(), vec![app_diff]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn load_zero_byte_placeholder_reuses_evicted_guest_layer() {
         use crate::diffid::testing::{gzip, layer_tar, sha256};
@@ -2506,6 +2568,8 @@ mod tests {
         let mut base_layer = Layer::new(base_blob.clone(), base_sz, "application/vnd.oci.image.layer.v1.tar+gzip".into());
         base_layer.diff_id = Some(base_diff.clone());
         base_layer.unpacked_bytes = Some(base_tar.len() as u64);
+        // The run image a buildpack build pulled: its layers may be evicted.
+        base_layer.source = Some("registry.invalid/run-image".into());
         let base_img = from_config("base:evicted".into(), &base_cfg_digest, &base_cfg, vec![base_layer]);
         store.put_image(base_img).unwrap();
 

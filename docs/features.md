@@ -146,6 +146,26 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   them. They take precedence over the folder's `.env` and `--env-file`, are
   kept with the opened-file list in Asagiri's state folder in plain text, and
   are cleared when the project is removed or forgotten
+- **Swarm (one node)**: `docker swarm init`, `docker service` (`create`,
+  `ls`, `ps`, `inspect`, `scale`, `update`, `rollback`, `logs`, `rm`),
+  `docker stack deploy`/`rm`, `docker secret`, `docker config`, `docker
+  node ls`/`inspect`/`update`, and `--driver overlay` networks. Asagiri is the
+  swarm's only node and its leader. A service's tasks are containers named
+  and labelled as Docker names them, kept as the spec says: replicas or
+  global, restart policy, placement constraints, rolling updates
+  (parallelism, delay, stop-first or start-first, monitor, failure action)
+  and rollbacks. A service's name resolves on its networks to its tasks
+  (`tasks.<name>` too). `--publish` works in host mode
+  (`--publish published=PORT,target=PORT,mode=host`) and is bound on
+  127.0.0.1 only, since Swarm's port settings have no address; the ingress
+  mode (the default) is refused with an error, as Asagiri opens no listener
+  of its own for a swarm. Secrets are mounted at
+  `/run/secrets/<name>`, configs where their target says. Self-hosted
+  platforms that run on Swarm, such as Dokploy, install and deploy on it.
+  Not here: joining another node, autolock, job services, and a virtual IP
+  per service (a name resolves to the tasks' own addresses, as with
+  `--endpoint-mode dnsrr`). Secrets are kept in `swarm.json` in Asagiri's data
+  folder, readable only by you, not encrypted as in Docker's Raft log
 - **USB devices (beta)**: the USB tab hands a device (a serial adapter, a
   Zigbee stick, a development board) to your containers on Mac, Windows and
   Linux, and shows where it is inside Linux with the `--device` line to
@@ -197,8 +217,12 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   `asagiri machine shell dev` — your user, sudo, and `/Users` at the same path;
   with `--image`, an image user that already has your uid and a home of its
   own outside `/Users` keeps its name and home (a machine brought over from
-  OrbStack); `docker container prune` and `docker system prune` leave a stopped machine
-  alone (`asagiri machine delete` removes it)
+  OrbStack); `--home local` puts your home on the machine's own disk instead
+  (`/home/<user>` on a Mac, `/var/home/<user>` on Linux; case-sensitive, so
+  a kernel tree checks out whole), with the homes folder still mounted; on Windows the
+  machine's user is root in `/root` already; `docker container prune` and
+  `docker system prune` leave a stopped machine alone (`asagiri machine delete`
+  removes it, home and all)
 - **The app**: `cargo xtask app` builds `Asagiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `asagiri setup` (docker context,
   LaunchAgent, build builder, and linking Compose and buildx into

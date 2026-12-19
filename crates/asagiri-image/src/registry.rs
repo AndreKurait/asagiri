@@ -1487,14 +1487,14 @@ impl Client {
         let (mut restored, mut pins) = (Vec::new(), Vec::new());
         // Where each missing layer came from: recorded by its pull, or for an
         // image pulled before that was kept, the repository it is still named
-        // in with its registry digest.
-        let fallback = image.repo_digest().and_then(|_| Reference::parse(image.repo()).ok()).map(|r| r.name());
+        // in with its registry digest. The same rule decides what
+        // `Store::evict_unpacked_blob` may drop.
         let mut by_repo: Vec<(String, Vec<&Layer>)> = Vec::new();
         for l in &image.layers {
             if l.diff_id.is_none() || store.verified_blob_path(&l.digest).is_ok_and(|p| p.is_file()) {
                 continue;
             }
-            let Some(repo) = l.source.clone().or_else(|| fallback.clone()) else { continue };
+            let Some(repo) = image.layer_source(l) else { continue };
             match by_repo.iter_mut().find(|(r, _)| *r == repo) {
                 Some((_, layers)) => layers.push(l),
                 None => by_repo.push((repo, vec![l])),
@@ -4787,6 +4787,8 @@ mod tests {
         let mut layer = Layer::new(orig_digest.clone(), orig_size, crate::compress::GZIP_LAYER.into());
         layer.diff_id = Some(orig_diff.clone());
         layer.unpacked_bytes = Some(orig_tar.len() as u64);
+        // Pulled from a registry the push cannot fetch it from again.
+        layer.source = Some("registry.invalid/evicted-push".into());
         let image = crate::archive::from_config("evicted-push:1".into(), &cfg_digest, &cfg_val, vec![layer]);
         store.put_image(image.clone()).unwrap();
         assert!(store.evict_unpacked_blob(&orig_digest) >= orig_size);

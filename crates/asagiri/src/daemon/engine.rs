@@ -2799,6 +2799,8 @@ pub struct Engine {
     /// Callback invoked when a pod keeper link closes so the daemon checks
     /// keeper liveness and re-attaches live keepers or cleans dead ones (K6).
     on_keeper_closed: Mutex<Option<Arc<dyn Fn(LinkId) + Send + Sync>>>,
+    /// Docker Swarm on this one node: services, tasks, secrets and configs.
+    pub swarm: super::swarm::Swarm,
 }
 
 struct VolumeSizesCache {
@@ -2956,6 +2958,7 @@ impl Engine {
         let plugins = crate::plugins::Plugins::load(store.root().join("plugins"));
         let meta = Arc::new(super::meta::Meta::open(store.root())?);
         let ingests = super::ingest::Ingests::open(store.root())?;
+        let swarm = super::swarm::Swarm::load(store.root())?;
         let engine = Arc::new(Engine {
             id,
             meta,
@@ -3050,6 +3053,7 @@ impl Engine {
             }),
             pod_layers_fn: Mutex::new(None),
             on_keeper_closed: Mutex::new(None),
+            swarm,
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
         engine.plugins.set_bridge(Arc::new(crate::plugins::api::DaemonBridge(Arc::downgrade(&engine))));
@@ -3062,6 +3066,7 @@ impl Engine {
         engine.start_sleeper();
         engine.start_clock();
         engine.start_k8s_lb();
+        super::swarm::start(&engine);
         #[cfg(target_os = "macos")]
         super::watch::start(Arc::downgrade(&engine));
         #[cfg(target_os = "linux")]
@@ -5787,8 +5792,30 @@ impl Engine {
         &self,
         name: &str,
     ) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>, LayerPin<'_>)>> {
+        self.image_pinned_with_layers_for_platforms(name, &[])
+    }
+
+    pub(super) fn image_pinned_with_layers_for_platforms(
+        &self,
+        name: &str,
+        platforms: &[asagiri_image::Platform],
+    ) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>, LayerPin<'_>)>> {
         self.store.with_images(|images| {
-            let image = image_named(images.to_vec(), name)?;
+            let image = if platforms.is_empty() {
+                image_named(images.to_vec(), name)?
+            } else {
+                let matching: Vec<Image> = images
+                    .iter()
+                    // The store keeps `os/arch` only, so a requested variant
+                    // (`linux/arm64/v8`) is not compared.
+                    .filter(|i| {
+                        asagiri_image::Platform::parse(&i.platform)
+                            .is_some_and(|ip| platforms.iter().any(|p| p.os == ip.os && p.architecture == ip.architecture))
+                    })
+                    .cloned()
+                    .collect();
+                image_named(matching, name)?
+            };
             let pins = self.store.hold_image(&image);
             let layer_pin = self.pin_layers(image.layers.iter().map(|l| l.digest.as_str()));
             Some((image, pins, layer_pin))
@@ -8565,7 +8592,12 @@ impl Engine {
         } else {
             (None, None)
         };
-        let past = log.snapshot(tx);
+        let past = match tx {
+            // A reader past the cap gets an error, not a stream that never
+            // sends anything (logfile::MAX_FOLLOWERS).
+            Some(tx) => log.follow(tx).ok_or_else(|| Error::Conflict("too many log readers on this container: close a `docker logs -f` and try again".into()))?,
+            None => log.snapshot(None),
+        };
         Ok(Some(Logs { tty, past, live }))
     }
 
@@ -17833,6 +17865,8 @@ mod unpack_answer_tests {
         );
         layer.diff_id = Some(diff.clone());
         layer.unpacked_bytes = Some(tar.len() as u64);
+        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+        layer.source = Some("registry.invalid/base".into());
         let img = asagiri_image::archive::from_config("base:evicted".into(), &cfg_digest, &cfg, vec![layer.clone()]);
         engine.store.put_image(img).unwrap();
         assert!(engine.store.evict_unpacked_blob(&layer_digest) >= layer_size);
@@ -17897,6 +17931,8 @@ mod unpack_answer_tests {
                 l.diff_id = Some(diff.to_owned());
                 l.unpacked_bytes = Some(ub);
             }
+            // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+            l.source = Some("registry.invalid/base".into());
             let mut img = asagiri_image::archive::from_config(name.into(), &cfg_d, &cfg, vec![l]);
             img.digest = cfg_d;
             img
@@ -17977,6 +18013,8 @@ mod unpack_answer_tests {
         );
         layer.diff_id = Some(diff);
         layer.unpacked_bytes = Some(layer_size);
+        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+        layer.source = Some("registry.invalid/base".into());
         let mut img = asagiri_image::archive::from_config("evicted-pin:1".into(), &cfg_digest, &cfg, vec![layer]);
         img.digest = cfg_digest;
         engine.store.put_image(img).unwrap();
@@ -18034,11 +18072,13 @@ mod unpack_answer_tests {
             cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
             let (cfg_digest, _) = cw.finish().unwrap();
 
-            let layer = asagiri_image::Layer::new(
+            let mut layer = asagiri_image::Layer::new(
                 layer_digest.clone(),
                 layer_size,
                 "application/vnd.oci.image.layer.v1.tar".into(),
             );
+            // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+            layer.source = Some("registry.invalid/base".into());
             let img = asagiri_image::archive::from_config(name.into(), &cfg_digest, &cfg, vec![layer]);
             engine.store.put_image(img).unwrap();
             (layer_digest, layer_size, diff, tar.len() as u64)

@@ -314,9 +314,18 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
     if let Some(done) = crate::plugins::api::route(req, engine, w) {
         return done.map(|keep| if keep { Next::KeepAlive } else { Next::Close });
     }
+    if let Some(done) = super::swarm::route(req, engine, caller, w) {
+        return done;
+    }
     match (m, p) {
         ("GET" | "HEAD", "/_ping") => {
             http::respond_with(w, 200, "text/plain; charset=utf-8", "Builder-Version: 2\r\n", if m == "HEAD" { b"" } else { b"OK" })?;
+            return Ok(Next::KeepAlive);
+        }
+        // Prometheus-style metrics for a scraper: counts read from the state
+        // the daemon already holds, never a round-trip to the guest.
+        ("GET", "/metrics") => {
+            http::respond_with(w, 200, "text/plain; version=0.0.4; charset=utf-8", "", &metrics(engine).into_bytes())?;
             return Ok(Next::KeepAlive);
         }
         ("GET", "/version") => return reply(w, Ok(version()), 200),
@@ -406,6 +415,15 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             let id = p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/upper")).unwrap_or_default();
             return upper_put(req, engine, id, w, r);
         }
+        // Asagiri's own: a checkpoint of a container's writable files as an
+        // image (its `upper` layer plus the image under it), named by the
+        // body's `image` or by a default `checkpoint:<shortid>-<time>`.
+        // Restoring is running the image: a checkpoint holds files, not
+        // the process table.
+        ("POST", p) if p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/checkpoint")).is_some_and(|id| !id.is_empty()) => {
+            let id = p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/checkpoint")).unwrap_or_default();
+            return reply(w, super::ops::checkpoint(req, engine, id), 201);
+        }
         // An image's page for asagiri-win, whose window can't read the store
         // inside WSL: its layers and its Grype scans (crate::scan), as the
         // Mac's window reads them itself.
@@ -476,7 +494,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         ("POST", "/images/load") => return image_load(req, engine, w, r),
         ("GET", "/images/get") => {
             let names: Vec<String> = req.queries("names").map(str::to_owned).collect();
-            return image_save(engine, &names, w);
+            return image_save(req, engine, &names, w);
         }
         ("POST", "/containers/create") => {
             if let Some(made) = super::builder::create_for_buildx(engine, req) {
@@ -505,7 +523,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             }
         } else if let Some(name) = rest.strip_suffix("/get") {
             if m == "GET" {
-                return image_save(engine, &[name.to_owned()], w);
+                return image_save(req, engine, &[name.to_owned()], w);
             }
         } else if let Some(name) = rest.strip_suffix("/push") {
             if m == "POST" {
@@ -716,7 +734,7 @@ fn parse_release(raw: &str) -> Option<String> {
 
 // SDKs gate Docker features on Version as well as ApiVersion. Keep the
 // compatibility version separate from Asagiri's own release numbering.
-const DOCKER_COMPAT_VERSION: &str = "27.5.1-asagiri";
+pub(super) const DOCKER_COMPAT_VERSION: &str = "27.5.1-asagiri";
 
 pub(super) fn version() -> Value {
     let v = env!("CARGO_PKG_VERSION");
@@ -816,6 +834,7 @@ fn info(engine: &Engine) -> Value {
         "AsagiriCpuPercent": engine.cpu_percent(),
         "AsagiriStorageReadOnly": engine.storage_readonly(),
         "AsagiriStorageZfs": engine.storage_zfs(),
+        "Swarm": engine.swarm.info(),
         "Warnings": warnings,
     });
     v["AsagiriMemoryAvailable"] = json!(engine.memory_available_bytes());
@@ -1549,13 +1568,42 @@ fn drain_rejected_load(w: &UnixStream, r: &mut BufReader<UnixStream>) {
     }
 }
 
-/// `docker save`: the named images as one archive.
-fn image_save(engine: &Engine, names: &[String], w: &mut UnixStream) -> io::Result<Next> {
+/// The platforms `docker save --platform` asks for: each `platform` value as
+/// [`parse_load_platform`] reads it, or a JSON array of them. An empty array
+/// or a value that names no platform is a 400.
+fn save_platforms(req: &Request) -> Result<Vec<Platform>, Error> {
+    let mut out = Vec::new();
+    for raw in req.queries("platform").filter(|value| !value.is_empty()) {
+        let bad = || Error::BadRequest(format!("invalid platform: {raw}"));
+        if raw.trim_start().starts_with('[') {
+            let list: Vec<Value> = serde_json::from_str(raw).map_err(|_| bad())?;
+            if list.is_empty() {
+                return Err(bad());
+            }
+            for item in list {
+                let text = item.as_str().map_or_else(|| item.to_string(), str::to_owned);
+                out.push(parse_load_platform(&text).ok_or_else(bad)?);
+            }
+        } else {
+            out.push(parse_load_platform(raw).ok_or_else(bad)?);
+        }
+    }
+    Ok(out)
+}
+
+/// `docker save`: the named images as one archive. `docker save --platform`
+/// (API 1.48) sends each platform as `docker load` does; only the stored
+/// image of a requested platform is saved.
+fn image_save(req: &Request, engine: &Engine, names: &[String], w: &mut UnixStream) -> io::Result<Next> {
+    let platforms = match save_platforms(req) {
+        Ok(platforms) => platforms,
+        Err(e) => return reply(w, Err(e), 200),
+    };
     let mut images = Vec::new();
     let mut _lookup_pins = Vec::new();
     let mut _layer_pins = Vec::new();
     for n in names {
-        match engine.image_pinned_with_layers(n) {
+        match engine.image_pinned_with_layers_for_platforms(n, &platforms) {
             Ok(Some((i, pins, layer_pin))) => {
                 images.push(i);
                 _lookup_pins.extend(pins);
@@ -4797,7 +4845,7 @@ fn created_wsl_distro(caller: &Caller, engine_distro: Option<&str>, labels: &Val
     }
 }
 
-fn create_by(req: &Request, engine: &Engine, caller: &Caller) -> Result<Value, Error> {
+pub(super) fn create_by(req: &Request, engine: &Engine, caller: &Caller) -> Result<Value, Error> {
     let body_labels = serde_json::from_slice::<Value>(&req.body).ok().map(|b| b["Labels"].clone()).unwrap_or(Value::Null);
     let record_distro = created_wsl_distro(caller, super::binds::wsl().and_then(|w| w.distro.as_deref()), &body_labels);
     create_with_kind(req, engine, caller, false, record_distro)
@@ -5861,6 +5909,37 @@ fn network_settings(c: &Container, nets: &[super::network::Network]) -> Value {
     json!({"IPAddress": ip, "IPPrefixLen": prefix_of(&c.spec.network_mode, !ip.is_empty()), "MacAddress": c.spec.mac_address, "GlobalIPv6Address": ip6, "GlobalIPv6PrefixLen": prefix6, "IPv6Gateway": gateway6, "Ports": ports_map(c), "Networks": networks})
 }
 
+/// A Prometheus-style `/metrics` snapshot: the engine's counts without a
+/// round-trip to the guest, so a scraper can poll as often as it likes
+/// while a container is busy.
+fn metrics(engine: &Engine) -> String {
+    let mut states: std::collections::BTreeMap<&'static str, u64> = std::collections::BTreeMap::new();
+    engine.each(|c| {
+        *states.entry(state_word(c)).or_insert(0) += 1;
+        Some(())
+    });
+    let images = engine.store.images().unwrap_or_default();
+    let image_bytes: u64 = images.iter().map(|i| i.size).sum();
+    let total: u64 = states.values().sum();
+    let mut out = String::new();
+    out.push_str("# HELP asagiri_containers Containers by state.\n# TYPE asagiri_containers gauge\n");
+    for (word, count) in &states {
+        out.push_str(&format!(r#"asagiri_containers{{state="{word}"}} {count}"#));
+        out.push('\n');
+    }
+    out.push_str("# HELP asagiri_containers_total Containers known to the engine.\n# TYPE asagiri_containers_total gauge\n");
+    out.push_str(&format!("asagiri_containers_total {total}\n"));
+    out.push_str("# HELP asagiri_images Images in the store.\n# TYPE asagiri_images gauge\n");
+    out.push_str(&format!("asagiri_images {}\n", images.len()));
+    out.push_str("# HELP asagiri_image_bytes Bytes held by the images in the store.\n# TYPE asagiri_image_bytes gauge\n");
+    out.push_str(&format!("asagiri_image_bytes {image_bytes}\n"));
+    out.push_str("# HELP asagiri_volumes Named volumes.\n# TYPE asagiri_volumes gauge\n");
+    out.push_str(&format!("asagiri_volumes {}\n", engine.volume_list().len()));
+    out.push_str("# HELP asagiri_networks Networks, the built-in bridge, host and none included.\n# TYPE asagiri_networks gauge\n");
+    out.push_str(&format!("asagiri_networks {}\n", engine.lock_net().all().len()));
+    out
+}
+
 /// Docker's state word: `paused` is a running container that is frozen.
 fn state_word(c: &Container) -> &'static str {
     if c.paused { "paused" } else { c.status.as_str() }
@@ -5930,8 +6009,8 @@ fn network_json(engine: &Engine, n: &super::network::Network, with_members: bool
         "Name": n.name,
         "Id": n.id,
         "Created": time::rfc3339(std::time::UNIX_EPOCH + Duration::from_nanos(n.created_ns)),
-        "Scope": "local",
-        "Driver": n.driver,
+        "Scope": if engine.swarm.is_overlay(&n.name) { "swarm" } else { "local" },
+        "Driver": if engine.swarm.is_overlay(&n.name) { "overlay" } else { n.driver.as_str() },
         "EnableIPv4": !n.no_ipv4,
         "EnableIPv6": n.v6.is_some(),
         "IPAM": {"Driver": "default", "Options": if n.ipam_options.is_object() { n.ipam_options.clone() } else { Value::Null }, "Config": ipam},
@@ -5949,9 +6028,9 @@ fn network_matches(f: &Filters, dangling: Option<bool>, engine: &Engine, n: &sup
     let labels = if n.labels.is_object() { n.labels.clone() } else { json!({}) };
     f.stored_name(&n.name)
         && f.network_id(&n.id)
-        && f.any("driver", |v| v == n.driver)
+        && f.any("driver", |v| v == if engine.swarm.is_overlay(&n.name) { "overlay" } else { n.driver.as_str() })
         && f.labels(&labels)
-        && f.any("scope", |v| v == "local")
+        && f.any("scope", |v| v == if engine.swarm.is_overlay(&n.name) { "swarm" } else { "local" })
         && f.any("type", |v| (v == "custom" && !n.builtin()) || (v == "builtin" && n.builtin()))
         && dangling.is_none_or(|d| d == (!n.builtin() && engine.network_members(&n.name).is_empty()))
 }
@@ -5982,7 +6061,7 @@ fn network_inspect(engine: &Engine, key: &str) -> Result<Value, Error> {
     Ok(network_json(engine, &n, true))
 }
 
-fn network_create(req: &Request, engine: &Engine) -> Result<Value, Error> {
+pub(super) fn network_create(req: &Request, engine: &Engine) -> Result<Value, Error> {
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
     let name = body["Name"].as_str().unwrap_or_default();
     let driver = match body["Driver"].as_str().unwrap_or("bridge") {
@@ -9146,6 +9225,47 @@ mod tests {
         assert!(asked.borrow().iter().all(|k| !k.starts_with("container:")), "a container: key was looked up as a network");
     }
 
+    /// A Docker create refuses a parent cgroup other than buildx's and a
+    /// remapped user namespace, keeps buildx's `/docker/buildx` group, and
+    /// never keeps the CRI-only HostConfig keys a Docker client sent.
+    #[test]
+    fn create_refuses_cgroup_parent_and_userns_and_keeps_internal_keys_out() {
+        let (root, engine) = engine_in("create-isolation", false);
+        engine.store.put_image(test_image("iso:1")).unwrap();
+        let make = |host: Value| {
+            let body = json!({"Image": "iso:1", "Cmd": ["true"], "HostConfig": host});
+            create(&Request::internal("POST", "/containers/create", &[], serde_json::to_vec(&body).unwrap()), &engine)
+        };
+        for host in [json!({"CgroupParent": "/tenant"}), json!({"UsernsMode": "private"})] {
+            match make(host.clone()) {
+                Err(Error::BadRequest(m)) => assert!(m.starts_with("Asagiri does not support "), "{host}: {m}"),
+                other => panic!("{host}: {other:?}"),
+            }
+        }
+        let created = make(json!({
+            "CgroupParent": "/docker/buildx",
+            "UsernsMode": "host",
+            "UsernsMap": {"uids": [{"container_id": 0, "host_id": 0, "length": 1}], "gids": [{"container_id": 0, "host_id": 0, "length": 1}]},
+            "UsernsJoin": true,
+            "CriLog": {"root": "/", "rel": "x", "dev": 1, "ino": 1},
+            "CgroupUnified": {"memory.max": "1"},
+            "SupplementalGroupsPolicy": "strict",
+        }))
+        .unwrap();
+        let id = created["Id"].as_str().unwrap();
+        engine
+            .with(id, |c| {
+                // Asagiri groups buildx containers under docker/buildx inside its own tree.
+                assert_eq!(c.spec.host_opts["CgroupParent"], "/docker/buildx", "{}", c.spec.host_opts);
+                for key in super::super::hostopts::CRI_ONLY_KEYS {
+                    assert!(c.spec.host_opts[key].is_null(), "{key} was kept: {}", c.spec.host_opts);
+                }
+            })
+            .unwrap();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// `POST /containers/create` network selection across `HostConfig.NetworkMode`
     /// and `NetworkingConfig.EndpointsConfig` (Kiri-407, Kiri-727).
     #[test]
@@ -10142,6 +10262,126 @@ mod tests {
         let (ans, imgs) = post("oci-bad-plat", "?platform=%2F", &tagged_tar);
         assert!(ans.starts_with("HTTP/1.1 400") && ans.contains("invalid platform"), "{ans}");
         assert!(imgs.is_empty());
+    }
+
+    #[test]
+    fn save_filters_by_platform_and_reports_api_1_48() {
+        use std::io::{Read, Write};
+        use crate::dockerctx::sha256_hex;
+
+        let mut ver_client = {
+            let (root, engine) = engine_in("save-ver", false);
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let served = std::thread::spawn({
+                let engine = engine.clone();
+                move || serve(server, engine, Caller::Host)
+            });
+            write!(client, "GET /version HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).unwrap();
+            served.join().unwrap().unwrap();
+            drop(engine);
+            let _ = std::fs::remove_dir_all(root);
+            answer
+        };
+        assert!(ver_client.contains("\"ApiVersion\":\"1.48\""), "{ver_client}");
+        ver_client.clear();
+
+        let (root, engine) = engine_in("save-platform", false);
+        let tar_bytes = {
+            let mut b = tar::Builder::new(Vec::new());
+            let mut add = |path: &str, bytes: &[u8]| {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(bytes.len() as u64);
+                h.set_mode(0o644);
+                h.set_cksum();
+                b.append_data(&mut h, path, bytes).unwrap();
+            };
+            let config = serde_json::to_vec(&json!({
+                "architecture": "amd64",
+                "os": "linux",
+                "config": {},
+                "rootfs": {"type": "layers", "diff_ids": []}
+            }))
+            .unwrap();
+            let cfg_digest = format!("sha256:{}", sha256_hex(&config));
+            let manifest = serde_json::to_vec(&json!({
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "size": config.len(), "digest": cfg_digest},
+                "layers": []
+            }))
+            .unwrap();
+            let man_digest = format!("sha256:{}", sha256_hex(&manifest));
+            add(&format!("blobs/sha256/{}", cfg_digest.strip_prefix("sha256:").unwrap()), &config);
+            add(&format!("blobs/sha256/{}", man_digest.strip_prefix("sha256:").unwrap()), &manifest);
+            add("oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#);
+            add(
+                "index.json",
+                &serde_json::to_vec(&json!({
+                    "schemaVersion": 2,
+                    "manifests": [{
+                        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                        "size": manifest.len(),
+                        "digest": man_digest,
+                        "platform": {"architecture": "amd64", "os": "linux"},
+                        "annotations": {"org.opencontainers.image.ref.name": "demo/save:1"}
+                    }]
+                }))
+                .unwrap(),
+            );
+            b.into_inner().unwrap()
+        };
+
+        // Load as linux/amd64. A load that succeeds keeps its connection
+        // open, so the request asks to close it or read_to_string would wait.
+        let (mut c_load, s_load) = UnixStream::pair().unwrap();
+        let t_load = std::thread::spawn({
+            let engine = engine.clone();
+            move || serve(s_load, engine, Caller::Host)
+        });
+        write!(
+            c_load,
+            "POST /v1.48/images/load?platform=linux%2Famd64 HTTP/1.1\r\nHost: docker\r\nConnection: close\r\nContent-Type: application/x-tar\r\nContent-Length: {}\r\n\r\n",
+            tar_bytes.len()
+        )
+        .unwrap();
+        c_load.write_all(&tar_bytes).unwrap();
+        let mut load_ans = String::new();
+        c_load.read_to_string(&mut load_ans).unwrap();
+        t_load.join().unwrap().unwrap();
+        assert!(load_ans.starts_with("HTTP/1.1 200"), "{load_ans}");
+
+        let get_save = |path: &str| {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let served = std::thread::spawn({
+                let engine = engine.clone();
+                move || serve(server, engine, Caller::Host)
+            });
+            write!(client, "GET {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n").unwrap();
+            let mut raw = Vec::new();
+            client.read_to_end(&mut raw).unwrap();
+            served.join().unwrap().unwrap();
+            String::from_utf8_lossy(&raw).into_owned()
+        };
+
+        let ok_str = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=linux%2Famd64");
+        assert!(ok_str.starts_with("HTTP/1.1 200"), "{ok_str}");
+
+        let ok_json = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=%7B%22architecture%22%3A%22amd64%22%2C%22os%22%3A%22linux%22%7D");
+        assert!(ok_json.starts_with("HTTP/1.1 200"), "{ok_json}");
+
+        let miss = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=linux%2Fs390x");
+        assert!(miss.starts_with("HTTP/1.1 404"), "{miss}");
+
+        let bad = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=%2F");
+        assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
+
+        let empty_arr = get_save("/v1.48/images/get?names=demo%2Fsave%3A1&platform=%5B%5D");
+        assert!(empty_arr.starts_with("HTTP/1.1 400"), "{empty_arr}");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Every damaged gzip is a 400, including the ones Docker 29 accepts
@@ -11834,6 +12074,89 @@ mod network_option_tests {
         assert_eq!(ins["Config"]["Hostname"], "customhost");
         assert_eq!(ins["Config"]["Domainname"], "example.com");
 
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `GET /metrics`: a Prometheus-style text snapshot whose counts match
+    /// the state the engine holds, without touching the guest.
+    #[test]
+    fn metrics_snapshots_the_engine_without_touching_the_guest() {
+        let dir = std::env::temp_dir().join(format!("asagiri-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = super::super::engine::boot_without_vm(&dir);
+        let cfg = json!({"created": "2026-11-16T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Cmd": ["true"]}});
+        let mut w = engine.store.ingest().unwrap();
+        io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        engine.store.put_image(asagiri_image::archive::from_config("demo:local".into(), &digest, &cfg, Vec::new())).unwrap();
+        let body = serde_json::to_vec(&json!({"Image": "demo:local"})).unwrap();
+        let created = super::create(&Request::internal("POST", "/containers/create", &[], body), &engine).unwrap();
+        assert!(created["Id"].as_str().unwrap_or_default().len() >= 32);
+        let m = super::metrics(&engine);
+        let nets = engine.lock_net().all().len();
+        let vols = engine.volume_list().len();
+        assert!(m.contains("asagiri_containers{state=\"created\"} 1"), "{m}");
+        assert!(!m.contains("state=\"running\""), "{m}");
+        assert!(m.contains("asagiri_containers_total 1\n"), "{m}");
+        assert!(m.contains("asagiri_images 1\n"), "{m}");
+        assert!(m.contains(&format!("asagiri_volumes {vols}\n")), "{m}");
+        assert!(m.contains(&format!("asagiri_networks {nets}\n")), "{m}");
+        assert!(m.contains("# TYPE asagiri_containers gauge\n"), "{m}");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `POST /asagiri/containers/<id>/checkpoint`: an unknown container is a
+    /// 404, a container the engine can't reach its VM for says so without
+    /// pretending, and the name rules stack without overwriting.
+    #[test]
+    fn a_checkpoint_becomes_a_named_or_stacking_image() {
+        use super::super::ops::checkpoint_name;
+        // A name given with no tag, a repo:port reference (its colon is not
+        // a tag's), a full reference, and the default that stacks.
+        assert_eq!(checkpoint_name(Some("snap:one"), "0123456789abcdef"), ("snap".to_owned(), Some("one".to_owned())));
+        assert_eq!(checkpoint_name(Some("plain"), "0123456789abcdef"), ("plain".to_owned(), None));
+        assert_eq!(checkpoint_name(Some("localhost:5000/repo"), "0123456789abcdef"), ("localhost:5000/repo".to_owned(), None));
+        let (repo, tag) = checkpoint_name(None, "0123456789abcdef");
+        assert_eq!(repo, "checkpoint");
+        assert!(tag.as_deref().is_some_and(|t| t.starts_with("0123456789ab-") && t.matches('-').count() == 1), "{tag:?}");
+
+        let dir = std::env::temp_dir().join(format!("asagiri-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = super::super::engine::boot_without_vm(&dir);
+        let cfg = json!({"created": "2026-11-16T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Cmd": ["true"]}});
+        let mut w = engine.store.ingest().unwrap();
+        io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        engine.store.put_image(asagiri_image::archive::from_config("demo:local".into(), &digest, &cfg, Vec::new())).unwrap();
+        let body = serde_json::to_vec(&json!({"Image": "demo:local"})).unwrap();
+        let created = super::create(&Request::internal("POST", "/containers/create", &[], body), &engine).unwrap();
+        let id = created["Id"].as_str().unwrap_or_default().to_owned();
+        let path = format!("/asagiri/containers/{id}/checkpoint");
+        match super::super::ops::checkpoint(&Request::internal("POST", &path, &[], serde_json::to_vec(&json!({"image": "snap:one"})).unwrap()), &engine, &id) {
+            Err(e) => {
+                let (status, msg) = super::status_of(e);
+                assert_eq!(status, 500, "{msg}");
+                assert!(msg.contains("Asagiri is stopped"), "{msg}");
+            }
+            other => panic!("checkpoint of a container with no VM up: {other:?}"),
+        }
+        // A digest or an invalid reference is refused before anything is
+        // copied out of the guest: a 400, not the stopped engine's 500.
+        for bad in [format!("snap@sha256:{}", "0".repeat(64)), "Not Valid:x".to_owned()] {
+            match super::super::ops::checkpoint(&Request::internal("POST", &path, &[], serde_json::to_vec(&json!({"image": bad})).unwrap()), &engine, &id) {
+                Err(e) => assert_eq!(super::status_of(e).0, 400, "{bad}"),
+                other => panic!("checkpoint named {bad}: {other:?}"),
+            }
+        }
+        match super::super::ops::checkpoint(&Request::internal("POST", "/asagiri/containers/nope/checkpoint", &[], Vec::new()), &engine, "nope") {
+            Err(e) => assert_eq!(super::status_of(e).0, 404),
+            other => panic!("checkpoint of a missing container: {other:?}"),
+        }
+        assert_eq!(engine.each(|c| Some(c.id.clone())).len(), 1, "the container is untouched");
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3150,6 +3150,8 @@ mod tests {
         );
         base_layer.diff_id = Some(base_diff.clone());
         base_layer.unpacked_bytes = Some(base_tar.len() as u64);
+        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+        base_layer.source = Some("registry.invalid/base".into());
         let mut base_img = asagiri_image::archive::from_config("base:evicted".into(), &base_cfg_digest, &base_cfg, vec![base_layer]);
         base_img.digest = base_cfg_digest.clone();
         engine.store.put_image(base_img).unwrap();
@@ -3260,8 +3262,8 @@ mod tests {
         );
         drop(ports);
         assert!(
-            !engine.store.blob_path(&step_digest).unwrap().exists(),
-            "queued layer must be evicted once Ports::drop clears pins"
+            engine.store.has_blob(&step_digest, step_size),
+            "a built layer stays once Ports::drop clears pins: no registry can give it back (Kiri issue 1478)"
         );
 
         // Blocking #2: an uncommitted `.staging` layer (`staged_layers`) whose

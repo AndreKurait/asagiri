@@ -2664,9 +2664,15 @@ fn toast(kind: &str, text: &str) -> String {
 /// Compose in the window.
 fn compose_cli() -> io::Result<std::process::Command> {
     let docker = client::docker_cli().ok_or_else(|| io::Error::other("no docker CLI found"))?;
-    let mut cmd = std::process::Command::new(docker);
-    cmd.env("DOCKER_HOST", format!("unix://{}", client::socket()?.display())).env_remove("DOCKER_CONTEXT");
-    Ok(cmd)
+    let host = format!("unix://{}", client::socket()?.display());
+    #[cfg(unix)]
+    return crate::docker::compose_command(&docker, &host, crate::docker::resolve_compose(&docker, &host));
+    #[cfg(not(unix))]
+    {
+        let mut cmd = std::process::Command::new(docker);
+        cmd.env("DOCKER_HOST", host).env_remove("DOCKER_CONTEXT");
+        Ok(cmd)
+    }
 }
 
 /// The compose files opened in the window: ~/.asagiri/compose.json.
@@ -2889,6 +2895,17 @@ fn fonts_event() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_commands_need_a_real_link_number() {
+        use super::link_id;
+        assert_eq!(link_id("1"), Some(1));
+        assert_eq!(link_id(" 42 "), Some(42));
+        assert_eq!(link_id("0"), None, "sharing numbers links from 1");
+        assert_eq!(link_id(""), None);
+        assert_eq!(link_id("one"), None);
+        assert_eq!(link_id("-1"), None);
+    }
+
     /// Only the page's own load: never a second load, a frame, or another address.
     #[test]
     fn the_window_goes_nowhere_but_its_page() {
@@ -3579,6 +3596,13 @@ fn connect_if_allowed(tx: &Sender<Cmd>, autostart: bool) {
     connect_gate(tx, autostart);
 }
 
+/// The link number a page command names. `sharing` numbers links from 1, so
+/// a missing, zero or unparseable id is refused instead of being turned into
+/// link 0 and acting on a different link than the one the user picked.
+fn link_id(s: &str) -> Option<u64> {
+    s.trim().parse::<u64>().ok().filter(|n| *n > 0)
+}
+
 fn handle_with(
     text: &str,
     tx: &Sender<Cmd>,
@@ -3826,7 +3850,10 @@ fn handle_with(
             Ok(())
         }
         "sharelock" => {
-            sharing::set_auth(msg.id.parse().unwrap_or(0), msg.value.as_str().map(str::to_owned));
+            match link_id(&msg.id) {
+                Some(id) => sharing::set_auth(id, msg.value.as_str().map(str::to_owned)),
+                None => diag::warn!("share lock needs a link number", id = msg.id.as_str()),
+            }
             Ok(())
         }
         "shareusage" => {
@@ -3856,11 +3883,17 @@ fn handle_with(
             Ok(())
         }
         "unshare" => {
-            sharing::close(msg.id.parse().unwrap_or(0));
+            match link_id(&msg.id) {
+                Some(id) => sharing::close(id),
+                None => diag::warn!("unshare needs a link number", id = msg.id.as_str()),
+            }
             Ok(())
         }
         "shareopen" => {
-            sharing::browse(msg.id.parse().unwrap_or(0));
+            match link_id(&msg.id) {
+                Some(id) => sharing::browse(id),
+                None => diag::warn!("share open needs a link number", id = msg.id.as_str()),
+            }
             Ok(())
         }
         "sharelogin" => {

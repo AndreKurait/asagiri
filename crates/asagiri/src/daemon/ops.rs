@@ -399,6 +399,51 @@ pub(super) fn commit(req: &Request, engine: &Engine) -> Result<Value, Error> {
     Ok(json!({"Id": config_digest}))
 }
 
+/// Asagiri's own `POST /asagiri/containers/<id>/checkpoint`: the container's
+/// writable files become an image, ready for `asagiri run` of it (or plain
+/// Docker's). The name is the body's `image` (a reference, `repo` or
+/// `repo:tag`; the part after the colon is a tag only when it holds no
+/// slash), or a default `checkpoint:<shortid>-<unix time>` whose seconds
+/// change with every call: checkpoints of a container stack up, none
+/// overwrites an earlier one. A checkpoint is files, not the process
+/// table — restoring one is running its image.
+pub(super) fn checkpoint(req: &Request, engine: &Engine, id: &str) -> Result<Value, Error> {
+    let b = body(req)?;
+    let short = engine.resolve(id)?;
+    let (repo, tag) = checkpoint_name(b["image"].as_str(), &short);
+    let tag = tag.filter(|t| !t.is_empty()).unwrap_or_else(|| "latest".to_owned());
+    // Checked before the commit, so a bad name copies no layer out of the
+    // guest; the answer names the image as the store does (`commit`'s
+    // own `Reference::short`), and a digest is not a name a checkpoint takes.
+    if repo.contains('@') {
+        return Err(Error::BadRequest(format!("invalid reference format: a checkpoint is named repo or repo:tag, not by digest: {repo}")));
+    }
+    let image = asagiri_image::Reference::parse(&format!("{repo}:{tag}")).map(|r| r.short()).map_err(|e| Error::BadRequest(format!("invalid reference format: {e}")))?;
+    let q: Vec<(&str, &str)> = vec![("container", id), ("repo", repo.as_str()), ("tag", tag.as_str())];
+    let committed = commit(&Request::internal("POST", "/commit", &q, Vec::new()), engine)?;
+    Ok(json!({"Image": image, "Id": committed["Id"]}))
+}
+
+/// A checkpoint's store name from the body's `image` (or none), beside a
+/// container id the same length as any other: a caller-given reference is
+/// its repo and, when the part after the last colon holds no slash, its
+/// tag; no name given makes `checkpoint:<shortid>-<unix time>`, whose
+/// seconds change with every call so the checkpoints of a container
+/// stack up instead of overwriting each other.
+pub(super) fn checkpoint_name(given: Option<&str>, short: &str) -> (String, Option<String>) {
+    match given.filter(|g| !g.is_empty()) {
+        Some(given) => match given.rsplit_once(':') {
+            Some((repo, tag)) if !tag.contains('/') => (repo.to_owned(), Some(tag.to_owned())),
+            _ => (given.to_owned(), None),
+        },
+        None => {
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let short = &short[..12.min(short.len())];
+            ("checkpoint".to_owned(), Some(format!("{short}-{at}")))
+        }
+    }
+}
+
 /// A prune's `until` filter, as Docker's daemon reads it (moby
 /// `getUntilFromPruneFilters`): one value, a duration, date or Unix time
 /// (see `time::docker_timestamp`); anything else is refused, never ignored.
@@ -452,10 +497,18 @@ fn image_prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
     // Without `-a` only untagged images go, including unnamed imports.
     let dangling_only = f.bool("dangling").map_err(Error::BadRequest)?.unwrap_or(true);
     let until = prune_until(&f, "until")?;
+    // `keep=N`: even under `-a`, the N newest unused images stay; older
+    // ones are what this call removes. The policy stays the caller's —
+    // nothing leaves the store except through this explicit call, and a
+    // sweeper Asagiri runs on its own still isn't a thing (Kiri-895).
+    let keep = match req.query("keep") {
+        None => 0usize,
+        Some(v) => v.parse::<usize>().map_err(|_| Error::BadRequest(format!("the keep parameter must be a whole number of images: {v}")))?,
+    };
     let used: Vec<String> = engine.each(|c| Some(c.spec.image_id.clone()));
-    let mut deleted = Vec::new();
-    let mut any_deleted = false;
-    let mut reclaimed = 0u64;
+    // Selected as a whole before anything is deleted: `keep` needs the
+    // full unused list to pick out the newest from.
+    let mut candidates = Vec::new();
     for i in engine.store.images()? {
         if used.contains(&i.config_digest) || (dangling_only && !i.name.starts_with("sha256:")) {
             continue;
@@ -468,6 +521,18 @@ fn image_prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
         if !f.labels(&super::api::image_labels_from(&cfg)) || (until.is_some() && !created.is_some_and(|c| before(until, c))) {
             continue;
         }
+        candidates.push((i, created));
+    }
+    // Newest first; an image whose creation time never parsed comes last
+    // and is the first to be told beyond the kept few.
+    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    if keep > 0 && !candidates.is_empty() {
+        candidates.drain(..candidates.len().min(keep));
+    }
+    let mut deleted = Vec::new();
+    let mut any_deleted = false;
+    let mut reclaimed = 0u64;
+    for (i, _) in candidates {
         // The kept uncompressed copies of its layers go with their blobs.
         let tars: Vec<(&str, u64)> = i.layers.iter().map(|l| (l.digest.as_str(), engine.store.layer_tar_size(&l.digest))).filter(|t| t.1 > 0).collect();
         if !engine.store.remove_image_references_retaining(&i.config_digest, Some(&i.name), false, &engine.image_blob_users())?.is_empty() {
@@ -1471,6 +1536,44 @@ mod disk_usage_tests {
         assert_eq!(names(), ["tagged:1"]);
         prune(r#"{"dangling":["0"]}"#).unwrap();
         assert!(names().is_empty());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `keep=N` keeps the N newest unused images even under `-a`: a policy
+    /// the caller passes with the call, not a sweeper Asagiri runs on its own.
+    /// An unparsable `keep` is a 400.
+    #[test]
+    fn image_prune_with_keep_keeps_the_newest_unused() {
+        use super::{Error, Request};
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("asagiri-image-prune-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = super::super::engine::boot_without_vm(&root);
+        for (tag, created) in [("a:new", "2026-01-01T00:00:00Z"), ("b:mid", "2021-01-01T00:00:00Z"), ("c:old", "2020-01-01T00:00:00Z")] {
+            let cfg = json!({"created": created, "architecture": "arm64", "os": "linux", "config": {}});
+            let mut w = engine.store.ingest().unwrap();
+            std::io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+            let (digest, _) = w.finish().unwrap();
+            engine.store.put_image(asagiri_image::archive::from_config(tag.into(), &digest, &cfg, Vec::new())).unwrap();
+        }
+        let prune = |keep: Option<&str>| {
+            let mut q: Vec<(&str, &str)> = vec![("filters", r#"{"dangling":["false"]}"#)];
+            if let Some(k) = keep {
+                q.push(("keep", k));
+            }
+            super::image_prune(&Request::internal("POST", "/images/prune", &q, Vec::new()), &engine)
+        };
+        assert!(matches!(prune(Some("soon")), Err(Error::BadRequest(_))));
+        assert!(matches!(prune(Some("1.5")), Err(Error::BadRequest(_))));
+        // keep=1: only the newest stays; the older two are what goes.
+        let answer = prune(Some("1")).unwrap();
+        let deleted = answer["ImagesDeleted"].as_array().map(Vec::as_slice).unwrap_or_default();
+        assert_eq!(deleted.iter().filter(|d| d["Untagged"].is_string()).count(), 2, "{answer:?}");
+        let left: Vec<String> = engine.store.images().unwrap().into_iter().map(|i| i.name).collect();
+        assert_eq!(left, vec!["a:new".to_owned()], "{left:?}");
+        assert_eq!(answer["SpaceReclaimed"].as_u64(), Some(0));
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
