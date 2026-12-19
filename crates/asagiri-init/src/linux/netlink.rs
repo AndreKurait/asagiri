@@ -1980,8 +1980,8 @@ pub fn has_unconditional_input_drop(family: u8) -> io::Result<bool> {
 }
 
 /// `NFTA_RULE_USERDATA` TLV for `comment "asagiri"` (`NFTNL_UDATA_RULE_COMMENT = 0`,
-/// length 5, `"asagiri\0"`), understood by both `nft` and `iptables-nft`.
-pub const ASAGIRI_RULE_COMMENT: &[u8] = &[0, 5, b'k', b'i', b'r', b'i', 0];
+/// length 8, `"asagiri\0"`), understood by both `nft` and `iptables-nft`.
+pub const ASAGIRI_RULE_COMMENT: &[u8] = &[0, 8, b'a', b's', b'a', b'g', b'i', b'r', b'i', 0];
 
 fn udata_has_asagiri_comment(mut b: &[u8]) -> bool {
     while b.len() >= 2 {
@@ -3194,7 +3194,7 @@ mod tests {
     }
 
     /// Native `nf_tables` `filter` sync (#761, #1100):
-    /// 1. Encodes `ASAGIRI_RULE_COMMENT` as `NFTNL_UDATA_RULE_COMMENT = 0, len = 5, "asagiri\0"`.
+    /// 1. Encodes `ASAGIRI_RULE_COMMENT` as `NFTNL_UDATA_RULE_COMMENT = 0, len = 8, "asagiri\0"`.
     /// 2. Extracts `NFTA_RULE_HANDLE` from both `NFTA_RULE_USERDATA` and legacy `xt_comment`
     ///    matches while ignoring rules commented with `"asagiri-other"` or uncommented rules.
     /// 3. Deletes stale handles across `FORWARD`, `DOCKER-USER`, and `INPUT`, and prepends
@@ -3202,9 +3202,9 @@ mod tests {
     ///    `[udp 53, tcp 53]` sit at the head of their chains for IPv4 and IPv6.
     #[test]
     fn filter_sync_batch_encodes_udata_comment_deletes_handles_and_prepends_in_order() {
-        assert_eq!(ASAGIRI_RULE_COMMENT, &[0, 5, b'k', b'i', b'r', b'i', 0]);
+        assert_eq!(ASAGIRI_RULE_COMMENT, &[0, 8, b'a', b's', b'a', b'g', b'i', b'r', b'i', 0]);
         assert!(udata_has_asagiri_comment(ASAGIRI_RULE_COMMENT));
-        assert!(!udata_has_asagiri_comment(&[0, 10, b'k', b'i', b'r', b'i', b'-', b'u', b's', b'e', b'r', 0]));
+        assert!(!udata_has_asagiri_comment(&[0, 13, b'a', b's', b'a', b'g', b'i', b'r', b'i', b'-', b'u', b's', b'e', b'r', 0]));
 
         let mut udata_rule = nft(NFT_MSG_NEWRULE, 0);
         udata_rule.attr_str(1, "filter").attr_str(2, "DOCKER-USER").attr(3, &42u64.to_be_bytes());
@@ -3222,7 +3222,7 @@ mod tests {
         let mut foreign_rule = nft(NFT_MSG_NEWRULE, 0);
         foreign_rule.attr_str(1, "filter").attr_str(2, "DOCKER-USER").attr(3, &7u64.to_be_bytes());
         foreign_rule.nest(4).nest(1).attr_str(1, "counter").end().end();
-        foreign_rule.attr(7, &[0, 11, b'k', b'i', b'r', b'i', b'-', b'o', b't', b'h', b'e', b'r', 0]);
+        foreign_rule.attr(7, &[0, 14, b'a', b's', b'a', b'g', b'i', b'r', b'i', b'-', b'o', b't', b'h', b'e', b'r', 0]);
         assert_eq!(asagiri_rule_handle(&foreign_rule.buf[16..]), None);
 
         assert!(build_filter_sync_batch(libc::NFPROTO_IPV4 as u8, &[], None, false, None).is_empty());
