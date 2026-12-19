@@ -1745,7 +1745,7 @@ mod disk_usage_tests {
         let mut opts = std::collections::BTreeMap::new();
         opts.insert("type".to_owned(), "tmpfs".to_owned());
         opts.insert("device".to_owned(), "tmpfs".to_owned());
-        engine.volume_ensure_with("nfs_vol", json!({}), opts).unwrap();
+        engine.volume_ensure_with("nfs_vol", json!({}), false, opts).unwrap();
 
         engine.cache_volume_sizes(None, HashMap::from([("pg_data".to_owned(), 55_000_000)]));
 

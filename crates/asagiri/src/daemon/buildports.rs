@@ -1452,7 +1452,11 @@ impl Ports {
         if let Some(image) = self.resolve_local(reference, &r.short(), &[&want, &plain])? {
             return Ok(image);
         }
-        let wanted = asagiri_image::Platform { os: platform.os.clone(), architecture: platform.architecture.clone() };
+        let wanted = asagiri_image::Platform {
+            os: platform.os.clone(),
+            architecture: platform.architecture.clone(),
+            variant: (!platform.variant.is_empty()).then(|| platform.variant.clone()),
+        };
         let _ = self.engine.vm();
         let tee = self.engine.layer_tee();
         let pull_cancel = asagiri_image::Cancel::new();

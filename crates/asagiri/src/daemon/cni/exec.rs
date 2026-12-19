@@ -536,7 +536,8 @@ mod tests {
 
         fn mk_dir(tag: &str) -> PathBuf {
             static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let p = std::env::temp_dir().join(format!(
+            // Beside the test binary: Asagiri's Linux CI mounts /tmp noexec.
+            let p = std::env::current_exe().unwrap().parent().unwrap().join(format!(
                 "asagiri-cni-4b1-{tag}-{}-{}",
                 std::process::id(),
                 SEQ.fetch_add(1, Ordering::Relaxed)
@@ -718,10 +719,14 @@ mod tests {
         fn elf_binary_receives_plugin_type_as_arg0() {
             let dir = mk_dir("arg0");
             let sh = fs::OpenOptions::new().read(true).open("/bin/sh").expect("open /bin/sh");
+            // BusyBox's sh (Alpine, Asagiri's Linux CI) picks its applet by
+            // argv[0], so there the plugin type given is one it answers to.
+            let busybox = fs::canonicalize("/bin/sh").is_ok_and(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains("busybox")));
+            let plugin_type = if busybox { "sh" } else { "multi-call-flannel" };
             let runner = Runner::default();
             let dirs = vec![dir.clone()];
             let inv = Invocation {
-                plugin_type: "multi-call-flannel",
+                plugin_type,
                 file: &sh,
                 command: Command::Version,
                 container_id: "",
@@ -736,7 +741,7 @@ mod tests {
             };
             let out = runner.run(&inv).expect("run /bin/sh with custom arg0");
             assert_eq!(out.exit_code, Some(0));
-            assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "ARG0=multi-call-flannel");
+            assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), format!("ARG0={plugin_type}"));
             let _ = fs::remove_dir_all(&dir);
         }
 

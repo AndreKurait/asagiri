@@ -264,6 +264,7 @@ pub fn vm_shared_nat_config() -> Option<bool> {
 }
 
 /// Explicit `ASAGIRI_SHARED_NAT` override from the environment, if valid.
+#[cfg(target_os = "macos")]
 pub fn shared_nat_env() -> Option<bool> {
     std::env::var("ASAGIRI_SHARED_NAT").ok().and_then(|v| parse_bool_env(&v))
 }
@@ -937,6 +938,33 @@ pub fn endpoint_names(name: &str, aliases: &[String], id: &str, hostname: &str) 
 /// asked for, whether it is running).
 pub type Member = (String, String, Option<[u8; 4]>, Option<[u8; 16]>, String, bool);
 
+/// Every capability the guest's kernel has (CAP_CHECKPOINT_RESTORE, 40, is
+/// the last), as a mask.
+const ALL_CAPS: u64 = (1u64 << 41) - 1;
+
+/// The capabilities an exec starts from, as Docker gives them: a container
+/// created `--privileged` has them all; any other has its own set (0 is the
+/// guest's default set). `exec --privileged` is the PRIVILEGED flag, which
+/// gives all of them in the guest whatever this says.
+fn container_exec_caps(privileged: bool, caps: u64) -> u64 {
+    if privileged { ALL_CAPS } else { caps }
+}
+
+/// An exec's own capabilities (a CRI exec's), only ever fewer than the
+/// container's; none asked for keeps the container's. Bit 63 says "none".
+fn exec_caps(container: u64, asked: Option<u64>) -> u64 {
+    match asked {
+        None => container,
+        Some(c) => {
+            let base = if container == 0 { super::api::default_caps_mask() } else { container };
+            match c & base & !(1u64 << 63) {
+                0 => 1u64 << 63,
+                k => k,
+            }
+        }
+    }
+}
+
 /// The seccomp security option in effect: the last one given, as with
 /// Docker. `None` is the default profile (no option, or `builtin`).
 pub(super) fn seccomp_option(options: &[String]) -> Option<&str> {
@@ -960,6 +988,32 @@ pub(super) fn seccomp_lines(options: &[String]) -> Result<Vec<String>, Error> {
         return Err(invalid("the profile must be a JSON object".into()));
     }
     Ok(vec![format!("seccomp\t{value}")])
+}
+
+#[cfg(test)]
+mod exec_caps_tests {
+    use super::*;
+
+    /// Docker's three cases (lead s3b answer 3): an exec into a container
+    /// created --privileged has all its capabilities; `exec --privileged`
+    /// is the PRIVILEGED flag (all of them in the guest); a plain exec into
+    /// any other container has exactly that container's set, as on main.
+    #[test]
+    fn an_exec_has_its_containers_capabilities_and_a_privileged_container_has_all() {
+        assert_eq!(container_exec_caps(true, 0), ALL_CAPS);
+        assert_eq!(ALL_CAPS.count_ones(), 41, "CAP_CHOWN (0) to CAP_CHECKPOINT_RESTORE (40)");
+        assert_eq!(exec_caps(container_exec_caps(true, 0), None), ALL_CAPS);
+        // Not privileged: the container's own set, or 0 for the guest's default.
+        let chown_only = 1u64 << 0;
+        assert_eq!(exec_caps(container_exec_caps(false, chown_only), None), chown_only);
+        assert_eq!(exec_caps(container_exec_caps(false, 0), None), 0);
+        // A CRI exec's own set stays within the container's.
+        let sys_admin = 1u64 << 21;
+        assert_eq!(exec_caps(container_exec_caps(true, 0), Some(sys_admin)), sys_admin);
+        assert_eq!(exec_caps(container_exec_caps(false, chown_only), Some(sys_admin)), 1u64 << 63, "none");
+        assert_eq!(exec_caps(container_exec_caps(false, 0), Some(sys_admin)), 1u64 << 63, "SYS_ADMIN is not in the default set");
+        assert_eq!(super::super::api::default_caps_mask() & sys_admin, 0);
+    }
 }
 
 #[cfg(test)]
@@ -2362,6 +2416,12 @@ impl CopyStream<'_> {
     }
 }
 
+/// Gives every CRI pod container's layer digests.
+type PodLayersFn = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// Called when a pod keeper link closes.
+type KeeperClosedFn = Arc<dyn Fn(LinkId) + Send + Sync>;
+
 #[cfg(test)]
 type CreateLayerFixture = Box<dyn Fn(&Engine) -> io::Result<()> + Send + Sync>;
 
@@ -2399,6 +2459,7 @@ pub(super) struct GuestNetFixture {
 pub(crate) enum ContainerLink {
     Vm(Arc<VmLink>),
     #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Keeper(Arc<super::keeperlink::KeeperLink>),
 }
 
@@ -2620,6 +2681,7 @@ pub struct Engine {
     /// [`LinkId::AGENT`] stays in `link` so VM sleep and recovery are unchanged.
     links: Mutex<HashMap<LinkId, ContainerLink>>,
     /// Monotonic allocator for non-zero pod-keeper [`LinkId`]s.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     next_link_id: std::sync::atomic::AtomicU64,
     /// Serialises retirement and boot without blocking access to the link.
     waking: Mutex<()>,
@@ -2795,10 +2857,10 @@ pub struct Engine {
     adoption_done: std::sync::atomic::AtomicBool,
     /// Dynamic provider of CRI pod layer digests from `cri.json` + adopted
     /// keeper inventories so `RetainLayers` always preserves pod layers (R1).
-    pod_layers_fn: Mutex<Option<Box<dyn Fn() -> Vec<String> + Send + Sync>>>,
+    pod_layers_fn: Mutex<Option<PodLayersFn>>,
     /// Callback invoked when a pod keeper link closes so the daemon checks
     /// keeper liveness and re-attaches live keepers or cleans dead ones (K6).
-    on_keeper_closed: Mutex<Option<Arc<dyn Fn(LinkId) + Send + Sync>>>,
+    on_keeper_closed: Mutex<Option<KeeperClosedFn>>,
     /// Docker Swarm on this one node: services, tasks, secrets and configs.
     pub swarm: super::swarm::Swarm,
 }
@@ -3547,20 +3609,21 @@ impl Engine {
     }
 
     /// Allocates a fresh non-zero [`LinkId`] for a pod keeper.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn alloc_link_id(&self) -> LinkId {
         LinkId(self.next_link_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Registers a pod keeper link under `id` so container-scoped calls route to it.
     #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn register_keeper_link(&self, id: LinkId, link: Arc<super::keeperlink::KeeperLink>) {
         debug_assert!(!id.is_agent());
         self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(id, ContainerLink::Keeper(link));
     }
 
     /// Unregisters a pod keeper link when its pod stops.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn unregister_link(&self, id: LinkId) {
         if !id.is_agent() {
             self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -3583,24 +3646,19 @@ impl Engine {
     /// Marks node-mode keeper adoption complete, opening the `Retain` /
     /// `RetainLayers` gate (Piece 3r-2, K13 / R6) and running deferred retention
     /// if the node agent already booted early.
-    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn finish_adoption(&self) {
         self.adoption_done.store(true, std::sync::atomic::Ordering::Release);
         if let Some(vm) = self.awake() {
             if let Some(keep) = self.guest_keeps() {
                 let _ = vm.retain(&keep);
             }
-            if let Some(layers) = self.retained_layers() {
-                if vm.retain_layers(&layers).is_ok() && self.record_retained_layers(&layers) > 0 {
-                    self.mark_disk_dirty();
-                }
+            if let Some(layers) = self.retained_layers()
+                && vm.retain_layers(&layers).is_ok() && self.record_retained_layers(&layers) > 0
+            {
+                self.mark_disk_dirty();
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_adoption_done(&self, done: bool) {
-        self.adoption_done.store(done, std::sync::atomic::Ordering::Release);
     }
 
     /// Translates unsolicited [`super::keeperlink::KeeperEvent`]s from keeper
@@ -3608,6 +3666,7 @@ impl Engine {
     /// liveness-check / re-attach handler (Piece 3c-2c, K6) rather than blindly
     /// marking containers exited.
     #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn dispatch_keeper_event(&self, link_id: LinkId, ev: super::keeperlink::KeeperEvent<'_>) {
         match ev {
             super::keeperlink::KeeperEvent::Output { id, stream, data } => {
@@ -4401,6 +4460,7 @@ impl Engine {
     }
 
     /// Data disk capacity in GiB the VM has (or will boot with).
+    #[cfg(target_os = "macos")]
     pub fn disk_gb(&self) -> u64 {
         self.disk_gb.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -4429,7 +4489,7 @@ impl Engine {
     #[cfg(target_os = "macos")]
     pub fn mac_bind_sources(&self) -> std::collections::BTreeMap<String, u64> {
         let mut roots = std::collections::BTreeMap::<String, u64>::new();
-        for c in self.lock().containers.values().filter(|c| c.status == Status::Running) {
+        for c in self.lock().containers.values().filter(|c| watches_host_binds(c)) {
             for mount in &c.spec.mounts {
                 if let Some(path) = mount.split('\t').next().and_then(|p| p.strip_prefix("/mnt/mac")).filter(|p| p.starts_with('/')) {
                     roots.entry(path.to_owned()).and_modify(|id| *id = (*id).min(c.bind_start_event)).or_insert(c.bind_start_event);
@@ -4482,9 +4542,12 @@ impl Engine {
             }
             let Some(fw) = &c.forwards else { continue };
             for (b, host_ip, host_port) in &fw.bound {
+                // A port published with no address binds 0.0.0.0 inside WSL,
+                // but on Windows it stays on loopback: report it as asked
+                // ("") so asagiri-win can tell it from an explicit 0.0.0.0.
                 out.push(super::ports::PublishedPort {
                     proto: b.proto.clone(),
-                    host_ip: host_ip.clone(),
+                    host_ip: if b.host_ip.is_empty() { String::new() } else { host_ip.clone() },
                     host_port: *host_port,
                 });
             }
@@ -6593,11 +6656,12 @@ impl Engine {
             diff_ids.push(diff_id);
         }
         let vm = self.vm()?;
-        self.ensure_layers(&vm, digests.iter().zip(&diff_ids).map(|(d, w)| (d.as_str(), w.as_str(), None)), true)?;
+        self.ensure_layers(&vm, digests.iter().zip(&diff_ids).map(|(d, w)| (d.as_str(), w.as_str(), None)), true, &|| false)?;
         Ok(diff_ids)
     }
 
     /// Records a containerd task's container on [`LinkId::AGENT`].
+    #[cfg(test)]
     pub fn create_owned(&self, id: &str, spec: Spec, layers: Vec<String>) -> Result<(), Error> {
         self.create_owned_on_link(id, spec, layers, LinkId::AGENT)
     }
@@ -8304,7 +8368,7 @@ impl Engine {
         let vm = self.vm()?;
         let stream = vm.connect(asagiri_proto::COPY_PORT)?;
         let mut out = Vec::new();
-        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::PEER_OPEN, container, path, flags, &[pid.to_string()], &[]);
+        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::PEER_OPEN, container, path, flags, &[pid.to_string()], "", &[]);
         let mut f = std::fs::File::from(stream.fd.try_clone()?);
         std::io::Write::write_all(&mut f, &out)?;
         let frame = super::api::guest_frame(&mut f)?;
@@ -8466,6 +8530,9 @@ impl Engine {
     /// Pull tee that streams unpacks into the guest when `stream_unpack` is true
     /// and the VM is already awake, while still checking already-unpacked
     /// shared layers (`has_unpacked`) even when the VM is asleep on macOS.
+    /// Asagiri's pull keeps `fetch_with` and `prepare_image` (api.rs), so only
+    /// the upstream test calls this.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pull_tee(&self, stream_unpack: bool) -> Option<GuestUnpack<'_>> {
         if !self.store.native_checks() {
             return None;
@@ -9324,10 +9391,10 @@ impl Engine {
             (c.status == Status::Running, c.link)
         };
         if running {
-            if let Err(e) = self.link_of(link)?.update(&id, limits.wire()) {
-                if self.is_running(&id) || !e.to_string().contains("is not running") {
-                    return Err(e.into());
-                }
+            if let Err(e) = self.link_of(link)?.update(&id, limits.wire())
+                && (self.is_running(&id) || !e.to_string().contains("is not running"))
+            {
+                return Err(e.into());
             }
         }
         {
@@ -9654,14 +9721,14 @@ impl Engine {
     /// A frozen process cannot handle a signal; Docker thaws it first.
     fn thaw_for_signal(&self, id: &str) {
         if self.is_paused(id) {
-            if let Some(vm) = self.awake_container_link(id) {
-                if vm.freeze(id, false).is_ok() {
-                    if let Some(c) = self.lock().containers.get_mut(id) {
-                        c.paused = false;
-                    }
-                    self.health_resume(id);
-                    self.changed.notify_all();
+            if let Some(vm) = self.awake_container_link(id)
+                && vm.freeze(id, false).is_ok()
+            {
+                if let Some(c) = self.lock().containers.get_mut(id) {
+                    c.paused = false;
                 }
+                self.health_resume(id);
+                self.changed.notify_all();
             }
         }
     }
@@ -9916,6 +9983,7 @@ impl Engine {
 
     /// [`Engine::volume_ensure`] with the local driver's options, which a
     /// new volume keeps (an existing one keeps its own).
+    #[cfg(test)]
     pub fn volume_ensure_with(&self, name: &str, labels: serde_json::Value, anonymous: bool, options: std::collections::BTreeMap<String, String>) -> Result<super::volumes::Volume, Error> {
         self.volume_ensure_with_distro(name, labels, anonymous, options, None)
     }
@@ -10137,14 +10205,12 @@ impl Engine {
             // Subscribe before the process exists, so no output is missed.
             e.attached.push(tx);
             let config = e.config.clone();
-            // The container's own set, as before the CRI port: an exec that
-            // is not privileged gets no more capabilities than it did (lead
-            // s3b answer 3), so a privileged container's exec without
-            // --privileged keeps the guest's default set (its spec keeps none).
+            // Docker's rule: an exec has its container's capabilities, and a
+            // container created --privileged has them all.
             let (security, caps) = st
                 .containers
                 .get(&container_id)
-                .map(|c| (c.spec.security_flags() & !run_flags::READONLY_ROOTFS, c.spec.caps))
+                .map(|c| (c.spec.security_flags() & !run_flags::READONLY_ROOTFS, container_exec_caps(c.spec.privileged, c.spec.caps)))
                 .unwrap_or_default();
             exec_security = (security, caps, opts);
             let mut env = st.containers.get(&container_id).map(|c| c.spec.env.clone()).unwrap_or_default();
@@ -10178,17 +10244,7 @@ impl Engine {
         if config.report {
             flags |= run_flags::REPORT;
         }
-        // An exec's own capabilities, only ever fewer than the container's.
-        let caps = match config.caps {
-            None => exec_security.1,
-            Some(c) => {
-                let base = if exec_security.1 == 0 { super::api::default_caps_mask() } else { exec_security.1 };
-                match c & base & !(1u64 << 63) {
-                    0 => 1u64 << 63,
-                    k => k,
-                }
-            }
-        };
+        let caps = exec_caps(exec_security.1, config.caps);
         let console = config.console_size;
         self.wait_for_start(&container_id);
         if self.lock().containers.get(&container_id).is_some_and(|c| c.paused && is_builder(c))
@@ -12525,6 +12581,7 @@ mod vm_recovery_tests {
             name: "test:local".into(),
             digest: "sha256:test".into(),
             index_digest: None,
+            local_tag: true,
             config_digest: "sha256:test".into(),
             layers: Vec::new(),
             size: 0,
@@ -12637,6 +12694,7 @@ mod vm_recovery_tests {
             name: "test:local".into(),
             digest: "sha256:test".into(),
             index_digest: None,
+            local_tag: true,
             config_digest: "sha256:test".into(),
             layers: Vec::new(),
             size: 0,
@@ -13009,9 +13067,7 @@ mod image_loading_tests {
             let mut writer = source.ingest().unwrap();
             writer.write_all(&[0u8; 1024]).unwrap();
             let (digest, size) = writer.finish().unwrap();
-            layers.push(asagiri_image::Layer {
-                digest, size, media_type: "application/vnd.oci.image.layer.v1.tar".into(),
-            });
+            layers.push(asagiri_image::Layer::new(digest, size, "application/vnd.oci.image.layer.v1.tar".into()));
         }
         let config = serde_json::json!({
             "os": "linux", "architecture": "amd64", "config": {},
@@ -13215,12 +13271,22 @@ mod image_preparation_tests {
 
     #[test]
     fn failed_cancelled_and_panicking_preparations_release_idle() {
+        use std::io::Write;
         let f = Fixture::new();
+        // A whole image (one empty tar layer and a config that lists it):
+        // the merged prepare_image checks the diff_ids before it boots.
+        let put = |bytes: &[u8]| {
+            let mut w = f.engine.store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let (layer, size) = put(&tar::Builder::new(Vec::new()).into_inner().unwrap());
+        let (config, _) = put(&serde_json::to_vec(&serde_json::json!({"rootfs": {"type": "layers", "diff_ids": [layer]}})).unwrap());
         let image: Image = serde_json::from_value(serde_json::json!({
-            "name": "idle:test", "digest": "", "config_digest": "",
-            "layers": [{"digest": format!("sha256:{}", "a".repeat(64)), "size": 1,
+            "name": "idle:test", "digest": "", "config_digest": config,
+            "layers": [{"digest": layer, "size": size,
                 "media_type": "application/vnd.oci.image.layer.v1.tar"}],
-            "size": 1, "platform": "linux/amd64", "pulled_at": 0, "config": {}
+            "size": size, "platform": "linux/amd64", "pulled_at": 0, "config": {}
         })).unwrap();
         assert_eq!(f.engine.prepare_image(&image, &|| false).unwrap_err().to_string(), STOPPED);
         assert!(f.engine.when_idle(true, || true), "a failed boot must release preparation");
@@ -14501,7 +14567,7 @@ mod start_wait_tests {
             let mut st = engine.lock();
             let c = st.containers.get_mut(&id).unwrap();
             c.status = Status::Exited;
-            c.spec.limits = orig_limits;
+            c.spec.limits = orig_limits.clone();
             c.spec.restart = orig_restart.clone();
         }
         engine.save();
@@ -14516,22 +14582,22 @@ mod start_wait_tests {
         let new_restart = RestartPolicy { name: "always".into(), max_retries: 0 };
 
         // `engine` is running without a VM (`stopped == true`), so `vm()?.update(...)` fails.
-        let err = engine.update(&id, new_limits, Some(new_restart.clone())).unwrap_err();
+        let err = engine.update(&id, new_limits.clone(), Some(new_restart.clone())).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "expected Io error from failed guest update, got {err:?}");
-        assert_eq!(engine.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart.clone()));
+        assert_eq!(engine.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (orig_limits.clone(), orig_restart.clone()));
         assert!(events.try_iter().all(|e| e["Action"] != "update"), "failed update must not emit an update event");
 
         // `containers.json` on disk is byte-for-byte untouched and reloads with the original limits.
         assert_eq!(std::fs::read(dir.join("containers.json")).unwrap(), saved_bytes);
         let reloaded = boot_without_vm(&dir);
-        assert_eq!(reloaded.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart));
+        assert_eq!(reloaded.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart));
         drop(reloaded);
 
         // Once stopped, `update` needs no guest call and persists cleanly.
         engine.set_status(&id, Status::Exited);
-        engine.update(&id, new_limits, Some(new_restart.clone())).unwrap();
+        engine.update(&id, new_limits.clone(), Some(new_restart.clone())).unwrap();
         let reloaded = boot_without_vm(&dir);
-        assert_eq!(reloaded.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (new_limits, new_restart));
+        assert_eq!(reloaded.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (new_limits, new_restart));
         drop(reloaded);
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
@@ -15095,6 +15161,7 @@ mod leave_first_network_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         };
         let child_spec: Spec = serde_json::from_value(serde_json::json!({
@@ -15295,6 +15362,7 @@ mod internal_port_isolation_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         }
     }
@@ -17008,6 +17076,33 @@ mod exit_forwards_tests {
         (engine, id, dir)
     }
 
+    /// `/asagiri/win-ports` must keep a port published with no address apart
+    /// from an explicit 0.0.0.0, so asagiri-win keeps the first on loopback.
+    #[test]
+    fn published_ports_report_no_address_as_asked() {
+        let (engine, id, dir) = engine_running("winports");
+        let bind = |host_ip: &str, port: u16| super::super::ports::Binding {
+            container_port: 80,
+            proto: "tcp".into(),
+            host_ip: host_ip.into(),
+            host_port: port,
+        };
+        let bound = vec![
+            (bind("", 18140), "0.0.0.0".to_owned(), 18140),
+            (bind("0.0.0.0", 18141), "0.0.0.0".to_owned(), 18141),
+            (bind("127.0.0.1", 18142), "127.0.0.1".to_owned(), 18142),
+        ];
+        engine.lock().containers.get_mut(&id).unwrap().forwards =
+            Some(super::super::ports::Forwards::test_dummy(bound, None, || {}));
+        let got: Vec<(String, u16)> = engine.published_ports().into_iter().map(|p| (p.host_ip, p.host_port)).collect();
+        assert_eq!(
+            got,
+            vec![(String::new(), 18140), ("0.0.0.0".to_owned(), 18141), ("127.0.0.1".to_owned(), 18142)]
+        );
+        engine.lock().containers.get_mut(&id).unwrap().forwards = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `Event::Exited` must drop (unpublish + close listeners + join threads)
     /// `c.forwards` outside `self.state` BEFORE setting `c.status = Exited`
     /// and notifying `self.changed`, so a rapid `docker restart` (`wait("not-running")`
@@ -17447,7 +17542,7 @@ mod exit_forwards_tests {
 
         #[cfg(target_os = "macos")]
         {
-            assert_eq!(engine.mac_bind_sources(), vec!["/Users/alice/app".to_owned()]);
+            assert_eq!(engine.mac_bind_sources().into_keys().collect::<Vec<_>>(), vec!["/Users/alice/app".to_owned()]);
             assert!(engine.has_unwatched_mac_binds(), "running asagiri-k8s with /mnt/mac mounts must disable the global bind cache lease");
         }
         assert_eq!(engine.wsl_bind_sources("/mnt/"), vec!["/mnt/c/Users/alice/app".to_owned()]);
@@ -18087,7 +18182,7 @@ mod unpack_answer_tests {
         );
 
         // With VM asleep, `sync_build_layers` returns `Ok(false)` (did not run).
-        assert_eq!(engine.sync_build_layers(&[format!("+{layer_digest}")]).unwrap(), false);
+        assert!(!engine.sync_build_layers(&[format!("+{layer_digest}")]).unwrap());
 
         drop(engine);
         let _ = std::fs::remove_dir_all(&root);
@@ -18242,7 +18337,7 @@ mod disk_dirty_tests {
             name: name.into(),
             digest: format!("sha256:{}", "f".repeat(64)),
             index_digest: None,
-            config_digest: format!("sha256:{}", format!("{cfg:0>64}")),
+            config_digest: format!("sha256:{cfg:0>64}"),
             layers: layers
                 .iter()
                 .map(|d| asagiri_image::Layer::new((*d).into(), 1, "application/vnd.oci.image.layer.v1.tar".into()))
@@ -18251,6 +18346,7 @@ mod disk_dirty_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         }
     }

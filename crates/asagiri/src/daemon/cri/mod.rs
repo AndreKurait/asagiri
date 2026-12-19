@@ -415,12 +415,12 @@ impl runtime_service_server::RuntimeService for Runtime {
         };
         let adopting = !self.0.keepers.is_adoption_ready();
         let mut conds = conditions(stopped, network);
-        if adopting && !stopped {
-            if let Some(rt) = conds.iter_mut().find(|c| c.r#type == "RuntimeReady") {
-                rt.status = false;
-                rt.reason = "AdoptionInProgress".into();
-                rt.message = "adopting existing pod keepers".into();
-            }
+        if adopting && !stopped
+            && let Some(rt) = conds.iter_mut().find(|c| c.r#type == "RuntimeReady")
+        {
+            rt.status = false;
+            rt.reason = "AdoptionInProgress".into();
+            rt.message = "adopting existing pod keepers".into();
         }
         let mut info = HashMap::new();
         if req.get_ref().verbose {

@@ -373,7 +373,7 @@ pub fn find_windows_cli_plugins(exe: Option<&Path>, local_app_data: Option<&Path
     candidates.into_iter().find(|p| p.is_dir())
 }
 
-/// Ensures `bin_dir/asagiri-forge.exe` and `bin_dir/kfg.exe` mirror `asagiri_exe`
+/// Ensures `bin_dir/asagiri-forge.exe` mirrors `asagiri_exe`
 /// (hardlinked when supported, otherwise copied atomically) for Windows
 /// multicall dispatch.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -384,7 +384,7 @@ pub fn ensure_windows_forge_exe(bin_dir: &Path, asagiri_exe: &Path) -> io::Resul
     if !src_meta.is_file() {
         return Ok(());
     }
-    for exe_name in ["asagiri-forge.exe", "kfg.exe"] {
+    for exe_name in ["asagiri-forge.exe"] {
         let target = bin_dir.join(exe_name);
         if let Ok(dst_meta) = std::fs::metadata(&target)
             && dst_meta.is_file()
@@ -1241,7 +1241,7 @@ mod tests {
         );
         assert_eq!(
             sha256_hex(b"asagiri"),
-            "80d7688032dda428a5d1e0eea7ad434d219b770b7d3a0646fd58695e40107755"
+            "bd307c5353f0c43cbcaff76bb185bb7b0bdf9522a9beed5c276499d62f9aa4f9"
         );
     }
 
@@ -1658,13 +1658,13 @@ mod tests {
         std::fs::write(&asagiri_exe, b"asagiri-v1").unwrap();
         ensure_windows_forge_exe(&bin, &asagiri_exe).unwrap();
         assert_eq!(std::fs::read(&forge_exe).unwrap(), b"asagiri-v1");
-        assert_eq!(std::fs::read(&kfg_exe).unwrap(), b"asagiri-v1");
+        assert!(!kfg_exe.exists(), "no kfg alias");
 
-        // Upgrade asagiri.exe to different size -> updates asagiri-forge.exe and kfg.exe.
+        // Upgrade asagiri.exe to different size -> updates asagiri-forge.exe.
         std::fs::write(&asagiri_exe, b"asagiri-v2-longer").unwrap();
         ensure_windows_forge_exe(&bin, &asagiri_exe).unwrap();
         assert_eq!(std::fs::read(&forge_exe).unwrap(), b"asagiri-v2-longer");
-        assert_eq!(std::fs::read(&kfg_exe).unwrap(), b"asagiri-v2-longer");
+        assert!(!kfg_exe.exists(), "no kfg alias");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1688,7 +1688,7 @@ mod tests {
         // distinct inodes (`std::fs::write`) and shifted mtime so `same_file_id` is false and no stamp exists.
         std::fs::write(user_plugins.join("docker-compose.exe"), compose_bytes).unwrap();
         // Same byte length as `buildx_bytes`, different content -> foreign user plugin!
-        let foreign_same_len = b"user-buildx-binary-same-length-as-our";
+        let foreign_same_len = b"user-buildx-binary-same-length-as-ours!!";
         assert_eq!(foreign_same_len.len(), buildx_bytes.len());
         std::fs::write(user_plugins.join("docker-buildx.exe"), foreign_same_len).unwrap();
         if let Ok(f) = std::fs::File::options().write(true).open(user_plugins.join("docker-compose.exe")) {

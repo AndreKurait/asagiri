@@ -78,7 +78,7 @@ fn cmd_ls() -> i32 {
         println!("No plugins installed.");
         return 0;
     }
-    println!("{:<20} {:<10} {:<10} {:<10} {}", "NAME", "STATE", "RUNS", "VERSION", "DESCRIPTION");
+    println!("{:<20} {:<10} {:<10} {:<10} DESCRIPTION", "NAME", "STATE", "RUNS", "VERSION");
     for p in list {
         let id = sanitize_terminal(p["id"].as_str().unwrap_or(""));
         let state = sanitize_terminal(if p["on"].as_bool().unwrap_or(false) {
@@ -99,10 +99,10 @@ fn cmd_check(path: Option<&str>) -> i32 {
     match load_manifest(&dir) {
         Ok(m) => {
             println!("ok: {} {} ({})", m.id, m.version, m.run.as_ref().map_or("static", |r| r.kind()));
-            if let Some(r) = &m.run {
-                if r.is_wasm() && !dir.join(&r.wasm).exists() {
-                    eprintln!("warning: {} does not exist yet (build it before installing)", r.wasm);
-                }
+            if let Some(r) = &m.run
+                && r.is_wasm() && !dir.join(&r.wasm).exists()
+            {
+                eprintln!("warning: {} does not exist yet (build it before installing)", r.wasm);
             }
             for line in m.perms() {
                 println!("  • {line}");
@@ -721,7 +721,7 @@ fn cmd_search(args: &[String]) -> i32 {
         return 0;
     }
     println!("Plugin directory (verified by {verified_by})");
-    println!("{:<20} {:<16} {:<8} {:<10} {}", "ID", "CATEGORY", "RUNTIME", "NETWORK", "DESCRIPTION");
+    println!("{:<20} {:<16} {:<8} {:<10} DESCRIPTION", "ID", "CATEGORY", "RUNTIME", "NETWORK");
     for p in matches {
         let id = sanitize_terminal(p["id"].as_str().unwrap_or(""));
         let cat = sanitize_terminal(p["category"].as_str().unwrap_or(""));

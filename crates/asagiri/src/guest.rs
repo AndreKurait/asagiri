@@ -919,6 +919,42 @@ mod tests {
         }
     }
 
+    /// The one gate, read from the daemon's real environment in a child test
+    /// process (so this process's environment is never changed): unset, or
+    /// anything but exactly `1`, and nothing of containerd/CRI opens (no
+    /// cri.sock: `containerd::start` and the manifest refetch are not called,
+    /// the vsock 1044 listener is not registered, and the VM gets no
+    /// `asagiri.containerd_api=1`); `1` opens each piece.
+    #[test]
+    fn asagiri_containerd_api_opens_containerd_only_when_exactly_1() {
+        const CHILD: &str = "ASAGIRI_CONTAINERD_GATE_TEST_CHILD";
+        const NAME: &str = "guest::tests::asagiri_containerd_api_opens_containerd_only_when_exactly_1";
+        if let Some(want) = std::env::var_os(CHILD) {
+            let on = want == "on";
+            assert_eq!(crate::daemon::containerd_api_enabled(), on, "ASAGIRI_CONTAINERD_API={:?}", std::env::var_os("ASAGIRI_CONTAINERD_API"));
+            #[cfg(target_os = "macos")]
+            {
+                let cmdline = Guest::kernel_cmdline(&BootOptions::default());
+                assert_eq!(cmdline.split(' ').any(|word| word == "asagiri.containerd_api=1"), on, "{cmdline}");
+                assert_eq!(cmdline.split(' ').filter(|word| word.starts_with("asagiri.containerd_api")).count(), usize::from(on), "{cmdline}");
+            }
+            // Nothing in a test process ran containerd::start, so the socket's
+            // other users (binds.rs, the vsock engine clients) see it closed.
+            assert!(!crate::daemon::containerd::listening());
+            return;
+        }
+        for (value, on) in [(None, false), (Some(""), false), (Some("0"), false), (Some("true"), false), (Some("yes"), false), (Some(" 1"), false), (Some("1"), true)] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", NAME, "--test-threads=1"]).env(CHILD, if on { "on" } else { "off" }).env_remove("ASAGIRI_CONTAINERD_API");
+            if let Some(v) = value {
+                cmd.env("ASAGIRI_CONTAINERD_API", v);
+            }
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "ASAGIRI_CONTAINERD_API={value:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "the child ran the test: {}", String::from_utf8_lossy(&out.stdout));
+        }
+    }
+
     /// What the guest is given is the Mac's folders, never the disk they sit
     /// on: a container that reaches the share gets only these.
     #[test]

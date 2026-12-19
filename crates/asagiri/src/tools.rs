@@ -49,9 +49,9 @@ fn agent_with_proxy(proxy: Option<Option<ureq::Proxy>>) -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(STALL))
         .user_agent(concat!("asagiri/", env!("CARGO_PKG_VERSION")))
-        // The system's roots merged with webpki's, like the registry client
-        // (#303); downloads run behind the same corporate proxies.
-        .tls_config(asagiri_image::tls_config(&asagiri_image::roots::trusted()));
+        // Verified by the platform, like the registry client (owner commit
+        // 64abbba1); downloads run behind the same corporate proxies.
+        .tls_config(asagiri_image::registry::platform_tls());
     if let Some(p) = proxy {
         cfg = cfg.proxy(p);
     }
@@ -542,6 +542,15 @@ pub fn run_install_cli(args: &[String]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The tools agent (grype, `asagiri wsl` root filesystems) is verified by
+    /// the platform, not by a list of roots (owner commit 64abbba1).
+    #[test]
+    fn the_tools_agent_uses_the_platform_verifier() {
+        let agent = super::agent();
+        assert!(matches!(agent.config().tls_config().root_certs(), ureq::tls::RootCerts::PlatformVerifier), "{:?}", agent.config().tls_config().root_certs());
+        assert!(!agent.config().tls_config().disable_verification());
+    }
+
     #[test]
     fn refuses_a_wrong_checksum() {
         let dir = std::env::temp_dir().join(format!("asagiri-tools-{}", std::process::id()));

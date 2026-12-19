@@ -69,12 +69,15 @@ pub struct Network {
     pub plugins: Vec<Plugin>,
 }
 
+/// The entries last loaded, and what they gave.
+type LastLoad = (Vec<Entry>, Result<Arc<Network>, String>);
+
 /// The node's CNI.
 pub struct Cni {
     pub settings: Settings,
     trust: Trust,
     /// The entries last loaded, and what they gave.
-    last: Mutex<Option<(Vec<Entry>, Result<Arc<Network>, String>)>>,
+    last: Mutex<Option<LastLoad>>,
     /// Latest `STATUS` poll error (CNI 1.1.0 exit 50/51 or failure); `Some` makes
     /// `NetworkReady` false even when the conflist and binaries are valid.
     status_err: Mutex<Option<String>>,
@@ -148,10 +151,10 @@ impl Cni {
         };
         let entries = config::list(&real).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((seen, Ok(net))) = last.as_ref() {
-            if *seen == entries {
-                return Ok(net.clone());
-            }
+        if let Some((seen, Ok(net))) = last.as_ref()
+            && *seen == entries
+        {
+            return Ok(net.clone());
         }
         let net = self.load(dir, &entries).map(Arc::new);
         *last = Some((entries, net.clone()));
@@ -309,6 +312,7 @@ fn netns_path_exists(path: &str) -> bool {
 }
 
 /// Returns `true` if any plugin in `net` declares `capabilities.portMappings: true`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn supports_port_mappings(net: &Network) -> bool {
     net.conf.plugins.iter().any(|p| {
         p.conf
@@ -326,6 +330,7 @@ pub fn supports_port_mappings(net: &Network) -> bool {
 /// Accepts decimal (`k`, `M`, `G`, `T`, `P`, `E`), binary (`Ki`, `Mi`, `Gi`,
 /// `Ti`, `Pi`, `Ei`), and plain integer values; rejects negative, zero, empty,
 /// or out-of-range values.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_bandwidth_bps(raw: &str) -> Result<u64, String> {
     let s = raw.trim();
     if s.is_empty() {
@@ -401,6 +406,7 @@ pub struct CniPortMapping {
 /// Builds the CNI `runtimeConfig` JSON object for a pod (design.md Q2):
 /// `portMappings`, `bandwidth` (with burst = `u32::MAX` as containerd does),
 /// `dns`, `cgroupPath`, and `io.kubernetes.cri.pod-annotations`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn build_runtime_config(
     port_mappings: &[CniPortMapping],
     annotations: &std::collections::HashMap<String, String>,

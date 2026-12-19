@@ -225,6 +225,19 @@ impl Pipe {
         }
     }
 
+    /// Abandons this instance from any thread: cancels waiting I/O and
+    /// refuses new I/O (even between calls, where a cancel alone is lost),
+    /// and Drop then skips flushing unread replies. Drop still closes it.
+    pub(crate) fn abort(&self) {
+        let handle = self.state.handle.read().unwrap();
+        let _submission = self.state.submission.lock().unwrap();
+        self.state.aborted.store(true, Ordering::Release);
+        if let Some(h) = *handle {
+            // SAFETY: the read guard keeps the handle open.
+            unsafe { CancelIoEx(h, ptr::null()) };
+        }
+    }
+
     /// Ends whatever read or write is waiting on this pipe, from any thread.
     pub fn cancel(&self) {
         if let Some(h) = *self.state.handle.read().unwrap() {
@@ -352,7 +365,7 @@ impl Drop for Pipe {
             // handle alone lets it read that and then EOF.
             unsafe {
                 if self.server {
-                    if !self.handoff {
+                    if !self.handoff && !self.state.aborted.load(Ordering::Acquire) {
                         FlushFileBuffers(h);
                     }
                     if self.is_aborted() {

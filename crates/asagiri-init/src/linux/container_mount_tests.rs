@@ -55,9 +55,10 @@ impl Fixture {
         source: &Path, target: &str, copy_up: bool) {
         let m = Mount {
             source: Some(sys::cstr(source).unwrap()), target: CString::new(target).unwrap(),
-            ro: false, dir: true, copy_up, tmpfs_opts: None, tmpfs_flags: 0,
+            ro: false, dir: true, copy_up, tmpfs_opts: None, tmpfs_flags: 0, within: None, loop_mount: None,
+            subpath: None, relabel: None, ro_nonrecursive: false, ro_recursive_strict: false, idmap: false, image: None, propagation: None,
         };
-        apply_mount(root, Some(image), &m).unwrap();
+        apply_mount(root, Some(image), &m, false).unwrap();
         self.mounts.push(root_path.join(target));
     }
 

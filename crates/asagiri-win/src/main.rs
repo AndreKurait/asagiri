@@ -143,11 +143,9 @@ mod announce;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod update;
 #[cfg(any(windows, test))]
-#[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../../asagiri/src/update_err.rs"]
 mod update_err;
 #[cfg(any(windows, test))]
-#[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../../asagiri/src/version.rs"]
 mod version;
 // Windows inbound published-port forwarder (UDP and non-loopback host-IP TCP

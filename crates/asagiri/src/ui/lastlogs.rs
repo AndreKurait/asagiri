@@ -138,7 +138,7 @@ impl LogBatcher {
     pub fn take_batch(&mut self) -> Vec<Value> {
         let mut out: Vec<(bool, String)> = Vec::new();
         if self.dropped_bytes > 0 {
-            let kb = (self.dropped_bytes + 1023) / 1024;
+            let kb = self.dropped_bytes.div_ceil(1024);
             out.push((false, format!("... skipped {kb} KB of logs (high output rate) ...\n")));
             self.dropped_bytes = 0;
         }

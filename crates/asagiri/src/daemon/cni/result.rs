@@ -103,10 +103,10 @@ struct Iface {
 pub fn parse_and_select_ips(raw: &[u8], ifname: &str) -> Result<PodIps, String> {
     let val: Value = serde_json::from_slice(raw).map_err(|e| format!("invalid CNI result JSON: {e}"))?;
     let obj = val.as_object().ok_or_else(|| "CNI result must be a JSON object".to_string())?;
-    if let Some(ver) = obj.get("cniVersion").and_then(Value::as_str) {
-        if !SUPPORTED_VERSIONS.contains(&ver) {
-            return Err(format!("unsupported CNI result version {ver:?}"));
-        }
+    if let Some(ver) = obj.get("cniVersion").and_then(Value::as_str)
+        && !SUPPORTED_VERSIONS.contains(&ver)
+    {
+        return Err(format!("unsupported CNI result version {ver:?}"));
     }
 
     let mut ifaces = Vec::new();

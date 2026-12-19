@@ -441,7 +441,7 @@ mod tests {
         // Even with TZ pointing to a valid zoneinfo file, existing valid file is untouched.
         let shanghai = root.join("usr/share/zoneinfo/Asia/Shanghai");
         fs::create_dir_all(shanghai.parent().unwrap()).unwrap();
-        fs::write(&shanghai, &UTC_TZIF2).unwrap();
+        fs::write(&shanghai, UTC_TZIF2).unwrap();
         ensure_localtime_at(&root, Some("Asia/Shanghai")).unwrap();
         assert!(fs::symlink_metadata(&lt).unwrap().file_type().is_file());
         assert_eq!(fs::read(&lt).unwrap(), custom);
@@ -451,7 +451,7 @@ mod tests {
         fs::remove_file(&lt).unwrap();
         let ny = root.join("usr/share/zoneinfo/America/New_York");
         fs::create_dir_all(ny.parent().unwrap()).unwrap();
-        fs::write(&ny, &UTC_TZIF2).unwrap();
+        fs::write(&ny, UTC_TZIF2).unwrap();
         symlink("/usr/share/zoneinfo/America/New_York", &lt).unwrap();
         ensure_localtime_at(&root, Some("Asia/Shanghai")).unwrap();
         assert_eq!(fs::read_link(&lt).unwrap(), Path::new("/usr/share/zoneinfo/America/New_York"));
@@ -463,10 +463,10 @@ mod tests {
         let root = test_root("tz-env");
         let shanghai = root.join("usr/share/zoneinfo/Asia/Shanghai");
         fs::create_dir_all(shanghai.parent().unwrap()).unwrap();
-        fs::write(&shanghai, &UTC_TZIF2).unwrap();
+        fs::write(&shanghai, UTC_TZIF2).unwrap();
         let utc = root.join("usr/share/zoneinfo/Etc/UTC");
         fs::create_dir_all(utc.parent().unwrap()).unwrap();
-        fs::write(&utc, &UTC_TZIF2).unwrap();
+        fs::write(&utc, UTC_TZIF2).unwrap();
 
         // Valid TZ links to /usr/share/zoneinfo/<TZ> and populates /etc/timezone.
         ensure_localtime_at(&root, Some("Asia/Shanghai")).unwrap();
@@ -533,7 +533,7 @@ mod tests {
         let root = test_root("timezone");
         let berlin = root.join("usr/share/zoneinfo/Europe/Berlin");
         fs::create_dir_all(berlin.parent().unwrap()).unwrap();
-        fs::write(&berlin, &UTC_TZIF2).unwrap();
+        fs::write(&berlin, UTC_TZIF2).unwrap();
         symlink("/usr/share/zoneinfo/Europe/Berlin", root.join("etc/localtime")).unwrap();
         fs::create_dir(root.join("etc/timezone")).unwrap();
 
@@ -607,7 +607,7 @@ mod tests {
         let root = test_root("asagiri-linux-host-tz");
         let host_zinfo = root.join("fake-host-zoneinfo");
         fs::create_dir_all(host_zinfo.join("Europe")).unwrap();
-        fs::write(host_zinfo.join("Europe/London"), &UTC_TZIF2).unwrap();
+        fs::write(host_zinfo.join("Europe/London"), UTC_TZIF2).unwrap();
         let status = std::process::Command::new("/bin/sh")
             .args(["-c", &snippet])
             .env("root", &root)

@@ -499,6 +499,7 @@ mod tests {
             self.store
                 .put_image(asagiri_image::Image {
                     mirror: None,
+                    local_tag: false,
                     name: name.into(),
                     digest: format!("sha256:{}", "1".repeat(64)),
                     index_digest: None,

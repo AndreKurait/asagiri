@@ -229,7 +229,16 @@ pub fn image_from_manifest(store: &Store, name: String, digest: &str, index: Opt
         platform: format!("{}/{}", cfg["os"].as_str().unwrap_or("linux"), cfg["architecture"].as_str().unwrap_or_default()),
         created: text(&cfg["created"]),
         pulled_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        config: RunConfig { env: strings(&c["Env"]), entrypoint: strings(&c["Entrypoint"]), cmd: strings(&c["Cmd"]), working_dir: text(&c["WorkingDir"]), user: text(&c["User"]) },
+        config: RunConfig {
+            env: strings(&c["Env"]),
+            entrypoint: strings(&c["Entrypoint"]),
+            cmd: strings(&c["Cmd"]),
+            working_dir: text(&c["WorkingDir"]),
+            user: text(&c["User"]),
+            labels: Some(c["Labels"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()).unwrap_or_default()),
+        },
+        // A containerd client's image comes from a registry manifest, as a pull's does.
+        local_tag: false,
         mirror: None,
     })
 }

@@ -389,10 +389,13 @@ fn etc_stack(ctx: &Ctx, layers: &[String]) -> Result<Vec<layerfs::EtcLayer>, Err
     Ok(stack)
 }
 
+/// Merged `/etc/passwd` and `/etc/group` bytes, each if any layer has it.
+type UserDb = (Option<Vec<u8>>, Option<Vec<u8>>);
+
 /// Checks the 10 MiB cap on `/etc/passwd` and `/etc/group` and returns their
 /// merged bytes across `layers` (bottom first), used by CRI to compute the
 /// container's effective `ContainerStatus.User.Linux` (KEP-3619).
-pub fn read_user_db(ctx: &Ctx, layers: &[String]) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), Error> {
+pub fn read_user_db(ctx: &Ctx, layers: &[String]) -> Result<UserDb, Error> {
     let stack = etc_stack(ctx, layers)?;
     if let Some((file, size)) = layerfs::oversized_user_db(&stack) {
         return Err(Error::Invalid(format!(

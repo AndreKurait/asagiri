@@ -21,7 +21,7 @@ asagiri.on(mac);
 t("the title is USB, with no Beta tag", () => eq([$("title").textContent, $("title").querySelector(".beta")], ["USB", null], "title"));
 t("a banner says it's in beta, what works, and links to feedback", () => {
   const b = document.querySelector(".usb-beta");
-  eq([!!b, /in beta/.test(b?.textContent), /webcams and audio/.test(b?.textContent), /issues\/new/.test(b?.querySelector("[data-open-site]")?.dataset.openSite || "")], [true, true, true, true], "banner");
+  eq([!!b, /in beta/.test(b?.textContent), /webcams and audio/.test(b?.textContent), b?.querySelector("[data-open-site]")?.dataset.openSite], [true, true, true, "https://github.com/AndreKurait/asagiri/issues/new"], "banner (the exact feedback address the window opens, no ?title=)");
 });
 sent.length = 0;
 document.querySelector("[data-usbbeta]").click();

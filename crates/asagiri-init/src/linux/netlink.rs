@@ -965,6 +965,7 @@ const NFT_MSG_NEWTABLE: u16 = 0;
 const NFT_MSG_DELTABLE: u16 = 2;
 const NFT_MSG_NEWCHAIN: u16 = 3;
 const NFT_MSG_NEWRULE: u16 = 6;
+const NFT_MSG_DELRULE: u16 = 8;
 
 /// `msgs` as one nf_tables batch: applied whole, or not at all.
 fn batch(msgs: Vec<Msg>) -> Vec<Msg> {
@@ -2162,8 +2163,8 @@ pub fn has_unconditional_input_drop(family: u8) -> io::Result<bool> {
 }
 
 /// `NFTA_RULE_USERDATA` TLV for `comment "asagiri"` (`NFTNL_UDATA_RULE_COMMENT = 0`,
-/// length 5, `"asagiri\0"`), understood by both `nft` and `iptables-nft`.
-pub const ASAGIRI_RULE_COMMENT: &[u8] = &[0, 5, b'k', b'i', b'r', b'i', 0];
+/// length 8, `"asagiri\0"`), understood by both `nft` and `iptables-nft`.
+pub const ASAGIRI_RULE_COMMENT: &[u8] = &[0, 8, b'a', b's', b'a', b'g', b'i', b'r', b'i', 0];
 
 fn udata_has_asagiri_comment(mut b: &[u8]) -> bool {
     while b.len() >= 2 {
@@ -3766,7 +3767,7 @@ mod tests {
     }
 
     /// Native `nf_tables` `filter` sync (#761, #1100):
-    /// 1. Encodes `ASAGIRI_RULE_COMMENT` as `NFTNL_UDATA_RULE_COMMENT = 0, len = 5, "asagiri\0"`.
+    /// 1. Encodes `ASAGIRI_RULE_COMMENT` as `NFTNL_UDATA_RULE_COMMENT = 0, len = 8, "asagiri\0"`.
     /// 2. Extracts `NFTA_RULE_HANDLE` from both `NFTA_RULE_USERDATA` and legacy `xt_comment`
     ///    matches while ignoring rules commented with `"asagiri-other"` or uncommented rules.
     /// 3. Deletes stale handles across `FORWARD`, `DOCKER-USER`, and `INPUT`, and prepends
@@ -3774,9 +3775,9 @@ mod tests {
     ///    `[udp 53, tcp 53]` sit at the head of their chains for IPv4 and IPv6.
     #[test]
     fn filter_sync_batch_encodes_udata_comment_deletes_handles_and_prepends_in_order() {
-        assert_eq!(ASAGIRI_RULE_COMMENT, &[0, 5, b'k', b'i', b'r', b'i', 0]);
+        assert_eq!(ASAGIRI_RULE_COMMENT, &[0, 8, b'a', b's', b'a', b'g', b'i', b'r', b'i', 0]);
         assert!(udata_has_asagiri_comment(ASAGIRI_RULE_COMMENT));
-        assert!(!udata_has_asagiri_comment(&[0, 10, b'k', b'i', b'r', b'i', b'-', b'u', b's', b'e', b'r', 0]));
+        assert!(!udata_has_asagiri_comment(&[0, 13, b'a', b's', b'a', b'g', b'i', b'r', b'i', b'-', b'u', b's', b'e', b'r', 0]));
 
         let mut udata_rule = nft(NFT_MSG_NEWRULE, 0);
         udata_rule.attr_str(1, "filter").attr_str(2, "DOCKER-USER").attr(3, &42u64.to_be_bytes());
@@ -3785,7 +3786,7 @@ mod tests {
         assert_eq!(asagiri_rule_handle(&udata_rule.buf[16..]), Some(42));
 
         let mut xt_info = [0u8; 32];
-        xt_info[..5].copy_from_slice(b"asagiri\0");
+        xt_info[..8].copy_from_slice(b"asagiri\0");
         let mut xt_rule = nft(NFT_MSG_NEWRULE, 0);
         xt_rule.attr_str(1, "filter").attr_str(2, "FORWARD").attr(3, &99u64.to_be_bytes());
         xt_rule.nest(4).nest(1).attr_str(1, "match").nest(2).attr_str(1, "comment").attr_be32(2, 0).attr(3, &xt_info).end().end().end();
@@ -3794,7 +3795,7 @@ mod tests {
         let mut foreign_rule = nft(NFT_MSG_NEWRULE, 0);
         foreign_rule.attr_str(1, "filter").attr_str(2, "DOCKER-USER").attr(3, &7u64.to_be_bytes());
         foreign_rule.nest(4).nest(1).attr_str(1, "counter").end().end();
-        foreign_rule.attr(7, &[0, 11, b'k', b'i', b'r', b'i', b'-', b'o', b't', b'h', b'e', b'r', 0]);
+        foreign_rule.attr(7, &[0, 14, b'a', b's', b'a', b'g', b'i', b'r', b'i', b'-', b'o', b't', b'h', b'e', b'r', 0]);
         assert_eq!(asagiri_rule_handle(&foreign_rule.buf[16..]), None);
 
         assert!(build_filter_sync_batch(libc::NFPROTO_IPV4 as u8, &[], None, false, None).is_empty());
@@ -4152,6 +4153,7 @@ mod tests {
             [0; 4],
             &["asagiri0".to_owned()],
             &[],
+            &[],
             None,
             1038,
             &[EgressRule { net: [0, 0, 0, 0], prefix: 0, bypass: false }],
@@ -4196,7 +4198,7 @@ mod tests {
             .collect();
         assert_eq!(out_ports, vec![18080, 18081]);
 
-        let batch6 = build_nat6_batch(&[], &["asagiri0".to_owned()], &[], 1026, true, &[wild, lb]);
+        let batch6 = build_nat6_batch(&[], &["asagiri0".to_owned()], &[], &[], 1026, true, &[wild, lb]);
         let out6_ports: Vec<u16> = batch6
             .iter()
             .filter(|m| msg_ty(m) == newrule && chain_of(m) == "output")
@@ -4214,7 +4216,7 @@ mod tests {
         // embedded TCP/UDP DNS on bridge gateways is never intercepted (#1352),
         // while still keeping the output loopback redirect for `--network host`.
         let dns53 = Dnat { udp: false, host_ip: [0; 4], host_port: 53, to_ip: [172, 18, 0, 2], to_port: 53 };
-        let b53 = build_nat_batch(0, host_addr, 1026, true, &[dns53], [0; 4], &["asagiri0".into()], &[], None, 1038, &[], &[], None, &[], true);
+        let b53 = build_nat_batch(0, host_addr, 1026, true, &[dns53], [0; 4], &["asagiri0".into()], &[], &[], None, 1038, &[], &[], None, &[], true);
         assert!(
             !b53.iter().any(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())),
             "wildcard TCP/53 must never install bridge prerouting DNAT"
@@ -4229,7 +4231,7 @@ mod tests {
         // 1038 still get prerouting bridge DNAT.
         let p1026 = Dnat { udp: false, host_ip: [0; 4], host_port: 1026, to_ip: [172, 18, 0, 2], to_port: 80 };
         let p1038 = Dnat { udp: false, host_ip: [0; 4], host_port: 1038, to_ip: [172, 18, 0, 2], to_port: 81 };
-        let bcol = build_nat_batch(0, host_addr, 1026, true, &[p1026, p1038], [0; 4], &["asagiri0".into()], &[], None, 1038, &[], &[], None, &[], true);
+        let bcol = build_nat_batch(0, host_addr, 1026, true, &[p1026, p1038], [0; 4], &["asagiri0".into()], &[], &[], None, 1038, &[], &[], None, &[], true);
         let col_pre: Vec<&Msg> = bcol.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())).collect();
         assert_eq!(col_pre.len(), 2, "ports 1026 and 1038 both get prerouting bridge DNAT");
         let col_out: Vec<u16> = bcol
@@ -4242,7 +4244,7 @@ mod tests {
         // NO_FIB4 fallback (`local = Some(addrs)`): emits per-address bridge DNAT
         // excluding loopback and `host_addr`.
         let addrs = [[127, 0, 0, 1], host_addr, [172, 18, 0, 1], [172, 19, 0, 1]];
-        let b_nofib = build_nat_batch(0, host_addr, 1026, true, &[wild], [0; 4], &["asagiri0".into()], &[], Some(&addrs), 1038, &[], &[], None, &[], true);
+        let b_nofib = build_nat_batch(0, host_addr, 1026, true, &[wild], [0; 4], &["asagiri0".into()], &[], &[], Some(&addrs), 1038, &[], &[], None, &[], true);
         let nofib_pre: Vec<&Msg> = b_nofib.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())).collect();
         assert_eq!(nofib_pre.len(), 2, "NO_FIB4 emits one bridge DNAT rule per non-loopback non-host_addr local IP");
     }

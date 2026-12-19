@@ -1922,6 +1922,15 @@ pub fn remove(paths: &Paths, id: &str) -> io::Result<()> {
     unmount_root(&base.join("rootfs"))?;
     // A build step's own mounts (overlays of layers, a secret's tmpfs).
     super::stepmounts::unmount_all(&base);
+    // A container's files are a directory. Anything else at its path is
+    // refused, as remove_dir_all did, and kept for a retry: rmtree alone
+    // would unlink a regular file.
+    if let Ok(meta) = fs::symlink_metadata(&base)
+        && !meta.is_dir()
+        && !meta.file_type().is_symlink()
+    {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
     match super::rmtree::remove_tree(&base) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -3529,6 +3538,7 @@ fn normalize_rel_target(target: &Path) -> PathBuf {
 
 /// Pure path check for whether `(src, target)` is a self-bind of
 /// `/sys/fs/cgroup` onto `/sys/fs/cgroup`.
+#[cfg(test)]
 fn is_cgroup_self_bind_paths(src: &Path, target: &Path) -> bool {
     canonical_path(src) == Path::new("/sys/fs/cgroup") && normalize_rel_target(target) == Path::new("sys/fs/cgroup")
 }
@@ -3746,6 +3756,15 @@ pub(super) fn apply_mount_labeled(
 ) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let t = Path::new(std::ffi::OsStr::from_bytes(m.target.to_bytes()));
+    // An ID-mapped mount maps into the container's user namespace. With none
+    // there is nothing to map into, so the mount is refused rather than made
+    // as a plain bind with the host's owners.
+    if m.idmap && userns_fd.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("mount {}: idmap needs a user namespace, and this container has none", t.display()),
+        ));
+    }
     let force_nodev = nodev_mounts && !privileged && t != Path::new("dev") && !t.starts_with("dev/");
     if let Some(opts) = &m.tmpfs_opts {
         let at = inroot::open(root, t, Last::Dir)?;
@@ -6258,6 +6277,27 @@ mod tests {
     /// (see `child_fds`): each one it uses must be among them, for a plain
     /// start with stdin, one with a terminal, one that joins another
     /// container's network and one whose network and sysctls it waits for.
+    /// An exec's capabilities are what the daemon sends, in Docker's three
+    /// cases (lead s3b answer 3): every bit from a container created
+    /// --privileged, all of them for `exec --privileged` (the PRIVILEGED
+    /// flag: no bounding-set drop, every capability kept), and otherwise the
+    /// container's own set (0: Docker's default set).
+    #[test]
+    fn an_exec_gets_the_capabilities_the_daemon_sends() {
+        let exec = |flags: u32, caps: u64| {
+            let mut buf = Vec::new();
+            asagiri_proto::encode_exec(&mut buf, "c1", "e1", &["sh"], &[], "/", "", flags, caps, &[]);
+            let Ok(asagiri_proto::Msg::Exec(e)) = asagiri_proto::decode(&buf) else { panic!() };
+            let p = super::prepare(e.argv, e.env, e.cwd, e.user, None, e.flags, e.caps).unwrap();
+            (p.privileged, p.caps)
+        };
+        let all = (1u64 << 41) - 1;
+        assert_eq!(exec(0, all), (false, all), "an exec into a privileged container keeps every capability");
+        assert!(exec(asagiri_proto::run_flags::PRIVILEGED, 0).0, "exec --privileged");
+        assert_eq!(exec(0, 0), (false, super::default_caps()), "a plain exec into a container with Docker's default set");
+        assert_eq!(exec(0, 1), (false, 1), "a plain exec into a container with its own set");
+    }
+
     #[test]
     fn a_container_child_keeps_every_descriptor_it_uses() {
         use super::{ChildStdio, child_fds, sys};
@@ -7050,6 +7090,22 @@ mod tests {
         std::fs::create_dir(marker(&dir)).unwrap();
         make(&dir).unwrap();
         assert!(marker(&dir).is_dir());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn an_idmap_mount_without_a_user_namespace_is_refused_not_made_a_plain_bind() {
+        use std::os::fd::AsFd;
+        let base = std::env::temp_dir().join(format!("asagiri-idmap-refused-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("root/data")).unwrap();
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        let root = std::fs::File::open(base.join("root")).unwrap();
+        let m = super::Mount { source: Some(std::ffi::CString::new(base.join("src").to_str().unwrap()).unwrap()), within: None, subpath: None, target: std::ffi::CString::new("data").unwrap(), ro: false, ro_nonrecursive: false, ro_recursive_strict: false, idmap: true, dir: true, copy_up: false, relabel: None, tmpfs_opts: None, tmpfs_flags: 0, loop_mount: None, image: None, propagation: None };
+        let e = super::apply_mount_labeled(root.as_fd(), None, &m, false, None, None, None, false, None).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(e.to_string(), "mount data: idmap needs a user namespace, and this container has none");
+        // Refused before anything was mounted: the target is still the empty folder.
+        assert_eq!(std::fs::read_dir(base.join("root/data")).unwrap().count(), 0);
         std::fs::remove_dir_all(&base).unwrap();
     }
 

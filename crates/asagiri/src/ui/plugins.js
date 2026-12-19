@@ -1090,7 +1090,7 @@ function managerHTML(tab) {
   const nothing = !yours.length && !secs.length;
   return `<div class="pane plbody plmgr plx">
     <div class="plx-ph"><div class="plx-ttl"><h3>Plugins</h3><span class="tag beta">Closed beta</span></div><button type="button" class="plx-more" data-plxmenu="page" aria-label="More">⋯</button></div>
-    <div class="plx-beta" role="note"><span><b>Closed beta testing:</b> Plugins are still in testing and may change or break. If you hit an issue, please <button type="button" class="link" data-open-site="${FEEDBACK_URL}?title=${encodeURIComponent("Plugins: ")}">report a problem</button>.</span></div>
+    <div class="plx-beta" role="note"><span><b>Closed beta testing:</b> Plugins are still in testing and may change or break. If you hit an issue, please <button type="button" class="link" data-open-site="${FEEDBACK_URL}">report a problem</button>.</span></div>
     <div class="pltop">
       <div class="plsearch">${SEARCH_SVG}<input type="search" data-plsearch value="${plEsc(P.search || "")}" placeholder="Search plugins"></div>
       <div class="plx-seg" role="group" aria-label="Filter plugins">${filters.map(([k, l]) => `<button type="button" aria-pressed="${f === k}" data-plfilter="${k}">${l}</button>`).join("")}</div>

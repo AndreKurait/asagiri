@@ -46,7 +46,7 @@ struct ForwardSlot;
 
 impl ForwardSlot {
     fn take() -> Option<ForwardSlot> {
-        FORWARDS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_FORWARDS_TOTAL).then_some(n + 1)).ok().map(|_| ForwardSlot)
+        FORWARDS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_FORWARDS_TOTAL).then_some(n + 1)).ok().map(|_| ForwardSlot)
     }
 }
 
@@ -188,14 +188,14 @@ fn listen(l: TcpListener, sessions: Arc<AtomicUsize>, preauth: Arc<AtomicUsize>)
     for s in l.incoming() {
         let Ok(s) = s else { continue };
         let preauth_taken = preauth
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_PREAUTH_SESSIONS).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_PREAUTH_SESSIONS).then_some(n + 1))
             .is_ok();
         if !preauth_taken {
             let _ = (&s).write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             continue;
         }
         let session_taken = sessions
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_SESSIONS).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_SESSIONS).then_some(n + 1))
             .is_ok();
         if !session_taken {
             preauth.fetch_sub(1, Ordering::AcqRel);
@@ -593,7 +593,7 @@ fn write_ws_channel(w: &mut dyn Write, proto: WsProto, ch: u8, data: &[u8]) -> i
 fn decode_ws_in(proto: WsProto, msg: &[u8]) -> Option<(u8, Vec<u8>)> {
     let (&ch, payload) = msg.split_first()?;
     if proto.base64 {
-        if !(b'0'..=b'9').contains(&ch) {
+        if !ch.is_ascii_digit() {
             return None;
         }
         let decoded = ws::base64_decode(payload)?;

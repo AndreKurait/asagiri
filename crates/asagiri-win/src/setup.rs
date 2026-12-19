@@ -400,11 +400,6 @@ pub(crate) fn wsl_output(stdout: &[u8], stderr: &[u8]) -> String {
 /// as UTF-16LE, and anything else as UTF-8. UTF-16 with no ASCII and no BOM
 /// at all is the one thing this cannot tell from UTF-8. NULs and a leading
 /// BOM are dropped either way.
-/// Combines wsl.exe's stdout and stderr, decoding UTF-16LE when WSL speaks it.
-pub(crate) fn wsl_output(stdout: &[u8], stderr: &[u8]) -> String {
-    wsl_text(stdout) + &wsl_text(stderr)
-}
-
 fn wsl_text(bytes: &[u8]) -> String {
     let (bytes, bom) = bytes.strip_prefix(&[0xFF, 0xFE]).map_or((bytes, false), |rest| (rest, true));
     let text = if bom || looks_utf16(bytes) {
@@ -1938,7 +1933,7 @@ mod tests {
         let tmp = dir.join("setup.json");
 
         // `saved_from` itself proactively heals a legacy NUL-contaminated setup.json on disk.
-        std::fs::write(&tmp, br#"{"done":true,"linux":"asagiri","distro":"k\u0000i\u0000r\u0000i\u0000\r\u0000\n\u0000"}"#).unwrap();
+        std::fs::write(&tmp, br#"{"done":true,"linux":"asagiri","distro":"a\u0000s\u0000a\u0000g\u0000i\u0000r\u0000i\u0000\r\u0000\n\u0000"}"#).unwrap();
         let loaded = super::saved_from(&tmp);
         assert!(loaded.done);
         assert_eq!(loaded.linux.as_deref(), Some("asagiri"));
@@ -1972,7 +1967,7 @@ mod tests {
         assert!(!disk_empty.contains("\\u0000") && disk_empty.contains(r#""distro": null"#), "{disk_empty}");
 
         // Read-only NUL-contaminated file must still return cleaned distro without failing startup or leaving temp files.
-        let ro_raw = br#"{"done":true,"distro":"k\u0000i\u0000r\u0000i\u0000"}"#;
+        let ro_raw = br#"{"done":true,"distro":"a\u0000s\u0000a\u0000g\u0000i\u0000r\u0000i\u0000"}"#;
         std::fs::write(&tmp, ro_raw).unwrap();
         let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
         perms.set_readonly(true);
@@ -2019,7 +2014,7 @@ mod tests {
 
         // BOM prefix combined with legacy NUL-contaminated distro still parses and self-heals.
         let mut bom_and_nul = vec![0xEF, 0xBB, 0xBF];
-        bom_and_nul.extend_from_slice(br#"{"done":true,"distro":"k\u0000i\u0000r\u0000i\u0000"}"#);
+        bom_and_nul.extend_from_slice(br#"{"done":true,"distro":"a\u0000s\u0000a\u0000g\u0000i\u0000r\u0000i\u0000"}"#);
         std::fs::write(&setup_path, &bom_and_nul).unwrap();
         let healed = super::saved_from(&setup_path);
         assert!(healed.done);

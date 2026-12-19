@@ -58,7 +58,10 @@ struct Env {
 static N: AtomicUsize = AtomicUsize::new(0);
 
 fn setup(engine: Engine) -> Env {
-    let dir = std::env::temp_dir().join(format!("kbpt-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    // Beside the test binary: the fake docker runs from here, and /tmp is
+    // mounted noexec in CI and the QEMU run.
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().join(format!("kbpt-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&dir);
     let (bin, out, ctx, home) = (dir.join("bin"), dir.join("out"), dir.join("ctx"), dir.join("home"));
     for d in [&bin, &out, &ctx, &home] {

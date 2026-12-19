@@ -265,7 +265,7 @@ if ($Uninstall) {
   # asagiri or docker command still running from Asagiri's folder (`asagiri share`, a
   # docker compose up) goes too, before the engine in WSL stops (below).
   Step "Asagiri commands still running stopped" {
-    Get-Process asagiri, asagiri-forge, kfg, docker, docker-compose, docker-buildx -ErrorAction SilentlyContinue |
+    Get-Process asagiri, asagiri-forge, docker, docker-compose, docker-buildx -ErrorAction SilentlyContinue |
       Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } |
       Stop-Process -Force
   }
@@ -321,7 +321,7 @@ if ($Uninstall) {
         wsl.exe -d $Distro -u root sh "$guestScript" --remove-boot-entry
         if ($LASTEXITCODE -ne 0) { throw "Boot entry cleanup failed in $Distro" }
       }
-      wsl.exe -d $Distro -u root sh -c "systemctl disable --now asagiri 2>/dev/null; rm -f /etc/systemd/system/asagiri.service /etc/asagiri/no-docker-sock /usr/local/bin/asagiri /usr/local/bin/asagiri-init /usr/local/bin/asagiri-forge /usr/local/bin/kfg"
+      wsl.exe -d $Distro -u root sh -c "systemctl disable --now asagiri 2>/dev/null; rm -f /etc/systemd/system/asagiri.service /etc/asagiri/no-docker-sock /usr/local/bin/asagiri /usr/local/bin/asagiri-init /usr/local/bin/asagiri-forge"
       if ($LASTEXITCODE -ne 0) { throw "wsl exited $LASTEXITCODE" }
     }
     Write-Host "Its images, containers and volumes stay in /var/lib/asagiri and /var/lib/asagiri-daemon in $Distro."
@@ -364,8 +364,8 @@ if ([IO.Path]::GetFullPath($Bundle).TrimEnd('\') -ne [IO.Path]::GetFullPath($dir
     }
   }
 }
-# asagiri-forge.exe and kfg.exe are multicall copies of asagiri.exe. `asagiri setup`
-# (ensure_windows_forge_exe) makes them hard links of it, and Copy-Item onto a
+# asagiri-forge.exe is a multicall copy of asagiri.exe. `asagiri setup`
+# (ensure_windows_forge_exe) makes it a hard link of it, and Copy-Item onto a
 # hard link of its own source fails ("being used by another process" in
 # Windows PowerShell 5.1), which ended step 4 with "installing the Docker tools
 # failed" (#1293). Remove the destination first so the copy is always fresh.
@@ -414,7 +414,6 @@ function Copy-Multicall([string]$Source, [string]$Destination) {
 # END Copy-Multicall
 Copy-Item (Join-Path $Bundle "bin\docker.exe"), (Join-Path $Bundle "bin\asagiri.exe") $bin -Force
 Copy-Multicall (Join-Path $bin "asagiri.exe") (Join-Path $bin "asagiri-forge.exe")
-Copy-Multicall (Join-Path $bin "asagiri.exe") (Join-Path $bin "kfg.exe")
 Copy-Item (Join-Path $Bundle "bin\cli-plugins\*.exe") $plugins -Force
 Set-AsagiriPath $true
 Set-AsagiriPlugins $true

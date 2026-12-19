@@ -282,6 +282,7 @@ impl Plugins {
         }
     }
 
+    #[cfg(test)]
     pub fn set_spawner(&self, spawner: Spawner) {
         if let Ok(mut g) = self.inner.lock() {
             g.spawner = Some(spawner);
@@ -426,6 +427,7 @@ impl Plugins {
     }
 
     /// Install (or update) a plugin from `path`.
+    #[cfg(test)]
     pub fn install(self: &Arc<Self>, path: &Path) -> Result<Value, String> {
         self.install_verified(path, None)
     }
@@ -552,10 +554,10 @@ impl Plugins {
             if safe_upgrade {
                 if let Some(prev) = g.installed.get(&id) {
                     for (k, v) in &prev.settings {
-                        if let Some(def) = m.settings.iter().find(|s| s.key == *k && !s.secret()) {
-                            if let Ok(clean) = def.check(v) {
-                                merged.insert(k.clone(), clean);
-                            }
+                        if let Some(def) = m.settings.iter().find(|s| s.key == *k && !s.secret())
+                            && let Ok(clean) = def.check(v)
+                        {
+                            merged.insert(k.clone(), clean);
                         }
                     }
                 }
@@ -727,12 +729,11 @@ impl Plugins {
                 for (k, v) in &checked_secrets {
                     check_vals.insert(k.clone(), Value::String(v.clone()));
                 }
-                if let Ok(res) = self.run_job(id, json!({"kind": "settings.check", "values": check_vals})) {
-                    if res.get("ok") == Some(&Value::Bool(false)) {
-                        if let Some(errs) = res.get("errors").and_then(Value::as_object) {
-                            return Err(SettingsError::Fields(errs.clone()));
-                        }
-                    }
+                if let Ok(res) = self.run_job(id, json!({"kind": "settings.check", "values": check_vals}))
+                    && res.get("ok") == Some(&Value::Bool(false))
+                    && let Some(errs) = res.get("errors").and_then(Value::as_object)
+                {
+                    return Err(SettingsError::Fields(errs.clone()));
                 }
             }
         }
@@ -764,10 +765,6 @@ impl Plugins {
     pub fn list(&self) -> Vec<Value> {
         let Ok(g) = self.inner.lock() else { return Vec::new() };
         g.installed.values().map(|i| plugin_json(i, g.secrets.get(&i.manifest.id))).collect()
-    }
-
-    pub fn activity(&self, id: Option<&str>) -> Vec<Value> {
-        self.activity_page(id, None, 0, None).0
     }
 
     /// How many activity lines are kept for each plugin, by id.
@@ -812,11 +809,6 @@ impl Plugins {
             .map(|a| serde_json::to_value(a).unwrap_or(Value::Null))
             .collect();
         (lines, total, end < total)
-    }
-
-    pub fn may_open(&self, id: &str, url: &str) -> bool {
-        let Ok(g) = self.inner.lock() else { return false };
-        g.installed.get(id).is_some_and(|i| i.manifest.may_open(url))
     }
 
     /// Subscribe to plugin events (`plugins`, `plugin-notice`, `plugin-refresh`).
@@ -1109,16 +1101,15 @@ impl Plugins {
         match PluginProc::start(&manifest, &dir, &settings, spawner.as_ref(), on_call, on_log) {
             Ok(proc) => {
                 let mut still_on = false;
-                if let Ok(mut g) = self.inner.lock() {
-                    if let Some(inst) = g.installed.get_mut(id) {
-                        if inst.on {
-                            still_on = true;
-                            inst.state = "ready".into();
-                            inst.error.clear();
-                            g.procs.insert(id.to_owned(), Arc::clone(&proc));
-                            broadcast_plugins_locked(&mut g);
-                        }
-                    }
+                if let Ok(mut g) = self.inner.lock()
+                    && let Some(inst) = g.installed.get_mut(id)
+                    && inst.on
+                {
+                    still_on = true;
+                    inst.state = "ready".into();
+                    inst.error.clear();
+                    g.procs.insert(id.to_owned(), Arc::clone(&proc));
+                    broadcast_plugins_locked(&mut g);
                 }
                 if !still_on {
                     proc.stop();
@@ -1271,17 +1262,17 @@ impl Plugins {
             }
             let why = args["why"].as_str().unwrap_or("").trim().chars().take(160).collect::<String>();
             if let Ok(mut g) = self.inner.lock() {
-                if let Some(inst) = g.installed.get_mut(id) {
-                    if let Some(entry) = inst.shares.get_mut(target).and_then(Value::as_object_mut) {
-                        entry.insert("state".into(), json!(state));
-                        if why.is_empty() {
-                            entry.remove("why");
-                        } else {
-                            entry.insert("why".into(), json!(why));
-                        }
-                        if let Some(u) = args["url"].as_str().filter(|s| !s.is_empty()) {
-                            entry.insert("url".into(), json!(u.trim().chars().take(256).collect::<String>()));
-                        }
+                if let Some(inst) = g.installed.get_mut(id)
+                    && let Some(entry) = inst.shares.get_mut(target).and_then(Value::as_object_mut)
+                {
+                    entry.insert("state".into(), json!(state));
+                    if why.is_empty() {
+                        entry.remove("why");
+                    } else {
+                        entry.insert("why".into(), json!(why));
+                    }
+                    if let Some(u) = args["url"].as_str().filter(|s| !s.is_empty()) {
+                        entry.insert("url".into(), json!(u.trim().chars().take(256).collect::<String>()));
                     }
                 }
                 self.save_locked(&g);
@@ -1441,10 +1432,10 @@ impl Plugins {
                 let text = args["text"].as_str().unwrap_or("").chars().take(120).collect::<String>();
                 let tone = valid_tone(args["tone"].as_str());
                 let mut ev = json!({ "type": "plugin-notice", "id": id, "text": text, "tone": tone });
-                if let Some(btn) = args.get("button").and_then(Value::as_object) {
-                    if let (Some(label), Some(go)) = (btn.get("label").and_then(Value::as_str), btn.get("go").and_then(Value::as_str)) {
-                        ev["button"] = json!({ "label": label.chars().take(24).collect::<String>(), "go": go });
-                    }
+                if let Some(btn) = args.get("button").and_then(Value::as_object)
+                    && let (Some(label), Some(go)) = (btn.get("label").and_then(Value::as_str), btn.get("go").and_then(Value::as_str))
+                {
+                    ev["button"] = json!({ "label": label.chars().take(24).collect::<String>(), "go": go });
                 }
                 broadcast_locked(&mut g, ev);
                 push_activity(&mut g, id, "notify", true, t0.elapsed(), &text);
@@ -1673,7 +1664,7 @@ pub fn folder_sha256(dir: &Path) -> Result<String, String> {
         if total > MAX_PLUGIN_TOTAL_BYTES {
             return Err("plugin folder exceeds 64 MB size limit".into());
         }
-        h.update(&meta.len().to_le_bytes());
+        h.update(meta.len().to_le_bytes());
         let mut file = fs::File::open(&f).map_err(|e| format!("failed to open {}: {e}", f.display()))?;
         let mut buf = [0u8; 8192];
         loop {
@@ -2029,6 +2020,13 @@ mod tests {
 
     #[test]
     fn install_job_calls_permissions_and_settings_end_to_end() {
+        // The mock plugin is a python3 script. Asagiri's Linux test image
+        // (rust:alpine) and the Linux test VM have no python3: there the
+        // test says so and stops, as the wasm test does without its target.
+        if !Command::new("python3").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
+            eprintln!("install_job_calls_permissions_and_settings_end_to_end: no python3 here; not run");
+            return;
+        }
         let root = temp_dir("e2e");
         let src = root.join("src-plugin");
         fs::create_dir_all(&src).unwrap();
@@ -2229,9 +2227,9 @@ pub extern "C" fn asagiri_handle(ptr: i32, len: i32) -> i64 {
             .args(["--target", "wasm32-unknown-unknown", "--crate-type", "cdylib", "-O", "-o"])
             .arg(&wasm_path)
             .arg(&rs_path)
-            .status()
-            .expect("rustc must be available");
-        if !status.success() {
+            .status();
+        // No rustc (the Linux test VM has none) is the same case as no target.
+        if !status.is_ok_and(|s| s.success()) {
             // CI runners without `rustup target add wasm32-unknown-unknown`: Wasmtime execution
             // and sandbox caps are already covered by `plugins::wasm::tests::boundary6_*` using
             // inline Wasm modules. Skip only the `rustc` wasm32 compilation path here.

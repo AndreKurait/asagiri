@@ -45,7 +45,7 @@ pub fn base64_decode(s: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity((s.len() / 4) * 3);
-    for (idx, chunk) in s.chunks_exact(4).enumerate() {
+    for (idx, chunk) in s.as_chunks::<4>().0.iter().enumerate() {
         let last = idx + 1 == s.len() / 4;
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
@@ -304,7 +304,7 @@ mod tests {
         assert!(read_msg(&mut &frag_ping[..]).is_err());
 
         // Control frame > 125 bytes is invalid.
-        let big_ping = masked(0x9, true, &vec![b'p'; 126]);
+        let big_ping = masked(0x9, true, &[b'p'; 126]);
         assert!(read_msg(&mut &big_ping[..]).is_err());
 
         // Consecutive Pong flood is bounded and rejected.

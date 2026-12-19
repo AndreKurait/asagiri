@@ -5338,10 +5338,10 @@ fn vars_event(cli: Cli, store: Store, name: &str, save: Option<&Value>, text: Op
             Ok(set) => set,
             Err(e) => return err(e),
         };
-        if let Some(t) = text {
-            if let Err(e) = check_var_text(t) {
-                return err(e);
-            }
+        if let Some(t) = text
+            && let Err(e) = check_var_text(t)
+        {
+            return err(e);
         }
         if let Err(e) = save_vars(store, name, set.clone(), text) {
             return err(e.to_string());

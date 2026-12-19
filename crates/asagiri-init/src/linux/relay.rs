@@ -2345,6 +2345,7 @@ mod tests {
                 &dnat,
                 [0; 4],
                 &["asagiri0".into(), "asagiri1".into(), "asagiri2".into()],
+                &[],
                 &internal,
                 None,
                 net::EGRESS_RELAY_PORT,
