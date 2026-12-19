@@ -3398,11 +3398,14 @@ mod mount_and_etc_security_tests {
     }
 }
 
-/// How deep a mount target is: `.` is 0, `app` 1, `app/node_modules` 2.
+/// How deep a mount target is: `.` is 0, `app` 1, `app/node_modules` 2;
+/// a `.` component does not count, so `app/./x` sorts with `app/x`.
 fn depth(target: &CStr) -> usize {
-    let t = target.to_bytes();
-    if t == b"." { 0 } else { t.split(|&b| b == b'/').filter(|c| !c.is_empty()).count() }
+    mount_depth(target.to_bytes())
 }
+
+mod mount_depth;
+use mount_depth::mount_depth;
 
 /// An image volume's layers (each unpacked, the first the top) and the
 /// directory inside the image to mount. `staging` is made for an overlay;
@@ -7444,6 +7447,15 @@ mod tests {
             assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{target}");
             assert!(e.to_string().contains("cannot mount on /"), "{target}: {e}");
         }
+    }
+
+    /// A `.` component does not make a mount deeper: `/a/./b` is `/a/b`, so
+    /// it is mounted before `/a/b/c`, which it would otherwise hide.
+    #[test]
+    fn a_dot_component_does_not_make_a_mount_deeper() {
+        let parsed = super::parse_mount_lines(["tmpfs\t/a/b/c\ttmpfs", "tmpfs\t/a/./b\ttmpfs"].into_iter()).unwrap();
+        let order: Vec<&[u8]> = parsed.iter().map(|m| m.target.to_bytes()).collect();
+        assert_eq!(order, [&b"a/./b"[..], &b"a/b/c"[..]]);
     }
 
     #[test]
