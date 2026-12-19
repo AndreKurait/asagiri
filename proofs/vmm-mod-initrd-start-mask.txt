@@ -1,0 +1,5 @@
+    proof {
+        assert(2u64 << 20u64 == 0x20_0000u64) by (bit_vector);
+        lemma_mask();
+    }
+    let floor = 

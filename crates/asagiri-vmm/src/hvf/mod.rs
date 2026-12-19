@@ -12,6 +12,7 @@ pub mod blk;
 pub mod fdt;
 pub mod ffi;
 pub mod fs;
+mod initrd_start;
 pub mod mem;
 pub mod net;
 pub mod rng;
@@ -36,6 +37,7 @@ use ffi::{
     hv_vm_get_max_vcpu_count, os_release,
 };
 use fs::VirtioFs;
+use initrd_start::initrd_start;
 use mem::{AllocKind, GuestMemory, RAM_BASE, ReclaimMode};
 use net::{NetHost, VirtioNet, parse_mac, spawn_net_worker};
 use rng::VirtioRng;
@@ -167,9 +169,11 @@ fn load_kernel_and_initrd(mem: &GuestMemory, kernel_path: &PathBuf, initrd_path:
     mem.write_bytes(kernel_gpa, &kernel_bytes)?;
 
     let initrd_bytes = std::fs::read(initrd_path)?;
-    let initrd_start = align_up(kernel_gpa + image_size + (2 << 20), 2 << 20);
-    let initrd_end = initrd_start + initrd_bytes.len() as u64;
+    let initrd_start = initrd_start(kernel_gpa, image_size)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "kernel Image size out of range"))?;
     mem.write_bytes(initrd_start, &initrd_bytes)?;
+    // Cannot overflow: the write above proved the initrd lies inside guest RAM.
+    let initrd_end = initrd_start + initrd_bytes.len() as u64;
     Ok((kernel_gpa, initrd_start, initrd_end))
 }
 
