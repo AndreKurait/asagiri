@@ -16,8 +16,10 @@ use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 // Pure parts, each proved for every input (proofs/win-serve-*.rs).
 mod containerd_api_setting;
 mod gave_up;
+mod header;
 use containerd_api_setting::containerd_api_bytes;
 use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
+use header::header;
 
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
 /// The same as in crates/asagiri/src/bridge.rs.
@@ -2736,14 +2738,6 @@ fn linger(pipe: &Pipe) {
 /// data per frame; without a bound, a length of up to 4 GiB was allocated
 /// as read.
 const MAX_FRAME: usize = 1 << 20;
-
-fn header(kind: u8, id: u32, len: usize) -> [u8; 9] {
-    let mut h = [0u8; 9];
-    h[0] = kind;
-    h[1..5].copy_from_slice(&id.to_be_bytes());
-    h[5..].copy_from_slice(&(len as u32).to_be_bytes());
-    h
-}
 
 fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let mut h = [0u8; 9];

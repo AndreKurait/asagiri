@@ -1,0 +1,6 @@
+    let n = len as u32;
+    proof {
+        lemma_be32(id);
+        lemma_be32(n);
+        lemma_low32(len);
+    }
