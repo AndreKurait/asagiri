@@ -354,7 +354,7 @@ fn tar_extract_file(tar: &[u8], wanted: &str) -> Option<Vec<u8>> {
         }
         let size = parse_tar_octal(&hdr[124..136])?;
         let padded = size.checked_add(511)? & !511;
-        let data = tar.get(pos..pos + size)?;
+        let data = tar.get(pos..pos.checked_add(size)?)?;
         pos = pos.checked_add(padded)?;
         let typeflag = hdr[156];
         if typeflag == b'x' {
@@ -369,10 +369,10 @@ fn tar_extract_file(tar: &[u8], wanted: &str) -> Option<Vec<u8>> {
         if typeflag == b'g' {
             continue;
         }
-        let raw_name = pax_path
-            .take()
-            .or_else(|| gnu_long_name.take())
-            .or_else(|| parse_ustar_name(hdr))?;
+        // A name that is not UTF-8 cannot be `wanted`: skip that member, not the search.
+        let Some(raw_name) = pax_path.take().or_else(|| gnu_long_name.take()).or_else(|| parse_ustar_name(hdr)) else {
+            continue;
+        };
         let clean = raw_name.trim_start_matches("./");
         if matches!(typeflag, 0 | b'0') && clean == wanted {
             return Some(data.to_vec());
@@ -1770,6 +1770,35 @@ mod tests {
         assert_eq!(parse_tar_octal(&fits), Some(42));
         assert_eq!(parse_tar_octal(b"+0000000017\0"), None);
         assert_eq!(parse_tar_octal(b"00000000017\0"), Some(15));
+    }
+
+    /// One ustar-less (v7) header: `name`, an octal `size`, a regular file.
+    fn tar_header(name: &[u8], size: usize) -> Vec<u8> {
+        let mut h = vec![0u8; 512];
+        h[..name.len()].copy_from_slice(name);
+        h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+        h[156] = b'0';
+        h
+    }
+
+    #[test]
+    fn tar_extraction_survives_a_huge_size_and_skips_an_unreadable_name() {
+        // A base-256 size of 2^64 - 512 after the first header: pos + size overflows.
+        let mut huge = tar_header(b"sbin/e2fsck", 0);
+        huge[124..136].fill(0);
+        huge[124] = 0x80;
+        huge[128..136].copy_from_slice(&(u64::MAX - 511).to_be_bytes());
+        huge.resize(2048, 0);
+        assert_eq!(tar_extract_file(&huge, "sbin/e2fsck"), None);
+
+        // A member whose name is not UTF-8, then the one wanted.
+        let mut tar = tar_header(&[0xff, 0xfe], 0);
+        tar.extend_from_slice(&tar_header(b"sbin/e2fsck", 3));
+        let mut data = b"abc".to_vec();
+        data.resize(512, 0);
+        tar.extend_from_slice(&data);
+        tar.resize(tar.len() + 1024, 0);
+        assert_eq!(tar_extract_file(&tar, "sbin/e2fsck").as_deref(), Some(&b"abc"[..]));
     }
 
     /// Which superblocks pass is proved for every input
