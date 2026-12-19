@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 use crate::pipe::{Mode, Pipe, PipeHandle};
 use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 
+// Pure parts, each proved for every input (proofs/win-serve-*.rs).
+mod containerd_api_setting;
+use containerd_api_setting::containerd_api_bytes;
+
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
 /// The same as in crates/asagiri/src/bridge.rs.
 const OPEN: u8 = 1;
@@ -136,7 +140,7 @@ fn containerd_api_on() -> bool {
 /// Only the exact value `1` turns it on, as the daemon reads the same
 /// variable (crates/asagiri/src/daemon/mod.rs), so the two never disagree.
 fn containerd_api_setting(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_some_and(|v| v == "1")
+    containerd_api_bytes(value.map(std::ffi::OsStr::as_encoded_bytes))
 }
 
 /// Setup isn't finished: a docker command with no engine to answer it is
