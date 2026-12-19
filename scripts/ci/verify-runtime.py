@@ -734,7 +734,9 @@ def main(argv=None, environ=os.environ):
         prepared = {name: prepare(contract, snapshot) for name, contract in contracts.items()}
         for contract in contracts.values():
             check_retired(contract, snapshot)
-        if snapshot(INDEX) != index_text(contracts, snapshot):
+        # A local --only run leaves the table to the full run, so branches that each add a
+        # contract do not all rewrite it. CI refuses --only, so CI always checks it.
+        if args.only is None and snapshot(INDEX) != index_text(contracts, snapshot):
             raise ValueError("Run verify-runtime.py --write-index: " + INDEX + " is stale")
         for path in paths:
             snapshot(path)
