@@ -24,6 +24,10 @@ use asagiri_proto::KeeperRecord;
 
 use super::{keeper, sys};
 
+mod exe_trusted;
+
+use exe_trusted::{exe_trusted, ExeCandidate};
+
 /// Linux `<asm-generic/socket.h>` `SO_PEERPIDFD` (Linux 6.5+, x86_64 & aarch64).
 const SO_PEERPIDFD: libc::c_int = 77;
 
@@ -160,9 +164,8 @@ pub fn verify_peer_opts(
     if want_uid == 0 && exe_uid != 0 && !keeper::is_test_self_exe(exe_dev, exe_ino) {
         return Err(PeerReject::Exe(format!("peer exe owned by uid {exe_uid}, expected 0")));
     }
-    let matches_daemon = (exe_dev, exe_ino) == (rec.daemon_dev, rec.daemon_ino) && (rec.daemon_dev != 0 || rec.daemon_ino != 0);
-    let matches_installed = !matches_daemon && matches_installed_asagiri(exe_dev, exe_ino, want_uid, installed_bins);
-    if !matches_daemon && !matches_installed {
+    let candidates = installed_candidates(installed_bins);
+    if !exe_trusted(exe_dev, exe_ino, rec.daemon_dev, rec.daemon_ino, want_uid, &candidates) {
         return Err(PeerReject::Exe(format!(
             "peer exe ({exe_dev}:{exe_ino}) matches neither recorded daemon ({}:{}) nor installed asagiri",
             rec.daemon_dev, rec.daemon_ino
@@ -229,24 +232,15 @@ fn is_container_cgroup(norm_cg: &str, norm_pod_parent: &str) -> bool {
     false
 }
 
-fn matches_installed_asagiri(exe_dev: u64, exe_ino: u64, want_uid: u32, installed_bins: &[PathBuf]) -> bool {
+/// The metadata of every installed `asagiri` path that can be read, for
+/// `exe_trusted`; a path whose metadata cannot be read is skipped.
+fn installed_candidates(installed_bins: &[PathBuf]) -> Vec<ExeCandidate> {
+    let mut out = Vec::with_capacity(installed_bins.len());
     for path in installed_bins {
         let Ok(md) = std::fs::metadata(path) else { continue };
-        if !md.file_type().is_file() {
-            continue;
-        }
-        if md.uid() != want_uid {
-            continue;
-        }
-        // Must not be writable by group or others (m8).
-        if md.mode() & 0o022 != 0 {
-            continue;
-        }
-        if md.dev() == exe_dev && md.ino() == exe_ino {
-            return true;
-        }
+        out.push(ExeCandidate { is_file: md.file_type().is_file(), uid: md.uid(), mode: md.mode(), dev: md.dev(), ino: md.ino() });
     }
-    false
+    out
 }
 
 fn get_peer_cred(fd: RawFd) -> io::Result<libc::ucred> {
