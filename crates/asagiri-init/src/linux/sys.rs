@@ -8,7 +8,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 mod close_fds_ranges;
+mod one_line_bytes;
 use close_fds_ranges::close_fds_ranges;
+use one_line_bytes::one_line_bytes;
 
 pub fn boottime_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -744,7 +746,8 @@ pub unsafe fn clone3_pidfd(args: &mut CloneArgs) -> io::Result<Cloned> {
 /// Each line break is one space; every other character stays as it is, so
 /// what Asagiri hides in Logs finds the value as it is.
 pub fn one_line(s: &str) -> String {
-    s.replace("\r\n", " ").replace(['\n', '\r'], " ")
+    // Only ASCII bytes are replaced, by a space, so the text stays UTF-8 and nothing is lost.
+    String::from_utf8_lossy(&one_line_bytes(s.as_bytes())).into_owned()
 }
 
 /// Closes every descriptor from `first` up except `keep` (if given). For the
