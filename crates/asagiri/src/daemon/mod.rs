@@ -133,6 +133,12 @@ fn socket_path_for(override_path: Option<&std::ffi::OsStr>, service: impl FnOnce
     home_socket_path_for(home)
 }
 
+/// Whether Forge (the native builder) is on: the setting, or
+/// `ASAGIRI_NATIVE_BUILD`. Nothing starts an `asagiri-forge` worker while not.
+pub(crate) fn forge_on() -> bool {
+    nativebuild::enabled(None)
+}
+
 /// Where a daemon run by this user (not root's Linux service) puts its
 /// socket: `~/.asagiri/run/docker.sock`. Only a path: the daemon listens on
 /// [`socket_path`] alone.
@@ -755,7 +761,7 @@ impl ConnCap {
 
     fn try_acquire(self: &std::sync::Arc<Self>) -> Option<ConnPermit> {
         self.open
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |n| (n < self.limit).then_some(n + 1),
@@ -1102,6 +1108,7 @@ pub(crate) fn acquire_daemon_lock(socket: &std::path::Path, wait: Duration) -> i
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(&lock_path)?;
     let _ = std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600));
@@ -1772,7 +1779,9 @@ mod tests {
         assert_eq!(mode, 0o600, "daemon.lock must be 0600, got {mode:o}");
         assert!(is_daemon_locked(&sock));
 
-        let listener = bind_api_socket(&sock, None, #[cfg(target_os = "linux")] false).unwrap();
+        // Not bind_api_socket: its umask(0o177) is process-wide, and folders
+        // other tests make meanwhile would come out with no search bit.
+        let listener = UnixListener::bind(&sock).unwrap();
         let sock_ino_before = std::fs::metadata(&sock).unwrap().ino();
 
         // A second daemon attempt while the first holds `daemon.lock` returns `Ok(None)`

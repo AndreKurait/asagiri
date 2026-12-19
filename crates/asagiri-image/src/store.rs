@@ -508,6 +508,7 @@ impl Store {
                         tar_stamps: SharedStamps::default(),
                         tars_made: AtomicU64::new(0),
                         native: std::sync::atomic::AtomicBool::new(false),
+                        layer_tar_cap: Mutex::new(None),
                     });
                     fs::create_dir_all(stage.0.root.join("blobs/sha256"))?;
                     fs::create_dir(stage.0.root.join("tmp"))?;
@@ -1188,7 +1189,7 @@ impl Store {
                     })
             };
             let _lock = self.lock_index()?;
-            let mut locked_images = self.read_locked()?;
+            let mut locked_images = self.read_or_repair_index()?;
             let dropped: Vec<String> = locked_images.iter().filter(|i| should_drop(i)).map(|i| i.name.clone()).collect();
             if !dropped.is_empty() {
                 locked_images.retain(|i| !should_drop(i));
@@ -1660,8 +1661,11 @@ impl Store {
     /// `ingest/` holds any candidate orphan outside `images.json` and
     /// `keep_digests`.
     pub fn has_prune_candidates(&self, keep_digests: &[String]) -> io::Result<bool> {
-        let Index::Valid(images) = self.read_index()? else {
-            return Ok(false);
+        // A damaged index is left for the next locked read to repair.
+        let images = match self.read_index() {
+            Ok(images) => images,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(false),
+            Err(e) => return Err(e),
         };
         if self.index_copies_kept() {
             return Ok(false);
@@ -1725,7 +1729,7 @@ impl Store {
         still_needed: &(dyn Fn(&str) -> bool + Sync),
     ) -> io::Result<(usize, u64)> {
         let _lock = self.lock_index()?;
-        let images = self.read_locked()?;
+        let images = self.read_or_repair_index()?;
         // Check corrupt backup copies directly while holding `_lock`: calling
         // `self.index_damage()` here would re-enter `lock_index()` on corrupt data.
         if self.index_copies_kept() {
@@ -1877,7 +1881,7 @@ impl Store {
             return Ok(matched);
         }
         let _lock = self.lock_index()?;
-        let mut images = self.read_locked()?;
+        let mut images = self.read_or_repair_index()?;
         let mut changed = false;
         for img in &mut images {
             for l in &mut img.layers {
@@ -1960,7 +1964,7 @@ impl Store {
         let _lock = self.lock_index()?;
         let (previous_store_id, had_corrupt_id) = self.read_guest_store_id_raw()?;
         let store_id_changed = had_corrupt_id || previous_store_id.as_deref().is_some_and(|p| p != norm_id);
-        let images = self.read_locked()?;
+        let images = self.read_or_repair_index()?;
         let mut kept = Vec::with_capacity(images.len());
         let mut removed = Vec::new();
         let mut modified = false;
@@ -2053,9 +2057,7 @@ impl Store {
 
         if modified {
             self.write_index(&kept)?;
-            for old in &removed {
-                self.remove_unused_blobs(old, &kept);
-            }
+            self.delete_unused_image_blobs(&removed, &kept, &[]);
         }
         if previous_store_id.as_deref() != Some(&norm_id) || had_corrupt_id {
             crate::jsonfile::replace_at(&self.root.join(GUEST_STORE_ID_FILE), norm_id.as_bytes(), crate::jsonfile::Durable::Now, "")?;
@@ -3957,10 +3959,12 @@ mod integ_tests {
         assert!(!orphan_tar_path.exists());
         assert!(!store.has_prune_candidates(&[]).unwrap());
 
-        // Corrupt images.json recovers without deadlocking on INDEX_LOCK and skips deletion.
+        // A corrupt images.json, past repair, ends the prune with an error
+        // and deletes nothing (Asagiri's index reader), without deadlocking
+        // on INDEX_LOCK.
         let survivor = put_blob(&store, b"keep-while-damaged");
         fs::write(root.join("images.json"), b"{not valid json").unwrap();
-        assert_eq!(store.prune_unreferenced_blobs(&[]).unwrap(), (0, 0));
+        assert_eq!(store.prune_unreferenced_blobs(&[]).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(store.has_blob(&survivor.0, survivor.1));
         assert!(!store.has_prune_candidates(&[]).unwrap());
         fs::remove_dir_all(&root).unwrap();

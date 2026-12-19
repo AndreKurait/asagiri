@@ -1,6 +1,24 @@
 #!/bin/sh
 # Purge takes the engine's data (containers, images, volumes) and the group.
 set -e
+# firewalld: the permanent `asagiri` zone and `asagiri-forwarding` policy the
+# engine made for its bridges (asagiri-init firewall.rs) go with the package.
+# The policy first: it names the zone. With firewalld stopped, offline.
+forget_firewalld() {
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    c=firewall-cmd; p=--permanent
+  elif command -v firewall-offline-cmd >/dev/null 2>&1; then
+    c=firewall-offline-cmd; p=
+  else
+    return 0
+  fi
+  $c $p --delete-policy=asagiri-forwarding >/dev/null 2>&1 || true
+  $c $p --delete-zone=asagiri >/dev/null 2>&1 || true
+  if [ "$c" = firewall-cmd ]; then firewall-cmd --reload >/dev/null 2>&1 || true; fi
+}
+if [ "$1" = remove ]; then
+    forget_firewalld
+fi
 if [ "$1" = purge ]; then
     rm -rf /var/lib/asagiri-daemon
     getent group asagiri >/dev/null && delgroup --system asagiri >/dev/null 2>&1 || true

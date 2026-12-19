@@ -257,6 +257,15 @@ fn choose(asked: Option<bool>, env: Option<&str>, setting: impl FnOnce() -> bool
     }
 }
 
+/// The answer to a build that asks for Forge (`builder=forge` or `asagiri`)
+/// while Forge is off: an error, never a worker started for it (lead
+/// decision for s2b). `on` is the engine's ASAGIRI_NATIVE_BUILD, then the setting.
+const FORGE_OFF: &str = "Forge is off: turn it on with `asagiri builder use forge` (or Settings, Builds), or build with --builder buildkit";
+
+fn refused(asked: Option<bool>, on: impl FnOnce() -> bool) -> Option<&'static str> {
+    (asked == Some(true) && !on()).then_some(FORGE_OFF)
+}
+
 fn asked(body: &[u8]) -> Option<bool> {
     let v: Value = serde_json::from_slice(body).ok()?;
     match v["builder"].as_str()? {
@@ -320,6 +329,9 @@ fn build_on_thread(body: &[u8], engine: &Arc<Engine>, w: &mut UnixStream) -> io:
 fn build_on_thread_in(body: &[u8], state: &Path, engine: &Arc<Engine>, w: &mut UnixStream) -> io::Result<Next> {
     let _awake = engine.hold_awake();
     let client_asked = asked(body);
+    if let Some(m) = refused(client_asked, || enabled(None)) {
+        return api::reply(w, Err(Error::BadRequest(m.into())), 200);
+    }
     if !enabled(client_asked) {
         return api::reply(w, Ok(json!({"native": "off"})), 200);
     }
@@ -1870,9 +1882,12 @@ mod tests {
         .unwrap();
 
         let prev_bin = std::env::var_os("ASAGIRI_FORGE_BIN");
+        let prev_native = std::env::var_os("ASAGIRI_NATIVE_BUILD");
         // SAFETY: serialized under TEST_ENV_LOCK without touching HOME.
+        // Forge is turned on: a builder=forge build is refused while it is off.
         unsafe {
             std::env::set_var("ASAGIRI_FORGE_BIN", &forge_bin);
+            std::env::set_var("ASAGIRI_NATIVE_BUILD", "1");
         }
 
         let engine = super::super::engine::boot_without_vm(&engine_root);
@@ -2048,7 +2063,66 @@ mod tests {
                 Some(v) => std::env::set_var("ASAGIRI_FORGE_BIN", v),
                 None => std::env::remove_var("ASAGIRI_FORGE_BIN"),
             }
+            match prev_native {
+                Some(v) => std::env::set_var("ASAGIRI_NATIVE_BUILD", v),
+                None => std::env::remove_var("ASAGIRI_NATIVE_BUILD"),
+            }
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_forge_build_is_refused_while_forge_is_off() {
+        let unused = || panic!("not read when the build does not ask for Forge");
+        assert_eq!(refused(Some(true), || false), Some(FORGE_OFF));
+        assert_eq!(refused(Some(true), || true), None);
+        assert_eq!(refused(Some(false), unused), None);
+        assert_eq!(refused(None, unused), None);
+
+        use std::io::Read as _;
+        let _env_guard = crate::forge_mgr::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = std::env::temp_dir().join(format!("asagiri-forge-off-{}", super::super::engine::random_hex(6)));
+        let (state, ctx) = (base.join("state"), base.join("ctx"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&ctx).unwrap();
+        std::fs::write(ctx.join("Dockerfile"), b"FROM scratch\n").unwrap();
+        let marker = base.join("worker-started");
+        let fake = base.join("asagiri-forge");
+        std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let prev_bin = std::env::var_os("ASAGIRI_FORGE_BIN");
+        let prev_native = std::env::var_os("ASAGIRI_NATIVE_BUILD");
+        // SAFETY: serialized under TEST_ENV_LOCK. ASAGIRI_NATIVE_BUILD=0 is
+        // the engine's own "off", so the setting file is not read.
+        unsafe {
+            std::env::set_var("ASAGIRI_FORGE_BIN", &fake);
+            std::env::set_var("ASAGIRI_NATIVE_BUILD", "0");
+        }
+        let engine = super::super::engine::boot_without_vm(&base.join("engine"));
+        for builder in ["forge", "asagiri"] {
+            let body = serde_json::to_vec(&json!({"context": ctx, "builder": builder, "tags": ["off:1"]})).unwrap();
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            build_on_thread_in(&body, &state, &engine, &mut server).unwrap();
+            drop(server);
+            let mut raw = String::new();
+            client.read_to_string(&mut raw).unwrap();
+            assert!(raw.starts_with("HTTP/1.1 400 "), "{builder}: {raw}");
+            assert!(raw.contains("Forge is off"), "{builder}: {raw}");
+        }
+        assert!(!marker.exists(), "no asagiri-forge was started");
+        assert!(!forge_mgr::worker_running(&state));
+        assert!(std::fs::read_dir(&state).unwrap().next().is_none(), "nothing was made for a worker");
+        unsafe {
+            match prev_bin {
+                Some(v) => std::env::set_var("ASAGIRI_FORGE_BIN", v),
+                None => std::env::remove_var("ASAGIRI_FORGE_BIN"),
+            }
+            match prev_native {
+                Some(v) => std::env::set_var("ASAGIRI_NATIVE_BUILD", v),
+                None => std::env::remove_var("ASAGIRI_NATIVE_BUILD"),
+            }
+        }
+        drop(engine);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2057,15 +2131,18 @@ mod tests {
         let _env_guard = crate::forge_mgr::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_bin = std::env::var_os("ASAGIRI_FORGE_BIN");
         let prev_no = std::env::var_os("ASAGIRI_FORGE_NO_AUTO_INSTALL");
+        let prev_native = std::env::var_os("ASAGIRI_NATIVE_BUILD");
         let base = std::env::temp_dir().join(format!(
             "asagiri-no-autoinstall-{}",
             super::super::engine::random_hex(6)
         ));
         std::fs::create_dir_all(&base).unwrap();
-        // SAFETY: serialized under TEST_ENV_LOCK.
+        // SAFETY: serialized under TEST_ENV_LOCK. Forge is turned on: while
+        // it is off nothing looks for asagiri-forge at all.
         unsafe {
             std::env::set_var("ASAGIRI_FORGE_BIN", base.join("missing-asagiri-forge"));
             std::env::set_var("ASAGIRI_FORGE_NO_AUTO_INSTALL", "1");
+            std::env::set_var("ASAGIRI_NATIVE_BUILD", "1");
         }
         let Err(Ok(v)) = connect_or_auto_install(&base, Some(true)) else {
             panic!("expected fallback JSON when asagiri-forge is missing and auto-install disabled");
@@ -2082,6 +2159,10 @@ mod tests {
             match prev_no {
                 Some(v) => std::env::set_var("ASAGIRI_FORGE_NO_AUTO_INSTALL", v),
                 None => std::env::remove_var("ASAGIRI_FORGE_NO_AUTO_INSTALL"),
+            }
+            match prev_native {
+                Some(v) => std::env::set_var("ASAGIRI_NATIVE_BUILD", v),
+                None => std::env::remove_var("ASAGIRI_NATIVE_BUILD"),
             }
         }
         let _ = std::fs::remove_dir_all(&base);
@@ -2490,7 +2571,13 @@ mod tests {
             .iter()
             .filter(|b| b["status"] != "Running" && b["name"].as_str().is_some_and(|n| n.starts_with("hist-")))
             .count();
-        assert_eq!(completed_hist, MAX_HISTORY);
+        // The tracker is the process's: a fallback record another test's failed
+        // save keeps, or a build being saved, is listed too, and being newer
+        // than these takes one of the MAX_HISTORY places.
+        let finished = listed.iter().filter(|b| b["status"] != "Running").count();
+        assert_eq!(finished, MAX_HISTORY);
+        let foreign = finished - completed_hist;
+        assert!(foreign < MAX_HISTORY / 2, "{foreign} finished builds from other tests");
 
         running.discard();
         let _ = std::fs::remove_dir_all(&base);

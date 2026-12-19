@@ -1918,6 +1918,15 @@ pub fn remove(paths: &Paths, id: &str) -> io::Result<()> {
     unmount_root(&base.join("rootfs"))?;
     // A build step's own mounts (overlays of layers, a secret's tmpfs).
     super::stepmounts::unmount_all(&base);
+    // A container's files are a directory. Anything else at its path is
+    // refused, as remove_dir_all did, and kept for a retry: rmtree alone
+    // would unlink a regular file.
+    if let Ok(meta) = fs::symlink_metadata(&base)
+        && !meta.is_dir()
+        && !meta.file_type().is_symlink()
+    {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
     match super::rmtree::remove_tree(&base) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -3506,6 +3515,7 @@ fn normalize_rel_target(target: &Path) -> PathBuf {
 
 /// Pure path check for whether `(src, target)` is a self-bind of
 /// `/sys/fs/cgroup` onto `/sys/fs/cgroup`.
+#[cfg(test)]
 fn is_cgroup_self_bind_paths(src: &Path, target: &Path) -> bool {
     canonical_path(src) == Path::new("/sys/fs/cgroup") && normalize_rel_target(target) == Path::new("sys/fs/cgroup")
 }

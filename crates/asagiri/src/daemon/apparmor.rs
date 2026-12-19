@@ -392,7 +392,8 @@ mod tests {
         assert!(matches!(start(&r, &dir, "profile asagiri-default { }", None, listed), Host::Failed(_)));
         assert!(matches!(start(&r, &dir, PROFILE_TEXT, None, none), Host::Failed(_)));
         // A parser that refuses for want of permission, or for anything else.
-        let tools = std::env::temp_dir().join(format!("asagiri-apparmor-tools-{}", std::process::id()));
+        // Beside the test binary: /tmp is mounted noexec in CI and the QEMU run.
+        let tools = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-apparmor-tools-{}", std::process::id()));
         std::fs::create_dir_all(&tools).unwrap();
         let tool = |name: &str, body: &str| {
             use std::os::unix::fs::PermissionsExt;
@@ -411,6 +412,7 @@ mod tests {
         let Host::Failed(why) = start(&r, &dir, "x", Some(broken), none) else { panic!() };
         assert!(why.contains("syntax error"), "{why}");
         assert!(!dir.join("apparmor-asagiri-default").exists(), "a failed load leaves no stamp");
+        let _ = std::fs::remove_dir_all(&tools);
     }
 
     #[test]

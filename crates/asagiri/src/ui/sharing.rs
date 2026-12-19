@@ -239,9 +239,7 @@ pub fn set_auth(id: u64, auth: Option<String>) {
     };
     let protected = parsed.is_some();
     let action = with_links(|m| {
-        let Some(l) = m.get_mut(&id) else {
-            return None;
-        };
+        let l = m.get_mut(&id)?;
         l.protected = protected;
         match l.auth.clone() {
             Some(handle) => Some(Some((handle, parsed))),
@@ -851,6 +849,19 @@ mod tests {
         assert_eq!(v["unsupported"], true);
         let v = tunnels_event(Err(std::io::Error::other("offline")));
         assert_eq!(v["error"], "offline");
+    }
+
+    /// Lead s3a item c: "Share with a name" sends `action: "reserve"` with the
+    /// name alone or, with a password, as {name, auth}; both reach the link.
+    #[test]
+    fn a_reserve_takes_the_name_alone_or_with_its_password() {
+        let page = |value: Value| serde_json::from_value::<super::super::PageCmd>(json!({"cmd": "share", "name": "3000", "value": value, "action": "reserve"})).unwrap();
+        let plain = page(json!("demo"));
+        assert_eq!((plain.cmd.as_str(), plain.name.as_str(), plain.action.as_str()), ("share", "3000", "reserve"));
+        assert_eq!(parse_open_value(&plain.value), ("demo".into(), None));
+        let locked = page(json!({"name": "demo", "auth": "s3cr3t"}));
+        assert_eq!(locked.action, "reserve");
+        assert_eq!(parse_open_value(&locked.value), ("demo".into(), Some("s3cr3t".into())));
     }
 
     #[test]

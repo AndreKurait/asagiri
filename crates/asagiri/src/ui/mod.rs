@@ -3751,7 +3751,7 @@ fn handle_with(
                         emit(serde_json::json!({"type": "scanprogress", "name": name, "phase": phase, "pct": pct}).to_string());
                     }
                 };
-                let r = crate::scan_cli::run_scan(&name, &mut on_progress);
+                let r = crate::scan::scan(&name, &mut on_progress);
                 emit(match r {
                     Ok(res) => serde_json::json!({"type": "scanresult", "name": name, "result": res}),
                     Err(e) => serde_json::json!({"type": "scanresult", "name": name, "error": e.to_string()}),

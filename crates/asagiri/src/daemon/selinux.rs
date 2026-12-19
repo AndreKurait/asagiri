@@ -412,16 +412,16 @@ impl McsPool {
                 continue;
             }
             let pair = (a.min(b), a.max(b));
-            if !self.in_use.contains_key(&pair) {
-                self.in_use.insert(pair, 1);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.in_use.entry(pair) {
+                slot.insert(1);
                 return Ok(format!("s0:c{},c{}", pair.0, pair.1));
             }
         }
         for c1 in 0..MCS_CATEGORIES {
             for c2 in (c1 + 1)..MCS_CATEGORIES {
                 let pair = (c1, c2);
-                if !self.in_use.contains_key(&pair) {
-                    self.in_use.insert(pair, 1);
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.in_use.entry(pair) {
+                    slot.insert(1);
                     return Ok(format!("s0:c{},c{}", pair.0, pair.1));
                 }
             }

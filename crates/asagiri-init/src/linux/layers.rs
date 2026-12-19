@@ -4020,7 +4020,10 @@ mod tests {
         cursor.read_to_end(&mut after_frame).unwrap();
         assert_eq!(after_frame, sentinel, "receive must drain remaining layer bytes on unpack failure");
         assert!(!present(&layers_dir, &digest));
-        let leftover: Vec<_> = fs::read_dir(&layers_dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        // Asagiri's receive keeps a per-digest `.lock-*` file, which retain()
+        // deletes with the staging names; everything else must be gone.
+        let leftover: Vec<_> = fs::read_dir(&layers_dir).unwrap().map(|e| e.unwrap().file_name())
+            .filter(|n| !n.to_string_lossy().starts_with(".lock-")).collect();
         assert!(leftover.is_empty(), "failed unpack must clean up .tmp-* staging, left: {leftover:?}");
         // Another test thread calling `fork()` without `execve` while `unpack`
         // held a chunk file open briefly retains a duplicate descriptor to the

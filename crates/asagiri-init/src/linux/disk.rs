@@ -226,6 +226,41 @@ pub fn grow() -> io::Result<()> {
     grow_device(Path::new("/dev/vda"), Path::new(super::DATA))
 }
 
+/// [`grow`] at boot. A disk only an offline resize2fs can grow keeps its
+/// size: the boot goes on with a warning. Every other failure stops it.
+pub fn grow_at_boot() -> io::Result<()> {
+    boot_outcome(grow())
+}
+
+fn boot_outcome(grown: io::Result<()>) -> io::Result<()> {
+    match grown {
+        Err(e) if needs_offline_resize(&e) => {
+            eprintln!("asagiri-init: warning: the data disk keeps its size: {e}");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// The data disk's ext4 uses sparse_super2, which the kernel cannot grow
+/// while it is mounted.
+#[derive(Debug)]
+struct NeedsOfflineResize;
+
+impl std::fmt::Display for NeedsOfflineResize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ext4 data disk uses sparse_super2 and requires offline resize2fs before mount")
+    }
+}
+
+impl std::error::Error for NeedsOfflineResize {}
+
+/// Only the error [`grow_device`] makes for that case, not any other
+/// "unsupported" (an EOPNOTSUPP from the resize ioctl stays fatal).
+fn needs_offline_resize(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<NeedsOfflineResize>())
+}
+
 pub(crate) fn grow_device(device: &Path, mountpoint: &Path) -> io::Result<()> {
     // The data disk has already mounted as ext4. Read its total block
     // count, including metadata (statfs excludes metadata from f_blocks).
@@ -255,10 +290,7 @@ pub(crate) fn grow_device(device: &Path, mountpoint: &Path) -> io::Result<()> {
         return Ok(());
     }
     if sb.has_sparse_super2() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "ext4 data disk uses sparse_super2 and requires offline resize2fs before mount",
-        ));
+        return Err(io::Error::new(io::ErrorKind::Unsupported, NeedsOfflineResize));
     }
     // SAFETY: fs is the mounted ext4 directory and blocks is a valid u64.
     super::sys::check(
@@ -271,6 +303,26 @@ pub(crate) fn grow_device(device: &Path, mountpoint: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lead answer 4: only "grow it offline" lets the boot go on; every
+    /// other grow failure, an "unsupported" from the kernel too, stops it.
+    #[test]
+    fn only_a_disk_that_needs_offline_resize_boots_at_its_size() {
+        let offline = io::Error::new(io::ErrorKind::Unsupported, NeedsOfflineResize);
+        assert!(offline.to_string().contains("requires offline resize2fs"), "{offline}");
+        assert!(boot_outcome(Err(offline)).is_ok());
+        assert!(boot_outcome(Ok(())).is_ok());
+        for fatal in [
+            io::Error::from_raw_os_error(libc::EOPNOTSUPP),
+            io::Error::new(io::ErrorKind::Unsupported, "ext4 data disk uses sparse_super2 and requires offline resize2fs before mount"),
+            io::Error::new(io::ErrorKind::InvalidData, "invalid ext4 block count for the data device"),
+            io::Error::from_raw_os_error(libc::EPERM),
+            io::Error::from_raw_os_error(libc::EIO),
+        ] {
+            let kind = fatal.kind();
+            assert_eq!(boot_outcome(Err(fatal)).unwrap_err().kind(), kind);
+        }
+    }
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -365,7 +417,9 @@ mod tests {
 
     #[test]
     fn prepare_before_mount_handles_e2fsck_preen_fallback_and_resize2fs() {
-        let dir = std::env::temp_dir().join(format!("asagiri-disk-mock-{}", std::process::id()));
+        // Beside the test binary: the mock tools run, and /tmp may be noexec
+        // (the Linux CI's --tmpfs /tmp is).
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-disk-mock-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let img = dir.join("grow.img");

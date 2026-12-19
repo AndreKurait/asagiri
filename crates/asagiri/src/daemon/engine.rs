@@ -264,6 +264,7 @@ pub fn vm_shared_nat_config() -> Option<bool> {
 }
 
 /// Explicit `ASAGIRI_SHARED_NAT` override from the environment, if valid.
+#[cfg(target_os = "macos")]
 pub fn shared_nat_env() -> Option<bool> {
     std::env::var("ASAGIRI_SHARED_NAT").ok().and_then(|v| parse_bool_env(&v))
 }
@@ -4258,6 +4259,7 @@ impl Engine {
     }
 
     /// Data disk capacity in GiB the VM has (or will boot with).
+    #[cfg(target_os = "macos")]
     pub fn disk_gb(&self) -> u64 {
         self.disk_gb.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -4286,7 +4288,7 @@ impl Engine {
     #[cfg(target_os = "macos")]
     pub fn mac_bind_sources(&self) -> std::collections::BTreeMap<String, u64> {
         let mut roots = std::collections::BTreeMap::<String, u64>::new();
-        for c in self.lock().containers.values().filter(|c| c.status == Status::Running) {
+        for c in self.lock().containers.values().filter(|c| watches_host_binds(c)) {
             for mount in &c.spec.mounts {
                 if let Some(path) = mount.split('\t').next().and_then(|p| p.strip_prefix("/mnt/mac")).filter(|p| p.starts_with('/')) {
                     roots.entry(path.to_owned()).and_modify(|id| *id = (*id).min(c.bind_start_event)).or_insert(c.bind_start_event);
@@ -4339,9 +4341,12 @@ impl Engine {
             }
             let Some(fw) = &c.forwards else { continue };
             for (b, host_ip, host_port) in &fw.bound {
+                // A port published with no address binds 0.0.0.0 inside WSL,
+                // but on Windows it stays on loopback: report it as asked
+                // ("") so asagiri-win can tell it from an explicit 0.0.0.0.
                 out.push(super::ports::PublishedPort {
                     proto: b.proto.clone(),
-                    host_ip: host_ip.clone(),
+                    host_ip: if b.host_ip.is_empty() { String::new() } else { host_ip.clone() },
                     host_port: *host_port,
                 });
             }
@@ -8294,6 +8299,9 @@ impl Engine {
     /// Pull tee that streams unpacks into the guest when `stream_unpack` is true
     /// and the VM is already awake, while still checking already-unpacked
     /// shared layers (`has_unpacked`) even when the VM is asleep on macOS.
+    /// Asagiri's pull keeps `fetch_with` and `prepare_image` (api.rs), so only
+    /// the upstream test calls this.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pull_tee(&self, stream_unpack: bool) -> Option<GuestUnpack<'_>> {
         if !self.store.native_checks() {
             return None;
@@ -9736,6 +9744,7 @@ impl Engine {
 
     /// [`Engine::volume_ensure`] with the local driver's options, which a
     /// new volume keeps (an existing one keeps its own).
+    #[cfg(test)]
     pub fn volume_ensure_with(&self, name: &str, labels: serde_json::Value, anonymous: bool, options: std::collections::BTreeMap<String, String>) -> Result<super::volumes::Volume, Error> {
         self.volume_ensure_with_distro(name, labels, anonymous, options, None)
     }
@@ -12829,9 +12838,7 @@ mod image_loading_tests {
             let mut writer = source.ingest().unwrap();
             writer.write_all(&[0u8; 1024]).unwrap();
             let (digest, size) = writer.finish().unwrap();
-            layers.push(asagiri_image::Layer {
-                digest, size, media_type: "application/vnd.oci.image.layer.v1.tar".into(),
-            });
+            layers.push(asagiri_image::Layer::new(digest, size, "application/vnd.oci.image.layer.v1.tar".into()));
         }
         let config = serde_json::json!({
             "os": "linux", "architecture": "amd64", "config": {},
@@ -13035,12 +13042,22 @@ mod image_preparation_tests {
 
     #[test]
     fn failed_cancelled_and_panicking_preparations_release_idle() {
+        use std::io::Write;
         let f = Fixture::new();
+        // A whole image (one empty tar layer and a config that lists it):
+        // the merged prepare_image checks the diff_ids before it boots.
+        let put = |bytes: &[u8]| {
+            let mut w = f.engine.store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let (layer, size) = put(&tar::Builder::new(Vec::new()).into_inner().unwrap());
+        let (config, _) = put(&serde_json::to_vec(&serde_json::json!({"rootfs": {"type": "layers", "diff_ids": [layer]}})).unwrap());
         let image: Image = serde_json::from_value(serde_json::json!({
-            "name": "idle:test", "digest": "", "config_digest": "",
-            "layers": [{"digest": format!("sha256:{}", "a".repeat(64)), "size": 1,
+            "name": "idle:test", "digest": "", "config_digest": config,
+            "layers": [{"digest": layer, "size": size,
                 "media_type": "application/vnd.oci.image.layer.v1.tar"}],
-            "size": 1, "platform": "linux/amd64", "pulled_at": 0, "config": {}
+            "size": size, "platform": "linux/amd64", "pulled_at": 0, "config": {}
         })).unwrap();
         assert_eq!(f.engine.prepare_image(&image, &|| false).unwrap_err().to_string(), STOPPED);
         assert!(f.engine.when_idle(true, || true), "a failed boot must release preparation");
@@ -14305,7 +14322,7 @@ mod start_wait_tests {
             let mut st = engine.lock();
             let c = st.containers.get_mut(&id).unwrap();
             c.status = Status::Exited;
-            c.spec.limits = orig_limits;
+            c.spec.limits = orig_limits.clone();
             c.spec.restart = orig_restart.clone();
         }
         engine.save();
@@ -14320,22 +14337,22 @@ mod start_wait_tests {
         let new_restart = RestartPolicy { name: "always".into(), max_retries: 0 };
 
         // `engine` is running without a VM (`stopped == true`), so `vm()?.update(...)` fails.
-        let err = engine.update(&id, new_limits, Some(new_restart.clone())).unwrap_err();
+        let err = engine.update(&id, new_limits.clone(), Some(new_restart.clone())).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "expected Io error from failed guest update, got {err:?}");
-        assert_eq!(engine.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart.clone()));
+        assert_eq!(engine.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (orig_limits.clone(), orig_restart.clone()));
         assert!(events.try_iter().all(|e| e["Action"] != "update"), "failed update must not emit an update event");
 
         // `containers.json` on disk is byte-for-byte untouched and reloads with the original limits.
         assert_eq!(std::fs::read(dir.join("containers.json")).unwrap(), saved_bytes);
         let reloaded = boot_without_vm(&dir);
-        assert_eq!(reloaded.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart));
+        assert_eq!(reloaded.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart));
         drop(reloaded);
 
         // Once stopped, `update` needs no guest call and persists cleanly.
         engine.set_status(&id, Status::Exited);
-        engine.update(&id, new_limits, Some(new_restart.clone())).unwrap();
+        engine.update(&id, new_limits.clone(), Some(new_restart.clone())).unwrap();
         let reloaded = boot_without_vm(&dir);
-        assert_eq!(reloaded.with(&id, |c| (c.spec.limits, c.spec.restart.clone())).unwrap(), (new_limits, new_restart));
+        assert_eq!(reloaded.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (new_limits, new_restart));
         drop(reloaded);
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
@@ -14899,6 +14916,7 @@ mod leave_first_network_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         };
         let child_spec: Spec = serde_json::from_value(serde_json::json!({
@@ -15099,6 +15117,7 @@ mod internal_port_isolation_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         }
     }
@@ -16812,6 +16831,33 @@ mod exit_forwards_tests {
         (engine, id, dir)
     }
 
+    /// `/asagiri/win-ports` must keep a port published with no address apart
+    /// from an explicit 0.0.0.0, so asagiri-win keeps the first on loopback.
+    #[test]
+    fn published_ports_report_no_address_as_asked() {
+        let (engine, id, dir) = engine_running("winports");
+        let bind = |host_ip: &str, port: u16| super::super::ports::Binding {
+            container_port: 80,
+            proto: "tcp".into(),
+            host_ip: host_ip.into(),
+            host_port: port,
+        };
+        let bound = vec![
+            (bind("", 18140), "0.0.0.0".to_owned(), 18140),
+            (bind("0.0.0.0", 18141), "0.0.0.0".to_owned(), 18141),
+            (bind("127.0.0.1", 18142), "127.0.0.1".to_owned(), 18142),
+        ];
+        engine.lock().containers.get_mut(&id).unwrap().forwards =
+            Some(super::super::ports::Forwards::test_dummy(bound, None, || {}));
+        let got: Vec<(String, u16)> = engine.published_ports().into_iter().map(|p| (p.host_ip, p.host_port)).collect();
+        assert_eq!(
+            got,
+            vec![(String::new(), 18140), ("0.0.0.0".to_owned(), 18141), ("127.0.0.1".to_owned(), 18142)]
+        );
+        engine.lock().containers.get_mut(&id).unwrap().forwards = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `Event::Exited` must drop (unpublish + close listeners + join threads)
     /// `c.forwards` outside `self.state` BEFORE setting `c.status = Exited`
     /// and notifying `self.changed`, so a rapid `docker restart` (`wait("not-running")`
@@ -17244,7 +17290,7 @@ mod exit_forwards_tests {
 
         #[cfg(target_os = "macos")]
         {
-            assert_eq!(engine.mac_bind_sources(), vec!["/Users/alice/app".to_owned()]);
+            assert_eq!(engine.mac_bind_sources().into_keys().collect::<Vec<_>>(), vec!["/Users/alice/app".to_owned()]);
             assert!(engine.has_unwatched_mac_binds(), "running asagiri-k8s with /mnt/mac mounts must disable the global bind cache lease");
         }
         assert_eq!(engine.wsl_bind_sources("/mnt/"), vec!["/mnt/c/Users/alice/app".to_owned()]);
@@ -17824,7 +17870,7 @@ mod unpack_answer_tests {
         );
 
         // With VM asleep, `sync_build_layers` returns `Ok(false)` (did not run).
-        assert_eq!(engine.sync_build_layers(&[format!("+{layer_digest}")]).unwrap(), false);
+        assert!(!engine.sync_build_layers(&[format!("+{layer_digest}")]).unwrap());
 
         drop(engine);
         let _ = std::fs::remove_dir_all(&root);
@@ -17977,7 +18023,7 @@ mod disk_dirty_tests {
             name: name.into(),
             digest: format!("sha256:{}", "f".repeat(64)),
             index_digest: None,
-            config_digest: format!("sha256:{}", format!("{cfg:0>64}")),
+            config_digest: format!("sha256:{cfg:0>64}"),
             layers: layers
                 .iter()
                 .map(|d| asagiri_image::Layer::new((*d).into(), 1, "application/vnd.oci.image.layer.v1.tar".into()))
@@ -17986,6 +18032,7 @@ mod disk_dirty_tests {
             platform: "linux/arm64".into(),
             created: String::new(),
             pulled_at: 0,
+            local_tag: false,
             config: Default::default(),
         }
     }

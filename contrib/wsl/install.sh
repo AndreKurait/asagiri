@@ -94,9 +94,6 @@ if [ -x "$here/asagiri-forge" ]; then
 elif [ ! -e "$root/usr/local/bin/asagiri-forge" ] && [ ! -L "$root/usr/local/bin/asagiri-forge" ]; then
   ln -s asagiri "$root/usr/local/bin/asagiri-forge"
 fi
-if [ ! -e "$root/usr/local/bin/kfg" ] && [ ! -L "$root/usr/local/bin/kfg" ]; then
-  ln -s asagiri-forge "$root/usr/local/bin/kfg"
-fi
 
 has_group() {
   if [ -n "$root" ]; then

@@ -421,10 +421,12 @@ const DISK_OVERHEAD_FILE: &str = "vm/disk-overhead";
 
 /// Reclaimable bytes under this threshold (64 MiB) are reported as 0 so
 /// filesystem metadata slack does not prompt pointless trims.
+#[cfg(any(target_os = "macos", test))]
 pub const RECLAIM_THRESHOLD: u64 = 64 << 20;
 
 /// Reclaimable bytes from host-allocated disk size vs in-use bytes inside the
 /// VM, applying [`RECLAIM_THRESHOLD`].
+#[cfg(any(target_os = "macos", test))]
 pub fn reclaimable_bytes(disk_host: Option<u64>, disk_in_use: Option<u64>) -> Option<u64> {
     let diff = disk_host?.saturating_sub(disk_in_use?);
     Some(if diff > RECLAIM_THRESHOLD { diff } else { 0 })
@@ -432,6 +434,7 @@ pub fn reclaimable_bytes(disk_host: Option<u64>, disk_in_use: Option<u64>) -> Op
 
 /// Allocated bytes (`st_blocks * 512`) and logical byte length (`st_size`) of
 /// `<root>/vm/data.img`, if present.
+#[cfg(any(target_os = "macos", test))]
 pub fn data_img_stats(root: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(root.join("vm/data.img")).ok()?;
@@ -439,6 +442,7 @@ pub fn data_img_stats(root: &Path) -> Option<(u64, u64)> {
 }
 
 /// Allocated bytes of `<root>/vm/data.img` (`st_blocks * 512`), if present.
+#[cfg(any(target_os = "macos", test))]
 pub fn data_img_allocated(root: &Path) -> Option<u64> {
     data_img_stats(root).map(|(alloc, _)| alloc)
 }
@@ -626,6 +630,7 @@ fn status_with(root: &Path, missing: bool, disk: DiskInfo) -> Value {
     let active = moving();
     let m = moving_state();
     let near = treecopy::existing_ancestor(root);
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut out = json!({
         "path": root,
         "default": default,
@@ -1052,6 +1057,7 @@ fn restart(running: &[String]) -> io::Error {
     super::nfs::unmount();
     if let Ok(socket) = super::socket_path() {
         let _ = std::fs::remove_file(&socket);
+        #[cfg(target_os = "linux")]
         let _ = std::fs::remove_file(super::caller::container_socket(&socket));
     }
     match std::env::current_exe() {

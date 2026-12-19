@@ -25,8 +25,8 @@ trap {
   "ERROR $why"
   exit 1
 }
-# asagiri-forge.exe and kfg.exe are multicall copies of asagiri.exe. `asagiri setup`
-# (ensure_windows_forge_exe) makes them hard links of it, and Copy-Item onto a
+# asagiri-forge.exe is a multicall copy of asagiri.exe. `asagiri setup`
+# (ensure_windows_forge_exe) makes it a hard link of it, and Copy-Item onto a
 # hard link of its own source fails ("being used by another process" in
 # Windows PowerShell 5.1), which ended step 4 with "installing the Docker tools
 # failed" (#1293). Remove the destination first so the copy is always fresh.
@@ -92,7 +92,7 @@ function Install-BundledTool([string]$relativePath) {
 }
 Install-BundledTool "bin\docker.exe"
 Install-BundledTool "bin\asagiri.exe"
-foreach ($alias in "asagiri-forge.exe", "kfg.exe") {
+foreach ($alias in "asagiri-forge.exe") {
   $aliasPath = Join-Path $bin $alias
   if ((Test-Path -LiteralPath $aliasPath -PathType Leaf) -and
       (Get-FileHash -LiteralPath $aliasPath).Hash -eq (Get-FileHash -LiteralPath (Join-Path $bin "asagiri.exe")).Hash) { continue }

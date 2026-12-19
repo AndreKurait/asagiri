@@ -2022,7 +2022,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let path = dir.join("setup.json");
-        let raw_nul = br#"{"done":true,"linux":"asagiri","distro":"k\u0000i\u0000r\u0000i\u0000\r\u0000\n\u0000"}"#;
+        let raw_nul = br#"{"done":true,"linux":"asagiri","distro":"a\u0000s\u0000a\u0000g\u0000i\u0000r\u0000i\u0000\r\u0000\n\u0000"}"#;
         std::fs::write(&path, raw_nul).unwrap();
         assert_eq!(super::distro_from_setup_json(&path).as_deref(), Some("asagiri"));
         assert_eq!(std::fs::read(&path).unwrap(), raw_nul);

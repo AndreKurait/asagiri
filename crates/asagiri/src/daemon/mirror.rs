@@ -421,7 +421,7 @@ fn serve_until(listener: TcpListener, stop: &AtomicBool) {
             continue;
         };
         if ACTIVE_WORKERS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MIRROR_WORKERS).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MIRROR_WORKERS).then_some(n + 1))
             .is_err()
         {
             continue;
@@ -1185,8 +1185,12 @@ mod tests {
         }
     }
 
+    /// Held by the tests that move the bridge gateway the mirror listens on.
+    static BRIDGE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn upload_endpoint_follows_settled_bridge_gateway_and_serves_current_engine() {
+        let _serial = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let p = init_listener().expect("loopback mirror listener");
         assert_eq!(port(), Some(p));
 
@@ -1230,6 +1234,69 @@ mod tests {
             drop(engine);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// The IPv4 addresses other than 127.0.0.1 that a socket of this
+    /// network namespace listens on at `port` (`/proc/net/tcp`, state 0A).
+    #[cfg(target_os = "linux")]
+    fn non_loopback_listeners(port: u16) -> Vec<[u8; 4]> {
+        let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let mut found: Vec<[u8; 4]> = table.lines().skip(1).filter_map(|line| {
+            let mut cols = line.split_whitespace();
+            let local = cols.nth(1)?;
+            let state = cols.nth(1)?;
+            let (ip, at) = local.split_once(':')?;
+            // The kernel prints the address as a u32 in host byte order.
+            let ip = u32::from_str_radix(ip, 16).ok()?.to_ne_bytes();
+            (state == "0A" && u16::from_str_radix(at, 16).ok()? == port && ip != [127, 0, 0, 1]).then_some(ip)
+        }).collect();
+        found.sort();
+        found
+    }
+
+    /// How many IPv6 sockets of this network namespace listen on `port`.
+    #[cfg(target_os = "linux")]
+    fn ipv6_listeners(port: u16) -> usize {
+        let Ok(table) = std::fs::read_to_string("/proc/net/tcp6") else { return 0 };
+        table.lines().skip(1).filter(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            cols.len() > 3 && cols[3] == "0A" && cols[1].rsplit_once(':').and_then(|(_, at)| u16::from_str_radix(at, 16).ok()) == Some(port)
+        }).count()
+    }
+
+    /// Lead s3a item b: once the bridge moves to another subnet, the mirror
+    /// listens on that gateway alone; the old one is closed, and loopback
+    /// aside nothing else listens on the mirror's port.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_mirror_listens_only_on_the_current_bridge_gateway() {
+        let _serial = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let p = init_listener().expect("loopback mirror listener");
+        let dir = std::env::temp_dir().join(format!("asagiri-mirror-one-gateway-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(asagiri_image::Store::open(&dir).unwrap()).unwrap();
+        start(&engine);
+        let initial = bridge_gateway(&engine.lock_net()).expect("initial bridge gateway");
+        let other = if initial == [172, 29, 0, 1] { [172, 30, 0, 1] } else { [172, 29, 0, 1] };
+        for gateway in [initial, other, initial] {
+            if let Some(net) = engine.lock_net().find_mut("bridge") {
+                net.gateway = gateway;
+            }
+            let at = upload_endpoint(&engine, false).expect("bridge endpoint");
+            assert_eq!(at, format!("{}:{p}", super::super::network::ip_str(gateway)));
+            // The old listener's thread closes its socket after shutdown wakes it.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut seen = non_loopback_listeners(p);
+            while seen != [gateway] && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+                seen = non_loopback_listeners(p);
+            }
+            assert_eq!(seen, vec![gateway], "listeners on port {p} with the bridge gateway at {gateway:?}");
+            assert_eq!(ipv6_listeners(p), 0, "no IPv6 listener on the mirror's port {p}");
+            assert_eq!(BRIDGE_LISTENERS.lock().unwrap().iter().map(|b| b.gateway).collect::<Vec<_>>(), vec![gateway]);
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

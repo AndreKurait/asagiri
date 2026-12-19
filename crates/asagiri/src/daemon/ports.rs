@@ -427,6 +427,7 @@ impl KnownHostIps {
     /// A live list as `asagiri-win` sent it (online or offline). Loopback is
     /// always included, and `from_windows` stays true even when the PC is
     /// offline and reports only loopback addresses.
+    #[cfg(test)]
     fn reported_by_windows(ips: &[String]) -> Self {
         Self::reported_by_windows_at(ips, Instant::now())
     }
@@ -2213,6 +2214,7 @@ mod relay_shutdown_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_live_relay_holds_one_descriptor_for_each_socket() {
+        let _serial = super::tests::CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut relay = Relay::new();
         let client = relay.client.as_mut().unwrap();
         client.write_all(b"x").unwrap();
@@ -2495,6 +2497,7 @@ fn egress(stream: asagiri_vmm::VsockStream) -> io::Result<()> {
 
 /// Whether `name` is a tunnel interface that macOS `InternetSharing` does not
 /// NAT `bridge100` out of (`utun*`, `ipsec*`, `ppp*`, `gpd*`, `feth*`).
+#[cfg(any(target_os = "macos", test))]
 pub fn is_tunnel_iface(name: &str) -> bool {
     ["utun", "ipsec", "ppp", "gpd", "feth"]
         .iter()
@@ -2548,6 +2551,7 @@ pub fn collapse_cidrs(cidrs: impl IntoIterator<Item = ([u8; 4], u8)>) -> Vec<([u
 /// `ipsec*`, `ppp*`, `gpd*`, `feth*`) carrying a non-loopback, non-link-local
 /// IPv4 address (distinguishing active VPN tunnels from macOS's dormant
 /// IDS/iCloud `utun*` interfaces, which only carry `fe80::` link-local IPv6).
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveTunnel {
     pub name: String,
@@ -2557,10 +2561,12 @@ pub struct ActiveTunnel {
     pub point_to_point: bool,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_routable_tunnel_ipv4(ip: [u8; 4]) -> bool {
     ip[0] != 0 && ip[0] != 127 && !(ip[0] == 169 && ip[1] == 254) && ip[0] < 224
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_tunnel_route_skippable(dst: [u8; 4], prefix: u8) -> bool {
     dst[0] == 127
         || (dst[0] == 169 && dst[1] == 254)
@@ -2592,6 +2598,7 @@ pub fn parse_macos_routes(buf: &[u8], ifname_of: impl Fn(u16) -> Option<String>)
 ///   table contributes `0.0.0.0/0` when it is a `/32` (or `/0`)
 ///   point-to-point tunnel (NECP policy-routed VPN), or its own subnet when
 ///   it has a `1..=31` netmask.
+///
 /// Tunnel prefixes that require host egress relay and narrower unscoped
 /// non-tunnel prefixes (`en0`, `en7`, `bridge0`, etc.) that override broader
 /// split-tunnel routes on macOS (#1085).
@@ -2610,7 +2617,7 @@ pub fn parse_macos_routes_with_tunnels(
     parse_macos_egress_plan(buf, ifname_of, active_tunnels).tunnel_routes
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 pub fn parse_macos_egress_plan(
     buf: &[u8],
     ifname_of: impl Fn(u16) -> Option<String>,
@@ -2794,10 +2801,12 @@ pub fn parse_macos_egress_plan(
 /// Jamf Trust, Twingate) whose tunnels use `RTF_IFSCOPE` routes or sub-1500
 /// MTUs that break `vmnet` PMTUD / TLS 1.3 ClientHello (#350, #932) — enable
 /// host egress relay.
+#[cfg(any(target_os = "macos", test))]
 fn is_pure_packet_tunnel_ext(identifier: &str) -> bool {
     identifier.starts_with("io.tailscale.") || identifier.starts_with("com.wireguard.")
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_network_ext_category(cat: &str) -> bool {
     matches!(
         cat,
@@ -2809,6 +2818,7 @@ fn is_network_ext_category(cat: &str) -> bool {
 /// binary plist) and returns true when an active (`activated_enabled`)
 /// third-party macOS NetworkExtension content filter, transparent proxy or
 /// DNS proxy is enabled (#367, #616).
+#[cfg(any(target_os = "macos", test))]
 pub fn has_active_network_extension(plist: &[u8]) -> bool {
     if plist.starts_with(b"bplist00") {
         has_active_network_extension_bplist(plist)
@@ -2819,6 +2829,7 @@ pub fn has_active_network_extension(plist: &[u8]) -> bool {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn has_active_network_extension_xml(xml: &str) -> bool {
     // Walk top-level <dict> entries inside <key>extensions</key><array>...</array>
     // (or any <dict> if the snippet is not wrapped in <key>extensions</key>).
@@ -2848,6 +2859,7 @@ fn has_active_network_extension_xml(xml: &str) -> bool {
 /// Extracts each extension `<dict>...</dict>` block from `xml`, tracking
 /// nested `<dict>` depth so sub-dictionaries (`bundleVersion`, `container`,
 /// `stagedBundleURL`) stay inside their parent extension block.
+#[cfg(any(target_os = "macos", test))]
 fn xml_extension_dicts(xml: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let base_depth = if xml.trim_start().starts_with("<key>extensions</key>") { 1 } else { 2 };
@@ -2884,6 +2896,7 @@ fn xml_extension_dicts(xml: &str) -> Vec<&str> {
     out
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn xml_extension_dicts_at(xml: &str, target_depth: usize) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0usize;
@@ -2915,6 +2928,7 @@ fn xml_extension_dicts_at(xml: &str, target_depth: usize) -> Vec<&str> {
     out
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn xml_key_string<'a>(dict: &'a str, key: &str) -> Option<&'a str> {
     let pattern = format!("<key>{key}</key>");
     let idx = dict.find(&pattern)?;
@@ -2924,6 +2938,7 @@ fn xml_key_string<'a>(dict: &'a str, key: &str) -> Option<&'a str> {
     Some(rest[..end].trim())
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug)]
 enum BplistObj<'a> {
     Str(&'a str),
@@ -2932,6 +2947,7 @@ enum BplistObj<'a> {
     Other,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn read_be_uint(b: &[u8]) -> Option<usize> {
     if b.is_empty() || b.len() > 8 {
         return None;
@@ -2943,6 +2959,7 @@ fn read_be_uint(b: &[u8]) -> Option<usize> {
     Some(v)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn bplist_len(buf: &[u8], pos: usize, low: u8) -> Option<(usize, usize)> {
     if low != 0x0f {
         return Some((low as usize, pos));
@@ -2957,6 +2974,7 @@ fn bplist_len(buf: &[u8], pos: usize, low: u8) -> Option<(usize, usize)> {
     Some((len, end))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_bplist(buf: &[u8]) -> Option<(usize, Vec<BplistObj<'_>>)> {
     if buf.len() < 40 || !buf.starts_with(b"bplist00") {
         return None;
@@ -3030,6 +3048,7 @@ fn parse_bplist(buf: &[u8]) -> Option<(usize, Vec<BplistObj<'_>>)> {
     Some((top_object, objs))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn has_active_network_extension_bplist(buf: &[u8]) -> bool {
     let Some((top, objs)) = parse_bplist(buf) else { return false };
     let get_dict_field = |pairs: &[(usize, usize)], key: &str| -> Option<usize> {
@@ -4584,6 +4603,7 @@ mod tests {
     fn host_loopback_prefers_ipv4_and_falls_back_to_ipv6() {
         use std::io::{Read, Write};
         use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = v4.local_addr().unwrap().port();
         let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
@@ -4645,6 +4665,7 @@ mod tests {
     #[test]
     fn host_loopback_absent_service_returns_an_error() {
         use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = v4.local_addr().unwrap().port();
         let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
@@ -4733,6 +4754,7 @@ mod tests {
     fn a_published_port_is_not_held_by_a_child_started_while_it_was_published() {
         use std::io::Read;
         use std::os::fd::AsRawFd;
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cloexec = |fd: &std::os::fd::OwnedFd| {
             // SAFETY: F_GETFD on a descriptor we own.
             let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
@@ -4767,6 +4789,7 @@ mod tests {
     /// both loopbacks is reached on 127.0.0.1, as before (#258).
     #[test]
     fn host_docker_internal_reaches_a_server_on_either_loopback() {
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let v6 = std::net::TcpListener::bind("[::1]:0").unwrap();
         let port = v6.local_addr().unwrap().port();
         let dial = |port| super::connect_host_loopback(std::net::Ipv4Addr::LOCALHOST, port);
@@ -6771,6 +6794,12 @@ tcp4       0      0  *.53                   *.*                    LISTEN      1
     /// Binds a loopback TCP listener outside the OS ephemeral port range
     /// (`32768..65535`) so parallel tests allocating `:0` sockets cannot steal
     /// the port in the window between `drop(listener)` and immediate rebind.
+    /// Held by the tests that start a child while sockets are open, and by
+    /// those that close a loopback socket and expect its port gone at once.
+    /// On macOS a socket is not close-on-exec until F_SETFD after `socket()`,
+    /// and a child started in that gap keeps it (and its port) while it lives.
+    pub(super) static CHILD_SPAWN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn bind_non_ephemeral_test_port() -> (std::os::fd::OwnedFd, u16) {
         use std::sync::atomic::{AtomicU16, Ordering};
         static NEXT_PORT: AtomicU16 = AtomicU16::new(24100);
@@ -6809,6 +6838,7 @@ tcp4       0      0  *.53                   *.*                    LISTEN      1
         use std::os::fd::AsRawFd;
 
         let has_cloexec = |fd: std::os::fd::RawFd| unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 };
+        let _serial = CHILD_SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         let tcp4 = super::bind_socket("127.0.0.1:0".parse().unwrap(), false).unwrap();
         assert!(has_cloexec(tcp4.as_raw_fd()), "TCPv4 listener must carry FD_CLOEXEC");

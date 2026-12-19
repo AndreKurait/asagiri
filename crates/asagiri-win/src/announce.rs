@@ -8,9 +8,6 @@
 //! fetched. An image that cannot be had is left out, and the words still show.
 //! The same rules as the Mac and Linux window (`asagiri/src/ui/announce.rs`).
 
-// The fetch is Windows'; the rules are tested everywhere.
-#![cfg_attr(not(windows), allow(dead_code))]
-
 use std::io;
 use std::sync::Mutex;
 

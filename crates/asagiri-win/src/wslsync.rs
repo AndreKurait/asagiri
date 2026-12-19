@@ -27,8 +27,7 @@ pub fn sync_script(from: &Path, root: &str, asagiri_linux: bool) -> String {
          fail() {{ echo \"$1\" >&2; exit 1; }}; \
          put() {{ [ ! -L \"$2\" ] && cmp -s \"$1\" \"$2\" && return 0; cp -f \"$1\" \"$2.new.$$\" && chmod \"$3\" \"$2.new.$$\" && mv -f \"$2.new.$$\" \"$2\" && c=1 || {{ rm -f \"$2.new.$$\"; fail \"could not put $2 into WSL\"; }}; }}; \
          put \"$(wslpath -a {})\" {bin}/asagiri 755; put \"$(wslpath -a {})\" {bin}/asagiri-init 755; \
-         f_forge=\"$(wslpath -a {})\"; if [ -f \"$f_forge\" ]; then put \"$f_forge\" {bin}/asagiri-forge 755; elif [ ! -e {bin}/asagiri-forge ] && [ ! -L {bin}/asagiri-forge ]; then ln -s asagiri {bin}/asagiri-forge && c=1; fi; \
-         if [ ! -e {bin}/kfg ] && [ ! -L {bin}/kfg ]; then ln -s asagiri-forge {bin}/kfg && c=1; fi; ",
+         f_forge=\"$(wslpath -a {})\"; if [ -f \"$f_forge\" ]; then put \"$f_forge\" {bin}/asagiri-forge 755; elif [ ! -e {bin}/asagiri-forge ] && [ ! -L {bin}/asagiri-forge ]; then ln -s asagiri {bin}/asagiri-forge && c=1; fi; ",
         win("asagiri"),
         win("asagiri-init"),
         win("asagiri-forge")
@@ -146,6 +145,7 @@ pub fn valid_distro_name(name: &str) -> bool {
 /// Decodes `wsl.exe` output (UTF-16LE with or without BOM, or UTF-8),
 /// dropping any leading BOM and NUL bytes, through the one decoder in
 /// crate::wsl_text.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn wsl_text(bytes: &[u8]) -> String {
     crate::wsl_text::decode(bytes).trim_start_matches('\u{feff}').replace('\0', "")
 }
@@ -453,9 +453,9 @@ mod tests {
         assert_eq!((mode("usr/local/bin/asagiri"), mode("usr/local/bin/asagiri-start"), mode("etc/wsl.conf")), (0o755, 0o755, 0o644));
         // No temp file left behind, and multicall asagiri-forge symlink created when not bundled.
         let left: Vec<_> = std::fs::read_dir(root.join("usr/local/bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left.len(), 5, "{left:?}");
+        assert_eq!(left.len(), 4, "{left:?}");
         assert_eq!(std::fs::read_link(root.join("usr/local/bin/asagiri-forge")).unwrap(), std::path::Path::new("asagiri"));
-        assert_eq!(std::fs::read_link(root.join("usr/local/bin/kfg")).unwrap(), std::path::Path::new("asagiri-forge"));
+        assert!(std::fs::symlink_metadata(root.join("usr/local/bin/kfg")).is_err(), "no kfg alias");
         // Everything is this version's now: nothing copied.
         let out = run();
         assert!(out.status.success());

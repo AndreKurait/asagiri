@@ -2305,9 +2305,12 @@ mod tests {
 
         // 1. Paused running builder must NOT be unpaused (or receive exec_create) on passive `cache()`.
         let name = container_name();
-        let create_req = Request::internal("POST", "/containers/create", &[("name", &name)], Vec::new());
-        let created = create_for_buildx(&engine, &create_req).unwrap().unwrap();
+        // Made as create_with makes it, less the config write: Asagiri's create
+        // fails when the config cannot be copied in, and this engine has no VM.
+        let create_req = Request::internal("POST", "/containers/create", &[("name", &name)], create_body_from(None).to_string().into_bytes());
+        let created = api::create_service(&create_req, &engine).unwrap();
         let cid = created["Id"].as_str().unwrap().to_owned();
+        assert!(container_is_pinned(&engine, &cid));
         engine.set_running_paused_for_test(&cid, true);
         assert_eq!(engine.exec_count_for_test(), 0);
         let rows = cache(&engine);
