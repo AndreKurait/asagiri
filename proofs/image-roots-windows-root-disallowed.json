@@ -16,7 +16,9 @@
     {"name": "swap-allowed-arguments", "before": "same(&allowed_in_root[j], &disallowed_for_tls[index])", "after": "same(&disallowed_for_tls[index], &allowed_in_root[j])"},
     {"name": "swap-bundled-arguments", "before": "same(&bundled[k], &disallowed_for_tls[index])", "after": "same(&disallowed_for_tls[index], &bundled[k])"},
     {"name": "skip-the-first-enabled-root", "before": "let mut j = 0usize;", "after": "let mut j = 1usize;"},
-    {"name": "push-the-wrong-certificate", "before": "out.push(&disallowed_for_tls[index]);", "after": "out.push(&disallowed_for_tls[0]);"}
+    {"name": "push-the-wrong-certificate", "before": "out.push(&disallowed_for_tls[index]);", "after": "out.push(&disallowed_for_tls[0]);"},
+    {"name": "listed-twice", "before": "out.push(&disallowed_for_tls[index]);", "after": "out.push(&disallowed_for_tls[index]);\n            out.push(&disallowed_for_tls[index]);"},
+    {"name": "nothing-enabled-means-bundled", "before": "let mut in_bundle = false;", "after": "let mut in_bundle = allowed_in_root.len() == 0;"}
   ],
   "retired_tests": []
 }

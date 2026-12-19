@@ -14,7 +14,9 @@
     {"name": "add-only-duplicates", "before": "if !present {", "after": "if present {"},
     {"name": "drop-the-last-base-root", "before": "roots.push(&base[index]);\n        index += 1;", "after": "if index + 1 < base.len() {\n            roots.push(&base[index]);\n        }\n        index += 1;"},
     {"name": "compare-with-one-base-root-less", "before": "let mut j = 0usize;", "after": "let mut j = 1usize;"},
-    {"name": "add-the-wrong-certificate", "before": "roots.push(&certs[n]);", "after": "roots.push(&certs[0]);"}
+    {"name": "add-the-wrong-certificate", "before": "roots.push(&certs[n]);", "after": "roots.push(&certs[0]);"},
+    {"name": "swap-equal-arguments", "before": "present = equal(&base[j], &certs[n]);", "after": "present = equal(&certs[n], &base[j]);"},
+    {"name": "base-root-twice", "before": "roots.push(&base[index]);", "after": "roots.push(&base[index]);\n        roots.push(&base[index]);"}
   ],
   "retired_tests": []
 }

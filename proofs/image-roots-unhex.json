@@ -12,7 +12,9 @@
     {"name": "letter-past-f", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
     {"name": "upper-case-off-by-one", "before": "c - b'A' + 10", "after": "c - b'A' + 9"},
     {"name": "digits-swapped", "before": "high * 16 + digit", "after": "digit * 16 + high"},
-    {"name": "colon-is-a-digit", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"}
+    {"name": "colon-is-a-digit", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
+    {"name": "empty-refused", "before": "!b.len().is_multiple_of(2)", "after": "!b.len().is_multiple_of(2) || b.is_empty()"},
+    {"name": "high-digit-loses-a-bit", "before": "high = digit;", "after": "high = digit & 7;"}
   ],
   "retired_tests": []
 }

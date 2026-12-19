@@ -27,6 +27,16 @@
       "name": "unset-is-bundled",
       "before": "None => Mode::Merged",
       "after": "None => Mode::BundledOnly"
+    },
+    {
+      "name": "empty-is-bundled",
+      "before": "if v == \"webpki\" {",
+      "after": "if v == \"webpki\" || v == \"\" {"
+    },
+    {
+      "name": "any-six-bytes",
+      "before": "if v == \"webpki\" {",
+      "after": "if v.len() == 6 {"
     }
   ],
   "retired_tests": [

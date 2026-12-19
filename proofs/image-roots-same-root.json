@@ -8,7 +8,9 @@
     {"name": "cross-certificate-by-key", "before": "if issuer == d_subject", "after": "if true"},
     {"name": "ignore-the-key", "before": "subject == d_subject && key == d_key", "after": "subject == d_subject"},
     {"name": "ignore-the-subject", "before": "subject == d_subject && key == d_key", "after": "key == d_key"},
-    {"name": "unreadable-never-matches", "before": "_ => c == d", "after": "_ => false"}
+    {"name": "unreadable-never-matches", "before": "_ => c == d", "after": "_ => false"},
+    {"name": "self-issued-by-c-subject", "before": "if issuer == d_subject", "after": "if issuer == subject"},
+    {"name": "unreadable-by-length", "before": "_ => c == d", "after": "_ => c.len() == d.len()"}
   ],
   "retired_tests": []
 }

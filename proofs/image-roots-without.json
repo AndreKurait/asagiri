@@ -13,7 +13,9 @@
     {"name": "skip-every-other-distrusted", "before": "j += 1;", "after": "j += 2;"},
     {"name": "skip-the-first-root", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
     {"name": "swap-match-arguments", "before": "same(&roots[index], &distrusted[j])", "after": "same(&distrusted[j], &roots[index])"},
-    {"name": "keep-the-wrong-root", "before": "kept.push(&roots[index]);", "after": "kept.push(&roots[0]);"}
+    {"name": "keep-the-wrong-root", "before": "kept.push(&roots[index]);", "after": "kept.push(&roots[0]);"},
+    {"name": "inverted-match", "before": "found = same(&roots[index], &distrusted[j]);", "after": "found = !same(&roots[index], &distrusted[j]);"},
+    {"name": "kept-twice", "before": "kept.push(&roots[index]);", "after": "kept.push(&roots[index]);\n            kept.push(&roots[index]);"}
   ],
   "retired_tests": []
 }
