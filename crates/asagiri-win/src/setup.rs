@@ -1547,7 +1547,7 @@ mod tests {
             assert!(super::nothing_listed(&utf16(m)) && super::component_required(&utf16(m)), "{m}");
         }
         // A distro list cut short at an odd byte loses the half unit, not a letter more.
-        assert_eq!(super::wsl_text(&utf16("asagiri\r\nUbuntu")[..23]), "asagiri\r\nUbunt");
+        assert_eq!(super::wsl_text(&utf16("asagiri\r\nUbuntu")[..29]), "asagiri\r\nUbunt");
         // UTF-16 with no ASCII and no BOM is byte for byte valid UTF-8: only
         // the mark tells it apart.
         assert_eq!(super::wsl_text(&[&[0xFF, 0xFE][..], &utf16("ぁぃぅ")].concat()), "ぁぃぅ");
@@ -1674,6 +1674,11 @@ mod tests {
             // `return N` is Install-WslPrerequisites' code, which -Wsl exits
             // with (`exit $result`).
             for pair in words.windows(2).filter(|w| w[0] == "exit" || w[0] == "return") {
+                // A script block's `return @(..)` hands back a list (diskpart's
+                // code and output), never the script's exit code.
+                if pair[0] == "return" && pair[1].starts_with("@(") {
+                    continue;
+                }
                 match pair[1].parse::<i32>() {
                     Ok(n) => codes.push(n),
                     Err(_) => assert!(pair[0] == "exit" && pair[1] == "$result", "asagiri-admin.ps1 {}s with {:?}: {line}", pair[0], pair[1]),
@@ -1921,7 +1926,7 @@ mod tests {
 
     #[test]
     fn clean_distro_name_strips_utf16_nuls_and_heals_setup_json() {
-        assert_eq!(super::clean_distro_name("k\0i\0r\0i\0"), Some("asagiri".to_owned()));
+        assert_eq!(super::clean_distro_name("a\0s\0a\0g\0i\0r\0i\0"), Some("asagiri".to_owned()));
         assert_eq!(super::clean_distro_name("\u{feff}U\0b\0u\0n\0t\0u\0-24.04\r\0\n\0"), Some("Ubuntu-24.04".to_owned()));
         assert_eq!(super::clean_distro_name("  Ubuntu  "), Some("Ubuntu".to_owned()));
         assert_eq!(super::clean_distro_name("\0\0  \r\n\0"), None);
