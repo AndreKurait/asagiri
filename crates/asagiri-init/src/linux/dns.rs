@@ -32,6 +32,10 @@ use std::time::{Duration, Instant};
 
 use super::sys;
 
+mod framed_reply;
+
+use framed_reply::framed_reply;
+
 const TTL: u32 = 600;
 /// Names every container's /etc/hosts has for the host. They're answered here
 /// too, as Docker Desktop's DNS does, for what reads DNS rather than
@@ -1520,12 +1524,6 @@ fn ask_tcp(dest: [u8; 4], msg: &[u8]) -> Option<(OwnedFd, Vec<u8>)> {
         }
     }
     Some((sock, frame))
-}
-
-/// The reply in `u16 len | reply`, once all of it is there.
-fn framed_reply(got: &[u8]) -> Option<&[u8]> {
-    let len = u16::from_be_bytes([*got.first()?, *got.get(1)?]) as usize;
-    got.get(2..2 + len)
 }
 
 /// The embedded DNS's sockets (UDP and TCP) in a container's network
@@ -3163,16 +3161,6 @@ mod tests {
         assert!(until > Instant::now());
         assert!(dns.relay_stream(b"query").is_none());
         assert_eq!(dns.relay_down_until, Some(until), "not tried again while backing off");
-    }
-
-    #[test]
-    fn a_relayed_reply_is_whole_only_once_its_length_is_there() {
-        use super::framed_reply;
-        assert_eq!(framed_reply(&[]), None);
-        assert_eq!(framed_reply(&[0]), None);
-        assert_eq!(framed_reply(&[0, 3, 1, 2]), None);
-        assert_eq!(framed_reply(&[0, 3, 1, 2, 3]), Some(&[1u8, 2, 3][..]));
-        assert_eq!(framed_reply(&[0, 0]), Some(&[][..]));
     }
 
     #[test]
