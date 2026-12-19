@@ -33,7 +33,7 @@ pub(super) fn web_link_bytes(url: &[u8]) -> bool {
     }
     let mut index = 0usize;
     while index < url.len() {
-        if url[index] < 0x21 || url[index] > 0x7e {
+        if !matches!(url[index], 0x21..=0x7e) {
             return false;
         }
         index += 1;

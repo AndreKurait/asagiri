@@ -34,13 +34,13 @@
     },
     {
       "name": "allow-space",
-      "before": "url[index] < 0x21",
-      "after": "url[index] < 0x20"
+      "before": "0x21..=0x7e",
+      "after": "0x20..=0x7e"
     },
     {
       "name": "allow-delete",
-      "before": "url[index] > 0x7e",
-      "after": "url[index] > 0x7f"
+      "before": "0x21..=0x7e)",
+      "after": "0x21..=0x7f)"
     },
     {
       "name": "any-https-scheme",
@@ -51,6 +51,16 @@
       "name": "skip-a-byte",
       "before": "        index += 1;",
       "after": "        index += 2;"
+    },
+    {
+      "name": "review-http-address-offset",
+      "before": "    {\n        7\n",
+      "after": "    {\n        8\n"
+    },
+    {
+      "name": "review-bad-byte-breaks-instead",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            break;\n        }\n        index += 1;"
     }
   ],
   "retired_tests": [
