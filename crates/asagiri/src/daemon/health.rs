@@ -9,12 +9,18 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod effective_settings;
+mod next_wait_ns;
+
+use effective_settings::effective_settings;
+use next_wait_ns::next_wait_ns;
+
 /// Docker's defaults for a field left at 0.
-pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-pub const DEFAULT_START_PERIOD: Duration = Duration::ZERO;
-pub const DEFAULT_START_INTERVAL: Duration = Duration::from_secs(5);
-pub const DEFAULT_RETRIES: u32 = 3;
+pub const DEFAULT_INTERVAL: Duration = Duration::from_nanos(effective_settings::DEFAULT_INTERVAL_NS);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_nanos(effective_settings::DEFAULT_TIMEOUT_NS);
+pub const DEFAULT_START_PERIOD: Duration = Duration::from_nanos(effective_settings::DEFAULT_START_PERIOD_NS);
+pub const DEFAULT_START_INTERVAL: Duration = Duration::from_nanos(effective_settings::DEFAULT_START_INTERVAL_NS);
+pub const DEFAULT_RETRIES: u32 = effective_settings::DEFAULT_RETRIES;
 /// Results kept in `State.Health.Log`.
 pub const LOG_ENTRIES: usize = 5;
 /// Output kept per result; more is cut and marked with `...`.
@@ -99,29 +105,31 @@ impl Healthcheck {
         }
     }
 
+    /// Interval, timeout, start period and start interval in nanoseconds,
+    /// and retries, each with Docker's default for a field left at 0.
+    fn settings(&self) -> (u64, u64, u64, u64, u32) {
+        effective_settings(self.interval, self.timeout, self.start_period, self.start_interval, self.retries)
+    }
+
     pub fn interval(&self) -> Duration {
-        or_default(self.interval, DEFAULT_INTERVAL)
+        Duration::from_nanos(self.settings().0)
     }
 
     pub fn timeout(&self) -> Duration {
-        or_default(self.timeout, DEFAULT_TIMEOUT)
+        Duration::from_nanos(self.settings().1)
     }
 
     pub fn start_period(&self) -> Duration {
-        or_default(self.start_period, DEFAULT_START_PERIOD)
+        Duration::from_nanos(self.settings().2)
     }
 
     pub fn start_interval(&self) -> Duration {
-        or_default(self.start_interval, DEFAULT_START_INTERVAL)
+        Duration::from_nanos(self.settings().3)
     }
 
     pub fn retries(&self) -> u32 {
-        if self.retries <= 0 { DEFAULT_RETRIES } else { self.retries.min(i64::from(u32::MAX)) as u32 }
+        self.settings().4
     }
-}
-
-fn or_default(ns: i64, default: Duration) -> Duration {
-    if ns <= 0 { default } else { Duration::from_nanos(ns as u64) }
 }
 
 /// Docker's merge of the container's healthcheck over the image's: no
@@ -197,12 +205,8 @@ impl Health {
     /// (floored at 1 ms so clock skew never spins), and the interval
     /// otherwise.
     pub fn next_wait(&self, since_start: Duration, check: &Healthcheck) -> Duration {
-        const MIN_REMAINING: Duration = Duration::from_millis(1);
-        if let Some(remaining) = check.start_period().checked_sub(since_start).filter(|r| !r.is_zero() && self.status == STARTING) {
-            check.start_interval().min(remaining.max(MIN_REMAINING))
-        } else {
-            check.interval()
-        }
+        let (interval, _, start_period, start_interval, _) = check.settings();
+        Duration::from_nanos(next_wait_ns(self.status == STARTING, since_start.as_nanos(), start_period, start_interval, interval))
     }
 
     /// What `docker ps` puts in brackets after "Up …".
