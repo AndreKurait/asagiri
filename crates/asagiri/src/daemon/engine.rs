@@ -6972,6 +6972,9 @@ impl Engine {
     /// Pull tee that streams unpacks into the guest when `stream_unpack` is true
     /// and the VM is already awake, while still checking already-unpacked
     /// shared layers (`has_unpacked`) even when the VM is asleep on macOS.
+    /// Asagiri's pull keeps `fetch_with` and `prepare_image` (api.rs), so only
+    /// the upstream test calls this.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pull_tee(&self, stream_unpack: bool) -> Option<GuestUnpack<'_>> {
         if !self.store.native_checks() {
             return None;

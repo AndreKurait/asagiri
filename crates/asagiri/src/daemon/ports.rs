@@ -344,6 +344,7 @@ impl KnownHostIps {
     /// A live list as `asagiri-win` sent it (online or offline). Loopback is
     /// always included, and `from_windows` stays true even when the PC is
     /// offline and reports only loopback addresses.
+    #[cfg(test)]
     fn reported_by_windows(ips: &[String]) -> Self {
         Self::reported_by_windows_at(ips, Instant::now())
     }
@@ -2490,7 +2491,7 @@ pub fn parse_macos_routes_with_tunnels(
     parse_macos_egress_plan(buf, ifname_of, active_tunnels).tunnel_routes
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 pub fn parse_macos_egress_plan(
     buf: &[u8],
     ifname_of: impl Fn(u16) -> Option<String>,
