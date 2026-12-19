@@ -1,0 +1,23 @@
+{
+  "summary": "Advancing a container lifecycle generation always changes it, wrapping from u64::MAX to zero without overflow.",
+  "source": "crates/asagiri/src/daemon/lifecycle_advance.rs",
+  "signature": "pub(super) fn advance(current: u64) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "retain-token",
+      "before": "current + 1",
+      "after": "current"
+    },
+    {
+      "name": "skip-wrap",
+      "before": "current == u64::MAX",
+      "after": "false"
+    }
+  ],
+  "retired_tests": []
+}

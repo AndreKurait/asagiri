@@ -1,0 +1,22 @@
+{
+  "summary": "A captured lifecycle generation is current exactly when it equals the current generation.",
+  "source": "crates/asagiri/src/daemon/lifecycle_generation.rs",
+  "signature": "pub(super) fn is_current(current: u64, captured: u64) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied"
+  ],
+  "mutants": [
+    {
+      "name": "accept-stale",
+      "before": "current == captured",
+      "after": "current >= captured"
+    },
+    {
+      "name": "reject-current",
+      "before": "current == captured",
+      "after": "current != captured"
+    }
+  ],
+  "retired_tests": []
+}

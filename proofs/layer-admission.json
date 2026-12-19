@@ -1,0 +1,43 @@
+{
+  "summary": "A layer-transfer permit is claimed only within capacity for an available, uncancelled digest and released only from a nonzero count.",
+  "source": "crates/asagiri/src/daemon/layer_admission.rs",
+  "signature": "pub(super) fn transition(active: usize, limit: usize, acquiring: bool, busy: bool, cancelled: bool) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "ignore-cancellation",
+      "before": "cancelled || busy",
+      "after": "false || busy"
+    },
+    {
+      "name": "ignore-digest-owner",
+      "before": "cancelled || busy",
+      "after": "cancelled || false"
+    },
+    {
+      "name": "exceed-capacity",
+      "before": "active == limit",
+      "after": "false"
+    },
+    {
+      "name": "uncounted-permit",
+      "before": "Some(active + 1)",
+      "after": "Some(active)"
+    },
+    {
+      "name": "release-empty",
+      "before": "active == 0",
+      "after": "false"
+    },
+    {
+      "name": "accept-invalid-count",
+      "before": "active > limit",
+      "after": "false"
+    }
+  ],
+  "retired_tests": []
+}
