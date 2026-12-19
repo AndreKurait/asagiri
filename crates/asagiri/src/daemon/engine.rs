@@ -3060,9 +3060,12 @@ impl Engine {
             }
             let Some(fw) = &c.forwards else { continue };
             for (b, host_ip, host_port) in &fw.bound {
+                // A port published with no address binds 0.0.0.0 inside WSL,
+                // but on Windows it stays on loopback: report it as asked
+                // ("") so asagiri-win can tell it from an explicit 0.0.0.0.
                 out.push(super::ports::PublishedPort {
                     proto: b.proto.clone(),
-                    host_ip: host_ip.clone(),
+                    host_ip: if b.host_ip.is_empty() { String::new() } else { host_ip.clone() },
                     host_port: *host_port,
                 });
             }
@@ -11723,6 +11726,33 @@ mod exit_forwards_tests {
         let id = engine.create(Some(name.into()), spec, &image).unwrap();
         engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
         (engine, id, dir)
+    }
+
+    /// `/asagiri/win-ports` must keep a port published with no address apart
+    /// from an explicit 0.0.0.0, so asagiri-win keeps the first on loopback.
+    #[test]
+    fn published_ports_report_no_address_as_asked() {
+        let (engine, id, dir) = engine_running("winports");
+        let bind = |host_ip: &str, port: u16| super::super::ports::Binding {
+            container_port: 80,
+            proto: "tcp".into(),
+            host_ip: host_ip.into(),
+            host_port: port,
+        };
+        let bound = vec![
+            (bind("", 18140), "0.0.0.0".to_owned(), 18140),
+            (bind("0.0.0.0", 18141), "0.0.0.0".to_owned(), 18141),
+            (bind("127.0.0.1", 18142), "127.0.0.1".to_owned(), 18142),
+        ];
+        engine.lock().containers.get_mut(&id).unwrap().forwards =
+            Some(super::super::ports::Forwards::test_dummy(bound, None, || {}));
+        let got: Vec<(String, u16)> = engine.published_ports().into_iter().map(|p| (p.host_ip, p.host_port)).collect();
+        assert_eq!(
+            got,
+            vec![(String::new(), 18140), ("0.0.0.0".to_owned(), 18141), ("127.0.0.1".to_owned(), 18142)]
+        );
+        engine.lock().containers.get_mut(&id).unwrap().forwards = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `Event::Exited` must drop (unpublish + close listeners + join threads)

@@ -65,6 +65,10 @@ pub fn parse_ip(s: &str) -> Option<IpAddr> {
 
 /// Computes the Windows-side TCP and UDP listeners needed for `published`,
 /// forwarding to `wsl_ip:<host_port>`:
+/// - A port published with no address (`""`, `-p 8080:80`) stays on Windows
+///   loopback, as on the Mac: UDP gets forwarders on `127.0.0.1:port` and
+///   `[::1]:port` only, TCP is left to `wslrelay.exe`. Asagiri never picks a
+///   wildcard or LAN address on its own.
 /// - UDP: every published UDP port on `0.0.0.0:port`, `[::]:port` or a
 ///   non-loopback `<host_ip>:port`, since `wslrelay.exe` never forwards UDP.
 ///   A loopback-only binding (`127.0.0.1` or `::1`) gets none: the WSL daemon
@@ -72,7 +76,7 @@ pub fn parse_ip(s: &str) -> Option<IpAddr> {
 ///   for a forwarder to reach.
 /// - TCP:
 ///   - `127.0.0.1` and `::1` are left to `wslrelay.exe`.
-///   - `0.0.0.0` (or `""`) expands to every non-loopback Windows IPv4 interface
+///   - An explicit `0.0.0.0` expands to every non-loopback Windows IPv4 interface
 ///     address in `win_ipv4` so `-p 0.0.0.0:port:cport` answers on both
 ///     `127.0.0.1:port` (via `wslrelay.exe`) and `<WinLANIP>:port`.
 ///   - `::` expands to every non-loopback global Windows IPv6 interface address
@@ -99,8 +103,14 @@ pub fn plan_forwards(
         let host_ip = p.host_ip.trim();
         let proto = p.proto.to_ascii_lowercase();
         match proto.as_str() {
+            "udp" if host_ip.is_empty() => {
+                for bind_ip in [IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST)] {
+                    specs.insert(ForwardSpec { proto: Proto::Udp, bind_addr: SocketAddr::new(bind_ip, p.host_port), target_addr });
+                }
+            }
+            "tcp" if host_ip.is_empty() => {}
             "udp" => {
-                if host_ip.is_empty() || host_ip == "0.0.0.0" {
+                if host_ip == "0.0.0.0" {
                     specs.insert(ForwardSpec {
                         proto: Proto::Udp,
                         bind_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, p.host_port)),
@@ -124,7 +134,7 @@ pub fn plan_forwards(
                 }
             }
             "tcp" => {
-                if host_ip.is_empty() || host_ip == "0.0.0.0" {
+                if host_ip == "0.0.0.0" {
                     for &ip4 in win_ipv4 {
                         if !ip4.is_loopback()
                             && !ip4.is_unspecified()
@@ -991,7 +1001,7 @@ mod tests {
             "fe80::1".parse::<Ipv6Addr>().unwrap(), // link-local ignored for :: expansion
         ];
         let published = vec![
-            // -p 18120:18120/udp (produces 0.0.0.0 and :: in daemon)
+            // -p 0.0.0.0:18120:18120/udp and -p [::]:18120:18120/udp
             PublishedPort { proto: "udp".into(), host_ip: "0.0.0.0".into(), host_port: 18120 },
             PublishedPort { proto: "udp".into(), host_ip: "::".into(), host_port: 18120 },
             // -p 127.0.0.1:18121:18121/udp and [::1] (loopback-only in WSL: no forwarder)
@@ -1047,6 +1057,40 @@ mod tests {
             },
         ];
         assert_eq!(specs, expected);
+    }
+
+    #[test]
+    fn a_port_published_with_no_address_stays_on_windows_loopback() {
+        let wsl_ip = Ipv4Addr::new(198, 51, 100, 107);
+        let win_v4 = vec![Ipv4Addr::new(192, 0, 2, 50), Ipv4Addr::new(198, 51, 100, 1)];
+        let win_v6 = vec!["2001:db8::42".parse::<Ipv6Addr>().unwrap()];
+        let published = vec![
+            // -p 18130:53/udp and -p 18131:80 (no address)
+            PublishedPort { proto: "udp".into(), host_ip: "".into(), host_port: 18130 },
+            PublishedPort { proto: "tcp".into(), host_ip: "".into(), host_port: 18131 },
+            PublishedPort { proto: "TCP".into(), host_ip: " ".into(), host_port: 18132 },
+        ];
+        let specs = plan_forwards(wsl_ip, &published, &win_v4, &win_v6);
+        let expected = vec![
+            ForwardSpec {
+                proto: Proto::Udp,
+                bind_addr: "127.0.0.1:18130".parse().unwrap(),
+                target_addr: "198.51.100.107:18130".parse().unwrap(),
+            },
+            ForwardSpec {
+                proto: Proto::Udp,
+                bind_addr: "[::1]:18130".parse().unwrap(),
+                target_addr: "198.51.100.107:18130".parse().unwrap(),
+            },
+        ];
+        assert_eq!(specs, expected);
+        assert!(specs.iter().all(|s| s.bind_addr.ip().is_loopback()), "{specs:?}");
+
+        // An explicit 0.0.0.0 is still honoured as requested.
+        let explicit = vec![PublishedPort { proto: "tcp".into(), host_ip: "0.0.0.0".into(), host_port: 18131 }];
+        let specs = plan_forwards(wsl_ip, &explicit, &win_v4, &win_v6);
+        assert_eq!(specs.len(), 2, "{specs:?}");
+        assert!(specs.iter().all(|s| !s.bind_addr.ip().is_loopback()), "{specs:?}");
     }
 
     #[test]
@@ -1201,7 +1245,7 @@ mod tests {
         }
 
         let upper = vec![
-            PublishedPort { proto: "UDP".into(), host_ip: "127.0.0.1".into(), host_port: 19123 },
+            PublishedPort { proto: "UDP".into(), host_ip: "0.0.0.0".into(), host_port: 19123 },
             PublishedPort { proto: "TCP".into(), host_ip: "192.0.2.50".into(), host_port: 19124 },
         ];
         let specs = plan_forwards(Ipv4Addr::new(198, 51, 100, 107), &upper, &[Ipv4Addr::new(192, 0, 2, 50)], &[]);
