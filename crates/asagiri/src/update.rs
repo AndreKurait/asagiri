@@ -1330,7 +1330,7 @@ mod tests {
     #[test]
     fn the_update_agent_uses_the_platform_verifier() {
         let agent = super::agent();
-        assert!(matches!(agent.config().tls_config().root_certs(), ureq::tls::RootCerts::PlatformVerifier), "{:?}", agent.config().tls_config().root_certs());
+        assert!(matches!(agent.config().tls_config().root_certs(), ureq::tls::RootCerts::PlatformVerifier), "the update agent trusts a list of roots, not the platform verifier");
         assert!(!agent.config().tls_config().disable_verification());
     }
 

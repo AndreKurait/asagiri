@@ -18,12 +18,17 @@ def demo_page():
     spec = importlib.util.spec_from_file_location("ui_test", ROOT / "scripts/ui-test.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # The page's script-src policy lists each script's hash, so hash the
+    # scripts only after the fixture swap below has changed them.
+    script_hashes, module.script_hashes = module.script_hashes, lambda doc: doc
     page = module.page(str(ROOT / "site/demo/fixture.js"))
     # ui-test's fixture seeds sharing and installs a recorder. The demo
     # fixture replaces that data and implements the browser bridge.
     test_fixture = (ROOT / "tests/ui/fixture.js").read_text()
+    if test_fixture not in page:
+        raise SystemExit("tests/ui/fixture.js is not in the assembled page")
     page = page.replace(test_fixture, "const sent = []; window.webkit = { messageHandlers: { asagiri: { postMessage() {} } } };", 1)
-    return page
+    return script_hashes(page)
 
 
 def main():

@@ -4182,8 +4182,7 @@ mod tests {
             let agent = shared_agent(&settings);
             assert!(
                 matches!(agent.config().tls_config().root_certs(), ureq::tls::RootCerts::PlatformVerifier),
-                "{:?}",
-                agent.config().tls_config().root_certs()
+                "the shared agent trusts a list of roots, not the platform verifier"
             );
             assert!(!agent.config().tls_config().disable_verification());
         }
