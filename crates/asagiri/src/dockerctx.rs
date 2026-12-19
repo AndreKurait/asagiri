@@ -1657,7 +1657,7 @@ mod tests {
         // distinct inodes (`std::fs::write`) and shifted mtime so `same_file_id` is false and no stamp exists.
         std::fs::write(user_plugins.join("docker-compose.exe"), compose_bytes).unwrap();
         // Same byte length as `buildx_bytes`, different content -> foreign user plugin!
-        let foreign_same_len = b"user-buildx-binary-same-length-as-our";
+        let foreign_same_len = b"user-buildx-binary-same-length-as-ours!!";
         assert_eq!(foreign_same_len.len(), buildx_bytes.len());
         std::fs::write(user_plugins.join("docker-buildx.exe"), foreign_same_len).unwrap();
         if let Ok(f) = std::fs::File::options().write(true).open(user_plugins.join("docker-compose.exe")) {
