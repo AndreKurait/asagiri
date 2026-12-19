@@ -21,8 +21,10 @@ use crate::daemon::meta::{self, AnyRec, ContainerRec};
 use crate::daemon::peer::Peer;
 
 mod plain_container_path;
+mod process_args;
 mod signal_number;
 use plain_container_path::plain_container_path;
+use process_args::process_args;
 use signal_number::signal_number;
 
 /// containerd's default capabilities (Docker's 14).
@@ -253,13 +255,7 @@ fn apparmor(p: Option<&pb::SecurityProfile>, legacy: &str) -> Result<(), Status>
 /// The container's OCI process args: containerd's rules for command,
 /// args and the image's entrypoint and cmd.
 fn argv(c: &pb::ContainerConfig, img: &asagiri_image::RunConfig) -> Vec<String> {
-    if !c.command.is_empty() {
-        return [c.command.clone(), c.args.clone()].concat();
-    }
-    if !c.args.is_empty() {
-        return [img.entrypoint.clone(), c.args.clone()].concat();
-    }
-    [img.entrypoint.clone(), img.cmd.clone()].concat()
+    process_args(&c.command, &c.args, &img.entrypoint, &img.cmd)
 }
 
 fn env(c: &pb::ContainerConfig, img: &asagiri_image::RunConfig, hostname: &str) -> Vec<String> {
