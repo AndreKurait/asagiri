@@ -3106,6 +3106,14 @@ mod tests {
         dir
     }
 
+    /// A root for tests that run a program they write: beside the test
+    /// binary, since Asagiri's Linux CI (and the QEMU runner) mount /tmp noexec.
+    fn exec_root(tag: &str) -> PathBuf {
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-keeper-test-{tag}-{}-{}", std::process::id(), super::super::sys::boottime_ns()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
     fn make_record(pod_id: &str, pid: u32, starttime: u64, exe_dev: u64, exe_ino: u64) -> KeeperRecord {
         KeeperRecord {
             pod_id: pod_id.to_owned(),
@@ -3208,7 +3216,7 @@ mod tests {
 
     #[test]
     fn record_whose_exe_was_unlinked_still_counts_as_live() {
-        let root = temp_root("unlinked");
+        let root = exec_root("unlinked");
         let pod = "3".repeat(64);
         let dir = create_pod_dir(&root, &pod).unwrap();
         let _lock = match KeeperLock::acquire(&dir, Duration::from_millis(50), Duration::from_millis(50), |_| {}).unwrap() {
@@ -3343,7 +3351,7 @@ mod tests {
 
     #[test]
     fn late_keeper_stopped_before_ready_is_killed_and_dir_removed() {
-        let root = temp_root("late");
+        let root = exec_root("late");
         ensure_root(&root).unwrap();
         let pod = "5".repeat(64);
 
@@ -3377,7 +3385,7 @@ mod tests {
 
     #[test]
     fn spawn_keeper_closes_agent_lock_before_exec() {
-        let root = temp_root("no-agent-lock");
+        let root = exec_root("no-agent-lock");
         ensure_root(&root).unwrap();
         let agent_lock = root.join("agent.lock");
         let lock_file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(&agent_lock).unwrap();
