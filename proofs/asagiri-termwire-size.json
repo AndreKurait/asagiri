@@ -36,8 +36,8 @@
     },
     {
       "name": "rows-unclamped-above",
-      "before": "else if rows > MAX_SIDE { MAX_SIDE }",
-      "after": "else if rows > u64::MAX { MAX_SIDE }"
+      "before": "        _ => MAX_SIDE,\n    };\n    (cols",
+      "after": "        _ => rows,\n    };\n    (cols"
     },
     {
       "name": "swapped",
