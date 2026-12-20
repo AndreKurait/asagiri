@@ -16,6 +16,10 @@ use serde_json::{Map, Value, json};
 use crate::client;
 use crate::share::Paint;
 
+// Proved by Verus (proofs/asagiri-share-cli-strip-flag-dashes.json).
+mod flag_dashes;
+use flag_dashes::flag_dashes;
+
 /// A plugin's way to share, from `GET /asagiri/plugins`.
 #[derive(Debug, Clone, PartialEq)]
 struct Way {
@@ -43,8 +47,8 @@ const OWN_FLAGS: &[&str] = &["name", "auth", "no-reserve", "json", "help", "h"];
 
 /// Strips exactly one or two leading dashes, returning the non-empty flag body.
 fn strip_flag_dashes(a: &str) -> Option<&str> {
-    let f = a.strip_prefix("--").or_else(|| a.strip_prefix('-'))?;
-    (!f.is_empty() && !f.starts_with('-')).then_some(f)
+    // The stripped bytes are ASCII dashes, so `n` is a character boundary.
+    flag_dashes(a.as_bytes()).map(|n| &a[n..])
 }
 
 /// `asagiri share`'s own flags, matched exactly (with `=value` for `--name` and `--auth`).
