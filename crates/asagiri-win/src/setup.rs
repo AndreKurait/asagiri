@@ -19,7 +19,9 @@ use crate::app::Handle;
 use crate::engine::{tr, trf};
 
 mod needs_setup;
+mod wsl_step;
 use needs_setup::needs_setup;
+use wsl_step::{Wsl, WslStep, wsl_step};
 
 /// A file setup downloads: what it is, from where, and what it must hash to.
 #[derive(Debug)]
@@ -424,18 +426,6 @@ fn looks_utf16(bytes: &[u8]) -> bool {
     ascii >= 2 && ascii * 4 >= units
 }
 
-/// What `wsl.exe --version` said.
-#[derive(Debug, PartialEq)]
-enum Wsl {
-    /// It answered: WSL is installed.
-    There,
-    /// It failed, or there is no wsl.exe: WSL is not installed.
-    Missing,
-    /// It ran past its limit (killed): WSL is there, only not answering;
-    /// the text says so.
-    Silent(String),
-}
-
 /// The most `wsl.exe --version` or `wsl.exe -l -q` may take when Asagiri
 /// works out whether to open setup, and at which step.
 /// It reads WSL's installed version and answers in well under a second;
@@ -611,33 +601,16 @@ const COMPONENTS_STILL_OFF: &str = "Windows restarted, but its Windows Subsystem
 /// current_step from what WSL answered, with the PC's checks passed in:
 /// `restarted` (since a time), `components_off`, and `installed`, the step
 /// for a WSL that is ready.
+/// The decision is wsl_step's (setup/wsl_step.rs); `installed` is asked
+/// only for a WSL that is ready.
 fn step_from(answer: Wsl, s: &Saved, restarted: impl Fn(u64) -> bool, components_off: impl FnOnce() -> bool, installed: impl FnOnce() -> &'static str) -> (&'static str, Option<String>) {
-    let silent = match answer {
-        Wsl::Missing => return ("welcome", None),
-        Wsl::There => None,
-        Wsl::Silent(why) => Some(why),
-    };
-    if let Some(at) = s.restart_after
-        && !restarted(at)
-    {
-        return ("restart", None);
+    match wsl_step(answer, s.restart_after, s.components_on_at, restarted, components_off) {
+        WslStep::Welcome => ("welcome", None),
+        WslStep::StillOff => ("welcome", Some(COMPONENTS_STILL_OFF.to_owned())),
+        WslStep::Restart => ("restart", None),
+        WslStep::Choose(why) => ("choose", Some(why)),
+        WslStep::Ready => (installed(), None),
     }
-    // Not answering is not missing: Choose a Linux, saying why, rather than
-    // Install WSL (or asking for its distros, which would hang too).
-    if silent.is_some() {
-        return ("choose", silent);
-    }
-    // wsl.exe answers, but WSL's optional component is off (a setup before
-    // this one turned on Virtual Machine Platform alone, or the MSI was
-    // installed while the component was off): no distro would import, so
-    // step 1 again, which turns the components on, keeping an approved
-    // restart. When setup turned them on already and Windows has restarted
-    // since, step 1 says so rather than only asking again.
-    if components_off() {
-        let why = s.components_on_at.is_some_and(&restarted).then(|| COMPONENTS_STILL_OFF.to_owned());
-        return ("welcome", why);
-    }
-    (installed(), None)
 }
 
 fn selectable_distro(name: &str) -> bool {

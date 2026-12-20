@@ -1,0 +1,22 @@
+{
+  "summary": "Setup's step is step 1 for a missing WSL, the restart while one is pending, Choose a Linux for a WSL that does not answer, step 1 for components that are off (saying so when Windows restarted since setup turned them on), and otherwise the ready step; each check is asked only when the decision reaches it.",
+  "source": "crates/asagiri-win/src/setup/wsl_step.rs",
+  "signature": "pub(super) fn wsl_step(answer: Wsl, restart_after: Option<u64>, components_on_at: Option<u64>, restarted: impl Fn(u64) -> bool, components_off: impl FnOnce() -> bool) -> WslStep {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "missing-waits-for-restart", "before": "Wsl::Missing => return WslStep::Welcome,", "after": "Wsl::Missing => return WslStep::Restart,"},
+    {"name": "restart-inverted", "before": "Some(at) => !restarted(at),", "after": "Some(at) => restarted(at),"},
+    {"name": "silent-before-restart-ignored", "before": "        return WslStep::Choose(why);", "after": "        return WslStep::Welcome;"},
+    {"name": "still-off-never-said", "before": "            return WslStep::StillOff;", "after": "            return WslStep::Welcome;"},
+    {"name": "still-off-without-restart", "before": "Some(at) => restarted(at),\n            None => false,", "after": "Some(at) => !restarted(at),\n            None => false,"},
+    {"name": "still-off-without-record", "before": "Some(at) => restarted(at),\n            None => false,", "after": "Some(at) => restarted(at),\n            None => true,"},
+    {"name": "components-ignored", "before": "    if components_off() {", "after": "    if false {"},
+    {"name": "ready-is-welcome", "before": "    WslStep::Ready\n}", "after": "    WslStep::Welcome\n}"}
+  ],
+  "retired_tests": []
+}
