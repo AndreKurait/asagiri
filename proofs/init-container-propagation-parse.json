@@ -51,6 +51,16 @@
       "name": "last-word-dropped",
       "before": "        index += 1;\n    }\n    Ok(found)",
       "after": "        index += 1;\n    }\n    Ok(None)"
+    },
+    {
+      "name": "first-flag-skipped",
+      "before": "    let mut index = 0;",
+      "after": "    let mut index = 1;"
+    },
+    {
+      "name": "conflict-only-downward",
+      "before": "Some(previous) if previous != kind",
+      "after": "Some(previous) if previous > kind"
     }
   ],
   "retired_tests": []

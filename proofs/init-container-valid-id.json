@@ -21,7 +21,9 @@
     {"name": "refuse-underscore", "before": "b'-' | b'_'", "after": "b'-'"},
     {"name": "accept-backtick", "before": "b'a'..=b'z'", "after": "b'`'..=b'z'"},
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
-    {"name": "bad-byte-accepts", "before": "            return false;\n        }\n        index += 1;", "after": "            return true;\n        }\n        index += 1;"}
+    {"name": "bad-byte-accepts", "before": "            return false;\n        }\n        index += 1;", "after": "            return true;\n        }\n        index += 1;"},
+    {"name": "first-byte-unchecked", "before": "    let mut index = 0usize;", "after": "    let mut index = 1usize;"},
+    {"name": "length-capped", "before": "    true\n}", "after": "    id.len() < 64\n}"}
   ],
   "retired_tests": []
 }

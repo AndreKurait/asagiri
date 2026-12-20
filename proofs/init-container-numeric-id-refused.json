@@ -21,7 +21,9 @@
     {"name": "limit-raised", "before": "ID_LIMIT: u64 = 4_294_967_295;", "after": "ID_LIMIT: u64 = 4_294_967_296;"},
     {"name": "overflow-forgotten", "before": "        if value < ID_LIMIT {\n            value = value * 10 + (id[index] - b'0') as u64;\n        }\n", "after": "        value = (value * 10 + (id[index] - b'0') as u64) % 4294967296;\n"},
     {"name": "lone-sign-refused", "before": "    if start == id.len() {\n        return false;\n    }\n", "after": "    if start == id.len() {\n        return signed;\n    }\n"},
-    {"name": "name-with-digits-refused", "before": "        if !matches!(id[index], b'0'..=b'9') {\n            return false;", "after": "        if !matches!(id[index], b'0'..=b'9') {\n            return signed;"}
+    {"name": "name-with-digits-refused", "before": "        if !matches!(id[index], b'0'..=b'9') {\n            return false;", "after": "        if !matches!(id[index], b'0'..=b'9') {\n            return signed;"},
+    {"name": "sign-not-skipped", "before": "let start = if signed { 1 } else { 0 };", "after": "let start = if signed { 0 } else { 0 };"},
+    {"name": "hex-accumulation", "before": "value = value * 10 +", "after": "value = value * 16 +"}
   ],
   "retired_tests": []
 }

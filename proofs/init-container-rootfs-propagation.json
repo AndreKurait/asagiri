@@ -20,7 +20,9 @@
     {"name": "private-counts-as-slave", "before": "Some(Propagation::RSlave | Propagation::Slave)", "after": "Some(Propagation::RSlave | Propagation::Slave | Propagation::Private)"},
     {"name": "root-not-recursive", "before": "            return Some(Propagation::RShared);", "after": "            return Some(Propagation::Shared);"},
     {"name": "slave-wins-when-first", "before": "            slave = true;", "after": "            return Some(Propagation::RSlave);"},
-    {"name": "slave-root-dropped", "before": "if slave { Some(Propagation::RSlave) } else { None }", "after": "if slave { None } else { None }"}
+    {"name": "slave-root-dropped", "before": "if slave { Some(Propagation::RSlave) } else { None }", "after": "if slave { None } else { None }"},
+    {"name": "empty-is-slave", "before": "    let mut slave = false;", "after": "    let mut slave = true;"},
+    {"name": "unset-counts-as-slave", "before": "Some(Propagation::RSlave | Propagation::Slave))", "after": "Some(Propagation::RSlave | Propagation::Slave) | None)"}
   ],
   "retired_tests": []
 }
