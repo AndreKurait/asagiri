@@ -1,0 +1,7 @@
+        while index < src.len() && src[index] != b'/'
+            invariant
+                0 <= start <= index <= src@.len(),
+                start < src@.len(),
+                forall|k: int| start <= k < index ==> #[trigger] src@[k] != b'/',
+            decreases src@.len() - index,
+        {

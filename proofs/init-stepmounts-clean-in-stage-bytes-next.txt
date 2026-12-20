@@ -1,0 +1,11 @@
+        // The next name starts after the slash.
+        proof {
+            if dotdot(name) {
+                if kept.len() > 0 {
+                    assert(out@ =~= join(kept.drop_last()));
+                }
+            } else if !skipped(name) {
+                assert(out@ =~= join(kept.push(name)));
+            }
+            kept = step(kept, name);
+        }
