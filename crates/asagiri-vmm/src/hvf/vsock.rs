@@ -17,8 +17,10 @@ use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VirtQueue, VirtioDevice, VirtioMmio};
 
 mod decode_header;
+mod peer_credit;
 mod split_payload;
 use decode_header::{HDR_LEN, decode_header};
+use peer_credit::peer_credit;
 use split_payload::{OP_RW, split_payload};
 
 pub const HOST_CID: u64 = 2;
@@ -137,11 +139,7 @@ struct Conn {
 
 impl Conn {
     fn peer_credit(&self) -> usize {
-        if !self.established {
-            return 0;
-        }
-        let in_flight = self.tx_cnt.wrapping_sub(self.peer_fwd_cnt);
-        self.peer_buf_alloc.saturating_sub(in_flight) as usize
+        peer_credit(self.established, self.tx_cnt, self.peer_fwd_cnt, self.peer_buf_alloc)
     }
 
     fn host_buf_space(&self) -> usize {

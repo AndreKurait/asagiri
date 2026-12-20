@@ -3,9 +3,11 @@
 //! Describes CPUs (PSCI 1.0 over HVC), memory, hardware GICv3, ARMv8 generic
 //! timer, `/chosen` (cmdline + initrd), and Virtio-MMIO slots.
 
-const FDT_MAGIC: u32 = 0xd00d_feed;
-const FDT_VERSION: u32 = 17;
-const FDT_LAST_COMP_VERSION: u32 = 16;
+mod fdt_header;
+mod reg_u64_pair;
+use fdt_header::fdt_header;
+use reg_u64_pair::reg_u64_pair;
+
 const FDT_BEGIN_NODE: u32 = 1;
 const FDT_END_NODE: u32 = 2;
 const FDT_PROP: u32 = 3;
@@ -121,27 +123,15 @@ impl FdtBuilder {
 
     fn finish(mut self) -> Vec<u8> {
         self.push_u32(FDT_END);
-        // Header (40 bytes) + empty mem_rsvmap (16 bytes of zeros) = 56 bytes.
-        let off_mem_rsvmap: u32 = 40;
-        let off_dt_struct: u32 = 56;
-        let size_dt_struct: u32 = self.struct_buf.len() as u32;
-        let off_dt_strings: u32 = off_dt_struct + size_dt_struct;
-        let size_dt_strings: u32 = self.strings_buf.len() as u32;
-        let totalsize: u32 = off_dt_strings + size_dt_strings;
+        let header = u32::try_from(self.struct_buf.len())
+            .ok()
+            .zip(u32::try_from(self.strings_buf.len()).ok())
+            .and_then(|(size_dt_struct, size_dt_strings)| fdt_header(size_dt_struct, size_dt_strings))
+            .expect("a device tree is far smaller than 4 GiB");
 
-        let mut out = Vec::with_capacity(totalsize as usize);
-        for w in [
-            FDT_MAGIC,
-            totalsize,
-            off_dt_struct,
-            off_dt_strings,
-            off_mem_rsvmap,
-            FDT_VERSION,
-            FDT_LAST_COMP_VERSION,
-            0, // boot_cpuid_phys
-            size_dt_strings,
-            size_dt_struct,
-        ] {
+        // Header (40 bytes) + empty mem_rsvmap (16 bytes of zeros) = 56 bytes.
+        let mut out = Vec::with_capacity(header[1] as usize);
+        for w in header {
             out.extend_from_slice(&w.to_be_bytes());
         }
         out.extend_from_slice(&[0u8; 16]); // terminating mem_rsvmap entry
@@ -149,10 +139,6 @@ impl FdtBuilder {
         out.extend_from_slice(&self.strings_buf);
         out
     }
-}
-
-fn reg_u64_pair(addr: u64, size: u64) -> [u32; 4] {
-    [(addr >> 32) as u32, addr as u32, (size >> 32) as u32, size as u32]
 }
 
 pub fn build_fdt(cfg: &FdtConfig<'_>) -> Vec<u8> {
@@ -245,6 +231,7 @@ pub fn build_fdt(cfg: &FdtConfig<'_>) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::fdt_header::{FDT_MAGIC, FDT_VERSION};
     use super::*;
 
     #[test]

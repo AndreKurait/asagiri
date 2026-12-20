@@ -1,0 +1,21 @@
+{
+  "summary": "The GIC distributor, the GIC redistributors and the seven virtio-mmio slots get the first addresses, in that order and without overlap, aligned as Hypervisor.framework asks (at least 64 KiB for the redistributors and the slots) from 0x0800_0000 and 0x0a00_0000 up, and the layout is refused exactly when the slots would not end at or below guest RAM.",
+  "source": "crates/asagiri-vmm/src/hvf/gic_layout.rs",
+  "signature": "pub(super) fn gic_layout(gicd_size: u64, gicd_align: u64, gicr_size: u64, gicr_align: u64, ram_base: u64) -> Option<(u64, u64, u64)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "ram-check-dropped", "before": "if virtio_end > ram_base {", "after": "if false {"},
+    {"name": "slots-may-touch-ram", "before": "if virtio_end > ram_base {", "after": "if virtio_end > ram_base + 1 {"},
+    {"name": "one-slot-short", "before": "VIRTIO_MMIO_SLOTS: u64 = 7", "after": "VIRTIO_MMIO_SLOTS: u64 = 6"},
+    {"name": "redistributor-over-distributor", "before": "let gicd_end = gicd_base.checked_add(gicd_size)?;", "after": "let gicd_end = gicd_base.checked_add(0)?;"},
+    {"name": "redistributor-alignment-floor-dropped", "before": "std::cmp::max(gicr_align, GICR_MIN_ALIGN)", "after": "std::cmp::max(gicr_align, 1)"},
+    {"name": "virtio-floor-dropped", "before": "std::cmp::max(gicr_base.checked_add(gicr_size)?, VIRTIO_MMIO_BASE)", "after": "gicr_base.checked_add(gicr_size)?"},
+    {"name": "round-one-alignment-too-far", "before": "GICD_FLOOR.checked_add(gicd_align - gicd_rem)?", "after": "GICD_FLOOR.checked_add(gicd_align)?"},
+    {"name": "virtio-not-rounded", "before": "let virtio_base = if virtio_rem == 0 {", "after": "let virtio_base = if true {"},
+    {"name": "review-distributor-alignment-ignored", "before": "let gicd_rem = GICD_FLOOR % gicd_align;", "after": "let gicd_rem = GICD_FLOOR % 1;"},
+    {"name": "review-unrounded-virtio-returned", "before": "Some((gicd_base, gicr_base, virtio_base))", "after": "Some((gicd_base, gicr_base, gicr_end))"},
+    {"name": "review-redistributor-size-ignored", "before": "gicr_base.checked_add(gicr_size)?", "after": "gicr_base.checked_add(0)?"}
+  ],
+  "retired_tests": []
+}

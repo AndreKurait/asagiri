@@ -12,6 +12,7 @@ pub mod blk;
 pub mod fdt;
 pub mod ffi;
 pub mod fs;
+mod gic_layout;
 mod initrd_start;
 pub mod mem;
 pub mod net;
@@ -37,6 +38,7 @@ use ffi::{
     hv_vm_get_max_vcpu_count, os_release,
 };
 use fs::VirtioFs;
+use gic_layout::{VIRTIO_MMIO_STRIDE, gic_layout};
 use initrd_start::initrd_start;
 use mem::{AllocKind, GuestMemory, RAM_BASE, ReclaimMode};
 use net::{NetHost, VirtioNet, parse_mac, spawn_net_worker};
@@ -45,8 +47,6 @@ use vcpu::{CpuStart, CpuWakeSlot, VmShared, run_vcpu};
 use virtio::{VirtioBalloon, VirtioConsole, VirtioMmio};
 use vsock::{ListenerCallback, VirtioVsock, VsockHost, spawn_vsock_worker};
 
-const VIRTIO_MMIO_BASE: u64 = 0x0a00_0000;
-const VIRTIO_MMIO_STRIDE: u64 = 0x200;
 const SPI_CONSOLE_OFFSET: u32 = 16;
 const SPI_RNG_OFFSET: u32 = 17;
 const SPI_BLK_OFFSET: u32 = 18;
@@ -123,9 +123,12 @@ fn setup_hardware_gic() -> io::Result<GicLayout> {
         let _ = (gic.get_intid)(HV_GIC_INT_EL1_PHYSICAL_TIMER, &mut ptimer_ppi);
     }
 
-    let gicd_base = align_up(0x0800_0000, gicd_align as u64);
-    let gicr_base = align_up(gicd_base + gicd_size as u64, gicr_align.max(0x10000) as u64);
-    let virtio_base = align_up((gicr_base + gicr_size as u64).max(VIRTIO_MMIO_BASE), 0x1_0000);
+    // `gic_layout` places the windows in order and below guest RAM (proofs/vmm-mod-gic-layout.rs).
+    let Some((gicd_base, gicr_base, virtio_base)) =
+        gic_layout(gicd_size as u64, gicd_align as u64, gicr_size as u64, gicr_align as u64, RAM_BASE)
+    else {
+        return Err(io::Error::other("the GIC and virtio-mmio windows do not fit below guest RAM"));
+    };
 
     let gic_cfg = unsafe { (gic.config_create)() };
     if gic_cfg.is_null() {
