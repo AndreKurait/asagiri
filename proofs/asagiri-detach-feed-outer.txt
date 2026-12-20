@@ -1,0 +1,13 @@
+    proof {
+        lemma_start(old(pending)@, input@, sequence@);
+    }
+    while index < input.len()
+        invariant
+            sequence@.len() > 0,
+            0 <= index <= input@.len(),
+            output@ + pending@ == old(pending)@ + input@.subrange(0, index as int),
+            longest(old(pending)@ + input@.subrange(0, index as int), sequence@, pending@),
+            pending@.len() < sequence@.len(),
+            clean(old(pending)@, input@, sequence@, index as int),
+        decreases input@.len() - index,
+    {

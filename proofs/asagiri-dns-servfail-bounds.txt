@@ -1,0 +1,5 @@
+    proof {
+        lemma_labels_end_bounds(query@, 12);
+        assert((0x80u8 | 2u8) == 0x82u8) by (bit_vector);
+    }
+    let mut r = Vec::new();

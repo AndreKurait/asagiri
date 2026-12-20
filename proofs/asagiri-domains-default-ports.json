@@ -1,0 +1,17 @@
+{
+  "summary": "The routers' start ports: a test copy without an HTTP port in the environment starts none, even with an HTTPS port; otherwise each port is the environment's or its default.",
+  "source": "crates/asagiri/src/daemon/domains/start_ports.rs",
+  "signature": "pub(super) fn start_ports(dev: bool, env_http: Option<u16>, env_https: Option<u16>, defaults: (u16, u16)) -> Option<(u16, u16)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "installed-copy-starts-none", "before": "dev && env_http.is_none()", "after": "env_http.is_none()"},
+    {"name": "https-port-starts-a-test-copy", "before": "dev && env_http.is_none()", "after": "dev && env_http.is_none() && env_https.is_none()"},
+    {"name": "test-copy-takes-the-defaults", "before": "        return None;", "after": "        return Some(defaults);"},
+    {"name": "https-default-for-http", "before": "env_http.unwrap_or(defaults.0)", "after": "env_http.unwrap_or(defaults.1)"},
+    {"name": "https-environment-ignored", "before": "env_https.unwrap_or(defaults.1)", "after": "Some(defaults.1).unwrap_or(defaults.1)"},
+    {"name": "review-ports-swapped", "before": "Some((env_http.unwrap_or(defaults.0), env_https.unwrap_or(defaults.1)))", "after": "Some((env_https.unwrap_or(defaults.1), env_http.unwrap_or(defaults.0)))"},
+    {"name": "review-test-copy-with-port-starts-none", "before": "dev && env_http.is_none()", "after": "dev || env_http.is_none()"}
+  ],
+  "retired_tests": []
+}

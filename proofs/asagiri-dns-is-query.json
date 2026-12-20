@@ -1,0 +1,24 @@
+{
+  "summary": "A packet is relayed to the Mac's resolvers exactly when it is at least a 12-byte header with QR 0 and OPCODE QUERY, QDCOUNT 1, ANCOUNT 0 and a first question that question_end finds inside it; every accepted packet has a question end between 17 and its length.",
+  "sources": [
+    {"source": "crates/asagiri/src/daemon/dns/question_end.rs", "signature": "pub(super) fn question_end(q: &[u8]) -> Option<usize> {", "marker": "question_end"},
+    {"source": "crates/asagiri/src/daemon/dns/standard_query.rs", "signature": "pub(super) fn standard_query(q: &[u8], question_end: impl Fn(&[u8]) -> Option<usize>) -> bool {", "marker": "standard_query"}
+  ],
+  "minimum_verified": 8,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "decreases not satisfied at end of loop", "possible arithmetic underflow/overflow", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    loop {", "file": "proofs/asagiri-dns-question-end-loop.txt", "source": "crates/asagiri/src/daemon/dns/question_end.rs"},
+    {"anchor": "    q.len() >= 12", "file": "proofs/asagiri-dns-is-query-bits.txt", "source": "crates/asagiri/src/daemon/dns/standard_query.rs"}
+  ],
+  "mutants": [
+    {"name": "responses-relayed", "source": "crates/asagiri/src/daemon/dns/standard_query.rs", "before": "q[2] & 0x80 == 0", "after": "q[2] & 0x40 == 0"},
+    {"name": "opcode-high-bit-ignored", "source": "crates/asagiri/src/daemon/dns/standard_query.rs", "before": "(q[2] >> 3) & 0x0f == 0", "after": "(q[2] >> 3) & 0x07 == 0"},
+    {"name": "question-count-high-byte-ignored", "source": "crates/asagiri/src/daemon/dns/standard_query.rs", "before": "&& q[4] == 0 // one question", "after": "&& q[4] <= 1 // one question"},
+    {"name": "answers-allowed", "source": "crates/asagiri/src/daemon/dns/standard_query.rs", "before": "&& q[7] == 0", "after": "&& q[7] <= 1"},
+    {"name": "question-not-checked", "source": "crates/asagiri/src/daemon/dns/standard_query.rs", "before": "&& question_end(q).is_some()", "after": "&& (question_end(q).is_some() || q[5] == 1)"},
+    {"name": "pointer-accepted", "source": "crates/asagiri/src/daemon/dns/question_end.rs", "before": "if len > 63 {", "after": "if len > 200 {"},
+    {"name": "review-several-questions-relayed", "source": "crates/asagiri/src/daemon/dns/standard_query.rs", "before": "&& q[5] == 1", "after": "&& q[5] != 0"},
+    {"name": "review-opcode-shift-off-by-one", "source": "crates/asagiri/src/daemon/dns/standard_query.rs", "before": "(q[2] >> 3) & 0x0f == 0", "after": "(q[2] >> 4) & 0x0f == 0"}
+  ],
+  "retired_tests": []
+}

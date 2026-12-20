@@ -1,0 +1,25 @@
+{
+  "summary": "Detach-key scan of one input chunk: with a nonempty sequence, no byte is lost, invented or reordered; the held bytes are the longest end of the stream that can still become the sequence; it detaches exactly at the first place the whole sequence has been typed, passing only the bytes before it; an empty sequence passes everything through.",
+  "source": "crates/asagiri/src/daemon/detach/feed.rs",
+  "signature": "pub(super) fn feed(sequence: &[u8], pending: &mut Vec<u8>, input: &[u8]) -> (Vec<u8>, bool) {",
+  "minimum_verified": 8,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not satisfied", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    while index < input.len() {", "file": "proofs/asagiri-detach-feed-outer.txt"},
+    {"anchor": "        index += 1;", "file": "proofs/asagiri-detach-feed-step.txt"},
+    {"anchor": "            while !sequence.starts_with(pending) {", "file": "proofs/asagiri-detach-feed-strip.txt"},
+    {"anchor": "            if pending.as_slice()", "file": "proofs/asagiri-detach-feed-check.txt"},
+    {"anchor": "    (output, false)", "file": "proofs/asagiri-detach-feed-end.txt"}
+  ],
+  "mutants": [
+    {"name": "first-key-passed-through", "before": "pending.is_empty() && byte != sequence[0]", "after": "pending.is_empty()"},
+    {"name": "dropped-byte", "before": "output.push(pending.remove(0));", "after": "pending.remove(0);"},
+    {"name": "detach-without-the-whole-sequence", "before": "pending.as_slice() == sequence", "after": "pending.as_slice() != sequence"},
+    {"name": "match-not-reported", "before": "return (output, true);", "after": "return (output, false);"},
+    {"name": "empty-sequence-detaches", "before": "return (all, false);", "after": "return (all, true);"},
+    {"name": "held-bytes-kept-after-detach", "before": "pending.clear();", "after": "pending.truncate(1);"},
+    {"name": "review-wrong-start-key", "before": "byte != sequence[0]", "after": "byte != sequence[sequence.len() - 1]"},
+    {"name": "review-one-key-sequence-ignored", "before": "if sequence.is_empty() {", "after": "if sequence.len() <= 1 {"}
+  ],
+  "retired_tests": []
+}

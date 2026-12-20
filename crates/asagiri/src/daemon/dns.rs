@@ -8,6 +8,13 @@
 //! (`serve_relay`): the guest agent sends them here over vsock, and they're
 //! asked of the Mac's own resolvers.
 
+mod question_end;
+mod servfail_reply;
+mod standard_query;
+
+use question_end::question_end;
+use servfail_reply::servfail_reply;
+use standard_query::standard_query;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::os::fd::AsRawFd;
@@ -41,9 +48,10 @@ pub fn installed() -> bool {
 }
 
 /// One reply for one query: A → 127.0.0.1 under asagiri.local, an empty answer
-/// for other types there (so AAAA falls back to A), REFUSED elsewhere.
+/// for other types or classes there (so AAAA falls back to A), REFUSED
+/// elsewhere. Responses and opcodes other than QUERY get no reply.
 fn answer(q: &[u8]) -> Option<Vec<u8>> {
-    if q.len() < 12 || q[2] & 0x80 != 0 || u16::from_be_bytes([q[4], q[5]]) != 1 {
+    if q.len() < 12 || q[2] & 0x80 != 0 || (q[2] >> 3) & 0x0f != 0 || u16::from_be_bytes([q[4], q[5]]) != 1 {
         return None;
     }
     // The question name, as labels.
@@ -67,8 +75,9 @@ fn answer(q: &[u8]) -> Option<Vec<u8>> {
     }
     let qtype = u16::from_be_bytes([*q.get(i)?, *q.get(i + 1)?]);
     let question = q.get(12..i + 4)?;
+    let qclass = u16::from_be_bytes([q[i + 2], q[i + 3]]);
     let ours = name == SUFFIX || name.ends_with(&format!(".{SUFFIX}"));
-    let a = ours && qtype == 1;
+    let a = ours && qtype == 1 && qclass == 1;
     let mut r = Vec::with_capacity(question.len() + 28);
     r.extend_from_slice(&q[..2]);
     // QR, AA, RD copied; RCODE 5 (REFUSED) when the name is not ours.
@@ -164,12 +173,7 @@ fn should_warn_gateway_dns(shared_nat_active: bool, said: &AtomicBool) -> bool {
 /// only thing the agent sends, and so all that's passed to the Mac's
 /// resolvers (some of which listen on the Mac's loopback).
 fn is_query(q: &[u8]) -> bool {
-    q.len() >= 12
-        && q[2] & 0x80 == 0 // QR: a query
-        && (q[2] >> 3) & 0x0f == 0 // OPCODE: QUERY
-        && u16::from_be_bytes([q[4], q[5]]) == 1
-        && q[6..8] == [0, 0] // no answers
-        && question_end(q).is_some()
+    standard_query(q, question_end)
 }
 
 fn set_timeouts(fd: std::os::fd::RawFd, t: Duration) -> io::Result<()> {
@@ -344,17 +348,7 @@ fn relay_tcp(query: &[u8], server: SocketAddr, wait: Duration) -> Option<Vec<u8>
 
 /// SERVFAIL for `query`: no resolver on the Mac answered either.
 fn servfail(query: &[u8]) -> Vec<u8> {
-    let end = question_end(query).unwrap_or(12).min(query.len());
-    let mut r = query[..end].to_vec();
-    r[2] = 0x80 | (query[2] & 0x79); // QR, opcode and RD kept
-    r[3] = 0x80 | 2; // RA, SERVFAIL
-    r[6..12].fill(0);
-    if end > 12 {
-        r[5] = 1;
-    } else {
-        r[4..6].fill(0);
-    }
-    r
+    servfail_reply(query, question_end)
 }
 
 /// NXDOMAIN for `query`: a DoH/DoT `Supplemental` resolver confirmed neither
@@ -372,25 +366,6 @@ fn nxdomain(query: &[u8]) -> Vec<u8> {
         r[4..6].fill(0);
     }
     r
-}
-
-/// Offset just past the first question, if there is one.
-fn question_end(q: &[u8]) -> Option<usize> {
-    if q.len() < 12 || u16::from_be_bytes([q[4], q[5]]) == 0 {
-        return None;
-    }
-    let mut i = 12;
-    loop {
-        let len = *q.get(i)? as usize;
-        if len == 0 {
-            break;
-        }
-        if len > 63 {
-            return None;
-        }
-        i += 1 + len;
-    }
-    (i + 5 <= q.len()).then_some(i + 5)
 }
 
 /// The first question's name, lowercase, without the trailing dot.
@@ -1146,6 +1121,18 @@ mod tests {
         assert_eq!(answer(&query("example.com", 1)).unwrap()[3], 5);
         assert_eq!(answer(&query("notasagiri.local", 1)).unwrap()[3], 5);
         assert!(answer(&[0; 5]).is_none());
+    }
+
+    #[test]
+    fn answers_only_standard_queries_of_class_in() {
+        let mut notify = query("web.asagiri.local", 1);
+        notify[2] = 4 << 3;
+        assert!(answer(&notify).is_none(), "a NOTIFY");
+        let mut chaos = query("web.asagiri.local", 1);
+        let last = chaos.len() - 1;
+        chaos[last] = 3;
+        let r = answer(&chaos).unwrap();
+        assert_eq!((r[3], r[7], r.len()), (0, 0, chaos.len()), "no IN record for a CH question");
     }
 
     #[test]

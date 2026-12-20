@@ -1,4 +1,8 @@
 //! Docker detach sequences, including sequences split between transport frames.
+mod feed;
+
+use feed::feed;
+
 pub(super) struct Keys {
     sequence: Vec<u8>,
     pending: Vec<u8>,
@@ -35,22 +39,7 @@ impl Keys {
 
     pub(super) fn finish(&mut self) -> Vec<u8> { std::mem::take(&mut self.pending) }
 
-    pub(super) fn feed(&mut self, input: &[u8]) -> (Vec<u8>, bool) {
-        if self.sequence.is_empty() { return (input.to_vec(), false); }
-        let mut output = Vec::with_capacity(input.len());
-        for &byte in input {
-            if self.pending.is_empty() && byte != self.sequence[0] { output.push(byte); continue; }
-            self.pending.push(byte);
-            while !self.sequence.starts_with(&self.pending) {
-                output.push(self.pending.remove(0));
-            }
-            if self.pending == self.sequence {
-                self.pending.clear();
-                return (output, true);
-            }
-        }
-        (output, false)
-    }
+    pub(super) fn feed(&mut self, input: &[u8]) -> (Vec<u8>, bool) { feed(&self.sequence, &mut self.pending, input) }
 }
 
 #[cfg(test)]

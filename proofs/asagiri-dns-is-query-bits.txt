@@ -1,0 +1,5 @@
+    proof {
+        lemma_query_bits(q@[2]);
+        lemma_labels_end_bounds(q@, 12);
+    }
+    q.len() >= 12

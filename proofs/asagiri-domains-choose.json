@@ -1,0 +1,21 @@
+{
+  "summary": "The web port among the candidates: with no or an empty listening list the first candidate, or 80; otherwise the first candidate it listens on, else the first candidate, and only with no candidates the best of the listening list, which is then never empty.",
+  "source": "crates/asagiri/src/daemon/domains/listened_port.rs",
+  "signature": "pub(super) fn listened_port(cands: &[u16], listening: Option<&[u16]>, best: impl Fn(&[u16]) -> u16) -> u16 {",
+  "minimum_verified": 5,
+  "negative_diagnostics": ["postcondition not satisfied", "precondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    while index < cands.len() {", "file": "proofs/asagiri-domains-choose-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "empty-list-asks-best", "before": "Some(on) if !on.is_empty() => on,", "after": "Some(on) => on,"},
+    {"name": "no-candidate-default-changed", "before": "unwrap_or(80)", "after": "unwrap_or(443)"},
+    {"name": "last-listened-wins", "before": "            return cands[index];\n", "after": "            return cands[cands.len() - 1];\n"},
+    {"name": "listening-ignored", "before": "if on.contains(&cands[index]) {", "after": "if on.contains(&cands[0]) {"},
+    {"name": "best-despite-candidates", "before": "    if cands.is_empty() {\n        return best(on);", "after": "    if !cands.is_empty() {\n        return best(on);"},
+    {"name": "first-candidate-skipped", "before": "    let mut index = 0;", "after": "    let mut index = 1;"},
+    {"name": "review-membership-inverted", "before": "if on.contains(&cands[index]) {", "after": "if !on.contains(&cands[index]) {"},
+    {"name": "review-listened-port-not-a-candidate", "before": "    cands[0]\n}", "after": "    on[0]\n}"}
+  ],
+  "retired_tests": []
+}
