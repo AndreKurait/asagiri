@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 mod effective_size_gb;
 mod gib_bytes;
 mod parse_u64;
+mod slider_bounds;
 
 use effective_size_gb::effective_size_gb;
 use gib_bytes::{GIB, gib_bytes};
 use parse_u64::parse_u64;
+use slider_bounds::slider_bounds;
 
 /// Default template data disk size in GiB (`cargo xtask disk` makes a 64 GiB
 /// sparse ext4 template).
@@ -103,9 +105,7 @@ pub fn current_gb() -> u64 {
 /// below the current disk image size (or 64 GiB), and expands up to at least
 /// `MAX_UI_GB` (1024 GiB).
 pub fn ui_bounds(current_gb: u64, effective_gb: u64) -> (u64, u64) {
-    let min_gb = current_gb.max(DEFAULT_GB);
-    let max_gb = MAX_UI_GB.max(min_gb).max(effective_gb);
-    (min_gb, max_gb)
+    slider_bounds(current_gb, effective_gb, DEFAULT_GB, MAX_UI_GB)
 }
 
 /// Waits up to `timeout` for an exclusive `flock` on `path` (so a retiring
