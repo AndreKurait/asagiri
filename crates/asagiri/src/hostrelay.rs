@@ -31,6 +31,15 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in hostrelay/.
+#[path = "hostrelay/host_gateway_target.rs"]
+mod host_gateway_target;
+
+// Only Linux's original_dst_port (and the unix tests) call it.
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+use host_gateway_target::host_gateway_target;
+
 /// WSL → Windows: a connection to the proxy or host-gateway on the port in the data (u16 BE).
 pub const OPEN: u8 = 1;
 pub const DATA: u8 = 2;
@@ -609,12 +618,6 @@ impl Drop for HostGateway {
             },
         );
     }
-}
-
-/// Checks whether `SO_ORIGINAL_DST` returned a valid host-gateway target port
-/// destined to `host_addr` (non-zero and not TCP port 53).
-fn host_gateway_target(dst_ip: [u8; 4], dst_port: u16, host_addr: [u8; 4]) -> Option<u16> {
-    (dst_ip == host_addr && dst_port != 0 && dst_port != 53).then_some(dst_port)
 }
 
 #[cfg(target_os = "linux")]
@@ -1568,16 +1571,6 @@ mod tests {
             assert_closed(&mut late);
         }
         assert!(read_frame(&mut out_rx).unwrap().is_none(), "no OPEN frame emitted after teardown");
-    }
-
-    #[test]
-    fn host_gateway_target_validates_ip_and_port() {
-        assert_eq!(host_gateway_target(WSL_HOST_ADDR, 17433, WSL_HOST_ADDR), Some(17433));
-        assert_eq!(host_gateway_target(WSL_HOST_ADDR, 80, WSL_HOST_ADDR), Some(80));
-        assert_eq!(host_gateway_target(WSL_HOST_ADDR, 0, WSL_HOST_ADDR), None, "port 0 rejected");
-        assert_eq!(host_gateway_target(WSL_HOST_ADDR, 53, WSL_HOST_ADDR), None, "DNS port 53 excluded");
-        assert_eq!(host_gateway_target([172, 17, 0, 1], 17433, WSL_HOST_ADDR), None, "wrong IP rejected");
-        assert_eq!(host_gateway_target([127, 0, 0, 1], 17433, WSL_HOST_ADDR), None, "loopback rejected");
     }
 
     #[test]
