@@ -24,10 +24,12 @@ mod plain_container_path;
 mod process_args;
 mod seccomp_choice;
 mod signal_number;
+mod user_token;
 use plain_container_path::plain_container_path;
 use process_args::process_args;
 use seccomp_choice::{seccomp_choice, SeccompChoice, SeccompType};
 use signal_number::signal_number;
+use user_token::{user_token, UserToken};
 
 /// containerd's default capabilities (Docker's 14).
 const DEFAULT_CAPS: [&str; 14] = [
@@ -85,31 +87,17 @@ fn capabilities(c: Option<&pb::Capability>, privileged: bool) -> Result<Vec<Stri
     Ok(set)
 }
 
-/// Whether `s` looks like a numeric ID (optional leading `+`/`-` + ASCII digits).
-fn looks_numeric_id(s: &str) -> bool {
-    let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
-    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// Validates a numeric-looking user/group token from `image_user` or
 /// `run_as_username`: rejects signed (`-1`, `+1000`) and out-of-range
 /// (`>= u32::MAX`) IDs instead of letting them fall back to `/etc/passwd`
 /// lookups (CVE-2024-40635 / CVE-2026-46680).
 #[allow(clippy::result_large_err)]
 fn check_user_token(tok: &str, what: &str) -> Result<Option<i64>, Status> {
-    if tok.is_empty() {
-        return Ok(None);
+    match user_token(tok.as_bytes()) {
+        UserToken::Name => Ok(None),
+        UserToken::Id(v) => Ok(Some(i64::from(v))),
+        UserToken::OutOfRange => Err(invalid(format!("{what} {tok:?} is out of range for an id"))),
     }
-    if !looks_numeric_id(tok) {
-        return Ok(None);
-    }
-    if tok.bytes().all(|b| b.is_ascii_digit())
-        && let Ok(v) = tok.parse::<u32>()
-        && v < u32::MAX
-    {
-        return Ok(Some(i64::from(v)));
-    }
-    Err(invalid(format!("{what} {tok:?} is out of range for an id")))
 }
 
 /// The user a container runs as, for the engine (`uid[:gid]`, or a name
