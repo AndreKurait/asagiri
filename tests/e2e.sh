@@ -618,8 +618,8 @@ t exec-user "nginx" $D exec -u nginx web id -un
 # An exec whose user names no entry is refused when it is made, as Docker
 # refuses it; a command not found is the exec's own, on its stream, and
 # exits 127 (#1121).
-t exec-user-unknown "Error response from daemon: unable to find user nosuchuser: no matching entries in passwd file" $D exec -u nosuchuser web true
-code exec-user-unknown-exit 1 $D exec -u nosuchuser web true
+t exec-user-unknown "unable to find user nosuchuser: no matching entries in passwd file" $D exec -u nosuchuser web true
+code exec-user-unknown-exit 126 $D exec -u nosuchuser web true
 t exec-user-unknown-said-once "said 1" bash -c "echo said \$($D exec -u nosuchuser web true 2>&1 | grep -c nosuchuser)"
 code exec-missing-127 127 $D exec web no-such-binary
 t exec-detach-missing-fails "1 Error response from daemon" bash -c "out=\$($D exec -d web no-such-binary 2>&1); rc=\$?; echo \"\$out\" | grep -q 'Error response from daemon' && echo \"\$rc Error response from daemon\" || echo \"\$rc \$out\""

@@ -58,8 +58,8 @@ def check(args):
         call("GET", "/images/" + args.image + "/json")
         invalid = [
             ({"PidMode": "container:"}, "--pid=container:"),
-            ({"PidMode": "private"}, "--pid=private"), ({"IpcMode": "container:db"}, "--ipc=container:db"),
-            ({"UTSMode": "host"}, "--uts=host"), ({"CgroupnsMode": "host"}, "--cgroupns=host"),
+            ({"PidMode": "private"}, "--pid=private"), ({"IpcMode": "container:db"}, "No such container: db"),
+            ({"UTSMode": "bogus"}, "invalid UTS mode: bogus"), ({"CgroupnsMode": "host"}, "--cgroupns=host"),
             ({"Runtime": "nvidia"}, "--runtime=nvidia"), ({"Isolation": "hyperv"}, "--isolation=hyperv"),
             ({"UsernsMode": "private"}, "UsernsMode"), ({"CgroupParent": "/tenant"}, "CgroupParent"),
             ({"VolumesFrom": [17]}, "VolumesFrom entries must be strings"), ({"StorageOpt": {"size": "1G"}}, "--storage-opt"),
@@ -98,6 +98,9 @@ def check(args):
         inspected = call("GET", "/containers/" + control + "/json")["HostConfig"]
         assert all(inspected[key] == value for key, value in limits.items()), inspected
         assert create({"IpcMode": "shareable", "Runtime": "runc", "MemorySwappiness": -1})["Warnings"] == []
+        uts = create({"UTSMode": "host"})
+        assert uts["Warnings"] == [], uts
+        assert call("GET", "/containers/" + uts["Id"] + "/json")["HostConfig"]["UTSMode"] == "host"
         passed("client defaults and implemented resource controls remain accepted without warnings")
 
         ignored = [

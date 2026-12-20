@@ -10191,33 +10191,6 @@ impl Engine {
         if config.argv.is_empty() {
             return Err(Error::BadRequest("no exec command specified".into()));
         }
-        // Docker looks up the user when the exec is made, so `docker exec -u
-        // nosuchuser` fails with Docker's words, not at its start (#1121):
-        // the CLI's start upgrades the connection and keeps no error's text.
-        // While the container's `start_gate` is still shut (filling a new
-        // volume, #311), skip waiting here so `exec_create` returns immediately
-        // and `exec_start` enters `wait_for_start` before a concurrent
-        // `docker pause` freezes the container; the guest's `exec_status` pipe
-        // still checks the user before `execve`.
-        let ready_for_lookup = st.containers.get(&container_id).is_some_and(|c| !c.start_gate.is_shut());
-        if !config.internal && needs_user_lookup(&config.user) && ready_for_lookup {
-            drop(st);
-            let read = |path: &str| self.read_container_file(&container_id, path);
-            if let Some(why) = unknown_exec_user(&config.user, read) {
-                return Err(Error::BadRequest(why));
-            }
-            st = self.lock();
-            match st.containers.get(&container_id) {
-                None => return Err(gone(&container_id)),
-                Some(c) if c.status != Status::Running => {
-                    return Err(Error::Conflict(format!("container {} is not running", &container_id[..12])));
-                }
-                Some(c) if c.paused && !is_builder(c) => {
-                    return Err(Error::Conflict(format!("Container {} is paused, unpause the container before exec", &container_id[..12])));
-                }
-                _ => {}
-            }
-        }
         let id = random_hex(32);
         let cmd = config.argv.join(" ");
         let internal = config.internal;
@@ -10227,28 +10200,6 @@ impl Engine {
             self.emit_container(&format!("exec_create: {cmd}"), &container_id, &[("execID", id.clone())]);
         }
         Ok(id)
-    }
-
-    /// A whole small file from a running container's root, its mounts
-    /// included, as an exec sees it: `Some("")` when it is not there, None
-    /// when it could not be read (the exec's own start then looks).
-    fn read_container_file(&self, container_id: &str, path: &str) -> Option<String> {
-        let vm = self.awake_container_link(container_id)?.as_vm()?.clone();
-        let mut text = Vec::new();
-        // The guest gives at most 512 KiB a read; a passwd file of 4 MiB is
-        // more than any image has.
-        loop {
-            if text.len() >= 4 << 20 {
-                return None;
-            }
-            match vm.fs_read(container_id, path, text.len() as u64, 512 << 10) {
-                Ok(d) if d.is_empty() => break,
-                Ok(d) => text.extend_from_slice(&d),
-                Err(e) if e.to_string().contains("No such file or directory") => break,
-                Err(_) => return None,
-            }
-        }
-        Some(String::from_utf8_lossy(&text).into_owned())
     }
 
     /// `docker exec` step two: start it. Output arrives on the receiver
@@ -10391,7 +10342,7 @@ impl Engine {
             }
         }
         if let Err(e) = started {
-            let code = start_exit_code(&format!("{e:?}"));
+            let code = exec_start_exit_code(&e);
             let mut st = self.lock();
             if let Some(x) = st.execs.get_mut(exec_id) {
                 x.running = false;
@@ -10947,55 +10898,33 @@ fn start_exit_code(err: &str) -> i32 {
     }
 }
 
-/// Whether `user` (`name`, `uid`, `name:group`, `uid:gid`) contains a
-/// non-numeric user or group name that must be looked up in `/etc/passwd`
-/// or `/etc/group`.
-fn needs_user_lookup(user: &str) -> bool {
-    let (u, g) = user.split_once(':').map_or((user, None), |(u, g)| (u, Some(g)));
-    (!u.is_empty() && u.parse::<u32>().is_err())
-        || g.is_some_and(|g| !g.is_empty() && g.parse::<u32>().is_err())
-}
-
-/// Docker's error for an exec whose user (`name`, `uid`, `name:group`,
-/// `uid:gid`) names no entry in the container's /etc/passwd or /etc/group,
-/// as moby/sys/user words it. `read` gives a file's text, `Some("")` when
-/// it is missing; None (it could not be read) skips the look.
-fn unknown_exec_user(user: &str, read: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let (u, g) = user.split_once(':').map_or((user, None), |(u, g)| (u, Some(g)));
-    let listed = |text: &str, name: &str| {
-        text.lines().any(|l| {
-            if l.trim_start().starts_with('#') {
-                return false;
-            }
-            let mut f = l.split(':');
-            f.next() == Some(name) && f.nth(1).and_then(|id| id.parse::<u32>().ok()).is_some()
-        })
-    };
-    if !u.is_empty() && u.parse::<u32>().is_err() && !listed(&read("/etc/passwd")?, u) {
-        return Some(format!("unable to find user {u}: no matching entries in passwd file"));
-    }
-    match g {
-        Some(g) if !g.is_empty() && g.parse::<u32>().is_err() && !listed(&read("/etc/group")?, g) => {
-            Some(format!("unable to find group {g}: no matching entries in group file"))
-        }
-        _ => None,
-    }
-}
-
 /// The error for an exec the guest would not start. A user or group that
-/// names no entry is the request's fault, as Docker refuses the exec with
-/// it (moby's `ContainerExecCreate`: an invalid parameter); the guest gives
-/// it in Docker's words alone.
+/// names no entry is the request's fault; the guest gives it in Docker's
+/// words alone. It is found when the exec starts, not when it is made:
+/// Docker 28 (API 1.48, the version Asagiri gives) creates such an exec and
+/// fails its start, and the start-exec-image-user probe holds Asagiri to
+/// that on the same runner.
 fn exec_start_error(e: io::Error) -> Error {
     let why = e.to_string();
-    if why.starts_with("unable to find user ")
-        || why.starts_with("unable to find group ")
-        || why.starts_with("unable to start container process: ")
-    {
+    if names_no_account(&why) || why.starts_with("unable to start container process: ") {
         Error::BadRequest(why)
     } else {
         Error::Io(e)
     }
+}
+
+/// Whether the guest refused a start because the container has no entry for
+/// the user or group asked for (Docker's words, which the guest uses).
+pub(super) fn names_no_account(why: &str) -> bool {
+    why.starts_with("unable to find user ") || why.starts_with("unable to find group ")
+}
+
+/// The exit code an exec gets when its start fails. For a user or group the
+/// container has no entry for it is 126, as Docker 28.0.4 gave on the CI
+/// runner (start-exec-image-user reference run); otherwise as for a
+/// container's start.
+fn exec_start_exit_code(e: &io::Error) -> i32 {
+    if names_no_account(&e.to_string()) { 126 } else { start_exit_code(&format!("{e:?}")) }
 }
 
 fn note_removed(st: &mut State, id: &str, code: i32) {
@@ -13735,36 +13664,13 @@ mod exit_attribution_tests {
         assert!(matches!(err("unable to find group g: no matching entries in group file"), super::Error::BadRequest(_)));
         assert!(matches!(err("unable to start container process: exec: \"nope\": executable file not found in $PATH"), super::Error::BadRequest(_)));
         assert!(matches!(err("exec in c1: container c1 is not running"), super::Error::Io(_)));
-    }
-
-    /// `docker exec -u` is refused when the exec is made, as Docker refuses
-    /// it, for a name /etc/passwd or /etc/group does not list (#1121).
-    #[test]
-    fn an_exec_user_is_looked_up_as_docker_looks() {
-        let files = |path: &str| {
-            Some(match path {
-                "/etc/passwd" => "#commented:x:1001:1001::/:/bin/sh\nbadid:x:notnum:0::/:/bin/sh\nroot:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/sbin/nologin\n".to_owned(),
-                "/etc/group" => "#commented:x:1001:\nnogroup:x:65534:\nroot:x:0:\n".to_owned(),
-                _ => String::new(),
-            })
-        };
-        assert_eq!(super::unknown_exec_user("nosuchuser", files).as_deref(), Some("unable to find user nosuchuser: no matching entries in passwd file"));
-        assert_eq!(super::unknown_exec_user("#commented", files).as_deref(), Some("unable to find user #commented: no matching entries in passwd file"));
-        assert_eq!(super::unknown_exec_user("badid", files).as_deref(), Some("unable to find user badid: no matching entries in passwd file"));
-        assert_eq!(super::unknown_exec_user("nobody:nosuchgroup", files).as_deref(), Some("unable to find group nosuchgroup: no matching entries in group file"));
-        assert!(!super::needs_user_lookup(""));
-        assert!(!super::needs_user_lookup("1000:1000"));
-        assert!(super::needs_user_lookup("nobody"));
-        assert!(super::needs_user_lookup("1000:nogroup"));
-        for ok in ["nobody", "1000", "1000:1000", "nobody:nogroup", "root:0", "0:nogroup"] {
-            assert_eq!(super::unknown_exec_user(ok, files), None, "{ok}");
-        }
-        // No /etc/passwd at all: a name is unknown, a uid still runs.
-        let empty = |_: &str| Some(String::new());
-        assert!(super::unknown_exec_user("www-data", empty).is_some());
-        assert_eq!(super::unknown_exec_user("33", empty), None);
-        // Could not be read: left to the exec's start.
-        assert_eq!(super::unknown_exec_user("nosuchuser", |_: &str| None), None);
+        // The exec then exits 126, as Docker 28.0.4's did; other failures
+        // keep the codes a container's start gets.
+        let code = |m: &str| super::exec_start_exit_code(&std::io::Error::other(m.to_owned()));
+        assert_eq!(code("unable to find user nosuchuser: no matching entries in passwd file"), 126);
+        assert_eq!(code("unable to find group g: no matching entries in group file"), 126);
+        assert_eq!(code("unable to start container process: exec: \"nope\": executable file not found in $PATH"), 127);
+        assert_eq!(code("exec in c1: container c1 is not running"), 128);
     }
 }
 

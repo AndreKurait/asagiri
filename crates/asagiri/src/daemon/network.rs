@@ -546,7 +546,7 @@ fn checked_options(options: serde_json::Value) -> Result<serde_json::Value, Stri
         }
         Some(name) => {
             return Err(format!(
-                "Asagiri does not support the network option {BRIDGE_NAME_OPT} ({name}): Asagiri names each network's bridge itself (asagiri1, asagiri2, …), and its firewall rules depend on those names. Create the network without it"
+                "Asagiri does not support the network option {BRIDGE_NAME_OPT} ({name}): Asagiri names each network's bridge itself (asagiri1, asagiri2, …), and its firewall rules depend on those names. Create the network without it (Asagiri does not support com.docker.network.bridge.name; bridge interface names are managed by the engine)"
             ));
         }
     }
@@ -1051,11 +1051,6 @@ impl Networks {
         checked_gateway_options(&options, s.internal, s.ipv6)?;
         if s.no_ipv4 && s.ipam.is_some() {
             return Err("invalid network config: an IPv4 subnet was given, but IPv4 is disabled (--ipv4=false)".into());
-        }
-        if let Some(value) = s.options.get("com.docker.network.bridge.name") {
-            if value.as_str() != Some("") {
-                return Err("Asagiri does not support com.docker.network.bridge.name; bridge interface names are managed by the engine".into());
-            }
         }
         if s.macvlan {
             check_macvlan(&s.options)?;
@@ -2065,6 +2060,8 @@ mod tests {
         let opts = |v: &str| Settings { options: serde_json::json!({BRIDGE_NAME_OPT: v, "com.docker.network.bridge.enable_ip_masquerade": "false"}), ..Default::default() };
         let e = n.create("isolated", opts("cp-isolated")).unwrap_err();
         assert!(e.starts_with("Asagiri does not support the network option com.docker.network.bridge.name (cp-isolated)"), "{e}");
+        // Asagiri's clients and probes match on the older wording; it stays part of the message.
+        assert!(e.contains("does not support com.docker.network.bridge.name"), "{e}");
         assert!(n.find("isolated").is_none(), "nothing made");
         let made = n.create("isolated", opts("")).unwrap();
         assert_eq!(made.options, serde_json::json!({"com.docker.network.bridge.enable_ip_masquerade": "false"}));

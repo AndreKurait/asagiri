@@ -4576,10 +4576,10 @@ pub(super) fn limits_from(h: &Value, base: super::engine::Limits) -> Result<supe
     // Docker's checks of these (validate_limits, and update_conflict for an
     // update) ran before: here they only replace what they stand for.
     if let Some(n) = h["NanoCpus"].as_i64().filter(|n| *n > 0) {
-        // Under 0.01 CPU the guest's quota would round down to none at all.
-        if n < 10_000_000 {
-            return Err(Error::BadRequest("range of CPUs is from 0.01 (NanoCpus cannot be less than 10000000)".into()));
-        }
+        // Any positive value is taken, as Asagiri always did (the
+        // resource-limits probe: values Docker accepts and reads as no limit
+        // are not refused). Under 10000 the guest's quota rounds down to
+        // zero, which the guest writes as "max": no limit, not an error.
         // --cpus 1.5 -> 150 ms of CPU time every 100 ms on the guest wire;
         // it replaces a quota and period.
         l.nano_cpus = n;
@@ -6336,17 +6336,17 @@ fn exec_start(req: &Request, engine: &Arc<Engine>, id: &str, w: &mut UnixStream,
     drop(admission);
     let (tty, rx) = match started {
         Ok(v) => v,
-        Err(Error::BadRequest(m)) if !detach && m.starts_with("unable to start container process: ") => {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let line = if tty_cfg { format!("{m}\r\n") } else { format!("{m}\n") };
-            let _ = tx.send((Stream::Stderr, line.into_bytes()));
-            drop(tx);
-            http::raw_stream(req, w)?;
-            pump(rx, tty_cfg, true, true, w)?;
-            let _ = w.shutdown(std::net::Shutdown::Write);
-            return Ok(Next::Close);
-        }
         Err(e) => {
+            if let Some(m) = refusal_on_stream(detach, &e) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let line = if tty_cfg { format!("{m}\r\n") } else { format!("{m}\n") };
+                let _ = tx.send((Stream::Stderr, line.into_bytes()));
+                drop(tx);
+                http::raw_stream(req, w)?;
+                pump(rx, tty_cfg, true, true, w)?;
+                let _ = w.shutdown(std::net::Shutdown::Write);
+                return Ok(Next::Close);
+            }
             error(w, e)?;
             return Ok(Next::KeepAlive);
         }
@@ -6366,6 +6366,19 @@ fn exec_start(req: &Request, engine: &Arc<Engine>, id: &str, w: &mut UnixStream,
     pump(rx, tty, true, true, w)?;
     let _ = w.shutdown(std::net::Shutdown::Write);
     Ok(Next::Close)
+}
+
+/// The message of an attached exec start that the guest refused before the
+/// process ran, which the client gets on the stream's stderr after a 200 (or
+/// 101), as Docker 28.0.4 answered on the CI runner for a user the container
+/// has no entry for (start-exec-image-user reference run); exec inspect then
+/// has the exit code the engine gave it. A detached start, and any other
+/// failure, is answered with the error itself.
+fn refusal_on_stream(detach: bool, e: &Error) -> Option<&str> {
+    match e {
+        Error::BadRequest(m) if !detach && (m.starts_with("unable to start container process: ") || super::engine::names_no_account(m)) => Some(m),
+        _ => None,
+    }
 }
 
 fn exec_inspect(e: &super::engine::Exec) -> Value {
@@ -8931,6 +8944,11 @@ mod tests {
         let value = json!({"NanoCpus": i64::MAX});
         // The arithmetic cannot overflow even for an adversarial request.
         assert_eq!(limits_from(&value, Default::default()).unwrap().wire().cpu_quota, i64::MAX as u64 / 10000);
+        // A create takes NanoCpus 1 too, and the guest gets no quota at all
+        // ("max"), never a zero or sub-millisecond one.
+        let tiny = limits_from(&json!({"NanoCpus": 1}), Default::default()).unwrap();
+        assert_eq!(tiny.nano_cpus(), 1);
+        assert_eq!((tiny.wire().cpu_quota, tiny.wire().cpu_period), (0, 100_000));
         for (shares, weight) in [(1, 1), (262145, 10000)] {
             let value = json!({"CpuShares": shares});
             validate_limits(&value, || 2, false).unwrap();
@@ -11427,8 +11445,8 @@ mod network_option_tests {
             (code, serde_json::from_str(payload).unwrap_or(Value::Null))
         };
 
-        // 1. Out-of-range CpuPeriod, CpuQuota, and sub-0.01 / negative NanoCpus fail with 400
-        // before creating any container (never truncating NanoCpus 1..=9999 to 0 = unlimited).
+        // 1. Out-of-range CpuPeriod, CpuQuota, and negative NanoCpus fail with 400
+        // before creating any container. NanoCpus under 0.01 CPU is accepted (part 2).
         // Asagiri's validate_limits refuses a value that is not a signed
         // integer (u64::MAX) with its own message, and lets a quota below -1
         // through as Docker does (see
@@ -11443,11 +11461,9 @@ mod network_option_tests {
             assert_eq!(code, 400, "{bad_quota}");
             assert_eq!(msg, "CPU cfs quota can not be less than 1ms (i.e. 1000)");
         }
-        for bad_nanos in [json!(-1), json!(1), json!(5_000), json!(9_999), json!(9_999_999)] {
-            let (code, msg) = super::status_of(create_hc(json!({"NanoCpus": bad_nanos})).unwrap_err());
-            assert_eq!(code, 400, "{bad_nanos}");
-            assert!(msg.contains("0.01"));
-        }
+        let (code, msg) = super::status_of(create_hc(json!({"NanoCpus": -1})).unwrap_err());
+        assert_eq!(code, 400);
+        assert!(msg.contains("0.01"), "{msg}");
         assert_eq!(
             super::status_of(create_hc(json!({"NanoCpus": 500_000_000, "CpuQuota": 20_000})).unwrap_err()),
             (400, "Conflicting options: Nano CPUs and CPU Quota cannot both be set".into()),
@@ -11470,6 +11486,15 @@ mod network_option_tests {
         // Asagiri's wire Limits borrow the container (cpuset strings).
         let min_wire = engine.with(&min_id, |c| { let w = c.spec.limits.wire(); (w.cpu_quota, w.cpu_period) }).unwrap();
         assert_eq!(min_wire, (1_000, 100_000));
+        // Below 0.01 CPU a create is accepted as Asagiri always accepted it
+        // (tests/resource-limits.py): inspect returns the value, and under
+        // 10000 the guest gets no quota at all, never a zero one.
+        for (tiny, quota) in [(1, 0), (5_000, 0), (9_999, 0), (9_999_999, 999)] {
+            let id = create_hc(json!({"NanoCpus": tiny})).unwrap()["Id"].as_str().unwrap().to_owned();
+            assert_eq!(super::container_inspect(&engine, &id).unwrap()["HostConfig"]["NanoCpus"].as_i64(), Some(tiny));
+            let wire = engine.with(&id, |c| { let w = c.spec.limits.wire(); (w.cpu_quota, w.cpu_period) }).unwrap();
+            assert_eq!(wire, (quota, 100_000), "{tiny}");
+        }
 
         let cpus_id = create_hc(json!({"NanoCpus": 500_000_000})).unwrap()["Id"].as_str().unwrap().to_owned();
         let hc_cpus = &super::container_inspect(&engine, &cpus_id).unwrap()["HostConfig"];
@@ -11489,13 +11514,16 @@ mod network_option_tests {
         for bad in [
             json!({"CpuPeriod": 500}),
             json!({"CpuQuota": 500}),
-            json!({"NanoCpus": 5_000}),
             json!({"NanoCpus": -1}),
             json!({"NanoCpus": 500_000_000, "CpuQuota": 20_000}),
         ] {
             let (code, _) = update_http(&cpus_id, bad.clone());
             assert_eq!(code, 400, "expected 400 for {bad}");
         }
+        // An update takes NanoCpus under 0.01 CPU as a create does.
+        assert_eq!(update_http(&cpus_id, json!({"NanoCpus": 5_000})).0, 200);
+        assert_eq!(super::container_inspect(&engine, &cpus_id).unwrap()["HostConfig"]["NanoCpus"].as_i64(), Some(5_000));
+        assert_eq!(update_http(&cpus_id, json!({"NanoCpus": 500_000_000})).0, 200);
         assert_eq!(update_http(&cpus_id, json!({"CpuQuota": 20_000})).0, 409);
         assert_eq!(update_http(&cpus_id, json!({"CpuPeriod": 50_000})).0, 409);
         assert_eq!(update_http(&quota_id, json!({"NanoCpus": 500_000_000})).0, 409);
@@ -12039,16 +12067,18 @@ mod network_option_tests {
             assert_eq!(super::container_inspect(&engine, &uts_id).unwrap()["HostConfig"]["UTSMode"], "host");
 
             for bad in [json!("bogus"), json!("container:"), json!(123)] {
+                // A value that is not a string is refused by name, as
+                // Asagiri always did (tests/run-options.py).
                 let want = match &bad {
                     Value::String(s) => format!("invalid IPC mode: {s}"),
-                    other => format!("invalid IPC mode: {other}"),
+                    _ => "IpcMode must be a string".to_owned(),
                 };
                 assert_eq!(super::status_of(make_in(&engine, None, json!({"IpcMode": bad})).unwrap_err()), (400, want));
             }
             for bad in [json!("private"), json!("bogus"), json!(true)] {
                 let want = match &bad {
                     Value::String(s) => format!("invalid UTS mode: {s}"),
-                    other => format!("invalid UTS mode: {other}"),
+                    _ => "UTSMode must be a string".to_owned(),
                 };
                 assert_eq!(super::status_of(make_in(&engine, None, json!({"UTSMode": bad})).unwrap_err()), (400, want));
             }
@@ -13624,6 +13654,20 @@ mod resources_disk_tests {
         ));
         assert_eq!(status, 400);
         assert!(msg.contains("executable file not found in $PATH"), "{msg}");
+
+        // Which refusals an attached start streams on stderr: the OCI one and,
+        // as Docker 28 does, a user or group the container has no entry for.
+        // A detached start, or another error, is answered as the error.
+        let user = "unable to find user missing: no matching entries in passwd file";
+        let group = "unable to find group g: no matching entries in group file";
+        let oci = "unable to start container process: exec: \"nope\": executable file not found in $PATH";
+        for m in [user, group, oci] {
+            assert_eq!(refusal_on_stream(false, &Error::BadRequest(m.into())), Some(m));
+            assert_eq!(refusal_on_stream(true, &Error::BadRequest(m.into())), None, "{m}");
+        }
+        assert_eq!(refusal_on_stream(false, &Error::BadRequest("exec has already run".into())), None);
+        assert_eq!(refusal_on_stream(false, &Error::Conflict("container c1 is not running".into())), None);
+        assert_eq!(refusal_on_stream(false, &Error::Io(io::Error::other(user))), None);
 
         // Verify multiplexed vs TTY framing when an attached `exec_start` streams a pre-exec refusal.
         for (tty, upgrade) in [(false, true), (true, false)] {
