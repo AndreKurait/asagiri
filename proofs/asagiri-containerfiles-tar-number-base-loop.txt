@@ -1,0 +1,7 @@
+        while i < f.len()
+            invariant
+                1 <= i <= f@.len(),
+                high(f@),
+                base256(f@, i as int) == Some(n as int),
+            decreases f@.len() - i,
+        {
