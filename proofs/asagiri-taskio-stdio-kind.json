@@ -52,6 +52,16 @@
       "name": "binary-short-prefix",
       "before": "    if (n >= 9",
       "after": "    if (n >= 8"
+    },
+    {
+      "name": "pipe-no-trailing-separator",
+      "before": "&& s[3] == b'\\\\' && s[8] == b'\\\\')",
+      "after": "&& s[3] == b'\\\\')"
+    },
+    {
+      "name": "log-offset-zero",
+      "before": "return StdioKind::Log(7);",
+      "after": "return StdioKind::Log(0);"
     }
   ],
   "retired_tests": []

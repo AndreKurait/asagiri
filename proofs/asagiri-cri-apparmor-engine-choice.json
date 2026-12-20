@@ -52,6 +52,16 @@
       "name": "bytes-skipped",
       "before": "            index += 1;",
       "after": "            index += 2;"
+    },
+    {
+      "name": "privileged-localhost-unconfined",
+      "before": "        Asked::Localhost => Choice::NameIfLoaded,",
+      "after": "        Asked::Localhost if privileged => Choice::Unconfined,\n        Asked::Localhost => Choice::NameIfLoaded,"
+    },
+    {
+      "name": "no-permission-host-confines",
+      "before": "HostKind::Loaded | HostKind::Failed)",
+      "after": "HostKind::Loaded | HostKind::Failed | HostKind::NoPermission)"
     }
   ],
   "retired_tests": []

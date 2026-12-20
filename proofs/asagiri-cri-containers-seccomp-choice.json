@@ -10,13 +10,51 @@
     "precondition not met: index in bounds for this access"
   ],
   "mutants": [
-    {"name": "localhost-gets-default", "before": "Some((SeccompType::Localhost, _)) => SeccompChoice::RefuseLocalhost(0)", "after": "Some((SeccompType::Localhost, _)) => SeccompChoice::Default"},
-    {"name": "legacy-localhost-unknown-path-default", "before": "                SeccompChoice::RefuseLocalhost(10)", "after": "                SeccompChoice::Unconfined"},
-    {"name": "ref-mismatch-allowed", "before": "if !localhost_ref.is_empty() && !matches!", "after": "if localhost_ref.is_empty() && !matches!"},
-    {"name": "privileged-reads-profile", "before": "    if privileged {", "after": "    if privileged && path.is_empty() {"},
-    {"name": "unknown-path-default", "before": "                SeccompChoice::RefuseUnknownPath", "after": "                SeccompChoice::Default"},
-    {"name": "unconfined-typo-accepted", "before": "                && path[9] == b'd';\n            let localhost", "after": "                && path[9] == b'x';\n            let localhost"},
-    {"name": "unknown-type-default", "before": "Some((SeccompType::Unknown, _)) => SeccompChoice::RefuseUnknownType", "after": "Some((SeccompType::Unknown, _)) => SeccompChoice::Default"}
+    {
+      "name": "localhost-gets-default",
+      "before": "Some((SeccompType::Localhost, _)) => SeccompChoice::RefuseLocalhost(0)",
+      "after": "Some((SeccompType::Localhost, _)) => SeccompChoice::Default"
+    },
+    {
+      "name": "legacy-localhost-unknown-path-default",
+      "before": "                SeccompChoice::RefuseLocalhost(10)",
+      "after": "                SeccompChoice::Unconfined"
+    },
+    {
+      "name": "ref-mismatch-allowed",
+      "before": "if !localhost_ref.is_empty() && !matches!",
+      "after": "if localhost_ref.is_empty() && !matches!"
+    },
+    {
+      "name": "privileged-reads-profile",
+      "before": "    if privileged {",
+      "after": "    if privileged && path.is_empty() {"
+    },
+    {
+      "name": "unknown-path-default",
+      "before": "                SeccompChoice::RefuseUnknownPath",
+      "after": "                SeccompChoice::Default"
+    },
+    {
+      "name": "unconfined-typo-accepted",
+      "before": "                && path[9] == b'd';\n            let localhost",
+      "after": "                && path[9] == b'x';\n            let localhost"
+    },
+    {
+      "name": "unknown-type-default",
+      "before": "Some((SeccompType::Unknown, _)) => SeccompChoice::RefuseUnknownType",
+      "after": "Some((SeccompType::Unknown, _)) => SeccompChoice::Default"
+    },
+    {
+      "name": "privileged-allow-all",
+      "before": "        return SeccompChoice::Default;",
+      "after": "        return SeccompChoice::Unconfined;"
+    },
+    {
+      "name": "docker-default-prefix",
+      "before": "let docker_default = path.len() == 14",
+      "after": "let docker_default = path.len() >= 14"
+    }
   ],
   "retired_tests": []
 }

@@ -39,6 +39,16 @@
       "name": "short-prefix",
       "before": "        && text[9] == b'/';",
       "after": "        && text[8] == b't';"
+    },
+    {
+      "name": "structured-reads-legacy-text",
+      "before": "Some((_, localhost_ref)) => localhost_ref,",
+      "after": "Some((_, _)) => legacy,"
+    },
+    {
+      "name": "unconfined-prefix-accepted",
+      "before": "    let unconfined = legacy.len() == 10",
+      "after": "    let unconfined = legacy.len() >= 10"
     }
   ],
   "retired_tests": []
