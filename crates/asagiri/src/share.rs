@@ -470,6 +470,11 @@ fn require_server(raw: Option<String>) -> io::Result<(String, u16)> {
     if host.is_empty() || host.contains(['/', '@', ' ', '\n', '\r']) || port == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share server must be host[:port], without credentials or a path"));
     }
+    // A bare IPv6 literal (`::1`) reads as host `:` and port 1; only a
+    // bracketed one names the host unambiguously.
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share server must be host[:port]; write an IPv6 address as [::1]:port"));
+    }
     Ok((host, port))
 }
 
@@ -499,6 +504,14 @@ mod server_tests {
             assert_eq!(require_server(Some(value.into())).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{value}");
         }
         assert_eq!(require_server(Some("edge.example:65535".into())).unwrap(), ("edge.example".into(), 65535));
+    }
+
+    #[test]
+    fn a_bare_ipv6_literal_or_an_empty_port_is_refused() {
+        for value in ["::1", "fe80::1:8443", "localhost:"] {
+            assert_eq!(require_server(Some(value.into())).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{value}");
+        }
+        assert_eq!(require_server(Some("[::1]:8443".into())).unwrap(), ("[::1]".into(), 8443));
     }
 }
 
