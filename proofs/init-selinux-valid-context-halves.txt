@@ -1,0 +1,9 @@
+    loop
+        invariant
+            dash == find(b@, b'-', start as int, len as int),
+            dash < len ==> find(b@, b'-', dash + 1, len as int) == len,
+            (half_lo == start && half_hi == dash) || (dash < len && half_lo == dash + 1 && half_hi == len
+                && half_ok(b@, start as int, dash as int)),
+        decreases len - half_lo,
+    {
+        let mut colon = half_lo;

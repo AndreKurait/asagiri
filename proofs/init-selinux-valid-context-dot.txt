@@ -1,0 +1,6 @@
+                while dot < comma && b[dot] != b'.'
+                    invariant
+                        cat_lo <= dot <= comma,
+                        find(b@, b'.', cat_lo as int, comma as int) == find(b@, b'.', dot as int, comma as int),
+                    decreases comma - dot,
+                {

@@ -1,0 +1,13 @@
+    proof {
+        lemma_context(b@);
+    }
+    while field < 3
+        invariant
+            len == b@.len(),
+            1 <= len <= 255,
+            0 <= field <= 3,
+            start == fstart(b@, field as int),
+            start <= len,
+            forall|f: int| 0 <= f < field ==> #[trigger] fend(b@, f) < len && ident_ok(b@, fstart(b@, f), fend(b@, f)),
+        decreases 3 - field,
+    {

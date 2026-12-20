@@ -1,0 +1,9 @@
+            loop
+                invariant
+                    colon + 1 <= cat_lo <= half_hi,
+                    seg_start(b@, colon + 1, cat_lo as int),
+                    forall|p: int| colon + 1 <= p < cat_lo && #[trigger] seg_start(b@, colon + 1, p)
+                        ==> cat_ok(b@, p, find(b@, b',', p, half_hi as int)),
+                decreases half_hi - cat_lo,
+            {
+                let mut comma = cat_lo;

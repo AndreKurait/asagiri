@@ -1,0 +1,6 @@
+        while colon < half_hi && b[colon] != b':'
+            invariant
+                half_lo <= colon <= half_hi,
+                find(b@, b':', half_lo as int, half_hi as int) == find(b@, b':', colon as int, half_hi as int),
+            decreases half_hi - colon,
+        {
