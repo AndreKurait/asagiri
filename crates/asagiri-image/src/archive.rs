@@ -22,6 +22,8 @@ mod read_plan;
 use read_plan::{ReadPlan, read_plan};
 mod needs_latest_tag;
 use needs_latest_tag::needs_latest_tag;
+mod declared_format;
+use declared_format::{DeclaredFormat, declared_format};
 
 /// Largest JSON file kept in memory while reading an archive.
 const MAX_JSON: u64 = 4 << 20;
@@ -874,15 +876,11 @@ fn tagged(name: &str) -> String {
 }
 
 fn declared_layer_format(media_type: &str) -> Option<crate::diffid::LayerFormat> {
-    if media_type.ends_with("+gzip") || media_type.ends_with(".gzip") {
-        Some(crate::diffid::LayerFormat::Gzip)
-    } else if media_type.ends_with("+zstd") || media_type.ends_with(".zstd") {
-        Some(crate::diffid::LayerFormat::Zstd)
-    } else if media_type.ends_with(".tar") {
-        Some(crate::diffid::LayerFormat::Tar)
-    } else {
-        None
-    }
+    declared_format(media_type.as_bytes()).map(|format| match format {
+        DeclaredFormat::Gzip => crate::diffid::LayerFormat::Gzip,
+        DeclaredFormat::Zstd => crate::diffid::LayerFormat::Zstd,
+        DeclaredFormat::Tar => crate::diffid::LayerFormat::Tar,
+    })
 }
 
 fn format_media_type(format: crate::diffid::LayerFormat) -> &'static str {

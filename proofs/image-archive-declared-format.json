@@ -1,0 +1,51 @@
+{
+  "summary": "The layer format an OCI mediaType declares is gzip exactly when it ends in +gzip or .gzip, otherwise zstd exactly when it ends in +zstd or .zstd, otherwise tar exactly when it ends in .tar, and none otherwise.",
+  "source": "crates/asagiri-image/src/archive/declared_format.rs",
+  "signature": "pub(super) fn declared_format(media_type: &[u8]) -> Option<DeclaredFormat> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "dot-gzip-ignored",
+      "before": "let gzip = n >= 5\n        && (media_type[n - 5] == b'+' || media_type[n - 5] == b'.')",
+      "after": "let gzip = n >= 5\n        && (media_type[n - 5] == b'+' || media_type[n - 5] == b'+')"
+    },
+    {
+      "name": "zstd-separator-unchecked",
+      "before": "let zstd = n >= 5\n        && (media_type[n - 5] == b'+' || media_type[n - 5] == b'.')",
+      "after": "let zstd = n >= 5\n        && (media_type[n - 5] != 0 || media_type[n - 5] == b'.')"
+    },
+    {
+      "name": "gzip-z-unchecked",
+      "before": "&& media_type[n - 3] == b'z'",
+      "after": "&& media_type[n - 3] != 0"
+    },
+    {
+      "name": "tar-dot-unchecked",
+      "before": "&& media_type[n - 4] == b'.'",
+      "after": "&& media_type[n - 4] != 0"
+    },
+    {
+      "name": "zstd-is-gzip",
+      "before": "        Some(DeclaredFormat::Zstd)\n",
+      "after": "        Some(DeclaredFormat::Gzip)\n"
+    },
+    {
+      "name": "short-tar-missed",
+      "before": "let tar = n >= 4",
+      "after": "let tar = n > 4"
+    },
+    {
+      "name": "last-byte-unread",
+      "before": "&& media_type[n - 1] == b'p';",
+      "after": "&& media_type[n - 2] == b'i';"
+    }
+  ],
+  "retired_tests": []
+}
