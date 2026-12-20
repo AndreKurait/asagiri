@@ -98,23 +98,46 @@ fn asagiri_lines(listing: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// What the administrator's own forward chain needs to let Asagiri's
-/// containers through, as `nft` commands.
-pub fn foreign_advice(family: u8, table: &str, chain: &str) -> String {
+/// containers out, as `nft` commands, in the scoped form
+/// docs/linux-firewall.md gives for iptables: new connections from Asagiri's
+/// bridges out through each `uplink` (the default routes' interfaces), and
+/// established replies back in. Nothing new into a bridge is allowed; a
+/// published port may need its own allowance. Without a known uplink the
+/// commands name `<uplink>` for the operator to fill in.
+pub fn foreign_advice(family: u8, table: &str, chain: &str, uplinks: &[String]) -> String {
     let fam = match family {
         NFPROTO_INET => "inet",
         NFPROTO_IPV6 => "ip6",
         _ => "ip",
     };
-    let rules = [
-        "iifname \"asagiri*\" oifname != \"asagiri*\" accept",
-        "iifname \"asagiri*\" ct state established,related accept",
-        "oifname \"asagiri*\" accept",
-    ];
-    let cmds: Vec<String> = rules.iter().map(|r| format!("nft insert rule {fam} {table} {chain} {r}")).collect();
+    let placeholder = ["<uplink>".to_owned()];
+    let uplinks = if uplinks.is_empty() { &placeholder[..] } else { uplinks };
+    let cmds: Vec<String> = uplinks
+        .iter()
+        .flat_map(|up| {
+            [
+                format!("nft insert rule {fam} {table} {chain} iifname \"asagiri*\" oifname \"{up}\" accept"),
+                format!("nft insert rule {fam} {table} {chain} iifname \"{up}\" oifname \"asagiri*\" ct state established,related accept"),
+            ]
+        })
+        .collect();
     format!(
-        "the firewall's nftables chain '{fam} {table} {chain}' (policy drop) drops the traffic of Asagiri's containers, so they have no internet; Asagiri does not change another program's chain. To let them through, run: {} (and add the same rules to that chain in /etc/nftables.conf to keep them)",
+        "the firewall's nftables chain '{fam} {table} {chain}' (policy drop) drops the traffic of Asagiri's containers, so they have no internet; Asagiri does not change another program's chain. To let them out, run: {} (and add the same rules to that chain in /etc/nftables.conf to keep them; see docs/linux-firewall.md)",
         cmds.join("; ")
     )
+}
+
+/// The interfaces of the default routes (primary NIC, VPN), not Asagiri's own.
+fn uplinks() -> Vec<String> {
+    let mut out: Vec<String> = netlink::default_route_ifindices()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(netlink::name_of)
+        .filter(|n| !n.starts_with("asagiri"))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 #[derive(Default)]
@@ -160,6 +183,7 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
     let hook = read_hook(&chains);
     let mut warnings = Vec::new();
     let mut unmanaged_foreign_v4 = false;
+    let uplinks = if hook.foreign.is_empty() { Vec::new() } else { uplinks() };
     for (family, table, chain) in &hook.foreign {
         // Already let through (a rule naming Asagiri's bridges).
         if netlink::rules_with(*family, table, chain, b"asagiri").unwrap_or(0) > 0 {
@@ -168,7 +192,7 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
         if matches!(*family, NFPROTO_INET | NFPROTO_IPV4) {
             unmanaged_foreign_v4 = true;
         }
-        let advice = foreign_advice(*family, table, chain);
+        let advice = foreign_advice(*family, table, chain, &uplinks);
         let key = format!("{family} {table} {chain}");
         if !st.told.contains(&key) {
             eprintln!("asagiri-init: {advice}");
@@ -383,13 +407,21 @@ mod tests {
         assert_eq!(h.foreign, vec![(1, "filter".to_owned(), "forward".to_owned())]);
     }
 
+    /// The advice is the scoped form of docs/linux-firewall.md: out from
+    /// Asagiri's bridges through the uplink, established replies back, and
+    /// no blanket accept into Asagiri's bridges.
     #[test]
-    fn advice_for_an_nftables_conf_uses_non_asagiri_uplinks() {
-        let a = foreign_advice(1, "filter", "forward");
-        assert!(a.contains("nft insert rule inet filter forward iifname \"asagiri*\" oifname != \"asagiri*\" accept"));
-        assert!(a.contains("nft insert rule inet filter forward iifname \"asagiri*\" ct state established,related accept"));
-        assert!(a.contains("nft insert rule inet filter forward oifname \"asagiri*\" accept"));
-        assert!(foreign_advice(10, "f", "fwd").contains("nft insert rule ip6 f fwd iifname \"asagiri*\" oifname != \"asagiri*\" accept"));
+    fn advice_for_an_nftables_conf_is_scoped_to_the_uplink() {
+        let a = foreign_advice(1, "filter", "forward", &["eth0".to_owned(), "tailscale0".to_owned()]);
+        for up in ["eth0", "tailscale0"] {
+            assert!(a.contains(&format!("nft insert rule inet filter forward iifname \"asagiri*\" oifname \"{up}\" accept")), "{a}");
+            assert!(a.contains(&format!("nft insert rule inet filter forward iifname \"{up}\" oifname \"asagiri*\" ct state established,related accept")), "{a}");
+        }
+        assert_eq!(a.matches("nft insert rule").count(), 4);
+        assert!(!a.contains("oifname \"asagiri*\" accept"), "no new connections into Asagiri's bridges: {a}");
+        assert!(!a.contains("oifname != "), "{a}");
+        let none = foreign_advice(10, "f", "fwd", &[]);
+        assert!(none.contains("nft insert rule ip6 f fwd iifname \"asagiri*\" oifname \"<uplink>\" accept"), "{none}");
     }
 
     #[test]

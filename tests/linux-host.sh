@@ -563,7 +563,8 @@ t fwdrop-ufw-no-rules "rules=0/0" "echo rules=\$(iptables -S | grep -c asagiri)/
 # not change it, and docker info says which rules let its containers through.
 # ufw is off and iptables accepts again first, so only that chain decides.
 t fwdrop-nft-warns "nft insert rule inet own forward iifname" "ufw --force disable >/dev/null; for t in iptables ip6tables; do \$t -P INPUT ACCEPT; \$t -P FORWARD ACCEPT; done; nft add table inet own && nft add chain inet own forward '{ type filter hook forward priority 0; policy drop; }' && sleep 1 && docker info --format '{{json .Warnings}}'"
-t fwdrop-nft-advice-works "Example Domain" "nft insert rule inet own forward oifname 'asagiri*' accept && nft insert rule inet own forward iifname 'asagiri*' ct state established,related accept && nft insert rule inet own forward iifname 'asagiri*' oifname eth0 accept && docker run --rm alpine wget -qO- -T 10 http://example.com"
+t fwdrop-nft-advice-names-the-uplink "oifname \\\"eth0\\\" accept" "docker info --format '{{json .Warnings}}'"
+t fwdrop-nft-advice-works "Example Domain" "nft insert rule inet own forward iifname 'asagiri*' oifname eth0 accept && nft insert rule inet own forward iifname eth0 oifname 'asagiri*' ct state established,related accept && docker run --rm alpine wget -qO- -T 10 http://example.com"
 t fwdrop-nft-warning-gone "gone" "docker info --format '{{json .Warnings}}' | grep -q 'inet own' && echo still there || echo gone"
 # A flush of the whole ruleset (nftables.service starting or reloading)
 # takes Asagiri's own table: it is built again, or containers had no NAT.
