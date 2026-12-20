@@ -9,11 +9,41 @@
     "assertion failed"
   ],
   "mutants": [
-    {"name": "kib-as-bytes", "before": "working_kib.saturating_mul(1024)", "after": "working_kib.saturating_mul(1000)"},
-    {"name": "total-ignored-when-zero", "before": "working == 0 || total_kib == 0", "after": "working == 0"},
-    {"name": "zero-working-gets-extra", "before": "if working == 0 || total_kib == 0", "after": "if total_kib == 0"},
-    {"name": "total-in-kib", "before": "ceiling.saturating_sub(total_kib.saturating_mul(1024))", "after": "ceiling.saturating_sub(total_kib)"},
-    {"name": "extra-dropped", "before": "working.saturating_add(ceiling", "after": "working.saturating_add(0 * ceiling"}
+    {
+      "name": "kib-as-bytes",
+      "before": "working_kib.saturating_mul(1024)",
+      "after": "working_kib.saturating_mul(1000)"
+    },
+    {
+      "name": "total-ignored-when-zero",
+      "before": "working == 0 || total_kib == 0",
+      "after": "working == 0"
+    },
+    {
+      "name": "zero-working-gets-extra",
+      "before": "if working == 0 || total_kib == 0",
+      "after": "if total_kib == 0"
+    },
+    {
+      "name": "total-in-kib",
+      "before": "ceiling.saturating_sub(total_kib.saturating_mul(1024))",
+      "after": "ceiling.saturating_sub(total_kib)"
+    },
+    {
+      "name": "extra-dropped",
+      "before": "working.saturating_add(ceiling",
+      "after": "working.saturating_add(0 * ceiling"
+    },
+    {
+      "name": "review-extra-wraps",
+      "before": "ceiling.saturating_sub(total_kib",
+      "after": "ceiling.wrapping_sub(total_kib"
+    },
+    {
+      "name": "review-sum-wraps",
+      "before": "working.saturating_add(",
+      "after": "working.wrapping_add("
+    }
   ],
   "retired_tests": [
     {

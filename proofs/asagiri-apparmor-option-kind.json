@@ -65,6 +65,16 @@
       "name": "unconfined-is-a-name",
       "before": "{ OptionKind::Unconfined } else",
       "after": "{ OptionKind::Named } else"
+    },
+    {
+      "name": "review-word-misspelled",
+      "before": "b'n', b'e', b'd'",
+      "after": "b'n', b'e', b'x'"
+    },
+    {
+      "name": "review-first-byte-unchecked",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
     }
   ],
   "retired_tests": []

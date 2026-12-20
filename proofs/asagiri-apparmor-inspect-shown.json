@@ -8,11 +8,41 @@
     "assertion failed"
   ],
   "mutants": [
-    {"name": "shown-before-start", "before": "started && confines", "after": "confines"},
-    {"name": "shown-on-any-host", "before": "started && confines", "after": "started"},
-    {"name": "privileged-gets-default", "before": "if privileged { Shown::Unconfined } else { Shown::Default }", "after": "if privileged { Shown::Default } else { Shown::Default }"},
-    {"name": "unconfined-over-named", "before": "    if named {\n        Shown::Named\n    } else if unconfined {\n        Shown::Unconfined", "after": "    if unconfined {\n        Shown::Unconfined\n    } else if named {\n        Shown::Named"},
-    {"name": "unconfined-option-ignored", "before": "    } else if unconfined {\n        Shown::Unconfined", "after": "    } else if unconfined && started {\n        Shown::Unconfined"}
+    {
+      "name": "shown-before-start",
+      "before": "started && confines",
+      "after": "confines"
+    },
+    {
+      "name": "shown-on-any-host",
+      "before": "started && confines",
+      "after": "started"
+    },
+    {
+      "name": "privileged-gets-default",
+      "before": "if privileged { Shown::Unconfined } else { Shown::Default }",
+      "after": "if privileged { Shown::Default } else { Shown::Default }"
+    },
+    {
+      "name": "unconfined-over-named",
+      "before": "    if named {\n        Shown::Named\n    } else if unconfined {\n        Shown::Unconfined",
+      "after": "    if unconfined {\n        Shown::Unconfined\n    } else if named {\n        Shown::Named"
+    },
+    {
+      "name": "unconfined-option-ignored",
+      "before": "    } else if unconfined {\n        Shown::Unconfined",
+      "after": "    } else if unconfined && started {\n        Shown::Unconfined"
+    },
+    {
+      "name": "review-privileged-hides-name",
+      "before": "    if named {",
+      "after": "    if named && !privileged {"
+    },
+    {
+      "name": "review-nothing-shows-default",
+      "before": "Shown::Empty",
+      "after": "Shown::Default"
+    }
   ],
   "retired_tests": []
 }

@@ -92,6 +92,16 @@
       "name": "drive-root-ignored",
       "before": "return has_component || allow_drive_root;",
       "after": "return has_component;"
+    },
+    {
+      "name": "review-scan-skips-bytes",
+      "before": "        scan += 1;",
+      "after": "        scan += 2;"
+    },
+    {
+      "name": "review-root-first-byte-unchecked",
+      "before": "let mut matched = 0usize;",
+      "after": "let mut matched = 1usize;"
     }
   ],
   "retired_tests": []

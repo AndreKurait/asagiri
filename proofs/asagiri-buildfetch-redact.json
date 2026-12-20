@@ -81,6 +81,16 @@
       "name": "authority-past-separator",
       "before": "let authority = colon + 3;",
       "after": "let authority = colon + 2;"
+    },
+    {
+      "name": "review-user-first-byte-skipped",
+      "before": "let mut user_end = authority;",
+      "after": "let mut user_end = authority + 1;"
+    },
+    {
+      "name": "review-fragment-in-authority",
+      "before": "b'/' | b'?' | b'#'",
+      "after": "b'/' | b'?'"
     }
   ],
   "retired_tests": []
