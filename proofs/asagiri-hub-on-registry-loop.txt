@@ -1,0 +1,10 @@
+    while index < bytes.len()
+        invariant
+            0 <= index <= bytes@.len(),
+            bytes@ == vstd::utf8::encode_utf8(name@),
+            LOCALHOST@ == localhost_bytes(),
+            no_slash_before(bytes@, index as int),
+            host_mark == mark_before(bytes@, index as int),
+            localhost == (index <= 9 && forall|j: int| 0 <= j < index ==> #[trigger] bytes@[j] == localhost_bytes()[j]),
+        decreases bytes@.len() - index,
+    {
