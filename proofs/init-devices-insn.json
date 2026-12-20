@@ -1,0 +1,19 @@
+{
+  "summary": "An eBPF instruction word holds, for every argument, the opcode in bits 0-7, the low nibbles of dst and src in bits 8-11 and 12-15, the offset's two's complement in bits 16-31 and the immediate's in bits 32-63, so no field spills into another.",
+  "source": "crates/asagiri-init/src/linux/devices/insn.rs",
+  "signature": "pub(super) fn insn(code: u8, dst: u8, src: u8, off: i16, imm: i32) -> u64 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "precondition not satisfied"],
+  "annotations": [
+    {"anchor": "(code as u64)\n", "file": "proofs/init-devices-insn-start.txt"},
+    {"anchor": "<< 32)", "file": "proofs/init-devices-insn-end.txt"}
+  ],
+  "mutants": [
+    {"name": "registers-swapped", "before": "((src << 4) | (dst & 0xf))", "after": "((dst << 4) | (src & 0xf))"},
+    {"name": "dst-high-bits-kept", "before": "(dst & 0xf)", "after": "(dst & 0xff)"},
+    {"name": "offset-in-wrong-byte", "before": "as u64) << 16)", "after": "as u64) << 15)"},
+    {"name": "immediate-sign-extended", "before": "(((imm as u32) as u64)", "after": "((imm as u64)"},
+    {"name": "registers-in-opcode-byte", "before": "as u64) << 8)", "after": "as u64) << 4)"}
+  ],
+  "retired_tests": []
+}

@@ -19,13 +19,10 @@ const BPF_PROG_ATTACH: i32 = 8;
 const BPF_PROG_TYPE_CGROUP_DEVICE: u32 = 15;
 const BPF_CGROUP_DEVICE: u32 = 6;
 
-/// One eBPF instruction: `code`, `dst`/`src` (4 bits each), signed `off`, `imm`.
-const fn insn(code: u8, dst: u8, src: u8, off: i16, imm: i32) -> u64 {
-    (code as u64)
-        | ((((src << 4) | (dst & 0xf)) as u64) << 8)
-        | (((off as u16) as u64) << 16)
-        | (((imm as u32) as u64) << 32)
-}
+/// One eBPF instruction: `code`, `dst`/`src` (4 bits each), signed `off`, `imm`
+/// (each field in its own bits; proved: proofs/init-devices-insn.rs).
+mod insn;
+use insn::insn;
 
 /// Access bits in `bpf_cgroup_dev_ctx.access_type >> 16`.
 pub const MKNOD: u32 = 1;
