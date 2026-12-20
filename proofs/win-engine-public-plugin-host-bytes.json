@@ -99,6 +99,16 @@
       "name": "allow-localhost-label",
       "before": "if label == LOCALHOST ||",
       "after": "if false ||"
+    },
+    {
+      "name": "review-allow-one-letter-top-level",
+      "before": "(label.len() >= 2 && letters)",
+      "after": "(label.len() >= 1 && letters)"
+    },
+    {
+      "name": "review-allow-home-arpa",
+      "before": "s != HOME_ARPA &&",
+      "after": "true &&"
     }
   ],
   "retired_tests": [
