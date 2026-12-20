@@ -1,0 +1,58 @@
+{
+  "summary": "A trimmed flag word is true exactly when it is 1, on, true or yes and false exactly when it is 0, off, false or no, in any ASCII case and with no other byte; every other byte string, empty included, is no flag.",
+  "source": "crates/asagiri/src/daemon/engine/parse_bool_word.rs",
+  "signature": "pub(super) fn parse_bool_word(word: &[u8]) -> Option<bool> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < word.len() {",
+      "file": "proofs/asagiri-engine-parse-bool-word-loop.txt"
+    },
+    {
+      "anchor": "    let n = word.len();",
+      "file": "proofs/asagiri-engine-parse-bool-word-bytes.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "case-sensitive",
+      "before": "{ b + 32 } else { b }",
+      "after": "{ b } else { b }"
+    },
+    {
+      "name": "at-sign-is-a-letter",
+      "before": "b'A'..=b'Z'",
+      "after": "b'@'..=b'Z'"
+    },
+    {
+      "name": "prefix-of-true",
+      "before": "(n == 4 && lower[0] == b't'",
+      "after": "(n >= 1 && lower[0] == b't'"
+    },
+    {
+      "name": "yes-unchecked-end",
+      "before": "lower[1] == b'e' && lower[2] == b's')",
+      "after": "lower[1] == b'e')"
+    },
+    {
+      "name": "off-is-true",
+      "before": "    {\n        Some(false)",
+      "after": "    {\n        Some(true)"
+    },
+    {
+      "name": "long-input-cut",
+      "before": "if word.len() > 5 {",
+      "after": "if word.len() > 6 {"
+    }
+  ],
+  "retired_tests": []
+}

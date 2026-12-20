@@ -30,6 +30,7 @@ mod hex_lower;
 mod in_k8s_ranges;
 mod is_missing_unpacked_layer_error;
 mod memory_swap_reported;
+mod parse_bool_word;
 mod policy_comes_back;
 mod port_forward_target_for;
 mod pressure_is_shortage;
@@ -53,6 +54,7 @@ use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
 use memory_swap_reported::memory_swap_reported;
+use parse_bool_word::parse_bool_word;
 use policy_comes_back::policy_comes_back;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
@@ -265,13 +267,11 @@ pub fn resources() -> serde_json::Value {
     resources_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(serde_json::Value::Null)
 }
 
-/// Parses a boolean environment flag (`1`/`on`/`true`/`yes` or `0`/`off`/`false`/`no`).
+/// Parses a boolean environment flag (`1`/`on`/`true`/`yes` or `0`/`off`/`false`/`no`,
+/// in any ASCII case) after trimming whitespace as `str::trim` does; the
+/// word itself is `parse_bool_word`, proved for every byte string.
 pub fn parse_bool_env(raw: &str) -> Option<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "yes" => Some(true),
-        "0" | "off" | "false" | "no" => Some(false),
-        _ => None,
-    }
+    parse_bool_word(raw.trim().as_bytes())
 }
 
 /// Configured `shared_nat` from `vm.json`, if present.
