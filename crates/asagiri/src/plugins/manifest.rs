@@ -474,14 +474,15 @@ fn valid_key(s: &str) -> bool {
 }
 
 /// A host name `http.fetch` may reach: a name with a dot, never an address
-/// or this machine.
+/// or this machine. A last label `0x…` of hex digits makes a numeric IPv4
+/// form (`169.254.169.0xfe`) that the resolver reads as an address.
 pub fn valid_site(s: &str) -> bool {
     let target = s.strip_prefix("*.").unwrap_or(s);
     let labels: Vec<&str> = target.split('.').collect();
     target.len() <= 253
         && labels.len() >= 2
         && labels.iter().all(|l| (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !l.starts_with('-') && !l.ends_with('-'))
-        && labels.last().is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_lowercase()))
+        && labels.last().is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_lowercase()) && tld.strip_prefix("0x").is_none_or(|digits| !digits.bytes().all(|b| b.is_ascii_hexdigit())))
         && !matches!(*labels.last().unwrap_or(&""), "localhost" | "local" | "internal")
 }
 
@@ -1392,6 +1393,20 @@ description = "Demo plugin"
                 assert!(matches!(m.gate_with_settings("http.fetch", &json!({ "url": url }), &settings), Gate::Refused(_)), "{typed} {url}");
             }
         }
+    }
+
+    /// A last label `0x` plus hex digits is a numeric IPv4 form the resolver reads
+    /// as an address (169.254.169.254, 127.0.0.1), so it is never a site.
+    #[test]
+    fn valid_site_refuses_hex_ipv4_forms() {
+        for address in ["169.254.169.0xfe", "0177.0.0.0x1", "0x7f.0x1", "*.0x7f.0x1", "1.2.3.0x"] {
+            assert!(!valid_site(address), "{address}");
+        }
+        for name in ["api.example.com", "0xfe.example.com", "example.0xg", "example.xn--p1ai"] {
+            assert!(valid_site(name), "{name}");
+        }
+        let src = format!("{BASE}\n[needs]\nsites = [\"169.254.169.0xfe\"]\n");
+        assert!(parse_toml(&src).is_err(), "a hex IPv4 form must not be a site");
     }
 
     #[test]
