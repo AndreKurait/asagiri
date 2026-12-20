@@ -1,0 +1,7 @@
+    while end > 0
+        invariant
+            0 <= end <= name@.len(),
+            !has_at(name@),
+            forall|k: int| end <= k < name@.len() ==> name@[k] != 58u8 && name@[k] != 47u8,
+        decreases end,
+    {

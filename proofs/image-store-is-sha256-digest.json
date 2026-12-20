@@ -1,0 +1,22 @@
+{
+  "summary": "A digest names a store file exactly when it is the 7 bytes sha256: and then exactly 64 hex digits of either case, so an accepted digest is 71 bytes and its hex part holds no slash, dot or NUL.",
+  "source": "crates/asagiri-image/src/store/is_sha256_digest.rs",
+  "signature": "pub(super) fn is_sha256_digest(d: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    while index < d.len() {", "file": "proofs/image-store-is-sha256-digest-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "seventy-bytes", "before": "d.len() != 71", "after": "d.len() != 70"},
+    {"name": "wrong-prefix-letter", "before": "d[2] != b'a'", "after": "d[2] != b'b'"},
+    {"name": "colon-unchecked", "before": " || d[6] != b':'", "after": ""},
+    {"name": "letter-past-f", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
+    {"name": "first-digit-unchecked", "before": "let mut index = 7;", "after": "let mut index = 8;"},
+    {"name": "upper-case-refused", "before": " | b'A'..=b'F'", "after": ""},
+    {"name": "slash-is-a-digit", "before": "b'0'..=b'9'", "after": "b'/'..=b'9'"},
+    {"name": "review-only-slash-refused", "before": "_ => return false,", "after": "b'/' => return false,\n            _ => index += 1,"},
+    {"name": "review-every-other-digit", "before": "index += 1,", "after": "index += 2,"}
+  ],
+  "retired_tests": []
+}

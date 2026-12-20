@@ -4,6 +4,11 @@
 
 use std::net::IpAddr;
 
+mod network_v4;
+mod network_v6;
+use network_v4::network_v4;
+use network_v6::network_v6;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Rule {
     Authority(String),
@@ -44,7 +49,10 @@ pub(crate) fn authority(input: &str) -> Result<String, String> {
         return Err(format!("invalid registry host: {input}"));
     }
     let suffix = if text.starts_with('[') { text.split_once(']').map(|(_, s)| s).unwrap_or("invalid") } else { &text[host.len()..] };
-    if !suffix.is_empty() && (!suffix.starts_with(':') || suffix[1..].parse::<u16>().ok().filter(|p| *p > 0).is_none()) {
+    // Digits only: u16's parser also takes a leading '+', which no image
+    // reference's port has, so such a rule could never match.
+    if !suffix.is_empty() && (!suffix.starts_with(':') || !suffix[1..].bytes().all(|b| b.is_ascii_digit())
+        || suffix[1..].parse::<u16>().ok().filter(|p| *p > 0).is_none()) {
         return Err(format!("registry port must be 1 to 65535: {input}"));
     }
     Ok(text)
@@ -52,9 +60,8 @@ pub(crate) fn authority(input: &str) -> Result<String, String> {
 
 fn network(ip: IpAddr, bits: u8) -> Option<IpAddr> {
     match ip {
-        IpAddr::V4(ip) if bits <= 32 => Some(IpAddr::V4((u32::from(ip) & u32::MAX.checked_shl(32 - u32::from(bits)).unwrap_or(0)).into())),
-        IpAddr::V6(ip) if bits <= 128 => Some(IpAddr::V6((u128::from(ip) & u128::MAX.checked_shl(128 - u32::from(bits)).unwrap_or(0)).into())),
-        _ => None,
+        IpAddr::V4(ip) => network_v4(u32::from(ip), bits).map(|n| IpAddr::V4(n.into())),
+        IpAddr::V6(ip) => network_v6(u128::from(ip), bits).map(|n| IpAddr::V6(n.into())),
     }
 }
 
@@ -247,5 +254,15 @@ mod tests {
         for (down, up) in [(0, 5), (17, 5), (4, 0), (4, 17)] {
             assert!(RegistrySettings::new(&[], down, up).is_err());
         }
+    }
+
+    #[test]
+    fn a_signed_port_is_not_a_registry_port() {
+        for value in ["registry.example:+5000", "[::1]:+5000", "10.0.0.1:+80", "registry.example:-1"] {
+            assert!(authority(value).is_err(), "{value}");
+            assert!(RegistrySettings::new(&[value.into()], 4, 5).is_err(), "{value}");
+        }
+        assert!(https_authority("registry.example:+443").is_err());
+        assert_eq!(authority("registry.example:5000").unwrap(), "registry.example:5000");
     }
 }
