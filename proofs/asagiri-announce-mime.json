@@ -1,0 +1,89 @@
+{
+  "summary": "A picture's kind is PNG, JPEG or WebP exactly when the bytes start with that signature (in that order), else SVG exactly when the first 1024 bytes, after byte order marks and then Unicode white space (as UTF-8), start with <svg, or with <?xml and hold <svg, else none, for every byte string, never indexing out of bounds.",
+  "source": "crates/asagiri/src/ui/announce/mime.rs",
+  "signature": "pub(super) fn mime(bytes: &[u8]) -> Option<&'static str> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "bytes[i + 2] == 0xbf {",
+      "file": "proofs/asagiri-announce-mime-bom.txt"
+    },
+    {
+      "anchor": "    while white {",
+      "file": "proofs/asagiri-announce-mime-ws.txt"
+    },
+    {
+      "anchor": "    while !has_svg && j + 4 <= end {",
+      "file": "proofs/asagiri-announce-mime-find.txt"
+    },
+    {
+      "anchor": "        j += 1;\n    }\n",
+      "file": "proofs/asagiri-announce-mime-found.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "short-png-signature",
+      "before": "len >= 8\n",
+      "after": "len >= 7\n"
+    },
+    {
+      "name": "webp-needs-no-tag",
+      "before": "&& bytes[11] == b'P'",
+      "after": ""
+    },
+    {
+      "name": "window-too-large",
+      "before": "std::cmp::min(len, 1024)",
+      "after": "std::cmp::min(len, 1025)"
+    },
+    {
+      "name": "no-bom-skip",
+      "before": "bytes[i] == 0xef && bytes[i + 1] == 0xbb",
+      "after": "bytes[i] == 0xee && bytes[i + 1] == 0xbb"
+    },
+    {
+      "name": "nbsp-not-white",
+      "before": "matches!(bytes[i + 1], 0x85 | 0xa0)",
+      "after": "matches!(bytes[i + 1], 0x85)"
+    },
+    {
+      "name": "zero-width-space-white",
+      "before": "0x80..=0x8a | 0xa8",
+      "after": "0x80..=0x8b | 0xa8"
+    },
+    {
+      "name": "xml-without-svg",
+      "before": "svg || (xml && has_svg)",
+      "after": "svg || xml"
+    },
+    {
+      "name": "svg-anywhere",
+      "before": "svg || (xml && has_svg)",
+      "after": "svg || has_svg"
+    },
+    {
+      "name": "vertical-tab-not-white",
+      "before": "b'\\n' | 0x0b | 0x0c",
+      "after": "b'\\n' | 0x0c"
+    },
+    {"name": "review-jpeg-third-byte", "before": "bytes[2] == 0xff", "after": "bytes[2] == 0xfe"},
+    {"name": "review-webp-called-png", "before": "Some(\"image/webp\")", "after": "Some(\"image/png\")"}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::announce::tests::kinds_are_told_from_the_bytes",
+      "covered_by": "kind(bytes@) == 1/2/3/4 ==> result.unwrap()@ == \"image/png\"@ / \"image/jpeg\"@ / \"image/webp\"@ / \"image/svg+xml\"@ and result.is_some() == (kind(bytes@) != 0), for each of its five inputs (all five are witnesses in fn main: PNG, JPEG, WebP, the <?xml prolog SVG, and <html><svg/></html> as None)"
+    }
+  ]
+}

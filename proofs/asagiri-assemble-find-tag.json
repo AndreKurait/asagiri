@@ -1,0 +1,69 @@
+{
+  "summary": "For a nonempty tag name, find_tag returns the first position at or after from where the text holds the name in any ASCII case followed by ASCII white space, / or >, and None when there is none, for every text and every from (including past the end), never indexing out of bounds.",
+  "source": "crates/asagiri/src/ui/assemble/find_tag.rs",
+  "signature": "pub(super) fn find_tag(text: &str, name: &str, from: usize) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let want = name.as_bytes();",
+      "file": "proofs/asagiri-assemble-find-tag-names.txt"
+    },
+    {
+      "anchor": "    while i < end {",
+      "file": "proofs/asagiri-assemble-find-tag-outer.txt"
+    },
+    {
+      "anchor": "        while same && j < n {",
+      "file": "proofs/asagiri-assemble-find-tag-inner.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "case-sensitive-text",
+      "before": "(matches!(a, b'A'..=b'Z') && a + 32 == b) || ",
+      "after": ""
+    },
+    {
+      "name": "wrong-case-offset",
+      "before": "b + 32 == a",
+      "after": "b + 31 == a"
+    },
+    {
+      "name": "no-delimiter-check",
+      "before": "matches!(lower[i + n], b'\\t' | b'\\n' | b'\\x0c' | b'\\r' | b' ' | b'/' | b'>')",
+      "after": "true"
+    },
+    {
+      "name": "vertical-tab-delimits",
+      "before": "b'\\t' | b'\\n'",
+      "after": "b'\\t' | b'\\x0b' | b'\\n'"
+    },
+    {
+      "name": "slash-not-a-delimiter",
+      "before": " | b'/' | b'>'",
+      "after": " | b'>'"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut j = 0;",
+      "after": "let mut j = 1;"
+    },
+    {
+      "name": "skips-from",
+      "before": "let mut i = from;",
+      "after": "let mut i = from + 1;"
+    },
+    {"name": "review-answers-from", "before": "return Some(i);", "after": "return Some(from);"},
+    {"name": "review-space-not-a-delimiter", "before": "b' ' | b'/'", "after": "b'/'"}
+  ],
+  "retired_tests": []
+}

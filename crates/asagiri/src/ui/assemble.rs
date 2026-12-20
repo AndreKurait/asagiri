@@ -13,6 +13,13 @@
 //! Windows serves the assembled document directly from memory. Each launch
 //! includes the requested language. The host sends other translations on demand.
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in assemble/.
+#[path = "assemble/find_tag.rs"]
+mod find_tag;
+
+use find_tag::find_tag;
+
 const ICONS_JS: &str = include_str!("icons.js");
 /// The languages and the first start's language step, which both pages show.
 const LANGSTEP_JS: &str = include_str!("langstep.js");
@@ -89,14 +96,6 @@ fn style_span(index: &str) -> Option<(usize, usize)> {
     let start = index.find("<style>")?;
     let end = index[start..].find("</style>")? + start;
     Some((start, end))
-}
-
-/// Where a tag that starts with `name` (`<script`, `</script`) is in `text`
-/// from `from`, as HTML reads it: in any case, followed by a space, `/` or `>`.
-fn find_tag(text: &str, name: &str, from: usize) -> Option<usize> {
-    let lower = text.as_bytes();
-    let n = name.len();
-    (from..text.len().saturating_sub(n - 1)).find(|&i| lower[i..i + n].eq_ignore_ascii_case(name.as_bytes()) && lower.get(i + n).is_some_and(|c| c.is_ascii_whitespace() || *c == b'/' || *c == b'>'))
 }
 
 /// The page's own stylesheet (its plain `<style>`) without its comments,

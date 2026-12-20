@@ -1,0 +1,11 @@
+0
+        invariant
+            0 <= i <= v@.len(),
+            forall|j: int| 0 <= j < i ==> v@[j] == 0,
+            trimmed(v@.subrange(i as int, v@.len() as int)) == trimmed(v@),
+        decreases v@.len() - i,
+    {
+        proof {
+            assert(v@.subrange(i as int, v@.len() as int).subrange(1, v@.len() - i) =~= v@.subrange(i + 1, v@.len() as int));
+        }
+        i += 1;

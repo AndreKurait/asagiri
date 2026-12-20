@@ -1,0 +1,16 @@
+        j += 1;
+    }
+    proof {
+        if has_svg {
+            assert(svg_at(bytes@, j - 1));
+        } else {
+            assert forall|k: int| text_start(bytes@) <= k implies !#[trigger] svg_at(bytes@, k) by {
+                if k >= j {
+                    assert(k + 4 > window(bytes@));
+                }
+            }
+        }
+        assert(has_svg == holds_svg(bytes@));
+        assert(svg == svg_at(bytes@, i as int));
+        assert(xml == xml_at(bytes@, i as int));
+    }

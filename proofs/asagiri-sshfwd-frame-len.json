@@ -1,0 +1,17 @@
+{
+  "summary": "An agent frame header is accepted exactly when the big-endian length it announces is between 1 and MAX_MESSAGE (256 KiB), and the length returned is that value; zero, MAX_MESSAGE + 1 and 2^32 - 1 are refused for every header.",
+  "source": "crates/asagiri/src/sshfwd/frame_len.rs",
+  "signature": "pub(super) fn frame_len(header: [u8; 4]) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "empty-frame-accepted", "before": "len == 0 || ", "after": ""},
+    {"name": "one-over-the-limit", "before": "len > MAX_MESSAGE", "after": "len > MAX_MESSAGE + 1"},
+    {"name": "limit-refused", "before": "len > MAX_MESSAGE", "after": "len >= MAX_MESSAGE"},
+    {"name": "little-endian", "before": "header[0] as usize * 0x100_0000 + header[1] as usize * 0x1_0000 + header[2] as usize * 0x100 + header[3] as usize", "after": "header[3] as usize * 0x100_0000 + header[2] as usize * 0x1_0000 + header[1] as usize * 0x100 + header[0] as usize"},
+    {"name": "raised-limit", "before": "256 << 10", "after": "256 << 11"},
+    {"name": "review-refusal-is-zero-length", "before": "        return None;", "after": "        return Some(0);"},
+    {"name": "review-length-one-short", "before": "    Some(len)", "after": "    Some(len - 1)"}
+  ],
+  "retired_tests": []
+}
