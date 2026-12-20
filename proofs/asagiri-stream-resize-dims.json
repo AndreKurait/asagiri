@@ -23,6 +23,16 @@
       "name": "swapped",
       "before": "Some((u16::try_from(height).ok()?, u16::try_from(width).ok()?))",
       "after": "Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))"
+    },
+    {
+      "name": "height-saturated-not-refused",
+      "before": "u16::try_from(height).ok()?",
+      "after": "Some(u16::try_from(height).ok().unwrap_or(u16::MAX))?"
+    },
+    {
+      "name": "width-read-from-height",
+      "before": "u16::try_from(width).ok()?",
+      "after": "u16::try_from(height).ok()?"
     }
   ],
   "retired_tests": []

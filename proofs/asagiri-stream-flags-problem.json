@@ -32,6 +32,16 @@
       "name": "checks-swapped-precedence",
       "before": "        return Some(FlagProblem::NoStream);\n    }\n    if tty && stderr {\n        return Some(FlagProblem::TtyAndStderr);",
       "after": "        return Some(FlagProblem::TtyAndStderr);\n    }\n    if tty && stderr {\n        return Some(FlagProblem::NoStream);"
+    },
+    {
+      "name": "tty-counted-as-stream",
+      "before": "if !(stdin || stdout || stderr) {",
+      "after": "if !(stdin || stdout || stderr || tty) {"
+    },
+    {
+      "name": "valid-flags-refused",
+      "before": "    None\n}",
+      "after": "    Some(FlagProblem::NoStream)\n}"
     }
   ],
   "retired_tests": []

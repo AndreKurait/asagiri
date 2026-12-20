@@ -37,6 +37,16 @@
       "name": "long-known-id-kept",
       "before": "rid_len <= MAX_REQUEST_ID && (known || pending < MAX_PENDING_ERRORS)",
       "after": "known || (rid_len <= MAX_REQUEST_ID && pending < MAX_PENDING_ERRORS)"
+    },
+    {
+      "name": "known-inverted",
+      "before": "(known || pending < MAX_PENDING_ERRORS)",
+      "after": "(!known || pending < MAX_PENDING_ERRORS)"
+    },
+    {
+      "name": "id-limit-uses-capacity",
+      "before": "rid_len <= MAX_REQUEST_ID",
+      "after": "rid_len <= MAX_PENDING_ERRORS"
     }
   ],
   "retired_tests": []
