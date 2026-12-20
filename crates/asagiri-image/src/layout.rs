@@ -16,6 +16,10 @@ use crate::oci::{self, Descriptor, Manifest};
 use crate::reference::Reference;
 use crate::store::{Store, digest_hex, sha256_digest};
 
+// Proved by proofs/image-layout-import-choice.json.
+mod import_choice;
+use import_choice::{ImportChoice, import_choice};
+
 /// The annotation containerd names an exported image by, and OCI's tag.
 pub const IMAGE_NAME: &str = "io.containerd.image.name";
 pub const REF_NAME: &str = "org.opencontainers.image.ref.name";
@@ -195,21 +199,14 @@ fn verify(store: &Store, d: &Descriptor, depth: usize, steps: &mut usize, seen: 
 /// reference (and, without `overwrite`, starts with `prefix`), else its OCI
 /// ref name, a bare tag joined to `prefix`. No prefix: no name.
 pub fn import_name(d: &Descriptor, prefix: &str, overwrite: bool) -> Option<String> {
-    let translate = |r: &str| -> String {
-        if prefix.is_empty() {
-            return String::new();
-        }
-        if r.contains(['/', ':', '@']) {
-            let prefixed = r.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':', '@']));
-            return if overwrite || prefixed { r.to_owned() } else { String::new() };
-        }
-        format!("{prefix}:{r}")
-    };
-    if let Some(n) = d.annotations.get(IMAGE_NAME).filter(|n| !n.is_empty()) {
-        return (translate(n) == *n).then(|| n.clone());
+    let image_name = d.annotations.get(IMAGE_NAME).map_or("", String::as_str);
+    let ref_name = d.annotations.get(REF_NAME).map_or("", String::as_str);
+    match import_choice(image_name.as_bytes(), ref_name.as_bytes(), prefix.as_bytes(), overwrite) {
+        ImportChoice::ImageName => Some(image_name.to_owned()),
+        ImportChoice::RefName => Some(ref_name.to_owned()),
+        ImportChoice::Tagged => Some(format!("{prefix}:{ref_name}")),
+        ImportChoice::Unnamed => None,
     }
-    let r = d.annotations.get(REF_NAME).filter(|n| !n.is_empty())?;
-    Some(translate(r)).filter(|n| !n.is_empty())
 }
 
 /// What to put in an export.
