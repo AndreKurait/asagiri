@@ -50,6 +50,16 @@
       "name": "letter-off-by-one",
       "before": "b'a' + (low - 10)",
       "after": "b'a' + (low - 9)"
+    },
+    {
+      "name": "reviewer-skip-first-byte",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "reviewer-low-digit-twice",
+      "before": "        out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });\n",
+      "after": "        out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });\n        out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });\n"
     }
   ],
   "retired_tests": []

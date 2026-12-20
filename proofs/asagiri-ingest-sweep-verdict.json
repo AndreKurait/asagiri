@@ -9,12 +9,46 @@
     "possible arithmetic underflow/overflow"
   ],
   "mutants": [
-    {"name": "sweep-at-exactly-idle", "before": "quiet <= idle", "after": "quiet < idle"},
-    {"name": "lease-ignored-at-exactly-leased-idle", "before": "quiet > leased_idle", "after": "quiet >= leased_idle"},
-    {"name": "sweep-locked", "before": "if locked || quiet", "after": "if false || quiet"},
-    {"name": "clock-backwards-wraps", "before": "now.saturating_sub(updated)", "after": "now.wrapping_sub(updated)"},
-    {"name": "leases-always-hold", "before": "        SweepVerdict::Abort\n", "after": "        SweepVerdict::UnlessLeased\n"},
-    {"name": "leases-never-hold", "before": "        SweepVerdict::UnlessLeased\n    }", "after": "        SweepVerdict::Abort\n    }"}
+    {
+      "name": "sweep-at-exactly-idle",
+      "before": "quiet <= idle",
+      "after": "quiet < idle"
+    },
+    {
+      "name": "lease-ignored-at-exactly-leased-idle",
+      "before": "quiet > leased_idle",
+      "after": "quiet >= leased_idle"
+    },
+    {
+      "name": "sweep-locked",
+      "before": "if locked || quiet",
+      "after": "if false || quiet"
+    },
+    {
+      "name": "clock-backwards-wraps",
+      "before": "now.saturating_sub(updated)",
+      "after": "now.wrapping_sub(updated)"
+    },
+    {
+      "name": "leases-always-hold",
+      "before": "        SweepVerdict::Abort\n",
+      "after": "        SweepVerdict::UnlessLeased\n"
+    },
+    {
+      "name": "leases-never-hold",
+      "before": "        SweepVerdict::UnlessLeased\n    }",
+      "after": "        SweepVerdict::Abort\n    }"
+    },
+    {
+      "name": "reviewer-quiet-reversed",
+      "before": "now.saturating_sub(updated)",
+      "after": "updated.saturating_sub(now)"
+    },
+    {
+      "name": "reviewer-lock-and-idle",
+      "before": "if locked || quiet <= idle",
+      "after": "if locked && quiet <= idle"
+    }
   ],
   "retired_tests": []
 }

@@ -69,6 +69,16 @@
       "name": "newline-raw",
       "before": "'\\n' => out.push_str(\"\\\\n\"),",
       "after": "'\\n' => out.push('\\n'),"
+    },
+    {
+      "name": "reviewer-no-opening-quote",
+      "before": "    out.push('\"');\n    for c in s.chars() {",
+      "after": "    for c in s.chars() {"
+    },
+    {
+      "name": "reviewer-plain-char-doubled",
+      "before": "            c => out.push(c),",
+      "after": "            c => {\n                out.push(c);\n                out.push(c);\n            }"
     }
   ],
   "retired_tests": []

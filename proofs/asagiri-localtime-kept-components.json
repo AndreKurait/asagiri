@@ -12,15 +12,51 @@
     "precondition not met: index in bounds for this access"
   ],
   "annotations": [
-    {"anchor": "    while index < steps.len() {", "file": "proofs/asagiri-localtime-kept-components-loop.txt"},
-    {"anchor": "    Some(stack)", "file": "proofs/asagiri-localtime-kept-components-end.txt"}
+    {
+      "anchor": "    while index < steps.len() {",
+      "file": "proofs/asagiri-localtime-kept-components-loop.txt"
+    },
+    {
+      "anchor": "    Some(stack)",
+      "file": "proofs/asagiri-localtime-kept-components-end.txt"
+    }
   ],
   "mutants": [
-    {"name": "parent-never-fails", "before": "stack.pop()?;", "after": "stack.pop();"},
-    {"name": "skip-is-a-name", "before": "Step::Skip => {}", "after": "Step::Skip => stack.push(index),"},
-    {"name": "parent-is-skipped", "before": "Step::Parent => {\n                stack.pop()?;\n            }", "after": "Step::Parent => {}"},
-    {"name": "names-dropped", "before": "Step::Name => stack.push(index),", "after": "Step::Name => {}"},
-    {"name": "wrong-position", "before": "stack.push(index)", "after": "stack.push(0)"}
+    {
+      "name": "parent-never-fails",
+      "before": "stack.pop()?;",
+      "after": "stack.pop();"
+    },
+    {
+      "name": "skip-is-a-name",
+      "before": "Step::Skip => {}",
+      "after": "Step::Skip => stack.push(index),"
+    },
+    {
+      "name": "parent-is-skipped",
+      "before": "Step::Parent => {\n                stack.pop()?;\n            }",
+      "after": "Step::Parent => {}"
+    },
+    {
+      "name": "names-dropped",
+      "before": "Step::Name => stack.push(index),",
+      "after": "Step::Name => {}"
+    },
+    {
+      "name": "wrong-position",
+      "before": "stack.push(index)",
+      "after": "stack.push(0)"
+    },
+    {
+      "name": "reviewer-skip-first-step",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "reviewer-parent-pops-two",
+      "before": "                stack.pop()?;\n",
+      "after": "                stack.pop()?;\n                stack.pop();\n"
+    }
   ],
   "retired_tests": []
 }
