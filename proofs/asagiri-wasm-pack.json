@@ -10,7 +10,9 @@
   "mutants": [
     {"name": "length-sign-extended", "before": "| (len as u32 as u64);", "after": "| (len as u64);"},
     {"name": "short-shift", "before": "u64) << 32)", "after": "u64) << 31)"},
-    {"name": "swapped", "before": "((ptr as u32 as u64) << 32) | (len as u32 as u64)", "after": "((len as u32 as u64) << 32) | (ptr as u32 as u64)"}
+    {"name": "swapped", "before": "((ptr as u32 as u64) << 32) | (len as u32 as u64)", "after": "((len as u32 as u64) << 32) | (ptr as u32 as u64)"},
+    {"name": "review-length-16-bits", "before": "| (len as u32 as u64);", "after": "| (len as u16 as u64);"},
+    {"name": "review-pointer-plus-one", "before": "((ptr as u32 as u64) << 32)", "after": "((ptr as u32 as u64 + 1) << 32)"}
   ],
   "retired_tests": []
 }

@@ -13,7 +13,9 @@
     {"name": "rfc1918-172-too-narrow", "before": "(16..=31).contains(&o[1])", "after": "(16..=30).contains(&o[1])"},
     {"name": "private-allowed-for-static-sites", "before": "if !allow_private {", "after": "if allow_private {"},
     {"name": "loopback-dropped", "before": "let is_loopback = o[0] == 127;", "after": "let is_loopback = o[0] == 127 && o[3] == 1;"},
-    {"name": "this-network-only-zero", "before": "        || o[0] == 0\n", "after": "        || false\n"}
+    {"name": "this-network-only-zero", "before": "        || o[0] == 0\n", "after": "        || false\n"},
+    {"name": "review-ietf-wrong-third-octet", "before": "(o[0] == 192 && o[1] == 0 && o[2] == 0)", "after": "(o[0] == 192 && o[1] == 0 && o[2] == 1)"},
+    {"name": "review-ten-net-shifted", "before": "o[0] == 10 ||", "after": "o[0] == 11 ||"}
   ],
   "retired_tests": []
 }

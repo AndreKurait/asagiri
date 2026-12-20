@@ -9,7 +9,9 @@
     {"name": "pointer-one-refused", "before": "ptr <= 0 ||", "after": "ptr <= 1 ||"},
     {"name": "limit-exclusive", "before": "(len as usize) > MAX_FRAME_BYTES", "after": "(len as usize) >= MAX_FRAME_BYTES"},
     {"name": "limit-raised", "before": "MAX_FRAME_BYTES: usize = 16 << 20", "after": "MAX_FRAME_BYTES: usize = 17 << 20"},
-    {"name": "swapped", "before": "Some((ptr as usize, len as usize))", "after": "Some((len as usize, ptr as usize))"}
+    {"name": "swapped", "before": "Some((ptr as usize, len as usize))", "after": "Some((len as usize, ptr as usize))"},
+    {"name": "review-pointer-shifted", "before": "Some((ptr as usize, len as usize))", "after": "Some((ptr as usize + 1, len as usize))"},
+    {"name": "review-limit-on-pointer", "before": "(len as usize) > MAX_FRAME_BYTES", "after": "(ptr as usize) > MAX_FRAME_BYTES"}
   ],
   "retired_tests": []
 }

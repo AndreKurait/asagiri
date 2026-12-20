@@ -8,7 +8,9 @@
     {"name": "any-share-plugin", "before": "Some(level) => adds_share && (level == \"connect\" || level == \"manage\"),", "after": "Some(_level) => adds_share,"},
     {"name": "non-share-plugin", "before": "adds_share && (level", "after": "(adds_share || true) && (level"},
     {"name": "read-reaches-network", "before": "level == \"manage\")", "after": "level == \"read\")"},
-    {"name": "no-level-share", "before": "None => false,", "after": "None => adds_share,"}
+    {"name": "no-level-share", "before": "None => false,", "after": "None => adds_share,"},
+    {"name": "review-share-negated", "before": "adds_share && (level", "after": "!adds_share && (level"},
+    {"name": "review-connect-only", "before": "(level == \"connect\" || level == \"manage\")", "after": "(level == \"connect\" || level == \"connect\")"}
   ],
   "retired_tests": []
 }

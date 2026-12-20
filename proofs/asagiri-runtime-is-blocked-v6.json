@@ -17,7 +17,9 @@
     {"name": "teredo-whole-2001", "before": "seg[0] == 0x2001 && seg[1] == 0x0000", "after": "seg[0] == 0x2001"},
     {"name": "discard-dropped", "before": "        || is_discard\n", "after": "        || false\n"},
     {"name": "ula-allowed-for-static-sites", "before": "if !allow_private && is_ula {", "after": "if allow_private && is_ula {"},
-    {"name": "ula-half-range", "before": "(seg[0] & 0xfe00) == 0xfc00", "after": "(seg[0] & 0xff00) == 0xfc00"}
+    {"name": "ula-half-range", "before": "(seg[0] & 0xfe00) == 0xfc00", "after": "(seg[0] & 0xff00) == 0xfc00"},
+    {"name": "review-6to4-shifted", "before": "let is_6to4 = seg[0] == 0x2002;", "after": "let is_6to4 = seg[0] == 0x2003;"},
+    {"name": "review-translated-ignores-fifth", "before": "seg[4] == 0xffff && seg[5] == 0;", "after": "seg[4] == 0xffff;"}
   ],
   "retired_tests": []
 }

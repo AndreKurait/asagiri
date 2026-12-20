@@ -10,7 +10,9 @@
   "mutants": [
     {"name": "short-shift", "before": "(u >> 32) as usize", "after": "(u >> 31) as usize"},
     {"name": "narrow-mask", "before": "(u & 0xFFFF_FFFF) as usize", "after": "(u & 0x7FFF_FFFF) as usize"},
-    {"name": "swapped", "before": "((u >> 32) as usize, (u & 0xFFFF_FFFF) as usize)", "after": "((u & 0xFFFF_FFFF) as usize, (u >> 32) as usize)"}
+    {"name": "swapped", "before": "((u >> 32) as usize, (u & 0xFFFF_FFFF) as usize)", "after": "((u & 0xFFFF_FFFF) as usize, (u >> 32) as usize)"},
+    {"name": "review-arithmetic-shift", "before": "(u >> 32) as usize", "after": "(packed >> 32) as usize"},
+    {"name": "review-or-mask", "before": "(u & 0xFFFF_FFFF) as usize", "after": "(u | 0xFFFF_FFFF) as usize"}
   ],
   "retired_tests": []
 }

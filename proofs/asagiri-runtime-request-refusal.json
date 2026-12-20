@@ -14,7 +14,9 @@
     {"name": "trace-accepted", "before": "| [b'D', b'E', b'L', b'E', b'T', b'E']", "after": "| [b'D', b'E', b'L', b'E', b'T', b'E']\n            | [b'T', b'R', b'A', b'C', b'E']"},
     {"name": "body-limit-exclusive", "before": "len > HTTP_MAX_BYTES", "after": "len >= HTTP_MAX_BYTES"},
     {"name": "limit-raised", "before": "HTTP_MAX_BYTES: usize = 10 << 20", "after": "HTTP_MAX_BYTES: usize = 11 << 20"},
-    {"name": "method-before-path", "before": "        return Some(Refusal::Method);", "after": "        return Some(Refusal::Path);"}
+    {"name": "method-before-path", "before": "        return Some(Refusal::Method);", "after": "        return Some(Refusal::Path);"},
+    {"name": "review-missing-body-refused", "before": "        _ => None,", "after": "        None => Some(Refusal::BodySize),\n        _ => None,"},
+    {"name": "review-delete-dropped", "before": "\n            | [b'D', b'E', b'L', b'E', b'T', b'E']", "after": ""}
   ],
   "retired_tests": []
 }
