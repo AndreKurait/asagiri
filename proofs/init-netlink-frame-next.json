@@ -1,0 +1,24 @@
+{
+  "summary": "A received netlink message is taken exactly when its header length is at least 16 and the whole message fits the received bytes (any count up to isize::MAX, which every buffer length is), and the walk then moves to its length padded to four bytes, so every step advances by at least 16, keeps four-byte alignment and the message's payload in bounds.",
+  "source": "crates/asagiri-init/src/linux/netlink/frame_next.rs",
+  "signature": "pub(super) fn frame_next(len: usize, off: usize, n: usize) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    // Messages are padded to four bytes; the last one may end unpadded.", "file": "proofs/init-netlink-frame-next-round.txt"}
+  ],
+  "mutants": [
+    {"name": "short-header-accepted", "before": "len < 16 ||", "after": "len < 15 ||"},
+    {"name": "one-past-the-data", "before": "len > n - off", "after": "len > n - off + 1"},
+    {"name": "exact-fit-refused", "before": "len > n - off", "after": "len >= n - off"},
+    {"name": "offset-check-dropped", "before": "off > n ||", "after": "false ||"},
+    {"name": "no-padding", "before": "(len + 3) & !3", "after": "len & !3"},
+    {"name": "pad-to-eight", "before": "(len + 3) & !3", "after": "(len + 7) & !7"},
+    {"name": "next-from-zero", "before": "Some(off + ((len", "after": "Some(0 + ((len"}
+  ],
+  "retired_tests": []
+}
