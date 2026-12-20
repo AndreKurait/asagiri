@@ -3,6 +3,13 @@
 
 use std::io;
 
+// The verdict on the trimmed address, proved for every input by
+// proofs/asagiri-update-feed-feed-address.rs. The path is spelled out: this
+// file is mounted with #[path] by update.rs and by asagiri-win.
+#[path = "update_feed/feed_address.rs"]
+mod feed_address;
+use feed_address::{FeedAddress, feed_address};
+
 pub fn configured() -> bool {
     std::env::var("ASAGIRI_UPDATE_URL").is_ok_and(|v| !v.trim().is_empty())
 }
@@ -12,15 +19,13 @@ pub fn url() -> io::Result<String> {
 }
 
 fn parse(value: Option<String>) -> io::Result<String> {
-    let url = value.filter(|v| !v.trim().is_empty()).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::Unsupported,
-            "Asagiri has no default update feed; build from source or set ASAGIRI_UPDATE_URL to a trusted Asagiri release feed")
-    })?;
-    let url = url.trim();
-    if !url.starts_with("https://") && !(cfg!(debug_assertions) && url.starts_with("file:///")) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ASAGIRI_UPDATE_URL must use HTTPS"));
+    let url = value.as_deref().unwrap_or("").trim();
+    match feed_address(url.as_bytes(), cfg!(debug_assertions)) {
+        FeedAddress::Disabled => Err(io::Error::new(io::ErrorKind::Unsupported,
+            "Asagiri has no default update feed; build from source or set ASAGIRI_UPDATE_URL to a trusted Asagiri release feed")),
+        FeedAddress::NotHttps => Err(io::Error::new(io::ErrorKind::InvalidInput, "ASAGIRI_UPDATE_URL must use HTTPS")),
+        FeedAddress::Accepted => Ok(url.to_owned()),
     }
-    Ok(url.to_owned())
 }
 
 #[cfg(test)]

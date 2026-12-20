@@ -1,0 +1,46 @@
+{
+  "summary": "A trimmed update feed address is disabled when empty, accepted exactly when it starts with https:// or, in a debug build only, file:///, and refused as not HTTPS otherwise (http://, HTTPS://, a short prefix, file:// with a host).",
+  "source": "crates/asagiri/src/update_feed/feed_address.rs",
+  "signature": "pub(super) fn feed_address(url: &[u8], debug: bool) -> FeedAddress {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    if len >= 8 && url[0] == b'h'",
+      "file": "proofs/asagiri-update-feed-feed-address-prefix.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "file-in-release-builds",
+      "before": "if debug && len >= 8",
+      "after": "if len >= 8"
+    },
+    {
+      "name": "http-allowed",
+      "before": "url[4] == b's' && ",
+      "after": ""
+    },
+    {
+      "name": "file-host-allowed",
+      "before": "url[6] == b'/' && url[7] == b'/' {\n        return FeedAddress::Accepted;\n    }\n    FeedAddress::NotHttps",
+      "after": "url[6] == b'/' {\n        return FeedAddress::Accepted;\n    }\n    FeedAddress::NotHttps"
+    },
+    {
+      "name": "empty-is-refused-not-disabled",
+      "before": "return FeedAddress::Disabled;",
+      "after": "return FeedAddress::NotHttps;"
+    },
+    {
+      "name": "one-slash-enough",
+      "before": "url[5] == b':' && url[6] == b'/' && url[7] == b'/' {\n        return FeedAddress::Accepted;\n    }\n    if debug",
+      "after": "url[5] == b':' && url[6] == b'/' {\n        return FeedAddress::Accepted;\n    }\n    if debug"
+    }
+  ],
+  "retired_tests": []
+}
