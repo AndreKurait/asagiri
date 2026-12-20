@@ -2,6 +2,7 @@
         invariant
             bytes@ == utf8(path),
             starts_with(bytes@, store()),
+            named(bytes@),
             0 <= start <= at <= bytes@.len(),
             start == 0 || bytes@[start - 1] == b'/',
             forall|k: int| start <= k < at ==> #[trigger] bytes@[k] != b'/',

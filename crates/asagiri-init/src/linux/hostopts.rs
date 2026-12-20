@@ -475,12 +475,22 @@ pub fn valid_hugetlb_key(key: &str) -> bool {
 pub fn is_allowed_unified(key: &str, val: &str) -> bool {
     match key {
         "memory.oom.group" => matches!(val, "0" | "1"),
-        "memory.min" | "memory.low" | "memory.high" | "memory.swap.max" => val == "max" || val.parse::<u64>().is_ok(),
-        "cpu.weight" => val.parse::<u64>().is_ok_and(|w| (1..=10_000).contains(&w)),
+        "memory.min" | "memory.low" | "memory.high" | "memory.swap.max" => val == "max" || unified_number(val).is_some(),
+        "cpu.weight" => unified_number(val).is_some_and(|w| (1..=10_000).contains(&w)),
         "cpuset.cpus" | "cpuset.mems" => valid_cpuset(val),
-        k if valid_hugetlb_key(k) => val == "max" || val.parse::<u64>().is_ok(),
+        k if valid_hugetlb_key(k) => val == "max" || unified_number(val).is_some(),
         _ => false,
     }
+}
+
+/// A unified value that is only decimal digits, as a u64. `str::parse` alone
+/// would also take a leading `+`, and the value goes to cgroupfs as given.
+/// The daemon's copy in crates/asagiri/src/daemon/hostopts.rs is the pair.
+fn unified_number(val: &str) -> Option<u64> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    val.parse().ok()
 }
 
 /// Strict Linux UID/GID parser for `/etc/passwd` and `/etc/group` columns:
@@ -893,6 +903,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unified_values_take_no_sign() {
+        for key in ["memory.min", "memory.low", "memory.high", "memory.swap.max", "cpu.weight", "hugetlb.2MB.max"] {
+            assert!(is_allowed_unified(key, "5"), "{key}");
+            for bad in ["+5", "-5", "+0", "", " 5", "5 ", "18446744073709551616"] {
+                assert!(!is_allowed_unified(key, bad), "{key}={bad:?}");
+            }
+        }
+        assert!(is_allowed_unified("memory.high", "18446744073709551615"));
+        assert!(!is_allowed_unified("cpu.weight", "0"));
+        assert!(is_allowed_unified("cpu.weight", "10000"));
+        assert!(!is_allowed_unified("cpu.weight", "10001"));
+    }
+
+    #[test]
     fn account_files_ignore_non_regular_nodes_and_keep_regular_contents() {
         use std::os::unix::fs::symlink;
         struct Cleanup(std::path::PathBuf);
@@ -1262,6 +1286,7 @@ mod tests {
             "cgroup_unified\tcpuset.cpus\t3-1",
             "cgroup_unified\thugetlb.0MB.max\t0",
             "cgroup_unified\thugetlb.2MB.max\t-5",
+            "cgroup_unified\tmemory.high\t+5",
         ] {
             let buf = list(&[bad_line]);
             let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };

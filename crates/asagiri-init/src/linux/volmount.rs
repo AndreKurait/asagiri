@@ -415,6 +415,24 @@ fn is_dev_path(device: &str) -> bool {
     false
 }
 
+/// The mount flags a volume may carry: the bits of the daemon's `MOUNT_FLAGS`
+/// table in crates/asagiri/src/daemon/volumes.rs (its pair; change both),
+/// minus `MS_REMOUNT`, which is refused on its own. Anything else (`MS_MOVE`,
+/// a propagation bit, ...) is no option the daemon can send.
+const VOLUME_MOUNT_FLAGS: libc::c_ulong = libc::MS_RDONLY
+    | libc::MS_NOSUID
+    | libc::MS_NODEV
+    | libc::MS_NOEXEC
+    | libc::MS_SYNCHRONOUS
+    | libc::MS_MANDLOCK
+    | libc::MS_DIRSYNC
+    | libc::MS_NOATIME
+    | libc::MS_NODIRATIME
+    | libc::MS_BIND
+    | libc::MS_REC
+    | libc::MS_RELATIME
+    | libc::MS_STRICTATIME;
+
 /// Validates volume mount parameters against the strict driver allowlist before
 /// invoking `mount(2)`.
 fn validate_volume_mount(kind: &str, device: &str, flags: libc::c_ulong, data: &str) -> io::Result<()> {
@@ -423,6 +441,9 @@ fn validate_volume_mount(kind: &str, device: &str, flags: libc::c_ulong, data: &
     }
     if flags & libc::MS_REMOUNT != 0 {
         return Err(invalid("remount is not allowed for volumes"));
+    }
+    if flags & !VOLUME_MOUNT_FLAGS != 0 {
+        return Err(invalid("unsupported volume mount flags"));
     }
     let bind = flags & libc::MS_BIND != 0;
     if bind {
@@ -521,6 +542,10 @@ pub fn prepare_or_ensure(
 ) -> io::Result<Option<DeferredMount>> {
     if !in_volume_store(path) {
         return Err(invalid("volume mount outside the volume store"));
+    }
+    // Hex digits only: from_str_radix alone would also take a sign (`+1`).
+    if flags_hex.is_empty() || !flags_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("bad volume mount flags"));
     }
     let flags = u64::from_str_radix(flags_hex, 16).map_err(|_| invalid("bad volume mount flags"))? as libc::c_ulong;
     validate_volume_mount(kind, device, flags, data)?;
@@ -661,6 +686,38 @@ mod tests {
     fn only_inside_the_volume_store() {
         assert!(ensure("/etc", "tmpfs", "tmpfs", "0", "").is_err());
         assert!(ensure("/var/lib/asagiri/volumes/../../etc/_data", "tmpfs", "tmpfs", "0", "").is_err());
+        // The store root, however it is spelled, would cover every volume.
+        for root in ["/var/lib/asagiri/volumes/", "/var/lib/asagiri/volumes/./", "/var/lib/asagiri/volumes//x", "/var/lib/asagiri/volumes/.x/_data"] {
+            assert!(!in_volume_store(root), "{root}");
+            assert!(ensure(root, "tmpfs", "tmpfs", "0", "").is_err(), "{root}");
+        }
+        assert!(in_volume_store("/var/lib/asagiri/volumes/v1/_data"));
+    }
+
+    #[test]
+    fn only_the_daemons_mount_flags_pass() {
+        // Every bit of the daemon's MOUNT_FLAGS table except remount
+        // (crates/asagiri/src/daemon/volumes.rs) still passes.
+        for bit in [1, 2, 4, 8, 16, 64, 128, 1024, 2048, 1 << 21, 1 << 24] {
+            assert!(validate_volume_mount("tmpfs", "tmpfs", bit, "").is_ok(), "{bit:#x}");
+        }
+        // bind and rbind reach the bind checks, past the flag check.
+        for bind in [libc::MS_BIND, libc::MS_BIND | libc::MS_REC] {
+            let err = validate_volume_mount("tmpfs", "relative", bind, "").unwrap_err();
+            assert_eq!(err.to_string(), "volume bind device must be an absolute path");
+        }
+        // No option the daemon sends sets these.
+        for bit in [libc::MS_MOVE, libc::MS_SHARED, libc::MS_PRIVATE, libc::MS_SLAVE, libc::MS_UNBINDABLE, 1 << 30] {
+            let err = validate_volume_mount("tmpfs", "tmpfs", bit, "").unwrap_err();
+            assert_eq!(err.to_string(), "unsupported volume mount flags", "{bit:#x}");
+        }
+        assert_eq!(validate_volume_mount("tmpfs", "tmpfs", libc::MS_REMOUNT, "").unwrap_err().to_string(), "remount is not allowed for volumes");
+        // The flag word is hex digits only: no sign, never empty.
+        let p = "/var/lib/asagiri/volumes/v1/_data";
+        for flags_hex in ["+1", "-1", "", " 1", "0x1"] {
+            let err = ensure(p, "tmpfs", "tmpfs", flags_hex, "").unwrap_err();
+            assert_eq!(err.to_string(), "bad volume mount flags", "{flags_hex:?}");
+        }
     }
 
     #[test]

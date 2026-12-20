@@ -57,6 +57,9 @@ const RTA_PREFSRC: u16 = 7;
 pub struct Msg {
     buf: Vec<u8>,
     nests: Vec<usize>,
+    /// An attribute or nest did not fit its 16-bit length; `finish` refuses
+    /// the message instead of sending a truncated length.
+    oversized: bool,
 }
 
 fn pad(buf: &mut Vec<u8>) {
@@ -70,7 +73,7 @@ impl Msg {
         let mut buf = vec![0u8; 16];
         buf[4..6].copy_from_slice(&ty.to_ne_bytes());
         buf[6..8].copy_from_slice(&(flags | NLM_F_REQUEST).to_ne_bytes());
-        Msg { buf, nests: Vec::new() }
+        Msg { buf, nests: Vec::new(), oversized: false }
     }
 
     pub fn raw(&mut self, bytes: &[u8]) -> &mut Self {
@@ -80,7 +83,11 @@ impl Msg {
     }
 
     pub fn attr(&mut self, ty: u16, data: &[u8]) -> &mut Self {
-        self.buf.extend_from_slice(&((4 + data.len()) as u16).to_ne_bytes());
+        let len = 4usize.checked_add(data.len()).and_then(|n| u16::try_from(n).ok());
+        if len.is_none() {
+            self.oversized = true;
+        }
+        self.buf.extend_from_slice(&len.unwrap_or(0).to_ne_bytes());
         self.buf.extend_from_slice(&ty.to_ne_bytes());
         self.buf.extend_from_slice(data);
         pad(&mut self.buf);
@@ -111,16 +118,24 @@ impl Msg {
 
     pub fn end(&mut self) -> &mut Self {
         let start = self.nests.pop().expect("nest() before end()");
-        let len = (self.buf.len() - start) as u16;
-        self.buf[start..start + 2].copy_from_slice(&len.to_ne_bytes());
+        let len = u16::try_from(self.buf.len() - start).ok();
+        if len.is_none() {
+            self.oversized = true;
+        }
+        self.buf[start..start + 2].copy_from_slice(&len.unwrap_or(0).to_ne_bytes());
         self
     }
 
-    fn finish(&mut self, seq: u32) -> &[u8] {
-        let len = self.buf.len() as u32;
+    /// The message with its length and sequence number filled in; an error
+    /// when a length does not fit its field (never a truncated length).
+    fn finish(&mut self, seq: u32) -> io::Result<&[u8]> {
+        let len = match u32::try_from(self.buf.len()) {
+            Ok(len) if !self.oversized => len,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "netlink message: an attribute is too long")),
+        };
         self.buf[0..4].copy_from_slice(&len.to_ne_bytes());
         self.buf[8..12].copy_from_slice(&seq.to_ne_bytes());
-        &self.buf
+        Ok(&self.buf)
     }
 }
 
@@ -220,7 +235,7 @@ fn dump_with(
         payloads.clear();
         let seq = *next_seq;
         *next_seq = next_seq.wrapping_add(1);
-        let out = msg.finish(seq);
+        let out = msg.finish(seq)?;
         send_fn(out)?;
         let done = loop {
             let n = match recv_fn(&mut buf) {
@@ -291,7 +306,7 @@ fn request_with(
     let mut out = Vec::new();
     let first = *next_seq;
     for m in msgs.iter_mut() {
-        out.extend_from_slice(m.finish(*next_seq));
+        out.extend_from_slice(m.finish(*next_seq)?);
         *next_seq = next_seq.wrapping_add(1);
     }
     let end_seq = *next_seq;
@@ -2947,6 +2962,23 @@ mod tests {
 
     fn get<'a>(a: &[(u16, &'a [u8])], ty: u16) -> &'a [u8] {
         a.iter().find(|(t, _)| *t == ty).map(|(_, d)| *d).expect("attribute")
+    }
+
+    /// A length that does not fit the 16-bit attribute field makes `finish`
+    /// fail instead of sending a truncated length.
+    #[test]
+    fn an_attribute_over_65535_bytes_is_refused() {
+        let mut fits = Msg::new(RTM_NEWLINK, 0);
+        fits.attr(IFLA_IFNAME, &[0; 65531]);
+        assert!(fits.finish(1).is_ok(), "4 + 65531 is exactly 65535");
+
+        let mut long = Msg::new(RTM_NEWLINK, 0);
+        long.attr(IFLA_IFNAME, &[0; 65532]);
+        assert_eq!(long.finish(1).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+
+        let mut nested = Msg::new(RTM_NEWLINK, 0);
+        nested.nest(IFLA_LINKINFO).attr(IFLA_INFO_DATA, &[0; 65528]).end();
+        assert_eq!(nested.finish(1).unwrap_err().kind(), io::ErrorKind::InvalidInput, "the nest is 65536 bytes");
     }
 
     /// A truncated or over-long attribute ends the walk instead of reading
