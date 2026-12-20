@@ -9,7 +9,9 @@
     {"name": "ignore-product", "before": "this.1 == other.1", "after": "true"},
     {"name": "no-serial-matches-serial", "before": "other.2.is_empty() && this.3", "after": "true && this.3"},
     {"name": "no-serial-any-port", "before": "this.3 == other.3", "after": "true"},
-    {"name": "serial-ignored", "before": "this.2 == other.2", "after": "this.3 == other.3"}
+    {"name": "serial-ignored", "before": "this.2 == other.2", "after": "this.3 == other.3"},
+    {"name": "branch-on-other-serial", "before": "if this.2.is_empty()", "after": "if other.2.is_empty()"},
+    {"name": "serial-length-only", "before": "this.2 == other.2", "after": "this.2.len() == other.2.len()"}
   ],
   "retired_tests": []
 }

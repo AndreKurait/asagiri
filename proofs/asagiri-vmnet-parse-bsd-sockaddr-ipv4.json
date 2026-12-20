@@ -13,7 +13,9 @@
     {"name": "accept-header-only", "before": "len <= 4", "after": "len < 4"},
     {"name": "read-past-sa-len", "before": "std::cmp::min(len - 4, 4)", "after": "std::cmp::min(raw.len() - 4, 4)"},
     {"name": "skip-an-octet", "before": "i += 1;", "after": "i += 2;"},
-    {"name": "shifted-octets", "before": "raw[4 + i]", "after": "raw[3 + i]"}
+    {"name": "shifted-octets", "before": "raw[4 + i]", "after": "raw[3 + i]"},
+    {"name": "pad-with-ones", "before": "let mut out = [0u8; 4];", "after": "let mut out = [1u8; 4];"},
+    {"name": "minimum-exclusive", "before": "len < min_len", "after": "len <= min_len"}
   ],
   "retired_tests": []
 }

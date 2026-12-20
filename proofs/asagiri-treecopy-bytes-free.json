@@ -7,7 +7,9 @@
   "mutants": [
     {"name": "old-unchecked-product", "before": "blocks.saturating_mul(block_size)", "after": "blocks * block_size"},
     {"name": "wrapping-product", "before": "blocks.saturating_mul(block_size)", "after": "blocks.wrapping_mul(block_size)"},
-    {"name": "blocks-only", "before": "blocks.saturating_mul(block_size)", "after": "blocks.saturating_mul(1)"}
+    {"name": "blocks-only", "before": "blocks.saturating_mul(block_size)", "after": "blocks.saturating_mul(1)"},
+    {"name": "sum-not-product", "before": "blocks.saturating_mul(block_size)", "after": "blocks.saturating_add(block_size)"},
+    {"name": "cap-one-below-max", "before": "blocks.saturating_mul(block_size)", "after": "std::cmp::min(blocks.saturating_mul(block_size), u64::MAX - 1)"}
   ],
   "retired_tests": []
 }
