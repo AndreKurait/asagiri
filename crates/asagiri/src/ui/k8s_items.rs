@@ -7,12 +7,14 @@ use serde_json::{Value, json};
 
 use super::{brand, brands};
 
-/// A Kubernetes name (namespace, pod, container): DNS labels and subdomains.
-pub(super) fn valid(name: &str) -> bool {
-    name.len() <= 253
-        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
-}
+// A Kubernetes name (namespace, pod, container), proved for every name
+// (proofs/asagiri-k8s-items-valid.rs). The path is spelled out: both parents
+// include this file with #[path], and its children are then looked for
+// beside it, not in k8s_items/.
+#[path = "k8s_items/valid_name.rs"]
+mod valid_name;
+
+pub(super) use valid_name::valid;
 
 /// What the page shows of `kubectl get pods,services -A -o json`.
 pub(super) fn summarize(list: &Value, starting: bool) -> Value {
@@ -158,11 +160,5 @@ mod tests {
         let s = &v["services"][0];
         assert_eq!((s["type"].as_str(), s["ports"][0]["port"].as_u64(), s["ingress"][0].as_str()), (Some("LoadBalancer"), Some(8080), Some("172.17.0.2")));
         assert!(v["icon"].is_array(), "the Kubernetes logo");
-    }
-
-    #[test]
-    fn only_kubernetes_names_reach_kubectl() {
-        assert!(super::valid("web-5fc9f4bf66-cdl9f") && super::valid("kube-system") && super::valid("a.b"));
-        assert!(!super::valid("") && !super::valid("--all") && !super::valid("Web") && !super::valid("a b") && !super::valid("a/b"));
     }
 }
