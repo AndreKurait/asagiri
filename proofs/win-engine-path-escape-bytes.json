@@ -1,0 +1,74 @@
+{
+  "summary": "A value is escaped for the engine's paths and queries byte by byte: ASCII letters, digits and - . _ ~ : / @ stay, every other byte becomes % and two uppercase hex digits, so only those bytes and % appear and the result is one to three times as long.",
+  "source": "crates/asagiri-win/src/engine/path_escape_bytes.rs",
+  "signature": "pub(super) fn path_escape_bytes(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/win-engine-path-escape-bytes-loop.txt"
+    },
+    {
+      "anchor": "            let low = b & 15;",
+      "file": "proofs/win-engine-path-escape-bytes-digits.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/win-engine-path-escape-bytes-step.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/win-engine-path-escape-bytes-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "keep-question-mark",
+      "before": "b':' | b'/' | b'@'",
+      "after": "b':' | b'/' | b'@' | b'?'"
+    },
+    {
+      "name": "escape-at-sign",
+      "before": " | b'@')",
+      "after": ")"
+    },
+    {
+      "name": "lowercase-hex",
+      "before": "{ b'A' + low - 10 }",
+      "after": "{ b'a' + low - 10 }"
+    },
+    {
+      "name": "digits-swapped",
+      "before": "let high = b >> 4;",
+      "after": "let high = b & 15;"
+    },
+    {
+      "name": "hex-off-by-one",
+      "before": "if high < 10 { b'0' + high }",
+      "after": "if high < 9 { b'0' + high }"
+    },
+    {
+      "name": "wrong-escape-mark",
+      "before": "out.push(b'%');",
+      "after": "out.push(b'#');"
+    },
+    {
+      "name": "digit-range-keeps-semicolon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b';'"
+    },
+    {
+      "name": "kept-byte-dropped",
+      "before": "            out.push(b);\n",
+      "after": "            let _ = b;\n"
+    }
+  ],
+  "retired_tests": []
+}

@@ -44,12 +44,14 @@ mod weblogin;
 mod storage_prune_seq;
 // Pure decisions proved for every input with Verus (proofs/win-engine-*).
 mod notes_url_bytes_ok;
+mod path_escape_bytes;
 mod public_plugin_host_bytes;
 mod roots_need_sending;
 mod unanswered_state;
 mod valid_plugin_id_bytes;
 
 use notes_url_bytes_ok::notes_url_bytes_ok;
+use path_escape_bytes::path_escape_bytes;
 use public_plugin_host_bytes::public_plugin_host_bytes;
 use roots_need_sending::roots_need_sending;
 use unanswered_state::unanswered_state;
@@ -869,8 +871,10 @@ fn act(result: io::Result<()>) {
     }
 }
 
+/// The escaped bytes are ASCII (proofs/win-engine-path-escape-bytes.rs), so
+/// each one is its own char.
 pub(crate) fn path_escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~:/@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    path_escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// The daemon's wake; a Linux host has no VM to wake, which is fine.
@@ -1953,6 +1957,13 @@ mod tests {
     use super::unanswered;
     use crate::weburl::allowed as allowed_url;
     use std::io::ErrorKind;
+
+    /// The text of the proved escape, a char per byte.
+    #[test]
+    fn path_escape_keeps_path_bytes_and_escapes_the_rest() {
+        assert_eq!(super::path_escape("library/ubuntu:22.04"), "library/ubuntu:22.04");
+        assert_eq!(super::path_escape("a b&c=\u{e9}"), "a%20b%26c%3D%C3%A9");
+    }
 
     /// Only a refused or absent engine shows as stopped; a slow answer
     /// keeps what the window shows, or shows booting at first.
