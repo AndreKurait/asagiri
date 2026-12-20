@@ -20,12 +20,14 @@ use super::devices::{self, Rule};
 use super::sys;
 
 mod cgroup_parent_ok;
+mod device_path_place;
 mod parse_strict_id;
 mod root_host;
 mod userns_entry_ok;
 mod valid_profile;
 
 use cgroup_parent_ok::cgroup_parent_ok;
+use device_path_place::{DevicePlace, device_path_place};
 pub(super) use parse_strict_id::parse_strict_id;
 pub use root_host::IdMap;
 use root_host::root_host;
@@ -486,19 +488,18 @@ pub fn resolve_devices(opts: &HostOpts, privileged: bool) -> io::Result<(Vec<Nod
         let access = devices::access_bits(&d.perms).ok_or_else(|| gather_error(&d.host, "invalid device permissions"))?;
         let mut kubelet_csi_device = false;
         if !privileged {
-            let cp = Path::new(&d.container);
-            if !d.container.starts_with("/dev/") || d.container == "/dev/" || cp.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            if device_path_place(&d.container) != DevicePlace::Dev {
                 return Err(gather_error(&d.container, "unprivileged container device path must be under /dev"));
             }
             let hp = Path::new(&d.host);
-            let has_parent = hp.components().any(|c| matches!(c, std::path::Component::ParentDir));
-            if d.host.starts_with("/dev/") && d.host != "/dev/" && !has_parent {
+            let place = device_path_place(&d.host);
+            if place == DevicePlace::Dev {
                 if let Ok(canon) = fs::canonicalize(hp) {
                     if !canon.starts_with("/dev/") {
                         return Err(gather_error(&d.host, "device symlink escapes /dev"));
                     }
                 }
-            } else if d.host.starts_with("/var/lib/kubelet/") && d.host != "/var/lib/kubelet/" && !has_parent {
+            } else if place == DevicePlace::Kubelet {
                 // CSI raw block volume (`volumeDevices`) prepared by root kubelet:
                 // verify the canonical target stays strictly inside `/var/lib/kubelet`
                 // so a symlink cannot escape to `/dev/vda` or another host disk.

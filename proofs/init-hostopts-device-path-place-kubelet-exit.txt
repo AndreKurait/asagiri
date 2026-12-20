@@ -1,0 +1,5 @@
+    if kubelet {
+        proof {
+            assert(at == 17);
+            assert(kubelet_dir().subrange(0, 17) =~= kubelet_dir());
+        }
