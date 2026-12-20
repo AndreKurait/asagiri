@@ -1,0 +1,10 @@
+        while i < LOCAL.len() && d[start + i] == LOCAL[i]
+            invariant
+                LOCAL@ =~= dot_asagiri_local(),
+                n == d@.len(),
+                start + LOCAL@.len() == n,
+                0 <= i <= LOCAL@.len(),
+                forall|j: int| 0 <= j < i ==> #[trigger] d@[start + j] == LOCAL@[j],
+                i > 0 ==> d@[start as int] == b'.',
+            decreases LOCAL@.len() - i,
+        {

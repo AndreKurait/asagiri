@@ -11,23 +11,24 @@ mod test_build_bytes;
 
 use test_build_bytes::test_build_bytes;
 
+#[path = "version/dotted_segments.rs"]
+mod dotted_segments;
+
+use dotted_segments::dotted_segments;
+
 /// Whether `v` reads as a version: `[v]N(.N)*`, optionally `-` and
 /// dot-separated alphanumeric identifiers (`0.3.1-rc.42`, `0.1.8-dev.42`).
 /// Every number, in the core and among the identifiers, must fit `u64`: an
 /// out-of-range one is refused rather than read as 0 or compared as text.
+/// The rule for each part is proved for every input:
+/// proofs/asagiri-version-dotted-segments.rs.
 pub fn is_version(v: &str) -> bool {
     let s = v.strip_prefix('v').unwrap_or(v);
     let (core, pre) = match s.split_once('-') {
         Some((c, p)) => (c, Some(p)),
         None => (s, None),
     };
-    let numeric = |seg: &str| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) && seg.parse::<u64>().is_ok();
-    let ident = |id: &str| {
-        !id.is_empty()
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && (!id.bytes().all(|b| b.is_ascii_digit()) || id.parse::<u64>().is_ok())
-    };
-    core.split('.').all(numeric) && pre.is_none_or(|p| p.split('.').all(ident))
+    dotted_segments(core.as_bytes(), false) && pre.is_none_or(|p| dotted_segments(p.as_bytes(), true))
 }
 
 fn has_pre_prefix(pre: &str, tag: &str) -> bool {

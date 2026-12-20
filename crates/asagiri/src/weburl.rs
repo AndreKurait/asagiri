@@ -13,6 +13,13 @@ mod plain_name_bytes;
 
 use plain_name_bytes::plain_name_bytes;
 
+// By path, like `plain_name_bytes`; only `chosen_domain` uses it.
+#[path = "weburl/chosen_name_len.rs"]
+#[cfg_attr(windows, allow(dead_code))]
+mod chosen_name_len;
+
+use chosen_name_len::chosen_name_len;
+
 /// Asagiri's own pages, opened as they are written.
 const EXACT: [&str; 12] = [
     "https://andrekurait.github.io/asagiri",
@@ -91,11 +98,12 @@ pub fn plain_name(name: &str) -> bool {
 /// `dev.asagiri.domain`'s first name, lower-cased and without a typed
 /// `.asagiri.localhost`/`.asagiri.local`, or "" when it is not a plain name.
 /// (The engine's and the Mac and Linux window's; asagiri-win, which includes
-/// this file for [`allowed`], has no use for it.)
+/// this file for [`allowed`], has no use for it.) The suffix cut is proved
+/// for every input: proofs/asagiri-weburl-chosen-name-len.rs.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn chosen_domain(label: &str) -> String {
     let d = label.split(',').next().unwrap_or("").trim().to_ascii_lowercase();
-    let d = d.strip_suffix(".asagiri.localhost").or_else(|| d.strip_suffix(".asagiri.local")).unwrap_or(&d);
+    let d = &d[..chosen_name_len(d.as_bytes())];
     if plain_name(d) { d.to_owned() } else { String::new() }
 }
 
