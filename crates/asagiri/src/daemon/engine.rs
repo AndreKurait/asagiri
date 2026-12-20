@@ -420,6 +420,37 @@ fn physical_memory() -> u64 {
 const RESTART_BASE: Duration = Duration::from_millis(100);
 const RESTART_CAP: Duration = Duration::from_secs(60);
 
+/// Whether the host still keeps a copy of layer blob `digest` that eviction
+/// could free: the blob, or its unpacked tar (whatever is at either path,
+/// a dangling link included, as the removal takes it).
+fn has_host_copy(store: &Store, digest: &str) -> bool {
+    // Only a sure absence skips: an unreadable path is left to the removal.
+    let there = |p: io::Result<PathBuf>| p.is_ok_and(|p| std::fs::symlink_metadata(p).map_or_else(|e| e.kind() != io::ErrorKind::NotFound, |_| true));
+    there(store.blob_path(digest)) || there(store.layer_tar_path(digest))
+}
+
+#[cfg(test)]
+mod host_copy_tests {
+    use super::*;
+
+    #[test]
+    fn an_evicted_layer_is_not_looked_up_again() {
+        let root = std::env::temp_dir().join(format!("asagiri-host-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let digest = store.put_blob(b"layer").unwrap();
+        assert!(has_host_copy(&store, &digest), "a kept blob may be freed");
+        std::fs::remove_file(store.blob_path(&digest).unwrap()).unwrap();
+        assert!(!has_host_copy(&store, &digest), "an evicted blob has nothing left to free");
+        let tar = store.layer_tar_path(&digest).unwrap();
+        std::fs::create_dir_all(tar.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.join("gone"), &tar).unwrap();
+        assert!(has_host_copy(&store, &digest), "a kept tar, even a dangling link, is still removed");
+        assert!(!has_host_copy(&store, "sha256:not-a-digest"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 fn restart_backoff(attempt: u32) -> Duration {
     RESTART_BASE.saturating_mul(1 << attempt.min(10)).min(RESTART_CAP)
 }
@@ -6448,6 +6479,11 @@ impl Engine {
     /// held by concurrent `PINNED` readers).
     pub(super) fn evict_image_blobs(&self, image: &Image) {
         for l in &image.layers {
+            // Once evicted (every container after an image's first), there
+            // is nothing left to free: skip the index and config reads.
+            if !has_host_copy(&self.store, &l.digest) {
+                continue;
+            }
             if self.store.verified_layer_entry(&l.digest).is_some() {
                 self.store.evict_unpacked_blob(&l.digest);
             }
