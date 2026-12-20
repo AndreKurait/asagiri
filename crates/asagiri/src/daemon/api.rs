@@ -20,6 +20,7 @@ use super::http::{self, Request};
 use super::time;
 
 mod binfmt_runs_amd64_bytes;
+mod container_may;
 mod parse_link_bounds;
 mod path_within;
 mod upload_compression;
@@ -27,6 +28,7 @@ mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
 
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
+use container_may::container_may;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
 use upload_compression::{Upload, upload_compression};
@@ -160,14 +162,6 @@ fn status_of(e: Error) -> (u16, String) {
     }
 }
 
-/// Asagiri's own endpoints (`/asagiri/…`) that change something and that a
-/// container given the engine's socket may still call: starting the VM it
-/// already runs in (`asagiri start` in a container's shell). Every other one
-/// that is not a GET (the settings, Stop, Sleep, ports, USB, the builder's
-/// limits, and any added later) is for this machine's programs only, as
-/// Docker's API has nothing that changes the engine's own settings.
-const CONTAINER_MAY: &[(&str, &str)] = &[("POST", "/asagiri/wake")];
-
 /// Returns `true` if `id` resolves to an active or labeled Asagiri plugin container.
 /// Checked by both the in-memory registry and the immutable host-only `asagiri.plugin` label
 /// so renaming a container can never bypass isolation.
@@ -232,15 +226,6 @@ fn targets_protected_plugin_container(req: &Request, engine: &Engine, m: &str, p
         }
     }
     false
-}
-
-/// Whether a container's connection may make this request.
-fn container_may(method: &str, path: &str) -> bool {
-    if path == "/asagiri/plugins" || path.starts_with("/asagiri/plugins/") {
-        return false;
-    }
-    let asagiri = path == "/asagiri" || path.starts_with("/asagiri/");
-    !asagiri || matches!(method, "GET" | "HEAD") || CONTAINER_MAY.contains(&(method, path))
 }
 
 /// Whether an integrated WSL distro (`Caller::Wsl`) may make this request.
@@ -9654,7 +9639,7 @@ mod tests {
     }
 
     /// Every one of Asagiri's own endpoints that changes something is refused
-    /// on a container's connection, unless listed in `CONTAINER_MAY`; GETs
+    /// on a container's connection, but `POST /asagiri/wake` (container_may.rs); GETs
     /// and HEADs stay open. The routes are read from `route` itself and
     /// from `ops::route` (which it asks first), so one added later is
     /// covered too.
@@ -9670,12 +9655,9 @@ mod tests {
             assert!(routes.iter().any(|(m, p)| (m.as_str(), p.as_str()) == known), "{known:?} not found in route(): {routes:?}");
         }
         for (m, p) in &routes {
-            let open = matches!(m.as_str(), "GET" | "HEAD") || CONTAINER_MAY.contains(&(m.as_str(), p.as_str()));
+            let open = matches!(m.as_str(), "GET" | "HEAD") || (m.as_str(), p.as_str()) == ("POST", "/asagiri/wake");
             assert_eq!(container_may(m, p), open, "{m} {p}");
         }
-        assert!(!container_may("PATCH", "/asagiri/anything/new"));
-        assert!(!container_may("POST", "/asagiri"));
-        assert!(container_may("POST", "/containers/create") && container_may("GET", "/asagiri/registry-mirrors") && container_may("HEAD", "/asagiri/registry-mirrors"));
         // The reader itself: arms of several methods are read as each, and
         // a /asagiri path it cannot read stops the test.
         let read = asagiri_routes("        (\"POST\" | \"DELETE\", \"/asagiri/x\") => {}\n        (\"GET\" | \"HEAD\", p) if p.strip_prefix(\"/asagiri/y/\").is_some() => {\n            go(p.strip_prefix(\"/asagiri/y/\"));\n        }");
