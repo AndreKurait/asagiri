@@ -31,6 +31,8 @@ mod id_digits;
 use id_digits::id_digits;
 mod still_monitored;
 use still_monitored::still_monitored;
+mod update_budget;
+use update_budget::update_budget;
 
 /// What every Swarm endpoint answers before `docker swarm init` (moby's
 /// `errNoSwarm`), with 503.
@@ -1597,15 +1599,7 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
         paused = true;
     }
     let last_new = fresh.iter().map(|t| t.running_since.unwrap_or(u64::MAX)).filter(|r| *r != u64::MAX).max().unwrap_or(0);
-    let mut budget = if !rolling || paused {
-        0
-    } else if parallelism == 0 {
-        u64::MAX
-    } else if in_flight == 0 && now >= last_new.saturating_add(monitor).saturating_add(update_delay) || last_new == 0 {
-        parallelism.saturating_sub(in_flight)
-    } else {
-        0
-    };
+    let mut budget = update_budget(rolling && !paused, parallelism, in_flight, now, last_new, monitor, update_delay);
     // 4. Each slot up to the replica count.
     let mut outdated_left = 0u64;
     // Slots without an up-to-date task running yet (one may start now).
