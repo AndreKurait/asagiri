@@ -159,7 +159,8 @@ pub fn check_device_requests(host: &Value) -> Result<(), String> {
 /// Refuse options whose requested behavior the guest cannot provide. Empty
 /// client defaults and the modes already used by Asagiri remain accepted.
 /// UsernsMode and CgroupParent have their own validation in the API; IpcMode
-/// and UTSMode are checked by [`guest_lines`] with Docker's errors.
+/// and UTSMode values are checked by [`guest_lines`] with Docker's errors,
+/// once they are known to be strings.
 pub fn check_unsupported(host: &Value) -> Result<Vec<String>, String> {
     if !host.is_null() && !host.is_object() {
         return Err("HostConfig must be an object".into());
@@ -181,6 +182,13 @@ pub fn check_unsupported(host: &Value) -> Result<Vec<String>, String> {
         }
         if !value.is_empty() && !same.contains(&value.as_str()) {
             return Err(format!("Asagiri does not support {flag}={value}"));
+        }
+    }
+    // Refused by name, as Asagiri always did (tests/run-options.py), before
+    // guest_lines reads the value as a mode.
+    for key in ["IpcMode", "UTSMode"] {
+        if !host[key].is_null() && !host[key].is_string() {
+            return Err(format!("{key} must be a string"));
         }
     }
     match &host["VolumesFrom"] {
@@ -798,6 +806,9 @@ mod tests {
             (json!({"VolumesFrom": [17]}), "VolumesFrom entries must be strings"),
             (json!({"StorageOpt": {"size": "1G"}}), "--storage-opt"),
             (json!({"PidMode": false}), "PidMode must be a string"),
+            (json!({"IpcMode": []}), "IpcMode must be a string"),
+            (json!({"IpcMode": 123}), "IpcMode must be a string"),
+            (json!({"UTSMode": true}), "UTSMode must be a string"),
             (json!({"VolumesFrom": ""}), "VolumesFrom must be an array"),
             (json!({"StorageOpt": []}), "StorageOpt must be an object"),
             (json!(false), "HostConfig must be an object"),

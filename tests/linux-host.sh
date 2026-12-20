@@ -527,50 +527,55 @@ threading.Thread(target=ul, daemon=True).start(); tl()
 '\'''
 t dns-default-bridge-stub "gw-ok 10.53.53.53" "cp /etc/resolv.conf /tmp/resolv.330 && ($STUB53 >/dev/null 2>&1 & echo \$! > /tmp/stub53.pid) && sleep 0.2 && printf 'nameserver 127.0.0.53\\n' > /etc/resolv.conf && gw=\$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}') && out=\$(docker run --rm alpine sh -c 'grep -Fx \"nameserver '\"\$gw\"'\" /etc/resolv.conf >/dev/null && printf \"gw-ok \" && nslookup stub53.asagiri.test | awk \"/Address: 10\\.53\\.53\\.53/ {print \\\$2; exit}\"'); kill \$(cat /tmp/stub53.pid) 2>/dev/null; cat /tmp/resolv.330 > /etc/resolv.conf; rm -f /tmp/resolv.330; echo \"\$out\""
 t build-host-network-dns "bridge=10.53.53.53 host=10.53.53.53" "docker tag alpine:3.21 asagiri-local-dns:1 && cp /etc/resolv.conf /tmp/resolv.209 && ($STUB53 >/dev/null 2>&1 & echo \$! > /tmp/stub209.pid) && sleep 0.2 && printf 'nameserver 127.0.0.53\\n' > /etc/resolv.conf && mkdir -p /b209 && printf 'FROM asagiri-local-dns:1\\nRUN nslookup stub53.asagiri.test | grep -F 10.53.53.53\\n' > /b209/Dockerfile && b1=\$(DOCKER_BUILDKIT=0 docker build --no-cache /b209 2>&1 | grep -o '10\\.53\\.53\\.53' | head -1) && b2=\$(DOCKER_BUILDKIT=0 docker build --no-cache --network=host /b209 2>&1 | grep -o '10\\.53\\.53\\.53' | head -1); kill \$(cat /tmp/stub209.pid) 2>/dev/null; cat /tmp/resolv.209 > /etc/resolv.conf; rm -f /tmp/resolv.209; rm -rf /b209; docker rmi asagiri-local-only:1 asagiri-local-dns:1 >/dev/null 2>&1; echo \"bridge=\$b1 host=\$b2\""
-# Docker on the same host (#247): its firewall makes iptables' FORWARD
-# policy drop, and a forwarded packet must pass every chain on the hook, so
-# Asagiri's own table accepting it was not enough and containers had no
-# internet. Made here as Docker makes it, in the engine's network namespace
-# while the engine runs, with a container behind a bridge of "Docker's"
-# (docker0, a namespace serving on port 8080). Asagiri's containers reach the
-# internet again through rules of its own in DOCKER-USER, and still not
-# Docker's container: no new connection into Docker's bridges passes.
+# Docker on the same host (Kiri-247): its firewall makes iptables' FORWARD
+# policy drop, and a forwarded packet must pass every chain on the hook.
+# Asagiri's contract (docs/linux-firewall.md, tests/linux-firewall.py): the
+# engine never edits the host's filter table, so its containers have no
+# forwarded egress until the operator adds scoped DOCKER-USER rules, and they
+# have it with them. Docker's bridge (docker0, a namespace serving on port
+# 8080) stays reachable from the host and out of reach of Asagiri's
+# containers. Upstream Kiri adds rules of its own here (Kiri-696, Kiri-705);
+# Asagiri does not take them.
 t dockerfw-setup "ok" "apk add -q iptables ip6tables iproute2 >/dev/null 2>&1 && for t in iptables ip6tables; do \$t -N DOCKER-USER && \$t -I FORWARD -j DOCKER-USER && \$t -P FORWARD DROP || exit 1; done && ip netns add dk && ip link add docker0 type bridge && ip link add dkh type veth peer name dkp && ip link set dkp netns dk && ip link set dkh master docker0 && ip addr add 172.31.250.1/24 dev docker0 && ip link set docker0 up && ip link set dkh up && ip -n dk addr add 172.31.250.2/24 dev dkp && ip -n dk link set dkp up && ip -n dk route add default via 172.31.250.1 && (ip netns exec dk python3 -m http.server 8080 --bind 172.31.250.2 >/dev/null 2>&1 &) && echo ok"
-t dockerfw-internet "Example Domain" "docker run --rm alpine wget -qO- -T 10 http://example.com"
-t dockerfw-rules "3 3" "echo \$(iptables -S DOCKER-USER | grep -c asagiri) \$(ip6tables -S DOCKER-USER | grep -c asagiri)"
+t dockerfw-egress-blocked "blocked" "docker run --rm alpine sh -c 'wget -qO- -T 10 http://example.com >/dev/null 2>&1 && echo reached || echo blocked'"
+t dockerfw-no-rules "rules=0/0" "echo rules=\$(iptables -S | grep -c asagiri)/\$(ip6tables -S | grep -c asagiri)"
+t dockerfw-scoped-rules-restore "Example Domain" "iptables -I DOCKER-USER 1 -i asagiri0 -o eth0 -j ACCEPT && iptables -I DOCKER-USER 1 -i eth0 -o asagiri0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT && docker run --rm alpine wget -qO- -T 10 http://example.com; iptables -D DOCKER-USER -i asagiri0 -o eth0 -j ACCEPT; iptables -D DOCKER-USER -i eth0 -o asagiri0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
 t dockerfw-docker-reachable "Directory listing" "wget -qO- -T 3 http://172.31.250.2:8080/"
 t dockerfw-docker-kept-apart "kept apart" "docker run --rm alpine sh -c 'wget -qO- -T 3 http://172.31.250.2:8080/ >/dev/null 2>&1 && echo reached || echo kept apart'"
 t dockerfw-cleanup "ok" "pkill -f '[h]ttp.server 8080'; ip netns del dk; ip link del docker0; for t in iptables ip6tables; do \$t -P FORWARD ACCEPT; \$t -D FORWARD -j DOCKER-USER; \$t -F DOCKER-USER; \$t -X DOCKER-USER; done; echo ok"
-# A FORWARD policy of drop without Docker (#247): set by hand, or by ufw.
-# Asagiri's rules go at the top of FORWARD, for IPv4 and IPv6, and still let
-# no Asagiri container into another program's bridge (virbr0, a namespace
-# serving on port 8080, as libvirt's guests sit behind it).
+# A FORWARD policy of drop without Docker (Kiri-247): set by hand, or by ufw.
+# The policy and the chain stay as the operator left them, for IPv4 and
+# IPv6, so Asagiri's containers (on the default bridge and a user network)
+# get no forwarded egress, and none reaches another program's bridge
+# (virbr0, a namespace serving on port 8080, as libvirt's guests sit behind it).
 t fwdrop-setup "ok" "apk add -q nftables >/dev/null 2>&1; for t in iptables ip6tables; do \$t -P FORWARD DROP || exit 1; done && ip netns add vm && ip link add virbr0 type bridge && ip link add vmh type veth peer name vmp && ip link set vmp netns vm && ip link set vmh master virbr0 && ip addr add 172.31.251.1/24 dev virbr0 && ip link set virbr0 up && ip link set vmh up && ip -n vm addr add 172.31.251.2/24 dev vmp && ip -n vm link set vmp up && ip -n vm route add default via 172.31.251.1 && (ip netns exec vm python3 -m http.server 8080 --bind 172.31.251.2 >/dev/null 2>&1 &) && echo ok"
-t fwdrop-internet "Example Domain" "docker run --rm alpine wget -qO- -T 10 http://example.com"
-t fwdrop-user-network "Example Domain" "docker network create fwdrop >/dev/null && docker run --rm --network fwdrop alpine wget -qO- -T 10 http://example.com; docker network rm fwdrop >/dev/null"
-t fwdrop-rules "3 3" "echo \$(iptables -S FORWARD | grep -c asagiri) \$(ip6tables -S FORWARD | grep -c asagiri)"
+t fwdrop-egress-blocked "blocked" "docker run --rm alpine sh -c 'wget -qO- -T 10 http://example.com >/dev/null 2>&1 && echo reached || echo blocked'"
+t fwdrop-user-network-blocked "blocked" "docker network create fwdrop >/dev/null && docker run --rm --network fwdrop alpine sh -c 'wget -qO- -T 10 http://example.com >/dev/null 2>&1 && echo reached || echo blocked'; docker network rm fwdrop >/dev/null"
+t fwdrop-forward-kept "kept kept" "for t in iptables ip6tables; do [ \"\$(\$t -S FORWARD)\" = '-P FORWARD DROP' ] && printf 'kept ' || \$t -S FORWARD; done"
 t fwdrop-kept-apart "kept apart" "docker run --rm alpine sh -c 'wget -qO- -T 3 http://172.31.251.2:8080/ >/dev/null 2>&1 && echo reached || echo kept apart'"
 # ufw turned on while the engine runs, and reloaded: its policy is drop
-# and it reloads only its own chains.
+# and it reloads only its own chains, none of which gets a rule of Asagiri's.
 t fwdrop-ufw-setup "ok" "for t in iptables ip6tables; do \$t -F FORWARD; \$t -P FORWARD ACCEPT; done; apk add -q ufw >/dev/null 2>&1 && ufw --force enable >/dev/null && iptables -S FORWARD | grep -q 'P FORWARD DROP' && echo ok"
-t fwdrop-ufw-internet "Example Domain" "docker run --rm alpine wget -qO- -T 10 http://example.com"
-t fwdrop-ufw-reload "Example Domain" "ufw reload >/dev/null; docker run --rm alpine wget -qO- -T 10 http://example.com"
-t fwdrop-ufw-rules "3 3 3 2" "echo \$(iptables -S FORWARD | grep -c asagiri) \$(ip6tables -S FORWARD | grep -c asagiri) \$(iptables -S INPUT | grep -c asagiri) \$(ip6tables -S INPUT | grep -c asagiri)"
-t fwdrop-ufw-build-mirror "mirror-ufw-ok" "docker tag alpine asagiri-ufw-local:1 && mkdir -p /tmp/b1069 && printf 'FROM asagiri-ufw-local:1\\nRUN echo mirror-ufw-ok\\n' > /tmp/b1069/Dockerfile && out=\$(timeout 20 env DOCKER_BUILDKIT=0 docker build --no-cache -t asagiri-ufw-built:1 /tmp/b1069 2>&1 | grep -m1 -o mirror-ufw-ok); rm -rf /tmp/b1069; docker rmi asagiri-ufw-local:1 asagiri-ufw-built:1 >/dev/null 2>&1; echo \"\$out\""
+t fwdrop-ufw-egress-blocked "blocked" "docker run --rm alpine sh -c 'wget -qO- -T 10 http://example.com >/dev/null 2>&1 && echo reached || echo blocked'"
+t fwdrop-ufw-reload-blocked "blocked" "ufw reload >/dev/null; docker run --rm alpine sh -c 'wget -qO- -T 10 http://example.com >/dev/null 2>&1 && echo reached || echo blocked'"
+t fwdrop-ufw-no-rules "rules=0/0" "echo rules=\$(iptables -S | grep -c asagiri)/\$(ip6tables -S | grep -c asagiri)"
 # An nftables chain of the administrator's own with policy drop: Asagiri does
 # not change it, and docker info says which rules let its containers through.
-t fwdrop-nft-warns "nft insert rule inet own forward iifname" "ufw --force disable >/dev/null; nft add table inet own && nft add chain inet own forward '{ type filter hook forward priority 0; policy drop; }' && sleep 1 && docker info --format '{{json .Warnings}}'"
-t fwdrop-nft-advice-works "Example Domain" "nft insert rule inet own forward oifname 'asagiri*' accept && nft insert rule inet own forward iifname 'asagiri*' ct state established,related accept && nft insert rule inet own forward iifname 'asagiri*' oifname eth0 accept && docker run --rm alpine wget -qO- -T 10 http://example.com"
+# ufw is off and iptables accepts again first, so only that chain decides.
+t fwdrop-nft-warns "nft insert rule inet own forward iifname" "ufw --force disable >/dev/null; for t in iptables ip6tables; do \$t -P INPUT ACCEPT; \$t -P FORWARD ACCEPT; done; nft add table inet own && nft add chain inet own forward '{ type filter hook forward priority 0; policy drop; }' && sleep 1 && docker info --format '{{json .Warnings}}'"
+t fwdrop-nft-advice-names-the-uplink "oifname \\\"eth0\\\" accept" "docker info --format '{{json .Warnings}}'"
+t fwdrop-nft-advice-works "Example Domain" "nft insert rule inet own forward iifname 'asagiri*' oifname eth0 accept && nft insert rule inet own forward iifname eth0 oifname 'asagiri*' ct state established,related accept && docker run --rm alpine wget -qO- -T 10 http://example.com"
 t fwdrop-nft-warning-gone "gone" "docker info --format '{{json .Warnings}}' | grep -q 'inet own' && echo still there || echo gone"
 # A flush of the whole ruleset (nftables.service starting or reloading)
 # takes Asagiri's own table: it is built again, or containers had no NAT.
 t fwdrop-flush-rebuilt "Example Domain" "nft flush ruleset; sleep 1; docker run --rm alpine wget -qO- -T 10 http://example.com"
 # WSL 2's asagiri-linux (bare alpine-minirootfs) has no iptables binary while sharing
-# init_net with Docker Desktop's iptables-nft filter table (#761, #1100): Asagiri
-# installs its DOCKER-USER and INPUT rules directly via nf_tables netlink.
+# init_net with Docker Desktop's iptables-nft filter table (Kiri-761, Kiri-1100):
+# Asagiri leaves that table alone there too (upstream Kiri writes its DOCKER-USER
+# and INPUT rules over nf_tables netlink), so its containers get no forwarded egress.
 t dockerfw-no-iptables-setup "ok" "apk del -q ufw iptables ip6tables >/dev/null 2>&1; ! command -v iptables >/dev/null && ([ ! -f /proc/sys/net/bridge/bridge-nf-call-iptables ] || { cat /proc/sys/net/bridge/bridge-nf-call-iptables > /tmp/bnf.761 && echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables; }) && nft add table ip filter && nft add chain ip filter DOCKER-USER && nft add rule ip filter DOCKER-USER return && nft add chain ip filter FORWARD '{ type filter hook forward priority 0; policy drop; }' && nft add rule ip filter FORWARD jump DOCKER-USER && nft add rule ip filter FORWARD drop && nft add chain ip filter INPUT '{ type filter hook input priority 0; policy drop; }' && nft add rule ip filter INPUT iifname lo accept && nft add rule ip filter INPUT ct state established,related accept && sleep 1 && echo ok"
-t dockerfw-no-iptables-rules "3 3" "echo \$(nft list chain ip filter DOCKER-USER | grep -c 'comment \"asagiri\"') \$(nft list chain ip filter INPUT | grep -c 'comment \"asagiri\"')"
-t dockerfw-no-iptables-traffic "Welcome to nginx Example Domain" "docker network create fw761 >/dev/null && docker run -d --name fw761w --network fw761 nginx:alpine >/dev/null && for i in \$(seq 20); do docker exec fw761w wget -qO- http://127.0.0.1 >/dev/null 2>&1 && break; sleep 0.2; done && p=\$(docker run --rm --network fw761 alpine wget -qO- -T 5 http://fw761w | grep -o 'Welcome to nginx') && e=\$(docker run --rm --network fw761 alpine wget -qO- -T 10 http://example.com | grep -o 'Example Domain'); docker rm -f fw761w >/dev/null; docker network rm fw761 >/dev/null; echo \"\$p \$e\""
+t dockerfw-no-iptables-no-rules "rules=0" "echo rules=\$(nft list table ip filter | grep -c asagiri)"
+t dockerfw-no-iptables-egress-blocked "blocked" "docker network create fw761 >/dev/null && docker run --rm --network fw761 alpine sh -c 'wget -qO- -T 10 http://example.com >/dev/null 2>&1 && echo reached || echo blocked'; docker network rm fw761 >/dev/null"
 t fwdrop-cleanup "ok" "nft delete table ip filter 2>/dev/null || true; [ ! -f /tmp/bnf.761 ] || { cat /tmp/bnf.761 > /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null || true; rm -f /tmp/bnf.761; }; pkill -f '[h]ttp.server 8080'; ip netns del vm; ip link del virbr0; echo ok"
 # Upstream's directory-account check here (Kiri-349) tests its getent
 # fallback for a static engine, which Asagiri does not take: Asagiri's

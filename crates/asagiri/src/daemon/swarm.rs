@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -318,6 +319,11 @@ pub struct Swarm {
     /// Tasks whose container is being made (an image pull can be slow):
     /// the reconciler leaves them alone until that is done.
     starting: Mutex<BTreeSet<String>>,
+    /// The engine, for the reconciler: [`start`] sets it.
+    engine: OnceLock<Weak<Engine>>,
+    /// Whether the reconciler's thread was started. It starts with the
+    /// swarm (`docker swarm init`, or one there at boot), not before.
+    reconciling: AtomicBool,
 }
 
 impl Swarm {
@@ -331,7 +337,7 @@ impl Swarm {
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
             Err(e) => return Err(e),
         };
-        Ok(Swarm { path, state: Mutex::new(state), kick: Arc::default(), starting: Mutex::default() })
+        Ok(Swarm { path, state: Mutex::new(state), kick: Arc::default(), starting: Mutex::default(), engine: OnceLock::new(), reconciling: AtomicBool::new(false) })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -587,6 +593,7 @@ fn init(req: &Request, engine: &Engine) -> Result<Value, Fail> {
     });
     sw.save(&st);
     drop(st);
+    sw.reconcile_in_background();
     crate::diag::info!("swarm initialized", node = node_id);
     engine.emit("node", "create", &node_id, serde_json::Map::new(), None);
     Ok(Value::String(node_id))
@@ -1690,29 +1697,45 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
 }
 
 /// Starts the thread that keeps every service's tasks as its spec says.
+/// Keeps the engine for the reconciler, and starts it if a swarm is
+/// already there; `docker swarm init` starts it otherwise. Without a swarm
+/// there are no services to reconcile, so no thread waits for them.
 pub fn start(engine: &Arc<Engine>) {
-    let me = Arc::downgrade(engine);
-    let kick = engine.swarm.kick.clone();
-    let _ = std::thread::Builder::new().name("asagiri-swarm".into()).spawn(move || loop {
-        let Some(engine) = me.upgrade() else { return };
-        let (busy, wants) = {
-            let st = engine.swarm.lock();
-            (!st.services.is_empty(), st.services.values().any(|s| replicas(&s.spec) > 0))
-        };
-        // Services with tasks to run keep the VM up, as running containers
-        // do; Stop in the window stops them with everything else.
-        if busy && !engine.is_stopped() {
-            if wants && engine.awake().is_none() && let Err(e) = engine.vm() {
-                crate::diag::warn!("the VM did not start for the swarm's services", error = e);
-            }
-            if engine.awake().is_some() {
-                reconcile(&engine);
-            }
+    let _ = engine.swarm.engine.set(Arc::downgrade(engine));
+    if engine.swarm.active() {
+        engine.swarm.reconcile_in_background();
+    }
+}
+
+impl Swarm {
+    /// Starts the reconciler's thread, once.
+    fn reconcile_in_background(&self) {
+        let Some(me) = self.engine.get().cloned() else { return };
+        if self.reconciling.swap(true, Ordering::SeqCst) {
+            return;
         }
-        let sw_wait = if busy { Duration::from_secs(1) } else { Duration::from_secs(30) };
-        drop(engine);
-        wait_kick(&kick, sw_wait);
-    });
+        let kick = self.kick.clone();
+        let _ = std::thread::Builder::new().name("asagiri-swarm".into()).spawn(move || loop {
+            let Some(engine) = me.upgrade() else { return };
+            let (busy, wants) = {
+                let st = engine.swarm.lock();
+                (!st.services.is_empty(), st.services.values().any(|s| replicas(&s.spec) > 0))
+            };
+            // Services with tasks to run keep the VM up, as running containers
+            // do; Stop in the window stops them with everything else.
+            if busy && !engine.is_stopped() {
+                if wants && engine.awake().is_none() && let Err(e) = engine.vm() {
+                    crate::diag::warn!("the VM did not start for the swarm's services", error = e);
+                }
+                if engine.awake().is_some() {
+                    reconcile(&engine);
+                }
+            }
+            let sw_wait = if busy { Duration::from_secs(1) } else { Duration::from_secs(30) };
+            drop(engine);
+            wait_kick(&kick, sw_wait);
+        });
+    }
 }
 
 fn observe(engine: &Engine, containers: &[String]) -> HashMap<String, Seen> {
@@ -2497,6 +2520,22 @@ mod tests {
         assert_eq!(engine.swarm.info()["LocalNodeState"], "inactive");
         let req = Request::internal("GET", "/services", &[], Vec::new());
         assert!(matches!(services(&req, &engine), Err(Fail::Unavailable(m)) if m == NOT_MANAGER));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The reconciler's thread starts with a swarm: none before `swarm
+    /// init`, one after it, and one at boot when a swarm was saved.
+    #[test]
+    fn the_reconciler_starts_with_the_swarm() {
+        let root = std::env::temp_dir().join(format!("asagiri-swarm-reconciler-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::super::engine::boot_without_vm(&root);
+        assert!(!engine.swarm.reconciling.load(Ordering::SeqCst), "no swarm, no reconciler");
+        init(&Request::internal("POST", "/swarm/init", &[], b"{}".to_vec()), &engine).ok().expect("init");
+        assert!(engine.swarm.reconciling.load(Ordering::SeqCst), "swarm init starts it");
+        drop(engine);
+        let engine = super::super::engine::boot_without_vm(&root);
+        assert!(engine.swarm.reconciling.load(Ordering::SeqCst), "a saved swarm starts it at boot");
         let _ = std::fs::remove_dir_all(&root);
     }
 

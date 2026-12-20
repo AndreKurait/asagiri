@@ -141,8 +141,8 @@ pub fn port() -> Option<u16> {
 }
 
 /// Reserves the loopback listener (once) and returns its port. The daemon
-/// calls it before `Engine::boot`, so a Linux host agent is told
-/// `mirror-port` at boot; `start` gives the listener its engine afterwards.
+/// calls it before `Engine::boot`; `start` gives the listener its engine
+/// afterwards.
 pub fn init_listener() -> Option<u16> {
     LISTENING
         .get_or_init(|| {
@@ -160,16 +160,17 @@ pub fn init_listener() -> Option<u16> {
 /// nothing while no build asks).
 pub fn start(engine: &Arc<Engine>) {
     *CURRENT_ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(engine);
-    if let Some(port) = init_listener() {
-        engine.write_mirror_port(port);
-        // On a Linux host the builder reaches the mirror at the default
-        // bridge's gateway (mirror_host): containers have no way to the
-        // host's loopback there, so it listens on that address too.
-        #[cfg(target_os = "linux")]
-        if let Some(gateway) = bridge_gateway(&engine.lock_net()) {
-            ensure_bridge_gateway(gateway, port);
-        }
+    // On a Linux host the builder reaches the mirror at the default
+    // bridge's gateway (mirror_host): containers have no way to the
+    // host's loopback there, so it listens on that address too.
+    #[cfg(target_os = "linux")]
+    if let Some(port) = init_listener()
+        && let Some(gateway) = bridge_gateway(&engine.lock_net())
+    {
+        ensure_bridge_gateway(gateway, port);
     }
+    #[cfg(not(target_os = "linux"))]
+    init_listener();
 }
 
 /// buildkitd.toml lines: this mirror for every registry Asagiri has images

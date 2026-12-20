@@ -1570,7 +1570,7 @@ mod tests {
             page.push_str("-->");
         }
         let (wv, ctl) = webview();
-        assert_eq!(completed(&wv, 60, || load(&wv, page)), Some(true), "the large page did not load");
+        assert_eq!(completed(&wv, 60, || load(&wv, page.clone())), Some(true), "the large page did not load");
         assert_eq!(eval(&wv, "location.href"), format!("\"{}\"", crate::page::PAGE_URL));
         let len: usize = eval(&wv, "document.documentElement.outerHTML.length").parse().unwrap();
         assert!(len > 1_048_576, "the page has only {len} characters");
@@ -1604,10 +1604,33 @@ mod tests {
             base.remove();
             return blocked;
         })()"), "true", "WebView2 accepted a base URL forbidden by the response CSP");
-        // Nothing else on the host.
-        let status = |path: &str| eval(&wv, &format!("(() => {{ const x = new XMLHttpRequest(); x.open('GET', '{path}', false); x.send(); return x.status; }})()"));
+        // Nothing else on the host. The page's own CSP (index.html:
+        // connect-src 'none') stops its requests before they are sent, and
+        // says so with a connect-src violation for the address asked.
+        let status = |path: &str| eval(&wv, &format!("(() => {{ const x = new XMLHttpRequest(); x.open('GET', '{path}', false); try {{ x.send(); }} catch (e) {{ return e.name; }} return x.status; }})()"));
+        assert_eq!(eval(&wv, "(() => { window.asagiriCspSeen = []; document.addEventListener('securitypolicyviolation', e => window.asagiriCspSeen.push(e.effectiveDirective + ' ' + e.blockedURI)); return true; })()"), "true");
+        assert_eq!(status("/favicon.ico"), "\"NetworkError\"", "the page's CSP let a request to its host through");
+        assert_eq!(status("/?again"), "\"NetworkError\"", "the page's CSP let a request to its host through");
+        // The violation events come as tasks after the scripts above; each
+        // eval waits on the page's thread, so a few polls see them.
+        let want = [format!("connect-src {}favicon.ico", crate::page::PAGE_URL), format!("connect-src {}?again", crate::page::PAGE_URL)];
+        let seen_all = |seen: &serde_json::Value| want.iter().all(|w| seen.as_array().is_some_and(|a| a.iter().any(|s| s.as_str() == Some(w.as_str()))));
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut seen: serde_json::Value = serde_json::from_str(&eval(&wv, "window.asagiriCspSeen")).unwrap();
+        while !seen_all(&seen) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            seen = serde_json::from_str(&eval(&wv, "window.asagiriCspSeen")).unwrap();
+        }
+        assert!(seen_all(&seen), "the requests were not stopped by the page's connect-src: {seen}, want {want:?}");
+        // And the host itself answers 404 for everything but the page: a
+        // document served as the page is (the same handler and headers),
+        // without index.html's CSP, asks for the same addresses.
+        assert_eq!(completed(&wv, 15, || load(&wv, "<!doctype html><title>probe</title>".to_owned())), Some(true), "the probe page did not load");
+        assert_eq!(eval(&wv, "location.href"), format!("\"{}\"", crate::page::PAGE_URL));
         assert_eq!(status("/favicon.ico"), "404");
         assert_eq!(status("/?again"), "404");
+        // Back on the large page for the rest.
+        assert_eq!(completed(&wv, 60, || load(&wv, page.clone())), Some(true), "the large page did not load again");
         // Navigating away is refused, and the page stays.
         let external = || { eval(&wv, "location.href = 'https://example.com/'"); };
         let latest = LATEST.get();
@@ -1673,7 +1696,9 @@ mod tests {
         assert_eq!(completed(&wv, 15, || load(&wv, azerbaijani)), Some(true));
         assert_eq!(eval(&wv, "document.documentElement.lang === 'az'"), "true");
         assert_eq!(eval(&wv, "document.querySelector('[data-view=images] .lbl').textContent === 'İmiclər'"), "true");
-        assert_eq!(eval(&wv, "document.querySelector('[data-view=settings] .lbl').textContent === 'Tənzimləmələr'"), "true");
+        // Settings is a button on the strip now; its name is its label.
+        assert_eq!(eval(&wv, "document.querySelector('#strip-settings').getAttribute('aria-label') === 'Tənzimləmələr'"), "true");
+        assert_eq!(eval(&wv, "document.querySelector('#strip-settings').title === 'Tənzimləmələr'"), "true");
         let narrow = crate::assemble::page(PAGE, Some("de"));
         assert_eq!(completed(&wv, 15, || load(&wv, narrow)), Some(true));
         let viewport: usize = eval(&wv, "innerWidth").parse().unwrap();

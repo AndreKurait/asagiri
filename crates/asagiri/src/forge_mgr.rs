@@ -1594,13 +1594,16 @@ mod tests {
         });
 
         // Reserve a guaranteed-closed port to stand in for Windows' unreachable 127.0.0.1:7890 inside WSL2.
+        // Held while the proxies below bind 127.0.0.1:0, so the kernel cannot give one of them this
+        // port (a working proxy at the "dead" address would let the no_proxy checks pass wrongly).
         let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let dead_port = dead_listener.local_addr().unwrap().port();
-        drop(dead_listener);
 
         let (relay_port, relay_seen) = spawn_connect_proxy();
         let (custom_port, custom_seen) = spawn_connect_proxy();
         let (env_port, env_seen) = spawn_connect_proxy();
+        drop(dead_listener);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", dead_port)).is_err(), "port {dead_port} must refuse connections");
 
         let install_dir = tmp.join("forge-install");
         // SAFETY: serialized under `TEST_ENV_LOCK` in unit tests.

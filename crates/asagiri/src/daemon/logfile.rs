@@ -208,8 +208,10 @@ pub struct Log {
     size: u64,
     buf: Vec<u8>,
     flushed: Instant,
-    /// `docker logs -f` readers, sent each record as it is kept.
-    followers: Vec<Sender<Record>>,
+    /// `docker logs -f` readers, sent each record as it is kept, each with
+    /// the number [`Log::unfollow`] takes it out by.
+    followers: Vec<(u64, Sender<Record>)>,
+    next_follower: u64,
     /// Kept in memory, not on disk (see `keep_in_memory`).
     ring: Option<Ring>,
 }
@@ -255,6 +257,7 @@ impl Log {
             buf: Vec::new(),
             flushed: Instant::now(),
             followers: Vec::new(),
+            next_follower: 0,
             ring: None,
         }
     }
@@ -281,7 +284,7 @@ impl Log {
         for line in split(data) {
             if !self.followers.is_empty() {
                 let rec = Record { stream, time, data: line.to_vec() };
-                self.followers.retain(|tx| tx.send(rec.clone()).is_ok());
+                self.followers.retain(|(_, tx)| tx.send(rec.clone()).is_ok());
             }
             if self.off {
                 continue;
@@ -352,7 +355,7 @@ impl Log {
     pub fn snapshot(&mut self, follow: Option<Sender<Record>>) -> Snapshot {
         self.flush();
         if let Some(tx) = follow {
-            self.followers.push(tx);
+            self.subscribe(tx);
         }
         let mut files = Vec::new();
         if self.off || self.gone {
@@ -381,14 +384,29 @@ impl Log {
     /// container already has [`MAX_FOLLOWERS`] of them: the caller answers the
     /// client instead of holding a channel that nothing would ever fill.
     /// Checking and subscribing happen in this one `&mut`, so two readers
-    /// arriving together cannot both slip past the cap.
-    pub fn follow(&mut self, tx: Sender<Record>) -> Option<Snapshot> {
+    /// arriving together cannot both slip past the cap. The number returned
+    /// goes to [`Log::unfollow`] when the reader is done: a reader that
+    /// disconnects from a container that prints nothing is otherwise only
+    /// noticed at the next line, and its slot would stay taken until then.
+    pub fn follow(&mut self, tx: Sender<Record>) -> Option<(Snapshot, u64)> {
         if self.followers.len() >= MAX_FOLLOWERS {
             return None;
         }
         let snapshot = self.snapshot(None);
-        self.followers.push(tx);
-        Some(snapshot)
+        Some((snapshot, self.subscribe(tx)))
+    }
+
+    fn subscribe(&mut self, tx: Sender<Record>) -> u64 {
+        let id = self.next_follower;
+        self.next_follower += 1;
+        self.followers.push((id, tx));
+        id
+    }
+
+    /// Gives back a [`Log::follow`] slot: that reader has gone. Nothing
+    /// happens if it was already ended (the container stopped).
+    pub fn unfollow(&mut self, id: u64) {
+        self.followers.retain(|(f, _)| *f != id);
     }
 
     /// `records` in a file of their own, deleted as soon as it is open.
@@ -719,6 +737,30 @@ mod tests {
         log.end_follow();
         let (tx, _rx) = mpsc::channel();
         assert!(log.follow(tx).is_some());
+    }
+
+    #[test]
+    fn unfollowed_readers_give_their_slots_back() {
+        // A container that prints nothing never tells a gone reader's send
+        // failed, so only `unfollow` frees its slot: many more readers than
+        // MAX_FOLLOWERS that come and go one after another all get in.
+        let d = tmp("unfollow");
+        let mut log = Log::new(d.clone(), &config("1k", "3"));
+        let (tx, held) = mpsc::channel();
+        let (_, kept) = log.follow(tx).expect("first reader");
+        for _ in 0..MAX_FOLLOWERS * 2 {
+            let (tx, rx) = mpsc::channel();
+            let (_, id) = log.follow(tx).expect("a gone reader's slot comes back");
+            drop(rx);
+            log.unfollow(id);
+        }
+        // The reader still there keeps its subscription.
+        log.append(Stream::Stdout, 1, b"still here\n");
+        assert_eq!(held.try_recv().expect("kept reader fed").data, b"still here\n");
+        log.unfollow(kept);
+        log.append(Stream::Stdout, 2, b"gone\n");
+        assert!(held.try_recv().is_err(), "an unfollowed reader gets nothing more");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

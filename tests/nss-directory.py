@@ -15,6 +15,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODE = Path("/tmp/asagiri-nss-fixture")
+TRUSTED = Path("/usr/sbin")
+TOOLS = ("groupadd", "usermod", "gpasswd", "systemctl")
+BACKUP = ".asagiri-nss-original-"
 EXPECTED = [
     "provider-name-and-uid", "missing-and-invalid-account",
     "named-and-primary-group-membership", "actual-peer-credentials-and-acl-admission",
@@ -87,6 +90,8 @@ def main():
     library = Path("/lib") / triplet / "libnss_asagirifixture.so.2"
     assert library.parent.is_dir() and not library.exists()
     installed = False
+    tools_before = {}
+    guards = []
     save()
     try:
         provider = output / library.name
@@ -135,15 +140,33 @@ def main():
         assert (MODE / "mode").read_text() == "member"
         shutil.copyfile(args.unit_test_binary, output / "nss-unit-tests")
 
+        # host-access runs these tools only from fixed system directories with
+        # a cleared environment (SYSTEM_DIRS and tool_cmd in hostaccess.rs,
+        # Kiri-546), so a PATH entry cannot stand in for them. The guards take
+        # the first trusted directory's place for these checks and log to a
+        # fixed path; a decoy placed first in PATH must never run.
+        hostaccess = (ROOT / "crates/asagiri/src/hostaccess.rs").read_text()
+        first_dir = re.search(r'const SYSTEM_DIRS: &\[&str\] = &\["([^"]+)"', hostaccess)
+        assert first_dir and first_dir.group(1) == str(TRUSTED), "Guards must sit in host-access's first tool directory"
+        log = MODE / "guard.log"
+        for name in TOOLS:
+            tool = TRUSTED / name
+            assert not tool.is_symlink() and not (TRUSTED / (BACKUP + name)).exists()
+            if tool.exists():
+                tools_before[name] = sha(tool)
+                tool.rename(TRUSTED / (BACKUP + name))
+            else:
+                tools_before[name] = None
+            guards.append(name)
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> ' + str(log) + '\nexit 121\n')
+            tool.chmod(0o755)
         with tempfile.TemporaryDirectory(prefix="asagiri-nss-commands-") as directory:
             guard = Path(directory)
-            log = guard / "guard.log"
-            for name in ("groupadd", "usermod", "gpasswd", "systemctl"):
+            for name in TOOLS:
                 helper = guard / name
-                helper.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$ASAGIRI_NSS_GUARD_LOG"\nexit 121\n')
+                helper.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> ' + str(log) + '\nexit 121\n')
                 helper.chmod(0o755)
-            env = os.environ | {"PATH": str(guard) + os.pathsep + os.environ["PATH"],
-                                 "ASAGIRI_NSS_GUARD_LOG": str(log)}
+            env = os.environ | {"PATH": str(guard) + os.pathsep + os.environ["PATH"]}
 
             def lookup(label, binary, state, account, message, expected_guard):
                 if state == "missing-backend":
@@ -155,7 +178,7 @@ def main():
                 assert result.returncode != 0 and message in result.stdout + result.stderr
                 lines = log.read_text().splitlines()
                 if expected_guard:
-                    assert len(lines) == 1 and lines[0] == str(guard / "groupadd") + " --system asagiri"
+                    assert len(lines) == 1 and lines[0] == str(TRUSTED / "groupadd") + " --system asagiri"
                     assert "no account named" not in result.stdout + result.stderr
                 else:
                     assert lines == []
@@ -183,16 +206,26 @@ def main():
         switch.write_bytes(original)
         if installed:
             library.unlink()
+        for name in guards:
+            (TRUSTED / name).unlink(missing_ok=True)
+            if tools_before[name] is not None:
+                (TRUSTED / (BACKUP + name)).rename(TRUSTED / name)
         if MODE.exists():
             shutil.rmtree(MODE)
         after = {str(path): sha(path) for path in identities}
+        tools_restored = all(
+            (sha(TRUSTED / name) == digest) if digest is not None else not (TRUSTED / name).exists()
+            for name, digest in tools_before.items()
+        ) and not any((TRUSTED / (BACKUP + name)).exists() for name in TOOLS)
         record.update(
             finished_at=datetime.now(timezone.utc).isoformat(), account_files_after=after,
             account_files_unchanged=before == after, nsswitch_restored=switch.read_bytes() == original,
             provider_removed=not library.exists(), control_directory_removed=not MODE.exists(),
+            tools_restored=tools_restored,
         )
         save()
         assert before == after and record["nsswitch_restored"] and record["provider_removed"]
+        assert record["tools_restored"]
     print(json.dumps({"status": record["status"], "cases": len(record["cases"]),
                       "provider_sha256": record["provider_sha256"]}))
 

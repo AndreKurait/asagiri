@@ -526,6 +526,16 @@ impl Dns {
         }
     }
 
+    /// Container `pid` started without 127.0.0.11 and now asks it
+    /// (container.rs `LateDns`, on `network connect`): its `--dns` servers,
+    /// so far kept only under its first address `ip` for the gateway
+    /// listener, are kept per container too, which is where its 127.0.0.11
+    /// listener looks for them (`forward`, `ClientKey::Container`).
+    pub fn set_late_upstream(&mut self, pid: i32, ip: [u8; 4], servers: Vec<[u8; 4]>) {
+        self.set_container_upstream(pid, servers.clone());
+        self.set_upstream(ip, servers);
+    }
+
     pub fn container_upstream(&self, pid: i32) -> Option<Vec<[u8; 4]>> {
         self.container_upstreams.get(&pid).cloned()
     }
@@ -2517,6 +2527,28 @@ mod tests {
         assert_eq!(dns.ip_upstream(ip), Some(vec![[8, 8, 8, 8]]));
         dns.unregister("asagiri0", ip);
         assert_eq!(dns.ip_upstream(ip), None, "container exit drops the per-address servers");
+    }
+
+    /// A default-bridge container started with `--dns` (so without
+    /// 127.0.0.11) joins a user network: the 127.0.0.11 listener it gets
+    /// then forwards what no network knows to its own servers, not to the
+    /// VM's or host's (tests/network-connect-dns.py, "a container with its
+    /// own DNS servers").
+    #[test]
+    fn a_late_embedded_listener_asks_the_containers_own_servers() {
+        use std::os::fd::AsRawFd;
+        let own = [127, 0, 0, 80];
+        let vm = [127, 0, 0, 81];
+        let first_ip = [172, 17, 0, 9];
+        let (_client, from) = client();
+        let mut dns = Dns::default();
+        dns.servers.push(Server { id: super::server_id(), bridges: vec!["asagiri0".into(), "asagiri1".into()], priorities: HashMap::new(), sock: udp_socket().unwrap(), container: Some(42) });
+        dns.set_late_upstream(42, first_ip, vec![own]);
+        assert_eq!(dns.ip_upstream(first_ip), Some(vec![own]), "the gateway listener keeps them at its first address");
+        dns.forward(0, &query("outside.example", 1), from, &[vm]);
+        assert_eq!(dns.pending.len(), 1);
+        assert_eq!(dns.pending[0].own, Some(0), "asked of its own servers");
+        assert_eq!(peer(dns.pending[0].sock.as_raw_fd()), own, "the container's --dns server, not the VM's resolver");
     }
 
     #[test]

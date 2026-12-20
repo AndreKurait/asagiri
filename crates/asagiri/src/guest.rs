@@ -256,16 +256,7 @@ impl Guest {
             initrd: agent_binary(),
             initrd_fd: pinned_agent_fd().ok(),
             // On a node, asagiri-init's only view of node mode (design D, N5).
-            cmdline: {
-                let mut parts = Vec::new();
-                if let Some(p) = crate::daemon::mirror::port() {
-                    parts.push(format!("asagiri.mirror_port={p}"));
-                }
-                if crate::node::node_mode() {
-                    parts.push("--node".into());
-                }
-                parts.join(" ")
-            },
+            cmdline: if crate::node::node_mode() { "--node".into() } else { String::new() },
             console: console_output(opts)?,
             agent_port: asagiri_proto::HOST_PORT,
             disk: if opts.data_disk { linux_agent_data()? } else { None },

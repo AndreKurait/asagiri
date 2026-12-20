@@ -95,6 +95,11 @@ These merges are in the first-parent history, oldest first:
 | Overlay | `metacopy` and `redirect_dir` off | `index=off,redirect_dir=nofollow` |
 | Linux engine | GNU-linked, using NSS for user and group lookups | static, with a `getent` fallback |
 | Socket group | `asagiri` | `docker` when it exists |
+| Linux host firewall | never edits the host's filter table (`FORWARD`, `DOCKER-USER`, `INPUT`) or firewalld; a host `DROP` policy blocks bridge traffic until the operator adds the scoped rules in `docs/linux-firewall.md` | adds its own accept rules there and a firewalld zone and policy (Kiri-705, Kiri-696) |
+| Image labels | an image without labels lists `Labels: null`, in the image list and in `system df` | `{}` |
+| `docker load` | a layer that fails verification is an error row in the 200 stream | 400 |
+| `NanoCpus` | any value above 0 is accepted at create | below 0.01 CPU is refused (Kiri-1178) |
+| Exec with an unknown user | created, then refused when it starts: the message on its stream, exit code 126 | refused when it is created (Kiri-1122) |
 
 ### Not taken
 
@@ -109,6 +114,7 @@ These merges are in the first-parent history, oldest first:
 | Networking and memory | reordering the forward chain ahead of the MSS clamp, the macOS wildcard fallback for low ports, `dial_loopback` without a deadline, upstream's `DnsRename` layout, the `Uplink` model, upstream's memory balloon policy | Asagiri's tested equivalents stay |
 | Windows | launch that wakes the engine, a 3 s cache of the other-engine check, the `Handover` shape of the pipe server, `dockerctx` writes of the current context, silent updates of unsigned builds | Asagiri's launch, context and update rules |
 | Packaging | the separate window package, restart on upgrade, zsync, the prebuilt AppImage runtime, the Arch `PKGBUILD`, Homebrew and Nix text for Kiri, SignPath wording, `test-version.sh` stamping from the feed | the package rules above |
+| Linux host firewall | the automatic `FORWARD`, `DOCKER-USER` and `INPUT` rules, the nf_tables writer for hosts without iptables, the firewalld zone and policy, the build mirror's `INPUT` rule and its port file, the package scripts that removed the firewalld objects | Asagiri does not override an operator's firewall; `tests/linux-firewall.py` and `docs/linux-firewall.md` hold that. Kept: rebuilding Asagiri's own table after a flush, the rules in that table that keep its bridges apart from another engine's, and the read-only warning for an nftables chain that drops |
 | Tests | tests that hold only for left-out behavior, and raising the stalled-window commit-leak bound from 128 MiB to 256 MiB | tests are not loosened |
 
 ### Ports of open upstream work

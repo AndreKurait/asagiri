@@ -405,6 +405,37 @@ fn physical_memory() -> u64 {
 const RESTART_BASE: Duration = Duration::from_millis(100);
 const RESTART_CAP: Duration = Duration::from_secs(60);
 
+/// Whether the host still keeps a copy of layer blob `digest` that eviction
+/// could free: the blob, or its unpacked tar (whatever is at either path,
+/// a dangling link included, as the removal takes it).
+fn has_host_copy(store: &Store, digest: &str) -> bool {
+    // Only a sure absence skips: an unreadable path is left to the removal.
+    let there = |p: io::Result<PathBuf>| p.is_ok_and(|p| std::fs::symlink_metadata(p).map_or_else(|e| e.kind() != io::ErrorKind::NotFound, |_| true));
+    there(store.blob_path(digest)) || there(store.layer_tar_path(digest))
+}
+
+#[cfg(test)]
+mod host_copy_tests {
+    use super::*;
+
+    #[test]
+    fn an_evicted_layer_is_not_looked_up_again() {
+        let root = std::env::temp_dir().join(format!("asagiri-host-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let digest = store.put_blob(b"layer").unwrap();
+        assert!(has_host_copy(&store, &digest), "a kept blob may be freed");
+        std::fs::remove_file(store.blob_path(&digest).unwrap()).unwrap();
+        assert!(!has_host_copy(&store, &digest), "an evicted blob has nothing left to free");
+        let tar = store.layer_tar_path(&digest).unwrap();
+        std::fs::create_dir_all(tar.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.join("gone"), &tar).unwrap();
+        assert!(has_host_copy(&store, &digest), "a kept tar, even a dangling link, is still removed");
+        assert!(!has_host_copy(&store, "sha256:not-a-digest"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 fn restart_backoff(attempt: u32) -> Duration {
     RESTART_BASE.saturating_mul(1 << attempt.min(10)).min(RESTART_CAP)
 }
@@ -1371,7 +1402,31 @@ fn drop_unstarted_execs(execs: &mut HashMap<String, Exec>, container_id: &str) {
 pub struct Logs {
     pub tty: bool,
     pub past: super::logfile::Snapshot,
-    pub live: Option<Receiver<super::logfile::Record>>,
+    pub live: Option<Follow>,
+}
+
+/// One `docker logs -f` reader's subscription: the records as they come,
+/// read like the [`Receiver`] it holds. Dropping it gives the reader's
+/// [`super::logfile::MAX_FOLLOWERS`] slot back at once; a container that
+/// prints nothing would otherwise keep every reader that ever disconnected
+/// counted until its next line.
+pub struct Follow {
+    rx: Receiver<super::logfile::Record>,
+    log: Arc<Mutex<super::logfile::Log>>,
+    id: u64,
+}
+
+impl std::ops::Deref for Follow {
+    type Target = Receiver<super::logfile::Record>;
+    fn deref(&self) -> &Self::Target {
+        &self.rx
+    }
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        lock_log(&self.log).unfollow(self.id);
+    }
 }
 
 fn lock_log(l: &Mutex<super::logfile::Log>) -> MutexGuard<'_, super::logfile::Log> {
@@ -3202,13 +3257,6 @@ impl Engine {
         out
     }
 
-    /// Publishes the build image mirror's port to a running Linux host agent.
-    pub fn write_mirror_port(&self, port: u16) {
-        if let Some(vm) = self.awake() {
-            vm.write_mirror_port(port);
-        }
-    }
-
     /// Why unpacked layers may belong to images the image list lost, for
     /// `docker info`.
     pub fn image_damage(&self) -> Option<String> {
@@ -3339,19 +3387,26 @@ impl Engine {
                 engine.on_event(link, ev);
             }
         })?);
+        // The guest's relays to the host, below, are dialed only from a VM
+        // ([`super::ports::guest_dials_host_relays`]).
+        let relays = super::ports::guest_dials_host_relays();
         // host.docker.internal: the guest dials back for each connection.
-        vm.listen(super::ports::HOST_BOUND_PORT, Box::new(super::ports::serve_host_bound))?;
+        if relays {
+            vm.listen(super::ports::HOST_BOUND_PORT, Box::new(super::ports::serve_host_bound))?;
+        }
         // And for each client address sending UDP there, only with
         // ASAGIRI_HOST_UDP=on: no listener otherwise, and the guest's dial is
         // refused, so such datagrams go unanswered as before.
-        if super::ports::host_udp_relay() {
+        if relays && super::ports::host_udp_relay() {
             vm.listen(super::ports::HOST_UDP_PORT, Box::new(super::ports::serve_host_udp))?;
         }
         if !super::ports::host_loopback() {
             crate::diag::info!("containers don't reach this Mac's loopback through host.docker.internal (ASAGIRI_HOST_LOOPBACK=off)");
         }
         // Outbound container TCP to VPN tunnel routes or under host egress.
-        vm.listen(asagiri_proto::EGRESS_TCP_PORT, Box::new(super::ports::serve_egress))?;
+        if relays {
+            vm.listen(asagiri_proto::EGRESS_TCP_PORT, Box::new(super::ports::serve_egress))?;
+        }
         // SSH agent forwarding, for containers that mount /run/host-services/ssh-auth.sock.
         vm.listen(super::ports::SSH_AGENT_PORT, Box::new(super::ports::serve_ssh_agent))?;
         // A build step's `RUN --mount=type=ssh`: relayed to the agent the
@@ -5886,8 +5941,9 @@ impl Engine {
     /// The config Labels of each of `images`, which must be the whole image
     /// list (`store.images()`): a config is read from disk only the first
     /// time it is seen, and entries for images not in the list are dropped.
-    /// An image without labels has `{}`, as Docker's image list and
-    /// `system df` rows show it (image inspect shows `null`).
+    /// An image without labels has `null`, as image inspect, the image list
+    /// and Docker 28's `system df` rows show it (the reference run of
+    /// tests/image-label-inheritance.py).
     pub fn image_labels(&self, images: &[Image]) -> Vec<serde_json::Value> {
         let mut cache = self.image_labels.lock().unwrap_or_else(|e| e.into_inner());
         // Rebuilt from the list each time, which drops removed images.
@@ -5905,12 +5961,9 @@ impl Engine {
                         // Not kept when the config could not be read, so a
                         // passing read error does not stick.
                         let Some(cfg) = self.store.read_config(digest).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else {
-                            return serde_json::json!({});
+                            return serde_json::Value::Null;
                         };
-                        match super::api::image_labels_from(&cfg) {
-                            serde_json::Value::Null => serde_json::json!({}),
-                            labels => labels,
-                        }
+                        super::api::image_labels_from(&cfg)
                     }
                 };
                 cache.insert(digest.clone(), labels.clone());
@@ -6018,13 +6071,17 @@ impl Engine {
         layers.iter().any(|d| !images.iter().any(|i| i.layers.iter().any(|l| &l.digest == d)))
     }
 
-    /// Whether `config_digest` is no longer listed by any image in the store.
-    fn has_unlisted_config(&self, config_digest: &str) -> bool {
-        if config_digest.is_empty() {
-            return false;
+    /// [`Engine::has_unlisted_layer`] for `layers` (false when there are
+    /// none) and whether `config_digest` is no longer listed by any image,
+    /// from one read of the image index.
+    fn unlisted(&self, layers: &[String], config_digest: &str) -> (bool, bool) {
+        if layers.is_empty() && config_digest.is_empty() {
+            return (false, false);
         }
-        let Ok(images) = self.store.images() else { return false };
-        !images.iter().any(|i| i.config_digest == config_digest)
+        let Ok(images) = self.store.images() else { return (false, false) };
+        let layer = layers.iter().any(|d| !images.iter().any(|i| i.layers.iter().any(|l| &l.digest == d)));
+        let config = !config_digest.is_empty() && !images.iter().any(|i| i.config_digest == config_digest);
+        (layer, config)
     }
 
     /// Advances the forge build-handoff epoch before `Ports` releases build pins.
@@ -6394,11 +6451,34 @@ impl Engine {
         Ok(())
     }
 
+    /// Readies a fetched, not yet recorded image's layers in the guest and
+    /// records it, the fetch's blob `pins` held until it is recorded.
+    pub fn prepare_and_record(&self, image: &Image, pins: Vec<asagiri_image::store::Pin>, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
+        self.record_prepared(image, pins, || self.prepare_image(image, cancelled))
+    }
+
+    /// `prepare` marks the layers it finds unpacked in the guest on the
+    /// records already in the index and evicts their blobs. An image pulled
+    /// again is not one of them yet: its record, which replaces the old one,
+    /// has no diff_ids, so a blob evicted now would leave its layer with
+    /// neither a blob nor a diff_id. Its blobs stay held until it is recorded.
+    fn record_prepared(&self, image: &Image, pins: Vec<asagiri_image::store::Pin>, prepare: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        prepare()?;
+        self.store.put_image(image.clone())?;
+        drop(pins);
+        Ok(())
+    }
+
     /// Evicts any host compressed layer blobs of `image` that are already
     /// durably marked unpacked in `images.json` (and skips any blob still
     /// held by concurrent `PINNED` readers).
     pub(super) fn evict_image_blobs(&self, image: &Image) {
         for l in &image.layers {
+            // Once evicted (every container after an image's first), there
+            // is nothing left to free: skip the index and config reads.
+            if !has_host_copy(&self.store, &l.digest) {
+                continue;
+            }
             if self.store.verified_layer_entry(&l.digest).is_some() {
                 self.store.evict_unpacked_blob(&l.digest);
             }
@@ -8648,21 +8728,21 @@ impl Engine {
         let (tty, running) = (c.spec.tty, c.status != Status::Exited);
         // Under the engine's lock, so an exit can't end followers between
         // the status check and joining them.
-        let log = c.log.clone();
-        let mut log = lock_log(&log);
+        let shared = c.log.clone();
+        let mut log = lock_log(&shared);
         drop(st);
-        let (tx, live) = if follow && running {
+        let (past, live) = if follow && running {
             let (tx, rx) = mpsc::channel();
-            (Some(tx), Some(rx))
-        } else {
-            (None, None)
-        };
-        let past = match tx {
             // A reader past the cap gets an error, not a stream that never
             // sends anything (logfile::MAX_FOLLOWERS).
-            Some(tx) => log.follow(tx).ok_or_else(|| Error::Conflict("too many log readers on this container: close a `docker logs -f` and try again".into()))?,
-            None => log.snapshot(None),
+            let (past, id) = log.follow(tx).ok_or_else(|| Error::Conflict("too many log readers on this container: close a `docker logs -f` and try again".into()))?;
+            (past, Some((rx, id)))
+        } else {
+            (log.snapshot(None), None)
         };
+        // The log's lock goes first: dropping a `Follow` takes it.
+        drop(log);
+        let live = live.map(|(rx, id)| Follow { rx, log: shared, id });
         Ok(Some(Logs { tty, past, live }))
     }
 
@@ -9897,11 +9977,12 @@ impl Engine {
         // of an overwritten or removed image, reclaim them in the guest
         // (Kiri-722) and on the host.
         if let Some(c) = &removed {
-            let unlisted_layers = !c.layers.is_empty() && self.has_unlisted_layer(&c.layers);
+            // One read of the image index answers both.
+            let (unlisted_layers, unlisted_config) = self.unlisted(&c.layers, &c.spec.image_id);
             if unlisted_layers {
                 self.prune_layers();
             }
-            if unlisted_layers || self.has_unlisted_config(&c.spec.image_id) {
+            if unlisted_layers || unlisted_config {
                 let _ = self.prune_blobs();
             }
         }
@@ -10054,33 +10135,6 @@ impl Engine {
         if config.argv.is_empty() {
             return Err(Error::BadRequest("no exec command specified".into()));
         }
-        // Docker looks up the user when the exec is made, so `docker exec -u
-        // nosuchuser` fails with Docker's words, not at its start (#1121):
-        // the CLI's start upgrades the connection and keeps no error's text.
-        // While the container's `start_gate` is still shut (filling a new
-        // volume, #311), skip waiting here so `exec_create` returns immediately
-        // and `exec_start` enters `wait_for_start` before a concurrent
-        // `docker pause` freezes the container; the guest's `exec_status` pipe
-        // still checks the user before `execve`.
-        let ready_for_lookup = st.containers.get(&container_id).is_some_and(|c| !c.start_gate.is_shut());
-        if !config.internal && needs_user_lookup(&config.user) && ready_for_lookup {
-            drop(st);
-            let read = |path: &str| self.read_container_file(&container_id, path);
-            if let Some(why) = unknown_exec_user(&config.user, read) {
-                return Err(Error::BadRequest(why));
-            }
-            st = self.lock();
-            match st.containers.get(&container_id) {
-                None => return Err(gone(&container_id)),
-                Some(c) if c.status != Status::Running => {
-                    return Err(Error::Conflict(format!("container {} is not running", &container_id[..12])));
-                }
-                Some(c) if c.paused && !is_builder(c) => {
-                    return Err(Error::Conflict(format!("Container {} is paused, unpause the container before exec", &container_id[..12])));
-                }
-                _ => {}
-            }
-        }
         let id = random_hex(32);
         let cmd = config.argv.join(" ");
         let internal = config.internal;
@@ -10090,28 +10144,6 @@ impl Engine {
             self.emit_container(&format!("exec_create: {cmd}"), &container_id, &[("execID", id.clone())]);
         }
         Ok(id)
-    }
-
-    /// A whole small file from a running container's root, its mounts
-    /// included, as an exec sees it: `Some("")` when it is not there, None
-    /// when it could not be read (the exec's own start then looks).
-    fn read_container_file(&self, container_id: &str, path: &str) -> Option<String> {
-        let vm = self.awake_container_link(container_id)?.as_vm()?.clone();
-        let mut text = Vec::new();
-        // The guest gives at most 512 KiB a read; a passwd file of 4 MiB is
-        // more than any image has.
-        loop {
-            if text.len() >= 4 << 20 {
-                return None;
-            }
-            match vm.fs_read(container_id, path, text.len() as u64, 512 << 10) {
-                Ok(d) if d.is_empty() => break,
-                Ok(d) => text.extend_from_slice(&d),
-                Err(e) if e.to_string().contains("No such file or directory") => break,
-                Err(_) => return None,
-            }
-        }
-        Some(String::from_utf8_lossy(&text).into_owned())
     }
 
     /// `docker exec` step two: start it. Output arrives on the receiver
@@ -10254,7 +10286,7 @@ impl Engine {
             }
         }
         if let Err(e) = started {
-            let code = start_exit_code(&format!("{e:?}"));
+            let code = exec_start_exit_code(&e);
             let mut st = self.lock();
             if let Some(x) = st.execs.get_mut(exec_id) {
                 x.running = false;
@@ -10789,55 +10821,33 @@ fn start_exit_code(err: &str) -> i32 {
     }
 }
 
-/// Whether `user` (`name`, `uid`, `name:group`, `uid:gid`) contains a
-/// non-numeric user or group name that must be looked up in `/etc/passwd`
-/// or `/etc/group`.
-fn needs_user_lookup(user: &str) -> bool {
-    let (u, g) = user.split_once(':').map_or((user, None), |(u, g)| (u, Some(g)));
-    (!u.is_empty() && u.parse::<u32>().is_err())
-        || g.is_some_and(|g| !g.is_empty() && g.parse::<u32>().is_err())
-}
-
-/// Docker's error for an exec whose user (`name`, `uid`, `name:group`,
-/// `uid:gid`) names no entry in the container's /etc/passwd or /etc/group,
-/// as moby/sys/user words it. `read` gives a file's text, `Some("")` when
-/// it is missing; None (it could not be read) skips the look.
-fn unknown_exec_user(user: &str, read: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let (u, g) = user.split_once(':').map_or((user, None), |(u, g)| (u, Some(g)));
-    let listed = |text: &str, name: &str| {
-        text.lines().any(|l| {
-            if l.trim_start().starts_with('#') {
-                return false;
-            }
-            let mut f = l.split(':');
-            f.next() == Some(name) && f.nth(1).and_then(|id| id.parse::<u32>().ok()).is_some()
-        })
-    };
-    if !u.is_empty() && u.parse::<u32>().is_err() && !listed(&read("/etc/passwd")?, u) {
-        return Some(format!("unable to find user {u}: no matching entries in passwd file"));
-    }
-    match g {
-        Some(g) if !g.is_empty() && g.parse::<u32>().is_err() && !listed(&read("/etc/group")?, g) => {
-            Some(format!("unable to find group {g}: no matching entries in group file"))
-        }
-        _ => None,
-    }
-}
-
 /// The error for an exec the guest would not start. A user or group that
-/// names no entry is the request's fault, as Docker refuses the exec with
-/// it (moby's `ContainerExecCreate`: an invalid parameter); the guest gives
-/// it in Docker's words alone.
+/// names no entry is the request's fault; the guest gives it in Docker's
+/// words alone. It is found when the exec starts, not when it is made:
+/// Docker 28 (API 1.48, the version Asagiri gives) creates such an exec and
+/// fails its start, and the start-exec-image-user probe holds Asagiri to
+/// that on the same runner.
 fn exec_start_error(e: io::Error) -> Error {
     let why = e.to_string();
-    if why.starts_with("unable to find user ")
-        || why.starts_with("unable to find group ")
-        || why.starts_with("unable to start container process: ")
-    {
+    if names_no_account(&why) || why.starts_with("unable to start container process: ") {
         Error::BadRequest(why)
     } else {
         Error::Io(e)
     }
+}
+
+/// Whether the guest refused a start because the container has no entry for
+/// the user or group asked for (Docker's words, which the guest uses).
+pub(super) fn names_no_account(why: &str) -> bool {
+    why.starts_with("unable to find user ") || why.starts_with("unable to find group ")
+}
+
+/// The exit code an exec gets when its start fails. For a user or group the
+/// container has no entry for it is 126, as Docker 28.0.4 gave on the CI
+/// runner (start-exec-image-user reference run); otherwise as for a
+/// container's start.
+fn exec_start_exit_code(e: &io::Error) -> i32 {
+    if names_no_account(&e.to_string()) { 126 } else { start_exit_code(&format!("{e:?}")) }
 }
 
 fn note_removed(st: &mut State, id: &str, code: i32) {
@@ -12998,6 +13008,10 @@ mod image_loading_tests {
         let image = asagiri_image::archive::from_config("load-preparation:fixture".into(), &digest, &config, layers);
         let mut archive = Vec::new();
         asagiri_image::archive::save(&source, &[image], &mut archive).unwrap();
+        load_archive_to_stopped_engine(&root, &archive)
+    }
+
+    fn load_archive_to_stopped_engine(root: &std::path::Path, archive: &[u8]) -> (String, usize) {
         let engine = Engine::boot(Store::open(root.join("engine")).unwrap()).unwrap();
         // Exercise the real API and preparation error without booting any guest.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -13023,6 +13037,42 @@ mod image_loading_tests {
         assert!(response.contains("\"errorDetail\"") && response.contains(STOPPED), "{response}");
         assert!(!response.contains("Loaded image"), "{response}");
         assert_eq!(loads, 0, "a failed preparation is not a successful load event");
+    }
+
+    /// A layer whose gzip stream is corrupt fails the load in its 200 stream,
+    /// before any success line or event, and leaves no image behind.
+    #[test]
+    fn image_load_reports_a_corrupt_layer_in_the_stream_without_success() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let root = std::env::temp_dir().join(format!("asagiri-load-corrupt-{}", random_hex(16)));
+        let _cleanup = Cleanup(root.clone());
+        let layer = b"\x1f\x8bnot a gzip stream".to_vec();
+        let layer_digest = asagiri_image::store::sha256_digest(&layer);
+        let config = serde_json::to_vec(&serde_json::json!({
+            "os": "linux", "architecture": "amd64", "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [layer_digest]},
+        })).unwrap();
+        let manifest = serde_json::to_vec(&serde_json::json!([{
+            "Config": "config.json", "RepoTags": ["load-corrupt:fixture"], "Layers": ["0/layer.tar"],
+        }])).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        for (path, data) in [("config.json", &config), ("0/layer.tar", &layer), ("manifest.json", &manifest)] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, path, data.as_slice()).unwrap();
+        }
+        let archive = tar.into_inner().unwrap();
+        let (response, loads) = load_archive_to_stopped_engine(&root, &archive);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("\"errorDetail\"") && response.contains("is not a valid gzip layer"), "{response}");
+        assert!(!response.contains("Loaded image"), "{response}");
+        assert_eq!(loads, 0, "a rejected layer is not a successful load event");
+        let store = Store::open(root.join("engine")).unwrap();
+        assert!(store.find("load-corrupt:fixture").unwrap().is_none());
     }
 
     #[test]
@@ -13526,36 +13576,13 @@ mod exit_attribution_tests {
         assert!(matches!(err("unable to find group g: no matching entries in group file"), super::Error::BadRequest(_)));
         assert!(matches!(err("unable to start container process: exec: \"nope\": executable file not found in $PATH"), super::Error::BadRequest(_)));
         assert!(matches!(err("exec in c1: container c1 is not running"), super::Error::Io(_)));
-    }
-
-    /// `docker exec -u` is refused when the exec is made, as Docker refuses
-    /// it, for a name /etc/passwd or /etc/group does not list (#1121).
-    #[test]
-    fn an_exec_user_is_looked_up_as_docker_looks() {
-        let files = |path: &str| {
-            Some(match path {
-                "/etc/passwd" => "#commented:x:1001:1001::/:/bin/sh\nbadid:x:notnum:0::/:/bin/sh\nroot:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/sbin/nologin\n".to_owned(),
-                "/etc/group" => "#commented:x:1001:\nnogroup:x:65534:\nroot:x:0:\n".to_owned(),
-                _ => String::new(),
-            })
-        };
-        assert_eq!(super::unknown_exec_user("nosuchuser", files).as_deref(), Some("unable to find user nosuchuser: no matching entries in passwd file"));
-        assert_eq!(super::unknown_exec_user("#commented", files).as_deref(), Some("unable to find user #commented: no matching entries in passwd file"));
-        assert_eq!(super::unknown_exec_user("badid", files).as_deref(), Some("unable to find user badid: no matching entries in passwd file"));
-        assert_eq!(super::unknown_exec_user("nobody:nosuchgroup", files).as_deref(), Some("unable to find group nosuchgroup: no matching entries in group file"));
-        assert!(!super::needs_user_lookup(""));
-        assert!(!super::needs_user_lookup("1000:1000"));
-        assert!(super::needs_user_lookup("nobody"));
-        assert!(super::needs_user_lookup("1000:nogroup"));
-        for ok in ["nobody", "1000", "1000:1000", "nobody:nogroup", "root:0", "0:nogroup"] {
-            assert_eq!(super::unknown_exec_user(ok, files), None, "{ok}");
-        }
-        // No /etc/passwd at all: a name is unknown, a uid still runs.
-        let empty = |_: &str| Some(String::new());
-        assert!(super::unknown_exec_user("www-data", empty).is_some());
-        assert_eq!(super::unknown_exec_user("33", empty), None);
-        // Could not be read: left to the exec's start.
-        assert_eq!(super::unknown_exec_user("nosuchuser", |_: &str| None), None);
+        // The exec then exits 126, as Docker 28.0.4's did; other failures
+        // keep the codes a container's start gets.
+        let code = |m: &str| super::exec_start_exit_code(&std::io::Error::other(m.to_owned()));
+        assert_eq!(code("unable to find user nosuchuser: no matching entries in passwd file"), 126);
+        assert_eq!(code("unable to find group g: no matching entries in group file"), 126);
+        assert_eq!(code("unable to start container process: exec: \"nope\": executable file not found in $PATH"), 127);
+        assert_eq!(code("exec in c1: container c1 is not running"), 128);
     }
 }
 
@@ -13999,7 +14026,7 @@ mod image_labels_cache_tests {
         put(&store, "demo:b", serde_json::json!({}));
         let engine = Engine::boot(store).unwrap();
         let labels = |e: &Engine| e.image_labels(&e.store.images().unwrap());
-        assert_eq!(labels(&engine), vec![serde_json::json!({"k": "a"}), serde_json::json!({})]);
+        assert_eq!(labels(&engine), vec![serde_json::json!({"k": "a"}), serde_json::Value::Null]);
 
         // Read from memory now: gone from disk, the labels are still there.
         std::fs::remove_file(engine.store.blob_path(&a).unwrap()).unwrap();
@@ -14007,7 +14034,7 @@ mod image_labels_cache_tests {
 
         engine.store.remove_image("demo:a").unwrap();
         let c = put(&engine.store, "demo:c", serde_json::json!({"k": "c"}));
-        assert_eq!(labels(&engine), vec![serde_json::json!({}), serde_json::json!({"k": "c"})]);
+        assert_eq!(labels(&engine), vec![serde_json::Value::Null, serde_json::json!({"k": "c"})]);
         let cache = engine.image_labels.lock().unwrap();
         assert!(!cache.contains_key(&a), "a removed image's labels are dropped");
         assert!(cache.contains_key(&c));
@@ -15892,6 +15919,12 @@ mod layer_gc_tests {
         // layers still in store.images().
         assert!(!engine.has_unlisted_layer(&[shared.clone(), only_b.clone()]));
         assert!(engine.has_unlisted_layer(&[shared.clone(), stopped_l.clone()]));
+        // `unlisted` answers the same for layers, and for the config: a:1's
+        // went with it, b:1's is still listed.
+        assert_eq!(engine.unlisted(&[shared.clone(), only_b.clone()], &hex_digest("b")), (false, false));
+        assert_eq!(engine.unlisted(&[shared.clone(), stopped_l.clone()], &hex_digest("a")), (true, true));
+        assert_eq!(engine.unlisted(&[], &hex_digest("a")), (false, true));
+        assert_eq!(engine.unlisted(&[stopped_l.clone()], ""), (true, false));
 
         // Removing the stopped container drops stopped_l from the retained set.
         engine.remove("stopped1", false, false).unwrap();
@@ -16163,6 +16196,27 @@ mod exit_log_tests {
         let id = engine.create(Some(name.into()), spec, &image).unwrap();
         engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
         (engine, id, dir)
+    }
+
+    /// `docker logs -f` clients that disconnect from a container that prints
+    /// nothing give their slot back as their reader ends, so a client that
+    /// reconnects in a loop is never refused; readers still connected keep
+    /// the cap (tests/api-connections.py opens 320 of them, 40 at a time).
+    #[test]
+    fn closed_log_followers_free_their_slots_on_a_silent_container() {
+        use super::super::logfile::MAX_FOLLOWERS;
+        let (engine, id, dir) = engine_with_container("follow-slots");
+        for i in 0..MAX_FOLLOWERS * 2 {
+            let logs = engine.logs(&id, true).unwrap_or_else(|e| panic!("reader {i} refused: {e:?}")).expect("readable");
+            assert!(logs.live.is_some(), "a running container is followed");
+        }
+        let held: Vec<Logs> = (0..MAX_FOLLOWERS).map(|_| engine.logs(&id, true).unwrap().unwrap()).collect();
+        assert!(matches!(engine.logs(&id, true), Err(Error::Conflict(_))), "connected readers still count");
+        assert!(engine.logs(&id, false).unwrap().is_some(), "a plain read is never capped");
+        drop(held);
+        assert!(engine.logs(&id, true).unwrap().unwrap().live.is_some());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -18210,6 +18264,72 @@ mod unpack_answer_tests {
         engine.store.remove_image("boot-done:1").unwrap();
         engine.prune_layers_with(|_| Ok(())).unwrap();
         assert!(!engine.has_durable_guest_unpack(&boot_digest, &boot_diff));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An image pulled again (buildx pulls its BuildKit image at each
+    /// bootstrap): readying it in the guest finds the layer there, marks the
+    /// record it replaces and would evict the blob just downloaded, while
+    /// its own record has no diff_id yet. Recorded after that, the layer
+    /// had neither a blob nor a diff_id, and the next create failed with
+    /// "No such file or directory". Held until it is recorded, the blob stays.
+    #[test]
+    fn an_image_pulled_again_keeps_its_blobs_until_it_is_recorded() {
+        let root = std::env::temp_dir().join(format!("asagiri-pulled-again-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+
+        let tar = vec![0x51u8; 1024];
+        let diff = asagiri_image::store::sha256_digest(&tar);
+        let mut lw = engine.store.ingest().unwrap();
+        lw.write_all(&tar).unwrap();
+        let (digest, size) = lw.finish().unwrap();
+        let cfg = serde_json::json!({
+            "os": "linux",
+            "architecture": "arm64",
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&diff]},
+        });
+        let mut cw = engine.store.ingest().unwrap();
+        cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (cfg_digest, _) = cw.finish().unwrap();
+        let mut layer = asagiri_image::Layer::new(digest.clone(), size, "application/vnd.oci.image.layer.v1.tar".into());
+        layer.source = Some("registry.invalid/pulled-again".into());
+        let image = asagiri_image::archive::from_config("pulled-again:1".into(), &cfg_digest, &cfg, vec![layer]);
+        assert_eq!(image.layers[0].diff_id, None, "a fetched record has no diff_id");
+
+        // The first pull and create: recorded, unpacked in the guest, the blob evicted.
+        engine.store.put_image(image.clone()).unwrap();
+        engine.store.mark_layers_unpacked(&[(digest.clone(), diff.clone(), tar.len() as u64)]).unwrap();
+        assert!(engine.store.evict_unpacked_blob(&digest) >= size);
+
+        // The pull again: the blob downloaded anew and held, as the fetch holds it.
+        let mut lw = engine.store.ingest().unwrap();
+        lw.write_all(&tar).unwrap();
+        let (again, _, pin) = lw.finish_pinned().unwrap();
+        assert_eq!(again, digest);
+        engine
+            .record_prepared(&image, vec![pin], || {
+                engine
+                    .ensure_layers_with(
+                        |d, w| Ok(d == digest && w == diff),
+                        |_, _, _| panic!("the guest has the layer"),
+                        std::iter::once((digest.as_str(), diff.as_str(), Some(size))),
+                        true,
+                        &|| false,
+                    )
+                    .map(drop)
+            })
+            .unwrap();
+
+        let recorded = engine.store.find("pulled-again:1").unwrap().unwrap();
+        assert!(
+            engine.store.blob_path(&digest).unwrap().is_file() || recorded.layers[0].diff_id.is_some(),
+            "a layer keeps its blob or its diff_id"
+        );
+        engine.store.check_image(&recorded).expect("the next create's check");
 
         drop(engine);
         let _ = std::fs::remove_dir_all(&root);

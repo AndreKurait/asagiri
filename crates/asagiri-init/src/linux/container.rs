@@ -4912,22 +4912,38 @@ fn close_fds_except(keep: &[RawFd]) {
 /// the switch (it needs CAP_SYS_ADMIN then, as in runc), and a rule that
 /// answers `setuid`, `setgid` or `setgroups` with errno 0 makes the call do
 /// nothing and say it worked: the program would run as root.
+///
+/// That same profile need not allow `getresuid`, `getresgid` or `getgroups`
+/// (an allow list that runs a shell has no reason to name them, and Docker
+/// starts such a container): when a getter fails the ids are read from
+/// /proc/self/status instead. Neither route ever passes on ids it did not
+/// see: a getter answered with errno 0 leaves the out-of-range ids it was
+/// handed, and a status file that cannot be read or parsed is an error.
 fn switched_to(uid: libc::uid_t, gid: libc::gid_t, groups: &[libc::gid_t]) -> io::Result<()> {
+    let ids = ids_by_call().or_else(|call| {
+        ids_by_status().map_err(|status| io::Error::new(status.kind(), format!("cannot read the ids after the switch ({call}; /proc/self/status: {status})")))
+    })?;
+    ids_match(&ids, uid, gid, groups)
+}
+
+/// The real, effective and saved uids and gids and the supplementary groups.
+#[derive(Debug, PartialEq)]
+struct Ids {
+    uid: [libc::uid_t; 3],
+    gid: [libc::gid_t; 3],
+    groups: Vec<libc::gid_t>,
+}
+
+fn ids_by_call() -> io::Result<Ids> {
     let (mut r, mut e, mut s) = (libc::uid_t::MAX, libc::uid_t::MAX, libc::uid_t::MAX);
     // SAFETY: getresuid/getresgid fill three ids we own.
     if unsafe { libc::getresuid(&mut r, &mut e, &mut s) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    if [r, e, s] != [uid; 3] {
-        return Err(io::Error::other(format!("asked for uid {uid}, still uid {r}/{e}/{s} (real/effective/saved): a seccomp profile kept the switch from happening")));
-    }
     let (mut rg, mut eg, mut sg) = (libc::gid_t::MAX, libc::gid_t::MAX, libc::gid_t::MAX);
     // SAFETY: as above.
     if unsafe { libc::getresgid(&mut rg, &mut eg, &mut sg) } != 0 {
         return Err(io::Error::last_os_error());
-    }
-    if [rg, eg, sg] != [gid; 3] {
-        return Err(io::Error::other(format!("asked for gid {gid}, still gid {rg}/{eg}/{sg} (real/effective/saved): a seccomp profile kept the switch from happening")));
     }
     let mut have = vec![0 as libc::gid_t; 65536];
     // SAFETY: getgroups writes at most `have.len()` ids into it.
@@ -4936,6 +4952,82 @@ fn switched_to(uid: libc::uid_t, gid: libc::gid_t, groups: &[libc::gid_t]) -> io
         return Err(io::Error::last_os_error());
     }
     have.truncate(n as usize);
+    Ok(Ids { uid: [r, e, s], gid: [rg, eg, sg], groups: have })
+}
+
+/// The ids as the kernel reports them in /proc/self/status, read with the
+/// plain open/read/close a program needs anyway.
+fn ids_by_status() -> io::Result<Ids> {
+    // SAFETY: a valid NUL-terminated path.
+    let fd = unsafe { libc::open(c"/proc/self/status".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Checked before anything owns it: a standard stream must not be closed.
+    let fd = status_descriptor(fd)?;
+    // SAFETY: `fd` was just opened and is owned here alone.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut text = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    loop {
+        // SAFETY: read writes at most `chunk.len()` bytes into it.
+        let n = unsafe { libc::read(fd.as_raw_fd(), chunk.as_mut_ptr().cast(), chunk.len()) };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        if n == 0 {
+            break;
+        }
+        text.extend_from_slice(&chunk[..n as usize]);
+    }
+    ids_from_status(&String::from_utf8_lossy(&text))
+}
+
+/// The descriptor the open of /proc/self/status returned, if it can be
+/// that file. stdin, stdout and stderr are open in the container, so a
+/// real open never returns 0, 1 or 2; a profile that answers open/openat
+/// with errno 0 makes the call return 0 without opening anything, and
+/// reading that would take the container's stdin as the ids. Such a
+/// descriptor (or a negative one) is an error, and the switch fails.
+fn status_descriptor(fd: libc::c_int) -> io::Result<RawFd> {
+    if fd <= 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the open returned descriptor {fd}, a standard stream: a seccomp profile answered it without opening the file"),
+        ));
+    }
+    Ok(fd)
+}
+
+/// The `Uid:`, `Gid:` (real, effective, saved, filesystem) and `Groups:`
+/// lines of a /proc/<pid>/status; any of them missing or malformed is an error.
+fn ids_from_status(text: &str) -> io::Result<Ids> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "no Uid, Gid and Groups lines");
+    let field = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).ok_or_else(bad);
+    let numbers = |rest: &str| rest.split_whitespace().map(|n| n.parse::<u32>().map_err(|_| bad())).collect::<io::Result<Vec<u32>>>();
+    let three = |key: &str| -> io::Result<[u32; 3]> {
+        match numbers(field(key)?)?.as_slice() {
+            [r, e, s, _fs] => Ok([*r, *e, *s]),
+            _ => Err(bad()),
+        }
+    };
+    Ok(Ids { uid: three("Uid:")?, gid: three("Gid:")?, groups: numbers(field("Groups:")?)? })
+}
+
+fn ids_match(ids: &Ids, uid: libc::uid_t, gid: libc::gid_t, groups: &[libc::gid_t]) -> io::Result<()> {
+    let [r, e, s] = ids.uid;
+    if ids.uid != [uid; 3] {
+        return Err(io::Error::other(format!("asked for uid {uid}, still uid {r}/{e}/{s} (real/effective/saved): a seccomp profile kept the switch from happening")));
+    }
+    let [rg, eg, sg] = ids.gid;
+    if ids.gid != [gid; 3] {
+        return Err(io::Error::other(format!("asked for gid {gid}, still gid {rg}/{eg}/{sg} (real/effective/saved): a seccomp profile kept the switch from happening")));
+    }
+    let mut have = ids.groups.clone();
     let mut want = groups.to_vec();
     for l in [&mut have, &mut want] {
         l.sort_unstable();
@@ -8584,6 +8676,77 @@ mod tests {
         let mut more = groups.clone();
         more.push(gid + 4242);
         assert!(super::switched_to(uid, gid, &more).unwrap_err().to_string().contains("asked for groups"));
+    }
+
+    #[test]
+    fn ids_from_status_reads_the_uid_gid_and_groups_lines() {
+        let text = "Name:\tsh\nUid:\t1000\t1001\t1002\t1003\nGid:\t20\t21\t22\t23\nFDSize:\t64\nGroups:\t4 24 27 \nNgid:\t0\n";
+        let ids = super::ids_from_status(text).unwrap();
+        assert_eq!(ids, super::Ids { uid: [1000, 1001, 1002], gid: [20, 21, 22], groups: vec![4, 24, 27] });
+        let none = super::ids_from_status("Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t\n").unwrap();
+        assert!(none.groups.is_empty());
+        for broken in ["", "Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n", "Uid:\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t\n",
+                       "Uid:\t0\tx\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t\n", "Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t1 two\n"] {
+            assert!(super::ids_from_status(broken).is_err(), "{broken:?}");
+        }
+        // This process's own status says what its getters say.
+        assert_eq!(super::ids_by_status().unwrap(), super::ids_by_call().unwrap());
+    }
+
+    /// A custom profile installed before the switch (no no-new-privileges)
+    /// that allows setuid/setgid/setgroups but not the getters that check
+    /// them, as an allow list for a shell does, still lets the container
+    /// start: the ids are read from /proc/self/status. One that also denies
+    /// reading that file fails the start rather than trusting the switch.
+    #[test]
+    fn a_user_switch_is_checked_when_a_profile_denies_the_id_getters() {
+        fn under(profile: &str) -> i32 {
+            let filter = super::super::custom_seccomp::compile(profile, 0).unwrap().unwrap();
+            // SAFETY: plain id getters.
+            let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+            let groups = super::ids_by_call().unwrap().groups;
+            // SAFETY: the child installs the filter, checks the ids and
+            // exits without returning into the test framework.
+            unsafe {
+                let pid = libc::fork();
+                assert!(pid >= 0);
+                if pid == 0 {
+                    libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+                    if filter.install().is_err() {
+                        libc::_exit(3);
+                    }
+                    let mine = super::switched_to(uid, gid, &groups).is_ok();
+                    let other = super::switched_to(uid.wrapping_add(1), gid, &groups).is_err();
+                    libc::_exit(if !other { 2 } else if mine { 0 } else { 1 });
+                }
+                let mut status = 0;
+                assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+                assert!(libc::WIFEXITED(status), "child status {status}");
+                libc::WEXITSTATUS(status)
+            }
+        }
+        let getters = r#"{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["getresuid","getresgid","getgroups"],"action":"SCMP_ACT_ERRNO","errnoRet":13}]}"#;
+        assert_eq!(under(getters), 0, "the ids were not read from /proc/self/status");
+        let all = r#"{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["getresuid","getresgid","getgroups","open","openat","openat2"],"action":"SCMP_ACT_ERRNO","errnoRet":13}]}"#;
+        assert_eq!(under(all), 1, "a switch nobody could check was taken as done");
+        // The open answered with errno 0 "returns" descriptor 0, stdin: not read as the status file.
+        let faked_open = r#"{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["getresuid","getresgid","getgroups"],"action":"SCMP_ACT_ERRNO","errnoRet":13},{"names":["open","openat","openat2"],"action":"SCMP_ACT_ERRNO","errnoRet":0}]}"#;
+        assert_eq!(under(faked_open), 1, "a faked open's descriptor was read as /proc/self/status");
+    }
+
+    /// stdin, stdout and stderr are open in the container when the ids are
+    /// checked, so an open that returns one of them (a profile answering
+    /// it with errno 0 returns 0) opened nothing: the check fails.
+    #[test]
+    fn a_standard_stream_is_not_taken_for_the_status_file() {
+        for fd in [-1, 0, 1, 2] {
+            let e = super::status_descriptor(fd).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{fd}");
+            assert!(e.to_string().contains(&format!("descriptor {fd}")), "{e}");
+        }
+        for fd in [3, 4, 1024] {
+            assert_eq!(super::status_descriptor(fd).unwrap(), fd);
+        }
     }
 
     #[test]

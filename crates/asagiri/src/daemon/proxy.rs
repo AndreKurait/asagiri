@@ -741,7 +741,11 @@ mod tests {
         assert!(bad_url_p.iter().any(|p| p.contains("no_proxy must not contain control characters")), "{bad_url_p:?}");
 
         // save() creates missing parent dirs, writes pretty 0600 JSON, and report_for() exposes path + problems.
-        let tmp = std::env::temp_dir().join(format!("asagiri-proxy-test-{}", std::process::id()));
+        // The proxy settings path and cache are process-wide: other tests
+        // (forge_mgr's proxy test) set them under the same lock, and this
+        // test's set_test_path / reset_for_test would switch theirs off mid-run.
+        let _proxy_guard = crate::forge_mgr::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp =std::env::temp_dir().join(format!("asagiri-proxy-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let file = tmp.join("nested").join("proxy.json");
         super::set_test_path(Some(file.clone()));
