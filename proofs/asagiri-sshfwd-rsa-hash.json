@@ -27,6 +27,16 @@
       "name": "inverted-256-test",
       "before": "flags & RSA_SHA2_256 != 0",
       "after": "flags & RSA_SHA2_256 == 0"
+    },
+    {
+      "name": "review-sha1-bit-counts",
+      "before": "flags & RSA_SHA2_256 != 0",
+      "after": "flags & (RSA_SHA2_256 | 1) != 0"
+    },
+    {
+      "name": "review-compare-not-mask",
+      "before": "flags & RSA_SHA2_512 != 0",
+      "after": "flags >= RSA_SHA2_512"
     }
   ],
   "retired_tests": []

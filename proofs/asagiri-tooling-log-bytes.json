@@ -85,6 +85,16 @@
       "name": "tty-is-framed",
       "before": "    if tty {",
       "after": "    if false {"
+    },
+    {
+      "name": "review-truncate-short",
+      "before": "output.truncate(LOG_LIMIT);",
+      "after": "output.truncate(LOG_LIMIT - 1);"
+    },
+    {
+      "name": "review-exact-payload-incomplete",
+      "before": "if size > rest.len() {",
+      "after": "if size >= rest.len() {"
     }
   ],
   "retired_tests": []
