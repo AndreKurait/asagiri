@@ -2,7 +2,7 @@
   "summary": "ct_diff, the core of the share proxy's constant-time password check, is zero exactly when the two byte strings are equal, for every pair of inputs including different lengths and empty ones.",
   "source": "crates/asagiri/src/share/ct_diff.rs",
   "signature": "pub(super) fn ct_diff(a: &[u8], b: &[u8]) -> usize {",
-  "minimum_verified": 2,
+  "minimum_verified": 6,
   "negative_diagnostics": [
     "postcondition not satisfied",
     "assertion failed",

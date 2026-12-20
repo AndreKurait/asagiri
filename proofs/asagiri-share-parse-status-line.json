@@ -2,7 +2,7 @@
   "summary": "parse_status_line returns the three-digit code exactly when the input is HTTP/1., one version byte, a space, three ASCII digits and then the end, a space, CR or LF, and None for every other input.",
   "source": "crates/asagiri/src/share/parse_status_line.rs",
   "signature": "pub fn parse_status_line(b: &[u8]) -> Option<u16> {",
-  "minimum_verified": 2,
+  "minimum_verified": 3,
   "negative_diagnostics": [
     "postcondition not satisfied",
     "assertion failed",
