@@ -9,9 +9,11 @@
 //! asked of the Mac's own resolvers.
 
 mod question_end;
+mod servfail_reply;
 mod standard_query;
 
 use question_end::question_end;
+use servfail_reply::servfail_reply;
 use standard_query::standard_query;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -344,17 +346,7 @@ fn relay_tcp(query: &[u8], server: SocketAddr, wait: Duration) -> Option<Vec<u8>
 
 /// SERVFAIL for `query`: no resolver on the Mac answered either.
 fn servfail(query: &[u8]) -> Vec<u8> {
-    let end = question_end(query).unwrap_or(12).min(query.len());
-    let mut r = query[..end].to_vec();
-    r[2] = 0x80 | (query[2] & 0x79); // QR, opcode and RD kept
-    r[3] = 0x80 | 2; // RA, SERVFAIL
-    r[6..12].fill(0);
-    if end > 12 {
-        r[5] = 1;
-    } else {
-        r[4..6].fill(0);
-    }
-    r
+    servfail_reply(query, question_end)
 }
 
 /// NXDOMAIN for `query`: a DoH/DoT `Supplemental` resolver confirmed neither
