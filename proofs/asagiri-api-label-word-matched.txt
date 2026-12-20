@@ -1,0 +1,14 @@
+        index += 1;
+    }
+    proof {
+        assert(lowered(key@).len() == key@.len());
+        assert(forall|i: int| 0 <= i < word@.len() ==> lowered(key@)[i] == word@[i]);
+        if key@.len() == word@.len() {
+            assert(lowered(key@) =~= word@);
+        } else {
+            assert(lowered(key@) != word@);
+            assert(lowered(key@)[word@.len() as int] == ascii_lower(key@[word@.len() as int]));
+            assert(word@.push(0x2eu8)[word@.len() as int] == 0x2eu8);
+            assert(starts(lowered(key@), word@.push(0x2eu8)) <==> key@[word@.len() as int] == 0x2eu8);
+        }
+    }

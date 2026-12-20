@@ -1,0 +1,4 @@
+    proof {
+        words();
+    }
+    word(key, DEV_ASAGIRI.as_slice())

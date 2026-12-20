@@ -1,0 +1,4 @@
+    proof {
+        words();
+    }
+    word(key, K8S.as_slice())

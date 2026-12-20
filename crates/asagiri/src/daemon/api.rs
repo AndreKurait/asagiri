@@ -21,6 +21,9 @@ use super::time;
 
 mod binfmt_runs_amd64_bytes;
 mod container_may;
+mod host_only_control_label;
+mod image_reserved_label;
+mod label_word;
 mod parse_link_bounds;
 mod path_within;
 mod upload_compression;
@@ -30,6 +33,9 @@ mod wsl_may;
 
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
 use container_may::container_may;
+use host_only_control_label::host_only_control_label;
+use image_reserved_label::image_reserved_label;
+use label_word::label_word;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
 use upload_compression::{Upload, upload_compression};
@@ -979,23 +985,14 @@ pub(super) fn image_labels_from(cfg: &Value) -> Value {
     }
 }
 
+/// A label an image's config may not give a container (image_reserved_label.rs).
 fn is_image_reserved_label(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    lower == "dev.asagiri"
-        || lower.starts_with("dev.asagiri.")
-        || lower == "asagiri.plugin"
-        || lower.starts_with("asagiri.plugin.")
-        || lower == "com.docker.compose"
-        || lower.starts_with("com.docker.compose.")
+    image_reserved_label(key.as_bytes(), label_word)
 }
 
+/// A label only the host's own programs may set (host_only_control_label.rs).
 fn is_host_only_control_label(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    matches!(lower.as_str(), "dev.asagiri.k8s" | "dev.asagiri.machine" | "dev.asagiri.builder" | "asagiri.plugin")
-        || lower.starts_with("dev.asagiri.k8s.")
-        || lower.starts_with("dev.asagiri.machine.")
-        || lower.starts_with("dev.asagiri.builder.")
-        || lower.starts_with("asagiri.plugin.")
+    host_only_control_label(key.as_bytes(), label_word)
 }
 
 fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
