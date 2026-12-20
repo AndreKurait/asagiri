@@ -451,7 +451,8 @@ struct Server {
 fn parse_server(s: &str) -> (String, u16) {
     let s = s.trim().trim_start_matches("https://").trim_end_matches('/');
     match s.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h.to_ascii_lowercase(), p.parse().unwrap_or(443)),
+        // A port too large for u16 is 0, which require_server refuses, not 443.
+        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h.to_ascii_lowercase(), p.parse().unwrap_or(0)),
         _ => (s.to_ascii_lowercase(), 443),
     }
 }
@@ -490,6 +491,14 @@ mod server_tests {
         for value in ["https://user:password@share.example.org", "https://share.example.org/path", "share.example.org:0"] {
             assert!(require_server(Some(value.into())).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_port_above_65535_is_refused_not_dialed_as_443() {
+        for value in ["edge.example:99999", "https://edge.example:84430/", "edge.example:65536"] {
+            assert_eq!(require_server(Some(value.into())).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{value}");
+        }
+        assert_eq!(require_server(Some("edge.example:65535".into())).unwrap(), ("edge.example".into(), 65535));
     }
 }
 
