@@ -208,7 +208,7 @@ fn record_distro_selection(distro: &str, on: bool) -> io::Result<(Vec<String>, V
 fn mib(v: &str) -> Option<u64> {
     let v = v.trim().to_ascii_uppercase();
     let digits = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
-    size_mib(v[..digits].as_bytes(), v[digits..].trim().trim_end_matches('B').as_bytes())
+    size_mib(&v.as_bytes()[..digits], v[digits..].trim().trim_end_matches('B').as_bytes())
 }
 
 /// A key's value under `[wsl2]`.

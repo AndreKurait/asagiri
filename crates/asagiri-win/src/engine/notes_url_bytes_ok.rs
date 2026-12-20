@@ -4,6 +4,7 @@
 //! with no `..`.
 
 /// `https://github.com/AndreKurait/asagiri/releases/`, byte by byte.
+#[allow(clippy::byte_char_slices)]
 const RELEASES: [u8; 48] = [
     b'h', b't', b't', b'p', b's', b':', b'/', b'/',
     b'g', b'i', b't', b'h', b'u', b'b', b'.', b'c', b'o', b'm', b'/',

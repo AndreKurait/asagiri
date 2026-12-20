@@ -4,9 +4,11 @@
 pub const MAX_NAME: usize = 256;
 
 /// `\\.\pipe\` in lower case.
+#[allow(clippy::byte_char_slices)]
 const LOWER: [u8; 9] = [b'\\', b'\\', b'.', b'\\', b'p', b'i', b'p', b'e', b'\\'];
 
 /// `\\.\PIPE\`: each byte of the prefix may be in either case.
+#[allow(clippy::byte_char_slices)]
 const UPPER: [u8; 9] = [b'\\', b'\\', b'.', b'\\', b'P', b'I', b'P', b'E', b'\\'];
 
 /// Whether `name` is a local named pipe's name: `\\.\pipe\` in any case,

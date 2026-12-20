@@ -6,12 +6,15 @@
 //! `str::lines` reads it.
 
 /// The first line of a rule the kernel uses.
+#[allow(clippy::byte_char_slices)]
 const ENABLED: [u8; 7] = [b'e', b'n', b'a', b'b', b'l', b'e', b'd'];
 
 /// A magic line's start: an ELF header of class 64, little-endian.
+#[allow(clippy::byte_char_slices)]
 const MAGIC: [u8; 18] = [b'm', b'a', b'g', b'i', b'c', b' ', b'7', b'f', b'4', b'5', b'4', b'c', b'4', b'6', b'0', b'2', b'0', b'1'];
 
 /// The machine field, 0x3e (x86-64), at characters 42 to 46 of the line.
+#[allow(clippy::byte_char_slices)]
 const MACHINE: [u8; 4] = [b'3', b'e', b'0', b'0'];
 
 pub(super) fn binfmt_runs_amd64_bytes(rule: &[u8]) -> bool {

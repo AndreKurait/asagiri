@@ -5,9 +5,11 @@
 //! nor ending with `-`. These are `tls::SUFFIXES` with the dot before them.
 
 /// `.asagiri.local`.
+#[allow(clippy::byte_char_slices)]
 const LOCAL: [u8; 14] = [b'.', b'a', b's', b'a', b'g', b'i', b'r', b'i', b'.', b'l', b'o', b'c', b'a', b'l'];
 
 /// `.asagiri.localhost`.
+#[allow(clippy::byte_char_slices)]
 const LOCALHOST: [u8; 18] = [b'.', b'a', b's', b'a', b'g', b'i', b'r', b'i', b'.', b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't'];
 
 pub(super) fn ours_bytes(host: &[u8]) -> bool {

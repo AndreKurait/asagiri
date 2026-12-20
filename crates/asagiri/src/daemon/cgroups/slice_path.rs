@@ -17,6 +17,7 @@ pub(super) enum SliceError {
 
 /// `a-b-c.slice` -> `/a.slice/a-b.slice/a-b-c.slice`; the checks run in the
 /// order that decides which [`SliceError`] a name with several faults gets.
+#[allow(clippy::byte_char_slices)]
 pub(super) fn slice_cgroup_path(slice: &[u8]) -> Result<Vec<u8>, SliceError> {
     let suffix: [u8; 6] = [b'.', b's', b'l', b'i', b'c', b'e'];
     if slice.len() < 6 {

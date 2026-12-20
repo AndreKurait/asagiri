@@ -14,6 +14,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 mod valid_name_bytes;
+// Read by the bridge, which is built for Linux (and for Unix tests) only.
+#[allow(unused_imports)]
 pub use valid_name_bytes::MAX_NAME;
 use valid_name_bytes::valid_name_bytes;
 

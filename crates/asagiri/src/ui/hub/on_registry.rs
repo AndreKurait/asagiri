@@ -2,6 +2,7 @@
 //! the part before the first `/` holds a `.` or a `:`, or is `localhost`.
 
 /// The one host without a dot or a colon that is still taken as a registry.
+#[allow(clippy::byte_char_slices)]
 const LOCALHOST: [u8; 9] = [b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't'];
 
 /// Whether `name` starts with a registry's host, as `ghcr.io/o/r` does,

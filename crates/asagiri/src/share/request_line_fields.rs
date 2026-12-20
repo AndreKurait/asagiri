@@ -11,6 +11,7 @@
 const LINE_LIMIT: usize = 8192;
 
 /// What the version field starts with.
+#[allow(clippy::byte_char_slices)]
 const HTTP_SLASH: [u8; 5] = [b'H', b'T', b'T', b'P', b'/'];
 
 // The prover does not know u8::is_ascii_uppercase; the range pattern is the same test.

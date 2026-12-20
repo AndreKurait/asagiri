@@ -8,21 +8,32 @@
 //! name under it.
 
 /// `localhost`, a label and a top level the name may not have.
+#[allow(clippy::byte_char_slices)]
 const LOCALHOST: [u8; 9] = [b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't'];
 /// The other top levels of private names.
+#[allow(clippy::byte_char_slices)]
 const LOCALDOMAIN: [u8; 11] = [b'l', b'o', b'c', b'a', b'l', b'd', b'o', b'm', b'a', b'i', b'n'];
+#[allow(clippy::byte_char_slices)]
 const LOCAL: [u8; 5] = [b'l', b'o', b'c', b'a', b'l'];
+#[allow(clippy::byte_char_slices)]
 const INTERNAL: [u8; 8] = [b'i', b'n', b't', b'e', b'r', b'n', b'a', b'l'];
+#[allow(clippy::byte_char_slices)]
 const LAN: [u8; 3] = [b'l', b'a', b'n'];
+#[allow(clippy::byte_char_slices)]
 const HOME: [u8; 4] = [b'h', b'o', b'm', b'e'];
+#[allow(clippy::byte_char_slices)]
 const CORP: [u8; 4] = [b'c', b'o', b'r', b'p'];
 /// The prefix of an IDN top level.
+#[allow(clippy::byte_char_slices)]
 const XN: [u8; 4] = [b'x', b'n', b'-', b'-'];
 /// `home.arpa`, which the name may not be,
+#[allow(clippy::byte_char_slices)]
 const HOME_ARPA: [u8; 9] = [b'h', b'o', b'm', b'e', b'.', b'a', b'r', b'p', b'a'];
 /// nor end with.
+#[allow(clippy::byte_char_slices)]
 const UNDER_HOME_ARPA: [u8; 10] = [b'.', b'h', b'o', b'm', b'e', b'.', b'a', b'r', b'p', b'a'];
 
+#[allow(clippy::manual_is_ascii_check)]
 pub(super) fn public_plugin_host_bytes(s: &[u8]) -> bool {
     if s.len() > 253 {
         return false;

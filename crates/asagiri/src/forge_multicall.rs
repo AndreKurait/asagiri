@@ -2,6 +2,9 @@
 //! (after the last `/` or `\`) is `asagiri-forge`, or `asagiri-forge.exe`,
 //! in any ASCII case.
 
+#[allow(clippy::byte_char_slices)]
+#[allow(clippy::manual_is_ascii_check)]
+#[allow(clippy::question_mark)]
 pub(super) fn forge_multicall_name(argv0: Option<&str>) -> Option<&'static str> {
     let bytes = match argv0 {
         Some(raw) => raw.as_bytes(),

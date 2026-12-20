@@ -3,6 +3,7 @@
 //! `npipe://` endpoint a node matches with backslashes read as slashes and
 //! ASCII letters of either case; any other endpoint matches only exactly.
 
+#[allow(clippy::manual_is_ascii_check)]
 pub(super) fn same_endpoint_bytes(node: &[u8], endpoint: &[u8]) -> bool {
     if node.len() != endpoint.len() {
         return false;

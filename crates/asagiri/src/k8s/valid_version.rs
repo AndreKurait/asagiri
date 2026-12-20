@@ -5,6 +5,7 @@
 //! proof can see every step.
 
 /// The reset word, in lowercase.
+#[allow(clippy::byte_char_slices)]
 const RESET: [u8; 7] = [b'd', b'e', b'f', b'a', b'u', b'l', b't'];
 
 pub(super) fn valid_version(tag: &str) -> bool {

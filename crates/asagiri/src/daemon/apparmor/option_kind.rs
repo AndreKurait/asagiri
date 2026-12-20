@@ -4,6 +4,7 @@
 //! refused, as with Docker.
 
 /// The value that runs a container without a profile.
+#[allow(clippy::byte_char_slices)]
 const UNCONFINED: [u8; 10] = [b'u', b'n', b'c', b'o', b'n', b'f', b'i', b'n', b'e', b'd'];
 
 /// What the value asks for.

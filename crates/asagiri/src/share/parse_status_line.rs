@@ -5,6 +5,7 @@
 //! proofs/asagiri-share-parse-status-line.rs verifies this exact function body with Verus.
 
 /// The bytes every HTTP/1.x status line starts with.
+#[allow(clippy::byte_char_slices)]
 const HTTP_1: [u8; 7] = [b'H', b'T', b'T', b'P', b'/', b'1', b'.'];
 
 pub fn parse_status_line(b: &[u8]) -> Option<u16> {
