@@ -1,0 +1,30 @@
+            } else {
+                proof {
+                    assert(space_len(text@, at as int) == 0);
+                    assert(word_byte(text@, at as int));
+                    lemma_words_len(text@, line as int, at as int);
+                    let w = split_words(text@, line as int, at as int);
+                    let b = text@[at as int];
+                    if !in_word && w.len() == 0 && key@.len() > 0 {
+                        assert((seq![b] == key@.subrange(0, 1)) == (b == key@[0])) by {
+                            if b == key@[0] {
+                                assert(seq![b] =~= key@.subrange(0, 1));
+                            }
+                            if seq![b] == key@.subrange(0, 1) {
+                                assert(seq![b][0] == key@.subrange(0, 1)[0]);
+                            }
+                        }
+                    }
+                    if in_word && w.len() == 1 {
+                        assert(w.update(0, w[0].push(b))[0] == w[0].push(b));
+                        if first_len < key@.len() {
+                            assert(key@.subrange(0, first_len + 1) =~= key@.subrange(0, first_len as int).push(key@[first_len as int]));
+                            if w[0].push(b) == key@.subrange(0, first_len + 1) {
+                                assert(w[0].push(b)[first_len as int] == key@.subrange(0, first_len + 1)[first_len as int]);
+                                assert(w[0] =~= w[0].push(b).drop_last());
+                                assert(key@.subrange(0, first_len as int) =~= key@.subrange(0, first_len + 1).drop_last());
+                            }
+                        }
+                    }
+                }
+                if !in_word {
