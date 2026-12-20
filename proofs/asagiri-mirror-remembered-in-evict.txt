@@ -1,0 +1,8 @@
+
+        invariant
+            evicted(views(seen@), views(now@)) == evicted(added(views(old(seen)@), views(now@), now@.len() as int), views(now@)),
+        ensures
+            views(seen@) == evicted(added(views(old(seen)@), views(now@), now@.len() as int), views(now@)),
+        decreases seen@.len(),
+    {
+        // The oldest one no longer in `now`, if there is one.

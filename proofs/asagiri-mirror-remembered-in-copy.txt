@@ -1,0 +1,11 @@
+    while j < seen.len()
+        invariant
+            0 <= j <= seen@.len(),
+            views(seen@) == evicted(added(views(old(seen)@), views(now@), now@.len() as int), views(now@)),
+            views(names@) == seq![hub()] + views(seen@).take(j as int),
+        decreases seen@.len() - j,
+    {
+        proof {
+            views_push(names@, seen@[j as int]);
+            assert(views(seen@).take(j as int + 1) =~= views(seen@).take(j as int).push(seen@[j as int]@));
+        }

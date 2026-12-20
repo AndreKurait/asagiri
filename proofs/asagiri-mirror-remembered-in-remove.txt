@@ -1,0 +1,4 @@
+        proof {
+            views_remove(seen@, i as int);
+        }
+        seen.remove(i);

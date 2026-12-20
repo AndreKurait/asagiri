@@ -25,6 +25,10 @@ use asagiri_image::{Image, Reference};
 
 use super::engine::Engine;
 
+mod remembered_in;
+
+use remembered_in::remembered_in;
+
 /// Tried first, so a builder started by buildx after a daemon restart still
 /// finds the mirror its config names.
 const PORT: u16 = 47_391;
@@ -259,31 +263,11 @@ pub fn registry_names(engine: &Engine) -> Vec<String> {
 /// Registries the store's images have named since the engine started: a
 /// few dozen at most, bounded all the same.
 static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-const MAX_SEEN: usize = 256;
 
 /// `now` (the store's registries) with those [`SEEN`] before, Docker Hub
 /// first; `now` is remembered too.
 fn remembered(now: Vec<String>) -> Vec<String> {
     remembered_in(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), now)
-}
-
-/// [`remembered`] with `seen` as the memory. Every registry in `now` is
-/// always in the answer; past [`MAX_SEEN`] the oldest of those no longer
-/// in the store are forgotten. Docker Hub is always there, and takes no
-/// place in the memory.
-fn remembered_in(seen: &mut Vec<String>, now: Vec<String>) -> Vec<String> {
-    for r in &now {
-        if r != "docker.io" && !seen.contains(r) {
-            seen.push(r.clone());
-        }
-    }
-    while seen.len() > MAX_SEEN {
-        let Some(i) = seen.iter().position(|r| !now.contains(r)) else { break };
-        seen.remove(i);
-    }
-    let mut names = vec!["docker.io".to_owned()];
-    names.extend(seen.iter().cloned());
-    names
 }
 
 /// The mirror's `host:port` as reached from the builder container (`127.0.0.1`
@@ -882,6 +866,7 @@ fn lookup_with_engine(
 
 #[cfg(test)]
 mod tests {
+    use super::remembered_in::MAX_SEEN;
     use super::*;
 
     /// A registry the store named once keeps its builder table after its
