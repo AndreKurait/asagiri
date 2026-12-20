@@ -21,6 +21,7 @@ use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
+mod in_k8s_ranges;
 mod port_forward_target_for;
 mod pressure_is_shortage;
 mod stop_wait_secs;
@@ -28,6 +29,7 @@ mod unpack_matches;
 mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
+pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
 use stop_wait_secs::stop_wait_secs;
@@ -2875,17 +2877,6 @@ impl Drop for ImagePreparation<'_> {
     fn drop(&mut self) {
         self.0.lock().image_preparations -= 1;
     }
-}
-
-/// k3s's pod and service ranges, which `asagiri k8s` leaves at their defaults.
-pub const K8S_RANGES: [([u8; 4], u8); 2] = [([10, 42, 0, 0], 16), ([10, 43, 0, 0], 16)];
-
-/// Whether an address is in the cluster's pod or service range.
-pub fn in_k8s_ranges(ip: [u8; 4]) -> bool {
-    K8S_RANGES.iter().any(|(net, bits)| {
-        let mask = u32::MAX << (32 - *bits as u32);
-        u32::from_be_bytes(ip) & mask == u32::from_be_bytes(*net)
-    })
 }
 
 /// Events kept for `docker events --since`.
@@ -11523,15 +11514,8 @@ mod resource_setting_tests {
 
 #[cfg(test)]
 mod k8s_range_tests {
-    #[test]
-    fn only_the_clusters_pod_and_service_ranges_can_be_forwarded() {
-        assert!(super::in_k8s_ranges([10, 43, 42, 10]));
-        assert!(super::in_k8s_ranges([10, 42, 0, 17]));
-        assert!(!super::in_k8s_ranges([10, 44, 0, 1]));
-        assert!(!super::in_k8s_ranges([172, 17, 0, 4]));
-        assert!(!super::in_k8s_ranges([127, 0, 0, 1]));
-        assert!(!super::in_k8s_ranges([192, 168, 64, 1]));
-    }
+    // Only the cluster's pod and service ranges can be forwarded: proved for
+    // every address by proofs/asagiri-engine-in-k8s-ranges.rs.
 }
 
 /// Docker's `CloseMonitorChannel`: the monitor stops, and a container whose
