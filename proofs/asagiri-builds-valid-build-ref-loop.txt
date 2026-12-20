@@ -1,0 +1,8 @@
+    while index < id.len()
+        invariant
+            0 <= index <= id@.len(),
+            id@.len() > 0,
+            builder@.len() > 0 && builder@[0] != 45u8,
+            forall|k: int| 0 <= k < index ==> alnum(#[trigger] id@[k]),
+        decreases id@.len() - index,
+    {

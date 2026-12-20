@@ -21,8 +21,12 @@ pub(crate) mod singleflight;
 mod same_endpoint_bytes;
 #[path = "builds/unbase64_bytes.rs"]
 mod unbase64_bytes;
+// Proved in proofs/asagiri-builds-valid-build-ref.rs.
+#[path = "builds/valid_build_ref_bytes.rs"]
+mod valid_build_ref_bytes;
 use same_endpoint_bytes::same_endpoint_bytes;
 use unbase64_bytes::unbase64_bytes;
+use valid_build_ref_bytes::valid_build_ref_bytes;
 
 /// Asagiri's BuildKit builder, a docker-container one on Asagiri's context.
 pub const BUILDER: Name = Name("asagiri-build", "asagiri-dev-build");
@@ -542,7 +546,7 @@ pub fn list() -> io::Result<Vec<Value>> {
 }
 
 fn valid_build_ref(builder: &str, id: &str) -> bool {
-    !builder.is_empty() && !builder.starts_with('-') && !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    valid_build_ref_bytes(builder.as_bytes(), id.as_bytes())
 }
 
 fn is_running_status(status: Option<&str>) -> bool {
