@@ -1,0 +1,49 @@
+{
+  "summary": "A bridge's MAC address keeps the random bytes except the first, whose multicast bit is cleared and locally administered bit set, for every six input bytes.",
+  "source": "crates/asagiri-init/src/linux/netlink/bridge_mac.rs",
+  "signature": "pub(super) fn bridge_mac(mut b: [u8; 6]) -> [u8; 6] {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": ";\n    b",
+      "file": "proofs/init-netlink-bridge-mac-bits.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "multicast-bit-kept",
+      "before": "(b[0] & 0xfc)",
+      "after": "(b[0] & 0xfd)"
+    },
+    {
+      "name": "not-locally-administered",
+      "before": "| 0x02;",
+      "after": "| 0x00;"
+    },
+    {
+      "name": "wrong-byte",
+      "before": "    b[0] = (b[0]",
+      "after": "    b[1] = (b[0]"
+    },
+    {
+      "name": "high-bits-dropped",
+      "before": "(b[0] & 0xfc)",
+      "after": "(b[0] & 0x0c)"
+    },
+    {
+      "name": "multicast-bit-set",
+      "before": "| 0x02;",
+      "after": "| 0x03;"
+    },
+    {
+      "name": "last-byte-cleared",
+      "before": "b[0] = (b[0] & 0xfc) | 0x02;",
+      "after": "b[0] = (b[0] & 0xfc) | 0x02; b[5] = 0;"
+    }
+  ],
+  "retired_tests": []
+}

@@ -7,6 +7,14 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use super::sys;
 
+mod attr_next;
+mod bridge_mac;
+mod nfgen;
+
+use attr_next::attr_next;
+use bridge_mac::bridge_mac;
+use nfgen::nfgen;
+
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 0x1;
@@ -394,13 +402,11 @@ fn attrs(mut b: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
         if b.len() < 4 {
             return None;
         }
-        let len = u16::from_ne_bytes([b[0], b[1]]) as usize;
+        let len = u16::from_ne_bytes([b[0], b[1]]);
         let ty = u16::from_ne_bytes([b[2], b[3]]) & 0x3fff;
-        if len < 4 || len > b.len() {
-            return None;
-        }
-        let data = &b[4..len];
-        b = &b[((len + 3) & !3).min(b.len())..];
+        let next = attr_next(len, b.len())?;
+        let data = &b[4..len as usize];
+        b = &b[next..];
         Some((ty, data))
     })
 }
@@ -456,12 +462,6 @@ fn new_bridge(name: &str, mac: [u8; 6]) -> Msg {
     m.raw(&ifinfo(0, 0, 0)).attr_str(IFLA_IFNAME, name).attr(IFLA_ADDRESS, &mac);
     m.nest(IFLA_LINKINFO).attr_str(IFLA_INFO_KIND, "bridge").end();
     m
-}
-
-/// `b` as a locally administered unicast MAC address.
-fn bridge_mac(mut b: [u8; 6]) -> [u8; 6] {
-    b[0] = (b[0] & 0xfc) | 0x02;
-    b
 }
 
 fn random_bytes() -> [u8; 6] {
@@ -1004,13 +1004,6 @@ fn replacing(family: u8, body: Vec<Msg>) -> Vec<Msg> {
     let mut msgs = vec![old, del];
     msgs.extend(body);
     msgs
-}
-
-fn nfgen(family: u8, res_id: u16) -> [u8; 4] {
-    let mut b = [0u8; 4];
-    b[0] = family;
-    b[2..4].copy_from_slice(&res_id.to_be_bytes());
-    b
 }
 
 fn nft(msg: u16, flags: u16) -> Msg {
@@ -2545,9 +2538,10 @@ fn attribute(data: &[u8], ty: u16) -> Option<&[u8]> {
 }
 
 /// The original tuple's destination in one entry of `redirected_dst`'s dump
-/// (nfgenmsg, then the entry's attributes).
+/// (nfgenmsg, then the entry's attributes). A payload too short for its
+/// nfgenmsg has no tuple.
 fn ct_orig_dst(entry: &[u8]) -> Option<([u8; 4], u16)> {
-    for (ty, tuple) in attrs(&entry[4..]) {
+    for (ty, tuple) in attrs(entry.get(4..)?) {
         if ty != CTA_TUPLE_ORIG {
             continue;
         }
@@ -3039,10 +3033,6 @@ mod tests {
         let a = attrs(&m.buf[32..]); // nlmsghdr, ifinfomsg
         assert_eq!(get(&a, IFLA_ADDRESS), &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff]);
         assert_eq!(get(&a, IFLA_IFNAME), b"asagiri0\0");
-        // Locally administered, never multicast.
-        for b in [[0u8; 6], [0x01; 6], [0xff; 6]] {
-            assert_eq!(bridge_mac(b)[0] & 0x03, 0x02);
-        }
     }
 
     #[test]
@@ -3450,6 +3440,18 @@ mod tests {
         assert_eq!(ct_orig_dst(&entry(Some(([198, 19, 248, 254], 2521)))), Some(([198, 19, 248, 254], 2521)));
         assert_eq!(ct_orig_dst(&entry(Some(([127, 0, 0, 1], 53)))), Some(([127, 0, 0, 1], 53)));
         assert_eq!(ct_orig_dst(&entry(None)), None, "no original tuple: not a redirected datagram");
+    }
+
+    /// `Netlink::dump` hands over any 16-byte message's payload, an empty
+    /// one too: shorter than its nfgenmsg, it has no tuple and must not
+    /// panic the parser.
+    #[test]
+    fn a_conntrack_payload_shorter_than_its_header_has_no_destination() {
+        let shorts: [&[u8]; 3] = [&[], &[2], &[2, 0, 0]];
+        for short in shorts {
+            assert_eq!(ct_orig_dst(short), None);
+        }
+        assert_eq!(ct_orig_dst(&[2, 0, 0, 0]), None, "a header and no attributes");
     }
 
     #[test]

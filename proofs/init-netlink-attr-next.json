@@ -1,0 +1,24 @@
+{
+  "summary": "A netlink attribute header is accepted exactly when its length is at least 4 and fits the remaining bytes, and the walk then advances to that length padded to four bytes, clamped to the remaining bytes, so it always moves forward by at least 4 and never past the buffer.",
+  "source": "crates/asagiri-init/src/linux/netlink/attr_next.rs",
+  "signature": "pub(super) fn attr_next(len: u16, remaining: usize) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    // Attributes are padded to four bytes; the last one may end unpadded.", "file": "proofs/init-netlink-attr-next-round.txt"}
+  ],
+  "mutants": [
+    {"name": "short-header-accepted", "before": "len < 4 ||", "after": "len < 3 ||"},
+    {"name": "past-the-buffer-accepted", "before": "len > remaining", "after": "len > remaining + 1"},
+    {"name": "no-padding", "before": "(len + 3) & !3", "after": "len & !3"},
+    {"name": "not-clamped", "before": "std::cmp::min((len + 3) & !3, remaining)", "after": "std::cmp::max((len + 3) & !3, remaining)"},
+    {"name": "pad-to-eight", "before": "(len + 3) & !3", "after": "(len + 7) & !7"},
+    {"name": "exact-fit-refused", "before": "len > remaining", "after": "len >= remaining"},
+    {"name": "padding-one-too-far", "before": "(len + 3) & !3, remaining)", "after": "(len + 4) & !3, remaining)"}
+  ],
+  "retired_tests": []
+}

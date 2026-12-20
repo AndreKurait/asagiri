@@ -1,0 +1,54 @@
+{
+  "summary": "An nfgenmsg header is the family, version 0, then res_id in big-endian byte order, for every family and res_id.",
+  "source": "crates/asagiri-init/src/linux/netlink/nfgen.rs",
+  "signature": "pub(super) fn nfgen(family: u8, res_id: u16) -> [u8; 4] {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    [family",
+      "file": "proofs/init-netlink-nfgen-bytes.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "little-endian-res-id",
+      "before": "(res_id >> 8) as u8, res_id as u8]",
+      "after": "res_id as u8, (res_id >> 8) as u8]"
+    },
+    {
+      "name": "short-shift",
+      "before": "(res_id >> 8)",
+      "after": "(res_id >> 7)"
+    },
+    {
+      "name": "version-not-zero",
+      "before": "[family, 0,",
+      "after": "[family, 1,"
+    },
+    {
+      "name": "version-is-family",
+      "before": "[family, 0,",
+      "after": "[family, family,"
+    },
+    {
+      "name": "low-byte-is-family",
+      "before": "res_id as u8]",
+      "after": "family]"
+    },
+    {
+      "name": "family-bit-flipped",
+      "before": "[family, 0,",
+      "after": "[family ^ 1, 0,"
+    },
+    {
+      "name": "low-bit-forced",
+      "before": "res_id as u8]",
+      "after": "(res_id | 1) as u8]"
+    }
+  ],
+  "retired_tests": []
+}
