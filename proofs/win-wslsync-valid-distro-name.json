@@ -26,7 +26,9 @@
     {"name": "accept-unit-separator", "before": "0..=0x1f", "after": "0..=0x1e"},
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
     {"name": "start-past-first", "before": "let mut index = 0;", "after": "let mut index = 1;"},
-    {"name": "refuse-space", "before": "0..=0x1f", "after": "0..=0x20"}
+    {"name": "refuse-space", "before": "0..=0x1f", "after": "0..=0x20"},
+    {"name": "forbidden-byte-accepts", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"},
+    {"name": "option-dash-at-end", "before": "bytes[0] == b'-'", "after": "bytes[bytes.len() - 1] == b'-'"}
   ],
   "retired_tests": []
 }

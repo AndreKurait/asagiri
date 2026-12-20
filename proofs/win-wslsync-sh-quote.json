@@ -40,6 +40,16 @@
       "name": "backslash-also-escaped",
       "before": "c == '\\''",
       "after": "(c == '\\'' || c == '\\\\')"
+    },
+    {
+      "name": "drop-plain-chars",
+      "before": "            out.push(c);\n",
+      "after": ""
+    },
+    {
+      "name": "trailing-space",
+      "before": "    out.push('\\'');\n    out\n",
+      "after": "    out.push('\\'');\n    out.push(' ');\n    out\n"
     }
   ],
   "retired_tests": [
