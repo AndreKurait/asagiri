@@ -1,0 +1,7 @@
+    while index < 12
+        invariant
+            rel@.len() >= 12,
+            0 <= index <= 12,
+            forall|i: int| 0 <= i < index ==> #[trigger] rel@[i] == prefix()[i],
+        decreases 12 - index,
+    {

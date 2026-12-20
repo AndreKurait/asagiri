@@ -1,0 +1,6 @@
+        if rel[start + index] != SUFFIX[1 + index] {
+            proof {
+                assert(rel@.subrange(start as int, rel@.len() as int)[index as int] != folder()[index as int]);
+                assert(rel@.subrange(start as int, rel@.len() as int) != folder());
+                assert(rel@[start + index] != folder()[index as int]);
+            }

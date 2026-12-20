@@ -1,0 +1,26 @@
+{
+  "summary": "A layer path is the folder above Rosetta's exactly when it is .cache itself or ends in /.cache; a name glued to .cache (my.cache) or a path below it is not.",
+  "source": "crates/asagiri-init/src/linux/rosetta/is_cache_parent.rs",
+  "signature": "pub fn is_cache_parent(rel: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < 6 {", "file": "proofs/init-rosetta-is-cache-parent-loop.txt"},
+    {"anchor": "        if rel[start + index] != SUFFIX[1 + index] {", "file": "proofs/init-rosetta-is-cache-parent-differ.txt"},
+    {"anchor": "        index += 1;\n    }", "file": "proofs/init-rosetta-is-cache-parent-end.txt"}
+  ],
+  "mutants": [
+    {"name": "no-slash-needed", "before": "start > 0 && rel[start - 1] != b'/'", "after": "false"},
+    {"name": "bare-name-length", "before": "rel.len() < 6", "after": "rel.len() < 7"},
+    {"name": "other-folder", "before": "b'h', b'e'];", "after": "b'h', b'x'];"},
+    {"name": "dot-unchecked", "before": "[b'/', b'.', b'c'", "after": "[b'/', b'_', b'c'"}
+  ],
+  "retired_tests": []
+}
