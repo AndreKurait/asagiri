@@ -2,7 +2,7 @@
   "summary": "An update's executable has code for a CPU exactly when its first bytes are a thin MH_MAGIC_64 header with that cputype, or a FAT/FAT_64 header with one of its first min(nfat_arch, 64) entries starting with that cputype inside the bytes read; a cut-short header never matches and no read goes past the bytes.",
   "source": "crates/asagiri/src/update/has_cpu.rs",
   "signature": "pub(super) fn has_cpu(head: &[u8], want: u32) -> bool {",
-  "minimum_verified": 3,
+  "minimum_verified": 5,
   "negative_diagnostics": [
     "postcondition not satisfied",
     "possible arithmetic underflow/overflow",
