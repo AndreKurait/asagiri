@@ -72,6 +72,16 @@
       "name": "owner-change-on-file-missed",
       "before": "} else if w.ctime != n.ctime || (w.mode, w.owner) != (n.mode, n.owner) {",
       "after": "} else if w.ctime != n.ctime || w.mode != n.mode {"
+    },
+    {
+      "name": "gone-known-silent",
+      "before": "(Some(_), None) => vec!['D'],",
+      "after": "(Some(_), None) => Vec::new(),"
+    },
+    {
+      "name": "quiet-on-partial-lost-only",
+      "before": "let quiet = flags & LOST != 0",
+      "after": "let quiet = flags & MUST_SCAN_SUB_DIRS != 0"
     }
   ],
   "retired_tests": [

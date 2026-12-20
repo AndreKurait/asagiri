@@ -46,6 +46,16 @@
       "name": "skip-first-source",
       "before": "let mut index = 0usize;",
       "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "skip-every-other-source",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "first-holder-ignored",
+      "before": "None => start,",
+      "after": "None => u64::MAX,"
     }
   ],
   "retired_tests": []

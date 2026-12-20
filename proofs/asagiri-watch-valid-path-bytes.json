@@ -69,6 +69,16 @@
       "name": "component-not-reset",
       "before": "            start = index + 1;",
       "after": "            start = index;"
+    },
+    {
+      "name": "inner-dot-prefix-refused",
+      "before": " && path[start + 1] == b'.' {",
+      "after": " {"
+    },
+    {
+      "name": "tab-instead-of-nul",
+      "before": "byte == b'\\r' || byte == 0",
+      "after": "byte == b'\\r' || byte == 9"
     }
   ],
   "retired_tests": []
