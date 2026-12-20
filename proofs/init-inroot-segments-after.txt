@@ -1,0 +1,15 @@
+            // Every name up to `index` is in `out` now.
+            proof {
+                assert forall|j: int| 0 <= j <= index && j < path@.len() && kept(path@, j) implies covered(out@, j) by {
+                    if j < start {
+                        let k = choose|k: int| 0 <= k < before.len() && (#[trigger] before[k]).0 <= j < before[k].1;
+                        assert(out@[k] == before[k]);
+                    } else if j < index {
+                        assert(start < index);
+                        assert(!(index == start + 1 && path@[start as int] == b'.'));
+                        assert(out@[before.len() as int] == (start, index));
+                    } else {
+                        assert(path@[j] == b'/');
+                    }
+                }
+            }
