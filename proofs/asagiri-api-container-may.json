@@ -61,6 +61,16 @@
       "name": "wrong-directory-byte",
       "before": "b'p', b'l', b'u', b'g'",
       "after": "b'p', b'l', b'u', b'q'"
+    },
+    {
+      "name": "review-options-allowed",
+      "before": "!asagiri || method == \"GET\" ||",
+      "after": "!asagiri || method == \"GET\" || method == \"OPTIONS\" ||"
+    },
+    {
+      "name": "review-bare-asagiri-outside",
+      "before": "let asagiri = path == \"/asagiri\" ||",
+      "after": "let asagiri = path == \"/asagiri/\" ||"
     }
   ],
   "retired_tests": []

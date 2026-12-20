@@ -40,6 +40,16 @@
       "name": "image-cmd-as-entrypoint",
       "before": "None => copy(image_entrypoint),",
       "after": "None => copy(image_cmd),"
+    },
+    {
+      "name": "review-cmd-dropped",
+      "before": "return Some((entrypoint, cmd));",
+      "after": "return Some((entrypoint, Vec::new()));"
+    },
+    {
+      "name": "review-request-entrypoint-ignored",
+      "before": "Some(e) if !e.is_empty() => e,",
+      "after": "Some(e) if !e.is_empty() => copy(image_entrypoint),"
     }
   ],
   "retired_tests": [

@@ -19,7 +19,9 @@
     {"name": "cr-accepted", "before": "b'\\n' | b'\\r' | 0", "after": "b'\\n' | 0"},
     {"name": "vertical-tab-refused", "before": "b'\\t' | b'\\n'", "after": "b'\\t' | 0x0b | b'\\n'"},
     {"name": "names-the-next-byte", "before": "return Some(s[index]);", "after": "return Some(s[s.len() - 1]);"},
-    {"name": "first-byte-skipped", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"}
+    {"name": "first-byte-skipped", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "review-every-other-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-clean-text-named-a-tab", "before": "    None\n}", "after": "    Some(b'\\t')\n}"}
   ],
   "retired_tests": []
 }

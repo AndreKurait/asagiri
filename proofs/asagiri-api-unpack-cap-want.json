@@ -11,7 +11,9 @@
   "mutants": [
     {"name": "ignores-the-limit", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "buf_len"},
     {"name": "one-past-the-limit", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "std::cmp::min(buf_len as u64, left.wrapping_add(1)) as usize"},
-    {"name": "asks-for-the-whole-limit", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "left as usize"}
+    {"name": "asks-for-the-whole-limit", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "left as usize"},
+    {"name": "review-max-not-min", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "std::cmp::max(buf_len as u64, left) as usize"},
+    {"name": "review-asks-half-the-rest", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "std::cmp::min(buf_len as u64, left / 2) as usize"}
   ],
   "retired_tests": []
 }

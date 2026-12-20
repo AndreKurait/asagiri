@@ -23,7 +23,9 @@
     {"name": "dot-goes-down", "before": "(len == 1 && subpath[start] == b'.')", "after": "(len == 1 && subpath[start] == b'x')"},
     {"name": "empty-segment-goes-down", "before": "let stays = len == 0 || ", "after": "let stays = "},
     {"name": "dotdot-prefix-goes-up", "before": "if len == 2 && subpath[start] == b'.'", "after": "if len >= 2 && subpath[start] == b'.'"},
-    {"name": "last-segment-skipped", "before": "        if end == subpath.len() {\n            return true;\n        }\n        start = end + 1;", "after": "        if end + 3 >= subpath.len() {\n            return true;\n        }\n        start = end + 1;"}
+    {"name": "last-segment-skipped", "before": "        if end == subpath.len() {\n            return true;\n        }\n        start = end + 1;", "after": "        if end + 3 >= subpath.len() {\n            return true;\n        }\n        start = end + 1;"},
+    {"name": "review-name-goes-down-two", "before": "        } else if !stays {\n            depth += 1;", "after": "        } else if !stays {\n            depth += 2;"},
+    {"name": "review-skips-a-byte-after-slash", "before": "        start = end + 1;", "after": "        start = end + 2;"}
   ],
   "retired_tests": []
 }

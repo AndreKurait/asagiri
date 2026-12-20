@@ -23,7 +23,9 @@
     {"name": "domains-delete-dropped", "before": "path == \"/asagiri/storage/old\" || path == \"/asagiri/domains\"", "after": "path == \"/asagiri/storage/old\""},
     {"name": "roots-host-wrong-method", "before": "let put = method == \"PUT\";", "after": "let put = method == \"PATCH\";"},
     {"name": "keeper-stop-dropped", "before": "            || path == \"/asagiri/keeper/stop\"))", "after": "))"},
-    {"name": "everything-allowed", "before": "    !host_only\n}", "after": "    true\n}"}
+    {"name": "everything-allowed", "before": "    !host_only\n}", "after": "    true\n}"},
+    {"name": "review-get-counted-as-delete", "before": "let delete = method == \"DELETE\";", "after": "let delete = method == \"DELETE\" || method == \"GET\";"},
+    {"name": "review-whole-asagiri-tree-as-plugins", "before": "|| same == PLUGINS_DIR.len()) && !reads", "after": "|| same >= 9) && !reads"}
   ],
   "retired_tests": []
 }
