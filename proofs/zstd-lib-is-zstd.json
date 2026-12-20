@@ -61,6 +61,21 @@
       "name": "three-bytes-enough",
       "before": "head.len() < 4",
       "after": "head.len() < 3"
+    },
+    {
+      "name": "either-becomes-both",
+      "before": "magic == FRAME_MAGIC || magic",
+      "after": "magic == FRAME_MAGIC && magic"
+    },
+    {
+      "name": "four-bytes-refused",
+      "before": "head.len() < 4",
+      "after": "head.len() <= 4"
+    },
+    {
+      "name": "skippable-base-off",
+      "before": "0x184D_2A50;",
+      "after": "0x184D_2A40;"
     }
   ],
   "retired_tests": []
