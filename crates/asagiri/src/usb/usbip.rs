@@ -27,6 +27,9 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod route;
+use route::{Route, route};
+
 const CMD_SUBMIT: u32 = 1;
 const CMD_UNLINK: u32 = 2;
 const RET_SUBMIT: u32 = 3;
@@ -191,18 +194,18 @@ impl<B: Backend + ?Sized> Session<B> {
         }
     }
 
+    /// The routing is proved for every endpoint and setup packet:
+    /// proofs/asagiri-usbip-route.rs.
     fn dispatch(&self, u: &Urb) -> Done {
         let b = &self.backend;
-        if u.ep != 0 {
-            return b.transfer(u.seq, u.address(), &u.data, u.len);
-        }
         let s = Setup::parse(&u.setup);
         let status = |code: i32| Done { status: code, ..Done::default() };
-        match (s.request_type, s.request) {
-            (0x00, 9) => status(b.set_configuration(s.value as u8)),
-            (0x01, 11) => status(b.set_interface(s.index as u8, s.value as u8)),
-            (0x02, 1) if s.value == 0 => status(b.clear_halt(s.index as u8)),
-            _ => {
+        match route(u.ep, s.request_type, s.request, s.value, s.index) {
+            Route::Transfer => b.transfer(u.seq, u.address(), &u.data, u.len),
+            Route::SetConfiguration(value) => status(b.set_configuration(value)),
+            Route::SetInterface(interface, alt) => status(b.set_interface(interface, alt)),
+            Route::ClearHalt(endpoint) => status(b.clear_halt(endpoint)),
+            Route::Control => {
                 let mut d = b.control(u.seq, &s, &u.data);
                 if u.dir_in {
                     d.data.truncate(s.length as usize);

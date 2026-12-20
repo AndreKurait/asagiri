@@ -1,0 +1,16 @@
+{
+  "summary": "A USB/IP URB on a nonzero endpoint is always a transfer; on endpoint 0, SET_CONFIGURATION (0x00, 9), SET_INTERFACE (0x01, 11) and CLEAR_FEATURE(ENDPOINT_HALT) (0x02, 1 with wValue 0) go to the backend's own calls with the low bytes of wValue and wIndex, and every other request to the generic control call.",
+  "source": "crates/asagiri/src/usb/usbip/route.rs",
+  "signature": "pub(super) fn route(ep: u8, request_type: u8, request: u8, value: u16, index: u16) -> Route {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "endpoint-zero-is-a-transfer", "before": "if ep != 0 {", "after": "if ep != 1 {"},
+    {"name": "any-clear-feature-clears-halt", "before": "(0x02, 1) if value == 0 =>", "after": "(0x02, 1) if value <= 1 =>"},
+    {"name": "interface-and-alt-swapped", "before": "Route::SetInterface(index as u8, value as u8)", "after": "Route::SetInterface(value as u8, index as u8)"},
+    {"name": "configuration-from-index", "before": "Route::SetConfiguration(value as u8)", "after": "Route::SetConfiguration(index as u8)"},
+    {"name": "device-recipient-sets-interface", "before": "(0x01, 11)", "after": "(0x00, 11)"},
+    {"name": "halt-endpoint-from-value", "before": "Route::ClearHalt(index as u8)", "after": "Route::ClearHalt(value as u8)"}
+  ],
+  "retired_tests": []
+}
