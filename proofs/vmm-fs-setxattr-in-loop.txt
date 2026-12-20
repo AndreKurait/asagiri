@@ -1,0 +1,8 @@
+    while name_end < body.len() && body[name_end] != 0
+        invariant
+            body@.len() >= 9,
+            8 <= name_end <= body@.len(),
+            forall|k: int| 8 <= k < name_end ==> body@[k] != 0,
+            first_nul(body@, name_end as int) == first_nul(body@, 8),
+        decreases body@.len() - name_end,
+    {

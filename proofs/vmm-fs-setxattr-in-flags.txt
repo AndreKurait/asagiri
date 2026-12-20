@@ -1,0 +1,6 @@
+    // Only XATTR_CREATE and XATTR_REPLACE are defined.
+    proof {
+        let ghost create = LINUX_XATTR_CREATE;
+        let ghost replace = LINUX_XATTR_REPLACE;
+        assert((create == 1u32 && replace == 2u32) ==> ((flags & !(create | replace) != 0) == (flags > 3u32))) by (bit_vector);
+    }

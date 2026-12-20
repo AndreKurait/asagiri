@@ -28,6 +28,9 @@ mod linux_to_macos_open_flags;
 pub use linux_to_macos_open_flags::linux_to_macos_open_flags;
 mod macos_to_linux_errno;
 use macos_to_linux_errno::{LINUX_ENODATA, LINUX_ENOSYS, LINUX_EOPNOTSUPP, macos_to_linux_errno};
+mod setxattr_in;
+// Linux XATTR_* flags (differ from macOS XATTR_CREATE=0x2 / XATTR_REPLACE=0x4)
+use setxattr_in::{LINUX_XATTR_CREATE, LINUX_XATTR_REPLACE, setxattr_in};
 mod valid_name_len;
 use valid_name_len::{LINUX_EINVAL, valid_name_len};
 
@@ -136,9 +139,6 @@ const LINUX_RENAME_EXCHANGE: u32 = 1 << 1;
 const MAC_RENAME_SWAP: libc::c_uint = 0x0000_0002;
 const MAC_RENAME_EXCL: libc::c_uint = 0x0000_0004;
 
-// Linux XATTR_* flags (differ from macOS XATTR_CREATE=0x2 / XATTR_REPLACE=0x4)
-const LINUX_XATTR_CREATE: u32 = 0x1;
-const LINUX_XATTR_REPLACE: u32 = 0x2;
 const XATTR_MAX_SIZE: usize = 65536;
 
 unsafe extern "C" {
@@ -1149,25 +1149,10 @@ impl VirtioFs {
                 if nodeid == ROOT_INODE {
                     return Err(LINUX_EROFS);
                 }
-                if body.len() < 9 {
-                    return Err(LINUX_EINVAL);
-                }
-                let size = u32::from_le_bytes(body[0..4].try_into().unwrap()) as usize;
-                let linux_flags = u32::from_le_bytes(body[4..8].try_into().unwrap());
-                if linux_flags & !(LINUX_XATTR_CREATE | LINUX_XATTR_REPLACE) != 0 {
-                    return Err(LINUX_EINVAL);
-                }
-                let rest = &body[8..];
-                let nul = rest.iter().position(|&b| b == 0).ok_or(LINUX_EINVAL)?;
-                if nul == 0 {
-                    return Err(LINUX_EINVAL);
-                }
-                let name_cs = CString::new(&rest[..nul]).map_err(|_| LINUX_EINVAL)?;
-                let val_start = nul + 1;
-                if rest.len() < val_start + size {
-                    return Err(LINUX_EINVAL);
-                }
-                let val = &rest[val_start..val_start + size];
+                let parts = setxattr_in(body).ok_or(LINUX_EINVAL)?;
+                let linux_flags = parts.flags;
+                let name_cs = CString::new(&body[8..parts.name_end]).map_err(|_| LINUX_EINVAL)?;
+                let val = &body[parts.name_end + 1..parts.value_end];
                 let path = self.live_entry(nodeid)?.path.clone();
                 let path_cs = cstr_path(&path)?;
                 let mut opts: libc::c_int = libc::XATTR_NOFOLLOW;
