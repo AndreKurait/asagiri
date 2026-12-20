@@ -2126,8 +2126,11 @@ pub fn retain(paths: &Paths, keep: StrList<'_>, running: &[&str]) {
     }
 }
 
+mod valid_id_bytes;
+use valid_id_bytes::valid_id_bytes;
+
 pub(super) fn valid_id(id: &str) -> io::Result<()> {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !valid_id_bytes(id.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad id"));
     }
     Ok(())
