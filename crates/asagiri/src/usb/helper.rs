@@ -27,6 +27,9 @@ use std::time::Duration;
 
 use crate::flavor::Name;
 
+mod sh_quote;
+use sh_quote::sh_quote;
+
 /// The LaunchDaemon's label, and the name of everything it installs.
 pub const LABEL: Name = Name("dev.asagiri.usb", "dev.asagiri.usb.dev");
 
@@ -396,10 +399,6 @@ fn recv_fd(sock: &UnixStream) -> io::Result<(Vec<u8>, Option<OwnedFd>)> {
         }
     }
     Ok((buf, fd))
-}
-
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

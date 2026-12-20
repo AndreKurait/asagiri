@@ -1,0 +1,5 @@
+        // Inside single quotes only a quote is special.
+        proof {
+            reveal_strlit("'\\''");
+            assert(walk.seq().take(walk.index@ as int + 1).drop_last() == walk.seq().take(walk.index@ as int));
+        }
