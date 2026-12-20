@@ -1,0 +1,25 @@
+{
+  "summary": "The embedded DNS reads a query's question exactly when QDCOUNT is 1 and, after the 12-byte header, labels of 1 to 63 bytes (no compression pointer) reach the root label with QTYPE and QCLASS inside the message; it returns the labels joined by dots, the big-endian QTYPE and the offset just past QCLASS (17 to the message length), and nothing for any other input, never reading past the message.",
+  "source": "crates/asagiri-init/src/linux/dns/question_parts.rs",
+  "signature": "pub(super) fn question_parts(q: &[u8]) -> Option<(Vec<u8>, u16, usize)> {",
+  "minimum_verified": 5,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "possible arithmetic underflow/overflow", "precondition not met: index in bounds for this access", "precondition not satisfied"],
+  "annotations": [
+    {"anchor": "    loop {", "file": "proofs/init-dns-question-parts-loop.txt"},
+    {"anchor": "        if !name.is_empty() {", "file": "proofs/init-dns-question-parts-old.txt"},
+    {"anchor": "        while k < i + 1 + len {", "file": "proofs/init-dns-question-parts-copy.txt"},
+    {"anchor": "        i += 1 + len;", "file": "proofs/init-dns-question-parts-step.txt"}
+  ],
+  "mutants": [
+    {"name": "any-question-count", "before": "q[4] != 0 || q[5] != 1", "after": "q[4] != 0 || q[5] == 0"},
+    {"name": "pointer-accepted", "before": "if len > 63 {", "after": "if len > 64 {"},
+    {"name": "label-63-refused", "before": "if len > 63 {", "after": "if len > 62 {"},
+    {"name": "class-not-required", "before": "if i + 4 > q.len() {", "after": "if i + 2 > q.len() {"},
+    {"name": "no-dot-between-labels", "before": "name.push(b'.');", "after": "name.push(b' ');"},
+    {"name": "label-loses-first-byte", "before": "let mut k = i + 1;", "after": "let mut k = i + 2;"},
+    {"name": "qtype-little-endian", "before": "q[i] as u16 * 256 + q[i + 1] as u16", "after": "q[i + 1] as u16 * 256 + q[i] as u16"},
+    {"name": "end-before-class", "before": "Some((name, q[i] as u16 * 256 + q[i + 1] as u16, i + 4))", "after": "Some((name, q[i] as u16 * 256 + q[i + 1] as u16, i + 2))"},
+    {"name": "name-starts-one-late", "before": "let mut i = 12;", "after": "let mut i = 13;"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,11 @@
+        let ghost before = name@;
+        while k < i + 1 + len
+            invariant
+                i + 1 + len <= q@.len() <= isize::MAX,
+                i + 1 <= k <= i + 1 + len,
+                name@ == before + q@.subrange(i + 1, k as int),
+            decreases i + 1 + len - k,
+        {
+            proof {
+                assert(q@.subrange(i + 1, k + 1) =~= q@.subrange(i + 1, k as int).push(q@[k as int]));
+            }
