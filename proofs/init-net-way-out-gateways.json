@@ -1,0 +1,63 @@
+{
+  "summary": "A container's network gives a default route exactly when it is neither internal nor its own macvlan/ipvlan link and has a gateway, and then carries its IPv4 gateway only when the bridge has IPv4 and the gateway is not 0.0.0.0, and its IPv6 gateway exactly when it has one.",
+  "source": "crates/asagiri-init/src/linux/net/way_out_gateways.rs",
+  "signature": "pub(super) fn way_out_gateways(gateway: [u8; 4], gateway6: Option<[u8; 16]>, internal: bool, own_link: bool, bridge_has_ipv4: bool) -> Option<(Option<[u8; 4]>, Option<[u8; 16]>)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "internal-gets-a-route",
+      "before": "if internal || own_link ||",
+      "after": "if own_link ||"
+    },
+    {
+      "name": "own-link-gets-a-route",
+      "before": "if internal || own_link ||",
+      "after": "if internal ||"
+    },
+    {
+      "name": "unset-ipv4-gateway-kept",
+      "before": "bridge_has_ipv4 && set {",
+      "after": "bridge_has_ipv4 {"
+    },
+    {
+      "name": "isolated-bridge-ipv4-gateway",
+      "before": "bridge_has_ipv4 && set {",
+      "after": "set {"
+    },
+    {
+      "name": "one-gateway-is-not-enough",
+      "before": "(gateway.is_none() && gateway6.is_none())",
+      "after": "(gateway.is_none() || gateway6.is_none())"
+    },
+    {
+      "name": "no-gateway-still-a-way-out",
+      "before": "(gateway.is_none() && gateway6.is_none())",
+      "after": "false"
+    },
+    {
+      "name": "ipv6-gateway-dropped",
+      "before": "Some((gateway, gateway6))",
+      "after": "Some((gateway, None))"
+    },
+    {
+      "name": "zero-check-skips-first-byte",
+      "before": "gateway[0] != 0 || gateway[1] != 0",
+      "after": "gateway[1] != 0"
+    },
+    {
+      "name": "ipv4-gateway-bytes-swapped",
+      "before": "{ Some(gateway) }",
+      "after": "{ Some([gateway[1], gateway[0], gateway[2], gateway[3]]) }"
+    },
+    {
+      "name": "last-byte-compared-with-one",
+      "before": "gateway[3] != 0",
+      "after": "gateway[3] != 1"
+    }
+  ],
+  "retired_tests": []
+}

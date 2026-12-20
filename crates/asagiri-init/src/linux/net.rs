@@ -10,6 +10,9 @@ use super::firewall;
 use super::netlink::{self, Netlink};
 use super::sys;
 
+mod way_out_gateways;
+use way_out_gateways::way_out_gateways;
+
 pub const UPLINK: &str = "eth0";
 /// What `host.docker.internal` resolves to inside containers in the VM.
 /// Connections to it are redirected to the agent and relayed to the Mac's localhost.
@@ -1820,9 +1823,8 @@ pub struct WayOut {
 impl WayOut {
     /// None for a network that gives no default route (see `attach`).
     pub fn of(ifname: &str, gateway: [u8; 4], v6: Option<Ip6>, plug: Plug) -> Option<WayOut> {
-        let gateway = (plug.bridge_has_ipv4() && gateway != [0; 4]).then_some(gateway);
-        let gateway6 = v6.map(|v| v.gateway);
-        (!plug.internal && !plug.own_link() && (gateway.is_some() || gateway6.is_some())).then(|| WayOut { priority: plug.gw_priority, ifname: ifname.to_owned(), gateway, gateway6 })
+        let (gateway, gateway6) = way_out_gateways(gateway, v6.map(|v| v.gateway), plug.internal, plug.own_link(), plug.bridge_has_ipv4())?;
+        Some(WayOut { priority: plug.gw_priority, ifname: ifname.to_owned(), gateway, gateway6 })
     }
 }
 
