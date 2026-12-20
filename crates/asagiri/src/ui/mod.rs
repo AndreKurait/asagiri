@@ -77,6 +77,10 @@ use may_navigate::may_navigate;
 // proofs/asagiri-ui-notes-url-ok.rs.
 mod notes_url_ok;
 use notes_url_ok::notes_url_ok;
+// The link number a page command names (link_id), proved for every input by
+// proofs/asagiri-ui-link-number.rs.
+mod link_number;
+use link_number::link_number;
 
 use crate::client;
 use crate::diag;
@@ -3017,15 +3021,11 @@ fn fonts_event() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    /// link_number (proved) reads the number; link_id trims the id first.
     #[test]
-    fn page_commands_need_a_real_link_number() {
+    fn page_commands_trim_the_link_number() {
         use super::link_id;
-        assert_eq!(link_id("1"), Some(1));
         assert_eq!(link_id(" 42 "), Some(42));
-        assert_eq!(link_id("0"), None, "sharing numbers links from 1");
-        assert_eq!(link_id(""), None);
-        assert_eq!(link_id("one"), None);
-        assert_eq!(link_id("-1"), None);
     }
 
     /// The menu's local address, as the page's localUrl(): a label that is
@@ -3782,8 +3782,10 @@ fn connect_if_allowed(tx: &Sender<Cmd>, autostart: bool) {
 /// The link number a page command names. `sharing` numbers links from 1, so
 /// a missing, zero or unparseable id is refused instead of being turned into
 /// link 0 and acting on a different link than the one the user picked.
+/// The number itself is read by link_number (proved for every input); the
+/// trim stays here.
 fn link_id(s: &str) -> Option<u64> {
-    s.trim().parse::<u64>().ok().filter(|n| *n > 0)
+    link_number(s.trim().as_bytes())
 }
 
 fn handle_with(

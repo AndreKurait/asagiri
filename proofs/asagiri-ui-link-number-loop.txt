@@ -1,0 +1,8 @@
+    while index < bytes.len()
+        invariant
+            start == sign_len(bytes@),
+            start < bytes@.len(),
+            start <= index <= bytes@.len(),
+            decimal(bytes@, start as int, index as int) == Some(value as int),
+        decreases bytes@.len() - index,
+    {
