@@ -1,0 +1,46 @@
+{
+  "summary": "The restart delay for attempt n is exactly 100 ms * 2^n for n below 10 and exactly one minute (60000 ms) for every later attempt up to u32::MAX, with no overflow.",
+  "source": "crates/asagiri/src/daemon/engine/restart_backoff_ms.rs",
+  "signature": "pub(super) fn restart_backoff_ms(attempt: u32) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let delay = RESTART_BASE_MS * (1u64 << doublings);",
+      "file": "proofs/asagiri-engine-restart-backoff-ms-shift.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "first-attempt-skipped",
+      "before": "std::cmp::min(attempt, 10) as u64",
+      "after": "std::cmp::min(attempt.saturating_add(1), 10) as u64"
+    },
+    {
+      "name": "one-less-doubling",
+      "before": "std::cmp::min(attempt, 10)",
+      "after": "std::cmp::min(attempt, 9)"
+    },
+    {
+      "name": "uncapped",
+      "before": "std::cmp::min(delay, RESTART_CAP_MS)",
+      "after": "delay"
+    },
+    {
+      "name": "base-doubled",
+      "before": "RESTART_BASE_MS: u64 = 100;",
+      "after": "RESTART_BASE_MS: u64 = 200;"
+    },
+    {
+      "name": "cap-ten-minutes",
+      "before": "RESTART_CAP_MS: u64 = 60_000;",
+      "after": "RESTART_CAP_MS: u64 = 600_000;"
+    }
+  ],
+  "retired_tests": []
+}

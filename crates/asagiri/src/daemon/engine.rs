@@ -31,6 +31,7 @@ mod in_k8s_ranges;
 mod is_missing_unpacked_layer_error;
 mod port_forward_target_for;
 mod pressure_is_shortage;
+mod restart_backoff_ms;
 mod restart_next_count;
 mod stop_wait_secs;
 mod swap_mib_from;
@@ -49,6 +50,7 @@ pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
+use restart_backoff_ms::restart_backoff_ms;
 use restart_next_count::restart_next_count;
 use stop_wait_secs::stop_wait_secs;
 pub use swap_mib_from::MAX_SWAP_MIB;
@@ -421,10 +423,6 @@ fn physical_memory() -> u64 {
     info.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).map_or(4 << 30, |k| k << 10)
 }
 
-/// Docker's restart backoff: 100 ms doubling, capped at one minute.
-const RESTART_BASE: Duration = Duration::from_millis(100);
-const RESTART_CAP: Duration = Duration::from_secs(60);
-
 /// Whether the host still keeps a copy of layer blob `digest` that eviction
 /// could free: the blob, or its unpacked tar (whatever is at either path,
 /// a dangling link included, as the removal takes it).
@@ -456,8 +454,10 @@ mod host_copy_tests {
     }
 }
 
+/// Docker's restart backoff: 100 ms doubling, capped at one minute
+/// (`restart_backoff_ms`, proved for every attempt).
 fn restart_backoff(attempt: u32) -> Duration {
-    RESTART_BASE.saturating_mul(1 << attempt.min(10)).min(RESTART_CAP)
+    Duration::from_millis(restart_backoff_ms(attempt))
 }
 
 /// A VM up this long before it crashed starts the crash backoff over, as
@@ -12238,6 +12238,7 @@ mod vm_recovery_tests {
 
     #[test]
     fn vm_loss_recovers_running_policies_but_preserves_user_stops() {
+        const RESTART_BASE: Duration = Duration::from_millis(super::restart_backoff_ms::RESTART_BASE_MS);
         let dir = std::env::temp_dir().join(format!("asagiri-vm-recovery-{}-{}", std::process::id(), random_hex(8)));
         // A fresh, exclusively created store cannot contain restart records.
         // Engine::boot therefore cannot launch a VM before stopped is set.
