@@ -71,6 +71,16 @@
       "name": "refuse-underscore",
       "before": "b'.' | b'_' | b'-')",
       "after": "b'.' | b'-')"
+    },
+    {
+      "name": "review-first-byte-unchecked-when-namespaced",
+      "before": "if matches!(repo[0], b'a'..=b'z' | b'0'..=b'9') && ",
+      "after": "if (slash != 0 || matches!(repo[0], b'a'..=b'z' | b'0'..=b'9')) && "
+    },
+    {
+      "name": "review-refuse-255-bytes",
+      "before": "repo.len() > 255",
+      "after": "repo.len() >= 255"
     }
   ],
   "retired_tests": []

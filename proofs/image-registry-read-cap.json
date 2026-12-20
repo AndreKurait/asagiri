@@ -13,7 +13,9 @@
     {"name": "overflowing-add", "before": "w.saturating_add(1)", "after": "w + 1"},
     {"name": "ignore-max", "before": "std::cmp::min(w.saturating_add(1), max)", "after": "w.saturating_add(1)"},
     {"name": "ignore-want", "before": "std::cmp::min(w.saturating_add(1), max)", "after": "max"},
-    {"name": "two-bytes-over", "before": "w.saturating_add(1)", "after": "w.saturating_add(2)"}
+    {"name": "two-bytes-over", "before": "w.saturating_add(1)", "after": "w.saturating_add(2)"},
+    {"name": "review-max-not-min", "before": "std::cmp::min(", "after": "std::cmp::max("},
+    {"name": "review-none-gives-zero", "before": "None => max,", "after": "None => 0,"}
   ],
   "retired_tests": []
 }

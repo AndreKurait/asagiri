@@ -26,7 +26,9 @@
     {"name": "accept-slash", "before": "b'_' | b'.' | b'-')", "after": "b'_' | b'.' | b'-' | b'/')"},
     {"name": "refuse-uppercase", "before": "b'A'..=b'Z' | ", "after": ""},
     {"name": "skip-every-other-byte", "before": "index += 1;", "after": "index += 2;"},
-    {"name": "refuse-inner-dash", "before": "b'_' | b'.' | b'-')", "after": "b'_' | b'.')"}
+    {"name": "refuse-inner-dash", "before": "b'_' | b'.' | b'-')", "after": "b'_' | b'.')"},
+    {"name": "review-check-last-not-first", "before": "t[0] == b'.' || t[0] == b'-'", "after": "t[t.len() - 1] == b'.' || t[t.len() - 1] == b'-'"},
+    {"name": "review-skip-first-byte", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"}
   ],
   "retired_tests": []
 }
