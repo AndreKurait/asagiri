@@ -25,12 +25,14 @@ mod plain_container_path;
 mod process_args;
 mod seccomp_choice;
 mod signal_number;
+mod sub_path_ok;
 mod user_token;
 use device_permissions_ok::device_permissions_ok;
 use plain_container_path::plain_container_path;
 use process_args::process_args;
 use seccomp_choice::{seccomp_choice, SeccompChoice, SeccompType};
 use signal_number::signal_number;
+use sub_path_ok::sub_path_ok;
 use user_token::{user_token, UserToken};
 
 /// containerd's default capabilities (Docker's 14).
@@ -990,7 +992,7 @@ fn clean_volume_path(p: &str) -> Option<String> {
 
 fn check_sub_path(p: &str) -> Result<String, Status> {
     let p = p.trim_matches('/');
-    if p.split('/').any(|c| c == "..") || p.contains([',', '\t', '\n', '\0']) || p.len() > 1024 {
+    if !sub_path_ok(p.as_bytes()) {
         return Err(invalid(format!("image_sub_path {p:?} is not a relative path inside the image")));
     }
     Ok(p.split('/').filter(|c| !c.is_empty() && *c != ".").collect::<Vec<_>>().join("/"))
