@@ -47,6 +47,16 @@
       "name": "lowercase-z-refused",
       "before": "b'a'..=b'z'",
       "after": "b'a'..=b'y'"
+    },
+    {
+      "name": "first-id-byte-unchecked",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "underscore-accepted",
+      "before": "b'A'..=b'Z' |",
+      "after": "b'A'..=b'Z' | b'_' |"
     }
   ],
   "retired_tests": []
