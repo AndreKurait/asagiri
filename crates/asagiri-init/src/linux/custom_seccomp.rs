@@ -17,9 +17,11 @@ use super::syscall_table;
 
 mod action_value;
 mod call;
+mod condition_keeps;
 mod tree;
 
 use action_value::{Act, ActionError, MAX_ERRNO, RET_ALLOW, RET_ERRNO, RET_KILL, RET_LOG, RET_TRACE, action_value};
+use condition_keeps::condition_keeps;
 
 const LD_W_ABS: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
 const AND_K: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
@@ -205,6 +207,7 @@ const CAPS: &[&str] = &[
 /// Whether a rule applies to this container: Docker's `includes` and
 /// `excludes`, by architecture, held capabilities and kernel version. A
 /// capability name Docker does not know is one the container does not hold.
+/// Each condition's decision is [`condition_keeps`].
 fn selected(rule: &Value, caps: u64, kernel: Option<(u32, u32)>) -> io::Result<bool> {
     let holds = |name: &str| CAPS.iter().position(|n| *n == name).is_some_and(|bit| caps & (1u64 << bit) != 0);
     let mut keep = true;
@@ -219,17 +222,16 @@ fn selected(rule: &Value, caps: u64, kernel: Option<(u32, u32)>) -> io::Result<b
         let arches = strings(field(condition, "arches")?, "arches")?;
         let names = strings(field(condition, "caps")?, "caps")?;
         let matched = arches.contains(&NATIVE.1);
-        if exclude {
-            keep &= !matched && !names.iter().any(|c| holds(c));
-        } else {
-            keep &= (arches.is_empty() || matched) && names.iter().all(|c| holds(c));
-        }
+        let held: Vec<bool> = names.iter().map(|c| holds(c)).collect();
         let min_kernel = field(condition, "minKernel")?;
-        if !min_kernel.is_null() {
+        let kernel_at_least = if min_kernel.is_null() {
+            None
+        } else {
             let want = kernel_version(string(min_kernel, "minKernel")?)?;
             let have = kernel.ok_or_else(|| bad("cannot tell the running kernel's version for minKernel"))?;
-            keep &= (have >= want) != exclude;
-        }
+            Some(have >= want)
+        };
+        keep &= condition_keeps(exclude, arches.is_empty(), matched, &held, kernel_at_least);
     }
     Ok(keep)
 }

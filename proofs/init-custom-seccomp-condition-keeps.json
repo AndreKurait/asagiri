@@ -1,0 +1,20 @@
+{
+  "summary": "A rule's includes keeps it exactly when it names no architecture or this machine's, every capability it names is held and the kernel is not below its minKernel; an excludes keeps it exactly when this architecture, no held capability and no kernel at or above its minKernel are named.",
+  "source": "crates/asagiri-init/src/linux/custom_seccomp/condition_keeps.rs",
+  "signature": "pub(super) fn condition_keeps(exclude: bool, arches_empty: bool, arch_matched: bool, held: &[bool], kernel_at_least: Option<bool>) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body"],
+  "annotations": [
+    {"anchor": "    while index < held.len() {", "file": "proofs/init-custom-seccomp-condition-keeps-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "excludes-ignores-capabilities", "before": "!arch_matched && !any_held &&", "after": "!arch_matched &&"},
+    {"name": "includes-any-capability", "before": "&& all_held &&", "after": "&& any_held &&"},
+    {"name": "excludes-kernel-inverted", "before": "!matches!(kernel_at_least, Some(true))", "after": "!matches!(kernel_at_least, Some(false))"},
+    {"name": "includes-ignores-kernel", "before": "all_held && !matches!(kernel_at_least, Some(false))", "after": "all_held"},
+    {"name": "includes-any-architecture", "before": "(arches_empty || arch_matched)", "after": "(true || arch_matched)"},
+    {"name": "last-capability-only", "before": "            all_held = false;", "after": "            all_held = all_held;"},
+    {"name": "any-starts-held", "before": "let mut any_held = false;", "after": "let mut any_held = true;"}
+  ],
+  "retired_tests": []
+}
