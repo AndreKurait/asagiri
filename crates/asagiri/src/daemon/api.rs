@@ -29,6 +29,7 @@ mod path_within;
 mod upload_compression;
 mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
+mod volume_subpath_ok;
 mod wsl_may;
 
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
@@ -41,6 +42,7 @@ use path_within::path_within;
 use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
 use valid_hosts_name_bytes::valid_hosts_name_bytes;
+use volume_subpath_ok::volume_subpath_ok;
 use wsl_may::wsl_may;
 
 pub(super) const HEADER_TIMEOUT: Duration = http::HEADER_TIMEOUT;
@@ -3661,27 +3663,10 @@ fn prepare_bind_source_at(
 /// - no Windows backslashes or NUL/tab/CR/LF control characters
 /// - no `..` path traversal segment that escapes above the volume root
 fn validate_volume_subpath(subpath: &str) -> Result<(), Error> {
-    let bad = || {
-        Error::BadRequest(format!(
+    if !volume_subpath_ok(subpath.as_bytes()) {
+        return Err(Error::BadRequest(format!(
             "invalid subpath {subpath:?}: subpath must be relative and within the volume"
-        ))
-    };
-    if subpath.is_empty()
-        || subpath.starts_with('/')
-        || subpath.bytes().any(|b| matches!(b, b'\\' | b'\0' | b'\t' | b'\n' | b'\r'))
-    {
-        return Err(bad());
-    }
-    let mut depth = 0usize;
-    for seg in subpath.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return Err(bad()),
-            },
-            _ => depth += 1,
-        }
+        )));
     }
     Ok(())
 }

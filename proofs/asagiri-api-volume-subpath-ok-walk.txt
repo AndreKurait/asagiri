@@ -1,0 +1,10 @@
+    loop
+        invariant
+            subpath@.len() > 0,
+            subpath@[0] != 0x2fu8,
+            forall|k: int| 0 <= k < subpath@.len() ==> !wire_byte(#[trigger] subpath@[k]),
+            start <= subpath@.len(),
+            depth <= start,
+            walk(subpath@, start as int, depth as int) == walk(subpath@, 0, 0),
+        decreases subpath@.len() - start,
+    {

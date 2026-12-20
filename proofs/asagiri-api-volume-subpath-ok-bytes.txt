@@ -1,0 +1,8 @@
+    while index < subpath.len()
+        invariant
+            subpath@.len() > 0,
+            subpath@[0] != 0x2fu8,
+            index <= subpath@.len(),
+            forall|k: int| 0 <= k < index ==> !wire_byte(#[trigger] subpath@[k]),
+        decreases subpath@.len() - index,
+    {
