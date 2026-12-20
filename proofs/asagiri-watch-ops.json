@@ -1,0 +1,97 @@
+{
+  "summary": "Every pair of previous and current path states, with the new flag and any FSEvents flags, maps to exactly the inotify ops of the decision table (deleted, created, modified, attributes), never repeating an op and always deleting before creating.",
+  "source": "crates/asagiri/src/daemon/watch/ops.rs",
+  "signature": "pub(super) fn ops(was: Option<Meta>, now: Option<Meta>, new: bool, flags: u32) -> Vec<char> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "gone-unknown-always-deleted",
+      "before": "(None, None) => if flags & (REMOVED | RENAMED) != 0",
+      "after": "(None, None) => if true"
+    },
+    {
+      "name": "created-flag-on-gone-deletes",
+      "before": "flags & (REMOVED | RENAMED) != 0",
+      "after": "flags & (REMOVED | RENAMED | CREATED) != 0"
+    },
+    {
+      "name": "rescan-not-quiet",
+      "before": "flags & LOST != 0 && flags & ITEM == 0",
+      "after": "flags & LOST != 0 && flags & ITEM != 0"
+    },
+    {
+      "name": "folder-modified",
+      "before": "(None, Some(n)) => if n.dir { Vec::new() } else { vec!['M'] },",
+      "after": "(None, Some(n)) => vec!['M'],"
+    },
+    {
+      "name": "create-after-modify",
+      "before": "if n.dir { vec!['C'] } else { vec!['C', 'M'] },\n        // Here",
+      "after": "if n.dir { vec!['C'] } else { vec!['M', 'C'] },\n        // Here"
+    },
+    {
+      "name": "folder-replaced-not-seen",
+      "before": "if !w.dir || (w.dev, w.ino) != (n.dev, n.ino) {",
+      "after": "if !w.dir {"
+    },
+    {
+      "name": "size-change-missed",
+      "before": " || w.size != n.size",
+      "after": ""
+    },
+    {
+      "name": "ctime-change-missed",
+      "before": "w.ctime != n.ctime || ",
+      "after": ""
+    },
+    {
+      "name": "file-replaced-by-folder-kept",
+      "before": "vec!['D', 'C', 'M']",
+      "after": "vec!['D', 'C']"
+    },
+    {
+      "name": "folder-mode-missed",
+      "before": "} else if (w.mode, w.owner) != (n.mode, n.owner) {\n                vec!['A']",
+      "after": "} else if w.owner != n.owner {\n                vec!['A']"
+    },
+    {
+      "name": "renamed-not-created",
+      "before": "flags & (CREATED | RENAMED) != 0 =>",
+      "after": "flags & CREATED != 0 =>"
+    },
+    {
+      "name": "new-file-not-created",
+      "before": "(None, Some(n)) if new =>",
+      "after": "(None, Some(n)) if new && n.dir =>"
+    },
+    {
+      "name": "owner-change-on-file-missed",
+      "before": "} else if w.ctime != n.ctime || (w.mode, w.owner) != (n.mode, n.owner) {",
+      "after": "} else if w.ctime != n.ctime || w.mode != n.mode {"
+    },
+    {
+      "name": "gone-known-silent",
+      "before": "(Some(_), None) => vec!['D'],",
+      "after": "(Some(_), None) => Vec::new(),"
+    },
+    {
+      "name": "quiet-on-partial-lost-only",
+      "before": "let quiet = flags & LOST != 0",
+      "after": "let quiet = flags & MUST_SCAN_SUB_DIRS != 0"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::watch::tests::what_each_change_means",
+      "covered_by": "result@ == expected(was, now, new, flags) for each of its eleven inputs (flags 0): new file C,M; new folder C; size or inode change M; ctime and mode change A; unchanged empty; gone D; never seen and gone empty; folder times only empty; folder inode change D,C; first seen file M (each also a witness in main)"
+    },
+    {
+      "test": "asagiri::daemon::watch::tests::unknown_paths_by_flags",
+      "covered_by": "result@ == expected(was, now, new, flags) with the bound REMOVED/RENAMED/CREATED/ITEM constants: never seen and gone with REMOVED or RENAMED is D, with CREATED or 0 empty; never seen and present with RENAMED or CREATED is C,M (folder C); with 0x1000 (an item flag, not created/renamed, not lost) M (each also a witness in main)"
+    }
+  ]
+}

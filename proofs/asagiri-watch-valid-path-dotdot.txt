@@ -1,0 +1,4 @@
+                // A `..` component would climb out of the bind source.
+                proof {
+                    assert(dotdot_at(path@, start as int));
+                }
