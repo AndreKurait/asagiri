@@ -1,0 +1,70 @@
+{
+  "summary": "The whiteout of any removed path is its folder with that folder's '/' (none for a name in the root, a leading '/' included), then `.wh.`, then its last component (everything after its last '/'), for every byte string.",
+  "source": "crates/asagiri-init/src/linux/stepdiff/whiteout_name.rs",
+  "signature": "pub(super) fn whiteout_name(child: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while start > 0 && child[start - 1] != b'/' {",
+      "file": "proofs/init-stepdiff-whiteout-name-find.txt"
+    },
+    {
+      "anchor": "    let mut out = Vec::new();",
+      "file": "proofs/init-stepdiff-whiteout-name-folder.txt"
+    },
+    {
+      "anchor": "        while index < start {",
+      "file": "proofs/init-stepdiff-whiteout-name-copy.txt"
+    },
+    {
+      "anchor": "    while index < child.len() {",
+      "file": "proofs/init-stepdiff-whiteout-name-rest.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "root-slash-kept",
+      "before": "if start > 1 {",
+      "after": "if start > 0 {"
+    },
+    {
+      "name": "one-letter-folder-dropped",
+      "before": "if start > 1 {",
+      "after": "if start > 2 {"
+    },
+    {
+      "name": "search-from-second-last",
+      "before": "let mut start = child.len();",
+      "after": "let mut start = child.len() / 2;"
+    },
+    {
+      "name": "wrong-prefix",
+      "before": "out.push(b'h');",
+      "after": "out.push(b'w');"
+    },
+    {
+      "name": "component-loses-first-byte",
+      "before": "    index = start;",
+      "after": "    index = start + 1;"
+    },
+    {
+      "name": "prefix-letter-doubled",
+      "before": "out.push(b'w');",
+      "after": "out.push(b'w');\n    out.push(b'w');"
+    },
+    {
+      "name": "dot-folder-dropped",
+      "before": "if start > 1 {",
+      "after": "if start > 1 && child[0] != b'.' {"
+    }
+  ],
+  "retired_tests": []
+}

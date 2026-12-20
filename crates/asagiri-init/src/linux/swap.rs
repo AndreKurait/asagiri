@@ -17,6 +17,12 @@ use std::path::Path;
 mod header;
 use header::header;
 
+// The size the host asked for, in MiB, from the kernel command line. None
+// when it said nothing (an older host): the file is then left as it is
+// (proofs/init-swap-requested.json).
+mod requested;
+use requested::requested;
+
 /// Where the swap file lives: the data disk's top, beside `layers` and
 /// `containers`, so nothing that sweeps those touches it.
 pub(super) const FILE: &str = "/var/lib/asagiri/swapfile";
@@ -27,12 +33,6 @@ const SWAP_FLAG_DISCARD: libc::c_int = 0x10000;
 
 /// Lets zswap write cold pages out to the swap file under memory pressure.
 const ZSWAP_SHRINKER: &str = "/sys/module/zswap/parameters/shrinker_enabled";
-
-/// The size the host asked for, in MiB, from the kernel command line. None
-/// when it said nothing (an older host): the file is then left as it is.
-pub(super) fn requested(cmdline: &str) -> Option<u64> {
-    cmdline.split_ascii_whitespace().filter_map(|a| a.strip_prefix("asagiri.swap=")).next_back().and_then(|v| v.parse().ok())
-}
 
 /// Reads the command line and keeps the swap file as asked; only says why
 /// on the console if it can't, since the VM runs without swap all the same.
@@ -148,16 +148,6 @@ pub(super) fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_size_comes_from_the_kernel_command_line() {
-        assert_eq!(requested("console=hvc0 rdinit=/init asagiri.swap=1024 quiet"), Some(1024));
-        assert_eq!(requested("asagiri.swap=0"), Some(0));
-        assert_eq!(requested("asagiri.swap=512 asagiri.swap=2048"), Some(2048), "the last one counts, as for the kernel's own");
-        assert_eq!(requested("console=hvc0 quiet"), None, "an older host says nothing");
-        assert_eq!(requested("asagiri.swap=lots"), None);
-        assert_eq!(requested("asagiri.swapfile=1"), None);
-    }
 
     /// The header's numbers are in this machine's byte order, as mkswap
     /// writes them; the rest of the header is proved for every length and

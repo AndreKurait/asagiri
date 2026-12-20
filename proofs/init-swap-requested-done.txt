@@ -1,0 +1,9 @@
+    proof {
+        let d = dg(b@, from as int, to as int);
+        let s0 = ds(b@, from as int, to as int);
+        assert(b@.subrange(s0, at as int) =~= d);
+        assert forall|k: int| 0 <= k < d.len() implies is_digit(#[trigger] d[k]) by {
+            assert(d[k] == b@[s0 + k]);
+        }
+    }
+    Some(value)

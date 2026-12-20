@@ -1,0 +1,12 @@
+    while at < to
+        invariant
+            b@ == utf8(cmdline),
+            13 <= from <= to <= b@.len(),
+            from <= ds(b@, from as int, to as int) < to,
+            dg(b@, from as int, to as int) =~= b@.subrange(ds(b@, from as int, to as int), to as int),
+            ds(b@, from as int, to as int) <= at <= to,
+            forall|k: int| ds(b@, from as int, to as int) <= k < at ==> is_digit(#[trigger] b@[k]),
+            value as int == digits_value(b@.subrange(ds(b@, from as int, to as int), at as int)),
+            forall|i: int, j: int| #[trigger] last_key_word(b@, i, j) ==> i == from - 13 && j == to,
+        decreases to - at,
+    {

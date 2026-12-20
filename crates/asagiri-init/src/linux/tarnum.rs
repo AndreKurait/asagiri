@@ -8,6 +8,18 @@ use std::ffi::CString;
 use std::io::{self, Read};
 use std::rc::Rc;
 
+// The header's checksum as tar-rs reckons it: its bytes, the checksum field
+// counted as spaces (proofs/init-tarnum-checksum.json). By path, as
+// crates/asagiri/tests/linux_unit.rs mounts this file by path too.
+#[path = "tarnum/checksum.rs"]
+mod checksum;
+use checksum::checksum;
+
+// A base-256 number's value (proofs/init-tarnum-base256.json).
+#[path = "tarnum/base256.rs"]
+mod base256;
+use base256::base256;
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -305,12 +317,6 @@ impl<R: Read> Read for GoNumbers<R> {
     }
 }
 
-/// The header's checksum as tar-rs reckons it: its bytes, the checksum field
-/// counted as spaces.
-fn checksum(h: &[u8; BLOCK]) -> u64 {
-    h[..148].iter().chain(&h[156..]).map(|&b| u64::from(b)).sum::<u64>() + 8 * 32
-}
-
 /// An octal field as tar-rs reads it: up to its first NUL, spaces trimmed.
 fn octal(field: &[u8]) -> Option<u64> {
     let text = field.split(|&b| b == 0).next().unwrap_or_default();
@@ -322,8 +328,7 @@ fn number(field: &[u8]) -> Option<u64> {
     if field[0] & 0x80 == 0 {
         return octal(field);
     }
-    let (first, rest) = if field.len() == 8 { (u64::from(field[0] ^ 0x80), &field[1..]) } else { (0, &field[field.len() - 8..]) };
-    Some(rest.iter().fold(first, |n, &b| (n << 8) | u64::from(b)))
+    Some(base256(field))
 }
 
 /// The `size` record of PAX extension data, the first one, as tar-rs takes it.

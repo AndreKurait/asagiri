@@ -45,6 +45,8 @@ use super::{inroot, layers, sys};
 
 mod unhex_bytes;
 use unhex_bytes::unhex_bytes;
+mod hexs;
+use hexs::hexs;
 
 /// `source=` as BuildKit takes it: cleaned as a path from the stage's root
 /// (`a/../b` is `b`, `..` at the root stays there) before any link is
@@ -331,10 +333,6 @@ fn prepare_lines(lines: impl Iterator<Item = String>, base: &Path, layer_root: &
         }
     }
     Ok(out)
-}
-
-fn hexs(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Unmounts whatever `prepare` mounted for the step at `base`.
