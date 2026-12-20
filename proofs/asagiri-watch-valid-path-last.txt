@@ -1,0 +1,11 @@
+    // The last component, which no '/' ends.
+    proof {
+        assert forall|i: int| #[trigger] dotdot_at(path@, i) implies i == start by {
+            if i > start {
+                assert(path@[i - 1] == 47u8);
+            }
+        }
+        if index - start == 2 && path@[start as int] == 46u8 && path@[start + 1] == 46u8 {
+            assert(dotdot_at(path@, start as int));
+        }
+    }

@@ -27,6 +27,8 @@ use super::engine::Engine;
 
 mod since_for;
 use since_for::{SINCE_NOW, since_for};
+mod valid_path_bytes;
+use valid_path_bytes::valid_path_bytes;
 
 /// Where the Mac's filesystem is mounted in the VM.
 const MAC_ROOT: &str = "/mnt/mac";
@@ -595,10 +597,11 @@ fn under(path: &str, roots: &[Root]) -> Option<String> {
     root_of(path, roots).map(|(_, s)| s)
 }
 
+/// Whether `path` can go to the guest as one line under `MAC_ROOT`: the
+/// guest refuses a newline, carriage return or NUL, a `..` component, and
+/// 4096 bytes or more.
 fn valid_path(path: &str) -> bool {
-    path.starts_with('/') && !path.contains(['\n', '\0'])
-        && !path.split('/').any(|part| part == "..")
-        && MAC_ROOT.len() + path.len() < 4096
+    valid_path_bytes(path.as_bytes(), MAC_ROOT.len())
 }
 
 fn same_file(a: &str, b: &str) -> bool {
@@ -1262,6 +1265,8 @@ mod tests {
         assert_eq!(under("/Users/a/app/../secret", &roots), None);
         assert_eq!(under("/Users/a/app/bad\nM\t/mnt/mac/outside", &roots), None);
         assert_eq!(under("/Users/a/app/bad\0suffix", &roots), None);
+        // The guest drops a line whose path holds a carriage return.
+        assert_eq!(under("/Users/a/app/bad\rsuffix", &roots), None);
         assert_eq!(under("/Users/a/app/x", &[root("/", true, 0)]).as_deref(), Some("/Users/a/app/x"));
         assert_eq!(under("/Users/a/app/x", &[root("/Users/a/app/", true, 0)]).as_deref(), Some("/Users/a/app/x"));
     }
