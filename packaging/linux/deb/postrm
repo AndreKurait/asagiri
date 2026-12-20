@@ -2,25 +2,9 @@
 # asagiri.deb: after the files are gone. Images, containers and volumes stay in
 # /var/lib/asagiri and /var/lib/asagiri-daemon unless the package is purged.
 set -e
-# firewalld: the permanent `asagiri` zone and `asagiri-forwarding` policy the
-# engine made for its bridges (asagiri-init firewall.rs) go with the package.
-# The policy first: it names the zone. With firewalld stopped, offline.
-forget_firewalld() {
-  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-    c=firewall-cmd; p=--permanent
-  elif command -v firewall-offline-cmd >/dev/null 2>&1; then
-    c=firewall-offline-cmd; p=
-  else
-    return 0
-  fi
-  $c $p --delete-policy=asagiri-forwarding >/dev/null 2>&1 || true
-  $c $p --delete-zone=asagiri >/dev/null 2>&1 || true
-  if [ "$c" = firewall-cmd ]; then firewall-cmd --reload >/dev/null 2>&1 || true; fi
-}
 case "$1" in
   remove)
     [ -d /run/systemd/system ] && systemctl daemon-reload || true
-    forget_firewalld
     # NetworkManager forgets asagiri.conf now rather than at the next boot.
     if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
       nmcli general reload conf >/dev/null 2>&1 || true

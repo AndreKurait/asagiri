@@ -3282,13 +3282,6 @@ impl Engine {
         out
     }
 
-    /// Publishes the build image mirror's port to a running Linux host agent.
-    pub fn write_mirror_port(&self, port: u16) {
-        if let Some(vm) = self.awake() {
-            vm.write_mirror_port(port);
-        }
-    }
-
     /// Why unpacked layers may belong to images the image list lost, for
     /// `docker info`.
     pub fn image_damage(&self) -> Option<String> {

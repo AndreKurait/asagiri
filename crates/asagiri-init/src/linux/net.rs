@@ -322,8 +322,9 @@ pub fn claim_host_network(name: &[u8]) -> io::Result<std::os::unix::net::UnixDat
 }
 
 /// On a Linux host: claims the network namespace, enables IPv4 forwarding,
-/// detects foreign local bridges, installs Asagiri's nftables table, and adapts
-/// to any host firewall. Does not require a main-table default route at boot
+/// detects foreign local bridges, reads the host's firewall (leaving its
+/// filter table and firewalld to the operator, `firewall`), and installs
+/// Asagiri's nftables table. Does not require a main-table default route at boot
 /// (policy-routed VPNs such as Tailscale or delayed interfaces work as routes
 /// appear).
 pub fn host_uplink() -> io::Result<()> {
@@ -337,9 +338,11 @@ pub fn host_uplink() -> io::Result<()> {
     install_nat(Nat { uplink: 0, redirect: false, dnat: Vec::new(), gateway: [0; 4] })
 }
 
-/// Linux host: a socket that hears of every nf_tables change, so a firewall
-/// started, reloaded or flushed after the engine (Docker's, ufw, firewalld,
-/// nftables.service) is brought in line at once. None if the kernel refuses it.
+/// Linux host: a socket that hears of every nf_tables change, so Asagiri's
+/// own table is built again at once when a firewall started, reloaded or
+/// flushed after the engine (nftables.service) took it, and an
+/// administrator's chain that drops is told about. None if the kernel
+/// refuses it.
 pub fn firewall_events() -> Option<OwnedFd> {
     netlink::nftables_events().inspect_err(|e| eprintln!("asagiri-init: not watching the host's firewall: {e}")).ok()
 }
@@ -351,8 +354,8 @@ pub fn link_route_events() -> Option<OwnedFd> {
     netlink::link_route_events().inspect_err(|e| eprintln!("asagiri-init: not watching host links/routes: {e}")).ok()
 }
 
-/// `firewall_events` heard of a change: reads it and brings the host's
-/// firewall, and Asagiri's own tables, in line.
+/// `firewall_events` heard of a change: reads it and brings Asagiri's own
+/// tables in line with the host's firewall, which it does not change.
 pub fn firewall_changed(events: &OwnedFd) {
     netlink::drain(events);
     let foreign_changed = update_foreign_bridges();
@@ -387,7 +390,8 @@ fn rebuild_nat_all() {
 /// it asks: a flush of the whole ruleset (`nft flush ruleset`, as
 /// nftables.service runs it) took them, and containers had no masquerade,
 /// no published ports and no forward filter keeping the LAN off their
-/// unpublished ports; or the forward chain's firewalld guard changed.
+/// unpublished ports; or the user-space relay fallback for published ports
+/// changed.
 fn through_firewall(why: firewall::Why) {
     firewall::sync(why, |[v4, v6]| {
         // Built before (`refresh_nat` takes the lock itself).
@@ -1386,8 +1390,8 @@ impl Bridges {
             // an older engine set it on bridges that may still exist.
             let _ = sys::write_file(&format!("/proc/sys/net/ipv4/conf/{name}/route_localnet"), "0");
             let _ = update_foreign_bridges();
-            // A firewall started after the engine, in iptables-legacy
-            // (which makes no nf_tables event) too.
+            // The host's firewall as it is now, also when the nf_tables
+            // event socket could not be opened.
             through_firewall(firewall::Why::Bridge);
         }
         // The forward filter's rule for this bridge.
