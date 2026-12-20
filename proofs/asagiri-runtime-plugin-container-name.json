@@ -1,0 +1,64 @@
+{
+  "summary": "A container counts as plugin id's exactly when its name is asagiri-plugin-, then id, then -, then one or more ASCII digits, so another plugin's container (asagiri-plugin-x-extra-3 for x) or a name with no number never counts.",
+  "source": "crates/asagiri/src/plugins/runtime/plugin_container_name.rs",
+  "signature": "pub(super) fn is_plugin_container_name(name: &[u8], id: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < seq.len() {",
+      "file": "proofs/asagiri-runtime-plugin-container-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-prefix-check",
+      "before": "if !name.starts_with(&PLUGIN_CONTAINER_PREFIX) {",
+      "after": "if name.len() < PLUGIN_CONTAINER_PREFIX.len() {"
+    },
+    {
+      "name": "no-id-check",
+      "before": "if !rest.starts_with(id) {",
+      "after": "if rest.len() < id.len() {"
+    },
+    {
+      "name": "empty-number",
+      "before": "seq.len() < 2",
+      "after": "seq.len() < 1"
+    },
+    {
+      "name": "no-dash",
+      "before": " || seq[0] != b'-'",
+      "after": ""
+    },
+    {
+      "name": "letters-in-number",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'z'"
+    },
+    {
+      "name": "skip-a-digit",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "bad-digit-accepts",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
+    },
+    {
+      "name": "other-prefix",
+      "before": "b'p', b'l', b'u', b'g', b'i', b'n', b'-'];",
+      "after": "b'p', b'l', b'u', b'g', b'i', b'n', b'_'];"
+    }
+  ],
+  "retired_tests": []
+}

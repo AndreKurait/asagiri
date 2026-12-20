@@ -1,0 +1,12 @@
+    while index < seq.len()
+        invariant
+            1 <= index <= seq@.len(),
+            seq@.len() >= 2,
+            seq@ == name@.subrange(15 + id@.len() as int, name@.len() as int),
+            name@.len() >= 15 + id@.len() as int + 2,
+            name@.subrange(0, 15) == prefix(),
+            name@.subrange(15, 15 + id@.len() as int) == id@,
+            name@[15 + id@.len() as int] == b'-',
+            forall|k: int| 15 + id@.len() as int + 1 <= k < 15 + id@.len() as int + index ==> digit(#[trigger] name@[k]),
+        decreases seq@.len() - index,
+    {
