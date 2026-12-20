@@ -170,7 +170,9 @@ pub fn process(p: &Value) -> Result<Process, Refusal> {
     only(u, &["uid", "gid", "umask", "additionalGids", "username"], "process.user")?;
     refuse_set(u, &["username"], "process.user", "Windows only")?;
     let (uid, gid) = (u["uid"].as_u64().unwrap_or(0), u["gid"].as_u64().unwrap_or(0));
-    if uid > u32::MAX as u64 || gid > u32::MAX as u64 {
+    // u32::MAX is (uid_t)-1, Linux's invalid id: the guest refuses it at
+    // start, and additionalGids below refuse it too.
+    if uid >= u32::MAX as u64 || gid >= u32::MAX as u64 {
         return no("process.user: uid or gid out of range");
     }
     if let Some(m) = u["umask"].as_u64()
@@ -982,6 +984,19 @@ mod tests {
         assert!(lower(&s, owner(), "x").is_err());
         s["process"]["user"]["additionalGids"] = json!([10, 20]);
         assert!(lower(&s, owner(), "x").is_ok());
+    }
+
+    #[test]
+    fn uid_or_gid_minus_one_is_refused() {
+        for key in ["uid", "gid"] {
+            let mut s = ctr_default();
+            s["process"]["user"][key] = json!(4294967295u64);
+            assert!(lower(&s, owner(), "x").unwrap_err().0.contains("uid or gid out of range"), "{key} (uid_t)-1 was accepted");
+        }
+        let mut s = ctr_default();
+        s["process"]["user"]["uid"] = json!(4294967294u64);
+        s["process"]["user"]["gid"] = json!(4294967294u64);
+        assert_eq!(lower(&s, owner(), "x").unwrap().spec.user, "4294967294:4294967294");
     }
 
     #[test]
