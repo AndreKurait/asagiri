@@ -18,9 +18,11 @@ use crate::RegistrySettings;
 use crate::store::{Image, Layer, Pin, RunConfig, Store, sha256_digest};
 
 mod hub_repo_shape;
+mod read_cap;
 mod same_origin;
 
 use hub_repo_shape::hub_repo_shape;
+use read_cap::read_cap;
 use same_origin::same_origin;
 
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
@@ -1654,7 +1656,7 @@ impl Client {
     ) -> Result<(u64, Pin), Error> {
         // A declared size bounds the read too: one byte over it is enough
         // to tell a longer body from the end.
-        let max = want.map_or(max, |w| w.saturating_add(1).min(max));
+        let max = read_cap(max, want);
         let url = format!("{}/v2/{}/blobs/{digest}", self.api_base(r), r.repository);
         let mut out = store.blob_writer(digest)?;
         let mut buf = vec![0u8; 256 * 1024];
