@@ -1,0 +1,10 @@
+    proof {
+        constants();
+        let shifted = xlength << 22u32;
+        assert(shifted == xlength * 0x40_0000u32) by (bit_vector)
+            requires xlength < 256u32, shifted == xlength << 22u32;
+        let sum = (0x4000_0000u32 + xlength * 0x40_0000u32 + xoffset) as u32;
+        assert(sum & 0x3f_ffffu32 == xoffset && (sum - 0x4000_0000u32) as u32 >> 22u32 == xlength) by (bit_vector)
+            requires xlength < 256u32, xoffset <= 0x3f_ffffu32, sum == 0x4000_0000u32 + xlength * 0x40_0000u32 + xoffset;
+    }
+    MATCH_TYPE + 

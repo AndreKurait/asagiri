@@ -23,6 +23,10 @@ use ureq::unversioned::transport::{
 };
 use ureq::{Error, ProxyProtocol, Timeout};
 
+// Proved by proofs/image-connect-connect-request.json.
+mod connect_request;
+use connect_request::{ConnectAddress, connect_request};
+
 /// How long to wait for an attempt before starting the next, RFC 8305's
 /// recommended Connection Attempt Delay.
 const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
@@ -378,27 +382,12 @@ fn socks5_handshake<S: Read + Write>(
         }
     }
 
-    let mut req = Vec::with_capacity(64);
-    req.extend_from_slice(&[0x05, 0x01, 0x00]);
-    let port = match target {
-        SocksTarget::V4(v4, port) => {
-            req.push(0x01);
-            req.extend_from_slice(&v4.octets());
-            port
-        }
-        SocksTarget::Domain(host, port) => {
-            req.push(0x03);
-            req.push(host.len() as u8);
-            req.extend_from_slice(host.as_bytes());
-            port
-        }
-        SocksTarget::V6(v6, port) => {
-            req.push(0x04);
-            req.extend_from_slice(&v6.octets());
-            port
-        }
+    let (address, port) = match target {
+        SocksTarget::V4(v4, port) => (ConnectAddress::V4(v4.octets()), port),
+        SocksTarget::Domain(host, port) => (ConnectAddress::Domain(host.as_bytes()), port),
+        SocksTarget::V6(v6, port) => (ConnectAddress::V6(v6.octets()), port),
     };
-    req.extend_from_slice(&port.to_be_bytes());
+    let req = connect_request(address, port);
     io.write_all(&req)?;
     io.flush()?;
 

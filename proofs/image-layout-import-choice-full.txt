@@ -1,0 +1,6 @@
+    while index < name.len()
+        invariant
+            0 <= index <= name@.len(),
+            full == (exists|i: int| 0 <= i < index && is_sep(#[trigger] name@[i])),
+        decreases name@.len() - index,
+    {
