@@ -2,6 +2,7 @@ mod agent;
 mod apparmor;
 mod arg_mode;
 mod cgroup;
+mod cgroup2_path;
 mod cgroup_kill;
 mod container;
 mod devices;
@@ -62,6 +63,7 @@ use std::path::PathBuf;
 use asagiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
 
 use arg_mode::{ArgMode, arg_mode};
+use cgroup2_path::cgroup2_path;
 use decimal_u64::decimal_u64;
 use holder_is_orphan::holder_is_orphan;
 use meminfo_field::meminfo_field;
@@ -953,7 +955,9 @@ fn is_daemon(pid: libc::pid_t) -> bool {
 
 /// The cgroup v2 path relative to the unified hierarchy root from `/proc/self/cgroup`.
 fn cgroup2_rel(proc_cgroup: &str) -> String {
-    proc_cgroup.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("/").trim().trim_start_matches('/').to_owned()
+    // The path ends at whole characters (white space, `/` and `\n` are), so
+    // the conversion replaces nothing.
+    String::from_utf8_lossy(cgroup2_path(proc_cgroup.as_bytes(), str_trim)).into_owned()
 }
 
 /// Unescapes `/proc/self/mountinfo` octal escapes (`\040`, `\011`, `\012`, `\134`).

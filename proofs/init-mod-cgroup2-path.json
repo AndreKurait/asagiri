@@ -1,0 +1,112 @@
+{
+  "summary": "The cgroup v2 path in /proc/self/cgroup, for every text: the path on the first line that starts with 0::, trimmed as str::trim trims and without every leading /, so it never starts with /; empty (the root) when no line is for cgroup v2, whatever other hierarchies come first.",
+  "sources": [
+    {
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs",
+      "signature": "pub(super) fn cgroup2_path(s: &[u8], trim: impl Fn(&[u8]) -> &[u8]) -> &[u8] {",
+      "marker": "path"
+    },
+    {
+      "source": "crates/asagiri-init/src/linux/str_trim.rs",
+      "signature": "pub(super) fn str_trim(bytes: &[u8]) -> &[u8] {",
+      "marker": "trim"
+    }
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "decreases not satisfied at end of loop",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while line < s.len() {",
+      "file": "proofs/init-mod-cgroup2-path-lines.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs"
+    },
+    {
+      "anchor": "        while end < s.len() && s[end] != b'\\n' {",
+      "file": "proofs/init-mod-cgroup2-path-line-end.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs"
+    },
+    {
+      "anchor": "        // A line's `\\r` before its `\\n`, which `str::lines` drops, is white",
+      "file": "proofs/init-mod-cgroup2-path-line.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs"
+    },
+    {
+      "anchor": "        let text = &s[line..end];",
+      "file": "proofs/init-mod-cgroup2-path-text.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs"
+    },
+    {
+      "anchor": "            while !path.is_empty() && path[0] == b'/' {",
+      "file": "proofs/init-mod-cgroup2-path-slashes.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs"
+    },
+    {
+      "anchor": "        // Past the line's `\\n`, or at the end of the text.",
+      "file": "proofs/init-mod-cgroup2-path-next.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs"
+    },
+    {
+      "anchor": "    while more && start < end {",
+      "file": "proofs/init-mod-str-trim-front.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    },
+    {
+      "anchor": "    while more && stop > start {",
+      "file": "proofs/init-mod-str-trim-back.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    },
+    {
+      "anchor": "    &bytes[start..stop]",
+      "file": "proofs/init-mod-str-trim-end.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "one-slash-only",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs",
+      "before": "                path = &path[1..];\n            }\n            return path;",
+      "after": "                path = &path[1..];\n                break;\n            }\n            return path;"
+    },
+    {
+      "name": "any-hierarchy",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs",
+      "before": "text[0] == b'0' && ",
+      "after": ""
+    },
+    {
+      "name": "not-trimmed",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs",
+      "before": "let mut path = trim(&text[3..]);",
+      "after": "let mut path = &text[3..];"
+    },
+    {
+      "name": "last-line-wins",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs",
+      "before": "            return path;",
+      "after": "            if line + end == 0 {\n                return path;\n            }"
+    },
+    {
+      "name": "line-skipped",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs",
+      "before": "{ end + 1 } else { end }",
+      "after": "{ end + 2 } else { end }"
+    },
+    {
+      "name": "colon-dropped",
+      "source": "crates/asagiri-init/src/linux/cgroup2_path.rs",
+      "before": "let mut path = trim(&text[3..]);",
+      "after": "let mut path = trim(&text[2..]);"
+    }
+  ],
+  "retired_tests": []
+}
