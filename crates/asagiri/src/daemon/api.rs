@@ -4551,10 +4551,10 @@ pub(super) fn limits_from(h: &Value, base: super::engine::Limits) -> Result<supe
     // Docker's checks of these (validate_limits, and update_conflict for an
     // update) ran before: here they only replace what they stand for.
     if let Some(n) = h["NanoCpus"].as_i64().filter(|n| *n > 0) {
-        // Under 0.01 CPU the guest's quota would round down to none at all.
-        if n < 10_000_000 {
-            return Err(Error::BadRequest("range of CPUs is from 0.01 (NanoCpus cannot be less than 10000000)".into()));
-        }
+        // Any positive value is taken, as Asagiri always did (the
+        // resource-limits probe: values Docker accepts and reads as no limit
+        // are not refused). Under 10000 the guest's quota rounds down to
+        // zero, which the guest writes as "max": no limit, not an error.
         // --cpus 1.5 -> 150 ms of CPU time every 100 ms on the guest wire;
         // it replaces a quota and period.
         l.nano_cpus = n;
@@ -8906,6 +8906,11 @@ mod tests {
         let value = json!({"NanoCpus": i64::MAX});
         // The arithmetic cannot overflow even for an adversarial request.
         assert_eq!(limits_from(&value, Default::default()).unwrap().wire().cpu_quota, i64::MAX as u64 / 10000);
+        // A create takes NanoCpus 1 too, and the guest gets no quota at all
+        // ("max"), never a zero or sub-millisecond one.
+        let tiny = limits_from(&json!({"NanoCpus": 1}), Default::default()).unwrap();
+        assert_eq!(tiny.nano_cpus(), 1);
+        assert_eq!((tiny.wire().cpu_quota, tiny.wire().cpu_period), (0, 100_000));
         for (shares, weight) in [(1, 1), (262145, 10000)] {
             let value = json!({"CpuShares": shares});
             validate_limits(&value, || 2, false).unwrap();
@@ -11402,8 +11407,8 @@ mod network_option_tests {
             (code, serde_json::from_str(payload).unwrap_or(Value::Null))
         };
 
-        // 1. Out-of-range CpuPeriod, CpuQuota, and sub-0.01 / negative NanoCpus fail with 400
-        // before creating any container (never truncating NanoCpus 1..=9999 to 0 = unlimited).
+        // 1. Out-of-range CpuPeriod, CpuQuota, and negative NanoCpus fail with 400
+        // before creating any container. NanoCpus under 0.01 CPU is accepted (part 2).
         // Asagiri's validate_limits refuses a value that is not a signed
         // integer (u64::MAX) with its own message, and lets a quota below -1
         // through as Docker does (see
@@ -11418,11 +11423,9 @@ mod network_option_tests {
             assert_eq!(code, 400, "{bad_quota}");
             assert_eq!(msg, "CPU cfs quota can not be less than 1ms (i.e. 1000)");
         }
-        for bad_nanos in [json!(-1), json!(1), json!(5_000), json!(9_999), json!(9_999_999)] {
-            let (code, msg) = super::status_of(create_hc(json!({"NanoCpus": bad_nanos})).unwrap_err());
-            assert_eq!(code, 400, "{bad_nanos}");
-            assert!(msg.contains("0.01"));
-        }
+        let (code, msg) = super::status_of(create_hc(json!({"NanoCpus": -1})).unwrap_err());
+        assert_eq!(code, 400);
+        assert!(msg.contains("0.01"), "{msg}");
         assert_eq!(
             super::status_of(create_hc(json!({"NanoCpus": 500_000_000, "CpuQuota": 20_000})).unwrap_err()),
             (400, "Conflicting options: Nano CPUs and CPU Quota cannot both be set".into()),
@@ -11445,6 +11448,15 @@ mod network_option_tests {
         // Asagiri's wire Limits borrow the container (cpuset strings).
         let min_wire = engine.with(&min_id, |c| { let w = c.spec.limits.wire(); (w.cpu_quota, w.cpu_period) }).unwrap();
         assert_eq!(min_wire, (1_000, 100_000));
+        // Below 0.01 CPU a create is accepted as Asagiri always accepted it
+        // (tests/resource-limits.py): inspect returns the value, and under
+        // 10000 the guest gets no quota at all, never a zero one.
+        for (tiny, quota) in [(1, 0), (5_000, 0), (9_999, 0), (9_999_999, 999)] {
+            let id = create_hc(json!({"NanoCpus": tiny})).unwrap()["Id"].as_str().unwrap().to_owned();
+            assert_eq!(super::container_inspect(&engine, &id).unwrap()["HostConfig"]["NanoCpus"].as_i64(), Some(tiny));
+            let wire = engine.with(&id, |c| { let w = c.spec.limits.wire(); (w.cpu_quota, w.cpu_period) }).unwrap();
+            assert_eq!(wire, (quota, 100_000), "{tiny}");
+        }
 
         let cpus_id = create_hc(json!({"NanoCpus": 500_000_000})).unwrap()["Id"].as_str().unwrap().to_owned();
         let hc_cpus = &super::container_inspect(&engine, &cpus_id).unwrap()["HostConfig"];
@@ -11464,13 +11476,16 @@ mod network_option_tests {
         for bad in [
             json!({"CpuPeriod": 500}),
             json!({"CpuQuota": 500}),
-            json!({"NanoCpus": 5_000}),
             json!({"NanoCpus": -1}),
             json!({"NanoCpus": 500_000_000, "CpuQuota": 20_000}),
         ] {
             let (code, _) = update_http(&cpus_id, bad.clone());
             assert_eq!(code, 400, "expected 400 for {bad}");
         }
+        // An update takes NanoCpus under 0.01 CPU as a create does.
+        assert_eq!(update_http(&cpus_id, json!({"NanoCpus": 5_000})).0, 200);
+        assert_eq!(super::container_inspect(&engine, &cpus_id).unwrap()["HostConfig"]["NanoCpus"].as_i64(), Some(5_000));
+        assert_eq!(update_http(&cpus_id, json!({"NanoCpus": 500_000_000})).0, 200);
         assert_eq!(update_http(&cpus_id, json!({"CpuQuota": 20_000})).0, 409);
         assert_eq!(update_http(&cpus_id, json!({"CpuPeriod": 50_000})).0, 409);
         assert_eq!(update_http(&quota_id, json!({"NanoCpus": 500_000_000})).0, 409);
