@@ -6105,13 +6105,17 @@ impl Engine {
         layers.iter().any(|d| !images.iter().any(|i| i.layers.iter().any(|l| &l.digest == d)))
     }
 
-    /// Whether `config_digest` is no longer listed by any image in the store.
-    fn has_unlisted_config(&self, config_digest: &str) -> bool {
-        if config_digest.is_empty() {
-            return false;
+    /// [`Engine::has_unlisted_layer`] for `layers` (false when there are
+    /// none) and whether `config_digest` is no longer listed by any image,
+    /// from one read of the image index.
+    fn unlisted(&self, layers: &[String], config_digest: &str) -> (bool, bool) {
+        if layers.is_empty() && config_digest.is_empty() {
+            return (false, false);
         }
-        let Ok(images) = self.store.images() else { return false };
-        !images.iter().any(|i| i.config_digest == config_digest)
+        let Ok(images) = self.store.images() else { return (false, false) };
+        let layer = layers.iter().any(|d| !images.iter().any(|i| i.layers.iter().any(|l| &l.digest == d)));
+        let config = !config_digest.is_empty() && !images.iter().any(|i| i.config_digest == config_digest);
+        (layer, config)
     }
 
     /// Advances the forge build-handoff epoch before `Ports` releases build pins.
@@ -9989,11 +9993,12 @@ impl Engine {
         // of an overwritten or removed image, reclaim them in the guest
         // (Kiri-722) and on the host.
         if let Some(c) = &removed {
-            let unlisted_layers = !c.layers.is_empty() && self.has_unlisted_layer(&c.layers);
+            // One read of the image index answers both.
+            let (unlisted_layers, unlisted_config) = self.unlisted(&c.layers, &c.spec.image_id);
             if unlisted_layers {
                 self.prune_layers();
             }
-            if unlisted_layers || self.has_unlisted_config(&c.spec.image_id) {
+            if unlisted_layers || unlisted_config {
                 let _ = self.prune_blobs();
             }
         }
@@ -16034,6 +16039,12 @@ mod layer_gc_tests {
         // layers still in store.images().
         assert!(!engine.has_unlisted_layer(&[shared.clone(), only_b.clone()]));
         assert!(engine.has_unlisted_layer(&[shared.clone(), stopped_l.clone()]));
+        // `unlisted` answers the same for layers, and for the config: a:1's
+        // went with it, b:1's is still listed.
+        assert_eq!(engine.unlisted(&[shared.clone(), only_b.clone()], &hex_digest("b")), (false, false));
+        assert_eq!(engine.unlisted(&[shared.clone(), stopped_l.clone()], &hex_digest("a")), (true, true));
+        assert_eq!(engine.unlisted(&[], &hex_digest("a")), (false, true));
+        assert_eq!(engine.unlisted(&[stopped_l.clone()], ""), (true, false));
 
         // Removing the stopped container drops stopped_l from the retained set.
         engine.remove("stopped1", false, false).unwrap();
