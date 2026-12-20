@@ -1,0 +1,5 @@
+        proof {
+            assert(decoded(b@, form, i as int) == seq![byte] + decoded(b@, form, i + step));
+            assert(out@ + (seq![byte] + decoded(b@, form, i + step)) =~= out@.push(byte) + decoded(b@, form, i + step));
+        }
+        out.push(byte);

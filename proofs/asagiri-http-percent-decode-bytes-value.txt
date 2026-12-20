@@ -1,0 +1,5 @@
+            if high < 16 && low < 16 {
+                proof {
+                    assert((high << 4u8) | low == 16u8 * high + low) by (bit_vector)
+                        requires high < 16u8, low < 16u8;
+                }

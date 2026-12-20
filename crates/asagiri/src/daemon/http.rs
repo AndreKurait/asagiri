@@ -14,10 +14,12 @@ mod escapes_are_valid;
 mod is_ctl;
 mod is_token;
 mod mux_header;
+mod percent_decode_bytes;
 use escapes_are_valid::escapes_are_valid;
 use is_ctl::is_ctl;
 use is_token::is_token;
 use mux_header::mux_header;
+use percent_decode_bytes::percent_decode_bytes;
 
 /// API version this daemon speaks. The Docker CLI negotiates down to it.
 pub const API_VERSION: &str = "1.48";
@@ -665,22 +667,10 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// Percent-decodes a path or (in form mode) a query key or value; bytes that
+/// decode to invalid UTF-8 become U+FFFD.
 fn percent_decode(s: &str, form: bool) -> String {
-    let b = s.as_bytes();
-    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'+' if form => out.push(b' '),
-            b'%' if i + 2 < b.len() && hex(b[i + 1]).is_some() && hex(b[i + 2]).is_some() => {
-                out.push(hex(b[i + 1]).unwrap_or(0) << 4 | hex(b[i + 2]).unwrap_or(0));
-                i += 2;
-            }
-            c => out.push(c),
-        }
-        i += 1;
-    }
+    let out = percent_decode_bytes(s.as_bytes(), form);
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
