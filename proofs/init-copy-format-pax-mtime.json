@@ -73,6 +73,16 @@
       "name": "fraction-digit-wrong",
       "before": "fraction[index] = b'0' + (frac % 10) as u8;",
       "after": "fraction[index] = b'0' + (frac % 9) as u8;"
+    },
+    {
+      "name": "small-negative-unsigned",
+      "before": "let neg = total < 0;",
+      "after": "let neg = total < -1_000_000_000;"
+    },
+    {
+      "name": "tenths-dropped",
+      "before": "let mut frac = abs % 1_000_000_000;",
+      "after": "let mut frac = abs % 100_000_000;"
     }
   ],
   "retired_tests": [

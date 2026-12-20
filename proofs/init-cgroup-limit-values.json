@@ -18,7 +18,9 @@
     {"name": "weight-unclamped", "before": "cpu_weight.clamp(1, 10_000)", "after": "cpu_weight"},
     {"name": "weight-default-wrong", "before": "if cpu_weight == 0 { 100 }", "after": "if cpu_weight == 0 { 1 }"},
     {"name": "zero-pids-is-zero", "before": "if pids_max == 0 { Limit::Max }", "after": "if pids_max == 1 { Limit::Max }"},
-    {"name": "zero-quota-is-zero", "before": "if cpu_quota == 0 { Limit::Max } else { Limit::Value(cpu_quota) }", "after": "if cpu_quota == 0 { Limit::Value(0) } else { Limit::Value(cpu_quota) }"}
+    {"name": "zero-quota-is-zero", "before": "if cpu_quota == 0 { Limit::Max } else { Limit::Value(cpu_quota) }", "after": "if cpu_quota == 0 { Limit::Value(0) } else { Limit::Value(cpu_quota) }"},
+    {"name": "swap-equal-to-memory-refused", "before": "(memory_swap as u64) < memory_max", "after": "(memory_swap as u64) <= memory_max"},
+    {"name": "pids-truncated", "before": "Limit::Value(pids_max as u64)", "after": "Limit::Value(pids_max as u16 as u64)"}
   ],
   "retired_tests": []
 }

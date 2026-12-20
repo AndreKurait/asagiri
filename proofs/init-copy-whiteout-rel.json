@@ -46,6 +46,16 @@
       "name": "name-dropped",
       "before": "&rel[split..]",
       "after": "&rel[rel.len()..]"
+    },
+    {
+      "name": "parent-truncated",
+      "before": "&rel[..split]",
+      "after": "&rel[..split - split % 2]"
+    },
+    {
+      "name": "prefix-short",
+      "before": "out.extend_from_slice(&WHITEOUT);",
+      "after": "out.extend_from_slice(&WHITEOUT[..3]);"
     }
   ],
   "retired_tests": []

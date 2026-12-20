@@ -83,6 +83,16 @@
       "name": "zero-is-true",
       "before": "found = Some(value == b'1');",
       "after": "found = Some(value != b'2');"
+    },
+    {
+      "name": "ideographic-space-in-word",
+      "before": "byte == 0xe3",
+      "after": "byte == 0xe4"
+    },
+    {
+      "name": "valueless-key-line-ignored",
+      "before": "if words > 0 && keyed",
+      "after": "if words > 1 && keyed"
     }
   ],
   "retired_tests": []

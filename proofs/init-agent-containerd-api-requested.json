@@ -58,6 +58,16 @@
       "name": "key-misspelled",
       "before": "b'a', b'p', b'i', b'='",
       "after": "b'a', b'p', b'i', b':'"
+    },
+    {
+      "name": "capital-a-matches-any",
+      "before": "bytes[index] != KEY[index - start] {",
+      "after": "bytes[index] != KEY[index - start] && bytes[index] != b'A' {"
+    },
+    {
+      "name": "empty-value-turns-on",
+      "before": "requested = length == KEY.len() + 1",
+      "after": "requested = length == KEY.len() || length == KEY.len() + 1"
     }
   ],
   "retired_tests": [

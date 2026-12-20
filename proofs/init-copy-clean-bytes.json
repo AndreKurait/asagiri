@@ -73,6 +73,16 @@
       "name": "triple-dot-pops",
       "before": "if length == 2 && path[start] == b'.'",
       "after": "if length >= 2 && path[start] == b'.'"
+    },
+    {
+      "name": "dot-names-dropped",
+      "before": "(length != 1 || path[start] != b'.')",
+      "after": "(path[start] != b'.')"
+    },
+    {
+      "name": "empty-name-kept",
+      "before": "} else if length > 0 &&",
+      "after": "} else if true &&"
     }
   ],
   "retired_tests": []
