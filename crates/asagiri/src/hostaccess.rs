@@ -263,14 +263,26 @@ fn ensure_symlink(link: &Path, target: &Path, managed_prefix: Option<&Path>) -> 
     res.map_err(|e| io::Error::other(format!("{}: {e}", link.display())))
 }
 
+/// True when `unit_path` is an AppImage-managed `asagiri.service` (as written by
+/// `install_from_appimage_at`), rather than a custom or WSL unit.
+fn is_appimage_service(unit_path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(unit_path) else {
+        return false;
+    };
+    text.lines().any(|l| l == "ExecStart=/usr/local/bin/asagiri daemon")
+        && text.lines().any(|l| l == "Environment=ASAGIRI_SOCKET_GROUP=asagiri")
+}
+
 /// Copies the AppImage's engine, bundled CLI/plugins, systemd unit, and
 /// NetworkManager configuration under `root`, unless a distro package already
-/// owns `asagiri.service`. Returns `Ok(true)` when installed or updated.
+/// owns `asagiri.service` without an active AppImage unit overriding it in `/etc`.
+/// Returns `Ok(true)` when installed or updated.
 fn install_from_appimage_at(appdir: &Path, root: &Path) -> io::Result<bool> {
-    if ["lib/systemd/system/asagiri.service", "usr/lib/systemd/system/asagiri.service"]
+    let distro_unit = ["lib/systemd/system/asagiri.service", "usr/lib/systemd/system/asagiri.service"]
         .iter()
-        .any(|p| root.join(p).exists())
-    {
+        .any(|p| root.join(p).exists());
+    let appimage_unit = is_appimage_service(&root.join("etc/systemd/system/asagiri.service"));
+    if distro_unit && !appimage_unit {
         return Ok(false);
     }
     let bin = root.join("usr/local/bin");
@@ -608,6 +620,40 @@ mod tests {
         assert!(!root_docker.join("usr/local/bin/docker").exists());
         assert!(!root_docker.join("usr/local/lib/docker/cli-plugins/docker-compose").exists());
         assert!(root_docker.join("usr/local/lib/docker/cli-plugins/docker-buildx").is_symlink());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_from_appimage_updates_existing_appimage_unit_even_with_distro_unit_present() {
+        let dir = make_temp_dir("mixed-appimage-distro");
+        let appdir = dir.join("appdir");
+        let root = dir.join("root");
+        std::fs::create_dir_all(appdir.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(root.join("lib/systemd/system")).unwrap();
+        std::fs::create_dir_all(root.join("etc/systemd/system")).unwrap();
+        std::fs::create_dir_all(root.join("usr/local/bin")).unwrap();
+
+        std::fs::write(appdir.join("usr/bin/asagiri"), b"new-asagiri").unwrap();
+        std::fs::write(appdir.join("usr/bin/asagiri-init"), b"new-init").unwrap();
+        std::fs::write(root.join("lib/systemd/system/asagiri.service"), b"ExecStart=/usr/bin/asagiri daemon\n").unwrap();
+        std::fs::write(root.join("usr/local/bin/asagiri"), b"old-asagiri").unwrap();
+
+        // A hand-written /etc unit (not AppImage-managed) must not be overwritten when a distro unit exists.
+        std::fs::write(root.join("etc/systemd/system/asagiri.service"), b"[Service]\nExecStart=/opt/custom/asagiri daemon\n").unwrap();
+        assert!(!install_from_appimage_at(&appdir, &root).unwrap());
+        assert_eq!(std::fs::read(root.join("usr/local/bin/asagiri")).unwrap(), b"old-asagiri");
+
+        // An existing AppImage-managed /etc/systemd/system/asagiri.service IS already active in systemd,
+        // so updating from a newer AppImage must refresh /usr/local/bin/asagiri instead of restarting the old binary.
+        std::fs::write(
+            root.join("etc/systemd/system/asagiri.service"),
+            b"[Service]\nExecStart=/usr/local/bin/asagiri daemon\nEnvironment=ASAGIRI_SOCKET_GROUP=asagiri\n",
+        )
+        .unwrap();
+        assert!(install_from_appimage_at(&appdir, &root).unwrap());
+        assert_eq!(std::fs::read(root.join("usr/local/bin/asagiri")).unwrap(), b"new-asagiri");
+        assert_eq!(std::fs::read(root.join("usr/local/bin/asagiri-init")).unwrap(), b"new-init");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
