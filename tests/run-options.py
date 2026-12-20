@@ -58,7 +58,7 @@ def check(args):
         call("GET", "/images/" + args.image + "/json")
         invalid = [
             ({"PidMode": "container:"}, "--pid=container:"),
-            ({"PidMode": "private"}, "--pid=private"), ({"IpcMode": "container:db"}, "--ipc=container:db"),
+            ({"PidMode": "private"}, "--pid=private"), ({"IpcMode": "container:db"}, "No such container: db"),
             ({"UTSMode": "host"}, "--uts=host"), ({"CgroupnsMode": "host"}, "--cgroupns=host"),
             ({"Runtime": "nvidia"}, "--runtime=nvidia"), ({"Isolation": "hyperv"}, "--isolation=hyperv"),
             ({"UsernsMode": "private"}, "UsernsMode"), ({"CgroupParent": "/tenant"}, "CgroupParent"),
