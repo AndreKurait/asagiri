@@ -17,7 +17,9 @@
     {"name": "every-error-absent", "before": "    NssStep::Fail(ret)\n}", "after": "    NssStep::Absent\n}"},
     {"name": "wrong-code-reported", "before": "    NssStep::Fail(ret)\n}", "after": "    NssStep::Fail(ERANGE)\n}"},
     {"name": "erange-code-changed", "before": "ERANGE: i32 = 34;", "after": "ERANGE: i32 = 35;"},
-    {"name": "limit-raised", "before": "MAX_GROW_FROM: usize = 0x1000_0000;", "after": "MAX_GROW_FROM: usize = 0x2000_0000;"}
+    {"name": "limit-raised", "before": "MAX_GROW_FROM: usize = 0x1000_0000;", "after": "MAX_GROW_FROM: usize = 0x2000_0000;"},
+    {"name": "review-erange-at-limit-absent", "before": "(ret == ENOENT || ret == ESRCH)", "after": "(ret == ENOENT || ret == ESRCH || ret == ERANGE)"},
+    {"name": "review-negative-return-is-success", "before": "if ret == 0 {", "after": "if ret <= 0 {"}
   ],
   "retired_tests": []
 }

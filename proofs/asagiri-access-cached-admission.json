@@ -13,7 +13,9 @@
     {"name": "stale-at-the-limit-kept", "before": "elapsed_ns < recheck_ns", "after": "elapsed_ns <= recheck_ns"},
     {"name": "cache-never-expires", "before": "if elapsed_ns < recheck_ns", "after": "if true"},
     {"name": "cached-refusal-admits", "before": "=> Some(yes),", "after": "=> Some(true),"},
-    {"name": "exempt-reads-cache", "before": "        return Some(true);", "after": "        return cached.map(|c| c.0);"}
+    {"name": "exempt-reads-cache", "before": "        return Some(true);", "after": "        return cached.map(|c| c.0);"},
+    {"name": "review-zero-recheck-keeps-cache", "before": "if elapsed_ns < recheck_ns", "after": "if elapsed_ns < recheck_ns || recheck_ns == 0"},
+    {"name": "review-miss-refuses-without-lookup", "before": "_ => None,", "after": "_ => Some(false),"}
   ],
   "retired_tests": []
 }

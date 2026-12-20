@@ -55,6 +55,16 @@
       "name": "absent-is-member",
       "before": "    false\n}",
       "after": "    true\n}"
+    },
+    {
+      "name": "review-large-group-admits-all",
+      "before": "if primary_gid == group_gid {",
+      "after": "if primary_gid == group_gid || members.len() > 8 {"
+    },
+    {
+      "name": "review-empty-user-matches-any",
+      "before": "if name.len() == user.len() {",
+      "after": "if name.len() == user.len() || user.is_empty() {"
     }
   ],
   "retired_tests": []

@@ -19,7 +19,9 @@
     {"name": "skip-first-group", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
     {"name": "skip-every-other-group", "before": "index += 1;", "after": "index += 2;"},
     {"name": "any-group-holds", "before": "groups[index] == want_gid", "after": "groups[index] != want_gid"},
-    {"name": "absent-is-held", "before": "    false\n}", "after": "    true\n}"}
+    {"name": "absent-is-held", "before": "    false\n}", "after": "    true\n}"},
+    {"name": "review-root-group-always-held", "before": "if gid == want_gid {", "after": "if gid == want_gid || want_gid == 0 {"},
+    {"name": "review-last-group-ignored", "before": "if groups[index] == want_gid {", "after": "if groups[index] == want_gid && index + 1 < groups.len() {"}
   ],
   "retired_tests": []
 }

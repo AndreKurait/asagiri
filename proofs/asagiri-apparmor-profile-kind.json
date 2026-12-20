@@ -13,7 +13,9 @@
     {"name": "privileged-overrides-named-default", "before": "Asked::Default | Asked::NamedDefault => Profile::Default,", "after": "Asked::NamedDefault if privileged => Profile::Leave,\n        Asked::Default | Asked::NamedDefault => Profile::Default,"},
     {"name": "unconfined-gets-default", "before": "Asked::Unconfined => Profile::Leave,", "after": "Asked::Unconfined => Profile::Default,"},
     {"name": "named-skips-loaded-check", "before": "Asked::Named => Profile::NamedIfLoaded,", "after": "Asked::Named => Profile::Default,"},
-    {"name": "invalid-runs-unconfined", "before": "Asked::Invalid => Profile::Invalid,", "after": "Asked::Invalid => Profile::Leave,"}
+    {"name": "invalid-runs-unconfined", "before": "Asked::Invalid => Profile::Invalid,", "after": "Asked::Invalid => Profile::Leave,"},
+    {"name": "review-privileged-named-leaves", "before": "Asked::Named => Profile::NamedIfLoaded,", "after": "Asked::Named if privileged => Profile::Leave,\n        Asked::Named => Profile::NamedIfLoaded,"},
+    {"name": "review-privileged-guard-inverted", "before": "Asked::Default if privileged", "after": "Asked::Default if !privileged"}
   ],
   "retired_tests": []
 }
