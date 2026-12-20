@@ -81,6 +81,10 @@ use notes_url_ok::notes_url_ok;
 // proofs/asagiri-ui-link-number.rs.
 mod link_number;
 use link_number::link_number;
+// The scripts held while the WebView reloads (mac.rs and gtk.rs), proved for
+// every queue by proofs/asagiri-ui-queue-or-pass.rs.
+mod queue_or_pass;
+use queue_or_pass::queue_or_pass;
 
 use crate::client;
 use crate::diag;
@@ -1301,22 +1305,6 @@ fn page_gone() {
     detail::stop_stats();
     k8s::stop_logs();
     *STORAGE_RO_SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
-}
-
-/// Maximum scripts queued while a WebView reloads before `"ready"` arrives.
-const MAX_QUEUED: usize = 64;
-
-/// Queues `js` when the page is mid-reload (`slot` is `Some`), or returns it
-/// for immediate evaluation when the page is live (`slot` is `None`).
-pub(super) fn queue_or_pass(slot: &mut Option<std::collections::VecDeque<String>>, js: String) -> Option<String> {
-    let Some(queued) = slot.as_mut() else {
-        return Some(js);
-    };
-    if queued.len() >= MAX_QUEUED {
-        queued.pop_front();
-    }
-    queued.push_back(js);
-    None
 }
 
 /// Caps automatic WebView renderer reloads after OS process termination so an
@@ -4798,7 +4786,7 @@ mod webview_reload_tests {
     use std::collections::VecDeque;
     use std::time::{Duration, SystemTime};
 
-    use super::{MAX_QUEUED, ReloadGuard, begin_terminated_reload, queue_or_pass};
+    use super::{ReloadGuard, begin_terminated_reload, queue_or_pass};
 
     #[test]
     fn reload_guard_allows_three_reloads_per_window_and_recovers_after_expiry() {
@@ -4862,17 +4850,5 @@ mod webview_reload_tests {
         assert!(queued.is_none());
         assert!(needs_reload.get());
         assert_eq!(queue_or_pass(&mut queued, "asagiri.on(1)".into()).as_deref(), Some("asagiri.on(1)"));
-    }
-
-    #[test]
-    fn queue_or_pass_bounds_buffered_scripts_while_reloading() {
-        let mut queued = Some(VecDeque::new());
-        for i in 0..(MAX_QUEUED + 5) {
-            assert!(queue_or_pass(&mut queued, format!("s{i}")).is_none());
-        }
-        let q = queued.unwrap();
-        assert_eq!(q.len(), MAX_QUEUED);
-        assert_eq!(q.front().map(String::as_str), Some("s5"));
-        assert_eq!(q.back().map(String::as_str), Some("s68"));
     }
 }
