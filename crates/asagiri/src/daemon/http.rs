@@ -15,11 +15,13 @@ mod is_ctl;
 mod is_token;
 mod mux_header;
 mod percent_decode_bytes;
+mod version_prefix_len;
 use escapes_are_valid::escapes_are_valid;
 use is_ctl::is_ctl;
 use is_token::is_token;
 use mux_header::mux_header;
 use percent_decode_bytes::percent_decode_bytes;
+use version_prefix_len::version_prefix_len;
 
 /// API version this daemon speaks. The Docker CLI negotiates down to it.
 pub const API_VERSION: &str = "1.48";
@@ -637,14 +639,10 @@ fn valid_authority(authority: &str) -> bool {
         && port.is_none_or(valid_port)
 }
 
-/// `/v1.47/containers/json` → `/containers/json`.
+/// `/v1.47/containers/json` → `/containers/json`. The cut is 0 or a `/`,
+/// so always on a character boundary.
 fn strip_version(path: &str) -> &str {
-    if let Some(rest) = path.strip_prefix("/v")
-        && let Some(i) = rest.find('/')
-            && i > 0 && rest[..i].bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-                return &rest[i..];
-            }
-    path
+    &path[version_prefix_len(path.as_bytes())..]
 }
 
 /// Orders two versions the way Docker does: number by number between the

@@ -1,0 +1,7 @@
+    while i < b.len() && matches!(b[i], b'0'..=b'9' | b'.')
+        invariant
+            2 <= i <= b@.len(),
+            b@.len() >= 2 && b@[0] == b'/' && b@[1] == b'v',
+            forall|m: int| 2 <= m < i ==> digit_or_dot(#[trigger] b@[m]),
+        decreases b@.len() - i,
+    {
