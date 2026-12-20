@@ -141,6 +141,10 @@ fn private_runtime_directory(mut next: impl FnMut() -> PathBuf) -> io::Result<Pa
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not allocate a fresh agent runtime directory after 64 attempts"))
 }
 
+/// How long an idle accept loop waits for a connection before it looks at
+/// `closing` again. A connection wakes it at once.
+const ACCEPT_WAIT: Duration = Duration::from_millis(100);
+
 fn accept_until_closed(listener: &UnixListener, closing: &AtomicBool) -> io::Result<Option<UnixStream>> {
     loop {
         if closing.load(Ordering::Acquire) {
@@ -149,10 +153,21 @@ fn accept_until_closed(listener: &UnixListener, closing: &AtomicBool) -> io::Res
         match listener.accept() {
             Ok((stream, _)) => return Ok(Some(stream)),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_readable(listener, ACCEPT_WAIT),
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Waits until `listener` has a connection to accept, or `d` has passed.
+/// Waking on the connection itself, instead of sleeping and trying again,
+/// leaves an idle listener all but asleep and a new connection unwaited.
+fn wait_readable(listener: &UnixListener, d: Duration) {
+    let mut pfd = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let ms = libc::c_int::try_from(d.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: one valid pollfd for the listener this call borrows. An error
+    // (EINTR, say) only means accept is tried again sooner.
+    unsafe { libc::poll(&mut pfd, 1, ms) };
 }
 
 /// A connection to one of the agent's ports.
@@ -699,5 +714,21 @@ mod tests {
         closing.store(true, Ordering::Release);
         assert!(received.recv_timeout(Duration::from_secs(1)).unwrap());
         thread.join().unwrap();
+    }
+
+    /// An idle accept loop waits on the listener, not in a 10 ms sleep: a
+    /// connection made while it waits is taken at once, long before the
+    /// wait would have ended.
+    #[test]
+    fn a_waiting_accept_takes_a_connection_at_once() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("wake.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let _client = UnixStream::connect(&path).unwrap();
+        let started = Instant::now();
+        wait_readable(&listener, Duration::from_secs(30));
+        assert!(started.elapsed() < Duration::from_secs(10), "a pending connection ends the wait");
+        assert!(listener.accept().is_ok());
     }
 }
