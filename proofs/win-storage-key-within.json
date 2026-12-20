@@ -50,6 +50,16 @@
       "name": "any-nonempty-parent",
       "before": "(n > 0 && parent[n - 1] == b'/')",
       "after": "(n > 0)"
+    },
+    {
+      "name": "review-ascii-case-insensitive-compare",
+      "before": "child[index] != parent[index]",
+      "after": "child[index] | 0x20 != parent[index] | 0x20"
+    },
+    {
+      "name": "review-skip-first-byte",
+      "before": "child[index] != parent[index]",
+      "after": "index > 0 && child[index] != parent[index]"
     }
   ],
   "retired_tests": []

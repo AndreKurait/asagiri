@@ -50,6 +50,16 @@
       "name": "skip-first-pair",
       "before": "        index += 1;",
       "after": "        index += 2;"
+    },
+    {
+      "name": "review-dotdot-end-backslash-only",
+      "before": "s[index + 2] == b'/'",
+      "after": "false"
+    },
+    {
+      "name": "review-refuse-dot-segment-too",
+      "before": "s[index] == b'.' && s[index + 1] == b'.' && starts && ends",
+      "after": "s[index] == b'.' && (s[index + 1] == b'.' && ends || s[index + 1] == b'\\\\') && starts"
     }
   ],
   "retired_tests": []

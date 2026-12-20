@@ -92,6 +92,16 @@
       "name": "root-only-keeps-separators",
       "before": "        return Vec::new();",
       "after": "        return key;"
+    },
+    {
+      "name": "review-fold-latin1-too",
+      "before": "matches!(b, b'A'..=b'Z')",
+      "after": "matches!(b, b'A'..=b'Z' | 0xc0..=0xde)"
+    },
+    {
+      "name": "review-drive-root-only-without-lead",
+      "before": "key[1] == b':'",
+      "after": "key[1] == b':' && lead == 0"
     }
   ],
   "retired_tests": []
