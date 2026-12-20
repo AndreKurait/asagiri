@@ -34,11 +34,13 @@ mod padding;
 mod pax_record_len;
 mod put_octal;
 mod put_str;
+mod seal_sum;
 mod split_ustar;
 use fits_octal::fits_octal;
 pub use padding::{BLOCK, padding};
 use pax_record_len::pax_record_len;
 use put_str::put_str;
+use seal_sum::seal_sum;
 use split_ustar::split_ustar;
 
 /// What Go's `Writer.Close` writes after the last entry.
@@ -109,10 +111,7 @@ fn ascii(s: &[u8]) -> bool {
 
 /// Magic, version and checksum, as Go's `setFormat` for USTAR and PAX.
 fn seal(b: &mut [u8; BLOCK]) {
-    b[257..263].copy_from_slice(b"ustar\0");
-    b[263..265].copy_from_slice(b"00");
-    b[148..156].fill(b' ');
-    let sum: u32 = b.iter().map(|&x| u32::from(x)).sum();
+    let sum = seal_sum(b);
     put_octal(&mut b[148..155], i128::from(sum));
     b[155] = b' ';
 }
