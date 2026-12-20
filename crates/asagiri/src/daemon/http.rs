@@ -158,7 +158,7 @@ impl Request {
     /// for that close and times out if it never comes.
     pub fn wants_close(&self) -> bool {
         let has_token = |token: &str| self.all_headers().filter(|(key, _)| key.eq_ignore_ascii_case("Connection"))
-            .any(|(_, value)| value.split(',').any(|part| part.trim().eq_ignore_ascii_case(token)));
+            .any(|(_, value)| value.split(',').any(|part| part.trim_matches([' ', '\t']).eq_ignore_ascii_case(token)));
         has_token("close") || (self.http10 && !has_token("keep-alive"))
     }
 
@@ -166,7 +166,7 @@ impl Request {
         self.headers
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case("expect"))
-            .any(|(_, v)| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("100-continue")))
+            .any(|(_, v)| v.split(',').any(|t| t.trim_matches([' ', '\t']).eq_ignore_ascii_case("100-continue")))
     }
 
     /// A request the daemon makes of itself (the managed builder's
@@ -1304,6 +1304,14 @@ mod tests {
         assert!(!with_connection(Some("keep-alive")).wants_close());
         assert!(!with_connection(Some("Upgrade")).wants_close());
         assert!(!with_connection(None).wants_close());
+    }
+
+    /// Only spaces and tabs pad a list element (RFC 9110 §5.6.1 OWS), as in
+    /// Go's net/http: a no-break space before `close` makes another token.
+    #[test]
+    fn only_spaces_and_tabs_pad_a_connection_token() {
+        assert!(with_connection(Some("keep-alive,\t close \t")).wants_close());
+        assert!(!with_connection(Some("keep-alive,\u{a0}close")).wants_close());
     }
 
     /// HTTP/1.0 closes after each response unless it asks to keep the
