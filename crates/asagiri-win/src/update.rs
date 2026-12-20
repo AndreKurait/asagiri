@@ -56,12 +56,14 @@ mod feed_url;
 mod msi_name;
 mod msi_url;
 mod platform_part;
+mod sha256_hex;
 mod wsl;
 
 use feed_url::{FeedUrl, check_feed_url};
 use msi_name::valid_msi_name;
 use msi_url::{MsiUrl, msi_url_name};
 use platform_part::platform_part_matches;
+use sha256_hex::sha256_hex_digits;
 
 /// Where an unsigned build that cannot verify an update sends the user.
 #[cfg(windows)]
@@ -122,8 +124,7 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 fn valid_sha256_hex(s: &str) -> bool {
-    let s = s.trim();
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    sha256_hex_digits(s.trim().as_bytes())
 }
 
 fn valid_msi_filename(name: &str) -> bool {

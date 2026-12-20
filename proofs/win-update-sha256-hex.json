@@ -1,0 +1,25 @@
+{
+  "summary": "An update's SHA-256 digest text (after trimming) is accepted exactly when it is 64 bytes and every byte is an ASCII hex digit of either case.",
+  "source": "crates/asagiri-win/src/update/sha256_hex.rs",
+  "signature": "pub(super) fn sha256_hex_digits(s: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < s.len() {", "file": "proofs/win-update-sha256-hex-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-63", "before": "s.len() != 64", "after": "s.len() < 63"},
+    {"name": "accept-g", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
+    {"name": "refuse-capital-a", "before": "b'A'..=b'F'", "after": "b'B'..=b'F'"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "accept-space", "before": "b'0'..=b'9' |", "after": "b' ' | b'0'..=b'9' |"}
+  ],
+  "retired_tests": []
+}
