@@ -23,7 +23,9 @@
     {"name": "overflow-wraps", "before": "next > u64::MAX as u128", "after": "next > u128::MAX"},
     {"name": "digit-nine-refused", "before": "b'0'..=b'9'", "after": "b'0'..=b'8'"},
     {"name": "digit-dropped", "before": "value as u128 * 10 + (byte - b'0') as u128", "after": "value as u128 * 10"},
-    {"name": "non-digit-ends", "before": "            return None;\n        }\n        let next", "after": "            return Some(value);\n        }\n        let next"}
+    {"name": "non-digit-ends", "before": "            return None;\n        }\n        let next", "after": "            return Some(value);\n        }\n        let next"},
+    {"name": "value-truncated", "before": "value = next as u64;", "after": "value = next as u32 as u64;"},
+    {"name": "starts-at-one", "before": "let mut value = 0u64;", "after": "let mut value = 1u64;"}
   ],
   "retired_tests": []
 }

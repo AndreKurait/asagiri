@@ -3,6 +3,8 @@
 /// `str::parse::<u64>().ok()` on these bytes, written out so the proof sees
 /// it: one optional leading `+`, then at least one ASCII decimal digit and
 /// nothing else; `None` when the value does not fit in a `u64`.
+// The digit test stays a byte range, the form the proof reads.
+#[allow(clippy::manual_is_ascii_check)]
 pub(super) fn decimal_u64(bytes: &[u8]) -> Option<u64> {
     if bytes.is_empty() {
         return None;

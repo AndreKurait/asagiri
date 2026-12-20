@@ -18,7 +18,9 @@
     {"name": "short-names-refused", "before": "        return true;\n    }\n    let mut index", "after": "        return false;\n    }\n    let mut index"},
     {"name": "first-byte-skipped", "before": "let mut index = 0;", "after": "let mut index = 1;"},
     {"name": "mismatch-refused", "before": "            return true;\n        }\n        index += 1;", "after": "            return false;\n        }\n        index += 1;"},
-    {"name": "nothing-refused", "before": "    false\n}", "after": "    true\n}"}
+    {"name": "nothing-refused", "before": "    false\n}", "after": "    true\n}"},
+    {"name": "exact-length-kept", "before": "name.len() < TRUSTED.len()", "after": "name.len() <= TRUSTED.len()"},
+    {"name": "every-other-byte", "before": "        index += 1;", "after": "        index += 2;"}
   ],
   "retired_tests": []
 }

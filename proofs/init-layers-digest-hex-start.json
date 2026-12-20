@@ -22,7 +22,9 @@
     {"name": "skip-first-digit", "before": "let mut index = start;", "after": "let mut index = start + 1;"},
     {"name": "accept-g", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
     {"name": "accept-anything", "before": "_ => return None,", "after": "_ => return Some(start),"},
-    {"name": "hex-after-prefix-offset", "before": "        7\n    } else {", "after": "        6\n    } else {"}
+    {"name": "hex-after-prefix-offset", "before": "        7\n    } else {", "after": "        6\n    } else {"},
+    {"name": "offset-always-zero", "before": "    Some(start)\n}", "after": "    Some(0)\n}"},
+    {"name": "length-ignores-prefix", "before": "bytes.len() - start != 64", "after": "bytes.len() != 64"}
   ],
   "retired_tests": []
 }

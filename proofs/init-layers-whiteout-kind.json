@@ -17,7 +17,9 @@
     {"name": "opaque-prefix-match", "before": "if rest == 8\n", "after": "if rest >= 8\n"},
     {"name": "opaque-last-byte-unchecked", "before": "name[11] == b'q'", "after": "name[11] == name[11]"},
     {"name": "hide-becomes-opaque", "before": "    Whiteout::Hide\n}", "after": "    Whiteout::Opaque\n}"},
-    {"name": "plain-becomes-hide", "before": "        return Whiteout::Plain;", "after": "        return Whiteout::Hide;"}
+    {"name": "plain-becomes-hide", "before": "        return Whiteout::Plain;", "after": "        return Whiteout::Hide;"},
+    {"name": "rest-off-by-one", "before": "let rest = name.len() - 4;", "after": "let rest = name.len() - 3;"},
+    {"name": "escape-reads-opaque", "before": "        return Whiteout::Escapes;", "after": "        return Whiteout::Opaque;"}
   ],
   "retired_tests": []
 }

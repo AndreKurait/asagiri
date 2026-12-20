@@ -12,7 +12,9 @@
     {"name": "signal-self", "before": "old as i64 != own as i64", "after": "true"},
     {"name": "pid-2-spared", "before": "old > 1", "after": "old > 2"},
     {"name": "daemon-ignored", "before": "&& !parent_is_daemon", "after": "&& true"},
-    {"name": "negative-pid", "before": "old > 1", "after": "old != 1"}
+    {"name": "negative-pid", "before": "old > 1", "after": "old != 1"},
+    {"name": "pid-truncated", "before": "old as i64 != own as i64", "after": "old as i16 as i64 != own as i64"},
+    {"name": "or-instead-of-and", "before": "old > 1 && old as i64", "after": "old > 1 || old as i64"}
   ],
   "retired_tests": []
 }
