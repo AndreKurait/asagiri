@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 
 mod identifier_check;
 use identifier_check::{IdentifierCheck, MAX_IDENTIFIER, identifier_check};
+mod valid_asagiri_id;
+pub use valid_asagiri_id::valid_asagiri_id;
 
 /// Namespaces that always exist.
 pub const BUILTIN: [&str; 2] = [super::events::MOBY, "k8s.io"];
@@ -632,11 +634,6 @@ pub fn validate_key(key: &str) -> Result<(), Error> {
         return Err(Error::Invalid(format!("invalid snapshot key {:?}", truncate(key))));
     }
     Ok(())
-}
-
-/// Asagiri's own snapshot id: 64 lower-case hex digits, safe in any path.
-pub fn valid_asagiri_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A lease id: containerd takes any text (its Go client makes ids like
