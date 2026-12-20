@@ -9,7 +9,9 @@
     {"name": "host-net-before-relay", "before": "    if wsl_relay_active {", "after": "    if wsl_relay_active && !host_net {"},
     {"name": "last-gateway-byte-ignored", "before": " || gateway[3] != 0 {", "after": " {"},
     {"name": "zero-gateway-used", "before": "    } else {\n        HostEtcTarget::Keep\n", "after": "    } else {\n        HostEtcTarget::Gateway\n"},
-    {"name": "host-net-uses-gateway", "before": "        HostEtcTarget::Loopback\n", "after": "        HostEtcTarget::Gateway\n"}
+    {"name": "host-net-uses-gateway", "before": "        HostEtcTarget::Loopback\n", "after": "        HostEtcTarget::Gateway\n"},
+    {"name": "first-gateway-byte-ignored", "before": "gateway[0] != 0 || gateway[1]", "after": "gateway[1]"},
+    {"name": "vm-host-net-goes-on", "before": "    if !host_process {", "after": "    if !host_process && !host_net {"}
   ],
   "retired_tests": []
 }

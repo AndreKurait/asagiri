@@ -12,7 +12,9 @@
     {"name": "net-raw-dropped", "before": "    13, // NET_RAW", "after": "    10, // NET_RAW"},
     {"name": "every-other-cap", "before": "        i += 1;", "after": "        i += 2;"},
     {"name": "mask-starts-with-sys-admin", "before": "let mut mask = 0;", "after": "let mut mask = 1 << 21;"},
-    {"name": "shifted-one-up", "before": "mask |= 1 << KEEP_CAPS[i];", "after": "mask |= 2 << KEEP_CAPS[i];"}
+    {"name": "shifted-one-up", "before": "mask |= 1 << KEEP_CAPS[i];", "after": "mask |= 2 << KEEP_CAPS[i];"},
+    {"name": "only-last-cap-kept", "before": "mask |= 1 << KEEP_CAPS[i];", "after": "mask = 1 << KEEP_CAPS[i];"},
+    {"name": "sys-ptrace-instead-of-audit-write", "before": "    29, // AUDIT_WRITE", "after": "    19, // AUDIT_WRITE"}
   ],
   "retired_tests": []
 }

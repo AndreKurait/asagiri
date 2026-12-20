@@ -15,7 +15,9 @@
     {"name": "soft-raised-to-limit", "before": "if soft > rlim_max {", "after": "if soft != rlim_max {"},
     {"name": "step-soft-not-capped", "before": "|| soft == STEP_DEFAULT_NOFILE_SOFT)", "after": ")"},
     {"name": "hard-left-at-default", "before": "rlimits[i] = (res, soft, rlim_max);", "after": "rlimits[i] = (res, soft, hard);"},
-    {"name": "capped-not-reported", "before": "capped = true;", "after": "capped = false;"}
+    {"name": "capped-not-reported", "before": "capped = true;", "after": "capped = false;"},
+    {"name": "first-entry-skipped", "before": "let mut i = 0;", "after": "let mut i = 1;"},
+    {"name": "step-soft-default-changed", "before": "pub(super) const STEP_DEFAULT_NOFILE_SOFT: u64 = 1024;", "after": "pub(super) const STEP_DEFAULT_NOFILE_SOFT: u64 = 4096;"}
   ],
   "retired_tests": []
 }

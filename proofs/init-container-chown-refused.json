@@ -8,7 +8,9 @@
     {"name": "no-errno-let-through", "before": "None => false,", "after": "None => true,"},
     {"name": "erofs-fails-the-start", "before": "|| e == EROFS", "after": "|| e == EROFS + 1"},
     {"name": "einval-swapped-for-ebadf", "before": "pub(super) const EINVAL: i32 = 22;", "after": "pub(super) const EINVAL: i32 = 9;"},
-    {"name": "any-errno-let-through", "before": "e == EPERM ||", "after": "e != EPERM ||"}
+    {"name": "any-errno-let-through", "before": "e == EPERM ||", "after": "e != EPERM ||"},
+    {"name": "every-errno-from-erofs-up-let-through", "before": "|| e == EROFS", "after": "|| e >= EROFS"},
+    {"name": "einval-and-eperm-both-required", "before": "e == EINVAL || e == EPERM", "after": "e == EINVAL && e == EPERM"}
   ],
   "retired_tests": []
 }

@@ -12,7 +12,9 @@
     {"name": "empty-component-counted", "before": "if target[i] != b'/' && last && !dot {", "after": "if last && !dot {"},
     {"name": "dot-ending-a-name-dropped", "before": "let dot = target[i] == b'.' && (i == 0 || target[i - 1] == b'/');", "after": "let dot = target[i] == b'.';"},
     {"name": "every-byte-counted", "before": "let last = i + 1 == target.len() || target[i + 1] == b'/';", "after": "let last = true;"},
-    {"name": "last-component-dropped", "before": "let last = i + 1 == target.len() || target[i + 1] == b'/';", "after": "let last = i + 1 < target.len() && target[i + 1] == b'/';"}
+    {"name": "last-component-dropped", "before": "let last = i + 1 == target.len() || target[i + 1] == b'/';", "after": "let last = i + 1 < target.len() && target[i + 1] == b'/';"},
+    {"name": "dotdot-not-counted", "before": "let dot = target[i] == b'.' && (i == 0 || target[i - 1] == b'/');", "after": "let dot = target[i] == b'.' && (i == 0 || target[i - 1] == b'/' || target[i - 1] == b'.');"},
+    {"name": "counted-at-first-byte", "before": "let last = i + 1 == target.len() || target[i + 1] == b'/';", "after": "let last = i == 0 || target[i - 1] == b'/';"}
   ],
   "retired_tests": []
 }
