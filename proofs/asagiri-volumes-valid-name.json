@@ -56,7 +56,9 @@
       "name": "only-first-byte-checked",
       "before": "    let mut index = 0;",
       "after": "    let mut index = bytes.len();"
-    }
+    },
+    {"name": "later-bytes-unchecked", "before": "            _ => return false,", "after": "            _ => index += 1,"},
+    {"name": "one-byte-refused", "before": "if bytes.is_empty() {", "after": "if bytes.len() < 2 {"}
   ],
   "retired_tests": []
 }

@@ -9,7 +9,9 @@
     {"name": "ignore-disable", "before": "host_confines && !disabled &&", "after": "host_confines &&"},
     {"name": "mode-always-unconfines", "before": "(!unconfined_by_mode || has_process_override)", "after": "!unconfined_by_mode"},
     {"name": "override-ignores-mode", "before": "(!unconfined_by_mode || has_process_override)", "after": "true"},
-    {"name": "and-for-or", "before": "!unconfined_by_mode || has_process_override", "after": "!unconfined_by_mode && has_process_override"}
+    {"name": "and-for-or", "before": "!unconfined_by_mode || has_process_override", "after": "!unconfined_by_mode && has_process_override"},
+    {"name": "host-xor-disable", "before": "host_confines && !disabled", "after": "(host_confines != disabled)"},
+    {"name": "mode-inverted", "before": "(!unconfined_by_mode ||", "after": "(unconfined_by_mode ||"}
   ],
   "retired_tests": []
 }

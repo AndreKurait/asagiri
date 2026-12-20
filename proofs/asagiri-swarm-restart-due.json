@@ -11,7 +11,9 @@
     {"name": "one-attempt-more", "before": "attempts < max_attempts", "after": "attempts <= max_attempts"},
     {"name": "zero-means-never", "before": "max_attempts == 0 || ", "after": ""},
     {"name": "early-by-one", "before": "now >= ended_at", "after": "now > ended_at"},
-    {"name": "unchecked-delay", "before": "ended_at.saturating_add(delay)", "after": "(ended_at + delay)"}
+    {"name": "unchecked-delay", "before": "ended_at.saturating_add(delay)", "after": "(ended_at + delay)"},
+    {"name": "on-failure-only-failed", "before": "last_state != \"complete\"", "after": "last_state == \"failed\""},
+    {"name": "delay-ignored", "before": "now >= ended_at.saturating_add(delay)", "after": "now >= ended_at"}
   ],
   "retired_tests": []
 }

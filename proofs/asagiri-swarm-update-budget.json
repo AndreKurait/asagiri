@@ -12,7 +12,9 @@
     {"name": "early-by-one", "before": "now >= last_new", "after": "now + 1 >= last_new"},
     {"name": "unchecked-sum", "before": "last_new.saturating_add(monitor)", "after": "(last_new + monitor)"},
     {"name": "unchecked-budget", "before": "parallelism.saturating_sub(in_flight)", "after": "parallelism - in_flight"},
-    {"name": "first-batch-waits", "before": " || last_new == 0", "after": ""}
+    {"name": "first-batch-waits", "before": " || last_new == 0", "after": ""},
+    {"name": "budget-ignores-in-flight", "before": "parallelism.saturating_sub(in_flight)", "after": "parallelism"},
+    {"name": "parallelism-one-unlimited", "before": "} else if parallelism == 0 {", "after": "} else if parallelism <= 1 {"}
   ],
   "retired_tests": []
 }

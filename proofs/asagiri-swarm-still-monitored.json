@@ -8,7 +8,9 @@
     {"name": "unchecked-sum", "before": "since.saturating_add(monitor)", "after": "since + monitor"},
     {"name": "wrapping-sum", "before": "since.saturating_add(monitor)", "after": "since.wrapping_add(monitor)"},
     {"name": "end-inclusive", "before": "now < since", "after": "now <= since"},
-    {"name": "not-running-done", "before": "None => true,", "after": "None => false,"}
+    {"name": "not-running-done", "before": "None => true,", "after": "None => false,"},
+    {"name": "window-from-zero", "before": "now < since.saturating_add(monitor)", "after": "now < monitor"},
+    {"name": "waiting-bounded-by-monitor", "before": "None => true,", "after": "None => now < monitor,"}
   ],
   "retired_tests": []
 }

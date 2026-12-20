@@ -60,7 +60,9 @@
       "name": "root-holds-nothing",
       "before": "        return Some(0);",
       "after": "        return None;"
-    }
+    },
+    {"name": "trim-everything", "before": "        cut -= 1;", "after": "        cut = 0;"},
+    {"name": "fold-path-only", "before": "let b = if matches!(b, b'A'..=b'Z') { b + 32 } else { b };", "after": "let b = b;"}
   ],
   "retired_tests": []
 }
