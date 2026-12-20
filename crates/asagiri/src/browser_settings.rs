@@ -8,6 +8,10 @@ use serde_json::{Value, json};
 
 use crate::integrations::{self, Permissions};
 
+// The permission rule, proved in proofs/asagiri-browser-settings-permissions.rs.
+mod browser_permissions;
+use browser_permissions::browser_permissions;
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {
@@ -25,8 +29,9 @@ impl std::fmt::Debug for Config {
 
 impl Config {
     pub fn permissions(&self) -> Permissions {
-        Permissions { enabled: self.enabled && self.password_hash.is_some(),
-            allow_container_changes: self.enabled && self.allow_container_changes && self.password_hash.is_some() }
+        let (enabled, allow_container_changes) =
+            browser_permissions(self.enabled, self.allow_container_changes, self.password_hash.is_some());
+        Permissions { enabled, allow_container_changes }
     }
 
     pub fn status(&self) -> Value {
