@@ -31,9 +31,11 @@ use alloc::vec::Vec;
 
 mod padding;
 mod pax_record_len;
+mod put_str;
 mod split_ustar;
 pub use padding::{BLOCK, padding};
 use pax_record_len::pax_record_len;
+use put_str::put_str;
 use split_ustar::split_ustar;
 
 /// What Go's `Writer.Close` writes after the last entry.
@@ -95,21 +97,6 @@ impl Entry<'_> {
 
 fn fits_octal(width: usize, x: i128) -> bool {
     x >= 0 && x < (1i128 << ((width - 1) * 3))
-}
-
-/// Go's `formatString`: the bytes, NUL-terminated if shorter than the field.
-/// A name too long for its field whose cut ends in `/` loses that slash, so
-/// no reader takes a file for a directory.
-fn put_str(field: &mut [u8], s: &[u8]) {
-    let n = s.len().min(field.len());
-    field[..n].copy_from_slice(&s[..n]);
-    if s.len() < field.len() {
-        field[s.len()] = 0;
-    }
-    if s.len() > field.len() && field[field.len() - 1] == b'/' {
-        let kept = field.len() - 1 - s[..field.len() - 1].iter().rev().take_while(|&&b| b == b'/').count();
-        field[kept] = 0;
-    }
 }
 
 /// Go's `formatOctal`: zero-padded to the field less one byte, then as a
