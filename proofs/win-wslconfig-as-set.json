@@ -1,0 +1,54 @@
+{
+  "summary": "Settings shows a running WSL VM's memory as its .wslconfig setting when MemTotal is at most a sixteenth under it, and otherwise as MemTotal rounded up to a whole GiB, for every MemTotal a KiB count can give.",
+  "source": "crates/asagiri-win/src/wslconfig/memory_as_set.rs",
+  "signature": "pub(super) fn as_set(running_mib: u64, set_mib: u64) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "an-eighth-under",
+      "before": "set_mib / 16",
+      "after": "set_mib / 8"
+    },
+    {
+      "name": "setting-itself-refused",
+      "before": "running_mib <= set_mib &&",
+      "after": "running_mib < set_mib &&"
+    },
+    {
+      "name": "exact-sixteenth-refused",
+      "before": ">= set_mib {",
+      "after": "> set_mib {"
+    },
+    {
+      "name": "rounds-a-whole-gb-up",
+      "before": "(running_mib + 1023)",
+      "after": "(running_mib + 1024)"
+    },
+    {
+      "name": "rounds-down",
+      "before": "(running_mib + 1023)",
+      "after": "(running_mib + 0)"
+    },
+    {
+      "name": "review-shows-running-not-setting",
+      "before": "        set_mib\n    } else",
+      "after": "        running_mib\n    } else"
+    },
+    {
+      "name": "review-rounds-to-decimal-gb",
+      "before": "/ 1024 * 1024",
+      "after": "/ 1000 * 1000"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::wslconfig::tests::a_vm_running_as_set_shows_its_setting",
+      "covered_by": "ensures shows_setting ==> result == set_mib (as_set(64300, 65536) == 65536, as_set(8000, 8192) == 8192) and !shows_setting ==> result % 1024 == 0 && running <= result < running + 1024 (as_set(64300, 32768) == 63 * 1024, as_set(16000, 65536) == 16 * 1024); the same four calls are witnesses in main"
+    }
+  ]
+}

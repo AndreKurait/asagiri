@@ -1,0 +1,90 @@
+{
+  "summary": "An update MSI URL yields its file name, the bytes after its last '/', exactly when it is visible ASCII without a backslash and either https:// with no '?' or '#' and a '/' after a non-empty authority without '@', or file:/// with no '?' or '#' in a debug build; each refusal names its first failed check.",
+  "source": "crates/asagiri-win/src/update/msi_url.rs",
+  "signature": "pub(super) fn msi_url_name(url: &[u8], debug: bool) -> MsiUrl {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/win-update-allowed-msi-url-bytes.txt"
+    },
+    {
+      "anchor": "    while at < len {",
+      "file": "proofs/win-update-allowed-msi-url-query.txt"
+    },
+    {
+      "anchor": "        while slash < len && url[slash] != b'/' {",
+      "file": "proofs/win-update-allowed-msi-url-slash.txt"
+    },
+    {
+      "anchor": "    while start > 0 && url[start - 1] != b'/' {",
+      "file": "proofs/win-update-allowed-msi-url-name.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "backslash-allowed",
+      "before": "b'\\\\' => return MsiUrl::Invalid,",
+      "after": "b'\\\\' => index += 1,"
+    },
+    {
+      "name": "file-in-release-builds",
+      "before": "let file = debug && len >= 8",
+      "after": "let file = len >= 8"
+    },
+    {
+      "name": "http-allowed",
+      "before": "url[3] == b'p' && url[4] == b's'",
+      "after": "url[3] == b'p'"
+    },
+    {
+      "name": "fragment-allowed",
+      "before": " || url[at] == b'#' {",
+      "after": " {"
+    },
+    {
+      "name": "userinfo-allowed",
+      "before": "slash == 8 || userinfo",
+      "after": "slash == 8"
+    },
+    {
+      "name": "empty-authority-allowed",
+      "before": "slash == 8 || userinfo",
+      "after": "userinfo"
+    },
+    {
+      "name": "no-path-allowed",
+      "before": "if slash == len {",
+      "after": "if false {"
+    },
+    {
+      "name": "name-keeps-its-slash",
+      "before": "MsiUrl::Name(start)\n",
+      "after": "MsiUrl::Name(start - 1)\n"
+    },
+    {
+      "name": "query-reported-as-file",
+      "before": "if file { MsiUrl::FileQuery } else { MsiUrl::Query }",
+      "after": "MsiUrl::FileQuery"
+    },
+    {
+      "name": "review-delete-byte-allowed",
+      "before": "0x21..=0x7e",
+      "after": "0x21..=0x7f"
+    },
+    {
+      "name": "review-query-right-after-scheme",
+      "before": "let mut at = 8usize;",
+      "after": "let mut at = 9usize;"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,11 @@
+    proof {
+        name_facts(url@, len as int);
+    }
+    while start > 0 && url[start - 1] != b'/'
+        invariant
+            len == url@.len(),
+            8 <= start <= len,
+            url@[7] == b'/',
+            name_start(url@, start as int) == name_start(url@, len as int),
+        decreases start,
+    {

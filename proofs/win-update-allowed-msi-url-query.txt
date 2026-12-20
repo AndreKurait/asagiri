@@ -1,0 +1,11 @@
+    while at < len
+        invariant
+            len == url@.len(),
+            8 <= at <= len,
+            forall|i: int| 0 <= i < len ==> url_byte(#[trigger] url@[i]),
+            file == (debug && file_scheme(url@)),
+            https == https_scheme(url@),
+            file || https,
+            forall|i: int| 8 <= i < at ==> !query(#[trigger] url@[i]),
+        decreases len - at,
+    {

@@ -1,0 +1,7 @@
+        let byte = url[end];
+        proof {
+            // Before a delimiter the authority goes on past this byte.
+            if !delimiter(url@[end as int]) {
+                end_facts(url@, end as int + 1);
+            }
+        }

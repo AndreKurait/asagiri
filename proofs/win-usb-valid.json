@@ -1,0 +1,68 @@
+{
+  "summary": "A USB bus id reaches usbipd exactly when it is at most 16 bytes of two non-empty runs of ASCII digits joined by a single '-'.",
+  "source": "crates/asagiri-win/src/usb/bus_id.rs",
+  "signature": "pub(super) fn valid_bus_id(bus: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bus.len() {",
+      "file": "proofs/win-usb-valid-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-off-by-one",
+      "before": "bus.len() > 16",
+      "after": "bus.len() > 17"
+    },
+    {
+      "name": "second-dash-accepted",
+      "before": "if dash < bus.len() {",
+      "after": "if false {"
+    },
+    {
+      "name": "accept-space",
+      "before": "b'0'..=b'9' => {}",
+      "after": "b'0'..=b'9' | b' ' => {}"
+    },
+    {
+      "name": "accept-trailing-dash",
+      "before": "dash + 1 < bus.len()",
+      "after": "dash < bus.len()"
+    },
+    {
+      "name": "accept-leading-dash",
+      "before": "dash > 0 && ",
+      "after": ""
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "review-dash-seen-from-start",
+      "before": "let mut dash = bus.len();",
+      "after": "let mut dash = 0usize;"
+    },
+    {
+      "name": "review-sixteen-refused",
+      "before": "bus.len() > 16",
+      "after": "bus.len() >= 16"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::usb::tests::bus_ids_are_checked",
+      "covered_by": "ensures result == (len <= 16 && digits_dash_digits(bus@)) for valid_bus_id, which usb::valid calls on bus.as_bytes(): 1-3 and 12-10 are accepted (witnesses one/two in main); empty, '1-3 & calc' and '--busid' are rejected (witnesses empty/shell/flag)"
+    }
+  ]
+}
