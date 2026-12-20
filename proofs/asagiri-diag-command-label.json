@@ -25,7 +25,9 @@
     {"name": "refuse-dash", "before": "| b'-')", "after": ")"},
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
     {"name": "swap-launch-and-unknown", "before": "None if matches!(part, Part::Ui)", "after": "None if !matches!(part, Part::Ui)"},
-    {"name": "bad-byte-kept", "before": "            return \"invalid-command\";\n        }\n        index += 1;", "after": "            return name;\n        }\n        index += 1;"}
+    {"name": "bad-byte-kept", "before": "            return \"invalid-command\";\n        }\n        index += 1;", "after": "            return name;\n        }\n        index += 1;"},
+    {"name": "skip-first-byte", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "misspell-app-launch", "before": "return \"app-launch\"", "after": "return \"app-launched\""}
   ],
   "retired_tests": [
     {
