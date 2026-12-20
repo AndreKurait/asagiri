@@ -1,0 +1,55 @@
+{
+  "summary": "A GiB count converts to exactly gb * 2^30 bytes when it is at least 1 and the byte count fits i64 (gb <= 2^33 - 1); zero and every larger count, including those whose product wraps u64, are refused.",
+  "source": "crates/asagiri/src/guest/disk/gib_bytes.rs",
+  "signature": "pub(super) fn gib_bytes(gb: u64) -> Option<u64> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    if gb == 0 {",
+      "file": "proofs/asagiri-disk-gib-bytes-unit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-zero",
+      "before": "if gb == 0 {\n        return None;",
+      "after": "if gb == 0 {\n        return Some(0);"
+    },
+    {
+      "name": "allow-u64-sizes",
+      "before": "bytes <= i64::MAX as u64",
+      "after": "bytes <= u64::MAX"
+    },
+    {
+      "name": "off-by-one-limit",
+      "before": "bytes <= i64::MAX as u64",
+      "after": "bytes < i64::MAX as u64 - (1 << 30)"
+    },
+    {
+      "name": "wrapping-product",
+      "before": "match gb.checked_mul(GIB) {",
+      "after": "match Some(gb.wrapping_mul(GIB)) {"
+    },
+    {
+      "name": "mebibytes",
+      "before": "GIB: u64 = 1 << 30",
+      "after": "GIB: u64 = 1 << 20"
+    },
+    {
+      "name": "reject-one-gib",
+      "before": "Some(bytes) if bytes <= i64::MAX as u64 =>",
+      "after": "Some(bytes) if bytes <= i64::MAX as u64 && gb != 1 =>"
+    },
+    {
+      "name": "one-byte-short",
+      "before": "=> Some(bytes),",
+      "after": "=> Some(bytes - 1),"
+    }
+  ],
+  "retired_tests": []
+}
