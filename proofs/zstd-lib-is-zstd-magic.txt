@@ -1,0 +1,5 @@
+    // The first four bytes, little-endian.
+    proof {
+        lemma_magic_bytes(head@[0], head@[1], head@[2], head@[3]);
+        lemma_le32(head@);
+    }

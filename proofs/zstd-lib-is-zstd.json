@@ -1,0 +1,67 @@
+{
+  "summary": "A stream head is zstd exactly when it has at least four bytes and they are 28 b5 2f fd (a data frame) or one of 50..5f followed by 2a 4d 18 (a skippable frame), i.e. its little-endian magic is 0xFD2FB528 or in 0x184D2A50..=0x184D2A5F.",
+  "source": "crates/asagiri-zstd/src/magic.rs",
+  "signature": "pub fn is_zstd(head: &[u8]) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // The first four bytes, little-endian.",
+      "file": "proofs/zstd-lib-is-zstd-magic.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "mask-too-wide",
+      "before": "magic & 0xFFFF_FFF0",
+      "after": "magic & 0xFFFF_FFE0"
+    },
+    {
+      "name": "mask-too-narrow",
+      "before": "magic & 0xFFFF_FFF0",
+      "after": "magic & 0xFFFF_FFF8"
+    },
+    {
+      "name": "data-frame-dropped",
+      "before": "magic == FRAME_MAGIC || ",
+      "after": ""
+    },
+    {
+      "name": "big-endian",
+      "before": "head[0] as u32\n        | (head[1] as u32) << 8\n        | (head[2] as u32) << 16\n        | (head[3] as u32) << 24",
+      "after": "head[3] as u32\n        | (head[2] as u32) << 8\n        | (head[1] as u32) << 16\n        | (head[0] as u32) << 24"
+    },
+    {
+      "name": "byte-order-swapped",
+      "before": "head[0] as u32\n        | (head[1] as u32) << 8",
+      "after": "head[1] as u32\n        | (head[0] as u32) << 8"
+    },
+    {
+      "name": "high-byte-lost",
+      "before": "(head[3] as u32) << 24",
+      "after": "(head[3] as u32) << 23"
+    },
+    {
+      "name": "wrong-frame-magic",
+      "before": "0xFD2F_B528;",
+      "after": "0xFD2F_B529;"
+    },
+    {
+      "name": "short-head-accepted",
+      "before": "        return false;",
+      "after": "        return true;"
+    },
+    {
+      "name": "three-bytes-enough",
+      "before": "head.len() < 4",
+      "after": "head.len() < 3"
+    }
+  ],
+  "retired_tests": []
+}
