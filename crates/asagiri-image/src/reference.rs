@@ -3,8 +3,10 @@
 use std::fmt;
 
 mod valid_path_component;
+mod valid_tag;
 
 use valid_path_component::valid_path_component;
+use valid_tag::valid_tag;
 
 /// Docker Hub's name for itself in references, and the host its API lives on.
 const DOCKER_HUB: &str = "docker.io";
@@ -39,11 +41,6 @@ impl Reference {
         if input.is_empty() || input.chars().any(char::is_whitespace) {
             return Err(bad());
         }
-        let valid_tag = |t: &str| {
-            t.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                && t.len() <= 128
-                && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        };
         let (name, reference) = if let Some((name, digest)) = input.split_once('@') {
             if crate::store::digest_hex(digest).is_err() {
                 return Err(bad());
@@ -52,7 +49,7 @@ impl Reference {
             // in Docker, but it must still be a valid one.
             let name = match name.rfind(':') {
                 Some(i) if !name[i..].contains('/') => {
-                    if !valid_tag(&name[i + 1..]) {
+                    if !valid_tag(name[i + 1..].as_bytes()) {
                         return Err(bad());
                     }
                     &name[..i]
@@ -66,7 +63,7 @@ impl Reference {
                 Some(i) if !input[i..].contains('/') => (&input[..i], &input[i + 1..]),
                 _ => (input, "latest"),
             };
-            if !valid_tag(tag) {
+            if !valid_tag(tag.as_bytes()) {
                 return Err(bad());
             }
             (name, tag.to_owned())
