@@ -42,6 +42,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::store::{Image, Layer, Pin, Store, digest_hex, hex};
 
+// Proved by Verus (proofs/image-diffid-lowercase-sha256-bytes.json).
+mod lowercase_sha256_bytes;
+use lowercase_sha256_bytes::lowercase_sha256_bytes;
+
 /// Maximum worker threads decompressing unique layers of an image at once.
 pub const PARALLEL_DIFF_IDS: usize = 4;
 
@@ -163,9 +167,9 @@ fn blob_stamp(meta: &fs::Metadata) -> Option<(u64, i64, u32)> {
     Some((meta.len(), sec, nsec))
 }
 
+/// `sha256:` and exactly 64 lowercase hex digits (proofs/image-diffid-lowercase-sha256-bytes).
 pub fn is_lowercase_sha256(s: &str) -> bool {
-    s.strip_prefix("sha256:")
-        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    lowercase_sha256_bytes(s.as_bytes())
 }
 
 fn format_line(hex: &str, c: &CachedBlob) -> String {

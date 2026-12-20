@@ -1,0 +1,4 @@
+            proof {
+                assert(tag_colon_at(name@, index as int));
+            }
+            return false;

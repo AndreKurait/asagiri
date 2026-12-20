@@ -1,0 +1,30 @@
+{
+  "summary": "Base64 text decodes exactly when, without its whitespace and = bytes, its length is not 1 mod 4 and every byte is a digit of the standard or URL-safe alphabet; the result is the digits' 6-bit values packed high bit first, floor(len*3/4) bytes.",
+  "source": "crates/asagiri-image/src/b64/decode_bytes.rs",
+  "signature": "pub(super) fn decode_bytes(text: &[u8]) -> Option<Vec<u8>> {",
+  "minimum_verified": 25,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access", "precondition not satisfied"],
+  "annotations": [
+    {"anchor": "    while index < text.len() {", "file": "proofs/image-b64-decode-bytes-kept.txt"},
+    {"anchor": "    while start < kept.len() {", "file": "proofs/image-b64-decode-bytes-chunks.txt"},
+    {"anchor": "        while i < end {", "file": "proofs/image-b64-decode-bytes-group.txt"},
+    {"anchor": "        let mut i = start;", "file": "proofs/image-b64-decode-bytes-zero.txt"},
+    {"anchor": "            n |= (value as u32) << (18 - 6 * (i - start));", "file": "proofs/image-b64-decode-bytes-step.txt"},
+    {"anchor": "            i += 1;\n        }", "file": "proofs/image-b64-decode-bytes-bytes.txt"}
+  ],
+  "mutants": [
+    {"name": "one-digit-group-accepted", "before": "kept.len() % 4 == 1", "after": "kept.len() % 4 == 5"},
+    {"name": "lower-case-off-by-one", "before": "c - b'a' + 26", "after": "c - b'a' + 25"},
+    {"name": "url-safe-62-refused", "before": "b'+' | b'-' => 62", "after": "b'+' => 62"},
+    {"name": "padding-kept", "before": " | b'=')", "after": ")"},
+    {"name": "extra-byte", "before": "if end - start > 2 {", "after": "if end - start > 1 {"},
+    {"name": "first-byte-shifted", "before": "(n >> 16) as u8", "after": "(n >> 17) as u8"},
+    {"name": "second-byte-shifted", "before": "(n >> 8) as u8", "after": "(n >> 9) as u8"},
+    {"name": "tab-kept", "before": " | b'\\t'", "after": ""},
+    {"name": "review-vertical-tab-for-form-feed", "before": "b'\\x0c'", "after": "b'\\x0b'"},
+    {"name": "review-invalid-digit-as-zero", "before": "_ => return None,", "after": "_ => 0,"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_image::b64::tests::reads_url_safe_and_unpadded", "covered_by": "result.is_some() == (kept length % 4 != 1 && all_valid(kept)), v@.len() == kept length * 3 / 4 and v@[j] == decoded_byte(kept, j): \"Zm8\" gives [102, 111], \"-_8=\" gives [0xfb, 0xff], \"Z\" (one digit) and \"Zm9v!\" (five digits) give None; decode passes text.as_bytes() unchanged and stays exercised by round_trips"}
+  ]
+}

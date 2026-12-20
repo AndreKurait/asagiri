@@ -1,0 +1,6 @@
+    while index < text.len()
+        invariant
+            0 <= index <= text@.len(),
+            kept@ == kept_prefix(text@, index as int),
+        decreases text@.len() - index,
+    {

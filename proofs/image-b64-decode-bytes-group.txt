@@ -1,0 +1,14 @@
+        while i < end
+            invariant
+                kept@ == kept_prefix(text@, text@.len() as int),
+                kept@.len() % 4 != 1,
+                start % 4 == 0,
+                start < end <= kept@.len(),
+                end == start + 4 || (end == kept@.len() && kept@.len() - start < 4),
+                start <= i <= end,
+                forall|t: int| 0 <= t < i ==> sextet(#[trigger] kept@[t]) >= 0,
+                out@.len() == start * 3 / 4,
+                forall|j: int| 0 <= j < out@.len() ==> #[trigger] out@[j] as int == decoded_byte(kept@, j),
+                n == pack(sx(kept@, start as int, i as int), sx(kept@, start + 1, i as int), sx(kept@, start + 2, i as int), sx(kept@, start + 3, i as int)),
+            decreases end - i,
+        {

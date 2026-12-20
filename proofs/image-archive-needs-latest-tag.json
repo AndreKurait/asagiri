@@ -1,0 +1,21 @@
+{
+  "summary": "An image name needs :latest in RepoTags exactly when no colon follows its last slash, so a registry port is never taken for a tag.",
+  "source": "crates/asagiri-image/src/archive/needs_latest_tag.rs",
+  "signature": "pub(super) fn needs_latest_tag(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body"],
+  "annotations": [
+    {"anchor": "    while index > 0 {", "file": "proofs/image-archive-needs-latest-tag-loop.txt"},
+    {"anchor": "            return false;", "file": "proofs/image-archive-needs-latest-tag-tag.txt"}
+  ],
+  "mutants": [
+    {"name": "port-is-a-tag", "before": "            return true;\n        }\n        if", "after": "            return index == 0;\n        }\n        if"},
+    {"name": "slash-check-dropped", "before": "name[index] == b'/'", "after": "false"},
+    {"name": "colon-check-dropped", "before": "name[index] == b':'", "after": "false"},
+    {"name": "slash-misread", "before": "name[index] == b'/'", "after": "name[index] == b'.'"},
+    {"name": "empty-is-tagged", "before": "    }\n    true\n}", "after": "    }\n    false\n}"},
+    {"name": "review-first-byte-unread", "before": "        index -= 1;\n", "after": "        index -= 1;\n        if index == 0 {\n            return true;\n        }\n"},
+    {"name": "review-scan-from-middle", "before": "let mut index = name.len();", "after": "let mut index = name.len() - name.len() / 2;"}
+  ],
+  "retired_tests": []
+}

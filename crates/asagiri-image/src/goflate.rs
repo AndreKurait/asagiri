@@ -1019,6 +1019,10 @@ impl<W: Write> std::fmt::Debug for GzipWriter<W> {
 
 impl<W: Write> GzipWriter<W> {
     pub fn new(mut writer: W, level: u32) -> io::Result<GzipWriter<W>> {
+        // Deflater::new asserts the range; refuse it here, before the header.
+        if !(2..=9).contains(&level) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("gzip level {level} is not ported (2 to 9)")));
+        }
         let xfl = if level == 9 { 2 } else { 0 };
         writer.write_all(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, xfl, 0xff])?;
         Ok(GzipWriter { inner: Deflater::new(writer, level), crc: flate2::Crc::new() })
@@ -1076,6 +1080,18 @@ mod tests {
             let tar = gunzip(blob);
             let again = gzip(&tar, 6);
             assert!(again == blob, "{name}: {} bytes, BuildKit wrote {}", again.len(), blob.len());
+        }
+    }
+
+    /// Levels outside 2 to 9 are not ported: refused with an error before
+    /// anything is written, instead of a panic after the header.
+    #[test]
+    fn unported_levels_are_refused_before_the_header() {
+        for level in [0, 1, 10, u32::MAX] {
+            let mut sink: Vec<u8> = Vec::new();
+            let err = GzipWriter::new(&mut sink, level).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "level {level}");
+            assert!(sink.is_empty(), "level {level}: wrote {} bytes", sink.len());
         }
     }
 

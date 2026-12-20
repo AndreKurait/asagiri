@@ -1,0 +1,8 @@
+    while index < s.len()
+        invariant
+            s@.len() == 71,
+            7 <= index <= s@.len(),
+            forall|i: int| 0 <= i < 7 ==> #[trigger] s@[i] == prefix()[i],
+            forall|i: int| 7 <= i < index ==> lower_hex(#[trigger] s@[i]),
+        decreases s@.len() - index,
+    {
