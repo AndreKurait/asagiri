@@ -1,0 +1,7 @@
+    while end < version.len() && version[end] != b'+'
+        invariant
+            pre <= end <= version@.len(),
+            pre == first(version@, b'-', 0) + 1,
+            first(version@, b'+', pre as int) == first(version@, b'+', end as int),
+        decreases version@.len() - end,
+    {
