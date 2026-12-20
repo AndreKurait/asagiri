@@ -998,9 +998,8 @@ impl Window {
     }
 }
 
-fn ack_count(data: &[u8]) -> Option<usize> {
-    Some(u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize)
-}
+mod ack_count;
+use ack_count::ack_count;
 
 fn send(out: &Out, kind: u8, id: u32, data: &[u8]) -> io::Result<()> {
     let mut w = out.lock().unwrap_or_else(|e| e.into_inner());
