@@ -33,6 +33,12 @@ mod validate_token;
 
 use validate_token::validate_token;
 
+// A DNS label: the context name and the namespace.
+#[path = "kubeconfig/valid_context_name.rs"]
+mod valid_context_name;
+
+use valid_context_name::valid_context_name;
+
 /// The lists a context lives in.
 const LISTS: [&str; 3] = ["clusters", "contexts", "users"];
 
@@ -602,14 +608,6 @@ pub fn from_k3s_named(raw: &str, name: &str, port: u16) -> Result<String, String
         out.push_str(&format!("    token: {tok}\n"));
     }
     Ok(out)
-}
-
-fn valid_context_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 63
-        && !s.starts_with('-')
-        && !s.ends_with('-')
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn valid_dns_label(s: &str) -> bool {
