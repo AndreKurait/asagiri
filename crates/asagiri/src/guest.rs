@@ -403,7 +403,9 @@ impl Guest {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         guest.send(Msg::SetTime(now.as_nanos() as u64))?;
         guest.timings.kernel = Duration::from_nanos(guest.hello.init_start_ns);
-        guest.timings.init = Duration::from_nanos(guest.hello.ready_ns - guest.hello.init_start_ns);
+        // Both are the guest's CLOCK_BOOTTIME; a Hello that has them backwards
+        // gives zero rather than an overflow.
+        guest.timings.init = Duration::from_nanos(guest.hello.ready_ns.saturating_sub(guest.hello.init_start_ns));
         Ok(guest)
     }
 
