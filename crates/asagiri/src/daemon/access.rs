@@ -34,9 +34,11 @@ use std::time::{Duration, Instant};
 
 mod cached_admission;
 mod is_group_member;
+mod nss_step;
 mod peer_holds_gid;
 use cached_admission::cached_admission;
 use is_group_member::is_group_member;
+use nss_step::{NssStep, nss_step};
 use peer_holds_gid::peer_holds_gid;
 
 /// How often the people still connected are checked again.
@@ -65,17 +67,17 @@ unsafe fn nss<T>(mut call: impl FnMut(*mut T, *mut c_char, usize, *mut *mut T) -
         // SAFETY: passwd and group are plain data; all-zero is a valid value.
         let mut rec: T = unsafe { std::mem::zeroed() };
         let mut out: *mut T = std::ptr::null_mut();
-        match call(&mut rec, buf.as_mut_ptr(), buf.len(), &mut out) {
-            0 if out.is_null() => return Ok(None),
+        let ret = call(&mut rec, buf.as_mut_ptr(), buf.len(), &mut out);
+        // GNU NSS returns zero with a null record for absence. A provider
+        // can return ENOENT when its own socket or database is missing, so
+        // only other C libraries read ENOENT and ESRCH as no record.
+        match nss_step(ret, out.is_null(), size, cfg!(not(target_env = "gnu"))) {
+            NssStep::Absent => return Ok(None),
             // The record's strings point into `buf`, whose heap storage moves with it.
-            0 => return Ok(Some(Rec { rec, _buf: buf })),
+            NssStep::Found => return Ok(Some(Rec { rec, _buf: buf })),
             // Groups of many thousands of names run to megabytes.
-            libc::ERANGE if size < 1 << 28 => size *= 2,
-            // GNU NSS returns zero with a null record for absence. A provider
-            // can return ENOENT when its own socket or database is missing.
-            #[cfg(not(target_env = "gnu"))]
-            libc::ENOENT | libc::ESRCH => return Ok(None),
-            e => return Err(io::Error::from_raw_os_error(e)),
+            NssStep::Grow(next) => size = next,
+            NssStep::Fail(e) => return Err(io::Error::from_raw_os_error(e)),
         }
     }
 }
@@ -1069,6 +1071,14 @@ mod tests {
     fn acl_leaves_out_the_invalid_uid() {
         assert_eq!(acl(&[u32::MAX, 1000]), acl(&[1000]));
         assert_eq!(acl(&[u32::MAX]), acl(&[]));
+    }
+
+    /// The lookup steps compare against these codes; they must be the C library's.
+    #[test]
+    fn nss_step_codes_are_the_libc_codes() {
+        assert_eq!(nss_step::ERANGE, libc::ERANGE);
+        assert_eq!(nss_step::ENOENT, libc::ENOENT);
+        assert_eq!(nss_step::ESRCH, libc::ESRCH);
     }
 
     #[test]
