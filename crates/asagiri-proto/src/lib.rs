@@ -53,11 +53,8 @@ const MAX_LIST_BYTES: usize = MAX_FRAME - HEADER - 4;
 const MAX_REPLY_LIST_BYTES: usize = MAX_LIST_BYTES - 8;
 pub const OVERSIZED_REPLY: &str = "guest reply exceeds the 1 MiB frame limit";
 
-/// Bytes before the payload on per-pod keeper frames (design.md K14, Piece
-/// 3i-1): length (4) + kind (2) + call_id (8). Call id `0` marks unsolicited
-/// events (`Output`, `Exited`, `InputConsumed`); non-zero ids match replies to
-/// requests even when answered out of order.
-pub const KEEPER_HEADER: usize = 14;
+mod keeper_frame_len;
+pub use keeper_frame_len::{KEEPER_HEADER, keeper_frame_len};
 
 /// Largest frame body a sender may emit so the whole frame stays within
 /// `MAX_FRAME`. An `Error` text built from guest- or container-controlled
@@ -1598,20 +1595,6 @@ fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
 /// large for a keeper frame is the explicit `OVERSIZED_REPLY` error instead.
 pub fn encode_inventory<S: AsRef<str>>(out: &mut Vec<u8>, entries: &[S]) {
     encode_reply_lines(out, kind::INVENTORY, entries);
-}
-
-/// Total wire byte length of a keeper frame (`len | kind | call_id | payload`)
-/// from its 4-byte length prefix.
-pub fn keeper_frame_len(len_prefix: &[u8; 4]) -> Result<usize, DecodeError> {
-    let body = u32::from_le_bytes(*len_prefix) as usize;
-    let total = body.checked_add(4).ok_or(DecodeError::TooLarge(usize::MAX))?;
-    if total < KEEPER_HEADER {
-        return Err(DecodeError::Truncated);
-    }
-    if total > MAX_FRAME {
-        return Err(DecodeError::TooLarge(total));
-    }
-    Ok(total)
 }
 
 /// Wraps an already-encoded plain protocol frame (`len | kind | payload`) into
@@ -3461,9 +3444,6 @@ mod tests {
             Msg::Inventory(list) => assert_eq!(list.iter().collect::<Vec<_>>(), ["h\t1\t2\t/asagiri-pods/h"]),
             other => panic!("expected Inventory, got {other:?}"),
         }
-
-        // Truncated keeper frame (< KEEPER_HEADER) is rejected.
-        assert_eq!(keeper_frame_len(&[2, 0, 0, 0]), Err(DecodeError::Truncated));
 
         // Resume round-trips with call_id.
         encode_keeper_msg(101, Msg::Resume, &mut wire);
