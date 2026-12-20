@@ -9,8 +9,10 @@ use serde_json::{Value, json};
 use crate::integrations::Permissions;
 use crate::local_api::{Client, Control, JSON_LIMIT};
 
+mod container_start;
 mod permission_gate;
 
+use container_start::container_start;
 use permission_gate::{Denied, permission_gate};
 
 const LOG_LIMIT: usize = 32 * 1024;
@@ -176,11 +178,9 @@ fn integer(arguments: &Value, name: &str, default: u64, min: u64, max: u64) -> R
 
 fn container(arguments: &Value) -> Result<&str, String> {
     let value = arguments["container"].as_str().ok_or("container must be an ID or name")?;
-    let name = value.strip_prefix('/').unwrap_or(value);
-    if value.len() > 128 || !name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-    { return Err("invalid container ID or name".into()); }
-    Ok(name)
+    // the start is 0 or 1, after an ASCII `/`, so it is a char boundary
+    let start = container_start(value.as_bytes()).ok_or("invalid container ID or name")?;
+    Ok(&value[start..])
 }
 
 fn logs(body: &[u8], tty: bool, cut: bool) -> Result<(String, bool), String> {
