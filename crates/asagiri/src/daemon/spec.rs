@@ -19,6 +19,10 @@ use serde_json::{json, Map, Value};
 
 use super::engine::{Limits, Owner, Spec};
 
+mod is_privileged;
+
+use is_privileged::is_privileged;
+
 /// Why a spec cannot run on Asagiri.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal(pub String);
@@ -454,11 +458,8 @@ pub fn lower(oci: &Value, owner: Owner, image: &str) -> Result<Lowered, Refusal>
         ds.iter()
             .any(|d| d["allow"].as_bool() == Some(true) && d["type"].as_str().unwrap_or("a") == "a")
     });
-    let privileged = masked_empty
-        && readonly_empty
-        && has_allow_all_dev
-        && keep & cap_bit("SYS_ADMIN")? != 0
-        && (s.is_null() || allow_all);
+    let sys_admin = cap_bit("SYS_ADMIN")?;
+    let privileged = is_privileged(masked_empty, readonly_empty, has_allow_all_dev, keep, sys_admin, s.is_null() || allow_all);
     if masked_empty && !privileged {
         return no("linux.maskedPaths: Asagiri's hardening is a floor; an empty list is accepted only for a privileged container");
     }
