@@ -1,0 +1,7 @@
+            proof {
+                assert(sep_at(url@, colon as int));
+                assert(find_sep(url@, 0) == colon as int);
+            }
+            break;
+        }
+        colon += 1;

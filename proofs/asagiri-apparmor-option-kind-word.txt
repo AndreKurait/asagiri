@@ -1,0 +1,4 @@
+    // `unconfined` is printable too: it is told apart while the bytes are checked.
+    proof {
+        assert(UNCONFINED@ =~= unconfined_word());
+    }

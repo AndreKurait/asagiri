@@ -1,0 +1,97 @@
+{
+  "summary": "The password range of a URL is exactly what Go's url.Redacted replaces: after the first '://', from just past the first ':' to the last '@' of the authority (which ends at the first '/', '?' or '#'), and none when there is no '://', no '@' in the authority or no ':' before it; the range lies inside the authority between a ':' and an '@'.",
+  "source": "crates/asagiri/src/daemon/buildfetch/password_span.rs",
+  "signature": "pub(super) fn password_span(url: &[u8]) -> Option<(usize, usize)> {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    loop {\n        if url.len() - colon < 3 {",
+      "file": "proofs/asagiri-buildfetch-redact-scheme.txt"
+    },
+    {
+      "anchor": "    while end < url.len() {",
+      "file": "proofs/asagiri-buildfetch-redact-end.txt"
+    },
+    {
+      "anchor": "    let mut at = end;",
+      "file": "proofs/asagiri-buildfetch-redact-at-start.txt"
+    },
+    {
+      "anchor": "    loop {\n        if at == authority {",
+      "file": "proofs/asagiri-buildfetch-redact-at.txt"
+    },
+    {
+      "anchor": "    while user_end < at {",
+      "file": "proofs/asagiri-buildfetch-redact-colon.txt"
+    },
+    {
+      "anchor": "            break;\n        }\n        colon += 1;",
+      "file": "proofs/asagiri-buildfetch-redact-scheme-found.txt"
+    },
+    {
+      "anchor": "            break;\n        }\n        end += 1;",
+      "file": "proofs/asagiri-buildfetch-redact-end-found.txt"
+    },
+    {
+      "anchor": "            break;\n        }\n    }\n    // The password",
+      "file": "proofs/asagiri-buildfetch-redact-at-found.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "scheme-colon-only",
+      "before": " && url[colon + 1] == b'/' && url[colon + 2] == b'/'",
+      "after": ""
+    },
+    {
+      "name": "authority-ends-at-query-only",
+      "before": "b'/' | b'?' | b'#'",
+      "after": "b'?' | b'#'"
+    },
+    {
+      "name": "last-at-missed",
+      "before": "        at -= 1;\n        if url[at] == b'@' {",
+      "after": "        at -= 1;\n        if url[at] == b'@' && at > authority {"
+    },
+    {
+      "name": "password-keeps-first-byte",
+      "before": "Some((user_end + 1, at))",
+      "after": "Some((user_end + 2, at))"
+    },
+    {
+      "name": "password-includes-colon",
+      "before": "Some((user_end + 1, at))",
+      "after": "Some((user_end, at))"
+    },
+    {
+      "name": "no-colon-redacts-all",
+      "before": "    None\n}",
+      "after": "    Some((authority, at))\n}"
+    },
+    {
+      "name": "authority-past-separator",
+      "before": "let authority = colon + 3;",
+      "after": "let authority = colon + 2;"
+    },
+    {
+      "name": "review-user-first-byte-skipped",
+      "before": "let mut user_end = authority;",
+      "after": "let mut user_end = authority + 1;"
+    },
+    {
+      "name": "review-fragment-in-authority",
+      "before": "b'/' | b'?' | b'#'",
+      "after": "b'/' | b'?'"
+    }
+  ],
+  "retired_tests": []
+}

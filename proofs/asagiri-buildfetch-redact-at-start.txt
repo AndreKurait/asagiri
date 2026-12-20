@@ -1,0 +1,4 @@
+    let mut at = end;
+    proof {
+        lemma_find_last_at_bounds(url@, authority as int, end as int);
+    }

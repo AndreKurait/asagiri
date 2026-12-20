@@ -1,0 +1,8 @@
+            proof {
+                assert(url@[at as int] == b'@');
+                assert(find_last_at(url@, authority as int, end as int) == at as int);
+            }
+            break;
+        }
+    }
+    // The password

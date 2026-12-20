@@ -1,0 +1,81 @@
+{
+  "summary": "A trimmed AppArmor option value is the default exactly when empty, unconfined exactly when it is `unconfined`, a profile name exactly when it is otherwise 1 to 255 printable ASCII bytes without spaces, and refused in every other case.",
+  "source": "crates/asagiri/src/daemon/apparmor/option_kind.rs",
+  "signature": "pub(super) fn option_kind(value: &[u8]) -> OptionKind {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < value.len() {",
+      "file": "proofs/asagiri-apparmor-option-kind-loop.txt"
+    },
+    {
+      "anchor": "    // `unconfined` is printable too: it is told apart while the bytes are checked.",
+      "file": "proofs/asagiri-apparmor-option-kind-word.txt"
+    },
+    {
+      "anchor": "    if unconfined",
+      "file": "proofs/asagiri-apparmor-option-kind-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-256-bytes",
+      "before": "value.len() > 255",
+      "after": "value.len() > 256"
+    },
+    {
+      "name": "accept-space",
+      "before": "b'!'..=b'~'",
+      "after": "b' '..=b'~'"
+    },
+    {
+      "name": "accept-delete",
+      "before": "b'!'..=b'~'",
+      "after": "b'!'..=0x7f"
+    },
+    {
+      "name": "check-first-byte-only",
+      "before": "        index += 1;\n",
+      "after": "        index += value.len();\n"
+    },
+    {
+      "name": "empty-is-invalid",
+      "before": "        return OptionKind::Default;",
+      "after": "        return OptionKind::Invalid;"
+    },
+    {
+      "name": "unconfined-prefix",
+      "before": "value.len() == UNCONFINED.len()",
+      "after": "value.len() <= UNCONFINED.len()"
+    },
+    {
+      "name": "unconfined-by-length",
+      "before": "unconfined && value[index] == UNCONFINED[index]",
+      "after": "unconfined"
+    },
+    {
+      "name": "unconfined-is-a-name",
+      "before": "{ OptionKind::Unconfined } else",
+      "after": "{ OptionKind::Named } else"
+    },
+    {
+      "name": "review-word-misspelled",
+      "before": "b'n', b'e', b'd'",
+      "after": "b'n', b'e', b'x'"
+    },
+    {
+      "name": "review-first-byte-unchecked",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    }
+  ],
+  "retired_tests": []
+}
