@@ -232,7 +232,9 @@ fn chunk(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     if r.read_line(&mut line)? == 0 {
         return Ok(None);
     }
-    let n = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
+    // from_str_radix takes a leading '+', which a chunk size never has.
+    let size = line.trim().split(';').next().filter(|size| !size.starts_with('+')).unwrap_or("");
+    let n = usize::from_str_radix(size, 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
     if n == 0 {
         return Ok(None);
     }
@@ -375,7 +377,7 @@ pub fn post_lines_with(path: &str, auth: Option<&str>, on_line: impl FnMut(Value
 /// is made, so another thread can stop the request (Cancel on a pull). A
 /// stopped read ends as if the body had.
 #[cfg(windows)]
-pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(Closer), mut on_line: impl FnMut(Value)) -> io::Result<u16> {
+pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(Closer), on_line: impl FnMut(Value)) -> io::Result<u16> {
     line_safe(path)?;
     if let Some(a) = auth {
         line_safe(a)?;
@@ -386,6 +388,12 @@ pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(C
     let mut s = Conn::Pipe(pipe, None);
     let req = format!("POST {path} HTTP/1.1\r\nHost: asagiri\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: 0\r\n\r\n");
     s.write_all(req.as_bytes())?;
+    read_lines(s, on_line)
+}
+
+/// The answer to a request just sent, its body handed to `on_line` one JSON
+/// line at a time as it arrives; returns the status.
+fn read_lines(s: impl Read, mut on_line: impl FnMut(Value)) -> io::Result<u16> {
     let mut r = BufReader::new(s);
     let (status, len, chunked) = head(&mut r)?;
     let mut pending = Vec::new();
@@ -406,8 +414,11 @@ pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(C
             }
         }
     } else if let Some(n) = len {
-        pending.resize(n, 0);
-        r.read_exact(&mut pending)?;
+        // As in answer: the body grows with what arrives, never to an unsent size.
+        r.take(n as u64).read_to_end(&mut pending)?;
+        if pending.len() < n {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short body"));
+        }
     } else if status != 204 {
         r.read_to_end(&mut pending)?;
     }
@@ -805,6 +816,24 @@ mod tests {
         assert_eq!(chunked.body, b"abc");
         let sized = answer(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}extra".to_vec())).unwrap();
         assert_eq!(sized.body, b"{}");
+    }
+
+    #[test]
+    fn streamed_lines_never_allocate_a_length_the_peer_does_not_send() {
+        // read_lines sized its buffer to Content-Length before a byte arrived.
+        let mut seen = Vec::new();
+        let err = read_lines(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n{\"a\":1}\n".to_vec()), |v| seen.push(v)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(seen.is_empty());
+        let status = read_lines(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{\"a\":1}\n".to_vec()), |v| seen.push(v)).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(seen, vec![json!({"a": 1})]);
+    }
+
+    #[test]
+    fn a_signed_chunk_size_is_bad_framing() {
+        let err = answer(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nab\r\n0\r\n\r\n".to_vec())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

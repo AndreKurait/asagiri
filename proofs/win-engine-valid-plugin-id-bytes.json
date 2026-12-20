@@ -1,0 +1,63 @@
+{
+  "summary": "A plugin id is accepted exactly when it is 2 to 32 bytes of small ASCII letters, digits and '-', starting with a letter and not ending with '-', so it never holds '/', '.' or '\\'.",
+  "source": "crates/asagiri-win/src/engine/valid_plugin_id_bytes.rs",
+  "signature": "pub(super) fn valid_plugin_id_bytes(b: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < b.len() {",
+      "file": "proofs/win-engine-valid-plugin-id-bytes-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "thirty-three-bytes",
+      "before": "2..=32",
+      "after": "2..=33"
+    },
+    {
+      "name": "one-byte",
+      "before": "2..=32",
+      "after": "1..=32"
+    },
+    {
+      "name": "digit-first",
+      "before": "!matches!(b[0], b'a'..=b'z')",
+      "after": "!matches!(b[0], b'a'..=b'z' | b'0'..=b'9')"
+    },
+    {
+      "name": "dash-last",
+      "before": "|| b[b.len() - 1] == b'-'",
+      "after": "|| b[b.len() - 1] == b'_'"
+    },
+    {
+      "name": "dot-allowed",
+      "before": "b'0'..=b'9' | b'-')",
+      "after": "b'0'..=b'9' | b'-' | b'.')"
+    },
+    {
+      "name": "last-byte-unchecked",
+      "before": "        if !matches!(b[i],",
+      "after": "        if i + 1 < b.len() && !matches!(b[i],"
+    },
+    {
+      "name": "dash-checked-second-last",
+      "before": "b[b.len() - 1] == b'-'",
+      "after": "b[b.len() - 2] == b'-'"
+    },
+    {
+      "name": "brace-allowed",
+      "before": "b'a'..=b'z' | b'0'..=b'9'",
+      "after": "b'a'..=b'{' | b'0'..=b'9'"
+    }
+  ],
+  "retired_tests": []
+}

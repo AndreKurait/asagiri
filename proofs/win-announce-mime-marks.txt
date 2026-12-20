@@ -1,0 +1,9 @@
+    while i + 3 <= end && bytes[i] == 0xef && bytes[i + 1] == 0xbb && bytes[i + 2] == 0xbf
+        invariant
+            end as int == head_end(bytes@),
+            end <= bytes@.len(),
+            end <= 1024,
+            0 <= i <= end,
+            after_marks(bytes@, end as int, i as int) == after_marks(bytes@, end as int, 0),
+        decreases end - i,
+    {
