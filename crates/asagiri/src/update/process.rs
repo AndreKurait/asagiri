@@ -8,6 +8,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+// Which socket peer may be signalled (Engine::from_socket), proved for every
+// input by proofs/asagiri-process-from-socket.rs.
+mod peer_pid_ok;
+mod serves_engine;
+use peer_pid_ok::peer_pid_ok;
+use serves_engine::serves_engine;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Identity {
     pid: libc::pid_t,
@@ -70,16 +77,17 @@ impl Engine {
         let read = unsafe { libc::getsockopt(connection.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID,
             (&mut pid as *mut libc::pid_t).cast(), &mut length) };
         if read != 0 { return Err(io::Error::last_os_error()); }
-        if length as usize != std::mem::size_of_val(&pid) || pid <= 1 || pid as u32 == std::process::id() {
+        // pid_t is Darwin's i32: the whole answer is 4 bytes.
+        if !peer_pid_ok(length as usize, pid, std::process::id()) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the engine socket has an unexpected process"));
         }
         let Some(info) = information(pid)? else { return Ok(None) };
         let observed = identity(&info);
+        let names: Vec<&[u8]> = names.iter().map(|name| name.as_bytes()).collect();
         // Kernel process names survive an app replacement/unlink, unlike
         // proc_pidpath. UID and creation time bind later checks to this process.
         // SAFETY: geteuid has no preconditions.
-        if observed.pid != pid || observed.uid != unsafe { libc::geteuid() }
-            || observed.started.0 == 0 || !names.iter().any(|name| name.as_bytes() == observed.name) {
+        if !serves_engine(observed.pid, pid, observed.uid, unsafe { libc::geteuid() }, observed.started.0, &observed.name, &names) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the engine socket is not served by this user's Asagiri"));
         }
         if info.pbi_status == ZOMBIE { return Ok(None); }

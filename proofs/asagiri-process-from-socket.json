@@ -1,0 +1,87 @@
+{
+  "summary": "The engine socket's peer is looked at only when the kernel's answer is exactly 4 bytes and its pid is above 1 and not this process, and it is accepted only when the kernel's description is of that pid, runs as the effective user, has a nonzero start time and a kernel name equal to one of the allowed names.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/update/process/peer_pid_ok.rs",
+      "signature": "pub(super) fn peer_pid_ok(length: usize, pid: i32, own: u32) -> bool {",
+      "marker": "peer_pid_ok"
+    },
+    {
+      "source": "crates/asagiri/src/update/process/serves_engine.rs",
+      "signature": "pub(super) fn serves_engine(observed_pid: i32, pid: i32, uid: u32, euid: u32, started: u64, name: &[u8], names: &[&[u8]]) -> bool {",
+      "marker": "serves_engine"
+    }
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < names.len() {",
+      "file": "proofs/asagiri-process-from-socket-loop.txt",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs"
+    },
+    {
+      "anchor": "            return true;",
+      "file": "proofs/asagiri-process-from-socket-found.txt",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "launchd-accepted",
+      "source": "crates/asagiri/src/update/process/peer_pid_ok.rs",
+      "before": "pid > 1",
+      "after": "pid > 0"
+    },
+    {
+      "name": "own-process-accepted",
+      "source": "crates/asagiri/src/update/process/peer_pid_ok.rs",
+      "before": " && pid as u32 != own",
+      "after": ""
+    },
+    {
+      "name": "short-answer-accepted",
+      "source": "crates/asagiri/src/update/process/peer_pid_ok.rs",
+      "before": "length == 4",
+      "after": "length >= 3"
+    },
+    {
+      "name": "another-pid-described",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs",
+      "before": "observed_pid != pid || ",
+      "after": ""
+    },
+    {
+      "name": "another-user-accepted",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs",
+      "before": "uid != euid || ",
+      "after": ""
+    },
+    {
+      "name": "unknown-start-accepted",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs",
+      "before": " || started == 0",
+      "after": ""
+    },
+    {
+      "name": "first-name-skipped",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "any-name-accepted",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs",
+      "before": "    false\n}",
+      "after": "    true\n}"
+    }
+  ],
+  "retired_tests": []
+}

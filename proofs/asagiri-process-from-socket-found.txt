@@ -1,0 +1,5 @@
+            proof {
+                assert((names@[index as int])@ == name@);
+                assert(allowed(name@, names@));
+            }
+            return true;
