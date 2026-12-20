@@ -71,12 +71,13 @@ fn is_word(b: u8) -> bool {
 }
 
 /// A key whose value is secret: `token`, `access_token`, `PASSWORD`,
-/// `client_secret`, `API-KEY`, `PGPASS`, docker's `auth`, `identitytoken`…
+/// `client_secret`, `API-KEY`, `PGPASS`, docker's `auth`, `identitytoken`,
+/// `privateKey`…
 fn sensitive(key: &str) -> bool {
     let k = key.trim_start_matches('-').to_ascii_lowercase().replace(['-', '.'], "_");
     matches!(k.as_str(), "auth" | "authorization" | "pass" | "pgpass")
         || k.ends_with("_pass")
-        || ["token", "password", "passwd", "passphrase", "secret", "apikey", "api_key", "access_key", "private_key", "credential", "crashreporterkey", "cookie", "session"].iter().any(|w| k.contains(w))
+        || ["token", "password", "passwd", "passphrase", "secret", "apikey", "api_key", "accesskey", "access_key", "privatekey", "private_key", "credential", "crashreporterkey", "cookie", "session"].iter().any(|w| k.contains(w))
 }
 
 /// The home folder as logs may write it. A Windows one (`C:\Users\Ada`) is
@@ -106,8 +107,9 @@ fn home_forms(home: &str) -> Vec<(String, bool)> {
     if home.starts_with('/') && home.len() > 1 { vec![(home.to_owned(), false)] } else { Vec::new() }
 }
 
-/// A PEM private key, whole; without its end line, everything after its
-/// start, since the rest of the key may be in there.
+/// A PEM private key (or an OpenPGP `PRIVATE KEY BLOCK`), whole; without
+/// its end line, everything after its start, since the rest of the key may
+/// be in there.
 fn private_keys(s: &str) -> String {
     const BEGIN: &str = "-----BEGIN ";
     const DASHES: &str = "-----";
@@ -116,7 +118,7 @@ fn private_keys(s: &str) -> String {
         let after = &rest[i + BEGIN.len()..];
         let Some(label_len) = after.find(DASHES) else { break };
         let label = &after[..label_len];
-        if !label.ends_with("PRIVATE KEY") {
+        if !(label.ends_with("PRIVATE KEY") || label.ends_with("PRIVATE KEY BLOCK")) {
             out.push_str(&rest[..i + BEGIN.len()]);
             rest = after;
             continue;
@@ -634,6 +636,16 @@ mod tests {
     }
 
     #[test]
+    fn pgp_private_key_blocks() {
+        // Put together here so the file itself holds no delimiter.
+        let label = ["PGP", "PRIVATE", "KEY", "BLOCK"].join(" ");
+        let key = format!("-----BEGIN {label}-----\nlQOYBGXyz0123\n-----END {label}-----");
+        assert_eq!(patterns(&format!("before {key} after")), "before [redacted] after");
+        let public = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBGXyz0123\n-----END PGP PUBLIC KEY BLOCK-----";
+        assert_eq!(patterns(public), public);
+    }
+
+    #[test]
     fn secret_flags() {
         assert_eq!(patterns("--password hunter2 --verbose"), "--password [redacted] --verbose");
         assert_eq!(patterns("login --token 'two words' x"), "login --token '[redacted]' x");
@@ -652,6 +664,12 @@ mod tests {
         for text in ["bypass=1", "compass=north", "passed=3", "MONKEY=1"] {
             assert_eq!(patterns(text), text);
         }
+    }
+
+    #[test]
+    fn camel_case_secret_keys() {
+        assert_eq!(patterns(r#"{"privateKey":"abc123"}"#), r#"{"privateKey":"[redacted]"}"#);
+        assert_eq!(patterns("accessKey=abc123"), "accessKey=[redacted]");
     }
 
     #[test]

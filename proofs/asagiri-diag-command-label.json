@@ -1,0 +1,38 @@
+{
+  "summary": "The command name logged for a failed command is the command itself exactly when its UTF-8 bytes are 1 to 20 ASCII letters, digits and '-', and otherwise one fixed word: invalid-command, or app-launch (window) or unknown when there is none.",
+  "source": "crates/asagiri/src/diag/command_label.rs",
+  "signature": "pub fn command_label(command: Option<&str>, part: Part) -> &str {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-diag-command-label-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "bytes.is_empty() || ", "after": ""},
+    {"name": "length-off-by-one", "before": "bytes.len() > 20", "after": "bytes.len() > 21"},
+    {"name": "refuse-twenty", "before": "bytes.len() > 20", "after": "bytes.len() >= 20"},
+    {"name": "accept-equals", "before": "b'0'..=b'9'", "after": "b'0'..=b'='"},
+    {"name": "accept-newline", "before": "| b'-')", "after": "| b'-' | b'\\n')"},
+    {"name": "refuse-dash", "before": "| b'-')", "after": ")"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "swap-launch-and-unknown", "before": "None if matches!(part, Part::Ui)", "after": "None if !matches!(part, Part::Ui)"},
+    {"name": "bad-byte-kept", "before": "            return \"invalid-command\";\n        }\n        index += 1;", "after": "            return name;\n        }\n        index += 1;"},
+    {"name": "skip-first-byte", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "misspell-app-launch", "before": "return \"app-launch\"", "after": "return \"app-launched\""}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::diag::tests::command_labels_identify_app_launch_without_logging_arguments",
+      "covered_by": "ensures command is None && part == Part::Ui ==> app-launch and command is None && part != Part::Ui ==> unknown (None/Ui, None/Cli); command is Some && valid_label(encode_utf8(c@)) ==> result@ == c@ (ui, container); command is Some && !valid_label(..) ==> invalid-command (empty, '=' at byte 8, newline, the non-ASCII bytes of é, 31 bytes)"
+    }
+  ]
+}

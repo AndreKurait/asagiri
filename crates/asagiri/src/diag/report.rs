@@ -450,13 +450,20 @@ fn crash_files(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The last second a crash file's name may carry, 9999-12-31T23:59:59Z:
+/// a later one would overflow `UNIX_EPOCH + Duration::from_secs(secs)`.
+const LAST_CRASH_SECS: u64 = 253_402_300_799;
+
 /// `1792800000-daemon.txt` (or `-1.txt`, `.sent.txt`, `.txt.sending`):
 /// its time and part.
 fn crash_name(name: &str) -> Option<(u64, Part)> {
     let stem = name.strip_suffix(".sending").unwrap_or(name).strip_suffix(".txt")?;
     let stem = stem.strip_suffix(".sent").unwrap_or(stem);
     let mut bits = stem.split('-');
-    let secs = bits.next()?.parse().ok()?;
+    let secs: u64 = bits.next()?.parse().ok()?;
+    if secs > LAST_CRASH_SECS {
+        return None;
+    }
     let part = Part::parse(bits.next()?)?;
     Some((secs, part))
 }
@@ -868,8 +875,14 @@ fn replace_whole(s: &str, name: &str, with: &str) -> String {
             out.push_str(&s[last..i]);
             out.push_str(with);
             last = end;
+            from = end;
+        } else {
+            // A later, overlapping occurrence may stand alone.
+            match s[i..].chars().next() {
+                Some(c) => from = i + c.len_utf8(),
+                None => break,
+            }
         }
-        from = end;
     }
     out.push_str(&s[last..]);
     out
@@ -1034,6 +1047,11 @@ mod tests {
     }
 
     #[test]
+    fn a_name_overlapping_a_joined_occurrence_is_still_taken_out() {
+        assert_eq!(replace_whole("xfoo.foo.foo", "foo.foo", "[name]"), "xfoo.[name]");
+    }
+
+    #[test]
     fn renders_lines_for_people() {
         let v: Value = serde_json::from_str(&super::super::json_line("2026-10-28T09:41:07.123Z", Level::Warn, Part::Daemon, "container exited", &[("id", "3f2a".into()), ("error", "no such file".into())])).unwrap();
         assert_eq!(render(&v, true, false), r#"2026-10-28T09:41:07.123Z WARN  daemon container exited error="no such file" id=3f2a"#);
@@ -1048,6 +1066,13 @@ mod tests {
         assert_eq!(crash_name("1792800000-cli.txt.sending"), Some((1_792_800_000, Part::Cli)));
         assert_eq!(crash_name(".window-opened"), None);
         assert_eq!(crash_name("notes.txt"), None);
+    }
+
+    #[test]
+    fn a_crash_time_past_the_year_9999_is_not_a_crash_file() {
+        assert_eq!(crash_name("253402300799-ui.txt"), Some((253_402_300_799, Part::Ui)));
+        assert_eq!(crash_name("253402300800-ui.txt"), None);
+        assert_eq!(crash_name("18446744073709551615-ui.txt"), None);
     }
 
     #[test]

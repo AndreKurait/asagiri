@@ -37,6 +37,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod command_label;
 pub mod console;
 #[cfg(target_os = "macos")]
 mod daemon_output;
@@ -47,26 +48,8 @@ pub mod report;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod firewall;
 
+pub use command_label::{Part, command_label};
 pub use report::run;
-
-/// Which process is writing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Part {
-    Ui,
-    Daemon,
-    Cli,
-}
-
-/// A useful action name without retaining arbitrary command-line arguments.
-pub fn command_label(command: Option<&str>, part: Part) -> &str {
-    match command {
-        None if part == Part::Ui => "app-launch",
-        None => "unknown",
-        Some(command) if !command.is_empty() && command.len() <= 20
-            && command.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => command,
-        _ => "invalid-command",
-    }
-}
 
 impl Part {
     pub const ALL: [Part; 3] = [Part::Daemon, Part::Ui, Part::Cli];
@@ -588,17 +571,6 @@ pub fn save_crash(dir: &Path, t: SystemTime, part: Part, text: &str) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn command_labels_identify_app_launch_without_logging_arguments() {
-        assert_eq!(command_label(None, Part::Ui), "app-launch");
-        assert_eq!(command_label(None, Part::Cli), "unknown");
-        assert_eq!(command_label(Some("ui"), Part::Ui), "ui");
-        assert_eq!(command_label(Some("container"), Part::Cli), "container");
-        for value in ["", "password=secret", "run\nforged", "é", "a-command-name-that-is-too-long"] {
-            assert_eq!(command_label(Some(value), Part::Cli), "invalid-command");
-        }
-    }
 
     #[test]
     fn closed_output_is_not_a_crash() {
