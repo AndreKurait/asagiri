@@ -6,6 +6,8 @@ verus! {
 
 fn split_payload(op: u16, payload: &mut Vec<u8>, max_payload: usize) -> (result: Option<Vec<u8>>)
     ensures
+        // The data operation is virtio-vsock op 5.
+        OP_RW == 5,
         // Only an OP_RW payload longer than the cap is split.
         result is Some <==> (op == OP_RW && old(payload)@.len() > max_payload),
         // A split keeps exactly the first max_payload bytes in the packet.
@@ -30,7 +32,7 @@ fn main() {
     big.push(1);
     big.push(2);
     big.push(3);
-    let tail = split_payload(OP_RW, &mut big, 2);
+    let tail = split_payload(5, &mut big, 2);
     assert(big@ == seq![1u8, 2]);
     match tail {
         Some(rest) => assert(rest@ == seq![3u8]),

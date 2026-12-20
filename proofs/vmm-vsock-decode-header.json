@@ -12,7 +12,9 @@
     {"name": "op-from-type-field", "before": "op: raw[30] as u16 + raw[31] as u16 * 0x100", "after": "op: raw[28] as u16 + raw[29] as u16 * 0x100"},
     {"name": "credit-from-buf-alloc", "before": "fwd_cnt: raw[40] as u32", "after": "fwd_cnt: raw[36] as u32"},
     {"name": "cid-top-byte-dropped", "before": "+ raw[7] as u64 * 0x100_0000_0000_0000,", "after": ","},
-    {"name": "header-length", "before": "HDR_LEN: usize = 44", "after": "HDR_LEN: usize = 40"}
+    {"name": "header-length", "before": "HDR_LEN: usize = 44", "after": "HDR_LEN: usize = 40"},
+    {"name": "src-port-low-bytes-swapped", "before": "src_port: raw[16] as u32 + raw[17] as u32 * 0x100", "after": "src_port: raw[17] as u32 + raw[16] as u32 * 0x100"},
+    {"name": "payload-check-ignores-header", "before": "if raw.len() - HDR_LEN < len {", "after": "if raw.len() < len {"}
   ],
   "retired_tests": []
 }

@@ -10,7 +10,9 @@
     {"name": "refused-port-relayed", "before": "if loopback_on && !port_refused(dst_port)", "after": "if loopback_on"},
     {"name": "gateway-dialled-as-is", "before": "Some([127, 0, 0, 1])", "after": "Some(dst_ip)"},
     {"name": "refusal-ignored", "before": "if refused(dst_ip) { None }", "after": "if false { None }"},
-    {"name": "gateway-check-skipped", "before": "if dst_ip == gateway {", "after": "if false {"}
+    {"name": "gateway-check-skipped", "before": "if dst_ip == gateway {", "after": "if false {"},
+    {"name": "port-check-on-every-address", "before": "if refused(dst_ip) { None }", "after": "if refused(dst_ip) || port_refused(dst_port) { None }"},
+    {"name": "gateway-port-zero-relayed", "before": "if dst_port == 0 {", "after": "if dst_port == 0 && dst_ip != gateway {"}
   ],
   "retired_tests": []
 }
