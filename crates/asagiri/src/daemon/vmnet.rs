@@ -33,7 +33,8 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     let mut mac = [0u8; 6];
     let mut parts = s.trim().split(':');
     for b in &mut mac {
-        let p = parts.next().filter(|p| !p.is_empty() && p.len() <= 2)?;
+        // Only hex digits: from_str_radix would also take a sign ("+1").
+        let p = parts.next().filter(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))?;
         *b = u8::from_str_radix(p, 16).ok()?;
     }
     parts.next().is_none().then_some(mac)
@@ -398,6 +399,13 @@ mod tests {
                        udp4 0 0 *.67 *.* 786896 9216 kavd:412 0x0000\n\
                        udp4 0 0 192.168.64.1.67 *.* 786896 9216 bootpd:510 0x0000\n";
         assert_eq!(format_udp67_summary(&parse_udp67_listeners(netstat)).as_deref(), Some("kavd (pid 412), bootpd (pid 510)"));
+    }
+
+    #[test]
+    fn a_mac_group_is_hex_digits_only() {
+        assert_eq!(parse_mac("f6:49:47:3e:68:51"), Some([0xf6, 0x49, 0x47, 0x3e, 0x68, 0x51]));
+        assert_eq!(parse_mac("+1:+2:+3:+4:+5:+6"), None);
+        assert_eq!(parse_mac("f6:49:47:3e:68:+5"), None);
     }
 
     #[test]
