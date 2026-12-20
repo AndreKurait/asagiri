@@ -10,10 +10,12 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+mod header_lengths;
+
+use header_lengths::{HeaderFault, header_lengths};
+
 pub const SYSTEM_BUS_PATH: &str = "/run/dbus/system_bus_socket";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_FIELDS_LEN: usize = 64 * 1024;
-const MAX_BODY_LEN: usize = 4 * 1024 * 1024;
 const MAX_PENDING_JOBS: usize = 256;
 
 const MSG_METHOD_CALL: u8 = 1;
@@ -262,21 +264,14 @@ struct Message {
 fn read_message(stream: &mut UnixStream) -> Result<Message, Error> {
     let mut fixed = [0u8; 16];
     stream.read_exact(&mut fixed)?;
-    let le = match fixed[0] {
-        b'l' => true,
-        b'B' => false,
-        b => return Err(Error::Protocol(format!("unknown D-Bus endian byte {b:#x}"))),
-    };
-    if fixed[3] != 1 {
-        return Err(Error::Protocol(format!("unsupported D-Bus version {}", fixed[3])));
-    }
-    let body_len = read_u32_raw(&fixed[4..8], le) as usize;
-    let fields_len = read_u32_raw(&fixed[12..16], le) as usize;
-    if fields_len > MAX_FIELDS_LEN || body_len > MAX_BODY_LEN {
-        return Err(Error::Protocol(format!("D-Bus message too large ({fields_len}/{body_len})")));
-    }
-    let pad = (8 - (fields_len % 8)) % 8;
-    let mut rest = vec![0u8; fields_len + pad + body_len];
+    let (le, fields_len, body_start, rest_len) = header_lengths(&fixed).map_err(|fault| match fault {
+        HeaderFault::Endian(b) => Error::Protocol(format!("unknown D-Bus endian byte {b:#x}")),
+        HeaderFault::Version(version) => Error::Protocol(format!("unsupported D-Bus version {version}")),
+        HeaderFault::TooLarge(fields_len, body_len) => {
+            Error::Protocol(format!("D-Bus message too large ({fields_len}/{body_len})"))
+        }
+    })?;
+    let mut rest = vec![0u8; rest_len];
     stream.read_exact(&mut rest)?;
 
     let (mut reply_serial, mut error_name, mut interface, mut member, mut signature) =
@@ -295,7 +290,7 @@ fn read_message(stream: &mut UnixStream) -> Result<Message, Error> {
             (_, other) => r.skip_basic(other)?,
         }
     }
-    let body = rest.split_off(fields_len + pad);
+    let body = rest.split_off(body_start);
     Ok(Message { le, msg_type: fixed[1], reply_serial, error_name, interface, member, signature, body })
 }
 

@@ -1,0 +1,5 @@
+    let body_len = body_word as usize;
+    proof {
+        lemma_words(fixed[4], fixed[5], fixed[6], fixed[7]);
+        lemma_words(fixed[12], fixed[13], fixed[14], fixed[15]);
+    }
