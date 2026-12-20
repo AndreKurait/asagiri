@@ -16,6 +16,13 @@ use serde_json::{Map, Value, json};
 
 use super::manifest::{Manifest, Run, url_host};
 
+// Each child module below holds one function that Verus proves
+// (proofs/asagiri-runtime-*.json).
+mod is_blocked_v4;
+use is_blocked_v4::is_blocked_v4;
+mod is_blocked_v6;
+use is_blocked_v6::is_blocked_v6;
+
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_MAX_BYTES: usize = 10 << 20;
@@ -837,65 +844,11 @@ impl ureq::unversioned::resolver::Resolver for PinnedResolver {
 pub(crate) fn is_blocked_ip(ip: std::net::IpAddr, allow_private: bool) -> bool {
     use std::net::IpAddr;
     match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            let always_blocked = v4.is_loopback()
-                || v4.is_unspecified()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || o[0] == 0
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-                || (o[0] == 192 && o[1] == 88 && o[2] == 99)
-                || (o[0] == 198 && (18..=19).contains(&o[1]))
-                || o[0] >= 240;
-            if always_blocked {
-                return true;
-            }
-            if !allow_private {
-                let is_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
-                if v4.is_private() || is_cgnat {
-                    return true;
-                }
-            }
-            false
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ip(IpAddr::V4(mapped), allow_private);
-            }
-            let seg = v6.segments();
-            // IPv4-compatible (::a.b.c.d) & IPv4-translated (::ffff:0:0:0/96)
-            let is_v4_compat = seg[0..6] == [0, 0, 0, 0, 0, 0] && (seg[6] != 0 || seg[7] > 1);
-            let is_v4_trans = seg[0..5] == [0, 0, 0, 0, 0xffff] && seg[5] == 0;
-            // NAT64 well-known (64:ff9b::/96) & local (64:ff9b:1::/48)
-            let is_nat64 = seg[0] == 0x0064 && seg[1] == 0xff9b;
-            // 6to4 (2002::/16), Teredo (2001::/32), discard (100::/64), deprecated site-local (fec0::/10)
-            let is_6to4 = seg[0] == 0x2002;
-            let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
-            let is_discard = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
-            let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
-            let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
-            let is_ula = (seg[0] & 0xfe00) == 0xfc00;
-            if v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_link_local
-                || is_site_local
-                || is_nat64
-                || is_6to4
-                || is_teredo
-                || is_discard
-                || is_v4_compat
-                || is_v4_trans
-            {
-                return true;
-            }
-            if !allow_private && is_ula {
-                return true;
-            }
-            false
-        }
+        IpAddr::V4(v4) => is_blocked_v4(v4.octets(), allow_private),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(mapped) => is_blocked_v4(mapped.octets(), allow_private),
+            None => is_blocked_v6(v6.segments(), allow_private),
+        },
     }
 }
 
