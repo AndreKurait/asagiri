@@ -68,6 +68,16 @@
       "name": "kept-byte-dropped",
       "before": "            out.push(b);\n",
       "after": "            let _ = b;\n"
+    },
+    {
+      "name": "double-percent",
+      "before": "out.push(b'%');",
+      "after": "out.push(b'%');\n            out.push(b'%');"
+    },
+    {
+      "name": "high-letter-off-by-one",
+      "before": "b'A' + high - 10",
+      "after": "b'A' + high - 9"
     }
   ],
   "retired_tests": []

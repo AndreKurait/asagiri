@@ -77,6 +77,16 @@
       "name": "any-tag-after-xml",
       "before": "if bytes[j] == b'<' && bytes[j + 1] == b's'",
       "after": "if bytes[j] == b'<' && bytes[j + 1] != b'?'"
+    },
+    {
+      "name": "nel-lead-byte",
+      "before": "bytes[i] == 0xc2",
+      "after": "bytes[i] == 0xc3"
+    },
+    {
+      "name": "png-of-nine-bytes",
+      "before": "bytes.len() >= 8",
+      "after": "bytes.len() >= 9"
     }
   ],
   "retired_tests": [

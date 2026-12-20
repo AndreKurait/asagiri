@@ -63,6 +63,16 @@
       "name": "short-host-accepted",
       "before": "    if host.len() < SCHEME.len() {\n        return false;",
       "after": "    if host.len() < SCHEME.len() {\n        return host.len() == 7;"
+    },
+    {
+      "name": "pipe-first-byte-skipped",
+      "before": "let mut j = 0usize;",
+      "after": "let mut j = 1usize;"
+    },
+    {
+      "name": "host-backslash-kept-in-name",
+      "before": "let x = if x == b'\\\\' { b'/' }",
+      "after": "let x = if x == b'\\\\' { b'\\\\' }"
     }
   ],
   "retired_tests": []
