@@ -1,0 +1,6 @@
+    while i < buf.len() && buf[i] != b'\n'
+        invariant
+            0 <= i <= buf@.len(),
+            forall|j: int| 0 <= j < i ==> buf@[j] != 10u8,
+        decreases buf@.len() - i,
+    {

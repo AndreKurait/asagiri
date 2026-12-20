@@ -27,10 +27,12 @@ use crate::daemon::containerd::{tasks, Ctx};
 mod flags_problem;
 mod pending_error_fits;
 mod resize_dims;
+mod take_line;
 
 use flags_problem::{flags_problem, FlagProblem};
 use pending_error_fits::{pending_error_fits, MAX_PENDING_ERRORS};
 use resize_dims::resize_dims;
+use take_line::take_line;
 
 const MAX_TOKENS: usize = 1000;
 const TOKEN_TTL: Duration = Duration::from_secs(60);
@@ -255,13 +257,9 @@ fn head_line(r: &mut io::BufReader<TcpStream>, line: &mut Vec<u8>, deadline: Ins
         if buf.is_empty() {
             return Ok(line.len());
         }
-        let (n, done) = match buf.iter().position(|&b| b == b'\n') {
-            Some(i) => (i + 1, true),
-            None => (buf.len(), false),
-        };
-        if line.len() + n > room {
+        let Some((n, done)) = take_line(buf, line.len(), room) else {
             return Err(bad());
-        }
+        };
         line.extend_from_slice(&buf[..n]);
         r.consume(n);
         if done {
