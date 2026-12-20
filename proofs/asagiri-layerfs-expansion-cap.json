@@ -19,7 +19,9 @@
     {"name": "wrapping-multiply", "before": "compressed.saturating_mul(256)", "after": "compressed.wrapping_mul(256)"},
     {"name": "floor-half-gib", "before": "        1 << 30\n", "after": "        1 << 29\n"},
     {"name": "ceiling-128-gib", "before": "        64 << 30\n", "after": "        128 << 30\n"},
-    {"name": "ceiling-check-dropped", "before": "expanded > 64 << 30", "after": "false"}
+    {"name": "ceiling-check-dropped", "before": "expanded > 64 << 30", "after": "false"},
+    {"name": "review-adds-instead-of-multiplies", "before": "compressed.saturating_mul(256)", "after": "compressed.saturating_add(256)"},
+    {"name": "review-middle-one-less", "before": "        expanded\n", "after": "        expanded - 1\n"}
   ],
   "retired_tests": []
 }

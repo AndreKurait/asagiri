@@ -25,7 +25,9 @@
     {"name": "next-line-skipped", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs", "before": "        line = end + 1;\n", "after": "        line = end + 2;\n"},
     {"name": "relative-path-accepted", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "if path.is_empty() || path[0] != b'/' {", "after": "if path.is_empty() {"},
     {"name": "two-bytes-per-slash", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "        len -= 1;\n", "after": "        len -= if len > 2 { 2 } else { 1 };\n"},
-    {"name": "trailing-slashes-kept", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "    Some(len)\n", "after": "    Some(path.len())\n"}
+    {"name": "trailing-slashes-kept", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "    Some(len)\n", "after": "    Some(path.len())\n"},
+    {"name": "review-bare-prefix-line-skipped", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs", "before": "end - line >= 3", "after": "end - line > 3"},
+    {"name": "review-root-refused", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "if path.is_empty() || path[0] != b'/' {", "after": "if path.len() < 2 || path[0] != b'/' {"}
   ],
   "retired_tests": []
 }

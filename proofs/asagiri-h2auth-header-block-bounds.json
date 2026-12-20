@@ -23,7 +23,9 @@
     {"name": "one-pad-byte-too-many", "before": "pad_len > hdr_end - hdr_start", "after": "pad_len > hdr_end - hdr_start + 1"},
     {"name": "padding-kept-in-block", "before": "        hdr_end -= pad_len;\n", "after": "        hdr_end -= 0;\n"},
     {"name": "priority-four-bytes", "before": "        hdr_start += 5;\n", "after": "        hdr_start += 4;\n"},
-    {"name": "priority-flag-swapped", "before": "pub(super) const FLAG_PRIORITY: u8 = 0x20;", "after": "pub(super) const FLAG_PRIORITY: u8 = 0x10;"}
+    {"name": "priority-flag-swapped", "before": "pub(super) const FLAG_PRIORITY: u8 = 0x20;", "after": "pub(super) const FLAG_PRIORITY: u8 = 0x10;"},
+    {"name": "review-priority-needs-four", "before": "hdr_end - hdr_start < 5", "after": "hdr_end - hdr_start < 4"},
+    {"name": "review-padded-is-end-headers", "before": "pub(super) const FLAG_PADDED: u8 = 0x08;", "after": "pub(super) const FLAG_PADDED: u8 = 0x04;"}
   ],
   "retired_tests": []
 }

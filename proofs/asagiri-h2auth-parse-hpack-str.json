@@ -31,7 +31,9 @@
     {"name": "string-length-prefix-6", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "decode_int(buf, 7)?", "after": "decode_int(buf, 6)?"},
     {"name": "string-may-overrun", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "if end > buf.len() {", "after": "if end > buf.len() + 1 {"},
     {"name": "huffman-flag-bit-6", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "(first & 0x80) != 0", "after": "(first & 0x40) != 0"},
-    {"name": "string-includes-length", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "&buf[header_len..end]", "after": "&buf[header_len - 1..end]"}
+    {"name": "string-includes-length", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "&buf[header_len..end]", "after": "&buf[header_len - 1..end]"},
+    {"name": "review-missing-byte-terminates", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "before": "let b = *buf.get(idx)?;", "after": "let b = if idx < buf.len() { buf[idx] } else { 0 };"},
+    {"name": "review-consumed-excludes-length", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "Some((h, &buf[header_len..end], end))", "after": "Some((h, &buf[header_len..end], len))"}
   ],
   "retired_tests": []
 }
