@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 
 use crate::client;
 
+mod tar_number;
+
+use tar_number::tar_number;
+
 /// `link|type|size|mtime|name` for each entry of the folder `$1`, the name
 /// last as it may hold `|`; a link's type, size and time are its target's.
 const LIST: &str = r#"cd -- "$1" || exit 2
@@ -275,15 +279,6 @@ fn padding(size: u64) -> usize {
     ((512 - size % 512) % 512) as usize
 }
 
-/// A header's number: octal, or base-256 (the top bit set) past 8 GiB.
-fn tar_number(f: &[u8]) -> Option<u64> {
-    if f.first().is_some_and(|b| b & 0x80 != 0) {
-        return f[1..].iter().try_fold(u64::from(f[0] & 0x7f), |n, &b| n.checked_mul(256)?.checked_add(u64::from(b)));
-    }
-    let s = std::str::from_utf8(f).ok()?.trim_matches(|c: char| c == '\0' || c == ' ');
-    if s.is_empty() { Some(0) } else { u64::from_str_radix(s, 8).ok() }
-}
-
 /// A NUL-ended header field or record as text.
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or_default()).into_owned()
@@ -373,19 +368,6 @@ mod tests {
         assert_eq!(entry(&mut &a[..]).unwrap(), Entry::Link(target));
         // A record that claims to be huge is refused, not allocated.
         assert!(entry(&mut &header("x", b'x', 0o77777777777, "")[..]).is_err());
-    }
-
-    #[test]
-    fn header_numbers_are_octal_or_base_256() {
-        assert_eq!(tar_number(b"00000000003\0"), Some(3));
-        assert_eq!(tar_number(b"     17 \0\0\0\0"), Some(15));
-        assert_eq!(tar_number(b"\0\0\0\0\0\0\0\0\0\0\0\0"), Some(0));
-        // 16 GiB, past what 11 octal digits hold.
-        let mut big = [0u8; 12];
-        big[0] = 0x80;
-        big[7] = 0x04;
-        assert_eq!(tar_number(&big), Some(16 << 30));
-        assert_eq!(tar_number(b"0000000009\0\0"), None, "not octal");
     }
 
     #[test]

@@ -1,0 +1,10 @@
+)
+        invariant
+            0 <= start <= end <= f@.len(),
+            !high(f@),
+            forall|k: int| 0 <= k < start ==> pad(#[trigger] f@[k]),
+            forall|k: int| end <= k < f@.len() ==> pad(#[trigger] f@[k]),
+            start == f@.len() || !pad(f@[start as int]),
+        decreases end - start,
+    {
+        end -= 1;

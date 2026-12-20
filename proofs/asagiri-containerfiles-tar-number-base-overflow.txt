@@ -1,0 +1,7 @@
+            // A base-256 value past u64 is no number.
+            proof {
+                if (n as int) * 256 + f@[i as int] as int > u64::MAX {
+                    assert(base256(f@, i as int + 1) is None);
+                    base256_rejected_stays(f@, i as int + 1, f@.len() as int);
+                }
+            }

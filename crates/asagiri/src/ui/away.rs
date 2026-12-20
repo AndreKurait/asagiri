@@ -15,25 +15,19 @@
 //! so the value from before is kept here for that check ([`shown`], [`since`]).
 
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
 
-/// How long without the window on screen counts as away.
-pub const AFTER: Duration = Duration::from_secs(14 * 24 * 60 * 60);
-/// How long after the window came on screen the check that follows still
-/// counts from the `lastSeen` before it: more than the page takes to load
-/// and ask, and than the re-check takes to notice a wake (recheck.rs).
-const GRACE: Duration = Duration::from_secs(15 * 60);
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+// The paths are spelled out: asagiri-win includes this file with #[path],
+// and its children are then looked for beside it, not in away/.
+#[path = "away/days.rs"]
+mod days;
+#[path = "away/pick.rs"]
+mod pick;
+
+pub use days::days;
+use pick::pick;
 
 /// The `lastSeen` saved before the window last came on screen, and when it did.
 static SHOWN: Mutex<Option<(Option<u64>, u64)>> = Mutex::new(None);
-
-/// Whole days away, when that is [`AFTER`] or more. `None` when there is
-/// no record, when the clock went backwards, or when it is sooner.
-pub fn days(last_seen_ms: Option<u64>, now_ms: u64) -> Option<u64> {
-    let away = now_ms.checked_sub(last_seen_ms?)?;
-    (away >= AFTER.as_millis() as u64).then_some(away / DAY_MS)
-}
 
 /// The window came on screen at `now_ms`, and `before` is the `lastSeen`
 /// about to be written over: kept for the check that follows. Whether the
@@ -51,13 +45,6 @@ pub fn since(saved: Option<u64>, now_ms: u64) -> Option<u64> {
     pick(saved, shown, now_ms)
 }
 
-fn pick(saved: Option<u64>, shown: Option<(Option<u64>, u64)>, now_ms: u64) -> Option<u64> {
-    match shown {
-        Some((before, at)) if now_ms.checked_sub(at).is_some_and(|d| d <= GRACE.as_millis() as u64) => before,
-        _ => saved,
-    }
-}
-
 /// Whether ui.json holds nothing the person saved in the window: only
 /// `lastSeen`, which the app writes each time the window comes on screen,
 /// and `updateAway`, which `asagiri update --when-away` can save before the
@@ -69,49 +56,10 @@ pub fn untouched(saved: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::days::DAY_MS;
     use super::*;
 
     const T: u64 = 1_800_000_000_000;
-
-    #[test]
-    fn away_from_fourteen_days_in_whole_days() {
-        let fortnight = AFTER.as_millis() as u64;
-        assert_eq!(days(Some(T), T + fortnight), Some(14), "exactly 14 days");
-        assert_eq!(days(Some(T), T + fortnight - 1), None, "a millisecond short of 14 days");
-        assert_eq!(days(Some(T), T + 13 * DAY_MS), None, "13 days is not away");
-        assert_eq!(days(Some(T), T + 7 * DAY_MS), None, "7 days is not away");
-        assert_eq!(days(Some(T), T + fortnight + DAY_MS - 1), Some(14));
-        assert_eq!(days(Some(T), T + 30 * DAY_MS + 5), Some(30));
-        assert_eq!(days(Some(T), T + 2 * DAY_MS), None, "two days is not away");
-        assert_eq!(days(Some(T), T), None);
-    }
-
-    #[test]
-    fn no_record_or_a_clock_set_back_is_not_away() {
-        assert_eq!(days(None, T), None, "never seen: a first start, or an Asagiri from before lastSeen");
-        assert_eq!(days(Some(T + 60_000), T), None, "the clock went back");
-        assert_eq!(days(Some(T + 30 * DAY_MS), T), None);
-    }
-
-    #[test]
-    fn the_check_after_a_showing_counts_from_before_it() {
-        let old = Some(T - 16 * DAY_MS);
-        // The window came on screen and wrote lastSeen = T; the page's
-        // check a moment later still sees the sixteen days.
-        assert_eq!(pick(Some(T), Some((old, T)), T + 2_000), old);
-        assert_eq!(days(pick(Some(T), Some((old, T)), T + 2_000), T + 2_000), Some(16));
-        // Up to GRACE after it, not later: a re-check hours later counts from the save.
-        let grace = GRACE.as_millis() as u64;
-        assert_eq!(pick(Some(T), Some((old, T)), T + grace), old);
-        assert_eq!(pick(Some(T), Some((old, T)), T + grace + 1), Some(T));
-        // A clock set back since the showing: the save.
-        assert_eq!(pick(Some(T), Some((old, T)), T - 1), Some(T));
-        // Never seen before that showing: not away.
-        assert_eq!(pick(Some(T), Some((None, T)), T + 1), None);
-        // No showing: the save.
-        assert_eq!(pick(Some(T), None, T + 1), Some(T));
-        assert_eq!(pick(None, None, T), None);
-    }
 
     #[test]
     fn a_showing_counts_for_one_check() {

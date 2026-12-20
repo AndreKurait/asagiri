@@ -1,0 +1,54 @@
+{
+  "summary": "An automatic check counts from the lastSeen kept by a showing exactly when it comes 0 to 900_000 ms after that showing, and from the saved lastSeen otherwise, for every input.",
+  "source": "crates/asagiri/src/ui/away/pick.rs",
+  "signature": "pub(super) fn pick(saved: Option<u64>, shown: Option<(Option<u64>, u64)>, now_ms: u64) -> Option<u64> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "grace-exclusive",
+      "before": "now_ms - at <= GRACE_MS",
+      "after": "now_ms - at < GRACE_MS"
+    },
+    {
+      "name": "grace-sixteen-minutes",
+      "before": "GRACE_MS: u64 = 15 * 60 * 1000",
+      "after": "GRACE_MS: u64 = 16 * 60 * 1000"
+    },
+    {
+      "name": "clock-set-back-counts",
+      "before": "now_ms >= at && now_ms - at <= GRACE_MS",
+      "after": "now_ms.wrapping_sub(at) <= GRACE_MS"
+    },
+    {
+      "name": "showing-ignored",
+      "before": "=> before,",
+      "after": "=> saved,"
+    },
+    {
+      "name": "late-showing-counts",
+      "before": "_ => saved,",
+      "after": "_ => match shown { Some((before, _)) => before, None => saved },"
+    },
+    {
+      "name": "showing-moment-excluded",
+      "before": "now_ms >= at &&",
+      "after": "now_ms > at &&"
+    },
+    {
+      "name": "unseen-before-falls-back",
+      "before": "=> before,",
+      "after": "=> match before { Some(v) => Some(v), None => saved },"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::away::tests::the_check_after_a_showing_counts_from_before_it",
+      "covered_by": "ensures result == counted(saved, shown, now_ms) with GRACE_MS == 900_000 (within, exactly at and 1 ms past the grace, clock set back, before None, no showing); the days(pick(..)) == Some(16) line also by asagiri-away-days' result == away_days(..)"
+    }
+  ]
+}
