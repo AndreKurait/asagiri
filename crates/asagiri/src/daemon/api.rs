@@ -30,6 +30,7 @@ mod upload_compression;
 mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
 mod volume_subpath_ok;
+mod wire_separator;
 mod wsl_may;
 
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
@@ -43,6 +44,7 @@ use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
 use valid_hosts_name_bytes::valid_hosts_name_bytes;
 use volume_subpath_ok::volume_subpath_ok;
+use wire_separator::wire_separator;
 use wsl_may::wsl_may;
 
 pub(super) const HEADER_TIMEOUT: Duration = http::HEADER_TIMEOUT;
@@ -3570,7 +3572,7 @@ fn validate_volume_options(
 /// (or a newline, or NUL) in one is an untrusted field separator: the fields
 /// after it would be read as a mount type, device and flags instead.
 fn wire_text(what: &str, s: &str) -> Result<(), Error> {
-    let Some(b) = s.bytes().find(|b| matches!(b, b'\t' | b'\n' | b'\r' | 0)) else { return Ok(()) };
+    let Some(b) = wire_separator(s.as_bytes()) else { return Ok(()) };
     let named = match b {
         b'\t' => "a tab",
         b'\n' => "a newline",
