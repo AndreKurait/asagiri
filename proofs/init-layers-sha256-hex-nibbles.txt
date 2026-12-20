@@ -1,0 +1,5 @@
+        let low = byte & 0xf;
+        proof {
+            assert(byte >> 4u8 == byte / 16) by (bit_vector);
+            assert(byte & 0xfu8 == byte % 16) by (bit_vector);
+        }

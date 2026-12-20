@@ -1,0 +1,9 @@
+                // A `+` alone is not a number.
+                proof {
+                    if any_digit {
+                        lemma_field_read(bytes@, field as nat, index as int, value);
+                    } else {
+                        lemma_next_field(bytes@, field as nat);
+                        lemma_bad_field(bytes@, field as nat);
+                    }
+                }

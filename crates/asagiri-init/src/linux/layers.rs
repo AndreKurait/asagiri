@@ -19,9 +19,15 @@ use sha2::{Digest, Sha256};
 use super::{inroot, sys};
 
 mod digest_hex_start;
+mod same_mount;
+mod sha256_hex;
+mod uid_map_in_user_namespace;
 mod whiteout_kind;
 mod xattr_from_input;
 use digest_hex_start::digest_hex_start;
+use same_mount::same_mount;
+use sha256_hex::sha256_hex;
+use uid_map_in_user_namespace::uid_map_in_user_namespace;
 use whiteout_kind::{Whiteout, whiteout_kind};
 pub use xattr_from_input::xattr_from_input;
 
@@ -973,15 +979,10 @@ impl<R: Read> Read for HashedUnpack<'_, R> {
     }
 }
 
+/// `sha256:` and the lowercase hex of `bytes` (all ASCII, so each byte is
+/// its own char).
 fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(6 + bytes.len() * 2);
-    out.push_str("sha256:");
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0xf) as usize] as char);
-    }
-    out
+    sha256_hex(bytes).into_iter().map(char::from).collect()
 }
 
 fn unpack(blob: &mut impl Read, dest: &Path) -> io::Result<(u64, String)> {
@@ -1186,19 +1187,6 @@ fn in_user_namespace() -> bool {
     match fs::read_to_string("/proc/self/uid_map") {
         Ok(map) => uid_map_in_user_namespace(map.lines().next().unwrap_or("")),
         Err(_) => false,
-    }
-}
-
-fn uid_map_in_user_namespace(first_line: &str) -> bool {
-    // Empty: a namespace just made, its map not written yet.
-    if first_line.is_empty() {
-        return true;
-    }
-    let mut fields = first_line.split_whitespace().map(|f| f.parse::<u64>());
-    match (fields.next(), fields.next(), fields.next()) {
-        (Some(Ok(inside)), Some(Ok(outside)), Some(Ok(count))) => (inside, outside, count) != (0, 0, 4294967295),
-        // Not a map: taken as the first namespace, as Docker takes it.
-        _ => false,
     }
 }
 
@@ -1810,12 +1798,6 @@ fn mount_id(fd: BorrowedFd<'_>) -> Option<u64> {
         );
         (ret == 0 && stx.stx_mask & libc::STATX_MNT_ID != 0).then_some(stx.stx_mnt_id)
     }
-}
-
-/// Whether two directories are on the same mount: the same device, and the
-/// same mount ID when both have one.
-fn same_mount(a: (libc::dev_t, Option<u64>), b: (libc::dev_t, Option<u64>)) -> bool {
-    a.0 == b.0 && !matches!((a.1, b.1), (Some(x), Some(y)) if x != y)
 }
 
 /// Removes everything in directory `dir` (see [`remove_tree`]); says how
@@ -3685,24 +3667,6 @@ mod tests {
         }
         assert!(fs::symlink_metadata(dest.join("pipe")).unwrap().file_type().is_fifo(), "a fifo is still made");
         assert_eq!(fs::read(dest.join("after")).unwrap(), b"ok", "the rest of the layer unpacks");
-    }
-
-    /// Docker's test of /proc/self/uid_map: only the first namespace's own
-    /// map is outside a user namespace.
-    #[test]
-    fn a_user_namespace_is_told_from_uid_map_as_docker_tells_it() {
-        for (line, userns) in [
-            ("         0          0 4294967295", false),
-            ("0 0 4294967295", false),
-            ("0 165536 65536", true),
-            ("0 1000 1", true),
-            ("0 0 1", true),
-            ("0 0 65536", true),
-            ("", true),
-            ("not a map", false),
-        ] {
-            assert_eq!(uid_map_in_user_namespace(line), userns, "{line:?}");
-        }
     }
 
     /// The detection seam: told it is in a user namespace, the unpack leaves

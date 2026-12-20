@@ -1,0 +1,8 @@
+    proof {
+        if field == 3 {
+            assert(field_value(bytes@, 0) == Some(values@[0]));
+            assert(field_value(bytes@, 1) == Some(values@[1]));
+            assert(field_value(bytes@, 2) == Some(values@[2]));
+        }
+    }
+    field == 3 && (values[0]

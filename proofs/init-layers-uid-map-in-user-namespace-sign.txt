@@ -1,0 +1,4 @@
+            // One leading `+` is skipped.
+            proof {
+                lemma_dec_step(bytes@, index as int + 1, index as int + 1);
+            }

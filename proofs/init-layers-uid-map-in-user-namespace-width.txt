@@ -1,0 +1,11 @@
+        proof {
+            reveal(ws);
+            assert(width == ws(bytes@, index as int));
+            lemma_ws_fits(bytes@, index as int);
+            if width > 0 {
+                lemma_ws_step(bytes@, index as int);
+            } else {
+                lemma_byte_step(bytes@, index as int);
+            }
+        }
+        if width > 0 {

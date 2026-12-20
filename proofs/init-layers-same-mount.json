@@ -1,0 +1,19 @@
+{
+  "summary": "Two directories count as on the same mount exactly when their device numbers are equal and their mount IDs are not both known and different; the answer is symmetric, and a missing ID never makes two mounts look different.",
+  "source": "crates/asagiri-init/src/linux/layers/same_mount.rs",
+  "signature": "pub(super) fn same_mount(a: (u64, Option<u64>), b: (u64, Option<u64>)) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "device-ignored", "before": "a.0 == b.0 &&", "after": "a.0 == a.0 &&"},
+    {"name": "ids-ignored", "before": "if x != y)", "after": "if x != x)"},
+    {"name": "missing-id-differs", "before": "(Some(x), Some(y)) if x != y", "after": "(Some(x), _) if x != 0"},
+    {"name": "ids-must-differ", "before": "if x != y)", "after": "if x == y)"},
+    {"name": "device-ordered", "before": "a.0 == b.0 &&", "after": "a.0 <= b.0 &&"},
+    {"name": "ids-ordered", "before": "if x != y)", "after": "if x > y)"}
+  ],
+  "retired_tests": []
+}

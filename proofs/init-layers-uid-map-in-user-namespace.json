@@ -1,0 +1,121 @@
+{
+  "summary": "A first uid_map line means a user namespace exactly when it is empty, or when its first three whitespace-separated fields (Unicode White_Space in UTF-8, as split_whitespace splits) all read as u64 (one optional '+', digits, no overflow) and are not 0 0 4294967295; any other line is the first namespace.",
+  "source": "crates/asagiri-init/src/linux/layers/uid_map_in_user_namespace.rs",
+  "signature": "pub(super) fn uid_map_in_user_namespace(first_line: &str) -> bool {",
+  "minimum_verified": 44,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while field < 3 && index < bytes.len() {",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-loop.txt"
+    },
+    {
+      "anchor": "        if width > 0 {",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-width.txt"
+    },
+    {
+      "anchor": "                // A `+` alone is not a number.",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-finish.txt"
+    },
+    {
+      "anchor": "        } else if !matches!(byte, b'0'..=b'9') {",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-reject.txt"
+    },
+    {
+      "anchor": "                // A later digit cannot make an overflowing prefix fit.",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-overflow.txt"
+    },
+    {
+      "anchor": "            let next = value as u128 * 10 + (byte - b'0') as u128;",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-digit.txt"
+    },
+    {
+      "anchor": "    if inside {\n        if !any_digit {",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-end.txt"
+    },
+    {
+      "anchor": "            // One leading `+` is skipped.",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-sign.txt"
+    },
+    {
+      "anchor": "    field == 3 && (values[0]",
+      "file": "proofs/init-layers-uid-map-in-user-namespace-result.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-is-first",
+      "before": "        return true;\n",
+      "after": "        return false;\n"
+    },
+    {
+      "name": "init-count-off",
+      "before": "(0, 0, 4294967295)",
+      "after": "(0, 0, 4294967294)"
+    },
+    {
+      "name": "third-field-ignored",
+      "before": ", values[2]) != ",
+      "after": ", values[1]) != "
+    },
+    {
+      "name": "tab-not-space",
+      "before": "b'\\t'..=b'\\r' | b' '",
+      "after": "b'\\n'..=b'\\r' | b' '"
+    },
+    {
+      "name": "nbsp-not-space",
+      "before": "0x85 | 0xa0",
+      "after": "0x85 | 0x85"
+    },
+    {
+      "name": "ideographic-space-missed",
+      "before": "(byte == 0xe3 && bytes[index + 1] == 0x80",
+      "after": "(byte == 0xe4 && bytes[index + 1] == 0x80"
+    },
+    {
+      "name": "en-quad-range-short",
+      "before": "0x80..=0x8a | 0xa8",
+      "after": "0x80..=0x89 | 0xa8"
+    },
+    {
+      "name": "sign-inside-field",
+      "before": "} else if !inside && byte == b'+' {",
+      "after": "} else if byte == b'+' {"
+    },
+    {
+      "name": "last-sign-alone-counts",
+      "before": "            return false;\n        }\n        values[field] = value;",
+      "after": "            return true;\n        }\n        values[field] = value;"
+    },
+    {
+      "name": "u32-overflow",
+      "before": "if next > u64::MAX as u128 {",
+      "after": "if next > u32::MAX as u128 {"
+    },
+    {
+      "name": "max-value-overflows",
+      "before": "if next > u64::MAX as u128 {",
+      "after": "if next >= u64::MAX as u128 {"
+    },
+    {
+      "name": "nel-at-end-missed",
+      "before": "rest >= 2 && byte == 0xc2",
+      "after": "rest >= 3 && byte == 0xc2"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::layers::tests::a_user_namespace_is_told_from_uid_map_as_docker_tells_it",
+      "covered_by": "ensures result == in_user_namespace(utf8(first_line)); witnesses main (\"\") and check_padded_first, check_first, check_shifted, check_one_user, check_root_only, check_short_first, check_not_a_map assert the production result for each of the test's eight lines"
+    }
+  ]
+}
