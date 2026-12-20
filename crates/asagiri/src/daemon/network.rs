@@ -1442,8 +1442,8 @@ fn host_networks() -> Vec<HostNet> {
 }
 
 /// The kernel's part of [`host_networks`], its on-link routes and interface
-/// addresses, read again only once rtnetlink has said an IPv4 address or
-/// route changed since the last read ([`NetWatch`]). Without the watch
+/// addresses, read again only once rtnetlink has said a link, an IPv4
+/// address or a route changed since the last read ([`NetWatch`]). Without the watch
 /// (no netlink socket), every call reads them.
 #[cfg(target_os = "linux")]
 fn kernel_networks() -> Vec<HostNet> {
@@ -1472,13 +1472,18 @@ fn read_kernel_networks() -> Vec<HostNet> {
     out
 }
 
-/// A netlink socket in rtnetlink's IPv4 address and route groups: the
-/// kernel queues a message on it for every change to either.
+/// A netlink socket in rtnetlink's link, IPv4 address and route groups
+/// ([`NetWatch::GROUPS`]): the kernel queues a message on it for every
+/// change to any of them.
 #[cfg(target_os = "linux")]
 struct NetWatch(std::os::fd::OwnedFd);
 
 #[cfg(target_os = "linux")]
 impl NetWatch {
+    /// The link group too: an interface that goes down loses its on-link
+    /// routes without the kernel sending a route deletion for each.
+    const GROUPS: u32 = (libc::RTMGRP_LINK | libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV4_ROUTE) as u32;
+
     fn open() -> Option<NetWatch> {
         use std::os::fd::FromRawFd;
         // SAFETY: plain socket and bind calls; the fd is owned at once.
@@ -1490,7 +1495,7 @@ impl NetWatch {
             let fd = std::os::fd::OwnedFd::from_raw_fd(fd);
             let mut sa: libc::sockaddr_nl = std::mem::zeroed();
             sa.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-            sa.nl_groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV4_ROUTE) as u32;
+            sa.nl_groups = Self::GROUPS;
             let len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
             if libc::bind(std::os::fd::AsRawFd::as_raw_fd(&fd), (&raw const sa).cast(), len) != 0 {
                 return None;
@@ -1728,6 +1733,27 @@ mod tests {
         assert!(NetWatch::open().is_some());
         assert_eq!(kernel_networks(), read_kernel_networks());
         assert_eq!(kernel_networks(), read_kernel_networks());
+    }
+
+    /// The watch hears about links as well as addresses and routes, as the
+    /// kernel bound it: a link going down drops its on-link routes without
+    /// a route deletion message.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_watch_hears_link_changes() {
+        use std::os::fd::AsRawFd;
+        for group in [libc::RTMGRP_LINK, libc::RTMGRP_IPV4_IFADDR, libc::RTMGRP_IPV4_ROUTE] {
+            assert_ne!(NetWatch::GROUPS & group as u32, 0, "group {group:#x}");
+        }
+        let watch = NetWatch::open().unwrap();
+        // SAFETY: getsockname into a zeroed sockaddr_nl of its own length.
+        let bound = unsafe {
+            let mut sa: libc::sockaddr_nl = std::mem::zeroed();
+            let mut len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+            assert_eq!(libc::getsockname(watch.0.as_raw_fd(), (&raw mut sa).cast(), &mut len), 0);
+            sa.nl_groups
+        };
+        assert_eq!(bound, NetWatch::GROUPS);
     }
 
     #[test]
