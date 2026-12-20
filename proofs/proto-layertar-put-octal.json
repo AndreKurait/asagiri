@@ -1,0 +1,34 @@
+{
+  "summary": "fits_octal is exactly 0 <= x < 8^(width - 1) for every width from 1 to 22, and put_octal with it writes Go's formatOctal for every i128: the value, or 0 when it does not fit, as width - 1 zero-padded octal digits that read back exactly, then a NUL (a one-byte field holds the digit 0).",
+  "sources": [
+    {"source": "crates/asagiri-proto/src/layertar/fits_octal.rs", "signature": "pub(super) fn fits_octal(width: usize, x: i128) -> bool {", "marker": "fits"},
+    {"source": "crates/asagiri-proto/src/layertar/put_octal.rs", "signature": "pub(super) fn put_octal(field: &mut [u8], x: i128, fits: impl Fn(usize, i128) -> bool) {", "marker": "put"}
+  ],
+  "minimum_verified": 9,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {"anchor": "    x >= 0", "file": "proofs/proto-layertar-put-octal-fits.txt", "source": "crates/asagiri-proto/src/layertar/fits_octal.rs"},
+    {"anchor": "    let mut i = field.len() - 1;", "file": "proofs/proto-layertar-put-octal-start.txt", "source": "crates/asagiri-proto/src/layertar/put_octal.rs"},
+    {"anchor": "    while i > 0 {", "file": "proofs/proto-layertar-put-octal-loop.txt", "source": "crates/asagiri-proto/src/layertar/put_octal.rs"},
+    {"anchor": "        v /= 8;", "file": "proofs/proto-layertar-put-octal-step.txt", "source": "crates/asagiri-proto/src/layertar/put_octal.rs"}
+  ],
+  "mutants": [
+    {"name": "one-digit-too-many", "source": "crates/asagiri-proto/src/layertar/fits_octal.rs", "before": "((width - 1) * 3)", "after": "(width * 3)"},
+    {"name": "accept-negative", "source": "crates/asagiri-proto/src/layertar/fits_octal.rs", "before": "&& x <", "after": "|| x <"},
+    {"name": "accept-the-limit", "source": "crates/asagiri-proto/src/layertar/fits_octal.rs", "before": "x < (1i128", "after": "x <= (1i128"},
+    {"name": "ignore-fits", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "if fits(field.len(), x) { x } else { 0 }", "after": "if x >= 0 { x } else { 0 }"},
+    {"name": "decimal-digits", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "field[i] = b'0' + (v % 8) as u8;", "after": "field[i] = b'0' + (v % 10) as u8;"},
+    {"name": "digit-in-two-byte-field-end", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "if i == 0 { b'0' } else { 0 }", "after": "if i <= 1 { b'0' } else { 0 }"},
+    {"name": "nul-in-one-byte-field", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "if i == 0 { b'0' } else { 0 }", "after": "if i == 0 { 0 } else { 0 }"},
+    {"name": "digits-start-at-one", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "field[i] = b'0' + (v % 8) as u8;", "after": "field[i] = b'1' + (v % 8) as u8 % 7;"}
+  ],
+  "retired_tests": []
+}

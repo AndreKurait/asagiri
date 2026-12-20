@@ -29,10 +29,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod fits_octal;
 mod padding;
 mod pax_record_len;
+mod put_octal;
 mod put_str;
 mod split_ustar;
+use fits_octal::fits_octal;
 pub use padding::{BLOCK, padding};
 use pax_record_len::pax_record_len;
 use put_str::put_str;
@@ -95,28 +98,9 @@ impl Entry<'_> {
     }
 }
 
-fn fits_octal(width: usize, x: i128) -> bool {
-    x >= 0 && x < (1i128 << ((width - 1) * 3))
-}
-
-/// Go's `formatOctal`: zero-padded to the field less one byte, then as a
-/// string; 0 when it does not fit.
+/// Go's `formatOctal` (put_octal.rs) with Go's `fitsInOctal` (fits_octal.rs).
 fn put_octal(field: &mut [u8], x: i128) {
-    let x = if fits_octal(field.len(), x) { x } else { 0 };
-    let mut digits = Vec::with_capacity(24);
-    let mut v = x;
-    loop {
-        digits.push(b'0' + (v % 8) as u8);
-        v /= 8;
-        if v == 0 {
-            break;
-        }
-    }
-    while digits.len() < field.len() - 1 {
-        digits.push(b'0');
-    }
-    digits.reverse();
-    put_str(field, &digits);
+    put_octal::put_octal(field, x, fits_octal);
 }
 
 fn ascii(s: &[u8]) -> bool {
