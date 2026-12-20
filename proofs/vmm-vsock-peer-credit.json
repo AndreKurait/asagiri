@@ -9,7 +9,9 @@
     {"name": "counters-swapped", "before": "tx_cnt.wrapping_sub(peer_fwd_cnt)", "after": "peer_fwd_cnt.wrapping_sub(tx_cnt)"},
     {"name": "in-flight-ignored", "before": "peer_buf_alloc.saturating_sub(in_flight)", "after": "peer_buf_alloc.saturating_sub(0)"},
     {"name": "wrapping-credit", "before": "peer_buf_alloc.saturating_sub(in_flight)", "after": "peer_buf_alloc.wrapping_sub(in_flight)"},
-    {"name": "no-wraparound", "before": "tx_cnt.wrapping_sub(peer_fwd_cnt)", "after": "tx_cnt.saturating_sub(peer_fwd_cnt)"}
+    {"name": "no-wraparound", "before": "tx_cnt.wrapping_sub(peer_fwd_cnt)", "after": "tx_cnt.saturating_sub(peer_fwd_cnt)"},
+    {"name": "review-established-inverted", "before": "if !established {", "after": "if established {"},
+    {"name": "review-one-byte-in-flight-forgiven", "before": "peer_buf_alloc.saturating_sub(in_flight)", "after": "peer_buf_alloc.saturating_sub(in_flight.saturating_sub(1))"}
   ],
   "retired_tests": []
 }

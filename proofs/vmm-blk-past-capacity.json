@@ -9,7 +9,9 @@
     {"name": "wrapping-end", "before": "off.saturating_add(len)", "after": "off.wrapping_add(len)"},
     {"name": "length-ignored", "before": "off.saturating_add(len) >", "after": "off.saturating_add(0) >"},
     {"name": "wrapping-capacity", "before": "capacity_sectors.saturating_mul(SECTOR_SIZE)", "after": "capacity_sectors.wrapping_mul(SECTOR_SIZE)"},
-    {"name": "sector-size", "before": "SECTOR_SIZE: u64 = 512", "after": "SECTOR_SIZE: u64 = 4096"}
+    {"name": "sector-size", "before": "SECTOR_SIZE: u64 = 512", "after": "SECTOR_SIZE: u64 = 4096"},
+    {"name": "review-capacity-one-sector-more", "before": "capacity_sectors.saturating_mul(SECTOR_SIZE)", "after": "capacity_sectors.saturating_add(1).saturating_mul(SECTOR_SIZE)"},
+    {"name": "review-offset-ignored", "before": "off.saturating_add(len)", "after": "len"}
   ],
   "retired_tests": []
 }

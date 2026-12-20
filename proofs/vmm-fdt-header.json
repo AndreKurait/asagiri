@@ -10,7 +10,9 @@
     {"name": "sizes-swapped", "before": "        size_dt_strings,\n        size_dt_struct,", "after": "        size_dt_struct,\n        size_dt_strings,"},
     {"name": "struct-over-reservation-map", "before": "OFF_DT_STRUCT: u32 = 56", "after": "OFF_DT_STRUCT: u32 = 40"},
     {"name": "wrapping-total", "before": "let totalsize = off_dt_strings.checked_add(size_dt_strings)?;", "after": "let totalsize = off_dt_strings.wrapping_add(size_dt_strings);"},
-    {"name": "version-16", "before": "FDT_VERSION: u32 = 17", "after": "FDT_VERSION: u32 = 16"}
+    {"name": "version-16", "before": "FDT_VERSION: u32 = 17", "after": "FDT_VERSION: u32 = 16"},
+    {"name": "review-boot-cpu-1", "before": "0, // boot_cpuid_phys", "after": "1, // boot_cpuid_phys"},
+    {"name": "review-rsvmap-offset-48", "before": "OFF_MEM_RSVMAP: u32 = 40", "after": "OFF_MEM_RSVMAP: u32 = 48"}
   ],
   "retired_tests": []
 }

@@ -12,7 +12,10 @@
     {"name": "redistributor-alignment-floor-dropped", "before": "std::cmp::max(gicr_align, GICR_MIN_ALIGN)", "after": "std::cmp::max(gicr_align, 1)"},
     {"name": "virtio-floor-dropped", "before": "std::cmp::max(gicr_base.checked_add(gicr_size)?, VIRTIO_MMIO_BASE)", "after": "gicr_base.checked_add(gicr_size)?"},
     {"name": "round-one-alignment-too-far", "before": "GICD_FLOOR.checked_add(gicd_align - gicd_rem)?", "after": "GICD_FLOOR.checked_add(gicd_align)?"},
-    {"name": "virtio-not-rounded", "before": "let virtio_base = if virtio_rem == 0 {", "after": "let virtio_base = if true {"}
+    {"name": "virtio-not-rounded", "before": "let virtio_base = if virtio_rem == 0 {", "after": "let virtio_base = if true {"},
+    {"name": "review-distributor-alignment-ignored", "before": "let gicd_rem = GICD_FLOOR % gicd_align;", "after": "let gicd_rem = GICD_FLOOR % 1;"},
+    {"name": "review-unrounded-virtio-returned", "before": "Some((gicd_base, gicr_base, virtio_base))", "after": "Some((gicd_base, gicr_base, gicr_end))"},
+    {"name": "review-redistributor-size-ignored", "before": "gicr_base.checked_add(gicr_size)?", "after": "gicr_base.checked_add(0)?"}
   ],
   "retired_tests": []
 }

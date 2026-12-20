@@ -8,7 +8,9 @@
     {"name": "address-high-word-short-shift", "before": "(addr >> 32) as u32, addr", "after": "(addr >> 31) as u32, addr"},
     {"name": "words-swapped", "before": "[(addr >> 32) as u32, addr as u32,", "after": "[addr as u32, (addr >> 32) as u32,"},
     {"name": "size-from-address", "before": "(size >> 32) as u32, size as u32]", "after": "(size >> 32) as u32, addr as u32]"},
-    {"name": "size-high-word-dropped", "before": "(size >> 32) as u32", "after": "(size >> 33) as u32"}
+    {"name": "size-high-word-dropped", "before": "(size >> 32) as u32", "after": "(size >> 33) as u32"},
+    {"name": "review-size-low-word-is-high-word", "before": "(size >> 32) as u32, size as u32]", "after": "(size >> 32) as u32, (size >> 32) as u32]"},
+    {"name": "review-address-low-bit-set", "before": "(addr >> 32) as u32, addr as u32,", "after": "(addr >> 32) as u32, (addr | 1) as u32,"}
   ],
   "retired_tests": []
 }
