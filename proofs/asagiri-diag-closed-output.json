@@ -80,6 +80,16 @@
       "name": "wrong-windows-code",
       "before": "\"(os error 109)\".as_bytes()",
       "after": "\"(os error 108)\".as_bytes()"
+    },
+    {
+      "name": "review-os-error-3x",
+      "before": "\"(os error 32)\".as_bytes()",
+      "after": "\"(os error 3\".as_bytes()"
+    },
+    {
+      "name": "review-prefix-one-short",
+      "before": "printing = j == prefix.len();",
+      "after": "printing = j + 1 >= prefix.len();"
     }
   ],
   "retired_tests": [

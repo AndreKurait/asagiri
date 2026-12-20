@@ -57,6 +57,16 @@
       "name": "skip-a-byte",
       "before": "        index += 1;",
       "after": "        index += 2;"
+    },
+    {
+      "name": "review-accept-colon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "review-accept-high-bytes",
+      "before": "b'a'..=b'z'",
+      "after": "b'a'..=b'\\xff'"
     }
   ],
   "retired_tests": []

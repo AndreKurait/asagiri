@@ -48,6 +48,16 @@
       "name": "symlink-owner-ignored",
       "before": "    if link_is_symlink && link_uid != euid",
       "after": "    if false && link_uid != euid"
+    },
+    {
+      "name": "review-link-check-uses-file-uid",
+      "before": "link_is_symlink && link_uid != euid",
+      "after": "link_is_symlink && uid != euid"
+    },
+    {
+      "name": "review-root-link-without-opt-in",
+      "before": "!(allow_root && link_uid == 0)",
+      "after": "!(allow_root || link_uid == 0)"
     }
   ],
   "retired_tests": []

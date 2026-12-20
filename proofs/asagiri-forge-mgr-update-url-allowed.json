@@ -80,6 +80,18 @@
       "source": "crates/asagiri/src/forge_mgr/is_loopback_http.rs",
       "before": "            return false;\n        }\n        index += 1;",
       "after": "            return true;\n        }\n        index += 1;"
+    },
+    {
+      "name": "review-url-checked-as-feed",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": " && is_loopback_http(url),",
+      "after": " && is_loopback_http(feed),"
+    },
+    {
+      "name": "review-backslash-scheme",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": "&& b[6] == b'/'",
+      "after": "&& b[6] == b'\\\\'"
     }
   ],
   "retired_tests": []
