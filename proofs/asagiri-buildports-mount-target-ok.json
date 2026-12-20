@@ -23,7 +23,9 @@
     {"name": "dotdot-only-inside", "before": "(target.len() - index == 3 || target[index + 3] == b'/')", "after": "(target.len() - index > 3 && target[index + 3] == b'/')"},
     {"name": "refuse-dot-prefix", "before": "(target.len() - index == 3 || target[index + 3] == b'/')", "after": "true"},
     {"name": "single-dot", "before": "            && target[index + 2] == b'.'\n", "after": ""},
-    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"}
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "loop-skips-leading-slash", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "trailing-dotdot-missed", "before": "target.len() - index >= 3", "after": "target.len() - index > 3"}
   ],
   "retired_tests": []
 }
