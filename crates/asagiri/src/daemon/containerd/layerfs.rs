@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+mod oversized_user_db;
+pub use oversized_user_db::{EtcLayer, MAX_USER_DB, oversized_user_db};
+
 /// The most a layer may expand to while it is read (as the agent's cap).
 fn expansion_cap(compressed: u64) -> u64 {
     compressed.saturating_mul(256).clamp(1 << 30, 64 << 30)
@@ -95,21 +98,6 @@ pub fn chain_next(parent: &str, diff_id: &str) -> String {
     format!("sha256:{}", hex(&Sha256::digest(format!("{parent} {diff_id}").as_bytes())))
 }
 
-/// What one layer says about /etc/passwd and /etc/group.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EtcLayer {
-    /// Content it gives each file, if it has one.
-    pub passwd: Option<Vec<u8>>,
-    pub group: Option<Vec<u8>>,
-    /// It hides what the layers below have for each (whiteout, opaque
-    /// /etc or /, or /etc replaced by a non-directory).
-    pub hides_passwd: bool,
-    pub hides_group: bool,
-    /// The size of the file it gives each, kept even when too big to hold.
-    pub passwd_size: u64,
-    pub group_size: u64,
-}
-
 /// A tar member's path as normalised parts, or None if it climbs out.
 fn parts(p: &Path) -> Option<Vec<String>> {
     let mut out = Vec::new();
@@ -191,25 +179,6 @@ pub fn etc_layer_bounded(blob: &Path, budget: &mut u64) -> io::Result<EtcLayer> 
     *budget = budget.saturating_sub(spent);
     res?;
     Ok(out)
-}
-
-/// The largest /etc/passwd or /etc/group a container may have: containerd's
-/// cap on user database files (GHSA-jpcc-p29g-p8mq), and the guest's.
-pub const MAX_USER_DB: u64 = 10 << 20;
-
-/// The image's /etc/passwd or /etc/group (by name) and its size when it is
-/// over [`MAX_USER_DB`], from its layers bottom first.
-pub fn oversized_user_db(layers: &[EtcLayer]) -> Option<(&'static str, u64)> {
-    let (mut passwd, mut group) = (0, 0);
-    for l in layers {
-        if l.hides_passwd {
-            passwd = l.passwd_size;
-        }
-        if l.hides_group {
-            group = l.group_size;
-        }
-    }
-    [("/etc/passwd", passwd), ("/etc/group", group)].into_iter().find(|(_, n)| *n > MAX_USER_DB)
 }
 
 /// Merges layers bottom first into (passwd, group).

@@ -1,0 +1,31 @@
+{
+  "summary": "An image's /etc/passwd, then its /etc/group, is refused exactly when the size the last layer hiding that file gives it is over MAX_USER_DB; exactly MAX_USER_DB, no file, and a whiteout or smaller replacement above are allowed.",
+  "source": "crates/asagiri/src/daemon/containerd/layerfs/oversized_user_db.rs",
+  "signature": "pub fn oversized_user_db(layers: &[EtcLayer]) -> Option<(&'static str, u64)> {",
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < layers.len() {", "file": "proofs/asagiri-layerfs-oversized-user-db-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "exact-passwd-refused", "before": "if passwd > MAX_USER_DB {", "after": "if passwd >= MAX_USER_DB {"},
+    {"name": "exact-group-refused", "before": "} else if group > MAX_USER_DB {", "after": "} else if group >= MAX_USER_DB {"},
+    {"name": "largest-not-last", "before": "if l.hides_passwd {", "after": "if l.hides_passwd && l.passwd_size > passwd {"},
+    {"name": "whiteout-ignored", "before": "if l.hides_group {", "after": "if l.hides_group && l.group_size != 0 {"},
+    {"name": "group-before-passwd", "before": "if passwd > MAX_USER_DB {", "after": "if passwd > MAX_USER_DB && group <= MAX_USER_DB {"},
+    {"name": "wrong-size-reported", "before": "Some((\"/etc/group\", group))", "after": "Some((\"/etc/group\", passwd))"},
+    {"name": "wrong-name-reported", "before": "Some((\"/etc/passwd\", passwd))", "after": "Some((\"/etc/group\", passwd))"},
+    {"name": "raise-limit", "before": "MAX_USER_DB: u64 = 10 << 20;", "after": "MAX_USER_DB: u64 = 11 << 20;"},
+    {"name": "first-layer-skipped", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "passwd-takes-group-size", "before": "passwd = l.passwd_size;", "after": "passwd = l.group_size;"},
+    {"name": "passwd-whiteout-hides-group", "before": "if l.hides_group {", "after": "if l.hides_group || l.hides_passwd {"},
+    {"name": "every-other-layer", "before": "index += 1;", "after": "index += 2;"}
+  ],
+  "retired_tests": []
+}
