@@ -1,0 +1,2 @@
+    let ghost m0 = m;
+    m |= match mode & 0o170000 {

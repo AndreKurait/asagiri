@@ -22,6 +22,7 @@ use super::time;
 mod binfmt_runs_amd64_bytes;
 mod command_words;
 mod container_may;
+mod go_file_mode;
 mod host_only_control_label;
 mod image_reserved_label;
 mod label_word;
@@ -38,6 +39,7 @@ mod wsl_may;
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
 use command_words::command_words;
 use container_may::container_may;
+use go_file_mode::go_file_mode;
 use host_only_control_label::host_only_control_label;
 use image_reserved_label::image_reserved_label;
 use label_word::label_word;
@@ -6526,30 +6528,6 @@ pub(super) fn copy_error(m: &str) -> Error {
     } else {
         Error::BadRequest(m.to_owned())
     }
-}
-
-/// Go's `os.FileMode` bits, which the CLI reads from the stat header.
-fn go_file_mode(mode: u32) -> u32 {
-    let mut m = mode & 0o777;
-    m |= match mode & 0o170000 {
-        0o040000 => 1 << 31,
-        0o120000 => 1 << 27,
-        0o060000 => 1 << 26,
-        0o020000 => (1 << 26) | (1 << 21),
-        0o010000 => 1 << 25,
-        0o140000 => 1 << 24,
-        _ => 0,
-    };
-    if mode & 0o4000 != 0 {
-        m |= 1 << 23;
-    }
-    if mode & 0o2000 != 0 {
-        m |= 1 << 22;
-    }
-    if mode & 0o1000 != 0 {
-        m |= 1 << 20;
-    }
-    m
 }
 
 fn path_stat_header(e: &asagiri_proto::FsEntry<'_>, link: &str) -> String {

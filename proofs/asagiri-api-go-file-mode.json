@@ -1,0 +1,66 @@
+{
+  "summary": "The stat header's mode keeps the nine permission bits, sets exactly Go's type bit for a directory, symlink, block or character device, FIFO or socket (none for a regular or unknown type), maps setuid, setgid and sticky to Go's bits, and sets no other bit.",
+  "source": "crates/asagiri/src/daemon/api/go_file_mode.rs",
+  "signature": "pub(super) fn go_file_mode(mode: u32) -> u32 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    m |= match mode & 0o170000 {",
+      "file": "proofs/asagiri-api-go-file-mode-start.txt"
+    },
+    {
+      "anchor": "    if mode & 0o4000 != 0 {",
+      "file": "proofs/asagiri-api-go-file-mode-type.txt"
+    },
+    {
+      "anchor": "    if mode & 0o2000 != 0 {",
+      "file": "proofs/asagiri-api-go-file-mode-setuid.txt"
+    },
+    {
+      "anchor": "    if mode & 0o1000 != 0 {",
+      "file": "proofs/asagiri-api-go-file-mode-setgid.txt"
+    },
+    {
+      "anchor": "    }\n    m",
+      "file": "proofs/asagiri-api-go-file-mode-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "symlink-as-dir",
+      "before": "0o120000 => 1 << 27,",
+      "after": "0o120000 => 1 << 31,"
+    },
+    {
+      "name": "char-device-without-device-bit",
+      "before": "0o020000 => (1 << 26) | (1 << 21),",
+      "after": "0o020000 => 1 << 21,"
+    },
+    {
+      "name": "setgid-as-setuid",
+      "before": "m |= 1 << 22;",
+      "after": "m |= 1 << 23;"
+    },
+    {
+      "name": "sticky-bit-moved",
+      "before": "m |= 1 << 20;",
+      "after": "m |= 1 << 19;"
+    },
+    {
+      "name": "setuid-kept-in-permissions",
+      "before": "let mut m = mode & 0o777;",
+      "after": "let mut m = mode & 0o7777;"
+    },
+    {
+      "name": "fifo-as-socket",
+      "before": "0o010000 => 1 << 25,",
+      "after": "0o010000 => 1 << 24,"
+    }
+  ],
+  "retired_tests": []
+}
