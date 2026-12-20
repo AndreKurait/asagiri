@@ -122,7 +122,8 @@ impl Ip6 {
         let gateway = k::values(opts, k::GW6).next()?;
         Some(Ip6 {
             ip: ip.parse::<std::net::Ipv6Addr>().ok()?.octets(),
-            prefix: prefix.parse().ok().filter(|p| *p <= 128)?,
+            // Digits only: u8::parse alone would also take a sign (`+64`).
+            prefix: Some(prefix).filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).and_then(|p| p.parse().ok()).filter(|p| *p <= 128)?,
             gateway: gateway.parse::<std::net::Ipv6Addr>().ok()?.octets(),
         })
     }
@@ -2012,6 +2013,21 @@ mod tests {
         asagiri_proto::encode_net_attach::<&str>(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &[], &[]);
         let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
         assert_eq!(Ip6::from_opts(net.opts), None);
+    }
+
+    #[test]
+    fn an_ipv6_prefix_takes_no_sign() {
+        let v6 = |ip6: &str| {
+            let mut buf = Vec::new();
+            asagiri_proto::encode_net_attach(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &["web"], &[ip6, "gw6=fd00::1"]);
+            let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
+            Ip6::from_opts(net.opts)
+        };
+        assert_eq!(v6("ip6=fd00::2/64").map(|v| v.prefix), Some(64));
+        assert_eq!(v6("ip6=fd00::2/128").map(|v| v.prefix), Some(128));
+        assert_eq!(v6("ip6=fd00::2/+64"), None);
+        assert_eq!(v6("ip6=fd00::2/129"), None);
+        assert_eq!(v6("ip6=fd00::2/"), None);
     }
 
     #[test]
