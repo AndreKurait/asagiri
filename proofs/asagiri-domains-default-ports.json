@@ -9,7 +9,9 @@
     {"name": "https-port-starts-a-test-copy", "before": "dev && env_http.is_none()", "after": "dev && env_http.is_none() && env_https.is_none()"},
     {"name": "test-copy-takes-the-defaults", "before": "        return None;", "after": "        return Some(defaults);"},
     {"name": "https-default-for-http", "before": "env_http.unwrap_or(defaults.0)", "after": "env_http.unwrap_or(defaults.1)"},
-    {"name": "https-environment-ignored", "before": "env_https.unwrap_or(defaults.1)", "after": "Some(defaults.1).unwrap_or(defaults.1)"}
+    {"name": "https-environment-ignored", "before": "env_https.unwrap_or(defaults.1)", "after": "Some(defaults.1).unwrap_or(defaults.1)"},
+    {"name": "review-ports-swapped", "before": "Some((env_http.unwrap_or(defaults.0), env_https.unwrap_or(defaults.1)))", "after": "Some((env_https.unwrap_or(defaults.1), env_http.unwrap_or(defaults.0)))"},
+    {"name": "review-test-copy-with-port-starts-none", "before": "dev && env_http.is_none()", "after": "dev || env_http.is_none()"}
   ],
   "retired_tests": []
 }

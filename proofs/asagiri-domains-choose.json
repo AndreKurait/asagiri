@@ -13,7 +13,9 @@
     {"name": "last-listened-wins", "before": "            return cands[index];\n", "after": "            return cands[cands.len() - 1];\n"},
     {"name": "listening-ignored", "before": "if on.contains(&cands[index]) {", "after": "if on.contains(&cands[0]) {"},
     {"name": "best-despite-candidates", "before": "    if cands.is_empty() {\n        return best(on);", "after": "    if !cands.is_empty() {\n        return best(on);"},
-    {"name": "first-candidate-skipped", "before": "    let mut index = 0;", "after": "    let mut index = 1;"}
+    {"name": "first-candidate-skipped", "before": "    let mut index = 0;", "after": "    let mut index = 1;"},
+    {"name": "review-membership-inverted", "before": "if on.contains(&cands[index]) {", "after": "if !on.contains(&cands[index]) {"},
+    {"name": "review-listened-port-not-a-candidate", "before": "    cands[0]\n}", "after": "    on[0]\n}"}
   ],
   "retired_tests": []
 }

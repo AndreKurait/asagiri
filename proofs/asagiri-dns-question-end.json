@@ -13,7 +13,9 @@
     {"name": "pointer-accepted", "before": "if len > 63 {", "after": "if len > 64 {"},
     {"name": "label-63-refused", "before": "if len > 63 {", "after": "if len > 62 {"},
     {"name": "class-not-counted", "before": "if i + 5 <= q.len() { Some(i + 5) }", "after": "if i + 3 <= q.len() { Some(i + 5) }"},
-    {"name": "skip-one-byte-less", "before": "i += 1 + len;", "after": "i += len;"}
+    {"name": "skip-one-byte-less", "before": "i += 1 + len;", "after": "i += len;"},
+    {"name": "review-name-starts-one-late", "before": "let mut i = 12;", "after": "let mut i = 13;"},
+    {"name": "review-question-count-high-byte-ignored", "before": "(q[4] == 0 && q[5] == 0)", "after": "q[5] == 0"}
   ],
   "retired_tests": []
 }

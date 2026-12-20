@@ -17,7 +17,9 @@
     {"name": "detach-without-the-whole-sequence", "before": "pending.as_slice() == sequence", "after": "pending.as_slice() != sequence"},
     {"name": "match-not-reported", "before": "return (output, true);", "after": "return (output, false);"},
     {"name": "empty-sequence-detaches", "before": "return (all, false);", "after": "return (all, true);"},
-    {"name": "held-bytes-kept-after-detach", "before": "pending.clear();", "after": "pending.truncate(1);"}
+    {"name": "held-bytes-kept-after-detach", "before": "pending.clear();", "after": "pending.truncate(1);"},
+    {"name": "review-wrong-start-key", "before": "byte != sequence[0]", "after": "byte != sequence[sequence.len() - 1]"},
+    {"name": "review-one-key-sequence-ignored", "before": "if sequence.is_empty() {", "after": "if sequence.len() <= 1 {"}
   ],
   "retired_tests": []
 }
