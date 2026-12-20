@@ -26,6 +26,9 @@ use super::engine::{Engine, Error, Status};
 use super::http::{self, Request};
 use super::time;
 
+mod id_digits;
+use id_digits::id_digits;
+
 /// What every Swarm endpoint answers before `docker swarm init` (moby's
 /// `errNoSwarm`), with 503.
 pub const NOT_MANAGER: &str = "This node is not a swarm manager. Use \"docker swarm init\" or \"docker swarm join\" to connect this node to swarm and try again.";
@@ -83,15 +86,8 @@ fn stamp(ns: u64) -> String {
 /// A swarmkit-style object ID: 25 characters of lowercase base 36.
 fn new_id() -> String {
     let hex = super::engine::random_hex(16);
-    let mut n = u128::from_str_radix(&hex, 16).unwrap_or_else(|_| now_ns() as u128);
-    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    (0..25)
-        .map(|_| {
-            let d = digits[(n % 36) as usize] as char;
-            n /= 36;
-            d
-        })
-        .collect()
+    let n = u128::from_str_radix(&hex, 16).unwrap_or_else(|_| now_ns() as u128);
+    id_digits(n).iter().map(|&d| char::from(d)).collect()
 }
 
 fn b64_encode(b: &[u8]) -> String {
@@ -1576,7 +1572,7 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
     let fresh: Vec<&&Task> = tasks.iter().filter(|t| up_to_date(t) && t.created >= started).collect();
     // Old tasks still stopping for the update count as part of its batch.
     let stopping_old = tasks.iter().filter(|t| !up_to_date(t) && t.desired != "running" && !ended(t) && !t.container.is_empty()).count() as u64;
-    let in_flight = fresh.iter().filter(|t| t.desired == "running" && !ended(t) && t.running_since.is_none_or(|r| now < r + monitor)).count() as u64 + stopping_old;
+    let in_flight = fresh.iter().filter(|t| t.desired == "running" && !ended(t) && t.running_since.is_none_or(|r| now < r.saturating_add(monitor))).count() as u64 + stopping_old;
     let failed_new = fresh.iter().find(|t| now_state(t) == "failed" || now_state(t) == "rejected");
     let mut paused = false;
     if rolling && let Some(f) = failed_new && failure_action != "continue" {
@@ -2299,6 +2295,24 @@ mod tests {
         let stopped = HashMap::from([("c1".to_owned(), Seen::Exited(0))]);
         let steps = plan(&cluster(), &s, &[&a], &stopped, 10);
         assert_eq!(starts(&steps), vec![1]);
+        assert!(!steps.iter().any(|s| matches!(s, Step::UpdateStatus { .. })), "{steps:?}");
+    }
+
+    /// A monitor period that reaches past the end of the clock keeps a new
+    /// task in flight (the sum saturates instead of wrapping or panicking),
+    /// so the update is not reported done.
+    #[test]
+    fn a_monitor_period_past_the_end_of_the_clock_keeps_the_task_in_flight() {
+        let mut spec = web(1);
+        spec["UpdateConfig"] = json!({"Monitor": u64::MAX});
+        let mut s = service(spec);
+        s.spec["TaskTemplate"]["ForceUpdate"] = json!(1);
+        s.update = Some(json!({"State": "updating", "StartedAt": stamp(0)}));
+        let mut a = task(&s, "a", 1, "running", "c1");
+        a.created = 5;
+        a.running_since = Some(20);
+        let seen = HashMap::from([("c1".to_owned(), Seen::Running("x/24".into()))]);
+        let steps = plan(&cluster(), &s, &[&a], &seen, 30);
         assert!(!steps.iter().any(|s| matches!(s, Step::UpdateStatus { .. })), "{steps:?}");
     }
 

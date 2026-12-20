@@ -1,0 +1,74 @@
+{
+  "summary": "For every day within a billion days of 1970, the certificate date is a valid proleptic Gregorian date (month 1..=12, day within the month, leap years included) that days_from_civil maps back to exactly that day.",
+  "source": "crates/asagiri/src/daemon/tls/civil.rs",
+  "signature": "pub(super) fn civil(days: i64) -> (i32, u8, u8) {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "epoch-off-by-one",
+      "before": "days + 719_468",
+      "after": "days + 719_469"
+    },
+    {
+      "name": "no-century-rule",
+      "before": " + yoe / 4 - yoe / 100)",
+      "after": " + yoe / 4)"
+    },
+    {
+      "name": "day-from-zero",
+      "before": "(153 * mp + 2) / 5 + 1)",
+      "after": "(153 * mp + 2) / 5)"
+    },
+    {
+      "name": "leap-cycle-off",
+      "before": "doe - doe / 1460",
+      "after": "doe - doe / 1461"
+    },
+    {
+      "name": "month-boundary",
+      "before": "(5 * doy + 2) / 153",
+      "after": "(5 * doy + 2) / 154"
+    },
+    {
+      "name": "year-not-advanced",
+      "before": "(m <= 2) as i64",
+      "after": "(m < 2) as i64"
+    },
+    {
+      "name": "era-of-400-years-off",
+      "before": "era * 400",
+      "after": "era * 401"
+    },
+    {
+      "name": "leap-every-year",
+      "before": "(365 * yoe + yoe / 4",
+      "after": "(366 * yoe + yoe / 4"
+    },
+    {
+      "name": "month-and-day-swapped",
+      "before": " as i32, m, d)",
+      "after": " as i32, d, m)"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::tls::tests::dates",
+      "covered_by": "ensures days_from_civil(result) == days with 1 <= month <= 12 and 1 <= day <= month_len(year, month); the Verus witnesses in fn main derive civil(0) == (1970, 1, 1), civil(11_016) == (2000, 2, 29) and civil(20_750) == (2026, 10, 24) from those clauses alone"
+    }
+  ],
+  "annotations": [
+    {
+      "anchor": "    let doe = z - era * 146_097;",
+      "file": "proofs/asagiri-tls-civil-era.txt"
+    },
+    {
+      "anchor": "    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;",
+      "file": "proofs/asagiri-tls-civil-proof.txt"
+    }
+  ]
+}

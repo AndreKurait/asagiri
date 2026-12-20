@@ -1,0 +1,29 @@
+{
+  "summary": "A swarm object ID's 25 digits are, for every u128, lowercase base-36 characters whose i-th is the i-th base-36 digit of the number, and together they spell the number exactly, so distinct numbers give distinct IDs.",
+  "source": "crates/asagiri/src/daemon/swarm/id_digits.rs",
+  "signature": "pub(super) fn id_digits(n: u128) -> [u8; 25] {",
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {"anchor": "    while i < 25 {", "file": "proofs/asagiri-swarm-id-digits-loop.txt"},
+    {"anchor": "        i += 1;\n    }", "file": "proofs/asagiri-swarm-id-digits-step.txt"}
+  ],
+  "mutants": [
+    {"name": "base-35", "before": "rest /= 36;", "after": "rest /= 35;"},
+    {"name": "uppercase-letters", "before": "b'a' + d - 10", "after": "b'A' + d - 10"},
+    {"name": "digit-boundary", "before": "if d < 10", "after": "if d <= 10"},
+    {"name": "remainder-37", "before": "(rest % 36) as u8", "after": "(rest % 37) as u8"},
+    {"name": "start-from-a-letter", "before": "b'0' + d", "after": "b'1' + d"},
+    {"name": "most-significant-first", "before": "out[i] = if", "after": "out[24 - i] = if"},
+    {"name": "low-bit-flipped", "before": "let mut rest = n;", "after": "let mut rest = n ^ 1;"}
+  ],
+  "retired_tests": []
+}
