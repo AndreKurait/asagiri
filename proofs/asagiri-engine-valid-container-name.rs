@@ -2,6 +2,8 @@ use vstd::prelude::*;
 
 verus! {
 
+/* EXECUTABLE_ITEMS */
+
 // An ASCII letter or digit.
 spec fn alnum(b: u8) -> bool {
     (b'0' <= b <= b'9') || (b'A' <= b <= b'Z') || (b'a' <= b <= b'z')
