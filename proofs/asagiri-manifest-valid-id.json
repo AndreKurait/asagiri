@@ -1,0 +1,32 @@
+{
+  "summary": "A plugin id is accepted exactly when it is 2 to 32 bytes of a-z, 0-9 and -, neither starting nor ending with -, so it never holds a /, \\, ., _, space or uppercase letter.",
+  "source": "crates/asagiri/src/plugins/manifest/valid_id_bytes.rs",
+  "signature": "pub(super) fn valid_id_bytes(s: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/asagiri-manifest-valid-id-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "accept-one-byte", "before": "(2..=32)", "after": "(1..=32)"},
+    {"name": "accept-33-bytes", "before": "(2..=32)", "after": "(2..=33)"},
+    {"name": "accept-leading-hyphen", "before": "s[0] == b'-' || ", "after": ""},
+    {"name": "accept-trailing-hyphen", "before": " || s[s.len() - 1] == b'-'", "after": ""},
+    {"name": "accept-uppercase", "before": "b'a'..=b'z' |", "after": "b'A'..=b'z' |"},
+    {"name": "accept-dot-and-slash", "before": "b'0'..=b'9' |", "after": "b'-'..=b'9' |"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-first-byte-unchecked", "before": "    let mut index = 0usize;", "after": "    let mut index = 1usize;"},
+    {"name": "review-accept-underscore", "before": "b'0'..=b'9' | b'-')", "after": "b'0'..=b'9' | b'-' | b'_')"},
+    {"name": "bad-byte-accepts", "before": "            return false;\n        }\n        index += 1;", "after": "            return true;\n        }\n        index += 1;"}
+  ],
+  "retired_tests": []
+}

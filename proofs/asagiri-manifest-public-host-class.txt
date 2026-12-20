@@ -1,0 +1,19 @@
+        while index < label.len()
+            invariant
+                s@.len() <= 253,
+                0 <= start <= end <= s@.len(),
+                label_start(s@, start as int),
+                next_dot(s@, start as int) == end,
+                end == s@.len() || s@[end as int] == 46,
+                forall|k: int| start <= k < end ==> #[trigger] s@[k] != 46,
+                label@ =~= s@.subrange(start as int, end as int),
+                1 <= label@.len() <= 63,
+                label@[0] != 45,
+                label@[label@.len() - 1] != 45,
+                LOCALHOST@ == localhost(),
+                forall|i: int| 0 <= i < start && #[trigger] label_start(s@, i) ==> next_dot(s@, i) < s@.len() && valid_label(s@.subrange(i, next_dot(s@, i))),
+                0 <= index <= label@.len(),
+                forall|k: int| 0 <= k < index ==> ldh(#[trigger] label@[k]),
+                letters == (forall|k: int| 0 <= k < index ==> letter(#[trigger] label@[k])),
+            decreases label@.len() - index,
+        {

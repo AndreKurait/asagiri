@@ -24,6 +24,8 @@ mod is_blocked_v4;
 use is_blocked_v4::is_blocked_v4;
 mod is_blocked_v6;
 use is_blocked_v6::is_blocked_v6;
+mod plugin_container_name;
+use plugin_container_name::is_plugin_container_name;
 mod request_refusal;
 use request_refusal::{HTTP_MAX_BYTES, Refusal, request_refusal};
 mod share_network_allowed_for;
@@ -70,12 +72,11 @@ pub fn is_plugin_container(name: &str) -> bool {
 /// The running containers Asagiri started for plugin `id` (`asagiri-plugin-<id>-<n>`),
 /// from the daemon's own record, so a container can't hide itself by its name.
 pub fn plugin_container_names(id: &str) -> Vec<String> {
-    let prefix = format!("asagiri-plugin-{id}-");
     let mut names: Vec<String> = plugin_containers()
         .lock()
         .map(|s| {
             s.iter()
-                .filter(|n| n.strip_prefix(&prefix).is_some_and(|seq| !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit())))
+                .filter(|n| is_plugin_container_name(n.as_bytes(), id.as_bytes()))
                 .cloned()
                 .collect()
         })

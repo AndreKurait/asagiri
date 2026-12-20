@@ -1,0 +1,6 @@
+        while end < s.len() && s[end] != b'.'
+            invariant
+                0 <= start <= end <= s@.len(),
+                forall|k: int| start <= k < end ==> #[trigger] s@[k] != 46,
+            decreases s@.len() - end,
+        {

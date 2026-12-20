@@ -24,6 +24,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{PLUGIN_SKIP_NAMES, folder_sha256, load_manifest};
 
+// Proved by Verus (proofs/asagiri-bundle-kpkg-entry-budget.json).
+mod kpkg_entry_budget;
+use kpkg_entry_budget::{KpkgLimit, MAX_KPKG_EXTRACTED_BYTES, MAX_KPKG_FILES, kpkg_entry_budget};
+
 /// Signature metadata file stored beside `asagiri-plugin.toml`.
 pub const SIG_FILE: &str = "asagiri-plugin.sig";
 
@@ -102,8 +106,6 @@ pub fn directory_from(url: Option<&str>, keys: Option<&str>) -> Result<Option<Di
 
 const MAX_SIG_BYTES: u64 = 4096;
 const MAX_KPKG_COMPRESSED_BYTES: u64 = 32 << 20;
-const MAX_KPKG_EXTRACTED_BYTES: u64 = 64 << 20;
-const MAX_KPKG_FILES: usize = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignatureFile {
@@ -581,15 +583,13 @@ pub fn extract_kpkg(kpkg_path: &Path, dst_dir: &Path) -> Result<(), String> {
             return Err(format!("duplicate entry {} in .kpkg", rel.display()));
         }
 
-        file_count += 1;
-        if file_count > MAX_KPKG_FILES {
-            return Err(format!(".kpkg exceeds {MAX_KPKG_FILES} file limit"));
-        }
         let size = entry.size();
-        total_bytes = total_bytes.saturating_add(size);
-        if total_bytes > MAX_KPKG_EXTRACTED_BYTES {
-            return Err(".kpkg exceeds 64 MB extracted size limit".into());
-        }
+        let (files, total, read_limit) = kpkg_entry_budget(file_count, total_bytes, size).map_err(|limit| match limit {
+            KpkgLimit::Files => format!(".kpkg exceeds {MAX_KPKG_FILES} file limit"),
+            KpkgLimit::Bytes => ".kpkg exceeds 64 MB extracted size limit".to_owned(),
+        })?;
+        file_count = files;
+        total_bytes = total;
 
         let out_path = dst_dir.join(&rel);
         if let Some(parent_rel) = rel.parent() && !parent_rel.as_os_str().is_empty() {
@@ -598,7 +598,7 @@ pub fn extract_kpkg(kpkg_path: &Path, dst_dir: &Path) -> Result<(), String> {
         }
         let executable = entry.header().mode().ok().is_some_and(|m| (m & 0o111) != 0);
         let mut buf = Vec::with_capacity(size.min(1 << 20) as usize);
-        let mut limited = (&mut entry).take(MAX_KPKG_EXTRACTED_BYTES - (total_bytes - size) + 1);
+        let mut limited = (&mut entry).take(read_limit);
         limited
             .read_to_end(&mut buf)
             .map_err(|e| format!("failed reading {} from .kpkg: {e}", rel.display()))?;
