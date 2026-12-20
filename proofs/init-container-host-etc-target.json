@@ -1,0 +1,17 @@
+{
+  "summary": "The /etc/hosts host address is kept in the macOS VM; on a host process the WSL relay wins over every network mode, then --network host is loopback, then a nonzero gateway, else it is kept.",
+  "source": "crates/asagiri-init/src/linux/container/host_etc_choice.rs",
+  "signature": "pub(super) fn host_etc_choice(host_process: bool, wsl_relay_active: bool, host_net: bool, gateway: [u8; 4]) -> HostEtcTarget {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "vm-uses-relay", "before": "        return HostEtcTarget::Keep;", "after": "        return HostEtcTarget::WslRelay;"},
+    {"name": "host-net-before-relay", "before": "    if wsl_relay_active {", "after": "    if wsl_relay_active && !host_net {"},
+    {"name": "last-gateway-byte-ignored", "before": " || gateway[3] != 0 {", "after": " {"},
+    {"name": "zero-gateway-used", "before": "    } else {\n        HostEtcTarget::Keep\n", "after": "    } else {\n        HostEtcTarget::Gateway\n"},
+    {"name": "host-net-uses-gateway", "before": "        HostEtcTarget::Loopback\n", "after": "        HostEtcTarget::Gateway\n"},
+    {"name": "first-gateway-byte-ignored", "before": "gateway[0] != 0 || gateway[1]", "after": "gateway[1]"},
+    {"name": "vm-host-net-goes-on", "before": "    if !host_process {", "after": "    if !host_process && !host_net {"}
+  ],
+  "retired_tests": []
+}

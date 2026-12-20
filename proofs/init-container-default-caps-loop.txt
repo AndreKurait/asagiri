@@ -1,0 +1,11 @@
+    proof {
+        lemma_default_mask();
+    }
+    while i < KEEP_CAPS.len()
+        invariant
+            0 <= i <= 14,
+            KEEP_CAPS@ == keep_caps(),
+            mask == partial(i as nat),
+            partial(14) == 0xa804_25fbu64,
+        decreases 14 - i,
+    {

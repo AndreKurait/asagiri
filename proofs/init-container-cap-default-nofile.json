@@ -1,0 +1,23 @@
+{
+  "summary": "Only when 0 < rlim_max < 1048576, every default nofile entry (resource 7, hard 1048576, soft 1048576 or 1024) gets hard rlim_max and soft min(soft, rlim_max); every other entry stays, and the result says whether any entry was capped.",
+  "source": "crates/asagiri-init/src/linux/container/cap_default_nofile.rs",
+  "signature": "pub(super) fn cap_default_nofile(rlimits: &mut [(u32, u64, u64)], rlim_max: u64) -> bool {",
+  "minimum_verified": 6,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body"],
+  "annotations": [
+    {"anchor": "        while i < rlimits.len() {", "file": "proofs/init-container-cap-default-nofile-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "zero-limit-caps", "before": "rlim_max > 0 && rlim_max < DEFAULT_NOFILE", "after": "rlim_max < DEFAULT_NOFILE"},
+    {"name": "equal-limit-caps", "before": "rlim_max > 0 && rlim_max < DEFAULT_NOFILE", "after": "rlim_max > 0 && rlim_max <= DEFAULT_NOFILE"},
+    {"name": "explicit-limit-capped", "before": "res == RLIMIT_NOFILE && hard == DEFAULT_NOFILE &&", "after": "res == RLIMIT_NOFILE &&"},
+    {"name": "other-resource-capped", "before": "if res == RLIMIT_NOFILE && hard", "after": "if hard"},
+    {"name": "soft-raised-to-limit", "before": "if soft > rlim_max {", "after": "if soft != rlim_max {"},
+    {"name": "step-soft-not-capped", "before": "|| soft == STEP_DEFAULT_NOFILE_SOFT)", "after": ")"},
+    {"name": "hard-left-at-default", "before": "rlimits[i] = (res, soft, rlim_max);", "after": "rlimits[i] = (res, soft, hard);"},
+    {"name": "capped-not-reported", "before": "capped = true;", "after": "capped = false;"},
+    {"name": "first-entry-skipped", "before": "let mut i = 0;", "after": "let mut i = 1;"},
+    {"name": "step-soft-default-changed", "before": "pub(super) const STEP_DEFAULT_NOFILE_SOFT: u64 = 1024;", "after": "pub(super) const STEP_DEFAULT_NOFILE_SOFT: u64 = 4096;"}
+  ],
+  "retired_tests": []
+}

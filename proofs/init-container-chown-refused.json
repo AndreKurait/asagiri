@@ -1,0 +1,16 @@
+{
+  "summary": "A failed fchown of a container's stdio lets the start go on exactly for errno EINVAL, EPERM and EROFS; an error without an errno and every other errno fail the start.",
+  "source": "crates/asagiri-init/src/linux/container/chown_errno_refused.rs",
+  "signature": "pub(super) fn chown_errno_refused(errno: Option<i32>) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "no-errno-let-through", "before": "None => false,", "after": "None => true,"},
+    {"name": "erofs-fails-the-start", "before": "|| e == EROFS", "after": "|| e == EROFS + 1"},
+    {"name": "einval-swapped-for-ebadf", "before": "pub(super) const EINVAL: i32 = 22;", "after": "pub(super) const EINVAL: i32 = 9;"},
+    {"name": "any-errno-let-through", "before": "e == EPERM ||", "after": "e != EPERM ||"},
+    {"name": "every-errno-from-erofs-up-let-through", "before": "|| e == EROFS", "after": "|| e >= EROFS"},
+    {"name": "einval-and-eperm-both-required", "before": "e == EINVAL || e == EPERM", "after": "e == EINVAL && e == EPERM"}
+  ],
+  "retired_tests": []
+}

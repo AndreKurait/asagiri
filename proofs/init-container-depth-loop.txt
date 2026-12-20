@@ -1,0 +1,7 @@
+    while i < target.len()
+        invariant
+            0 <= i <= target@.len(),
+            count == ends(target@, i as nat),
+            count <= i,
+        decreases target@.len() - i,
+    {
