@@ -32,6 +32,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod cached_admission;
+mod is_group_member;
+mod nss_step;
+mod peer_holds_gid;
+use cached_admission::cached_admission;
+use is_group_member::is_group_member;
+use nss_step::{NssStep, nss_step};
+use peer_holds_gid::peer_holds_gid;
+
 /// How often the people still connected are checked again.
 const RECHECK: Duration = Duration::from_secs(2);
 /// Groups with more distinct members than this skip the access list and fall
@@ -58,17 +67,17 @@ unsafe fn nss<T>(mut call: impl FnMut(*mut T, *mut c_char, usize, *mut *mut T) -
         // SAFETY: passwd and group are plain data; all-zero is a valid value.
         let mut rec: T = unsafe { std::mem::zeroed() };
         let mut out: *mut T = std::ptr::null_mut();
-        match call(&mut rec, buf.as_mut_ptr(), buf.len(), &mut out) {
-            0 if out.is_null() => return Ok(None),
+        let ret = call(&mut rec, buf.as_mut_ptr(), buf.len(), &mut out);
+        // GNU NSS returns zero with a null record for absence. A provider
+        // can return ENOENT when its own socket or database is missing, so
+        // only other C libraries read ENOENT and ESRCH as no record.
+        match nss_step(ret, out.is_null(), size, cfg!(not(target_env = "gnu"))) {
+            NssStep::Absent => return Ok(None),
             // The record's strings point into `buf`, whose heap storage moves with it.
-            0 => return Ok(Some(Rec { rec, _buf: buf })),
+            NssStep::Found => return Ok(Some(Rec { rec, _buf: buf })),
             // Groups of many thousands of names run to megabytes.
-            libc::ERANGE if size < 1 << 28 => size *= 2,
-            // GNU NSS returns zero with a null record for absence. A provider
-            // can return ENOENT when its own socket or database is missing.
-            #[cfg(not(target_env = "gnu"))]
-            libc::ENOENT | libc::ESRCH => return Ok(None),
-            e => return Err(io::Error::from_raw_os_error(e)),
+            NssStep::Grow(next) => size = next,
+            NssStep::Fail(e) => return Err(io::Error::from_raw_os_error(e)),
         }
     }
 }
@@ -295,13 +304,14 @@ impl PinnedPeer {
     }
 
     fn holds_gid(&self, want_gid: u32) -> bool {
-        self.gid == want_gid || self.groups.contains(&want_gid)
+        peer_holds_gid(self.gid, &self.groups, want_gid)
     }
 }
 
 /// Whether the account is in the group by name or as its primary group.
 fn group_member(user: &CStr, primary_gid: libc::gid_t, group: &libc::group) -> bool {
-    primary_gid == group.gr_gid || names(group).contains(&user)
+    let members: Vec<&[u8]> = names(group).into_iter().map(CStr::to_bytes).collect();
+    is_group_member(primary_gid, group.gr_gid, user.to_bytes(), &members)
 }
 
 /// The group's record, or `None` if the group was deleted: that leaves
@@ -380,13 +390,9 @@ impl Gate {
     }
 
     fn allowed(&self, uid: u32) -> io::Result<bool> {
-        if uid == 0 || uid == self.owner {
-            return Ok(true);
-        }
-        if let Some((yes, at)) = self.recent.lock().unwrap_or_else(|e| e.into_inner()).get(&uid)
-            && at.elapsed() < RECHECK
-        {
-            return Ok(*yes);
+        let cached = self.recent.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).map(|(yes, at)| (*yes, at.elapsed().as_nanos()));
+        if let Some(yes) = cached_admission(uid, self.owner, cached, RECHECK.as_nanos()) {
+            return Ok(yes);
         }
         let yes = member(uid, &self.group)?;
         self.remember(uid, yes);
@@ -1065,6 +1071,14 @@ mod tests {
     fn acl_leaves_out_the_invalid_uid() {
         assert_eq!(acl(&[u32::MAX, 1000]), acl(&[1000]));
         assert_eq!(acl(&[u32::MAX]), acl(&[]));
+    }
+
+    /// The lookup steps compare against these codes; they must be the C library's.
+    #[test]
+    fn nss_step_codes_are_the_libc_codes() {
+        assert_eq!(nss_step::ERANGE, libc::ERANGE);
+        assert_eq!(nss_step::ENOENT, libc::ENOENT);
+        assert_eq!(nss_step::ESRCH, libc::ESRCH);
     }
 
     #[test]

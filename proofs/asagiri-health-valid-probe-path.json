@@ -1,0 +1,30 @@
+{
+  "summary": "A health probe path is accepted exactly when it is non-empty, starts with `/` and every byte is printable ASCII other than space, so an accepted path never holds a space, CR, LF or NUL and cannot split the request.",
+  "source": "crates/asagiri/src/client/health/valid_probe_path.rs",
+  "signature": "pub(super) fn valid_probe_path(path: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < path.len() {",
+      "file": "proofs/asagiri-health-valid-probe-path-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "accept-space", "before": "b'!'..=b'~'", "after": "b' '..=b'~'"},
+    {"name": "accept-delete", "before": "b'!'..=b'~'", "after": "b'!'..=0x7f"},
+    {"name": "relative-path", "before": "path[0] != b'/'", "after": "false"},
+    {"name": "empty-accepted", "before": "        return false;\n    }\n    let", "after": "        return path.is_empty();\n    }\n    let"},
+    {"name": "check-first-byte-only", "before": "        index += 1;\n", "after": "        index += path.len();\n"},
+    {"name": "review-last-byte-unchecked", "before": "if !matches!(path[index]", "after": "if index + 1 < path.len() && !matches!(path[index]"},
+    {"name": "review-root-refused", "before": "path.is_empty() || path[0]", "after": "path.len() < 2 || path[0]"}
+  ],
+  "retired_tests": []
+}

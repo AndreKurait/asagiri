@@ -1,0 +1,71 @@
+{
+  "summary": "An account is in a group exactly when the group is its primary group or its name is byte for byte one of the names the group record lists.",
+  "source": "crates/asagiri/src/daemon/access/is_group_member.rs",
+  "signature": "pub(super) fn is_group_member(primary_gid: u32, group_gid: u32, user: &[u8], members: &[&[u8]]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < members.len() {",
+      "file": "proofs/asagiri-access-is-group-member-loop.txt"
+    },
+    {
+      "anchor": "            while at < user.len() && name[at] == user[at] {",
+      "file": "proofs/asagiri-access-is-group-member-bytes.txt"
+    },
+    {
+      "anchor": "            if at == user.len() {",
+      "file": "proofs/asagiri-access-is-group-member-after.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "primary-group-ignored",
+      "before": "if primary_gid == group_gid {",
+      "after": "if false {"
+    },
+    {
+      "name": "skip-first-name",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "skip-every-other-name",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "prefix-matches",
+      "before": "if name.len() == user.len() {",
+      "after": "if name.len() >= user.len() {"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut at = 0usize;",
+      "after": "let mut at = 1usize;"
+    },
+    {
+      "name": "absent-is-member",
+      "before": "    false\n}",
+      "after": "    true\n}"
+    },
+    {
+      "name": "review-large-group-admits-all",
+      "before": "if primary_gid == group_gid {",
+      "after": "if primary_gid == group_gid || members.len() > 8 {"
+    },
+    {
+      "name": "review-empty-user-matches-any",
+      "before": "if name.len() == user.len() {",
+      "after": "if name.len() == user.len() || user.is_empty() {"
+    }
+  ],
+  "retired_tests": []
+}
