@@ -1231,16 +1231,12 @@ pub fn parse_request_line(b: &[u8]) -> Option<(String, String)> {
     Some((method.to_owned(), path.to_owned()))
 }
 
-/// `HTTP/1.1 200 OK` at the start of a response → 200.
-pub fn parse_status_line(b: &[u8]) -> Option<u16> {
-    let rest = b.strip_prefix(b"HTTP/1.")?;
-    let rest = rest.get(1..)?.strip_prefix(b" ")?;
-    let code = rest.get(..3)?;
-    if !code.iter().all(u8::is_ascii_digit) || rest.get(3).is_some_and(|&c| c != b' ' && c != b'\r' && c != b'\n') {
-        return None;
-    }
-    std::str::from_utf8(code).ok()?.parse().ok()
-}
+// `HTTP/1.1 200 OK` at the start of a response → 200. A #[path] module:
+// asagiri-win mounts this file by path, where a plain `mod` would look
+// beside it.
+#[path = "share/parse_status_line.rs"]
+mod parse_status_line;
+pub use parse_status_line::parse_status_line;
 
 // ---------------------------------------------------------------- tunnels
 
@@ -3783,15 +3779,6 @@ mod tests {
         assert_eq!(parse_request_line(b"GET /\r\n"), None);
         assert_eq!(parse_request_line(b"\x16\x03\x01binary"), None);
         assert_eq!(parse_request_line(b"GET / HTTP/1.1"), None, "no line end yet");
-    }
-
-    #[test]
-    fn status_lines() {
-        assert_eq!(parse_status_line(b"HTTP/1.1 200 OK\r\n"), Some(200));
-        assert_eq!(parse_status_line(b"HTTP/1.0 404 Not Found\r\n"), Some(404));
-        assert_eq!(parse_status_line(b"HTTP/1.1 101\r\n"), Some(101));
-        assert_eq!(parse_status_line(b"HTTP/1.1 2000 OK"), None);
-        assert_eq!(parse_status_line(b"<html>"), None);
     }
 
     #[test]
