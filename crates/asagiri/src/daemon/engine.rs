@@ -30,6 +30,7 @@ mod hex_lower;
 mod in_k8s_ranges;
 mod is_missing_unpacked_layer_error;
 mod memory_swap_reported;
+mod policy_comes_back;
 mod port_forward_target_for;
 mod pressure_is_shortage;
 mod refuse_after_wait;
@@ -52,6 +53,7 @@ use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
 use memory_swap_reported::memory_swap_reported;
+use policy_comes_back::policy_comes_back;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
 use refuse_after_wait::refuse_after_wait;
@@ -10753,10 +10755,10 @@ fn now_secs() -> u64 {
 
 /// Whether the container's restart policy starts it when the daemon comes
 /// up, or on Start after Stop: `always`, and `unless-stopped` unless the
-/// user stopped it (`docker stop`), as Docker's daemon does.
+/// user stopped it (`docker stop`), as Docker's daemon does
+/// (`policy_comes_back`, proved for every input).
 fn comes_back(c: &Container) -> bool {
-    let policy = c.spec.restart.name.as_str();
-    (policy == "always" || (policy == "unless-stopped" && !c.stopped_by_user)) && !c.spec.auto_remove
+    policy_comes_back(&c.spec.restart.name, c.stopped_by_user, c.spec.auto_remove)
 }
 
 /// Containers that join another's network or PID namespace, or link to
