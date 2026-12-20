@@ -1,0 +1,28 @@
+{
+  "summary": "The id of an --ssh spec ends at its first = (or at its end when there is none) for every byte slice; an empty id is missing, and a nonempty one is taken exactly when it is at most 256 bytes and holds no line feed, carriage return or NUL byte.",
+  "source": "crates/asagiri/src/sshfwd/spec_id.rs",
+  "signature": "pub(super) fn spec_id(spec: &[u8]) -> SpecId {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while end < spec.len() && spec[end] != b'=' {", "file": "proofs/asagiri-sshfwd-spec-id-end.txt"},
+    {"anchor": "    while index < end {", "file": "proofs/asagiri-sshfwd-spec-id-scan.txt"}
+  ],
+  "mutants": [
+    {"name": "empty-id-taken", "before": "    if end == 0 {\n        return SpecId::Missing;", "after": "    if end == 0 && end > 0 {\n        return SpecId::Missing;"},
+    {"name": "one-byte-too-long-taken", "before": "if end > MAX_ID {", "after": "if end > MAX_ID + 1 {"},
+    {"name": "limit-raised", "before": "MAX_ID: usize = 256;", "after": "MAX_ID: usize = 257;"},
+    {"name": "carriage-return-taken", "before": "b'\\n' | b'\\r' | 0", "after": "b'\\n' | 0"},
+    {"name": "nul-taken", "before": "b'\\n' | b'\\r' | 0", "after": "b'\\n' | b'\\r'"},
+    {"name": "id-one-short", "before": "    SpecId::Valid(end)\n}", "after": "    SpecId::Valid(end - 1)\n}"},
+    {"name": "valid-reported-invalid", "before": "    SpecId::Valid(end)\n}", "after": "    SpecId::Invalid(end)\n}"}
+  ],
+  "retired_tests": []
+}

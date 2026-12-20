@@ -42,6 +42,7 @@ mod put_string;
 mod read_u32;
 mod request_kind;
 mod rsa_hash;
+mod spec_id;
 mod split_string;
 mod trim_zeros;
 
@@ -58,6 +59,8 @@ use request_kind::{REQUEST_IDENTITIES, SIGN_REQUEST};
 use rsa_hash::{RsaHash, rsa_hash};
 #[cfg(test)]
 use rsa_hash::{RSA_SHA2_256, RSA_SHA2_512};
+pub use spec_id::MAX_ID;
+use spec_id::{SpecId, spec_id};
 use split_string::split_string;
 use trim_zeros::trim_zeros;
 
@@ -689,19 +692,19 @@ pub enum Agent {
 }
 
 /// `--ssh default|<id>[=<socket>|<key>[,<key>]]` as buildx reads it.
+/// Where the id ends and whether it is taken is proved for every input:
+/// proofs/asagiri-sshfwd-spec-id.rs.
 pub fn parse_spec(spec: &str) -> Result<(String, Vec<PathBuf>), String> {
-    let (id, rest) = spec.split_once('=').unwrap_or((spec, ""));
-    if id.is_empty() {
-        return Err(format!("invalid ssh spec {spec:?}: an id is needed"));
-    }
-    if id.contains(['\n', '\r', '\0']) || id.len() > MAX_ID {
-        return Err(format!("invalid ssh id {id:?}"));
-    }
+    let end = match spec_id(spec.as_bytes()) {
+        SpecId::Missing => return Err(format!("invalid ssh spec {spec:?}: an id is needed")),
+        SpecId::Invalid(end) => return Err(format!("invalid ssh id {:?}", &spec[..end])),
+        SpecId::Valid(end) => end,
+    };
+    // `end` is at the first `=` (ASCII) or the end, so both cuts fall on
+    // char boundaries; with no `=` there is no rest.
+    let (id, rest) = (&spec[..end], spec.get(end + 1..).unwrap_or(""));
     Ok((id.to_owned(), rest.split(',').filter(|p| !p.is_empty()).map(PathBuf::from).collect()))
 }
-
-/// The longest id the engine takes.
-pub const MAX_ID: usize = 256;
 
 /// The agent for one id, read as the user who runs `asagiri build`: no path is
 /// `$SSH_AUTH_SOCK`; a socket is used as it is (alone); anything else is a
