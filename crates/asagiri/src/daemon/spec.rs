@@ -19,8 +19,10 @@ use serde_json::{json, Map, Value};
 
 use super::engine::{Limits, Owner, Spec};
 
+mod caps_mask;
 mod is_privileged;
 
+use caps_mask::caps_mask;
 use is_privileged::is_privileged;
 
 /// Why a spec cannot run on Asagiri.
@@ -603,7 +605,7 @@ pub fn lower(oci: &Value, owner: Owner, image: &str) -> Result<Lowered, Refusal>
         mounts.push(json!({"__tmpfs": tmpfs}));
     }
 
-    let caps = if privileged { 0 } else if keep == 0 { 1u64 << 63 } else { keep };
+    let caps = caps_mask(privileged, keep);
     let mut host_opts = json!({
         "Ulimits": ulimits,
         "Sysctls": sysctls,
