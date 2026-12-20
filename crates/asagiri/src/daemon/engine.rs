@@ -1402,7 +1402,31 @@ fn drop_unstarted_execs(execs: &mut HashMap<String, Exec>, container_id: &str) {
 pub struct Logs {
     pub tty: bool,
     pub past: super::logfile::Snapshot,
-    pub live: Option<Receiver<super::logfile::Record>>,
+    pub live: Option<Follow>,
+}
+
+/// One `docker logs -f` reader's subscription: the records as they come,
+/// read like the [`Receiver`] it holds. Dropping it gives the reader's
+/// [`super::logfile::MAX_FOLLOWERS`] slot back at once; a container that
+/// prints nothing would otherwise keep every reader that ever disconnected
+/// counted until its next line.
+pub struct Follow {
+    rx: Receiver<super::logfile::Record>,
+    log: Arc<Mutex<super::logfile::Log>>,
+    id: u64,
+}
+
+impl std::ops::Deref for Follow {
+    type Target = Receiver<super::logfile::Record>;
+    fn deref(&self) -> &Self::Target {
+        &self.rx
+    }
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        lock_log(&self.log).unfollow(self.id);
+    }
 }
 
 fn lock_log(l: &Mutex<super::logfile::Log>) -> MutexGuard<'_, super::logfile::Log> {
@@ -8742,21 +8766,21 @@ impl Engine {
         let (tty, running) = (c.spec.tty, c.status != Status::Exited);
         // Under the engine's lock, so an exit can't end followers between
         // the status check and joining them.
-        let log = c.log.clone();
-        let mut log = lock_log(&log);
+        let shared = c.log.clone();
+        let mut log = lock_log(&shared);
         drop(st);
-        let (tx, live) = if follow && running {
+        let (past, live) = if follow && running {
             let (tx, rx) = mpsc::channel();
-            (Some(tx), Some(rx))
-        } else {
-            (None, None)
-        };
-        let past = match tx {
             // A reader past the cap gets an error, not a stream that never
             // sends anything (logfile::MAX_FOLLOWERS).
-            Some(tx) => log.follow(tx).ok_or_else(|| Error::Conflict("too many log readers on this container: close a `docker logs -f` and try again".into()))?,
-            None => log.snapshot(None),
+            let (past, id) = log.follow(tx).ok_or_else(|| Error::Conflict("too many log readers on this container: close a `docker logs -f` and try again".into()))?;
+            (past, Some((rx, id)))
+        } else {
+            (log.snapshot(None), None)
         };
+        // The log's lock goes first: dropping a `Follow` takes it.
+        drop(log);
+        let live = live.map(|(rx, id)| Follow { rx, log: shared, id });
         Ok(Some(Logs { tty, past, live }))
     }
 
@@ -16354,6 +16378,27 @@ mod exit_log_tests {
         let id = engine.create(Some(name.into()), spec, &image).unwrap();
         engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
         (engine, id, dir)
+    }
+
+    /// `docker logs -f` clients that disconnect from a container that prints
+    /// nothing give their slot back as their reader ends, so a client that
+    /// reconnects in a loop is never refused; readers still connected keep
+    /// the cap (tests/api-connections.py opens 320 of them, 40 at a time).
+    #[test]
+    fn closed_log_followers_free_their_slots_on_a_silent_container() {
+        use super::super::logfile::MAX_FOLLOWERS;
+        let (engine, id, dir) = engine_with_container("follow-slots");
+        for i in 0..MAX_FOLLOWERS * 2 {
+            let logs = engine.logs(&id, true).unwrap_or_else(|e| panic!("reader {i} refused: {e:?}")).expect("readable");
+            assert!(logs.live.is_some(), "a running container is followed");
+        }
+        let held: Vec<Logs> = (0..MAX_FOLLOWERS).map(|_| engine.logs(&id, true).unwrap().unwrap()).collect();
+        assert!(matches!(engine.logs(&id, true), Err(Error::Conflict(_))), "connected readers still count");
+        assert!(engine.logs(&id, false).unwrap().is_some(), "a plain read is never capped");
+        drop(held);
+        assert!(engine.logs(&id, true).unwrap().unwrap().live.is_some());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
