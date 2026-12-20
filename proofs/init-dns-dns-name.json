@@ -24,7 +24,9 @@
     {"name": "dot-not-counted-as-a-break", "before": "            label = 0;\n", "after": "            label += 1;\n"},
     {"name": "colon-accepted", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
     {"name": "underscore-refused", "before": " | b'-' | b'_')", "after": " | b'-')"},
-    {"name": "trailing-dot-accepted", "before": "    label != 0\n}", "after": "    label != 0 || index > 0\n}"}
+    {"name": "trailing-dot-accepted", "before": "    label != 0\n}", "after": "    label != 0 || index > 0\n}"},
+    {"name": "review-uppercase-refused", "before": "b'A'..=b'Z' | ", "after": ""},
+    {"name": "review-comma-separates", "before": "if b == b'.' {", "after": "if b == b',' {"}
   ],
   "retired_tests": []
 }

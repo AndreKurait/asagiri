@@ -13,7 +13,9 @@
     {"name": "container-range-wraps", "before": "cid.checked_add(len).is_some() && ", "after": ""},
     {"name": "host-range-wraps", "before": "hid.checked_add(len).is_some()", "after": "hid.checked_add(len - len).is_some()"},
     {"name": "one-line-more", "before": "existing < MAX_ID_MAP_LINES", "after": "existing <= MAX_ID_MAP_LINES"},
-    {"name": "raise-limit", "before": "MAX_ID_MAP_LINES: usize = 340", "after": "MAX_ID_MAP_LINES: usize = 341"}
+    {"name": "raise-limit", "before": "MAX_ID_MAP_LINES: usize = 340", "after": "MAX_ID_MAP_LINES: usize = 341"},
+    {"name": "review-either-range-fits", "before": "is_some() && hid.checked_add", "after": "is_some() || hid.checked_add"},
+    {"name": "review-length-one-refused", "before": "len != 0 && ", "after": "len > 1 && "}
   ],
   "retired_tests": []
 }

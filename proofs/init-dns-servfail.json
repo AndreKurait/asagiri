@@ -21,7 +21,9 @@
     {"name": "servfail-no-question-count", "source": "crates/asagiri-init/src/linux/dns/servfail.rs", "before": "&[0, 1]", "after": "&[0, 0]"},
     {"name": "nodata-rcode-servfail", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "0x80]", "after": "0x82]"},
     {"name": "nodata-not-a-response", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "0x80 | rd as u8", "after": "rd as u8"},
-    {"name": "nodata-answer-count", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "&[0; 6]", "after": "&[0, 1, 0, 0, 0, 0]"}
+    {"name": "nodata-answer-count", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "&[0; 6]", "after": "&[0, 1, 0, 0, 0, 0]"},
+    {"name": "review-nodata-qdcount-little-endian", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "&[0, 1]", "after": "&[1, 0]"},
+    {"name": "review-servfail-short-header", "source": "crates/asagiri-init/src/linux/dns/servfail.rs", "before": "&[0; 6]", "after": "&[0; 5]"}
   ],
   "retired_tests": []
 }

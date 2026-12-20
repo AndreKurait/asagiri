@@ -15,7 +15,9 @@
     {"name": "wrong-flag-bit", "before": "msg[2] & 0x80 != 0", "after": "msg[2] & 0x01 != 0"},
     {"name": "question-may-be-cut", "before": "msg.len() - 12 < question.len()", "after": "msg.len() - 11 < question.len()"},
     {"name": "question-prefix-only", "before": "msg[12..12 + question.len()] == *question", "after": "(question.is_empty() || msg[12] == question[0])"},
-    {"name": "question-one-byte-off", "before": "msg[12..12 + question.len()] == *question", "after": "msg[11..11 + question.len()] == *question"}
+    {"name": "question-one-byte-off", "before": "msg[12..12 + question.len()] == *question", "after": "msg[11..11 + question.len()] == *question"},
+    {"name": "review-flags-byte-3", "before": "msg[2] & 0x80 != 0 &&", "after": "msg[3] & 0x80 != 0 &&"},
+    {"name": "review-flag-or-question", "before": "msg[2] & 0x80 != 0 &&", "after": "msg[2] & 0x80 != 0 ||"}
   ],
   "retired_tests": []
 }

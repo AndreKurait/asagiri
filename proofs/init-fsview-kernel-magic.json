@@ -12,7 +12,9 @@
     {"name": "proc-missing", "before": "0x9fa0 // proc", "after": "0x9fa1 // proc"},
     {"name": "cgroup2-missing", "before": "| 0x6367_7270 // cgroup2", "after": "| 0x6367_7271 // cgroup2"},
     {"name": "mqueue-missing", "before": "| 0x1980_0202 // mqueue", "after": "| 0x1980_0203 // mqueue"},
-    {"name": "ext4-hidden", "before": "| 0x1cd1 // devpts", "after": "| 0x1cd1 | 0xef53 // devpts"}
+    {"name": "ext4-hidden", "before": "| 0x1cd1 // devpts", "after": "| 0x1cd1 | 0xef53 // devpts"},
+    {"name": "review-configfs-dropped", "before": "| 0x6265_6570 // configfs", "after": "// configfs"},
+    {"name": "review-binfmt-range", "before": "0x4249_4e4d // binfmt_misc", "after": "0x4249_4e4d..=0x4249_4e4e // binfmt_misc"}
   ],
   "retired_tests": []
 }
