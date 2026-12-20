@@ -33,6 +33,16 @@
       "name": "high-bits-dropped",
       "before": "(b[0] & 0xfc)",
       "after": "(b[0] & 0x0c)"
+    },
+    {
+      "name": "multicast-bit-set",
+      "before": "| 0x02;",
+      "after": "| 0x03;"
+    },
+    {
+      "name": "last-byte-cleared",
+      "before": "b[0] = (b[0] & 0xfc) | 0x02;",
+      "after": "b[0] = (b[0] & 0xfc) | 0x02; b[5] = 0;"
     }
   ],
   "retired_tests": []

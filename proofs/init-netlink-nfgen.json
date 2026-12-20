@@ -38,6 +38,16 @@
       "name": "low-byte-is-family",
       "before": "res_id as u8]",
       "after": "family]"
+    },
+    {
+      "name": "family-bit-flipped",
+      "before": "[family, 0,",
+      "after": "[family ^ 1, 0,"
+    },
+    {
+      "name": "low-bit-forced",
+      "before": "res_id as u8]",
+      "after": "(res_id | 1) as u8]"
     }
   ],
   "retired_tests": []

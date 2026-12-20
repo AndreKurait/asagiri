@@ -16,7 +16,9 @@
     {"name": "past-the-buffer-accepted", "before": "len > remaining", "after": "len > remaining + 1"},
     {"name": "no-padding", "before": "(len + 3) & !3", "after": "len & !3"},
     {"name": "not-clamped", "before": "std::cmp::min((len + 3) & !3, remaining)", "after": "std::cmp::max((len + 3) & !3, remaining)"},
-    {"name": "pad-to-eight", "before": "(len + 3) & !3", "after": "(len + 7) & !7"}
+    {"name": "pad-to-eight", "before": "(len + 3) & !3", "after": "(len + 7) & !7"},
+    {"name": "exact-fit-refused", "before": "len > remaining", "after": "len >= remaining"},
+    {"name": "padding-one-too-far", "before": "(len + 3) & !3, remaining)", "after": "(len + 4) & !3, remaining)"}
   ],
   "retired_tests": []
 }
