@@ -54,6 +54,16 @@
       "name": "component-loses-first-byte",
       "before": "    index = start;",
       "after": "    index = start + 1;"
+    },
+    {
+      "name": "prefix-letter-doubled",
+      "before": "out.push(b'w');",
+      "after": "out.push(b'w');\n    out.push(b'w');"
+    },
+    {
+      "name": "dot-folder-dropped",
+      "before": "if start > 1 {",
+      "after": "if start > 1 && child[0] != b'.' {"
     }
   ],
   "retired_tests": []

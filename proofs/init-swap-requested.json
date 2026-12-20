@@ -81,6 +81,16 @@
       "name": "last-digit-dropped",
       "before": "value = value.checked_mul(10)?.checked_add(digit as u64)?;",
       "after": "value = value.checked_mul(10)?.checked_add(digit as u64 / 2)?;"
+    },
+    {
+      "name": "vertical-tab-skipped-before-a-word",
+      "before": "if matches!(b[index], b' ' | b'\\t'",
+      "after": "if matches!(b[index], b'\\x0b' | b' ' | b'\\t'"
+    },
+    {
+      "name": "key-first-byte-unchecked",
+      "before": "let mut k = 0usize;",
+      "after": "let mut k = 1usize;"
     }
   ],
   "retired_tests": [

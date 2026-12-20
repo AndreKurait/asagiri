@@ -18,10 +18,36 @@
     }
   ],
   "mutants": [
-    {"name": "field-starts-late", "before": "if index == 148 {", "after": "if index == 149 {"},
-    {"name": "field-ends-early", "before": "index = 156;", "after": "index = 155;"},
-    {"name": "spaces-as-nuls", "before": "let mut sum: u64 = 8 * 32;", "after": "let mut sum: u64 = 0;"},
-    {"name": "high-bit-dropped", "before": "sum += h[index] as u64;", "after": "sum += (h[index] & 127) as u64;"}
+    {
+      "name": "field-starts-late",
+      "before": "if index == 148 {",
+      "after": "if index == 149 {"
+    },
+    {
+      "name": "field-ends-early",
+      "before": "index = 156;",
+      "after": "index = 155;"
+    },
+    {
+      "name": "spaces-as-nuls",
+      "before": "let mut sum: u64 = 8 * 32;",
+      "after": "let mut sum: u64 = 0;"
+    },
+    {
+      "name": "high-bit-dropped",
+      "before": "sum += h[index] as u64;",
+      "after": "sum += (h[index] & 127) as u64;"
+    },
+    {
+      "name": "every-other-byte",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "field-counted-when-first-byte-set",
+      "before": "if index == 148 {",
+      "after": "if index == 148 && h[0] == 0 {"
+    }
   ],
   "retired_tests": []
 }
