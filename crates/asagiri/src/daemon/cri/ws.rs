@@ -2,7 +2,11 @@
 //! protocols use: binary/text messages, ping/pong, close. With SHA-1 and
 //! base64 for the handshake and `base64.channel.k8s.io`.
 
+mod frame;
+
 use std::io::{self, Read, Write};
+
+use frame::frame;
 
 /// A message's largest size this server accepts.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -206,25 +210,6 @@ pub fn read_msg(r: &mut dyn Read, partial: &mut Partial) -> io::Result<Msg> {
             return Ok(if done.kind == Some(0x1) { Msg::Text(done.whole) } else { Msg::Binary(done.whole) });
         }
     }
-}
-
-/// A server frame (never masked).
-pub fn frame(op: u8, data: &[u8]) -> Vec<u8> {
-    let mut f = Vec::with_capacity(data.len() + 10);
-    f.push(0x80 | op);
-    match data.len() {
-        n if n < 126 => f.push(n as u8),
-        n if n <= 0xffff => {
-            f.push(126);
-            f.extend_from_slice(&(n as u16).to_be_bytes());
-        }
-        n => {
-            f.push(127);
-            f.extend_from_slice(&(n as u64).to_be_bytes());
-        }
-    }
-    f.extend_from_slice(data);
-    f
 }
 
 pub fn write_text(w: &mut dyn Write, data: &[u8]) -> io::Result<()> {
