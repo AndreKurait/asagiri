@@ -50,6 +50,16 @@
       "name": "other-signer",
       "before": "b'k', b'e', b'r', b' ', b'i', b'n', b'c']",
       "after": "b'k', b'e', b'r', b' ', b'i', b'n', b'k']"
+    },
+    {
+      "name": "review-dot-wildcard",
+      "before": "lower != DOCKER_INC[i]",
+      "after": "lower != DOCKER_INC[i] && name[i] != b'.'"
+    },
+    {
+      "name": "review-lowercase-shifted",
+      "before": "matches!(name[i], b'A'..=b'Z')",
+      "after": "matches!(name[i], b'A'..=b'z')"
     }
   ],
   "retired_tests": []

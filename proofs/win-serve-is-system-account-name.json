@@ -46,6 +46,16 @@
       "name": "mismatch-ignored",
       "before": "        if lower != name[i] {\n            return false;\n        }\n",
       "after": ""
+    },
+    {
+      "name": "review-backslash-lowered",
+      "before": "matches!(account[i], b'A'..=b'Z')",
+      "after": "matches!(account[i], b'A'..=b'\\\\')"
+    },
+    {
+      "name": "review-wrong-table-for-length",
+      "before": "    } else if account.len() == NT_SYSTEM.len() {\n        &NT_SYSTEM\n",
+      "after": "    } else if account.len() == NT_SYSTEM.len() {\n        &NT_LOCAL_SYSTEM\n"
     }
   ],
   "retired_tests": []

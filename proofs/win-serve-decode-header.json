@@ -48,6 +48,16 @@
       "name": "wrong-error-length",
       "before": "return Err(len);",
       "after": "return Err(MAX_FRAME);"
+    },
+    {
+      "name": "review-kind-zero-refused",
+      "before": "if len > MAX_FRAME {",
+      "after": "if len > MAX_FRAME || h[0] == 0 {"
+    },
+    {
+      "name": "review-id-from-length",
+      "before": "let id = h[1] as u32 * 0x100_0000 + h[2]",
+      "after": "let id = h[5] as u32 * 0x100_0000 + h[2]"
     }
   ],
   "retired_tests": []
