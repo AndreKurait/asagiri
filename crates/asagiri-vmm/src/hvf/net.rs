@@ -60,6 +60,10 @@ pub fn parse_mac(s: &str) -> io::Result<[u8; 6]> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC address: {s}")));
     }
     for (i, p) in parts.iter().enumerate() {
+        // from_str_radix alone would also take a sign (`+a`) and any width.
+        if p.len() != 2 || !p.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC octet: {p}")));
+        }
         mac[i] = u8::from_str_radix(p, 16)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC octet: {p}")))?;
     }
@@ -1359,6 +1363,12 @@ mod tests {
         let mac = parse_mac("aa:bb:cc:dd:ee:ff").unwrap();
         assert_eq!(mac, [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
         assert!(parse_mac("bad").is_err());
+        // Exactly two hex digits per octet, as the daemon's parse_mac takes it.
+        assert!(parse_mac("+a:bb:cc:dd:ee:ff").is_err());
+        assert!(parse_mac("a:bb:cc:dd:ee:ff").is_err());
+        assert!(parse_mac("aa:bb:cc:dd:ee:fff").is_err());
+        assert!(parse_mac("aa:bb:cc:dd:ee:").is_err());
+        assert_eq!(parse_mac("00:0A:0b:c0:FF:01").unwrap(), [0x00, 0x0a, 0x0b, 0xc0, 0xff, 0x01]);
 
         let mut st = NetState {
             guest_mac: mac,
