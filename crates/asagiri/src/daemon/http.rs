@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
 mod is_token;
+mod mux_header;
 use is_token::is_token;
+use mux_header::mux_header;
 
 /// API version this daemon speaks. The Docker CLI negotiates down to it.
 pub const API_VERSION: &str = "1.48";
@@ -892,10 +894,7 @@ pub fn raw_stream(req: &Request, w: &mut impl Write) -> io::Result<()> {
 
 /// Docker's multiplexed stream framing: `[stream, 0, 0, 0, len u32 BE] data`.
 pub fn mux_frame(w: &mut impl Write, stream: u8, data: &[u8]) -> io::Result<()> {
-    let mut header = [0u8; 8];
-    header[0] = stream;
-    header[4..].copy_from_slice(&(data.len() as u32).to_be_bytes());
-    w.write_all(&header)?;
+    w.write_all(&mux_header(stream, data.len()))?;
     w.write_all(data)?;
     w.flush()
 }

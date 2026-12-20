@@ -1,0 +1,5 @@
+    let n = (len as u64 & 0xffff_ffff) as u32;
+    proof {
+        lemma_low_bits(len as u64);
+        lemma_be(n);
+    }
