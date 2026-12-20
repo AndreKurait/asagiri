@@ -5,6 +5,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod site_matches;
+pub use site_matches::site_matches;
+
 pub const FILE: &str = "asagiri-plugin.toml";
 pub const API: &str = "1";
 /// `asagiri plugin`'s own verbs: a plugin can't take one as its name.
@@ -513,15 +516,6 @@ pub fn public_host(s: &str) -> bool {
         && !matches!(tld, "localdomain" | "localhost" | "local" | "internal" | "lan" | "home" | "corp")
         && s != "home.arpa"
         && !s.ends_with(".home.arpa")
-}
-
-/// Checks if `host` matches an allowlisted site entry (exact match or `*.domain.tld`).
-pub fn site_matches(pattern: &str, host: &str) -> bool {
-    if let Some(suffix) = pattern.strip_prefix("*.") {
-        host.len() > suffix.len() + 1 && host.ends_with(suffix) && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
-    } else {
-        pattern == host
-    }
 }
 
 /// `256MB`, `1GB`: bytes.

@@ -1,0 +1,7 @@
+    proof {
+        assert forall|k: int| 0 <= k < suffix_len implies name@.subrange(start as int, name@.len() as int)[k] == suffix(pat@)[k] by {
+            assert(name@[start + k] == pat@[2 + k]);
+        }
+        assert(name@.subrange(start as int, name@.len() as int) =~= suffix(pat@));
+    }
+    true

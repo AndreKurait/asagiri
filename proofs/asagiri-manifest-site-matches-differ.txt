@@ -1,0 +1,4 @@
+        if name[start + index] != pat[2 + index] {
+            proof {
+                assert(name@.subrange(start as int, name@.len() as int)[index as int] != suffix(pat@)[index as int]);
+            }
