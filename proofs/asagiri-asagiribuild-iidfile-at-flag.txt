@@ -1,0 +1,5 @@
+    let flag = "--iidfile=".as_bytes();
+    proof {
+        reveal_strlit("--iidfile=");
+        is_ascii_chars_encode_utf8("--iidfile="@);
+    }

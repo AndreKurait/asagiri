@@ -1,0 +1,37 @@
+{
+  "summary": "For every argument list and path, the docker arguments of a build whose Dockerfile was read here keep every argument in its place and change exactly the --file=<path> argument to --file=- and the path after -f or --file to -, reading flag values (a tag spelled like the path included) as given.",
+  "sources": [
+    {"source": "crates/asagiri/src/asagiribuild/takes_value.rs", "signature": "pub(crate) fn takes_value(name: &str) -> bool {", "marker": "takes_value"},
+    {"source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "signature": "pub(super) fn dockerfile_on_stdin(rest: &[String], path: &str, takes_value: impl Fn(&str) -> bool) -> Vec<String> {", "marker": "dockerfile_on_stdin"}
+  ],
+  "minimum_verified": 10,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    let want = path.as_bytes();", "file": "proofs/asagiri-asagiribuild-dockerfile-on-stdin-want.txt", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs"},
+    {"anchor": "    while i < rest.len() {", "file": "proofs/asagiri-asagiribuild-dockerfile-on-stdin-loop.txt", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs"},
+    {"anchor": "        let a = &rest[i];", "file": "proofs/asagiri-asagiribuild-dockerfile-on-stdin-start.txt", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs"},
+    {"anchor": "        while same && k < bytes.len() {", "file": "proofs/asagiri-asagiribuild-dockerfile-on-stdin-prefix.txt", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs"},
+    {"anchor": "        if same {", "file": "proofs/asagiri-asagiribuild-dockerfile-on-stdin-same.txt", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs"},
+    {"anchor": "    }\n    out", "file": "proofs/asagiri-asagiribuild-dockerfile-on-stdin-step.txt", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs"}
+  ],
+  "mutants": [
+    {"name": "tag-like-path-rewritten", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "                out.push(rest[i].clone());", "after": "                out.push(\"-\".to_owned());"},
+    {"name": "path-prefix-accepted", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "bytes.len() - flag.len() == want.len()", "after": "bytes.len() - flag.len() >= want.len()"},
+    {"name": "path-not-compared", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "bytes[k] == want[k - flag.len()]", "after": "true"},
+    {"name": "other-file-rewritten", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "&& rest[i].as_str() == path {", "after": "{"},
+    {"name": "path-after-f-kept", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "            out.push(\"-\".to_owned());", "after": "            out.push(rest[i].clone());"},
+    {"name": "flag-value-not-skipped", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "if takes_value(a.as_str()) && i < rest.len() {", "after": "if false && i < rest.len() {"},
+    {"name": "file-flag-dropped", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "            out.push(a.clone());\n            out.push(\"-\".to_owned());", "after": "            out.push(\"-\".to_owned());"},
+    {"name": "tag-no-value", "source": "crates/asagiri/src/asagiribuild/takes_value.rs", "before": "    name == \"-t\"\n        || ", "after": "    "},
+    {"name": "label-not-a-value-flag", "source": "crates/asagiri/src/asagiribuild/takes_value.rs", "before": "|| name == \"--label\"", "after": "|| name == \"--labels\""},
+    {"name": "double-dash-names-file", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "(a.as_str() == \"-f\" || a.as_str() == \"--file\")", "after": "(a.as_str() == \"-f\" || a.as_str() == \"--file\" || a.as_str() == \"--\")"}
+  ],
+  "retired_tests": []
+}
