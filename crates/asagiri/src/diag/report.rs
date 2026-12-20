@@ -875,8 +875,14 @@ fn replace_whole(s: &str, name: &str, with: &str) -> String {
             out.push_str(&s[last..i]);
             out.push_str(with);
             last = end;
+            from = end;
+        } else {
+            // A later, overlapping occurrence may stand alone.
+            match s[i..].chars().next() {
+                Some(c) => from = i + c.len_utf8(),
+                None => break,
+            }
         }
-        from = end;
     }
     out.push_str(&s[last..]);
     out
@@ -1038,6 +1044,11 @@ mod tests {
         let out = without_names(&text, &lines);
         assert!(!out.contains("secret-app") && !out.contains("acme") && !out.contains("nginx"), "{out}");
         assert!(out.contains("webpki") && out.contains("[name].asagiri.local") && out.contains("name=[name]"), "{out}");
+    }
+
+    #[test]
+    fn a_name_overlapping_a_joined_occurrence_is_still_taken_out() {
+        assert_eq!(replace_whole("xfoo.foo.foo", "foo.foo", "[name]"), "xfoo.[name]");
     }
 
     #[test]
