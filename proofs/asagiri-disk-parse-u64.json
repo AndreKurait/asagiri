@@ -1,5 +1,5 @@
 {
-  "summary": "ASAGIRI_DISK_GB is read as one or more ASCII digits whose value fits u64, as str::parse::<u64> reads unsigned text; a leading sign and every other byte string are rejected.",
+  "summary": "ASAGIRI_DISK_GB is read as one or more ASCII digits whose value fits u64 (leading zeroes allowed); a leading sign, which str::parse::<u64> would take as '+', and every other byte string are rejected.",
   "source": "crates/asagiri/src/guest/disk/parse_u64.rs",
   "signature": "pub(super) fn parse_u64(bytes: &[u8]) -> Option<u64> {",
   "minimum_verified": 5,

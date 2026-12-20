@@ -204,7 +204,9 @@ impl Response {
 fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
     let mut line = String::new();
     r.read_line(&mut line)?;
-    let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Asagiri is not answering"))?;
+    // str::parse takes a leading '+', which a status code and a Content-Length never have.
+    let unsigned = |s: &&str| !s.starts_with('+');
+    let status = line.split_whitespace().nth(1).filter(unsigned).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Asagiri is not answering"))?;
     let (mut len, mut chunked) = (None, false);
     loop {
         line.clear();
@@ -217,7 +219,7 @@ fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
         }
         if let Some((k, v)) = l.split_once(':') {
             match k.to_ascii_lowercase().as_str() {
-                "content-length" => len = v.trim().parse().ok(),
+                "content-length" => len = Some(v.trim()).filter(unsigned).and_then(|v| v.parse().ok()),
                 "transfer-encoding" => chunked = v.trim().eq_ignore_ascii_case("chunked"),
                 _ => {}
             }
@@ -834,6 +836,14 @@ mod tests {
     fn a_signed_chunk_size_is_bad_framing() {
         let err = answer(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nab\r\n0\r\n\r\n".to_vec())).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_signed_status_or_content_length_is_not_a_number() {
+        let read = |text: &str| head(&mut std::io::Cursor::new(text.as_bytes().to_vec()));
+        assert_eq!(read("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n").unwrap(), (200, Some(5), false));
+        assert_eq!(read("HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n").unwrap(), (200, None, false));
+        assert_eq!(read("HTTP/1.1 +200 OK\r\n\r\n").unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
