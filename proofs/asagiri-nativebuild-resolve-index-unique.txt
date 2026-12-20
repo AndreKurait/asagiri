@@ -1,0 +1,23 @@
+        proof {
+            if !ambiguous && found is Some {
+                assert(only_match(ids@, hex@, found->0 as int));
+            }
+            if ambiguous || found is None {
+                assert forall|i: int| !only_match(ids@, hex@, i) by {
+                    if only_match(ids@, hex@, i) {
+                        if found is None {
+                            assert(!id_matches(utf8(ids@[i]), hex@));
+                        } else {
+                            let f = found->0 as int;
+                            let j = choose|j: int| 0 <= j < index && j != f && #[trigger] id_matches(utf8(ids@[j]), hex@);
+                            if i == f {
+                                assert(!id_matches(utf8(ids@[j]), hex@));
+                            } else {
+                                assert(!id_matches(utf8(ids@[f]), hex@));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !ambiguous && found.is_some() {

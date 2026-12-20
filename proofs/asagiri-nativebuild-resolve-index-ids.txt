@@ -1,0 +1,11 @@
+        while index < ids.len()
+            invariant
+                hex@ == hex_of(utf8(asked)),
+                short_id(hex@),
+                index <= ids@.len(),
+                found is None ==> !ambiguous && forall|j: int| 0 <= j < index ==> !id_matches(#[trigger] utf8(ids@[j]), hex@),
+                found matches Some(f) ==> f < index && id_matches(utf8(ids@[f as int]), hex@),
+                found matches Some(f) ==> (!ambiguous ==> forall|j: int| 0 <= j < index && j != f ==> !id_matches(#[trigger] utf8(ids@[j]), hex@)),
+                found matches Some(f) ==> (ambiguous ==> exists|j: int| 0 <= j < index && j != f && #[trigger] id_matches(utf8(ids@[j]), hex@)),
+            decreases ids@.len() - index,
+        {
