@@ -14,6 +14,14 @@ use serde_json::{Value, json};
 
 use crate::client;
 
+// The path is spelled out: asagiri-win and the import fixture include this
+// file with #[path], and its children are then looked for beside it.
+// A 64-hex name is an anonymous volume: not worth moving by default.
+#[path = "import/anonymous.rs"]
+mod anonymous;
+
+use anonymous::anonymous;
+
 /// The engines Asagiri can import from: docker context name, label. Docker
 /// Desktop's context has the same name on Windows; OrbStack is Mac-only.
 pub const SOURCES: &[(&str, &str)] = if cfg!(windows) { &[("desktop-linux", "Docker Desktop")] } else { &[("orbstack", "OrbStack"), ("desktop-linux", "Docker Desktop")] };
@@ -79,11 +87,6 @@ pub fn sources() -> Vec<Value> {
             json!({"id": ctx, "label": label, "running": answers(ctx)})
         })
         .collect()
-}
-
-/// A 64-hex name is an anonymous volume: not worth moving by default.
-fn anonymous(name: &str) -> bool {
-    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn listed_image_name(row: &Value) -> Option<String> {
@@ -1389,12 +1392,6 @@ mod tests {
         assert!(super::looser(&no_icc_go, &open).unwrap().contains("enable_icc"));
         let no_masq = json!({"Options": {"com.docker.network.bridge.enable_ip_masquerade": "0"}});
         assert!(super::looser(&no_masq, &json!({"Options": {"com.docker.network.bridge.enable_ip_masquerade": "true"}})).unwrap().contains("masquerade"));
-    }
-
-    #[test]
-    fn anonymous_volumes() {
-        assert!(super::anonymous(&"a1".repeat(32)));
-        assert!(!super::anonymous("pgdata"));
     }
 
     // #266: a fresh machine with neither engine gets a plain answer, not
