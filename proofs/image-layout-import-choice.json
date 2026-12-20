@@ -3,19 +3,70 @@
   "source": "crates/asagiri-image/src/layout/import_choice.rs",
   "signature": "pub(super) fn import_choice(image_name: &[u8], ref_name: &[u8], prefix: &[u8], overwrite: bool) -> ImportChoice {",
   "minimum_verified": 2,
-  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access", "possible arithmetic underflow/overflow"],
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
   "annotations": [
-    {"anchor": "    while index < name.len() {", "file": "proofs/image-layout-import-choice-full.txt"},
-    {"anchor": "    while prefixed && index < prefix.len() {", "file": "proofs/image-layout-import-choice-prefix.txt"}
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/image-layout-import-choice-full.txt"
+    },
+    {
+      "anchor": "    while prefixed && index < prefix.len() {",
+      "file": "proofs/image-layout-import-choice-prefix.txt"
+    }
   ],
   "mutants": [
-    {"name": "at-sign-not-a-separator", "before": "if name[index] == b'/' || name[index] == b':' || name[index] == b'@' {", "after": "if name[index] == b'/' || name[index] == b':' {"},
-    {"name": "prefix-boundary-unchecked", "before": "(name.len() == at || name[at] == b'/' || name[at] == b':' || name[at] == b'@')", "after": "true"},
-    {"name": "overwrite-ignored", "before": "if overwrite || prefixed {", "after": "if prefixed {"},
-    {"name": "bare-image-name-tagged", "before": "return if from_image { ImportChoice::Unnamed } else { ImportChoice::Tagged };", "after": "return ImportChoice::Tagged;"},
-    {"name": "prefix-first-byte-unread", "before": "    index = 0;\n", "after": "    index = 1;\n"},
-    {"name": "empty-prefix-allowed", "before": "    if prefix.is_empty() {\n        return ImportChoice::Unnamed;\n    }\n", "after": ""},
-    {"name": "image-name-falls-back", "before": "let from_image = !image_name.is_empty();", "after": "let from_image = !image_name.is_empty() && !ref_name.is_empty();"}
+    {
+      "name": "at-sign-not-a-separator",
+      "before": "if name[index] == b'/' || name[index] == b':' || name[index] == b'@' {",
+      "after": "if name[index] == b'/' || name[index] == b':' {"
+    },
+    {
+      "name": "prefix-boundary-unchecked",
+      "before": "(name.len() == at || name[at] == b'/' || name[at] == b':' || name[at] == b'@')",
+      "after": "true"
+    },
+    {
+      "name": "overwrite-ignored",
+      "before": "if overwrite || prefixed {",
+      "after": "if prefixed {"
+    },
+    {
+      "name": "bare-image-name-tagged",
+      "before": "return if from_image { ImportChoice::Unnamed } else { ImportChoice::Tagged };",
+      "after": "return ImportChoice::Tagged;"
+    },
+    {
+      "name": "prefix-first-byte-unread",
+      "before": "    index = 0;\n",
+      "after": "    index = 1;\n"
+    },
+    {
+      "name": "empty-prefix-allowed",
+      "before": "    if prefix.is_empty() {\n        return ImportChoice::Unnamed;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "image-name-falls-back",
+      "before": "let from_image = !image_name.is_empty();",
+      "after": "let from_image = !image_name.is_empty() && !ref_name.is_empty();"
+    },
+    {
+      "name": "review-trailing-separator-ignored",
+      "before": "            full = true;",
+      "after": "            full = index + 1 < name.len();"
+    },
+    {
+      "name": "review-dot-boundary-accepted",
+      "before": "name[at] == b'@')",
+      "after": "name[at] == b'@' || name[at] == b'.')"
+    }
   ],
   "retired_tests": []
 }

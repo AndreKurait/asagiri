@@ -45,6 +45,16 @@
       "name": "last-byte-unread",
       "before": "&& media_type[n - 1] == b'p';",
       "after": "&& media_type[n - 2] == b'i';"
+    },
+    {
+      "name": "review-empty-is-tar",
+      "before": "    } else if tar {",
+      "after": "    } else if tar || n == 0 {"
+    },
+    {
+      "name": "review-uppercase-zstd-accepted",
+      "before": "&& media_type[n - 4] == b'z'",
+      "after": "&& (media_type[n - 4] | 0x20) == b'z'"
     }
   ],
   "retired_tests": []

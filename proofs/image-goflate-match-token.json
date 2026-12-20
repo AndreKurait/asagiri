@@ -28,6 +28,16 @@
       "name": "length-and-offset-swapped",
       "before": "(xlength << LENGTH_SHIFT) + xoffset",
       "after": "(xoffset << LENGTH_SHIFT) + xlength"
+    },
+    {
+      "name": "review-match-type-overflows",
+      "before": "MATCH_TYPE: u32 = 1 << 30;",
+      "after": "MATCH_TYPE: u32 = 1 << 31;"
+    },
+    {
+      "name": "review-offset-high-bit-lost",
+      "before": "+ xoffset",
+      "after": "+ (xoffset & 0x1f_ffff)"
     }
   ],
   "retired_tests": [],

@@ -28,6 +28,16 @@
       "name": "previous-index",
       "before": "LENGTH_CODES[len as usize]",
       "after": "LENGTH_CODES[(len - len % 2) as usize]"
+    },
+    {
+      "name": "review-index-high-bit-lost",
+      "before": "LENGTH_CODES[len as usize]",
+      "after": "LENGTH_CODES[(len % 128) as usize]"
+    },
+    {
+      "name": "review-top-code-wraps",
+      "before": "LENGTH_CODES[len as usize])",
+      "after": "LENGTH_CODES[len as usize]) % 28"
     }
   ],
   "retired_tests": [],
