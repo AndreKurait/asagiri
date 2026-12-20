@@ -14174,27 +14174,11 @@ mod ps_port_filter_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Boundary 5. The callers' plugin isolation (boundary 1) is proved for
+    /// every request by container_may.rs and wsl_may.rs; the label families
+    /// by label_word.rs, and this checks the wrappers that pass them a key.
     #[test]
-    fn boundary1_and_5_caller_and_label_isolation_for_plugins() {
-        // Containers with the Docker socket can NEVER read or mutate /asagiri/plugins/*
-        for method in ["GET", "HEAD", "POST", "PUT", "DELETE"] {
-            for path in [
-                "/asagiri/plugins",
-                "/asagiri/plugins/install",
-                "/asagiri/plugins/prompt",
-                "/asagiri/plugins/acme/settings",
-                "/asagiri/plugins/acme/job",
-            ] {
-                assert!(!container_may(method, path), "container_may({method}, {path}) must be false");
-            }
-        }
-        // Integrated WSL distros may read GET/HEAD but never mutate /asagiri/plugins/*
-        assert!(wsl_may("GET", "/asagiri/plugins"));
-        for method in ["POST", "PUT", "DELETE"] {
-            for path in ["/asagiri/plugins/install", "/asagiri/plugins/acme/settings", "/asagiri/plugins/acme"] {
-                assert!(!wsl_may(method, path), "wsl_may({method}, {path}) must be false");
-            }
-        }
+    fn boundary5_label_isolation_for_plugins() {
         // Container images and untrusted callers cannot spoof asagiri.plugin* control labels
         for label in ["asagiri.plugin", "asagiri.plugin.id", "asagiri.plugin.token"] {
             assert!(is_image_reserved_label(label), "{label} must be image-reserved");
