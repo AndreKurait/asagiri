@@ -38,6 +38,16 @@
       "name": "recorded-without-blob",
       "before": "                Ok(LayerAction::Skip)\n",
       "after": "                Ok(LayerAction::RecordUnpacked)\n"
+    },
+    {
+      "name": "review-missing-recorded",
+      "before": "Ok(false) => Ok(LayerAction::Send),",
+      "after": "Ok(false) => Ok(LayerAction::RecordUnpacked),"
+    },
+    {
+      "name": "review-error-resent",
+      "before": "Err(e) => Err(e),",
+      "after": "Err(_) => Ok(LayerAction::Send),"
     }
   ],
   "retired_tests": []

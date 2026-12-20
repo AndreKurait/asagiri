@@ -41,6 +41,16 @@
       "name": "colon-accepted",
       "before": "b'0'..=b'9')",
       "after": "b'0'..=b':')"
+    },
+    {
+      "name": "review-accept-on-bad-byte",
+      "before": "b'0'..=b'9') {\n            return false;",
+      "after": "b'0'..=b'9') {\n            return true;"
+    },
+    {
+      "name": "review-longer-accepted",
+      "before": "team.len() != 10",
+      "after": "team.len() < 10"
     }
   ],
   "retired_tests": []

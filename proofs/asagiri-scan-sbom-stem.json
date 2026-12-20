@@ -54,6 +54,16 @@
       "name": "no-fallback",
       "before": "{ vec![b'i', b'm', b'a', b'g', b'e'] } else",
       "after": "{ stem } else"
+    },
+    {
+      "name": "review-digits-replaced",
+      "before": "b'0'..=b'9' | b'-'",
+      "after": "b'-'"
+    },
+    {
+      "name": "review-fallback-misspelt",
+      "before": "b'g', b'e']",
+      "after": "b'g', b'f']"
     }
   ],
   "retired_tests": []

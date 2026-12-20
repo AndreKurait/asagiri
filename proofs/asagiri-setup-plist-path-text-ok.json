@@ -42,6 +42,16 @@
       "name": "every-other-byte",
       "before": "i += 1;",
       "after": "i += 2;"
+    },
+    {
+      "name": "review-accept-on-forbidden",
+      "before": "b'\"') {\n            return false;",
+      "after": "b'\"') {\n            return true;"
+    },
+    {
+      "name": "review-space-forbidden",
+      "before": "matches!(s[i], 0 |",
+      "after": "matches!(s[i], 0 | b' ' |"
     }
   ],
   "retired_tests": []
