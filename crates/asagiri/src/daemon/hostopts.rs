@@ -5,7 +5,11 @@
 //! the `opts` lines of `Run` and `Exec` (see [`asagiri_proto::RunSpec::opts`]).
 //! `Tmpfs` is also retained for inspect; the mount records apply its options.
 
+mod userns_range_invalid;
+
 use serde_json::{Value, json};
+
+use userns_range_invalid::userns_range_invalid;
 
 /// The HostConfig keys kept with a container.
 const KEYS: [&str; 20] = ["Ulimits", "Sysctls", "Devices", "DeviceCgroupRules", "GroupAdd", "CgroupParent", "PidMode", "Tmpfs", "VolumesFrom", "MaskedPaths", "ReadonlyPaths", "CgroupnsMode", "IpcMode", "UTSMode", "CriLog", "OomScoreAdj", "CgroupUnified", "SupplementalGroupsPolicy", "UsernsMap", "UsernsJoin"];
@@ -521,7 +525,7 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
                     ) else {
                         return Err(format!("invalid UsernsMap.{field} entry: {entry}"));
                     };
-                    if l == 0 || c.checked_add(l).is_none() || h.checked_add(l).is_none() {
+                    if userns_range_invalid(c, h, l) {
                         return Err(format!("invalid UsernsMap.{field} range: {entry}"));
                     }
                     #[cfg(target_os = "linux")]
