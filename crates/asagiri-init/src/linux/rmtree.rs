@@ -32,6 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod same_mount;
+use same_mount::same_mount;
+
 /// Default `.trash` directory on the guest data filesystem (`/var/lib/asagiri/.trash`).
 pub const DATA_TRASH: &str = "/var/lib/asagiri/.trash";
 
@@ -192,10 +195,6 @@ fn mount_id_at(dir: RawFd, name: &CStr) -> Option<u64> {
 fn mount_of(fd: RawFd) -> io::Result<(libc::stat, MountId)> {
     let st = fstat(fd)?;
     Ok((st, (st.st_dev, mount_id_fd(fd))))
-}
-
-fn same_mount(a: MountId, b: MountId) -> bool {
-    a.0 == b.0 && !matches!((a.1, b.1), (Some(x), Some(y)) if x != y)
 }
 
 fn mount_err(name: &CStr) -> io::Error {
