@@ -1,0 +1,9 @@
+    while index < node.len()
+        invariant
+            0 <= index <= node@.len(),
+            node@.len() == endpoint@.len(),
+            node@ != endpoint@,
+            is_npipe(endpoint@),
+            forall|i: int| 0 <= i < index ==> node_byte(#[trigger] node@[i]) == lower(endpoint@[i]),
+        decreases node@.len() - index,
+    {

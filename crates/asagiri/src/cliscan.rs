@@ -104,17 +104,15 @@ fn use_service_daemon() -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
+mod query_escape_bytes;
+#[cfg(any(target_os = "linux", test))]
+use query_escape_bytes::query_escape_bytes;
+
+/// The escaped bytes are ASCII (proofs/asagiri-cliscan-query-escape.rs), so
+/// each one is its own char.
+#[cfg(any(target_os = "linux", test))]
 fn query_escape(s: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
+    query_escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 #[cfg(target_os = "linux")]

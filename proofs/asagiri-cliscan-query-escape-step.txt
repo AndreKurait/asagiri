@@ -1,0 +1,5 @@
+        index += 1;
+        proof {
+            assert(s@.subrange(0, index as int).drop_last() =~= s@.subrange(0, index - 1));
+            assert(s@.subrange(0, index as int).last() == b);
+        }

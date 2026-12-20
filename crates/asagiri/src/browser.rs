@@ -23,7 +23,11 @@ use zeroize::Zeroizing;
 use crate::browser_settings::Settings;
 use crate::local_api::{Client, Control};
 
-const PASSWORD_MAX: usize = 256;
+mod boundary_verdict;
+mod password_start;
+use boundary_verdict::{Seen, Verdict, boundary_verdict};
+use password_start::{PASSWORD_MAX, password_start};
+
 const BODY_LIMIT: usize = 64 * 1024;
 const RESPONSE_LIMIT: usize = 512 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
@@ -132,16 +136,27 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     if values.next().is_some() { None } else { Some(value) }
 }
 
+/// A header as the boundary sees it: absent, exactly one readable value that
+/// is one of `expected`, or anything else.
+fn seen(headers: &HeaderMap, name: &str, expected: &[&str]) -> Seen {
+    if !headers.contains_key(name) {
+        Seen::Absent
+    } else if single(headers, name).is_some_and(|value| expected.contains(&value)) {
+        Seen::Expected
+    } else {
+        Seen::Unexpected
+    }
+}
+
+// The decision is proved in proofs/asagiri-browser-boundary.rs.
 fn boundary(headers: &HeaderMap, host: &str, origin: &str, mutation: bool) -> Result<(), StatusCode> {
-    if single(headers, "host") != Some(host) { return Err(StatusCode::MISDIRECTED_REQUEST); }
-    if headers.contains_key("origin") && single(headers, "origin") != Some(origin) {
-        return Err(StatusCode::FORBIDDEN);
+    match boundary_verdict(seen(headers, "host", &[host]), seen(headers, "origin", &[origin]),
+        seen(headers, "sec-fetch-site", &["same-origin", "none"]), mutation)
+    {
+        Verdict::Allowed => Ok(()),
+        Verdict::Misdirected => Err(StatusCode::MISDIRECTED_REQUEST),
+        Verdict::Forbidden => Err(StatusCode::FORBIDDEN),
     }
-    if mutation && single(headers, "origin") != Some(origin) { return Err(StatusCode::FORBIDDEN); }
-    if headers.contains_key("sec-fetch-site") && !matches!(single(headers, "sec-fetch-site"), Some("same-origin" | "none")) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    Ok(())
 }
 
 fn verify(authorization: &str, stored: &str) -> bool {
@@ -150,8 +165,8 @@ fn verify(authorization: &str, stored: &str) -> bool {
     if !scheme.eq_ignore_ascii_case("Basic") { return false; }
     let Ok(decoded) = STANDARD.decode(encoded) else { return false; };
     let decoded = Zeroizing::new(decoded);
-    let Some(separator) = decoded.iter().position(|b| *b == b':') else { return false; };
-    if &decoded[..separator] != b"asagiri" || decoded.len() - separator - 1 > PASSWORD_MAX { return false; }
+    // The user name and the password length (proofs/asagiri-browser-password-start.rs).
+    let Some(start) = password_start(&decoded) else { return false; };
     let Ok(hash) = PasswordHash::new(stored) else { return false; };
     let Ok(params) = Params::try_from(&hash) else { return false; };
     let defaults = Params::default();
@@ -161,7 +176,7 @@ fn verify(authorization: &str, stored: &str) -> bool {
         || params.m_cost() != defaults.m_cost() || params.t_cost() != defaults.t_cost()
         || params.p_cost() != defaults.p_cost()
     { return false; }
-    Argon2::default().verify_password(&decoded[separator + 1..], &hash).is_ok()
+    Argon2::default().verify_password(&decoded[start..], &hash).is_ok()
 }
 
 async fn handle(request: Request<Incoming>, context: Context) -> Reply {

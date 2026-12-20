@@ -343,9 +343,16 @@ fn chunk(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     if n == 0 {
         return Ok(None);
     }
-    let mut buf = vec![0; n + 2];
-    r.read_exact(&mut buf)?;
-    buf.truncate(n);
+    // Read what arrives instead of allocating the size the peer claims (a
+    // size line of ffffffffffffffff overflowed n + 2); a chunk shorter than
+    // its size is an error, as before.
+    let mut buf = Vec::new();
+    r.by_ref().take(n as u64).read_to_end(&mut buf)?;
+    if buf.len() != n {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunk ended early"));
+    }
+    let mut crlf = [0; 2];
+    r.read_exact(&mut crlf)?;
     Ok(Some(buf))
 }
 
@@ -421,8 +428,11 @@ fn answer(s: impl Read) -> io::Result<Response> {
             body.extend_from_slice(&c);
         }
     } else if let Some(n) = len {
-        body.resize(n, 0);
-        r.read_exact(&mut body)?;
+        // As in chunk: no allocation of a claimed Content-Length up front.
+        r.by_ref().take(n as u64).read_to_end(&mut body)?;
+        if body.len() != n {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "body ended early"));
+        }
     } else {
         r.read_to_end(&mut body)?;
     }
@@ -1068,5 +1078,23 @@ mod tests {
         assert_eq!(resp(404, br#"{"message":"No such container: web"}"#).error(), "No such container: web");
         assert_eq!(resp(400, b"plain failure").error(), "plain failure");
         assert_eq!(resp(401, br#"{"error":"unauthorized"}"#).error(), r#"{"error":"unauthorized"}"#);
+    }
+
+    #[test]
+    fn a_claimed_size_the_reply_does_not_carry_is_an_error() {
+        // n + 2 overflowed for this size line: a panic with overflow checks,
+        // a 1-byte chunk without them.
+        let mut huge = io::Cursor::new(&b"ffffffffffffffff\r\nx\r\n"[..]);
+        assert!(matches!(super::chunk(&mut huge), Err(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        let mut short = io::Cursor::new(&b"5\r\nab"[..]);
+        assert!(super::chunk(&mut short).is_err());
+        let mut fine = io::Cursor::new(&b"3\r\nabc\r\n0\r\n\r\n"[..]);
+        assert_eq!(super::chunk(&mut fine).unwrap(), Some(b"abc".to_vec()));
+        assert_eq!(super::chunk(&mut fine).unwrap(), None);
+        // A Content-Length the reply does not carry is not allocated up front.
+        let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: 1152921504606846976\r\n\r\nabc"[..];
+        assert!(matches!(super::answer(reply), Err(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef"[..];
+        assert!(matches!(super::answer(reply), Ok(r) if r.status == 200 && r.body == b"abc"));
     }
 }

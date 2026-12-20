@@ -16,6 +16,13 @@ use crate::flavor::{CONTEXT, Name};
 
 #[path = "singleflight.rs"]
 pub(crate) mod singleflight;
+// Pathed: asagiri-win mounts this file by path too.
+#[path = "builds/same_endpoint_bytes.rs"]
+mod same_endpoint_bytes;
+#[path = "builds/unbase64_bytes.rs"]
+mod unbase64_bytes;
+use same_endpoint_bytes::same_endpoint_bytes;
+use unbase64_bytes::unbase64_bytes;
 
 /// Asagiri's BuildKit builder, a docker-container one on Asagiri's context.
 pub const BUILDER: Name = Name("asagiri-build", "asagiri-dev-build");
@@ -321,9 +328,10 @@ fn builders() -> io::Result<Vec<String>> {
     Ok(history_builders(&out, &have, existing, builtin, CONTEXT.get(), BUILDER.get(), &asagiri_host()?))
 }
 
-// Buildx preserves the spelling used when registering a Windows pipe.
+// Buildx preserves the spelling used when registering a Windows pipe
+// (proofs/asagiri-builds-same-endpoint.rs).
 fn same_endpoint(node: &str, endpoint: &str) -> bool {
-    node == endpoint || (endpoint.starts_with("npipe://") && node.replace('\\', "/").eq_ignore_ascii_case(endpoint))
+    same_endpoint_bytes(node.as_bytes(), endpoint.as_bytes())
 }
 
 /// A builder node on Asagiri's engine: on its context, on its socket or pipe,
@@ -877,26 +885,10 @@ fn listed(builder: &str, id: &str) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Standard base64, padding optional; anything else is skipped.
+/// Standard base64, padding optional; anything else is skipped
+/// (proofs/asagiri-builds-unbase64.rs).
 fn unbase64(s: &str) -> Vec<u8> {
-    let val = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let (mut out, mut acc, mut bits) = (Vec::with_capacity(s.len() * 3 / 4), 0u32, 0);
-    for v in s.bytes().filter_map(val) {
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    out
+    unbase64_bytes(s.as_bytes())
 }
 
 /// buildx's docker-container builder `asagiri-build` on the Asagiri context,
@@ -1157,14 +1149,6 @@ mod tests {
     }
 
     #[test]
-    fn pipe_endpoint_spelling_preserves_engine_identity() {
-        let local = "npipe:////./pipe/asagiri";
-        assert!(same_endpoint(r"NPIPE://\\.\PIPE\Asagiri", local));
-        assert!(!same_endpoint(r"npipe://\\.\pipe\docker_engine", local));
-        assert!(!same_endpoint("unix:///other.sock", "unix:///Other.sock"));
-    }
-
-    #[test]
     fn managed_build_history_appears_once_and_other_existing_builders_stay() {
         let out = [
             json!({"Name": "asagiri", "Driver": "docker", "Nodes": [{"Name": "asagiri", "Endpoint": "asagiri"}]}),
@@ -1208,13 +1192,6 @@ mod tests {
         assert_eq!((l[2]["size"].as_u64(), l[2]["base"].as_bool()), (Some(100), Some(false)));
         // Old, but after this image's own lines: still its own.
         assert_eq!(l[3]["base"].as_bool(), Some(false));
-    }
-
-    #[test]
-    fn decodes_base64() {
-        assert_eq!(unbase64("YnVpbGRpbmcK"), b"building\n");
-        assert_eq!(unbase64("YQ=="), b"a");
-        assert_eq!(unbase64("YWI="), b"ab");
     }
 
     /// Kiri-45: Docker's configuration lost the context (Docker Desktop

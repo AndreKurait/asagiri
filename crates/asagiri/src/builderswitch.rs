@@ -27,14 +27,10 @@ use serde_json::Value;
 #[cfg(unix)]
 use serde_json::json;
 
-/// Which builder a `asagiri build` uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Builder {
-    /// Forge, Asagiri's own build engine (`asagiri-forge`).
-    Forge,
-    /// BuildKit, as `asagiri build` always built.
-    Buildkit,
-}
+// Builder, Cmd and the argument parse, proved in
+// proofs/asagiri-builderswitch-parse.rs.
+mod parse_args;
+pub use parse_args::{Builder, Cmd, parse};
 
 impl Builder {
     pub fn parse(s: &str) -> Option<Builder> {
@@ -51,37 +47,6 @@ impl Builder {
             "0" | "false" | "off" => Some(Builder::Buildkit),
             _ => Some(Builder::Forge),
         }
-    }
-}
-
-/// A `asagiri builder` subcommand that is Asagiri's, not docker's.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Cmd {
-    Status,
-    Use(Builder),
-    Check,
-    Update { yes: bool },
-    Help,
-    /// `asagiri builder use` with nothing after it.
-    Usage,
-}
-
-/// `asagiri builder ARGS` (ARGS without `builder`): Asagiri's form, or None for
-/// docker's (`prune`, `ls`, `use NAME` for a buildx builder…).
-pub fn parse(args: &[String]) -> Option<Cmd> {
-    let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    match a.as_slice() {
-        [] | ["status"] => Some(Cmd::Status),
-        ["-h" | "--help" | "help"]
-        | ["use", "-h" | "--help"]
-        | ["check", "-h" | "--help"]
-        | ["update", "-h" | "--help"] => Some(Cmd::Help),
-        ["use"] => Some(Cmd::Usage),
-        ["use", b] => Builder::parse(b).map(Cmd::Use),
-        ["check"] | ["update", "--check"] => Some(Cmd::Check),
-        ["update"] => Some(Cmd::Update { yes: false }),
-        ["update", "-y" | "--yes"] => Some(Cmd::Update { yes: true }),
-        _ => None,
     }
 }
 
@@ -831,38 +796,8 @@ fn status_lines(report: &Value, here: Option<&str>, full: bool) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn p(a: &[&str]) -> Option<Cmd> {
-        parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-    }
-
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn asagiris_forms_and_dockers() {
-        assert_eq!(p(&[]), Some(Cmd::Status));
-        assert_eq!(p(&["status"]), Some(Cmd::Status));
-        assert_eq!(p(&["use", "forge"]), Some(Cmd::Use(Builder::Forge)));
-        assert_eq!(p(&["use", "asagiri"]), Some(Cmd::Use(Builder::Forge)), "Forge's name before it had one");
-        assert_eq!(p(&["use", "buildkit"]), Some(Cmd::Use(Builder::Buildkit)));
-        assert_eq!(p(&["check"]), Some(Cmd::Check));
-        assert_eq!(p(&["update", "--check"]), Some(Cmd::Check));
-        assert_eq!(p(&["update"]), Some(Cmd::Update { yes: false }));
-        assert_eq!(p(&["update", "-y"]), Some(Cmd::Update { yes: true }));
-        assert_eq!(p(&["update", "--yes"]), Some(Cmd::Update { yes: true }));
-        assert_eq!(p(&["--help"]), Some(Cmd::Help));
-        assert_eq!(p(&["-h"]), Some(Cmd::Help));
-        assert_eq!(p(&["use", "--help"]), Some(Cmd::Help));
-        assert_eq!(p(&["check", "--help"]), Some(Cmd::Help));
-        assert_eq!(p(&["update", "--help"]), Some(Cmd::Help));
-        assert_eq!(p(&["use"]), Some(Cmd::Usage));
-        // docker's own `docker builder ...`, unchanged
-        assert_eq!(p(&["prune", "-af"]), None);
-        assert_eq!(p(&["ls"]), None);
-        assert_eq!(p(&["use", "asagiri-build"]), None, "a buildx builder's name");
-        assert_eq!(p(&["use", "asagiri", "--global"]), None);
-        assert_eq!(p(&["build", "."]), None);
     }
 
     #[test]

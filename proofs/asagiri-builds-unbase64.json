@@ -1,0 +1,79 @@
+{
+  "summary": "Base64 text decodes to exactly 6n/8 bytes for its n digits (every other byte skipped), whose big-endian value is the digits' base-64 value with the leftover low bits dropped.",
+  "source": "crates/asagiri/src/builds/unbase64_bytes.rs",
+  "signature": "pub(super) fn unbase64_bytes(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/asagiri-builds-unbase64-loop.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-builds-unbase64-step.txt"
+    },
+    {
+      "anchor": "        acc = (acc << 6) | v as u32;",
+      "file": "proofs/asagiri-builds-unbase64-shift.txt"
+    },
+    {
+      "anchor": "        }\n    }\n    out",
+      "file": "proofs/asagiri-builds-unbase64-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "lowercase-off-by-one",
+      "before": "c - b'a' + 26",
+      "after": "c - b'a' + 25"
+    },
+    {
+      "name": "plus-and-slash-swapped",
+      "before": "b'+' => 62,",
+      "after": "b'+' => 63,"
+    },
+    {
+      "name": "digits-as-letters",
+      "before": "c - b'0' + 52",
+      "after": "c - b'0' + 26"
+    },
+    {
+      "name": "byte-from-wrong-bits",
+      "before": "out.push((acc >> bits) as u8);",
+      "after": "out.push((acc >> (bits + 1)) as u8);"
+    },
+    {
+      "name": "early-byte",
+      "before": "if bits >= 8 {",
+      "after": "if bits >= 6 {"
+    },
+    {
+      "name": "padding-is-a-digit",
+      "before": "b'/' => 63,",
+      "after": "b'/' | b'=' => 63,"
+    },
+    {
+      "name": "review-two-stray-bits",
+      "before": "let mut bits = 0u32;",
+      "after": "let mut bits = 2u32;"
+    },
+    {
+      "name": "review-leftover-bits-reset",
+      "before": "bits -= 8;",
+      "after": "bits = 0;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::builds::tests::decodes_base64",
+      "covered_by": "ensures result@.len() == 6 * sextets(s@).len() / 8 and bytes_number(result@) == number(sextets(s@), 64) / p2(..) for unbase64_bytes, which unbase64 calls on as_bytes(); the three test inputs YnVpbGRpbmcK, YQ== and YWI= are witnesses in main asserting building\\n, a and ab"
+    }
+  ]
+}

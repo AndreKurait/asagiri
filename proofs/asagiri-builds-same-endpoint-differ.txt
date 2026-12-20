@@ -1,0 +1,11 @@
+    if index == node.len() {
+        proof {
+            assert(node@ =~= endpoint@);
+        }
+        return true;
+    }
+    proof {
+        assert(node@ != endpoint@) by {
+            assert(node@[index as int] != endpoint@[index as int]);
+        }
+    }

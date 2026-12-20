@@ -1,0 +1,74 @@
+{
+  "summary": "An image name is escaped for the daemon's query byte by byte: ASCII letters, digits and -_.~ stay, every other byte becomes % and two uppercase hex digits, so only those bytes and % appear in the result.",
+  "source": "crates/asagiri/src/cliscan/query_escape_bytes.rs",
+  "signature": "pub(super) fn query_escape_bytes(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/asagiri-cliscan-query-escape-loop.txt"
+    },
+    {
+      "anchor": "            let low = b & 15;",
+      "file": "proofs/asagiri-cliscan-query-escape-digits.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-cliscan-query-escape-step.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/asagiri-cliscan-query-escape-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "keep-slash",
+      "before": "b'.' | b'~'",
+      "after": "b'.' | b'~' | b'/'"
+    },
+    {
+      "name": "lowercase-hex",
+      "before": "{ b'A' + low - 10 }",
+      "after": "{ b'a' + low - 10 }"
+    },
+    {
+      "name": "digits-swapped",
+      "before": "let high = b >> 4;",
+      "after": "let high = b & 15;"
+    },
+    {
+      "name": "hex-off-by-one",
+      "before": "if high < 10 { b'0' + high }",
+      "after": "if high < 9 { b'0' + high }"
+    },
+    {
+      "name": "drop-tilde",
+      "before": " | b'~'",
+      "after": ""
+    },
+    {
+      "name": "wrong-escape-mark",
+      "before": "out.push(b'%');",
+      "after": "out.push(b'#');"
+    },
+    {
+      "name": "review-digit-range-keeps-colon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "review-kept-byte-dropped",
+      "before": "            out.push(b);\n",
+      "after": "            let _ = b;\n"
+    }
+  ],
+  "retired_tests": []
+}

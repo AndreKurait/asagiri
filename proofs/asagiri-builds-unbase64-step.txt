@@ -1,0 +1,6 @@
+        index += 1;
+        proof {
+            lemma_p2_values();
+            assert(s@.subrange(0, index as int).drop_last() =~= s@.subrange(0, index - 1));
+            assert(s@.subrange(0, index as int).last() == c);
+        }
