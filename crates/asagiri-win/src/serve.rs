@@ -18,6 +18,7 @@ mod containerd_api_setting;
 mod decode_header;
 mod gave_up;
 mod header;
+mod is_docker_signer_bytes;
 mod is_system_account_name;
 mod is_trusted_token;
 mod is_trusted_wts_owner;
@@ -29,6 +30,7 @@ use decode_header::decode_header;
 use decode_header::MAX_FRAME;
 use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
 use header::header;
+use is_docker_signer_bytes::is_docker_signer_bytes;
 use is_system_account_name::is_system_account_name;
 use is_trusted_token::is_trusted_token;
 use is_trusted_wts_owner::is_trusted_wts_owner;
@@ -869,8 +871,7 @@ fn user_docker_desktop_dir() -> &'static [String] {
 
 /// Whether an Authenticode signer display name belongs to Docker Inc.
 fn is_docker_signer_name(name: &str) -> bool {
-    let trimmed = name.trim().trim_end_matches('.');
-    trimmed.eq_ignore_ascii_case("Docker Inc")
+    is_docker_signer_bytes(name.trim().as_bytes())
 }
 
 /// Verifies that `path` carries a Windows-trusted Authenticode signature from
