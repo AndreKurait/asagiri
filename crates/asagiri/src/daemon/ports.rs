@@ -2439,8 +2439,11 @@ pub(super) const fn guest_dials_host_relays() -> bool {
 
 /// `ASAGIRI_HOST_UDP`'s value: only an explicit on turns it on.
 fn host_udp_relay_from(v: Option<&str>) -> bool {
-    v.map(str::trim).is_some_and(|v| ["on", "1", "true", "yes"].iter().any(|o| v.eq_ignore_ascii_case(o)))
+    v.map(str::trim).is_some_and(|v| switch_word(v.as_bytes()) == Some(true))
 }
+
+mod switch_word;
+use switch_word::switch_word;
 
 fn host_udp(stream: asagiri_vmm::VsockStream) -> io::Result<()> {
     // The image mirror Asagiri keeps reachable with the loopback off is a
@@ -2667,7 +2670,7 @@ pub fn host_loopback() -> bool {
 /// `ASAGIRI_HOST_LOOPBACK`'s value: only an explicit off turns it off, so a
 /// typo leaves Asagiri as it was.
 fn host_loopback_from(v: Option<&str>) -> bool {
-    !v.map(str::trim).is_some_and(|v| ["off", "0", "false", "no"].iter().any(|o| v.eq_ignore_ascii_case(o)))
+    !v.map(str::trim).is_some_and(|v| switch_word(v.as_bytes()) == Some(false))
 }
 
 static LOOPBACK_REFUSAL_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

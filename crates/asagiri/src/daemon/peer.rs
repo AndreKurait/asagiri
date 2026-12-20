@@ -19,6 +19,9 @@
 
 use std::io;
 
+mod admission;
+use admission::{Admission, admission};
+
 /// Where a client lives, which decides how its paths are read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
@@ -114,20 +117,17 @@ impl Rule {
 
     /// Whether `peer` may use the socket; why not, if not.
     pub fn admit(&self, peer: &Peer) -> Result<(), String> {
-        if peer.uid == self.me {
-            return Ok(());
-        }
-        if cfg!(target_os = "linux") {
-            if peer.uid == 0 {
-                return Ok(());
-            }
-            if let Some((gid, members)) = &self.group
-                && (peer.gid == *gid || user_name(peer.uid).is_some_and(|n| members.contains(&n)) || in_group(peer.uid, peer.gid, *gid))
-            {
-                return Ok(());
-            }
-        }
-        Err(format!("uid {} may not use this socket", peer.uid))
+        let group = self.group.as_ref().map(|(gid, _)| *gid);
+        let members: &[String] = match &self.group {
+            Some((_, members)) => members,
+            None => &[],
+        };
+        let admitted = match admission(self.me, cfg!(target_os = "linux"), group, peer.uid, peer.gid) {
+            Admission::Admit => true,
+            Admission::IfMember(gid) => user_name(peer.uid).is_some_and(|n| members.contains(&n)) || in_group(peer.uid, peer.gid, gid),
+            Admission::Refuse => false,
+        };
+        if admitted { Ok(()) } else { Err(format!("uid {} may not use this socket", peer.uid)) }
     }
 
     #[cfg(test)]
