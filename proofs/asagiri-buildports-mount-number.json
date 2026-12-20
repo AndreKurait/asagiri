@@ -1,0 +1,16 @@
+{
+  "summary": "A build step mount's uid, gid or mode is the request's number when it fits in 32 bits, the default when absent, and refused (None) when larger, never wrapped.",
+  "source": "crates/asagiri/src/daemon/buildports/mount_number.rs",
+  "signature": "pub(super) fn mount_number(value: Option<u64>, default: u32) -> Option<u32> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "old-wrapping-cast", "before": "            if number > u32::MAX as u64 {\n                None\n            } else {\n                Some(number as u32)\n            }", "after": "            Some(number as u32)"},
+    {"name": "refuse-largest", "before": "number > u32::MAX as u64", "after": "number >= u32::MAX as u64"},
+    {"name": "ignore-default", "before": "None => Some(default),", "after": "None => Some(0),"},
+    {"name": "absent-refused", "before": "None => Some(default),", "after": "None => None,"},
+    {"name": "saturate-instead-of-refuse", "before": "                None\n            } else", "after": "                Some(u32::MAX)\n            } else"},
+    {"name": "fitting-number-takes-default", "before": "Some(number as u32)", "after": "Some(default)"}
+  ],
+  "retired_tests": []
+}

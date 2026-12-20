@@ -1,0 +1,4 @@
+            // The component after this slash is "..".
+            proof {
+                assert(dotdot_at(target@, index as int + 1));
+            }

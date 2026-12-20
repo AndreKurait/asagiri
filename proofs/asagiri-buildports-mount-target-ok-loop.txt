@@ -1,0 +1,9 @@
+    while index < target.len()
+        invariant
+            0 <= index <= target@.len(),
+            target@.len() > 0,
+            target@[0] == 47u8,
+            forall|i: int| 0 <= i < index ==> !separator(#[trigger] target@[i]),
+            forall|start: int| 0 <= start <= index ==> !dotdot_at(target@, start),
+        decreases target@.len() - index,
+    {
