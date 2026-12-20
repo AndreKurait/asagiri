@@ -15,7 +15,12 @@ use crate::flavor::CONTEXT;
 
 mod valid_port;
 mod valid_version;
+// The port window a start searches, proved for every input
+// (win-k8s-first-available): the same file the Windows app uses.
+#[path = "../../asagiri-win/src/k8s/first_available.rs"]
+mod first_available;
 
+use first_available::first_available;
 use valid_port::valid_port;
 use valid_version::valid_version;
 
@@ -126,9 +131,9 @@ fn pick_port(want: u16, lan: bool) -> io::Result<u16> {
     first_free_port(want, |port| port_free(port, lan))
 }
 
-fn first_free_port(want: u16, mut available: impl FnMut(u16) -> bool) -> io::Result<u16> {
-    let last = want.saturating_add(PORT_TRIES);
-    (want..=last).find(|&p| available(p)).ok_or_else(|| {
+fn first_free_port(want: u16, available: impl Fn(u16) -> bool) -> io::Result<u16> {
+    first_available(want, PORT_TRIES, available).ok_or_else(|| {
+        let last = want.saturating_add(PORT_TRIES);
         io::Error::other(format!(
             "ports {want}–{last} are all in use on this Mac, so the cluster's API server has none to take. Choose another in Settings → Kubernetes (or `asagiri k8s set --port N`), or stop what holds them, such as another Asagiri's Kubernetes"
         ))
