@@ -40,6 +40,15 @@ mod host_gateway_target;
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 use host_gateway_target::host_gateway_target;
 
+// The 9-byte frame header both ends write and read (proved for every input).
+#[path = "hostrelay/encode_frame_header.rs"]
+mod encode_frame_header;
+#[path = "hostrelay/decode_frame_header.rs"]
+mod decode_frame_header;
+
+use decode_frame_header::decode_frame_header;
+use encode_frame_header::encode_frame_header;
+
 /// WSL → Windows: a connection to the proxy or host-gateway on the port in the data (u16 BE).
 pub const OPEN: u8 = 1;
 pub const DATA: u8 = 2;
@@ -158,10 +167,9 @@ pub fn wsl_host_active() -> bool {
     }
 }
 
-/// Neither end sends more data than this in a frame; a longer one is refused
-/// before it is allocated.
+/// Neither end sends more data than this in a frame; one longer than
+/// `MAX_FRAME` is refused before it is allocated.
 const CHUNK: usize = 64 * 1024;
-const MAX_FRAME: usize = 1 << 20;
 /// Frames waiting for one connection's writer. A full queue closes that
 /// connection so the relay can keep reading control frames and detect EOF.
 const QUEUE: usize = 64;
@@ -174,9 +182,7 @@ pub fn send(out: &Out, kind: u8, id: u32, data: &[u8]) -> io::Result<()> {
 
 fn write_frame(w: &mut dyn Write, kind: u8, id: u32, data: &[u8]) -> io::Result<()> {
     let mut frame = Vec::with_capacity(9 + data.len());
-    frame.push(kind);
-    frame.extend_from_slice(&id.to_be_bytes());
-    frame.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&encode_frame_header(kind, id, data.len() as u32));
     frame.extend_from_slice(data);
     w.write_all(&frame)?;
     w.flush()
@@ -194,14 +200,11 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
         }
     }
     r.read_exact(&mut h[1..])?;
-    let id = u32::from_be_bytes([h[1], h[2], h[3], h[4]]);
-    let len = u32::from_be_bytes([h[5], h[6], h[7], h[8]]) as usize;
-    if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")));
-    }
+    let (kind, id, len) = decode_frame_header(h)
+        .map_err(|len| io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")))?;
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)?;
-    Ok(Some((h[0], id, data)))
+    Ok(Some((kind, id, data)))
 }
 
 fn port_of(data: &[u8], at: usize) -> Option<u16> {
