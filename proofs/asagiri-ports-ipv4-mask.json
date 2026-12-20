@@ -11,7 +11,9 @@
     {"name": "clamp-at-31", "before": "prefix.min(32)", "after": "prefix.min(31)"},
     {"name": "slash-zero-one-bit", "before": "{ 0 } else", "after": "{ 1 } else"},
     {"name": "one-bit-long", "before": "(32 - p)", "after": "(31 - p)"},
-    {"name": "low-bits-instead", "before": "u32::MAX << (32 - p)", "after": "u32::MAX >> (32 - p)"}
+    {"name": "low-bits-instead", "before": "u32::MAX << (32 - p)", "after": "u32::MAX >> (32 - p)"},
+    {"name": "low-bit-flipped", "before": "u32::MAX << (32 - p)", "after": "(u32::MAX << (32 - p)) ^ 1"},
+    {"name": "thirty-two-wraps-to-zero", "before": "let p = prefix.min(32);", "after": "let p = prefix.min(32) % 32;"}
   ],
   "retired_tests": []
 }

@@ -9,7 +9,9 @@
     {"name": "count-two", "before": "saturating_add(1)", "after": "saturating_add(2)"},
     {"name": "count-not-reset", "before": "(Some(skipped), 0)", "after": "(Some(skipped), skipped)"},
     {"name": "suppressed-written", "before": "=> (None, skipped", "after": "=> (Some(skipped), skipped"},
-    {"name": "unchecked-count", "before": "skipped.saturating_add(1)", "after": "skipped + 1"}
+    {"name": "unchecked-count", "before": "skipped.saturating_add(1)", "after": "skipped + 1"},
+    {"name": "written-count-dropped", "before": "(Some(skipped), 0)", "after": "(Some(0), 0)"},
+    {"name": "guard-reversed", "before": "elapsed < window_ns", "after": "window_ns < elapsed"}
   ],
   "retired_tests": []
 }

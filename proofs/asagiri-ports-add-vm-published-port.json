@@ -14,7 +14,9 @@
     {"name": "loopback-widens", "before": "if host_ip == [0, 0, 0, 0] {", "after": "if host_ip != [0, 0, 0, 0] {"},
     {"name": "ports-swapped", "before": "out.push((host_ip, container_port, port));", "after": "out.push((host_ip, port, container_port));"},
     {"name": "skip-an-entry", "before": "        i += 1;", "after": "        i += 2;"},
-    {"name": "start-at-second", "before": "let mut i = 0;", "after": "let mut i = 1;"}
+    {"name": "start-at-second", "before": "let mut i = 0;", "after": "let mut i = 1;"},
+    {"name": "new-binding-always-wildcard", "before": "out.push((host_ip, container_port, port));", "after": "out.push(([0, 0, 0, 0], container_port, port));"},
+    {"name": "widen-on-container-port", "before": "if host_ip == [0, 0, 0, 0] {", "after": "if host_ip == [0, 0, 0, 0] || out[i].1 == container_port {"}
   ],
   "retired_tests": []
 }

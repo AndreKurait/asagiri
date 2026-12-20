@@ -11,7 +11,9 @@
     {"name": "link-local-off-by-one", "before": "o[1] == 254", "after": "o[1] == 253"},
     {"name": "first-multicast-allowed", "before": "o[0] >= 224", "after": "o[0] > 224"},
     {"name": "class-e-allowed", "before": "o[0] >= 224", "after": "(o[0] >= 224 && o[0] < 240)"},
-    {"name": "host-internal-neighbour", "before": "[198, 19, 248, 254]", "after": "[198, 19, 248, 253]"}
+    {"name": "host-internal-neighbour", "before": "[198, 19, 248, 254]", "after": "[198, 19, 248, 253]"},
+    {"name": "link-local-third-octet", "before": "(o[0] == 169 && o[1] == 254)", "after": "(o[0] == 169 && o[2] == 254)"},
+    {"name": "host-internal-whole-24", "before": "o == [198, 19, 248, 254]", "after": "(o[0] == 198 && o[1] == 19 && o[2] == 248)"}
   ],
   "retired_tests": []
 }

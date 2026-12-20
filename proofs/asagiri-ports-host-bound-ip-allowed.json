@@ -8,7 +8,9 @@
     {"name": "any-127-address", "before": "ip == [127, 0, 0, 1]", "after": "ip[0] == 127"},
     {"name": "router-ignored", "before": "&& !router(port)", "after": "&& !router(0)"},
     {"name": "router-inverted", "before": "&& !router(port)", "after": "&& router(port)"},
-    {"name": "wildcard-allowed", "before": "[127, 0, 0, 1]", "after": "[0, 0, 0, 0]"}
+    {"name": "wildcard-allowed", "before": "[127, 0, 0, 1]", "after": "[0, 0, 0, 0]"},
+    {"name": "or-instead-of-and", "before": "ip == [127, 0, 0, 1] && !router(port)", "after": "ip == [127, 0, 0, 1] || !router(port)"},
+    {"name": "octets-reversed", "before": "[127, 0, 0, 1]", "after": "[1, 0, 0, 127]"}
   ],
   "retired_tests": []
 }
