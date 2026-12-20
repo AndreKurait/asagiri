@@ -1,0 +1,6 @@
+    while cut > 0 && root[cut - 1] == b'/'
+        invariant
+            cut <= root.len(),
+            forall|j: int| cut <= j < root@.len() ==> #[trigger] root@[j] == b'/',
+        decreases cut,
+    {
