@@ -24,6 +24,8 @@
     {"name": "accept-uppercase", "before": "b'a'..=b'z' |", "after": "b'A'..=b'z' |"},
     {"name": "accept-dot-and-slash", "before": "b'0'..=b'9' |", "after": "b'-'..=b'9' |"},
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-first-byte-unchecked", "before": "    let mut index = 0usize;", "after": "    let mut index = 1usize;"},
+    {"name": "review-accept-underscore", "before": "b'0'..=b'9' | b'-')", "after": "b'0'..=b'9' | b'-' | b'_')"},
     {"name": "bad-byte-accepts", "before": "            return false;\n        }\n        index += 1;", "after": "            return true;\n        }\n        index += 1;"}
   ],
   "retired_tests": []

@@ -109,6 +109,16 @@
       "name": "review-allow-home-arpa",
       "before": "s != HOME_ARPA &&",
       "after": "true &&"
+    },
+    {
+      "name": "review-refuse-253-bytes",
+      "before": "s.len() > 253",
+      "after": "s.len() > 252"
+    },
+    {
+      "name": "review-refuse-localhost4-prefix",
+      "before": "label.len() == 10 && label.starts_with(&LOCALHOST)",
+      "after": "label.len() >= 10 && label.starts_with(&LOCALHOST)"
     }
   ],
   "retired_tests": []

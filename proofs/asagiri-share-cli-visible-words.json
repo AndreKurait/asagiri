@@ -66,6 +66,16 @@
       "name": "takes-value-is-foreign",
       "before": "Word::TakesValue => value_slot = true,",
       "after": "Word::TakesValue => foreign = true,"
+    },
+    {
+      "name": "review-foreign-toggles",
+      "before": "Word::Foreign => foreign = true,",
+      "after": "Word::Foreign => foreign = !foreign,"
+    },
+    {
+      "name": "review-json-takes-a-value",
+      "before": "Word::Json => json = true,",
+      "after": "Word::Json => {\n                    json = true;\n                    value_slot = true;\n                }"
     }
   ],
   "retired_tests": []

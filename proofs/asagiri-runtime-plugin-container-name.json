@@ -58,6 +58,16 @@
       "name": "other-prefix",
       "before": "b'p', b'l', b'u', b'g', b'i', b'n', b'-'];",
       "after": "b'p', b'l', b'u', b'g', b'i', b'n', b'_'];"
+    },
+    {
+      "name": "review-first-digit-unchecked",
+      "before": "    let mut index = 1usize;",
+      "after": "    let mut index = 2usize;"
+    },
+    {
+      "name": "review-dash-at-the-end",
+      "before": " || seq[0] != b'-'",
+      "after": " || seq[seq.len() - 1] != b'-'"
     }
   ],
   "retired_tests": []
