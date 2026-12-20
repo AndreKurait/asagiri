@@ -26,6 +26,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in kubeconfig/.
+#[path = "kubeconfig/validate_token.rs"]
+mod validate_token;
+
+use validate_token::validate_token;
+
 /// The lists a context lives in.
 const LISTS: [&str; 3] = ["clusters", "contexts", "users"];
 
@@ -732,23 +739,6 @@ fn validate_base64(s: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn validate_token(s: &str) -> Result<(), &'static str> {
-    if s.is_empty() || s.len() > 8192 {
-        return Err("must be non-empty and <= 8192 bytes");
-    }
-    let eq_pos = s.find('=').unwrap_or(s.len());
-    if !s[eq_pos..].bytes().all(|b| b == b'=') || eq_pos == 0 {
-        return Err("invalid trailing `=` padding in token");
-    }
-    if !s.as_bytes()[..eq_pos]
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'-'))
-    {
-        return Err("invalid character in token");
-    }
-    Ok(())
-}
-
 /// `ours`' cluster, user and context called `name` put into the file at
 /// `path` (made if missing). Whether the file changed.
 pub fn install(path: &Path, ours: &str, name: &str, use_context: bool) -> io::Result<bool> {
@@ -898,6 +888,12 @@ fn items<'a>(top: &Top<'a>) -> Result<Items<'a>, String> {
         return Err(format!("`{}` is not a list kubectl writes; not changing it", top.key));
     }
     let body = &top.lines[1..];
+    // A dash after anything but spaces (a tab, a no-break space) is not YAML
+    // indentation, and indent() would not count it: item_name would read the
+    // wrong column, or cut a character in two.
+    if body.iter().any(|l| !blank(l) && l.trim_start().starts_with('-') && !l[indent(l)..].starts_with('-')) {
+        return Err(format!("`{}` has a list item indented with something other than spaces; not changing it", top.key));
+    }
     let at = body.iter().position(|l| !blank(l) && l.trim_start().starts_with('-'));
     let Some(at) = at else { return Ok((body.to_vec(), Vec::new(), 0)) };
     let dash = indent(body[at]);
@@ -1283,6 +1279,16 @@ users:
         assert_eq!(merge(&merged, &ours, "asagiri", false).unwrap(), merged);
         // --use makes it current.
         assert!(merge(MINE, &ours, "asagiri", true).unwrap().contains("current-context: asagiri\n"));
+    }
+
+    #[test]
+    fn a_list_item_indented_with_other_whitespace_is_refused() {
+        let ours = from_k3s(K3S, 6445).unwrap();
+        // A space, then a no-break space (two bytes), then the dash: this used
+        // to panic slicing inside the no-break space.
+        let existing = "apiVersion: v1\nclusters:\n \u{a0}- name: x\n  cluster:\n    server: https://x\nkind: Config\n";
+        assert!(merge(existing, &ours, "asagiri", false).is_err());
+        assert!(remove(existing, "asagiri").is_err());
     }
 
     #[test]

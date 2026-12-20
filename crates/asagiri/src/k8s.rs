@@ -13,6 +13,12 @@ use serde_json::json;
 use crate::client;
 use crate::flavor::CONTEXT;
 
+mod valid_port;
+mod valid_version;
+
+use valid_port::valid_port;
+use valid_version::valid_version;
+
 const IMAGE: (&str, &str) = ("rancher/k3s", "v1.37.1-k3s1");
 /// Default k3s image reference (`rancher/k3s:v1.37.1-k3s1`).
 pub(crate) const DEFAULT_IMAGE: &str = "rancher/k3s:v1.37.1-k3s1";
@@ -129,10 +135,6 @@ fn first_free_port(want: u16, mut available: impl FnMut(u16) -> bool) -> io::Res
     })
 }
 
-fn valid_port(p: &str) -> Option<u16> {
-    p.parse::<u16>().ok().filter(|&p| p >= 1024)
-}
-
 fn config_path() -> io::Result<PathBuf> {
     Ok(home()?.join(crate::flavor::STATE.get()).join("k8s.json"))
 }
@@ -180,24 +182,13 @@ pub(crate) fn config() -> Config {
     config_path().ok().map(|p| load_config_from(&p)).unwrap_or_default()
 }
 
-/// An extra certificate name: an IP address or a DNS name (`*.` allowed).
+/// An extra certificate name: an IP address or a DNS name (one leading `*.`
+/// allowed: a wildcard is only ever the whole left-most label).
 fn valid_san(name: &str) -> bool {
     name.parse::<std::net::IpAddr>().is_ok()
         || (!name.is_empty()
             && name.len() <= 253
-            && name.trim_start_matches("*.").split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
-}
-
-/// A k3s image tag for `rancher/k3s:<tag>`: 1..=128 ASCII letters, digits,
-/// `.`, `_` or `-`, starting with a letter or digit, with no `..`, spaces,
-/// slashes, `@`, `:`, or control characters.
-pub(crate) fn valid_version(tag: &str) -> bool {
-    !tag.is_empty()
-        && tag.len() <= 128
-        && !tag.eq_ignore_ascii_case("default")
-        && !tag.contains("..")
-        && tag.as_bytes()[0].is_ascii_alphanumeric()
-        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && name.strip_prefix("*.").unwrap_or(name).split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
 }
 
 /// An extra argument for `k3s server`: non-empty, bounded length, and free of
@@ -1249,14 +1240,6 @@ mod tests {
     }
 
     #[test]
-    fn api_ports_are_unprivileged() {
-        assert_eq!(super::valid_port("6444"), Some(6444));
-        for bad in ["80", "1023", "65536", "", "x", "-1"] {
-            assert_eq!(super::valid_port(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
     fn a_listening_port_is_busy() {
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         assert!(!super::port_free(held.local_addr().unwrap().port(), false));
@@ -1293,35 +1276,10 @@ mod tests {
     }
 
     #[test]
-    fn k3s_version_tags_are_strictly_validated() {
-        for ok in ["v1.31.4-k3s1", "v1.21.14-k3s1", "v1.37.1-k3s1", "v1.31.4-rc1-k3s1", "1.31.4-k3s1", "v1.30.0_k3s1"] {
-            assert!(super::valid_version(ok), "{ok}");
-        }
-        let too_long = format!("v{}", "1".repeat(128));
-        for bad in [
-            "",
-            "default",
-            "DEFAULT",
-            "v1.31.4 k3s1",
-            " v1.31.4-k3s1",
-            "v1.31.4-k3s1 ",
-            "v1.31.4/k3s1",
-            "rancher/k3s:v1.31.4-k3s1",
-            "v1.31.4:k3s1",
-            "v1.31.4@sha256:1234",
-            "v1.31.4?tag=evil",
-            "v1.31.4&fromImage=evil",
-            "v1.31.4#frag",
-            "-v1.31.4-k3s1",
-            ".v1.31.4-k3s1",
-            "_v1.31.4-k3s1",
-            "v1..31-k3s1",
-            "v1.31.4\n",
-            "v1.31.4\0",
-            "v1.31.4\x1b[31m",
-            too_long.as_str(),
-        ] {
-            assert!(!super::valid_version(bad), "{bad:?}");
+    fn a_certificate_wildcard_is_only_the_left_most_label() {
+        assert!(super::valid_san("*.example.com"));
+        for bad in ["*.*.example.com", "*.*.*.k8s", "a.*.example.com", "*"] {
+            assert!(!super::valid_san(bad), "{bad}");
         }
     }
 
