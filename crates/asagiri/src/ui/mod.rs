@@ -1140,6 +1140,11 @@ pub(crate) fn linux_autostart_desktop(exec: &str) -> String {
 }
 
 /// Formats an executable path for a `.desktop` `Exec=` key using XDG quoting.
+/// The Desktop Entry spec unescapes the value as a string (`\\` is one
+/// backslash, `\n` a newline) before it applies the Exec quoting rule, so the
+/// backslash that quotes `"`, `$`, `` ` `` or `\` is itself written as `\\`
+/// (a literal backslash takes four), and a line break is written as its
+/// string escape instead of ending the `Exec=` line.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn format_desktop_exec(path: &std::path::Path) -> String {
     let raw = path.to_string_lossy();
@@ -1147,10 +1152,13 @@ pub(crate) fn format_desktop_exec(path: &std::path::Path) -> String {
     out.push('"');
     for ch in raw.chars() {
         match ch {
-            '\\' | '"' | '$' | '`' => {
-                out.push('\\');
+            '\\' => out.push_str("\\\\\\\\"),
+            '"' | '$' | '`' => {
+                out.push_str("\\\\");
                 out.push(ch);
             }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
             '%' => out.push_str("%%"),
             _ => out.push(ch),
         }
@@ -3463,12 +3471,22 @@ mod tests {
         super::set_linux_autostart_at(&xdg, false).unwrap();
 
         let escaped = super::format_desktop_exec(std::path::Path::new(r#"/home/a b/Apps/Asagiri "1"$%.AppImage"#));
-        assert_eq!(escaped, r#""/home/a b/Apps/Asagiri \"1\"\$%%.AppImage""#);
+        assert_eq!(escaped, r#""/home/a b/Apps/Asagiri \\"1\\"\\$%%.AppImage""#);
         super::set_linux_autostart_exec(&xdg, true, &escaped).unwrap();
         let appimage_desktop = std::fs::read_to_string(xdg.join("autostart/asagiri.desktop")).unwrap();
         assert!(appimage_desktop.contains(&format!("Exec={escaped}\n")), "{appimage_desktop}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Desktop Entry spec reads `Exec=` as a string first (`\\` is one
+    /// backslash), then unquotes it: a literal backslash takes four, and a
+    /// newline in the path stays inside the one `Exec=` line.
+    #[test]
+    fn desktop_exec_escapes_for_the_string_and_the_quoting_rule() {
+        let escaped = super::format_desktop_exec(std::path::Path::new("/opt/a\\b/x\ny\r.AppImage"));
+        assert_eq!(escaped, r#""/opt/a\\\\b/x\ny\r.AppImage""#);
+        assert!(!escaped.contains(['\n', '\r']), "{escaped}");
     }
 
     #[test]
