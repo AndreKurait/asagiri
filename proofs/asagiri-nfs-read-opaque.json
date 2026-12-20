@@ -18,7 +18,10 @@
     {"name": "no-padding", "before": "(end + (4 - len % 4) % 4, Some(&b[start..end]))", "after": "(end, Some(&b[start..end]))"},
     {"name": "always-pad", "before": "(end + (4 - len % 4) % 4, Some(&b[start..end]))", "after": "(end + (4 - len % 4), Some(&b[start..end]))"},
     {"name": "bytes-include-the-word", "before": "Some(&b[start..end])", "after": "Some(&b[pos..end])"},
-    {"name": "lose-position-on-short-body", "before": "        return (start, None);", "after": "        return (pos, None);"}
+    {"name": "lose-position-on-short-body", "before": "        return (start, None);", "after": "        return (pos, None);"},
+    {"name": "reviewer-pad-modulo-eight", "before": "(end + (4 - len % 4) % 4", "after": "(end + (4 - len % 4) % 8"},
+    {"name": "reviewer-wrong-middle-weight", "before": "* 0x1_0000 +", "after": "* 0x1_0001 +"},
+    {"name": "reviewer-overflowing-bound-check", "before": "pos > b.len() || b.len() - pos < 4", "after": "b.len() < pos + 4"}
   ],
   "retired_tests": []
 }

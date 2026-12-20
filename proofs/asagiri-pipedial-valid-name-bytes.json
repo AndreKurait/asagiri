@@ -23,7 +23,9 @@
     {"name": "skip-last-prefix-byte", "before": "if index < LOWER.len() && b", "after": "if index < 8 && b"},
     {"name": "wrong-upper-letter", "before": "b'P', b'I', b'P', b'E'", "after": "b'P', b'I', b'P', b'F'"},
     {"name": "any-host", "before": "[b'\\\\', b'\\\\', b'.', b'\\\\', b'p'", "after": "[b'\\\\', b'\\\\', b's', b'\\\\', b'p'"},
-    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"}
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "reviewer-slash-for-backslash", "before": "const UPPER: [u8; 9] = [b'\\\\',", "after": "const UPPER: [u8; 9] = [b'/',"},
+    {"name": "reviewer-refuse-upper-case", "before": "b != UPPER[index]", "after": "b != LOWER[index]"}
   ],
   "retired_tests": []
 }
