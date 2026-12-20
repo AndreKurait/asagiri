@@ -158,14 +158,24 @@ fn setup_hardware_gic() -> io::Result<GicLayout> {
     })
 }
 
-fn load_kernel_and_initrd(mem: &GuestMemory, kernel_path: &PathBuf, initrd_path: &PathBuf) -> io::Result<(u64, u64, u64)> {
-    let kernel_bytes = std::fs::read(kernel_path)?;
+/// Reads the arm64 Image header: the guest address the kernel is loaded at
+/// and the size it occupies. A header whose `text_offset` would put the kernel
+/// past the end of the address space is refused.
+fn kernel_placement(kernel_bytes: &[u8]) -> io::Result<(u64, u64)> {
     if kernel_bytes.len() < 64 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "kernel Image too small"));
     }
     let text_offset = u64::from_le_bytes(kernel_bytes[8..16].try_into().unwrap());
     let image_size = u64::from_le_bytes(kernel_bytes[16..24].try_into().unwrap()).max(kernel_bytes.len() as u64);
-    let kernel_gpa = RAM_BASE + if text_offset == 0 { 0x8_0000 } else { text_offset };
+    let kernel_gpa = RAM_BASE
+        .checked_add(if text_offset == 0 { 0x8_0000 } else { text_offset })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "kernel Image text_offset out of range"))?;
+    Ok((kernel_gpa, image_size))
+}
+
+fn load_kernel_and_initrd(mem: &GuestMemory, kernel_path: &PathBuf, initrd_path: &PathBuf) -> io::Result<(u64, u64, u64)> {
+    let kernel_bytes = std::fs::read(kernel_path)?;
+    let (kernel_gpa, image_size) = kernel_placement(&kernel_bytes)?;
     mem.write_bytes(kernel_gpa, &kernel_bytes)?;
 
     let initrd_bytes = std::fs::read(initrd_path)?;
@@ -747,6 +757,22 @@ mod tests {
         assert_eq!(why_stopped(Some("vCPU 0: bad exit"), false).as_deref(), Some("VM stopped with error: vCPU 0: bad exit"));
         assert_eq!(why_stopped(Some("vCPU 0: bad exit"), true).as_deref(), Some("VM stopped with error: vCPU 0: bad exit"));
         assert_eq!(why_stopped(None, true), None);
+    }
+
+    /// A corrupt Image header whose `text_offset` overflows the guest address
+    /// is refused as bad data instead of wrapping (or panicking in debug).
+    #[test]
+    fn kernel_text_offset_past_the_address_space_is_refused() {
+        let mut image = [0u8; 64];
+        image[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+        let e = kernel_placement(&image).err().expect("refused");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+
+        image[8..16].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(kernel_placement(&image).unwrap(), (RAM_BASE + 0x8_0000, 64));
+        image[8..16].copy_from_slice(&0x20_0000u64.to_le_bytes());
+        assert_eq!(kernel_placement(&image).unwrap(), (RAM_BASE + 0x20_0000, 64));
+        assert_eq!(kernel_placement(&image[..63]).err().expect("too small").kind(), io::ErrorKind::InvalidData);
     }
 
     /// Asking for `/dev/kvm` (#1437) is refused before any VM is made, rather
