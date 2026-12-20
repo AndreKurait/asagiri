@@ -26,8 +26,11 @@ mod b64;
 mod config;
 #[path = "logins/plain_registry_key.rs"]
 mod plain_registry_key;
+#[path = "logins/valid_helper.rs"]
+mod valid_helper;
 
 use plain_registry_key::plain_registry_key;
+use valid_helper::valid_helper;
 
 /// Docker Hub's key in config.json and with credential helpers.
 pub const HUB: &str = "https://index.docker.io/v1/";
@@ -218,11 +221,6 @@ fn linux_helper_on_path(path: &std::ffi::OsStr) -> &'static str {
 fn native_default_helper() -> Option<&'static str> {
     cfg!(target_os = "linux").then(|| linux_helper_on_path(
         &std::env::var_os("PATH").unwrap_or_default()))
-}
-
-/// A helper name is part of a file name: nothing that could leave the folder.
-fn valid_helper(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !name.starts_with('.')
 }
 
 /// `docker-credential-<name>`: on PATH, else where Docker Desktop, Homebrew
