@@ -26,6 +26,7 @@ mod cpu_wire;
 mod drop_ifnum;
 mod exec_caps_within;
 mod free_ifnum;
+mod hex_lower;
 mod in_k8s_ranges;
 mod port_forward_target_for;
 mod pressure_is_shortage;
@@ -42,6 +43,7 @@ use cpu_wire::cpu_wire;
 use drop_ifnum::drop_ifnum;
 use exec_caps_within::exec_caps_within;
 use free_ifnum::free_ifnum;
+use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
@@ -10889,7 +10891,7 @@ fn resolve(st: &State, key: &str) -> Result<String, Error> {
 pub fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     random_fill(&mut b);
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    hex_lower(&b).into_iter().map(char::from).collect()
 }
 
 /// Fills `b` from the system's generator (getrandom, getentropy,
