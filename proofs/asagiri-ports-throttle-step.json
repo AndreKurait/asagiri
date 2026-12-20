@@ -1,0 +1,17 @@
+{
+  "summary": "A throttled warning is written (with the count skipped since) on the first call and whenever at least the window has passed, and is otherwise counted, the count saturating at usize::MAX.",
+  "source": "crates/asagiri/src/daemon/ports/throttle_step.rs",
+  "signature": "pub(super) fn throttle_step(elapsed_ns: Option<u128>, window_ns: u128, skipped: usize) -> (Option<usize>, usize) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "window-end-suppressed", "before": "elapsed < window_ns", "after": "elapsed <= window_ns"},
+    {"name": "count-two", "before": "saturating_add(1)", "after": "saturating_add(2)"},
+    {"name": "count-not-reset", "before": "(Some(skipped), 0)", "after": "(Some(skipped), skipped)"},
+    {"name": "suppressed-written", "before": "=> (None, skipped", "after": "=> (Some(skipped), skipped"},
+    {"name": "unchecked-count", "before": "skipped.saturating_add(1)", "after": "skipped + 1"},
+    {"name": "written-count-dropped", "before": "(Some(skipped), 0)", "after": "(Some(0), 0)"},
+    {"name": "guard-reversed", "before": "elapsed < window_ns", "after": "window_ns < elapsed"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,22 @@
+{
+  "summary": "Adding a binding to the VM-published TCP ports appends it when its host port is new, and otherwise changes only the first entry for that host port, widening its address to 0.0.0.0 exactly when the binding is a wildcard and keeping its container port.",
+  "source": "crates/asagiri/src/daemon/ports/add_vm_published_port.rs",
+  "signature": "pub(super) fn add_vm_published_port(out: &mut Vec<([u8; 4], u16, u16)>, host_ip: [u8; 4], container_port: u16, port: u16) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    while i < out.len() {", "file": "proofs/asagiri-ports-add-vm-published-port-loop.txt"},
+    {"anchor": "                out[i].0 = [0, 0, 0, 0];", "file": "proofs/asagiri-ports-add-vm-published-port-widen.txt"},
+    {"anchor": "            return;", "file": "proofs/asagiri-ports-add-vm-published-port-found.txt"}
+  ],
+  "mutants": [
+    {"name": "match-container-port", "before": "if out[i].2 == port {", "after": "if out[i].1 == port {"},
+    {"name": "loopback-widens", "before": "if host_ip == [0, 0, 0, 0] {", "after": "if host_ip != [0, 0, 0, 0] {"},
+    {"name": "ports-swapped", "before": "out.push((host_ip, container_port, port));", "after": "out.push((host_ip, port, container_port));"},
+    {"name": "skip-an-entry", "before": "        i += 1;", "after": "        i += 2;"},
+    {"name": "start-at-second", "before": "let mut i = 0;", "after": "let mut i = 1;"},
+    {"name": "new-binding-always-wildcard", "before": "out.push((host_ip, container_port, port));", "after": "out.push(([0, 0, 0, 0], container_port, port));"},
+    {"name": "widen-on-container-port", "before": "if host_ip == [0, 0, 0, 0] {", "after": "if host_ip == [0, 0, 0, 0] || out[i].1 == container_port {"}
+  ],
+  "retired_tests": []
+}

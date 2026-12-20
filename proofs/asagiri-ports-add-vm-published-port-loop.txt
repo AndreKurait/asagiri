@@ -1,0 +1,7 @@
+    while i < out.len()
+        invariant
+            0 <= i <= out@.len(),
+            out@ == old(out)@,
+            forall|k: int| 0 <= k < i ==> (#[trigger] out@[k]).2 != port,
+        decreases out@.len() - i,
+    {

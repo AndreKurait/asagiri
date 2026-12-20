@@ -1,0 +1,8 @@
+    proof {
+        let m: u32 = if p == 0 { 0u32 } else { (0xffff_ffffu32 << ((32 - p) as u8)) as u32 };
+        assert forall|i: u32| i < 32 implies (#[trigger] ((m >> i) & 1u32) == 1u32) == (i >= 32 - width(prefix)) by {
+            if p == 0 { lemma_zero_bit(i); } else { lemma_mask_bit((32 - p) as u8, i); }
+        }
+        assert((0xffff_ffffu32 << 0u8) == 0xffff_ffffu32) by (bit_vector);
+    }
+    if p == 0 {
