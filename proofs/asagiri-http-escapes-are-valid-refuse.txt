@@ -1,0 +1,5 @@
+            proof {
+                assert(utf8(path)[i as int] == b'%');
+                assert(!escape_at(utf8(path), i as int));
+            }
+            return false;

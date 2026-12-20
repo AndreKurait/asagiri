@@ -1,0 +1,72 @@
+{
+  "summary": "A request path's escapes are valid exactly when every percent sign in its bytes is followed, inside the path, by two ASCII hex digits of either case, so a trailing or short escape is always refused.",
+  "source": "crates/asagiri/src/daemon/http/escapes_are_valid.rs",
+  "signature": "pub(super) fn escapes_are_valid(path: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < b.len() {",
+      "file": "proofs/asagiri-http-escapes-are-valid-loop.txt"
+    },
+    {
+      "anchor": "            return false;",
+      "file": "proofs/asagiri-http-escapes-are-valid-refuse.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-trailing-digit",
+      "before": "b.len() - i > 2",
+      "after": "b.len() - i >= 2"
+    },
+    {
+      "name": "accept-one-digit",
+      "before": "b.len() - i > 2",
+      "after": "b.len() - i > 1"
+    },
+    {
+      "name": "skip-second-digit",
+      "before": "&& matches!(b[i + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')",
+      "after": ""
+    },
+    {
+      "name": "accept-g",
+      "before": "matches!(b[i + 1], b'0'..=b'9' | b'a'..=b'f'",
+      "after": "matches!(b[i + 1], b'0'..=b'9' | b'a'..=b'g'"
+    },
+    {
+      "name": "refuse-upper",
+      "before": "matches!(b[i + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')",
+      "after": "matches!(b[i + 2], b'0'..=b'9' | b'a'..=b'f')"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        i += 1;",
+      "after": "        i += 2;"
+    },
+    {
+      "name": "accept-all",
+      "before": "        if b[i] == b'%' && !",
+      "after": "        if false && !"
+    },
+    {
+      "name": "check-plus-not-percent",
+      "before": "if b[i] == b'%'",
+      "after": "if b[i] == b'+'"
+    },
+    {
+      "name": "refuse-second-digit-nine",
+      "before": "b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')) {",
+      "after": "b'0'..=b'8' | b'a'..=b'f' | b'A'..=b'F')) {"
+    }
+  ],
+  "retired_tests": []
+}
