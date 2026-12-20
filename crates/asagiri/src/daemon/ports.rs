@@ -2673,8 +2673,11 @@ fn loopback_relayed(on: bool, port: u16, asagiris_own: impl Fn(u16) -> bool) -> 
 /// a guest process speaking the protocol itself. A router's port is refused
 /// too: it serves this Mac, and would take a container to any container.
 fn host_bound_allowed(ip: std::net::Ipv4Addr, port: u16, router: impl Fn(u16) -> bool) -> bool {
-    ip == std::net::Ipv4Addr::LOCALHOST && !router(port)
+    host_bound_ip_allowed(ip.octets(), port, router)
 }
+
+mod host_bound_ip_allowed;
+use host_bound_ip_allowed::host_bound_ip_allowed;
 
 /// How long an outbound host-dialed TCP connection waits to connect.
 const EGRESS_CONNECT: Duration = Duration::from_secs(10);
