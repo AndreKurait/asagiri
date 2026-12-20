@@ -1,0 +1,60 @@
+{
+  "summary": "For every label, the saved SBOM's file stem keeps A-Z a-z 0-9 - _ . and turns every other character into one -, and a stem of only - and . (empty, ., .., /) becomes image, so it is never empty, . or .. and holds no path separator.",
+  "source": "crates/asagiri/src/scan/sbom_stem.rs",
+  "signature": "pub(super) fn sbom_stem(file: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < file.len() {",
+      "file": "proofs/asagiri-scan-sbom-stem-loop.txt"
+    },
+    {
+      "anchor": "        i += 1;",
+      "file": "proofs/asagiri-scan-sbom-stem-step.txt"
+    },
+    {
+      "anchor": "    if only_trimmed {",
+      "file": "proofs/asagiri-scan-sbom-stem-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "keep-slash",
+      "before": "b'-' | b'_' | b'.')",
+      "after": "b'-' | b'_' | b'.' | b'/')"
+    },
+    {
+      "name": "underscore-trimmed",
+      "before": "if b != b'-' && b != b'.' {",
+      "after": "if b != b'-' && b != b'.' && b != b'_' {"
+    },
+    {
+      "name": "dots-kept",
+      "before": "if b != b'-' && b != b'.' {",
+      "after": "if b != b'-' {"
+    },
+    {
+      "name": "one-dash-per-byte",
+      "before": "} else if !matches!(b, 0x80..=0xBF) {",
+      "after": "} else {"
+    },
+    {
+      "name": "drop-replaced",
+      "before": "            stem.push(b'-');\n",
+      "after": ""
+    },
+    {
+      "name": "no-fallback",
+      "before": "{ vec![b'i', b'm', b'a', b'g', b'e'] } else",
+      "after": "{ stem } else"
+    }
+  ],
+  "retired_tests": []
+}
