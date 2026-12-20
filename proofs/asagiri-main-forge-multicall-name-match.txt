@@ -1,0 +1,6 @@
+    proof {
+        assert forall|i: int| 0 <= i < component(bytes@).len() implies lower(#[trigger] component(bytes@)[i]) == forge_exe()[i] by {
+            assert(component(bytes@)[i] == bytes@[start + i]);
+        }
+    }
+    Some("asagiri-forge")

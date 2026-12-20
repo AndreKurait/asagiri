@@ -78,6 +78,8 @@ mod engine_cli;
 #[cfg(unix)]
 mod domains_cli;
 mod flavor;
+// Whether argv[0] names the Forge multicall binary (proved for every input).
+mod forge_multicall;
 #[cfg(unix)]
 mod fdclean;
 #[cfg(unix)]
@@ -478,16 +480,7 @@ impl<'a> Command<'a> {
     }
 }
 
-fn forge_multicall_name(argv0: Option<&str>) -> Option<&'static str> {
-    let raw = argv0.filter(|s| !s.is_empty())?;
-    let file = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
-    let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file);
-    if stem.eq_ignore_ascii_case("asagiri-forge") {
-        Some("asagiri-forge")
-    } else {
-        None
-    }
-}
+use forge_multicall::forge_multicall_name;
 
 fn exit_cli(result: std::io::Result<()>, cmd_label: Option<&str>, app_launch: bool) -> ExitCode {
     match result {
@@ -1237,34 +1230,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn invoked_as_forge_matches_all_os_argv0_spellings() {
-        for (yes, want) in [
-            ("asagiri-forge", "asagiri-forge"),
-            ("/usr/bin/asagiri-forge", "asagiri-forge"),
-            ("/Users/alice/.asagiri/bin/asagiri-forge", "asagiri-forge"),
-            ("asagiri-forge.exe", "asagiri-forge"),
-            (r"C:\Users\alice\AppData\Local\Asagiri\bin\asagiri-forge.exe", "asagiri-forge"),
-            (r"C:\Asagiri\BIN\ASAGIRI-FORGE.EXE", "asagiri-forge"),
-        ] {
-            assert_eq!(super::forge_multicall_name(Some(yes)), Some(want), "{yes}");
-        }
-        for no in [
-            "asagiri",
-            "/Applications/Asagiri.app/Contents/MacOS/asagiri",
-            "asagiri.exe",
-            "asagiri-forge-worker",
-            // Asagiri installs no kfg alias (lead decision for s2b).
-            "kfg",
-            "/usr/bin/kfg",
-            r"C:\Asagiri\BIN\KFG.EXE",
-            "",
-        ] {
-            assert_eq!(super::forge_multicall_name(Some(no)), None, "{no}");
-        }
-        assert_eq!(super::forge_multicall_name(None), None);
     }
 
     #[test]

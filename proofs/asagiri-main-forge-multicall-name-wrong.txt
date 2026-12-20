@@ -1,0 +1,5 @@
+        proof {
+            assert(component(bytes@)[index as int] == bytes@[start + index]);
+            assert(!same ==> lower(got) != forge_exe()[index as int]);
+        }
+        if !same {

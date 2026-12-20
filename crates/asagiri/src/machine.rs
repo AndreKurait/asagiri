@@ -55,6 +55,19 @@ pub(crate) fn wants_help(args: &[String]) -> bool {
     args[..scan_end].iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
 }
 
+/// The name start, stop, restart, delete and shell take: missing (or a flag),
+/// or not the letters, digits and dashes `create_with` allows, it is refused
+/// before it is put into a request path.
+fn check_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || name.starts_with('-') {
+        Err(io::Error::other("name a machine"))
+    } else if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        Err(io::Error::other("a machine name is letters, digits and dashes"))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn run(args: &[String]) -> io::Result<()> {
     if wants_help(args) {
         println!("{USAGE}");
@@ -67,7 +80,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         return Err(io::Error::other("asagiri daemon is not running: open Asagiri.app or run `asagiri daemon`"));
     }
     let name = args.get(1).map(String::as_str).unwrap_or_default();
-    let need_name = || if name.is_empty() || name.starts_with('-') { Err(io::Error::other("name a machine")) } else { Ok(()) };
+    let need_name = || check_name(name);
     match args.first().map(String::as_str) {
         Some("create") => {
             need_name()?;
@@ -767,6 +780,17 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.to_string(), "a machine name is letters, digits and dashes");
         }
+    }
+
+    #[test]
+    fn machine_commands_refuse_names_that_create_refuses() {
+        for bad in ["dev?force=0", "a/b", "a#b", "with space", "../x"] {
+            assert_eq!(check_name(bad).unwrap_err().to_string(), "a machine name is letters, digits and dashes", "{bad:?}");
+        }
+        for missing in ["", "-f"] {
+            assert_eq!(check_name(missing).unwrap_err().to_string(), "name a machine", "{missing:?}");
+        }
+        assert!(check_name("dev-1").is_ok());
     }
 
     #[test]

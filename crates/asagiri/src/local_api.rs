@@ -249,6 +249,13 @@ pub struct Response {
 
 fn bad(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }
 
+/// A framing number: one or more digits of `radix` and nothing else. The std
+/// parsers also take a leading `+`, which HTTP's `1*DIGIT` does not allow.
+fn number(text: &str, radix: u32) -> Option<usize> {
+    if !text.bytes().all(|b| char::from(b).is_digit(radix)) { return None; }
+    usize::from_str_radix(text, radix).ok()
+}
+
 fn line(reader: &mut impl BufRead, remaining: &mut usize) -> io::Result<String> {
     let mut bytes = Vec::new();
     reader.take(*remaining as u64 + 1).read_until(b'\n', &mut bytes)?;
@@ -265,7 +272,7 @@ fn read_response(mut reader: impl BufRead, limit: usize, truncate: bool) -> io::
     let first = line(&mut reader, &mut remaining)?;
     let mut words = first.split_whitespace();
     if !matches!(words.next(), Some("HTTP/1.1" | "HTTP/1.0")) { return Err(bad("invalid engine HTTP version")); }
-    let status: u16 = words.next().and_then(|s| s.parse().ok()).filter(|n| (200..600).contains(n))
+    let status: u16 = words.next().and_then(|s| number(s, 10)).and_then(|n| u16::try_from(n).ok()).filter(|n| (200..600).contains(n))
         .ok_or_else(|| bad("invalid engine HTTP status"))?;
     let (mut length, mut chunked) = (None, false);
     loop {
@@ -275,7 +282,7 @@ fn read_response(mut reader: impl BufRead, limit: usize, truncate: bool) -> io::
         match key.to_ascii_lowercase().as_str() {
             "content-length" => {
                 if length.is_some() { return Err(bad("duplicate engine response length")); }
-                length = Some(value.trim().parse::<usize>().map_err(|_| bad("invalid engine response length"))?);
+                length = Some(number(value.trim(), 10).ok_or_else(|| bad("invalid engine response length"))?);
             }
             "transfer-encoding" => {
                 if chunked || !value.trim().eq_ignore_ascii_case("chunked") { return Err(bad("unsupported engine response encoding")); }
@@ -301,7 +308,7 @@ fn read_response(mut reader: impl BufRead, limit: usize, truncate: bool) -> io::
         loop {
             let mut chunk_header_limit = 1024;
             let header = line(&mut reader, &mut chunk_header_limit)?;
-            let size = usize::from_str_radix(header.split(';').next().unwrap_or(""), 16).map_err(|_| bad("invalid engine response chunk"))?;
+            let size = number(header.split(';').next().unwrap_or(""), 16).ok_or_else(|| bad("invalid engine response chunk"))?;
             if size == 0 {
                 let mut trailers = HEADER_LIMIT;
                 while !line(&mut reader, &mut trailers)?.is_empty() {}
@@ -345,6 +352,19 @@ mod tests {
         assert_eq!(short.body, b"abc");
         assert!(short.truncated);
         assert_eq!(read_response(body.as_slice(), 4, false).unwrap().body, b"abcd");
+    }
+
+    #[test]
+    fn framing_numbers_with_a_sign_are_rejected() {
+        for bytes in [
+            b"HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\n{}".as_slice(),
+            b"HTTP/1.1 +200 OK\r\nContent-Length: 2\r\n\r\n{}",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\n{}\r\n0\r\n\r\n",
+        ] { assert!(read_response(bytes, 16, false).is_err()); }
+        let plain = read_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".as_slice(), 16, false).unwrap();
+        assert_eq!((plain.status, plain.body.as_slice()), (200, b"{}".as_slice()));
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n0\r\n\r\n";
+        assert_eq!(read_response(chunked.as_slice(), 16, false).unwrap().body, b"0123456789");
     }
 
     #[cfg(unix)]
