@@ -12,7 +12,9 @@
     {"name": "member-admitted-without-lookup", "before": "Some(g) if linux => Admission::IfMember(g)", "after": "Some(g) if linux => Admission::Admit"},
     {"name": "no-group-admits", "before": "_ => Admission::Refuse", "after": "_ => Admission::Admit"},
     {"name": "lookup-of-wrong-group", "before": "Admission::IfMember(g)", "after": "Admission::IfMember(gid)"},
-    {"name": "own-uid-refused", "before": "uid == me ||", "after": "uid == 0 ||"}
+    {"name": "own-uid-refused", "before": "uid == me ||", "after": "uid == 0 ||"},
+    {"name": "peer-with-own-gid-as-uid-admitted", "before": "uid == me || (linux && uid == 0)", "after": "uid == me || uid == gid || (linux && uid == 0)"},
+    {"name": "own-uid-sent-to-lookup", "before": "return Admission::Admit;", "after": "return Admission::IfMember(me);"}
   ],
   "retired_tests": []
 }

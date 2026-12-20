@@ -15,7 +15,9 @@
     {"name": "slash-15-in-192", "before": "bits >= 16 &&", "after": "bits >= 15 &&"},
     {"name": "all-of-172", "before": "base >> 20 == 0xac1", "after": "base >> 24 == 0xac"},
     {"name": "wrong-192-range", "before": "0xc0a8", "after": "0xc0a9"},
-    {"name": "ten-range-dropped", "before": "base >> 24 == 10 ||", "after": "false ||"}
+    {"name": "ten-range-dropped", "before": "base >> 24 == 10 ||", "after": "false ||"},
+    {"name": "unmasked-address-returned", "before": "let base = ip & (u32::MAX", "after": "let base = ip | 0 & (u32::MAX"},
+    {"name": "172-above-range", "before": "base >> 20 == 0xac1", "after": "base >> 20 >= 0xac1"}
   ],
   "retired_tests": []
 }

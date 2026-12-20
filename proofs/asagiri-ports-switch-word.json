@@ -48,6 +48,16 @@
       "name": "wrong-mask",
       "before": "(v[2] | 0x20) == b'u'",
       "after": "(v[2] | 0x60) == b'u'"
+    },
+    {
+      "name": "yes-ignored",
+      "before": "== b's' => Some(true)",
+      "after": "== b's' => None"
+    },
+    {
+      "name": "n-anything-is-off",
+      "before": "(v[0] | 0x20) == b'n' && (v[1] | 0x20) == b'o'",
+      "after": "(v[0] | 0x20) == b'n' && (v[1] | 0x20) != b'n'"
     }
   ],
   "retired_tests": []
