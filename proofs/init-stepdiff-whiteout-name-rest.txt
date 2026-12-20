@@ -1,0 +1,8 @@
+    while index < child.len()
+        invariant
+            start == last_start(child@),
+            start <= index <= child@.len(),
+            out@ =~= (if start > 1 { child@.subrange(0, start as int) } else { Seq::<u8>::empty() })
+                + seq![46u8, 119u8, 104u8, 46u8] + child@.subrange(start as int, index as int),
+        decreases child@.len() - index,
+    {

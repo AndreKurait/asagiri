@@ -1,0 +1,13 @@
+    proof {
+        assert(child@.subrange(0, child@.len() as int) =~= child@);
+    }
+    while start > 0 && child[start - 1] != b'/'
+        invariant
+            0 <= start <= child@.len(),
+            last_start(child@) == last_start(child@.subrange(0, start as int)),
+        decreases start,
+    {
+        proof {
+            let t = child@.subrange(0, start as int);
+            assert(t.drop_last() =~= child@.subrange(0, start - 1));
+        }

@@ -44,6 +44,10 @@ use asagiri_proto::layertar::{self, Entry, Kind};
 
 use super::{fsview, sys};
 
+// A removed path's whiteout name (proofs/init-stepdiff-whiteout-name.json).
+mod whiteout_name;
+use whiteout_name::whiteout_name;
+
 /// Prefix of the error text the daemon reads as a refusal, not a failure.
 pub const REFUSED: &str = "refused: ";
 
@@ -693,7 +697,7 @@ impl<W: Write> Writer<'_, W> {
         if self.metadata_only {
             return Ok(());
         }
-        let name = join(parent(child), &[b".wh.", child.rsplit(|b| *b == b'/').next().unwrap_or_default()].concat());
+        let name = whiteout_name(child);
         self.parents(&name)?;
         self.head.clear();
         layertar::header(&mut self.head, &Entry::whiteout(&name));

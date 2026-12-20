@@ -1,0 +1,8 @@
+        while index < start
+            invariant
+                start == last_start(child@),
+                start <= child@.len(),
+                0 <= index <= start,
+                out@ =~= child@.subrange(0, index as int),
+            decreases start - index,
+        {
