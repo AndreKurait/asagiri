@@ -1,0 +1,4 @@
+        // A line's `\r` before its `\n`, which `str::lines` drops, is white
+        proof {
+            line_end_is(s@, line as int, end as int);
+        }

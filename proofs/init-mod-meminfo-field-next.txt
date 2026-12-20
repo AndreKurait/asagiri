@@ -1,0 +1,6 @@
+        proof {
+            if end == s@.len() {
+                assert(first_field(s@, key@, end as int + 1) == first_field(s@, key@, end as int));
+            }
+        }
+        // Past the line's `\n`, or at the end of the text.

@@ -1,0 +1,53 @@
+{
+  "summary": "asagiri-init's arguments select a mode exactly when they are none, --node or --scope-helper alone, or --keeper with a valid pod id and nothing after it; every other first word, a missing pod id, an invalid one and any extra argument is refused, each with its own reason.",
+  "source": "crates/asagiri-init/src/linux/arg_mode.rs",
+  "signature": "pub(super) fn arg_mode(first: Option<&[u8]>, has_second: bool, has_third: bool, valid_pod_id: bool) -> ArgMode {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "extra-after-node-ignored",
+      "before": "if has_second { ArgMode::ExtraSecond } else { ArgMode::Node }",
+      "after": "ArgMode::Node"
+    },
+    {
+      "name": "extra-after-keeper-ignored",
+      "before": "} else if has_third {",
+      "after": "} else if false {"
+    },
+    {
+      "name": "invalid-pod-id-taken",
+      "before": "} else if valid_pod_id {",
+      "after": "} else if true {"
+    },
+    {
+      "name": "unknown-is-default",
+      "before": "    } else {\n        ArgMode::UnknownFirst",
+      "after": "    } else {\n        ArgMode::Default"
+    },
+    {
+      "name": "scope-helper-is-node",
+      "before": "if has_second { ArgMode::ExtraSecond } else { ArgMode::ScopeHelper }",
+      "after": "if has_second { ArgMode::ExtraSecond } else { ArgMode::Node }"
+    },
+    {
+      "name": "keeper-prefix-word",
+      "before": "word == b\"--keeper\"",
+      "after": "word == b\"--keepe\""
+    },
+    {
+      "name": "review-missing-id-is-bad-id",
+      "before": "ArgMode::MissingPodId\n        } else if has_third",
+      "after": "ArgMode::BadPodId\n        } else if has_third"
+    },
+    {
+      "name": "review-no-arguments-unknown",
+      "before": "None => return ArgMode::Default,",
+      "after": "None => return ArgMode::UnknownFirst,"
+    }
+  ],
+  "retired_tests": []
+}

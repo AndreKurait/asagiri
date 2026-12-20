@@ -1,0 +1,139 @@
+{
+  "summary": "The /proc/vmstat balloon fallback, for every text and page size: the last balloon_inflate and balloon_deflate lines count, each read as str::trim and str::parse::<u64> read it, and the result is None unless both read, else inflated less deflated pages (0 when fewer) times the page size, saturating at u64::MAX.",
+  "sources": [
+    {
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "signature": "pub(super) fn vmstat_balloon(s: &[u8], page_kib: u64, trim: impl Fn(&[u8]) -> &[u8], parse: impl Fn(&[u8]) -> Option<u64>) -> Option<u64> {",
+      "marker": "vmstat"
+    },
+    {
+      "source": "crates/asagiri-init/src/linux/str_trim.rs",
+      "signature": "pub(super) fn str_trim(bytes: &[u8]) -> &[u8] {",
+      "marker": "trim"
+    },
+    {
+      "source": "crates/asagiri-init/src/linux/decimal_u64.rs",
+      "signature": "pub(super) fn decimal_u64(bytes: &[u8]) -> Option<u64> {",
+      "marker": "decimal"
+    }
+  ],
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "assertion failed",
+    "decreases not satisfied at end of loop",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop",
+    "possible arithmetic underflow/overflow",
+    "postcondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while line < s.len() {",
+      "file": "proofs/init-mod-vmstat-balloon-lines.txt",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs"
+    },
+    {
+      "anchor": "        while end < s.len() && s[end] != b'\\n' {",
+      "file": "proofs/init-mod-vmstat-balloon-line-end.txt",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs"
+    },
+    {
+      "anchor": "        // A line's `\\r` before its `\\n`, which `str::lines` drops, is white",
+      "file": "proofs/init-mod-vmstat-balloon-line.txt",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs"
+    },
+    {
+      "anchor": "        let text = &s[line..end];",
+      "file": "proofs/init-mod-vmstat-balloon-text.txt",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs"
+    },
+    {
+      "anchor": "        // Past the line's `\\n`, or at the end of the text.",
+      "file": "proofs/init-mod-vmstat-balloon-next.txt",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs"
+    },
+    {
+      "anchor": "    while more && start < end {",
+      "file": "proofs/init-mod-str-trim-front.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    },
+    {
+      "anchor": "    while more && stop > start {",
+      "file": "proofs/init-mod-str-trim-back.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    },
+    {
+      "anchor": "    &bytes[start..stop]",
+      "file": "proofs/init-mod-str-trim-end.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    },
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/init-mod-decimal-u64-loop.txt",
+      "source": "crates/asagiri-init/src/linux/decimal_u64.rs"
+    },
+    {
+      "anchor": "            // A non-digit anywhere refuses the number.",
+      "file": "proofs/init-mod-decimal-u64-invalid.txt",
+      "source": "crates/asagiri-init/src/linux/decimal_u64.rs"
+    },
+    {
+      "anchor": "            // A later digit cannot make an overflowing prefix representable.",
+      "file": "proofs/init-mod-decimal-u64-overflow.txt",
+      "source": "crates/asagiri-init/src/linux/decimal_u64.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "first-line-wins",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "            inflate = parse(",
+      "after": "inflate = if inflate.is_some() { inflate } else { parse(trim(&text[INFLATE.len()..])) };\n            let _ = parse("
+    },
+    {
+      "name": "no-deflate-is-zero",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "deflate?",
+      "after": "deflate.unwrap_or(0)"
+    },
+    {
+      "name": "wrapping-difference",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "inflate?.saturating_sub(deflate?)",
+      "after": "inflate?.wrapping_sub(deflate?)"
+    },
+    {
+      "name": "space-not-required",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "b'e', b' '];\n\n/// What starts the line with the count of pages taken",
+      "after": "b'e', b'e'];\n\n/// What starts the line with the count of pages taken"
+    },
+    {
+      "name": "value-not-trimmed",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "deflate = parse(trim(&text[DEFLATE.len()..]));",
+      "after": "deflate = parse(&text[DEFLATE.len()..]);"
+    },
+    {
+      "name": "line-skipped",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "{ end + 1 } else { end }",
+      "after": "{ end + 2 } else { end }"
+    },
+    {
+      "name": "review-empty-count-line-ignored",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "if text.len() >= INFLATE.len() &&",
+      "after": "if text.len() > INFLATE.len() &&"
+    },
+    {
+      "name": "review-deflate-word-typo",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "b'd', b'e', b'f'",
+      "after": "b'd', b'e', b'e'"
+    }
+  ],
+  "retired_tests": []
+}

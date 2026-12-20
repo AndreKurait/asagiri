@@ -1,0 +1,13 @@
+    proof {
+        trim_end_bounds(bytes@, start as int, end as int);
+    }
+    while more && stop > start
+        invariant
+            end == bytes@.len(),
+            end <= bytes@.len(),
+            start == kept_start(bytes@),
+            0 <= start <= stop <= end,
+            trim_end(bytes@, start as int, stop as int) == kept_end(bytes@),
+            !more ==> stop == kept_end(bytes@),
+        decreases stop - start + if more { 1int } else { 0int },
+    {

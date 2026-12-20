@@ -1,0 +1,8 @@
+    proof {
+        trim_start_stops(bytes@, 0, bytes@.len() as int);
+        trim_end_stops(bytes@, start as int, bytes@.len() as int);
+        if start < stop {
+            ws_at_shorter(bytes@, start as int, bytes@.len() as int, stop as int);
+        }
+    }
+    &bytes[start..stop]
