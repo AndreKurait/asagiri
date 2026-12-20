@@ -7,8 +7,11 @@ use serde_json::{Value, json};
 
 mod safe_file_name;
 mod site_matches;
+// Proved by Verus (proofs/asagiri-manifest-valid-id.json).
+mod valid_id_bytes;
 pub use safe_file_name::safe_file_name;
 pub use site_matches::site_matches;
+use valid_id_bytes::valid_id_bytes;
 
 pub const FILE: &str = "asagiri-plugin.toml";
 pub const API: &str = "1";
@@ -467,7 +470,7 @@ fn plain(s: &str) -> bool {
 
 /// `a-z 0-9 -`, starting with a letter or digit: an id safe as a file name.
 pub fn valid_id(s: &str) -> bool {
-    (2..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !s.starts_with('-') && !s.ends_with('-')
+    valid_id_bytes(s.as_bytes())
 }
 
 /// A place's or setting's id: `valid_id`, one character allowed, `_` too.
