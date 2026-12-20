@@ -1,0 +1,25 @@
+{
+  "summary": "The Docker log-stream decoder waits for 8 header bytes, treats a stream type above 2, nonzero padding or a big-endian length over 16 MiB as raw text, waits for the rest of a valid frame, and otherwise takes exactly 8 + len bytes, stderr exactly for type 2.",
+  "source": "crates/asagiri-win/src/ui_queue/mux_step.rs",
+  "signature": "pub(super) fn mux_step(pending: &[u8]) -> MuxStep {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "short-header", "before": "pending.len() < 8 {", "after": "pending.len() < 7 {"},
+    {"name": "stdin-refused", "before": "stream_type <= 2", "after": "stream_type < 2"},
+    {"name": "padding-ignored", "before": " && pending[3] == 0;", "after": ";"},
+    {"name": "limit-off-by-one", "before": "len > MAX_MUX_FRAME", "after": "len >= MAX_MUX_FRAME"},
+    {"name": "no-limit", "before": "!valid_header || len > MAX_MUX_FRAME", "after": "!valid_header"},
+    {"name": "frame-one-short", "before": "pending.len() < 8 + len", "after": "pending.len() < 7 + len"},
+    {"name": "stdout-is-stderr", "before": "stderr: stream_type == 2", "after": "stderr: stream_type == 1"},
+    {"name": "length-byte-weight", "before": "pending[5] as usize * 65_536", "after": "pending[5] as usize * 65_535"},
+    {"name": "length-bytes-swapped", "before": "pending[6] as usize * 256 + pending[7] as usize", "after": "pending[7] as usize * 256 + pending[6] as usize"},
+    {"name": "bigger-limit", "before": "16 * 1024 * 1024", "after": "17 * 1024 * 1024"}
+  ],
+  "retired_tests": []
+}
