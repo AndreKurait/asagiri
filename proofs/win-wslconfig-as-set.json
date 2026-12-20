@@ -33,6 +33,16 @@
       "name": "rounds-down",
       "before": "(running_mib + 1023)",
       "after": "(running_mib + 0)"
+    },
+    {
+      "name": "review-shows-running-not-setting",
+      "before": "        set_mib\n    } else",
+      "after": "        running_mib\n    } else"
+    },
+    {
+      "name": "review-rounds-to-decimal-gb",
+      "before": "/ 1024 * 1024",
+      "after": "/ 1000 * 1000"
     }
   ],
   "retired_tests": [

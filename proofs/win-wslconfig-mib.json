@@ -56,6 +56,16 @@
       "name": "hex-digit",
       "before": "byte @ b'0'..=b'9' => byte - b'0'",
       "after": "byte @ b'0'..=b'A' => byte - b'0'"
+    },
+    {
+      "name": "review-hex-number",
+      "before": "n.checked_mul(10)?",
+      "after": "n.checked_mul(16)?"
+    },
+    {
+      "name": "review-last-digit-wraps",
+      "before": "n.checked_mul(10)?.checked_add(digit as u64)?",
+      "after": "n.checked_mul(10)?.wrapping_add(digit as u64)"
     }
   ],
   "retired_tests": []

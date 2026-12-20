@@ -65,6 +65,16 @@
       "name": "leading-trim-stops-after-ascii-space",
       "before": "        start += width;\n        more = width > 0;",
       "after": "        start += width;\n        more = width > 1;"
+    },
+    {
+      "name": "review-leading-ogham-space-kept",
+      "before": "(b == 0xe1 && template[start + 1] == 0x9a && template[start + 2] == 0x80)",
+      "after": "(b == 0xe1 && template[start + 1] == 0x9b && template[start + 2] == 0x80)"
+    },
+    {
+      "name": "review-trailing-ideographic-space-kept",
+      "before": "template[stop - 3] == 0xe3 && template[stop - 2] == 0x80 && b == 0x80",
+      "after": "template[stop - 3] == 0xe3 && template[stop - 2] == 0x80 && b == 0x81"
     }
   ],
   "retired_tests": [

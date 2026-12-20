@@ -47,6 +47,16 @@
       "name": "skip-a-byte",
       "before": "        index += 1;",
       "after": "        index += 2;"
+    },
+    {
+      "name": "review-dash-seen-from-start",
+      "before": "let mut dash = bus.len();",
+      "after": "let mut dash = 0usize;"
+    },
+    {
+      "name": "review-sixteen-refused",
+      "before": "bus.len() > 16",
+      "after": "bus.len() >= 16"
     }
   ],
   "retired_tests": [

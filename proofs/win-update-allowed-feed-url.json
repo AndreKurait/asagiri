@@ -68,6 +68,16 @@
       "name": "backslash-allowed",
       "before": "return FeedUrl::Backslash;",
       "after": "return FeedUrl::Allowed;"
+    },
+    {
+      "name": "review-delete-byte-allowed",
+      "before": "0x21..=0x7e",
+      "after": "0x21..=0x7f"
+    },
+    {
+      "name": "review-backslash-right-after-scheme",
+      "before": "let mut at = 8usize;",
+      "after": "let mut at = 9usize;"
     }
   ],
   "retired_tests": []
