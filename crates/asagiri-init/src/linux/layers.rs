@@ -19,9 +19,11 @@ use sha2::{Digest, Sha256};
 use super::{inroot, sys};
 
 mod digest_hex_start;
+mod same_mount;
 mod whiteout_kind;
 mod xattr_from_input;
 use digest_hex_start::digest_hex_start;
+use same_mount::same_mount;
 use whiteout_kind::{Whiteout, whiteout_kind};
 pub use xattr_from_input::xattr_from_input;
 
@@ -1810,12 +1812,6 @@ fn mount_id(fd: BorrowedFd<'_>) -> Option<u64> {
         );
         (ret == 0 && stx.stx_mask & libc::STATX_MNT_ID != 0).then_some(stx.stx_mnt_id)
     }
-}
-
-/// Whether two directories are on the same mount: the same device, and the
-/// same mount ID when both have one.
-fn same_mount(a: (libc::dev_t, Option<u64>), b: (libc::dev_t, Option<u64>)) -> bool {
-    a.0 == b.0 && !matches!((a.1, b.1), (Some(x), Some(y)) if x != y)
 }
 
 /// Removes everything in directory `dir` (see [`remove_tree`]); says how
