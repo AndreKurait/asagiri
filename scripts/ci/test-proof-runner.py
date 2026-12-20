@@ -262,6 +262,11 @@ class ContractTests(unittest.TestCase):
         for hidden in ("#[allow(unsafe_code)]", "#[allow(clippy::manual_clamp)] static HIDDEN: u32 = 1;", "#[cfg(test)]"):
             with self.subTest(hidden=hidden), self.assertRaisesRegex(ValueError, "plain const"):
                 RUNNER.items(text.replace("#[allow(clippy::manual_clamp)]", hidden + "\nconst X: u32 = 1;"))
+        # Alone before the function it binds nothing, so the template needs no items marker.
+        source = "//! Doc.\n\n#[allow(clippy::manual_clamp)]\n#[allow(clippy::byte_char_slices)]\nfn f() -> u8 {\n    1\n}\n"
+        self.assertEqual(RUNNER.executable(source, "fn f() -> u8 {"), ("", "    1"))
+        with self.assertRaisesRegex(ValueError, "plain const"):
+            RUNNER.executable(source.replace("#[allow(clippy::manual_clamp)]", "#[inline]"), "fn f() -> u8 {")
 
     def test_literals_and_comments_do_not_count_as_braces(self):
         text = "{ let a = b'{'; let b = \"}}\"; let c = '\\''; // }\n /* { /* } */ */ let d: &'static str = r#\"{\"#; }"

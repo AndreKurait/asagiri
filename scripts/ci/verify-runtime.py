@@ -334,6 +334,8 @@ def executable(source, signature):
     if not rest.endswith("}\n"):
         raise ValueError("The verified function must occupy its source file")
     bound = items(region) if region.strip() else ""
+    if not rendered_items(bound).strip():
+        bound = ""  # lint levels alone: nothing for the proof to bind
     body = rest[:-2].strip("\n")
     if not closes_once(body):
         raise ValueError("The verified function must occupy its source file")
