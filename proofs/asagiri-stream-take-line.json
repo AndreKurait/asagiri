@@ -51,6 +51,16 @@
       "name": "last-byte-newline-missed",
       "before": "if i < buf.len() {",
       "after": "if i + 1 < buf.len() {"
+    },
+    {
+      "name": "room-checked-without-newline",
+      "before": "have.checked_add(n)",
+      "after": "have.checked_add(i)"
+    },
+    {
+      "name": "overflow-accepted",
+      "before": "_ => None,",
+      "after": "_ => Some((n, done)),"
     }
   ],
   "retired_tests": []

@@ -51,6 +51,16 @@
       "name": "empty-key-read",
       "before": "if i - start == 1 {",
       "after": "if i - start <= 1 && i < value.len() {"
+    },
+    {
+      "name": "next-key-includes-comma",
+      "before": "start = i + 1;",
+      "after": "start = i;"
+    },
+    {
+      "name": "ctrl-z-refused",
+      "before": "b'a'..=b'z'",
+      "after": "b'a'..=b'y'"
     }
   ],
   "retired_tests": []

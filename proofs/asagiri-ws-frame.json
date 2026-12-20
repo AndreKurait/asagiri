@@ -48,6 +48,16 @@
       "name": "long-byte-shift-wrong",
       "before": "(n >> 40) as u8",
       "after": "(n >> 41) as u8"
+    },
+    {
+      "name": "short-length-masked",
+      "before": "f.push(n as u8)",
+      "after": "f.push((n as u8) | 0x80)"
+    },
+    {
+      "name": "payload-dropped",
+      "before": "f.extend_from_slice(data);",
+      "after": ""
     }
   ],
   "retired_tests": []

@@ -13,7 +13,9 @@
     {"name": "container-range-wraps", "before": "c.checked_add(l).is_none() || ", "after": ""},
     {"name": "host-range-wraps", "before": "h.checked_add(l).is_none()", "after": "h.checked_add(l - l).is_none()"},
     {"name": "both-ranges-must-wrap", "before": "is_none() || h.checked_add", "after": "is_none() && h.checked_add"},
-    {"name": "length-one-refused", "before": "l == 0 || ", "after": "l <= 1 || "}
+    {"name": "length-one-refused", "before": "l == 0 || ", "after": "l <= 1 || "},
+    {"name": "container-check-inverted", "before": "c.checked_add(l).is_none()", "after": "c.checked_add(l).is_some()"},
+    {"name": "empty-extent-needs-wrap", "before": "l == 0 || ", "after": "l == 0 && "}
   ],
   "retired_tests": []
 }
