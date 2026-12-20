@@ -7,14 +7,16 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod grow_plan;
+mod superblock;
+use grow_plan::{GrowPlan, grow_plan};
+use superblock::{EXT4_SUPER_LEN, Invalid, Superblock, parse_superblock};
+
 const EXT4_SUPER_OFFSET: u64 = 1024;
-const EXT4_SUPER_LEN: usize = 1024;
-const EXT4_SUPER_MAGIC: u16 = 0xEF53;
 #[cfg(test)]
 const EXT4_VALID_FS: u16 = 0x0001;
 const EXT4_ERROR_FS: u16 = 0x0002;
 const EXT4_FEATURE_COMPAT_SPARSE_SUPER2: u32 = 0x0200;
-const EXT4_FEATURE_INCOMPAT_64BIT: u32 = 0x0080;
 
 // EXT4_IOC_RESIZE_FS = _IOW('f', 16, __u64), on both guest architectures.
 const EXT4_IOC_RESIZE_FS: libc::Ioctl = 0x4008_6610_u32 as libc::Ioctl;
@@ -22,39 +24,17 @@ const EXT4_IOC_RESIZE_FS: libc::Ioctl = 0x4008_6610_u32 as libc::Ioctl;
 const E2FSCK_PATHS: &[&str] = &["/sbin/e2fsck", "/usr/sbin/e2fsck", "/run/current-system/sw/bin/e2fsck"];
 const RESIZE2FS_PATHS: &[&str] = &["/sbin/resize2fs", "/usr/sbin/resize2fs", "/run/current-system/sw/bin/resize2fs"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Superblock {
-    blocks: u64,
-    block_size: u64,
-    state: u16,
-    compat: u32,
-}
-
+// The fields are read by `superblock::parse_superblock` (proved:
+// proofs/init-disk-superblock-parse.rs); this names its refusals.
 impl Superblock {
     fn parse(sb: &[u8; EXT4_SUPER_LEN]) -> io::Result<Self> {
-        let magic = u16::from_le_bytes([sb[0x38], sb[0x39]]);
-        if magic != EXT4_SUPER_MAGIC {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unexpected ext4 superblock magic 0x{magic:04x}"),
-            ));
-        }
-        let word = |offset: usize| u32::from_le_bytes(sb[offset..offset + 4].try_into().unwrap());
-        let log_block_size = word(0x18);
-        if log_block_size > 6 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid ext4 s_log_block_size {log_block_size}"),
-            ));
-        }
-        let block_size = 1024u64 << log_block_size;
-        let mut blocks = u64::from(word(0x04));
-        if word(0x60) & EXT4_FEATURE_INCOMPAT_64BIT != 0 {
-            blocks |= u64::from(word(0x150)) << 32;
-        }
-        let state = u16::from_le_bytes([sb[0x3a], sb[0x3b]]);
-        let compat = word(0x5c);
-        Ok(Self { blocks, block_size, state, compat })
+        parse_superblock(sb).map_err(|invalid| {
+            let message = match invalid {
+                Invalid::Magic(magic) => format!("unexpected ext4 superblock magic 0x{magic:04x}"),
+                Invalid::LogBlockSize(log_block_size) => format!("invalid ext4 s_log_block_size {log_block_size}"),
+            };
+            io::Error::new(io::ErrorKind::InvalidData, message)
+        })
     }
 
     fn has_errors(self) -> bool {
@@ -282,16 +262,15 @@ pub(crate) fn grow_device(device: &Path, mountpoint: &Path) -> io::Result<()> {
     {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected ext4 data device or superblock"));
     }
-    let blocks = bytes / stat.f_bsize as u64;
-    if current == 0 || current > blocks {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid ext4 block count for the data device"));
-    }
-    if blocks == current {
-        return Ok(());
-    }
-    if sb.has_sparse_super2() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, NeedsOfflineResize));
-    }
+    // sb.block_size is stat.f_bsize here (checked above), never 0.
+    let blocks = match grow_plan(bytes, current, sb.block_size, sb.has_sparse_super2()) {
+        GrowPlan::InvalidBlockCount => {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid ext4 block count for the data device"));
+        }
+        GrowPlan::Unchanged => return Ok(()),
+        GrowPlan::NeedsOffline => return Err(io::Error::new(io::ErrorKind::Unsupported, NeedsOfflineResize)),
+        GrowPlan::Resize(blocks) => blocks,
+    };
     // SAFETY: fs is the mounted ext4 directory and blocks is a valid u64.
     super::sys::check(
         unsafe { libc::ioctl(fs.as_raw_fd(), EXT4_IOC_RESIZE_FS, &blocks) } as _,
@@ -302,6 +281,7 @@ pub(crate) fn grow_device(device: &Path, mountpoint: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::superblock::{EXT4_FEATURE_INCOMPAT_64BIT, EXT4_SUPER_MAGIC};
     use super::*;
 
     /// Lead answer 4: only "grow it offline" lets the boot go on; every

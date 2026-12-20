@@ -1,0 +1,10 @@
+    while index < name.len()
+        invariant
+            OPAQUE@ == seq![b'o', b'p', b'a', b'q', b'u', b'e'],
+            opaque_name().len() == 22,
+            name@.len() == 22,
+            forall|k: int| 0 <= k < 16 ==> name@[k] == overlay_prefix()[k],
+            16 <= index <= 22,
+            forall|k: int| 0 <= k < index ==> name@[k] == opaque_name()[k],
+        decreases 22 - index,
+    {

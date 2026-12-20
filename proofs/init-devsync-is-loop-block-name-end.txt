@@ -1,0 +1,9 @@
+        index += 1;
+    }
+    proof {
+        if index > part && index == bytes.len() {
+            assert(digits(bytes@, part as int, bytes@.len() as int));
+            assert(bytes@[part - 1] == b'p');
+        }
+    }
+    index 

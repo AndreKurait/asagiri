@@ -1113,10 +1113,9 @@ fn strip_overlay_xattrs(root: &Path) -> io::Result<()> {
 }
 
 /// Whether an extended attribute is one overlayfs reads in an upper dir,
-/// other than the opaque mark.
-fn overlay_own(name: &[u8]) -> bool {
-    name.starts_with(b"trusted.overlay.") && name != b"trusted.overlay.opaque"
-}
+/// other than the opaque mark (proved: proofs/init-copy-overlay-own.rs).
+mod overlay_own;
+use overlay_own::overlay_own;
 
 /// A build step's layer (`copy_op::STEP_LAYER`), from its upper folder.
 /// The layers below are seen as one tree: the layer itself when there is
@@ -1331,7 +1330,11 @@ fn set_layer_xattrs<'a>(dir: &std::path::Path, lines: impl Iterator<Item = &'a s
         let (Some(rel), Some(name), Some(hex)) = (f.next(), f.next(), f.next()) else {
             return Err("bad xattr line".into());
         };
-        let value: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+        // Two hex digits per byte; from_str_radix alone would also take "+1".
+        let value: Option<Vec<u8>> = (0..hex.len())
+            .step_by(2)
+            .map(|i| hex.get(i..i + 2).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .collect();
         let (Some(value), Ok(cname)) = (value, std::ffi::CString::new(name)) else {
             return Err("bad xattr line".into());
         };
@@ -1902,17 +1905,6 @@ mod tests {
         assert_eq!(got, [(0o6751, tar::EntryType::Regular), (0o1750, tar::EntryType::Directory), (0o777, tar::EntryType::Symlink)]);
     }
 
-    #[test]
-    fn only_overlayfs_own_attributes_but_the_opaque_mark_are_stripped() {
-        assert!(overlay_own(b"trusted.overlay.redirect"));
-        assert!(overlay_own(b"trusted.overlay.metacopy"));
-        assert!(overlay_own(b"trusted.overlay.origin"));
-        assert!(!overlay_own(b"trusted.overlay.opaque"));
-        assert!(!overlay_own(b"security.capability"));
-        assert!(!overlay_own(b"user.overlay.redirect"));
-        assert!(!overlay_own(b"trusted.overlayx"));
-    }
-
     /// `asagiri import` (#410): a writable layer from another engine becomes
     /// the container's `upper`, whiteouts and opaque marks as overlayfs reads
     /// them, owners and links kept, overlayfs's own attributes gone, marked
@@ -2133,6 +2125,20 @@ mod tests {
         assert_eq!(get("dir", c"trusted.overlay.redirect"), None);
         assert_eq!(get("f", c"trusted.overlay.metacopy"), None);
         assert_eq!(get("f", c"user.kept"), Some(b"1".to_vec()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// An xattr value is two hex digits per byte, nothing else: a sign that
+    /// `u8::from_str_radix` would take ("+1" as 0x01) is a bad line.
+    #[test]
+    fn layer_xattr_values_are_only_hex_digits() {
+        let d = std::env::temp_dir().join(format!("asagiri-copy-xattr-hex-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("f"), "").unwrap();
+        for line in ["f\tuser.x\t+1", "f\tuser.x\t+f", "f\tuser.x\t31+1", "f\tuser.x\t-1", "f\tuser.x\t3"] {
+            assert_eq!(set_layer_xattrs(&d, std::iter::once(line)), Err("bad xattr line".to_string()), "{line}");
+        }
         let _ = fs::remove_dir_all(&d);
     }
 
