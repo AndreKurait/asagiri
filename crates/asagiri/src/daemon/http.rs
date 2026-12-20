@@ -762,7 +762,20 @@ pub fn current_serving() -> (String, String) {
     SERVING.with(|s| s.borrow().clone())
 }
 
+/// A body up to this size goes out in the same write as its header (or a
+/// chunk with its size line): one system call for a small response instead
+/// of one for each piece. A larger one is written after it, not copied.
+const JOINED_BODY: usize = 64 << 10;
+
+/// The status line and headers of a response, written by one `write_all`
+/// (a `write!` straight to the socket sends each formatted piece in a
+/// system call of its own), followed by `body` in the same write when it is
+/// small. The bytes are the same either way.
 fn head(w: &mut impl Write, status: u16, extra: &str) -> io::Result<()> {
+    head_and(w, status, extra, b"")
+}
+
+fn head_and(w: &mut impl Write, status: u16, extra: &str, body: &[u8]) -> io::Result<()> {
     if status >= 400 {
         note_failure(status);
     }
@@ -775,12 +788,18 @@ fn head(w: &mut impl Write, status: u16, extra: &str) -> io::Result<()> {
     } else {
         ""
     };
-    write!(
-        w,
+    let mut out = format!(
         "HTTP/1.1 {status} {}\r\nApi-Version: {API_VERSION}\r\nDocker-Experimental: false\r\nOstype: linux\r\nServer: Asagiri/{} (linux)\r\n{extra}{close}\r\n",
         reason(status),
         env!("CARGO_PKG_VERSION")
     )
+    .into_bytes();
+    if body.len() <= JOINED_BODY {
+        out.extend_from_slice(body);
+        return w.write_all(&out);
+    }
+    w.write_all(&out)?;
+    w.write_all(body)
 }
 
 pub fn respond(w: &mut impl Write, status: u16, content_type: &str, body: &[u8]) -> io::Result<()> {
@@ -789,15 +808,13 @@ pub fn respond(w: &mut impl Write, status: u16, content_type: &str, body: &[u8])
     } else {
         format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n", body.len())
     };
-    head(w, status, &extra)?;
-    w.write_all(body)?;
+    head_and(w, status, &extra, body)?;
     w.flush()
 }
 
 /// `respond` plus extra header lines, each ending in CRLF.
 pub fn respond_with(w: &mut impl Write, status: u16, content_type: &str, extra: &str, body: &[u8]) -> io::Result<()> {
-    head(w, status, &format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n{extra}", body.len()))?;
-    w.write_all(body)?;
+    head_and(w, status, &format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n{extra}", body.len()), body)?;
     w.flush()
 }
 
@@ -852,9 +869,17 @@ pub fn chunk(w: &mut impl Write, data: &[u8]) -> io::Result<()> {
     if data.is_empty() {
         return Ok(());
     }
-    write!(w, "{:x}\r\n", data.len())?;
-    w.write_all(data)?;
-    w.write_all(b"\r\n")?;
+    // Size line, data and CRLF in one write when the data is small.
+    let mut out = format!("{:x}\r\n", data.len()).into_bytes();
+    if data.len() <= JOINED_BODY {
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\r\n");
+        w.write_all(&out)?;
+    } else {
+        w.write_all(&out)?;
+        w.write_all(data)?;
+        w.write_all(b"\r\n")?;
+    }
     w.flush()
 }
 
@@ -866,7 +891,7 @@ pub fn end(w: &mut impl Write) -> io::Result<()> {
 /// Accepts a WebSocket upgrade. Nothing but the handshake, as Docker sends
 /// it: no body follows a 101, so it carries no Content-Type or Content-Length.
 pub fn upgrade_websocket(w: &mut impl Write, accept: &str) -> io::Result<()> {
-    write!(w, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n")?;
+    w.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes())?;
     w.flush()
 }
 
@@ -897,14 +922,70 @@ pub fn mux_frame(w: &mut impl Write, stream: u8, data: &[u8]) -> io::Result<()> 
     let mut header = [0u8; 8];
     header[0] = stream;
     header[4..].copy_from_slice(&(data.len() as u32).to_be_bytes());
-    w.write_all(&header)?;
-    w.write_all(data)?;
+    // Header and data in one write when the data is small.
+    if data.len() <= JOINED_BODY {
+        let mut out = Vec::with_capacity(header.len() + data.len());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(data);
+        w.write_all(&out)?;
+    } else {
+        w.write_all(&header)?;
+        w.write_all(data)?;
+    }
     w.flush()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each `write` call a writer gets, as a socket would turn them into
+    /// system calls.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.push(b.to_vec());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A response with a small body, an empty one, a stream's start, a
+    /// chunk, its end and a frame each go out in one write; a large body is
+    /// written after its header. The bytes are what the pieces make.
+    #[test]
+    fn a_small_response_is_one_write() {
+        let server = format!("Api-Version: {API_VERSION}\r\nDocker-Experimental: false\r\nOstype: linux\r\nServer: Asagiri/{} (linux)\r\n", env!("CARGO_PKG_VERSION"));
+        let one = |f: &dyn Fn(&mut Writes) -> io::Result<()>| {
+            let mut w = Writes::default();
+            f(&mut w).unwrap();
+            assert_eq!(w.0.len(), 1, "{:?}", w.0.iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>());
+            String::from_utf8(w.0.concat()).unwrap()
+        };
+        assert_eq!(one(&|w| json(w, 201, "{\"Id\":\"x\"}")), format!("HTTP/1.1 201 Created\r\n{server}Content-Type: application/json\r\nContent-Length: 10\r\n\r\n{{\"Id\":\"x\"}}"));
+        assert_eq!(one(&|w| empty(w, 204)), format!("HTTP/1.1 204 No Content\r\n{server}\r\n"));
+        assert_eq!(one(&|w| respond_with(w, 200, "text/plain", "X-A: b\r\n", b"ok")), format!("HTTP/1.1 200 OK\r\n{server}Content-Type: text/plain\r\nContent-Length: 2\r\nX-A: b\r\n\r\nok"));
+        assert_eq!(one(&|w| begin_stream(w, 200, "application/json")), format!("HTTP/1.1 200 OK\r\n{server}Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"));
+        assert_eq!(one(&|w| chunk(w, b"{\"StatusCode\":0}\n")), "11\r\n{\"StatusCode\":0}\n\r\n");
+        assert_eq!(one(&|w| end(w)), "0\r\n\r\n");
+        assert_eq!(one(&|w| upgrade_websocket(w, "k")), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: k\r\n\r\n");
+        assert_eq!(one(&|w| mux_frame(w, 1, b"hi")).as_bytes(), b"\x01\0\0\0\0\0\0\x02hi");
+        // Past the joined size: the header (or size line) and the data in
+        // writes of their own, the same bytes.
+        let big = vec![b'x'; JOINED_BODY + 1];
+        let mut w = Writes::default();
+        respond(&mut w, 200, "application/octet-stream", &big).unwrap();
+        assert_eq!(w.0.len(), 2);
+        assert_eq!(w.0[1], big);
+        assert!(w.0[0].ends_with(format!("Content-Length: {}\r\n\r\n", big.len()).as_bytes()));
+        let mut w = Writes::default();
+        chunk(&mut w, &big).unwrap();
+        assert_eq!(w.0.concat(), [format!("{:x}\r\n", big.len()).as_bytes(), &big, b"\r\n"].concat());
+    }
 
     fn input(bytes: &[u8]) -> BufReader<UnixStream> {
         let (mut client, server) = UnixStream::pair().unwrap();
