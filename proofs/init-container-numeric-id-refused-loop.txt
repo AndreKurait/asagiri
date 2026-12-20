@@ -1,0 +1,12 @@
+    while index < id.len()
+        invariant
+            start == digits_start(id@),
+            signed == has_sign(id@),
+            start < id@.len(),
+            start <= index <= id@.len(),
+            forall|j: int| start <= j < index ==> digit(#[trigger] id@[j]),
+            value < ID_LIMIT ==> value == decimal(id@, start as int, index as int),
+            value >= ID_LIMIT ==> decimal(id@, start as int, index as int) >= 4294967295,
+            value < 42949672960,
+        decreases id@.len() - index,
+    {

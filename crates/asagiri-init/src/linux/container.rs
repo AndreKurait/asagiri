@@ -6022,6 +6022,9 @@ pub(super) fn resolve_user(user: &str) -> io::Result<(libc::uid_t, libc::gid_t)>
     resolve_user_in(user, &passwd, &group)
 }
 
+mod numeric_id_refused;
+use numeric_id_refused::numeric_id_refused;
+
 fn resolve_user_in(user: &str, passwd: &str, group: &str) -> io::Result<(libc::uid_t, libc::gid_t)> {
     let (u, g) = user.split_once(':').map_or((user, None), |(u, g)| (u, Some(g)));
     // A number is an id, never a name to look up: one that is signed (`-1`,
@@ -6029,13 +6032,8 @@ fn resolve_user_in(user: &str, passwd: &str, group: &str) -> io::Result<(libc::u
     // refused (CVE-2024-40635, CVE-2026-46680, GHSA-fqw6-gf59-qr4w), never
     // looked up as a username in the image's /etc/passwd.
     for id in [Some(u), g].into_iter().flatten() {
-        let rest = id.strip_prefix(['+', '-']).unwrap_or(id);
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-            let valid = id.bytes().all(|b| b.is_ascii_digit())
-                && id.parse::<u32>().is_ok_and(|v| v < u32::MAX);
-            if !valid {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("user {user}: {id} is out of range for an id")));
-            }
+        if numeric_id_refused(id.as_bytes()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("user {user}: {id} is out of range for an id")));
         }
     }
     let lookup_passwd = |name: &str| -> io::Result<Option<(u32, u32)>> {
