@@ -20,23 +20,9 @@ pub use asagiri_proto::LayerFormat;
 use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
-/// The magic number a zstd data frame begins with.
-const FRAME_MAGIC: u32 = 0xFD2F_B528;
-/// Skippable frames: `0x184D2A50` through `0x184D2A5F`.
-const SKIPPABLE_MAGIC: u32 = 0x184D_2A50;
+mod magic;
 
-/// Whether `head`, the first bytes of a stream, begins a zstd stream: a data
-/// frame or a skippable frame (`zstd:chunked` and seekable streams may begin
-/// with one).
-pub fn is_zstd(head: &[u8]) -> bool {
-    match head {
-        [a, b, c, d, ..] => {
-            let magic = u32::from_le_bytes([*a, *b, *c, *d]);
-            magic == FRAME_MAGIC || magic & 0xFFFF_FFF0 == SKIPPABLE_MAGIC
-        }
-        _ => false,
-    }
-}
+pub use magic::is_zstd;
 
 /// Error payload carried inside `io::Error` when the compressed stream itself
 /// is malformed, truncated, or has trailing non-frame bytes (as opposed to an
@@ -240,6 +226,7 @@ pub fn tar_reader<'a>(format: LayerFormat, blob: impl BufRead + 'a) -> Box<dyn R
 
 #[cfg(test)]
 mod tests {
+    use super::magic::{FRAME_MAGIC, SKIPPABLE_MAGIC};
     use super::*;
     use std::io::Write as _;
 
@@ -420,8 +407,5 @@ mod tests {
                 .unwrap();
             assert_eq!(got, payload, "{fmt:?}");
         }
-        assert!(is_zstd(&[0x28, 0xb5, 0x2f, 0xfd]));
-        assert!(is_zstd(&skippable(0, b"")));
-        assert!(!is_zstd(&[0x1f, 0x8b, 8, 0]));
     }
 }
