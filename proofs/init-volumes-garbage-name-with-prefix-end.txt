@@ -1,0 +1,9 @@
+            _ => return false,
+        }
+    }
+    proof {
+        if index > count_start {
+            assert(split_at(bytes@, head@, count_start - 1));
+        }
+    }
+    index

@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use super::{container, removal::Removals};
 
+mod garbage_name_with_prefix;
+mod valid_volume_name;
+
+use garbage_name_with_prefix::garbage_name_with_prefix;
+use valid_volume_name::valid_volume_name;
+
 const PREFIX: &str = ".removing-";
 
 pub(super) struct Volumes {
@@ -37,8 +43,7 @@ impl Volumes {
     }
 
     fn detach(&mut self, name: &str, release: impl FnOnce(&Path) -> bool) -> io::Result<()> {
-        if !name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
+        if !valid_volume_name(name) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad volume name"));
         }
         let source = self.root.join(name);
@@ -82,9 +87,7 @@ impl Volumes {
 }
 
 fn garbage_name(name: &str) -> bool {
-    name.strip_prefix(PREFIX).and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(pid, count)| !pid.is_empty() && !count.is_empty()
-            && pid.bytes().all(|b| b.is_ascii_digit()) && count.bytes().all(|b| b.is_ascii_digit()))
+    garbage_name_with_prefix(name, PREFIX)
 }
 
 #[cfg(test)]

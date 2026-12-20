@@ -1,0 +1,4 @@
+    proof {
+        root_is_store();
+    }
+    if bytes.len() < root.len() {

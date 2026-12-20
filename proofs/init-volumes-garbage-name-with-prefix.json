@@ -1,0 +1,32 @@
+{
+  "summary": "A store entry is a reclamation directory exactly when its name is the prefix, a non-empty run of ASCII digits, '-', and a non-empty run of ASCII digits to the end; since the prefix .removing- starts with '.', no valid volume name ever matches.",
+  "source": "crates/asagiri-init/src/linux/volumes/garbage_name_with_prefix.rs",
+  "signature": "pub(super) fn garbage_name_with_prefix(name: &str, prefix: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < head.len() {", "file": "proofs/init-volumes-garbage-name-with-prefix-prefix-loop.txt"},
+    {"anchor": "        if bytes[index] != head[index] {", "file": "proofs/init-volumes-garbage-name-with-prefix-mismatch.txt"},
+    {"anchor": "    let pid_start = index;", "file": "proofs/init-volumes-garbage-name-with-prefix-pid-start.txt"},
+    {"anchor": "    while index < bytes.len() && bytes[index] != b'-' {", "file": "proofs/init-volumes-garbage-name-with-prefix-pid-loop.txt"},
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/init-volumes-garbage-name-with-prefix-count-loop.txt"},
+    {"anchor": "            _ => return false,\n        }\n    }\n    index", "file": "proofs/init-volumes-garbage-name-with-prefix-end.txt"}
+  ],
+  "mutants": [
+    {"name": "empty-pid-accepted", "before": "index == pid_start || index", "after": "false || index"},
+    {"name": "missing-dash-accepted", "before": "|| index == bytes.len() {", "after": "|| false {"},
+    {"name": "empty-count-accepted", "before": " > count_start", "after": " >= count_start"},
+    {"name": "prefix-unchecked", "before": "        if bytes[index] != head[index] {\n            return false;", "after": "        if bytes[index] != head[index] {\n            return index > 0;"},
+    {"name": "skip-first-prefix-byte", "before": "    let mut index = 0;", "after": "    let mut index = 1;"},
+    {"name": "letter-in-count-accepted", "before": "    let count_start = index;", "after": "    let count_start = index;\n    if index < bytes.len() && bytes[index] == b'x' {\n        return true;\n    }"},
+    {"name": "zero-count-refused", "before": "    let count_start = index;", "after": "    let count_start = index;\n    if index < bytes.len() && bytes[index] == b'0' && index + 1 == bytes.len() {\n        return false;\n    }"},
+    {"name": "short-name-accepted", "before": "    if bytes.len() < head.len() {\n        return false;", "after": "    if bytes.len() < head.len() {\n        return true;"}
+  ],
+  "retired_tests": []
+}
