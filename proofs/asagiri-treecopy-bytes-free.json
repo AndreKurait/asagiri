@@ -1,0 +1,15 @@
+{
+  "summary": "The free bytes of a filesystem are its available blocks times the block size exactly when that fits in u64, and u64::MAX otherwise, never wrapping to a small number.",
+  "source": "crates/asagiri/src/daemon/treecopy/bytes_free.rs",
+  "signature": "pub(super) fn bytes_free(blocks: u64, block_size: u64) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "old-unchecked-product", "before": "blocks.saturating_mul(block_size)", "after": "blocks * block_size"},
+    {"name": "wrapping-product", "before": "blocks.saturating_mul(block_size)", "after": "blocks.wrapping_mul(block_size)"},
+    {"name": "blocks-only", "before": "blocks.saturating_mul(block_size)", "after": "blocks.saturating_mul(1)"},
+    {"name": "sum-not-product", "before": "blocks.saturating_mul(block_size)", "after": "blocks.saturating_add(block_size)"},
+    {"name": "cap-one-below-max", "before": "blocks.saturating_mul(block_size)", "after": "std::cmp::min(blocks.saturating_mul(block_size), u64::MAX - 1)"}
+  ],
+  "retired_tests": []
+}

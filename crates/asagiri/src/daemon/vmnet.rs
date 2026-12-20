@@ -7,6 +7,11 @@ use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
+mod parse_bsd_sockaddr_ipv4;
+// Called only by the macOS getifaddrs walk and the tests.
+#[cfg(any(target_os = "macos", test))]
+use parse_bsd_sockaddr_ipv4::parse_bsd_sockaddr_ipv4;
+
 /// A host bridge interface serving Apple's shared NAT network (`bridge100`, …).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bridge {
@@ -33,7 +38,8 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     let mut mac = [0u8; 6];
     let mut parts = s.trim().split(':');
     for b in &mut mac {
-        let p = parts.next().filter(|p| !p.is_empty() && p.len() <= 2)?;
+        // Only hex digits: from_str_radix would also take a sign ("+1").
+        let p = parts.next().filter(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))?;
         *b = u8::from_str_radix(p, 16).ok()?;
     }
     parts.next().is_none().then_some(mac)
@@ -186,20 +192,6 @@ pub fn format_udp67_summary(listeners: &[(Option<String>, u32)]) -> Option<Strin
     }
     items.sort_by_key(|(sys, _)| *sys);
     (!items.is_empty()).then(|| items.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join(", "))
-}
-
-/// Extracts the IPv4 octets (`sin_addr`, bytes `4..8` of BSD `sockaddr_in`)
-/// from a raw BSD `sockaddr` slice (`raw[0] == sa_len`), zero-padding
-/// truncated netmasks (`sa_len` 5..8 on macOS) without reading past `sa_len`.
-pub fn parse_bsd_sockaddr_ipv4(raw: &[u8], min_len: usize) -> Option<[u8; 4]> {
-    let len = usize::from(*raw.first()?).min(raw.len());
-    if len < min_len || len <= 4 {
-        return None;
-    }
-    let mut out = [0u8; 4];
-    let n = (len - 4).min(4);
-    out[..n].copy_from_slice(&raw[4..4 + n]);
-    Some(out)
 }
 
 #[cfg(target_os = "macos")]
@@ -401,12 +393,16 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_group_is_hex_digits_only() {
+        assert_eq!(parse_mac("f6:49:47:3e:68:51"), Some([0xf6, 0x49, 0x47, 0x3e, 0x68, 0x51]));
+        assert_eq!(parse_mac("+1:+2:+3:+4:+5:+6"), None);
+        assert_eq!(parse_mac("f6:49:47:3e:68:+5"), None);
+    }
+
+    #[test]
     fn decodes_truncated_bsd_netmask_sockaddrs() {
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[4, 2, 0, 0], 5), None);
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[7, 2, 0, 0, 255, 255, 255], 8), None);
         assert_eq!(parse_bsd_sockaddr_ipv4(&[5, 2, 0, 0, 255], 5).and_then(mask_to_prefix), Some(8));
         assert_eq!(parse_bsd_sockaddr_ipv4(&[7, 2, 0, 0, 255, 255, 255], 5).and_then(mask_to_prefix), Some(24));
         assert_eq!(parse_bsd_sockaddr_ipv4(&[8, 2, 0, 0, 255, 255, 255, 252], 5).and_then(mask_to_prefix), Some(30));
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[16, 2, 0, 0, 192, 168, 64, 1, 0, 0, 0, 0, 0, 0, 0, 0], 8), Some([192, 168, 64, 1]));
     }
 }

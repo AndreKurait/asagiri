@@ -1,0 +1,21 @@
+{
+  "summary": "A BSD sockaddr gives an IPv4 address exactly when its sa_len, cut to the slice, is above 4 and at least the minimum; each octet is the byte at 4 + i inside that length and zero past it, never reading beyond the slice.",
+  "source": "crates/asagiri/src/daemon/vmnet/parse_bsd_sockaddr_ipv4.rs",
+  "signature": "pub(super) fn parse_bsd_sockaddr_ipv4(raw: &[u8], min_len: usize) -> Option<[u8; 4]> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "precondition not satisfied", "precondition not met: index in bounds for this access", "invariant not satisfied before loop", "invariant not satisfied at end of loop body"],
+  "annotations": [
+    {"anchor": "    while i < n {", "file": "proofs/asagiri-vmnet-parse-bsd-sockaddr-ipv4-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "trust-sa-len", "before": "std::cmp::min(usize::from(raw[0]), raw.len())", "after": "usize::from(raw[0])"},
+    {"name": "ignore-minimum", "before": "len < min_len || len <= 4", "after": "len <= 4"},
+    {"name": "accept-header-only", "before": "len <= 4", "after": "len < 4"},
+    {"name": "read-past-sa-len", "before": "std::cmp::min(len - 4, 4)", "after": "std::cmp::min(raw.len() - 4, 4)"},
+    {"name": "skip-an-octet", "before": "i += 1;", "after": "i += 2;"},
+    {"name": "shifted-octets", "before": "raw[4 + i]", "after": "raw[3 + i]"},
+    {"name": "pad-with-ones", "before": "let mut out = [0u8; 4];", "after": "let mut out = [1u8; 4];"},
+    {"name": "minimum-exclusive", "before": "len < min_len", "after": "len <= min_len"}
+  ],
+  "retired_tests": []
+}
