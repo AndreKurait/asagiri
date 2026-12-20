@@ -1,0 +1,69 @@
+{
+  "summary": "The swap header for any length and any page size of at least 1042 bytes is one page, zero except version 1 at 1024, the last page number (len/page - 1, at least 0, at most u32::MAX) little-endian at 1028, and SWAPSPACE2 in its last ten bytes.",
+  "source": "crates/asagiri-init/src/linux/swap/header.rs",
+  "signature": "pub(super) fn header(len: u64, page: usize) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < SWAP_MAGIC.len() {",
+      "file": "proofs/init-swap-header-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "count-of-pages-not-last",
+      "before": ".saturating_sub(1)",
+      "after": ".saturating_sub(0)"
+    },
+    {
+      "name": "version-0",
+      "before": "h[1024] = 1;",
+      "after": "h[1024] = 0;"
+    },
+    {
+      "name": "count-wraps",
+      "before": "std::cmp::min(pages, u32::MAX as u64) as u32",
+      "after": "pages as u32"
+    },
+    {
+      "name": "big-endian-count",
+      "before": "h[1028] = (last_page % 256) as u8;",
+      "after": "h[1028] = (last_page / 16777216) as u8;"
+    },
+    {
+      "name": "third-byte-loses-a-bit",
+      "before": "/ 65536 % 256",
+      "after": "/ 65536 % 128"
+    },
+    {
+      "name": "magic-typo",
+      "before": "b'E', b'2'",
+      "after": "b'E', b'1'"
+    },
+    {
+      "name": "magic-one-early",
+      "before": "h[page - SWAP_MAGIC.len() + index]",
+      "after": "h[page - SWAP_MAGIC.len() - 1 + index]"
+    },
+    {
+      "name": "review-bad-page-written",
+      "before": "h[1024] = 1;",
+      "after": "h[1024] = 1;\n    h[1032] = 1;"
+    },
+    {
+      "name": "review-cap-one-low",
+      "before": "u32::MAX as u64",
+      "after": "u32::MAX as u64 - 1"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,11 @@
+    proof {
+        lemma_magic_is_x86_64_elf(head@);
+    }
+    while index < MAGIC.len()
+        invariant
+            head@.len() >= 20,
+            matches_magic(head@) == x86_64_elf(head@),
+            0 <= index <= 20,
+            forall|i: int| 0 <= i < index ==> #[trigger] head@[i] & MASK@[i] == MAGIC@[i] & MASK@[i],
+        decreases 20 - index,
+    {

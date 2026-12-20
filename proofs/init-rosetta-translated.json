@@ -1,0 +1,73 @@
+{
+  "summary": "A program goes to Rosetta exactly when its first 20 bytes match Apple's binfmt_misc magic in every bit of the mask: 64-bit little-endian x86-64 ELF executables and shared objects; shorter input, arm64, i386 and scripts never do.",
+  "source": "crates/asagiri-init/src/linux/rosetta/translated.rs",
+  "signature": "pub(super) fn translated(head: &[u8]) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < MAGIC.len() {",
+      "file": "proofs/init-rosetta-translated-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "short-accepted",
+      "before": "head.len() < MAGIC.len()",
+      "after": "head.len() < MAGIC.len() - 1"
+    },
+    {
+      "name": "mask-ignored",
+      "before": "head[index] & MASK[index] != MAGIC[index] & MASK[index]",
+      "after": "head[index] != MAGIC[index]"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "machine-arm64",
+      "before": "0x3e, 0x00]",
+      "after": "0xb7, 0x00]"
+    },
+    {
+      "name": "class-32",
+      "before": "b'F', 0x02",
+      "after": "b'F', 0x01"
+    },
+    {
+      "name": "core-files-too",
+      "before": "0xff, 0xfe, 0xff, 0xff, 0xff]",
+      "after": "0xff, 0xfc, 0xff, 0xff, 0xff]"
+    },
+    {
+      "name": "first-byte-skipped",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-last-machine-byte-ignored",
+      "before": "!= MAGIC[index] & MASK[index] {",
+      "after": "!= MAGIC[index] & MASK[index] && index != 19 {"
+    },
+    {
+      "name": "review-os-abi-bit-checked",
+      "before": "0xfe, 0xfe, 0x00, 0xff",
+      "after": "0xfe, 0xfe, 0x01, 0xff"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::rosetta::tests::only_x86_64_programs_go_to_rosetta",
+      "covered_by": "ensures result == x86_64_elf(head@) (and head@.len() < 20 ==> !result), with main's witnesses on the test's own elf() bytes: x86-64 EXEC and DYN accepted; arm64, i386, the '#!/bin/sh\\n' script and the 19-byte prefix refused"
+    }
+  ]
+}

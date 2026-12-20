@@ -1,0 +1,10 @@
+    while index < b.len()
+        invariant
+            b@.len() % 2 == 0,
+            0 <= index <= b@.len(),
+            all_hex(b@, index as int),
+            out@.len() == index / 2,
+            index % 2 == 1 ==> high as int == digit_value(b@[index - 1]),
+            forall|k: int| 0 <= k < out@.len() ==> out@[k] as int == byte_value(b@, k),
+        decreases b@.len() - index,
+    {

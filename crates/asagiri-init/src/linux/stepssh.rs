@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 
 use super::sys;
 
+mod valid_token_bytes;
+use valid_token_bytes::valid_token_bytes;
+
 thread_local! {
     /// The agent's end of each child's pipe, by step id.
     static ALIVE: RefCell<HashMap<String, Vec<OwnedFd>>> = RefCell::new(HashMap::new());
@@ -28,7 +31,7 @@ thread_local! {
 
 /// A step token as the host makes one: 32 hex digits.
 fn valid_token(t: &str) -> bool {
-    t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())
+    valid_token_bytes(t.as_bytes())
 }
 
 /// Makes `<dir>/s` owned `uid:gid` with `mode`, on a tmpfs of its own at

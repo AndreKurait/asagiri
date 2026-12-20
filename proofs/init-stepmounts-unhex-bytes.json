@@ -1,0 +1,72 @@
+{
+  "summary": "A build step's hex text (a secret, a stage or seed path) decodes exactly when it has an even number of hex digits of either case, two to a byte, high digit first; every other input, including each byte of a multi-byte character, is refused.",
+  "source": "crates/asagiri-init/src/linux/stepmounts/unhex_bytes.rs",
+  "signature": "pub(super) fn unhex_bytes(b: &[u8]) -> Option<Vec<u8>> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < b.len() {",
+      "file": "proofs/init-stepmounts-unhex-bytes-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "odd-length-accepted",
+      "before": "!b.len().is_multiple_of(2)",
+      "after": "false"
+    },
+    {
+      "name": "letter-past-f",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "upper-case-off-by-one",
+      "before": "c - b'A' + 10",
+      "after": "c - b'A' + 9"
+    },
+    {
+      "name": "digits-swapped",
+      "before": "high * 16 + digit",
+      "after": "digit * 16 + high"
+    },
+    {
+      "name": "colon-is-a-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "empty-refused",
+      "before": "!b.len().is_multiple_of(2)",
+      "after": "!b.len().is_multiple_of(2) || b.is_empty()"
+    },
+    {
+      "name": "high-digit-loses-a-bit",
+      "before": "high = digit;",
+      "after": "high = digit & 7;"
+    },
+    {
+      "name": "high-digit-weight-8",
+      "before": "high * 16 + digit",
+      "after": "high * 8 + digit"
+    },
+    {
+      "name": "review-pairing-shifted",
+      "before": "if index.is_multiple_of(2) {",
+      "after": "if !index.is_multiple_of(2) {"
+    },
+    {
+      "name": "review-non-hex-as-zero",
+      "before": "_ => return None,",
+      "after": "_ => 0,"
+    }
+  ],
+  "retired_tests": []
+}
