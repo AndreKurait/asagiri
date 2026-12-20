@@ -10,6 +10,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
+mod is_token;
+use is_token::is_token;
+
 /// API version this daemon speaks. The Docker CLI negotiates down to it.
 pub const API_VERSION: &str = "1.48";
 pub const MIN_API_VERSION: &str = "1.24";
@@ -370,11 +373,6 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
     req.streamed.set(Streamed::No);
     req.body = body;
     Ok(Some(req))
-}
-
-/// A header name: one or more of HTTP's token characters.
-fn is_token(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 /// Control characters disallowed in HTTP field values and chunk extensions:
