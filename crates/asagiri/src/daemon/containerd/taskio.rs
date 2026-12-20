@@ -34,6 +34,9 @@ use tonic::Status;
 use crate::daemon::engine::Engine;
 use crate::daemon::peer::{Kind, Peer};
 
+mod stdio_kind;
+use stdio_kind::{stdio_kind, StdioKind};
+
 /// Output held for one stream before it is dropped.
 const QUEUE_BYTES: usize = 8 << 20;
 /// A queued chunk shorter than this takes the next output into itself, so
@@ -116,30 +119,17 @@ pub enum Target {
 /// Parses one stdio string. `None` for no stream.
 #[allow(clippy::result_large_err)]
 pub fn parse(s: &str) -> Result<Option<Target>, Status> {
-    if s.is_empty() {
-        return Ok(None);
+    match stdio_kind(s.as_bytes()) {
+        StdioKind::Absent => Ok(None),
+        StdioKind::Binary => Err(Status::invalid_argument("binary:// log drivers run programs on the runtime host; Asagiri does not run them")),
+        StdioKind::Nul => Err(Status::invalid_argument("stdio path contains NUL")),
+        StdioKind::RelativeLog => Err(Status::invalid_argument(format!("{s}: a file:// log needs an absolute path"))),
+        // The offset follows an ASCII prefix (or is 0), so it is a char boundary.
+        StdioKind::Log(at) => Ok(Some(Target::Log(s[at..].to_owned()))),
+        StdioKind::Pipe => Ok(Some(Target::Pipe(s.replace('/', "\\")))),
+        StdioKind::RelativeFifo => Err(Status::invalid_argument(format!("{s}: stdio must be an absolute FIFO path, file://, or empty"))),
+        StdioKind::Fifo(at) => Ok(Some(Target::Fifo(s[at..].to_owned()))),
     }
-    if s.starts_with("binary://") || s.starts_with("binary-v2://") {
-        return Err(Status::invalid_argument("binary:// log drivers run programs on the runtime host; Asagiri does not run them"));
-    }
-    if s.contains('\0') {
-        return Err(Status::invalid_argument("stdio path contains NUL"));
-    }
-    if let Some(p) = s.strip_prefix("file://") {
-        if !p.starts_with('/') {
-            return Err(Status::invalid_argument(format!("{s}: a file:// log needs an absolute path")));
-        }
-        return Ok(Some(Target::Log(p.to_owned())));
-    }
-    let lower = s.to_ascii_lowercase();
-    if lower.starts_with(r"\\.\pipe\") || lower.starts_with("//./pipe/") {
-        return Ok(Some(Target::Pipe(s.replace('/', "\\"))));
-    }
-    let p = s.strip_prefix("fifo://").unwrap_or(s);
-    if !p.starts_with('/') {
-        return Err(Status::invalid_argument(format!("{s}: stdio must be an absolute FIFO path, file://, or empty")));
-    }
-    Ok(Some(Target::Fifo(p.to_owned())))
 }
 
 /// An opened stream: a FIFO or file, or a connection that carries one's
