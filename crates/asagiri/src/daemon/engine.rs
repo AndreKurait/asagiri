@@ -21,7 +21,9 @@ use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
+mod container_exec_caps;
 mod cpu_wire;
+mod exec_caps_within;
 mod in_k8s_ranges;
 mod port_forward_target_for;
 mod pressure_is_shortage;
@@ -32,7 +34,9 @@ mod unpack_matches;
 mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
+use container_exec_caps::container_exec_caps;
 use cpu_wire::cpu_wire;
+use exec_caps_within::exec_caps_within;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
@@ -951,31 +955,10 @@ pub fn endpoint_names(name: &str, aliases: &[String], id: &str, hostname: &str) 
 /// asked for, whether it is running).
 pub type Member = (String, String, Option<[u8; 4]>, Option<[u8; 16]>, String, bool);
 
-/// Every capability the guest's kernel has (CAP_CHECKPOINT_RESTORE, 40, is
-/// the last), as a mask.
-const ALL_CAPS: u64 = (1u64 << 41) - 1;
-
-/// The capabilities an exec starts from, as Docker gives them: a container
-/// created `--privileged` has them all; any other has its own set (0 is the
-/// guest's default set). `exec --privileged` is the PRIVILEGED flag, which
-/// gives all of them in the guest whatever this says.
-fn container_exec_caps(privileged: bool, caps: u64) -> u64 {
-    if privileged { ALL_CAPS } else { caps }
-}
-
 /// An exec's own capabilities (a CRI exec's), only ever fewer than the
 /// container's; none asked for keeps the container's. Bit 63 says "none".
 fn exec_caps(container: u64, asked: Option<u64>) -> u64 {
-    match asked {
-        None => container,
-        Some(c) => {
-            let base = if container == 0 { super::api::default_caps_mask() } else { container };
-            match c & base & !(1u64 << 63) {
-                0 => 1u64 << 63,
-                k => k,
-            }
-        }
-    }
+    exec_caps_within(container, asked, super::api::default_caps_mask())
 }
 
 /// The seccomp security option in effect: the last one given, as with
@@ -1005,6 +988,7 @@ pub(super) fn seccomp_lines(options: &[String]) -> Result<Vec<String>, Error> {
 
 #[cfg(test)]
 mod exec_caps_tests {
+    use super::container_exec_caps::ALL_CAPS;
     use super::*;
 
     /// Docker's three cases (lead s3b answer 3): an exec into a container
@@ -1012,18 +996,13 @@ mod exec_caps_tests {
     /// is the PRIVILEGED flag (all of them in the guest); a plain exec into
     /// any other container has exactly that container's set, as on main.
     #[test]
-    fn an_exec_has_its_containers_capabilities_and_a_privileged_container_has_all() {
-        assert_eq!(container_exec_caps(true, 0), ALL_CAPS);
+    fn all_caps_count_41_and_a_cri_exec_keeps_to_the_default_set() {
+        // The rest of Docker's three cases is proved for every input:
+        // proofs/asagiri-engine-container-exec-caps.rs and
+        // proofs/asagiri-engine-exec-caps-within.rs.
         assert_eq!(ALL_CAPS.count_ones(), 41, "CAP_CHOWN (0) to CAP_CHECKPOINT_RESTORE (40)");
-        assert_eq!(exec_caps(container_exec_caps(true, 0), None), ALL_CAPS);
-        // Not privileged: the container's own set, or 0 for the guest's default.
-        let chown_only = 1u64 << 0;
-        assert_eq!(exec_caps(container_exec_caps(false, chown_only), None), chown_only);
-        assert_eq!(exec_caps(container_exec_caps(false, 0), None), 0);
-        // A CRI exec's own set stays within the container's.
+        // exec_caps passes the guest's default set for a container's 0.
         let sys_admin = 1u64 << 21;
-        assert_eq!(exec_caps(container_exec_caps(true, 0), Some(sys_admin)), sys_admin);
-        assert_eq!(exec_caps(container_exec_caps(false, chown_only), Some(sys_admin)), 1u64 << 63, "none");
         assert_eq!(exec_caps(container_exec_caps(false, 0), Some(sys_admin)), 1u64 << 63, "SYS_ADMIN is not in the default set");
         assert_eq!(super::super::api::default_caps_mask() & sys_admin, 0);
     }
