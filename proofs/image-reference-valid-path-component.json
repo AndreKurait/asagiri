@@ -25,7 +25,10 @@
     {"name": "accept-trailing-separator", "before": "!s.is_empty() && run == 0", "after": "!s.is_empty()"},
     {"name": "accept-empty", "before": "!s.is_empty() && run == 0", "after": "run == 0"},
     {"name": "accept-slash", "before": "b'.' | b'_' | b'-'", "after": "b'.' | b'_' | b'-' | b'/'"},
-    {"name": "refuse-zero", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"}
+    {"name": "refuse-zero", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"},
+    {"name": "accept-uppercase-word-byte", "before": "b'a'..=b'z' | b'0'..=b'9'", "after": "b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9'"},
+    {"name": "refuse-dash-runs-of-three", "before": "(sep == b'_' && run == 2)", "after": "(sep != b'.' && run == 2)"},
+    {"name": "forget-run-reset", "before": "run = 0;", "after": "run = 1;"}
   ],
   "retired_tests": []
 }

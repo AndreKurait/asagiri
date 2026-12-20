@@ -9,7 +9,9 @@
     {"name": "ignore-host", "before": "final_host == base_host\n", "after": "true\n"},
     {"name": "any-port-on-upgrade", "before": "(final_port == base_port || (base_port == 80 && final_port == 443))", "after": "true"},
     {"name": "upgrade-from-any-port-to-443", "before": "(base_port == 80 && final_port == 443)", "after": "final_port == 443"},
-    {"name": "ignore-port", "before": "(final_https == base_https && final_port == base_port)", "after": "final_https == base_https"}
+    {"name": "ignore-port", "before": "(final_https == base_https && final_port == base_port)", "after": "final_https == base_https"},
+    {"name": "compare-host-length-only", "before": "final_host == base_host", "after": "final_host.len() == base_host.len()"},
+    {"name": "upgrade-443-to-80", "before": "(base_port == 80 && final_port == 443)", "after": "(base_port == 443 && final_port == 80)"}
   ],
   "retired_tests": []
 }
