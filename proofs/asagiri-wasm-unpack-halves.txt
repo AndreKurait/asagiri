@@ -1,0 +1,6 @@
+    let u = packed as u64;
+    proof {
+        assert((u >> 32u64) <= 0xFFFF_FFFFu64) by (bit_vector);
+        assert((u & 0xFFFF_FFFFu64) <= 0xFFFF_FFFFu64) by (bit_vector);
+        assert((u >> 32u64) * 0x1_0000_0000u64 + (u & 0xFFFF_FFFFu64) == u) by (bit_vector);
+    }

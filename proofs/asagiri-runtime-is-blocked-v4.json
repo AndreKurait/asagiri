@@ -1,0 +1,21 @@
+{
+  "summary": "For every IPv4 address, http.fetch refuses it exactly when it is in 0/8, 127/8, 169.254/16, 192.0.0/24, 192.88.99/24, 198.18/15 or at or above 224.0.0.0, or, unless private addresses are allowed, in 10/8, 172.16/12, 192.168/16 or 100.64/10.",
+  "source": "crates/asagiri/src/plugins/runtime/is_blocked_v4.rs",
+  "signature": "pub(super) fn is_blocked_v4(o: [u8; 4], allow_private: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "reserved-from-241", "before": "o[0] >= 240", "after": "o[0] > 240"},
+    {"name": "link-local-off-by-one", "before": "o[0] == 169 && o[1] == 254", "after": "o[0] == 169 && o[1] == 253"},
+    {"name": "benchmarking-one-block", "before": "(18..=19).contains(&o[1])", "after": "(18..=18).contains(&o[1])"},
+    {"name": "multicast-ends-early", "before": "(224..=239).contains(&o[0])", "after": "(224..=238).contains(&o[0])"},
+    {"name": "cgnat-too-wide", "before": "(64..=127).contains(&o[1])", "after": "(64..=128).contains(&o[1])"},
+    {"name": "rfc1918-172-too-narrow", "before": "(16..=31).contains(&o[1])", "after": "(16..=30).contains(&o[1])"},
+    {"name": "private-allowed-for-static-sites", "before": "if !allow_private {", "after": "if allow_private {"},
+    {"name": "loopback-dropped", "before": "let is_loopback = o[0] == 127;", "after": "let is_loopback = o[0] == 127 && o[3] == 1;"},
+    {"name": "this-network-only-zero", "before": "        || o[0] == 0\n", "after": "        || false\n"},
+    {"name": "review-ietf-wrong-third-octet", "before": "(o[0] == 192 && o[1] == 0 && o[2] == 0)", "after": "(o[0] == 192 && o[1] == 0 && o[2] == 1)"},
+    {"name": "review-ten-net-shifted", "before": "o[0] == 10 ||", "after": "o[0] == 11 ||"}
+  ],
+  "retired_tests": []
+}

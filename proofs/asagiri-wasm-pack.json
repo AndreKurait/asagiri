@@ -1,0 +1,18 @@
+{
+  "summary": "For every i32 pointer and length the host packs for a wasm plugin, the high 32 bits are the pointer's and the low 32 bits the length's, so the halves never overlap, and for nonnegative values the result is exactly ptr * 2^32 + len.",
+  "source": "crates/asagiri/src/plugins/wasm/pack.rs",
+  "signature": "pub(super) fn pack(ptr: i32, len: i32) -> i64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    word as i64", "file": "proofs/asagiri-wasm-pack-lanes.txt"}
+  ],
+  "mutants": [
+    {"name": "length-sign-extended", "before": "| (len as u32 as u64);", "after": "| (len as u64);"},
+    {"name": "short-shift", "before": "u64) << 32)", "after": "u64) << 31)"},
+    {"name": "swapped", "before": "((ptr as u32 as u64) << 32) | (len as u32 as u64)", "after": "((len as u32 as u64) << 32) | (ptr as u32 as u64)"},
+    {"name": "review-length-16-bits", "before": "| (len as u32 as u64);", "after": "| (len as u16 as u64);"},
+    {"name": "review-pointer-plus-one", "before": "((ptr as u32 as u64) << 32)", "after": "((ptr as u32 as u64 + 1) << 32)"}
+  ],
+  "retired_tests": []
+}

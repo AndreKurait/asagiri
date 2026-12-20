@@ -1,0 +1,25 @@
+{
+  "summary": "For every IPv6 address that is not IPv4-mapped, http.fetch refuses it exactly when it is in ::/96, ::ffff:0:0:0/96, 100::/64, 2001::/32, 2002::/16, 64:ff9b::/32, fe80::/9 (link-local and site-local) or ff00::/8, or, unless private addresses are allowed, in fc00::/7.",
+  "source": "crates/asagiri/src/plugins/runtime/is_blocked_v6.rs",
+  "signature": "pub(super) fn is_blocked_v6(seg: [u16; 8], allow_private: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    // The masks above test the leading bits of the first segment.", "file": "proofs/asagiri-runtime-is-blocked-v6-masks.txt"}
+  ],
+  "mutants": [
+    {"name": "loopback-dropped", "before": "&& seg[7] <= 1;", "after": "&& seg[7] == 0;"},
+    {"name": "compat-includes-next-block", "before": "&& seg[5] == 0\n        && (seg[6] != 0 || seg[7] > 1);", "after": "&& seg[5] <= 1\n        && (seg[6] != 0 || seg[7] > 1);"},
+    {"name": "translated-wrong-segment", "before": "seg[4] == 0xffff && seg[5] == 0;", "after": "seg[4] == 0 && seg[5] == 0xffff;"},
+    {"name": "multicast-mask-too-wide", "before": "(seg[0] & 0xff00) == 0xff00", "after": "(seg[0] & 0xff80) == 0xff80"},
+    {"name": "link-local-mask-too-narrow", "before": "(seg[0] & 0xffc0) == 0xfe80", "after": "(seg[0] & 0xfff0) == 0xfe80"},
+    {"name": "nat64-wrong-prefix", "before": "seg[1] == 0xff9b", "after": "seg[1] == 0xff9a"},
+    {"name": "teredo-whole-2001", "before": "seg[0] == 0x2001 && seg[1] == 0x0000", "after": "seg[0] == 0x2001"},
+    {"name": "discard-dropped", "before": "        || is_discard\n", "after": "        || false\n"},
+    {"name": "ula-allowed-for-static-sites", "before": "if !allow_private && is_ula {", "after": "if allow_private && is_ula {"},
+    {"name": "ula-half-range", "before": "(seg[0] & 0xfe00) == 0xfc00", "after": "(seg[0] & 0xff00) == 0xfc00"},
+    {"name": "review-6to4-shifted", "before": "let is_6to4 = seg[0] == 0x2002;", "after": "let is_6to4 = seg[0] == 0x2003;"},
+    {"name": "review-translated-ignores-fifth", "before": "seg[4] == 0xffff && seg[5] == 0;", "after": "seg[4] == 0xffff;"}
+  ],
+  "retired_tests": []
+}

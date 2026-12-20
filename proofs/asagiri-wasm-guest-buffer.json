@@ -1,0 +1,17 @@
+{
+  "summary": "For every i32 pointer and length a wasm plugin passes to asagiri_call, the host accepts the buffer exactly when the pointer is positive and the length is 0 to 16 MiB, and then uses exactly those values as offsets.",
+  "source": "crates/asagiri/src/plugins/wasm/guest_buffer.rs",
+  "signature": "pub(super) fn guest_buffer(ptr: i32, len: i32) -> Option<(usize, usize)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "null-pointer", "before": "ptr <= 0 ||", "after": "ptr < 0 ||"},
+    {"name": "pointer-one-refused", "before": "ptr <= 0 ||", "after": "ptr <= 1 ||"},
+    {"name": "limit-exclusive", "before": "(len as usize) > MAX_FRAME_BYTES", "after": "(len as usize) >= MAX_FRAME_BYTES"},
+    {"name": "limit-raised", "before": "MAX_FRAME_BYTES: usize = 16 << 20", "after": "MAX_FRAME_BYTES: usize = 17 << 20"},
+    {"name": "swapped", "before": "Some((ptr as usize, len as usize))", "after": "Some((len as usize, ptr as usize))"},
+    {"name": "review-pointer-shifted", "before": "Some((ptr as usize, len as usize))", "after": "Some((ptr as usize + 1, len as usize))"},
+    {"name": "review-limit-on-pointer", "before": "(len as usize) > MAX_FRAME_BYTES", "after": "(ptr as usize) > MAX_FRAME_BYTES"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,18 @@
+{
+  "summary": "For every packed i64 a wasm plugin returns, the host reads the high and low 32 bits of its bit pattern as the pointer and length, each at most u32::MAX, and together they rebuild the bit pattern exactly.",
+  "source": "crates/asagiri/src/plugins/wasm/unpack.rs",
+  "signature": "pub(super) fn unpack(packed: i64) -> (usize, usize) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    let u = packed as u64;", "file": "proofs/asagiri-wasm-unpack-halves.txt"}
+  ],
+  "mutants": [
+    {"name": "short-shift", "before": "(u >> 32) as usize", "after": "(u >> 31) as usize"},
+    {"name": "narrow-mask", "before": "(u & 0xFFFF_FFFF) as usize", "after": "(u & 0x7FFF_FFFF) as usize"},
+    {"name": "swapped", "before": "((u >> 32) as usize, (u & 0xFFFF_FFFF) as usize)", "after": "((u & 0xFFFF_FFFF) as usize, (u >> 32) as usize)"},
+    {"name": "review-arithmetic-shift", "before": "(u >> 32) as usize", "after": "(packed >> 32) as usize"},
+    {"name": "review-or-mask", "before": "(u & 0xFFFF_FFFF) as usize", "after": "(u | 0xFFFF_FFFF) as usize"}
+  ],
+  "retired_tests": []
+}

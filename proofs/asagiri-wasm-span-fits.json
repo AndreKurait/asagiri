@@ -1,0 +1,15 @@
+{
+  "summary": "For every usize offset, length and memory size, a wasm guest span is accepted exactly when offset + length, computed without overflow, is at most the memory size.",
+  "source": "crates/asagiri/src/plugins/wasm/span_fits.rs",
+  "signature": "pub(super) fn span_fits(start: usize, len: usize, mem_size: usize) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "end-exclusive", "before": "end <= mem_size", "after": "end < mem_size"},
+    {"name": "overflow-accepted", "before": "None => false,", "after": "None => true,"},
+    {"name": "start-only", "before": "Some(end) => end <= mem_size,", "after": "Some(_end) => start <= mem_size,"},
+    {"name": "review-saturating-end", "before": "match start.checked_add(len) {", "after": "match Some(start.saturating_add(len)) {"},
+    {"name": "review-length-only", "before": "Some(end) => end <= mem_size,", "after": "Some(_end) => len <= mem_size,"}
+  ],
+  "retired_tests": []
+}
