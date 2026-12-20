@@ -142,6 +142,16 @@
       "name": "second-half-from-dash",
       "before": "half_lo = half_hi + 1;",
       "after": "half_lo = half_hi;"
+    },
+    {
+      "name": "review-range-low-dropped",
+      "before": "first = n;",
+      "after": "first = 0;"
+    },
+    {
+      "name": "review-bare-s-sensitivity",
+      "before": "colon - half_lo < 2",
+      "after": "colon - half_lo < 1"
     }
   ],
   "retired_tests": []

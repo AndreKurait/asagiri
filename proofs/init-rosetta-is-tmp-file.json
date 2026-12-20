@@ -68,6 +68,16 @@
       "name": "comma-splits",
       "before": "if rel[index] == b'.' {",
       "after": "if rel[index] == b',' {"
+    },
+    {
+      "name": "review-no-dot-accepted",
+      "before": "dot != 0 && dot + 1",
+      "after": "dot + 1"
+    },
+    {
+      "name": "review-zero-not-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'1'..=b'9'"
     }
   ],
   "retired_tests": [

@@ -50,6 +50,16 @@
       "name": "inner-separator",
       "before": "b'e', b'/', b'r'",
       "after": "b'e', b'_', b'r'"
+    },
+    {
+      "name": "review-dot-glue-only",
+      "before": "start > 0 && rel[start - 1] != b'/'",
+      "after": "start > 0 && rel[start - 1] == b'.'"
+    },
+    {
+      "name": "review-short-accepted",
+      "before": "if rel.len() < 14 {\n        return false;",
+      "after": "if rel.len() < 14 {\n        return true;"
     }
   ],
   "retired_tests": []

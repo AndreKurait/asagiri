@@ -12,15 +12,50 @@
     "possible arithmetic underflow/overflow"
   ],
   "annotations": [
-    {"anchor": "    while index < 6 {", "file": "proofs/init-rosetta-is-cache-parent-loop.txt"},
-    {"anchor": "        if rel[start + index] != SUFFIX[1 + index] {", "file": "proofs/init-rosetta-is-cache-parent-differ.txt"},
-    {"anchor": "        index += 1;\n    }", "file": "proofs/init-rosetta-is-cache-parent-end.txt"}
+    {
+      "anchor": "    while index < 6 {",
+      "file": "proofs/init-rosetta-is-cache-parent-loop.txt"
+    },
+    {
+      "anchor": "        if rel[start + index] != SUFFIX[1 + index] {",
+      "file": "proofs/init-rosetta-is-cache-parent-differ.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }",
+      "file": "proofs/init-rosetta-is-cache-parent-end.txt"
+    }
   ],
   "mutants": [
-    {"name": "no-slash-needed", "before": "start > 0 && rel[start - 1] != b'/'", "after": "false"},
-    {"name": "bare-name-length", "before": "rel.len() < 6", "after": "rel.len() < 7"},
-    {"name": "other-folder", "before": "b'h', b'e'];", "after": "b'h', b'x'];"},
-    {"name": "dot-unchecked", "before": "[b'/', b'.', b'c'", "after": "[b'/', b'_', b'c'"}
+    {
+      "name": "no-slash-needed",
+      "before": "start > 0 && rel[start - 1] != b'/'",
+      "after": "false"
+    },
+    {
+      "name": "bare-name-length",
+      "before": "rel.len() < 6",
+      "after": "rel.len() < 7"
+    },
+    {
+      "name": "other-folder",
+      "before": "b'h', b'e'];",
+      "after": "b'h', b'x'];"
+    },
+    {
+      "name": "dot-unchecked",
+      "before": "[b'/', b'.', b'c'",
+      "after": "[b'/', b'_', b'c'"
+    },
+    {
+      "name": "review-one-byte-glue",
+      "before": "start > 0 &&",
+      "after": "start > 1 &&"
+    },
+    {
+      "name": "review-short-accepted",
+      "before": "if rel.len() < 6 {\n        return false;",
+      "after": "if rel.len() < 6 {\n        return true;"
+    }
   ],
   "retired_tests": []
 }

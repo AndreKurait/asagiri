@@ -42,6 +42,16 @@
       "name": "skip-first-byte",
       "before": "let mut index = 0usize;",
       "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-f-unchecked-at-five",
+      "before": "name[len - 3] != b'f'",
+      "after": "(len > 5 && name[len - 3] != b'f')"
+    },
+    {
+      "name": "review-every-other-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
     }
   ],
   "retired_tests": []

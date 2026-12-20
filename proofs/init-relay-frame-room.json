@@ -28,6 +28,16 @@
       "name": "old-sum",
       "before": "max <= start || max - start <= 4",
       "after": "max <= start + 4"
+    },
+    {
+      "name": "review-and-for-or",
+      "before": "max <= start ||",
+      "after": "max <= start &&"
+    },
+    {
+      "name": "review-half-room",
+      "before": "max - start - 4\n}",
+      "after": "(max - start - 4) / 2\n}"
     }
   ],
   "retired_tests": []
