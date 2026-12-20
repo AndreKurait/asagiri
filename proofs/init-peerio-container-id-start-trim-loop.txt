@@ -1,0 +1,7 @@
+
+        invariant
+            len <= prefix@.len(),
+            trim_len(prefix@, prefix@.len()) == trim_len(prefix@, len as nat),
+        decreases len,
+    {
+        len -= 1;

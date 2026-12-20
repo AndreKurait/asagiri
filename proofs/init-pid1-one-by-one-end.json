@@ -1,0 +1,17 @@
+{
+  "summary": "The one-by-one close loop's end is, for every u32 last and u64 hard limit, min(hard, i32::MAX, last + 1) without overflow, and is absent exactly when the limit is infinite and the range runs to u32::MAX.",
+  "source": "crates/asagiri-init/src/linux/pid1/one_by_one_end.rs",
+  "signature": "pub(super) fn one_by_one_end(last: u32, hard: u64, infinity: u64) -> Option<u64> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "no-c-int-cap", "before": "hard.min(i32::MAX as u64)", "after": "hard.min(u32::MAX as u64)"},
+    {"name": "hard-limit-ignored", "before": "hard.min(i32::MAX as u64)", "after": "(i32::MAX as u64)"},
+    {"name": "last-excluded", "before": "(last as u64).saturating_add(1)", "after": "(last as u64)"},
+    {"name": "delegate-any-unlimited", "before": "hard == infinity && last == u32::MAX", "after": "hard == infinity"},
+    {"name": "never-delegate", "before": "hard == infinity && last == u32::MAX", "after": "false"},
+    {"name": "one-past-last", "before": "saturating_add(1)", "after": "saturating_add(2)"},
+    {"name": "unlimited-closes-nothing", "before": "return None;", "after": "return Some(0);"}
+  ],
+  "retired_tests": []
+}

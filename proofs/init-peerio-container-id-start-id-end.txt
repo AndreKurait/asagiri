@@ -1,0 +1,24 @@
+            proof {
+                assert(!is_hex(path@[end as int]));
+                if names_container(path@, prefix@) && end > start + 64 {
+                    assert(is_hex(path@[start + 64]));
+                }
+            }
+            return None;
+        }
+        proof {
+            assert(is_hex(path@[end as int]));
+            assert(path@[end as int] != b'/');
+        }
+        end += 1;
+    }
+    proof {
+        if names_container(path@, prefix@) {
+            if end < start + 64 {
+                assert(is_hex(path@[end as int]));
+            }
+            if end > start + 64 {
+                assert(is_hex(path@[start + 64]));
+            }
+        }
+    }

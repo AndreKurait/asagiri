@@ -9,10 +9,12 @@ use super::sys;
 
 mod attr_next;
 mod bridge_mac;
+mod ipv4_mask;
 mod nfgen;
 
 use attr_next::attr_next;
 use bridge_mac::bridge_mac;
+use ipv4_mask::ipv4_mask;
 use nfgen::nfgen;
 
 const NLMSG_ERROR: u16 = 2;
@@ -1069,12 +1071,6 @@ pub fn install_embedded_dns(addr: [u8; 4], port: u16, tcp_port: Option<u16>) -> 
 
 /// Asagiri's container bridges are asagiri0, asagiri1, … (the daemon names them).
 const BRIDGE_PREFIX: &[u8] = b"asagiri";
-
-/// Netmask bytes for an IPv4 CIDR prefix length (`0..=32`).
-pub fn ipv4_mask(prefix: u8) -> [u8; 4] {
-    let p = prefix.min(32);
-    if p == 0 { [0; 4] } else { (u32::MAX << (32 - p)).to_be_bytes() }
-}
 
 /// Masks `ip` to its `prefix`-bit network address.
 pub fn mask_ipv4(ip: [u8; 4], prefix: u8) -> [u8; 4] {

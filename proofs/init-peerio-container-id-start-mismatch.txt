@@ -1,0 +1,6 @@
+            proof {
+                assert(path@.subrange(0, len as int)[index as int] != prefix@.subrange(0, len as int)[index as int]);
+            }
+            return None;
+        }
+        index += 1;

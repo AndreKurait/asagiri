@@ -12,8 +12,12 @@ use std::os::fd::RawFd;
 use super::sys::child_fail;
 
 mod exit_code;
+mod inherited_ranges;
+mod one_by_one_end;
 
 use exit_code::exit_code;
+use inherited_ranges::inherited_ranges;
+use one_by_one_end::one_by_one_end;
 
 /// Adopt only orphaned descendants of this process. The agent uses this on
 /// Linux hosts, and --init uses it inside a shared PID namespace. The flag
@@ -39,13 +43,11 @@ const NOT_FORWARDED: [libc::c_int; 9] =
 pub(super) fn close_inherited(keep: Option<RawFd>) -> io::Result<()> {
     // The private setup reply must survive until final user/command setup.
     // The child closes it as soon as the supervisor is ready.
-    let keep = keep.filter(|fd| *fd >= 3).map(|fd| fd as u32);
-    if let Some(fd) = keep {
-        if fd > 3 { close_range(3, fd - 1)?; }
-        close_range(fd + 1, u32::MAX)
-    } else {
-        close_range(3, u32::MAX)
+    let (below, above) = inherited_ranges(keep);
+    if let Some((first, last)) = below {
+        close_range(first, last)?;
     }
+    close_range(above.0, above.1)
 }
 
 /// As [`close_inherited`] with several descriptors to keep (a container
@@ -90,11 +92,10 @@ fn close_inherited_one_by_one(first: u32, last: u32) -> io::Result<()> {
 /// (5.9) never fails here. The working directory check after the chdir
 /// stays the guard against a descriptor left open.
 fn close_one_by_one_below(first: u32, last: u32, hard: libc::rlim_t) -> io::Result<()> {
-    if hard == libc::RLIM_INFINITY && last == u32::MAX {
+    let Some(end) = one_by_one_end(last, hard, libc::RLIM_INFINITY) else {
         super::sys::close_from_except(first.min(libc::c_int::MAX as u32) as RawFd, None);
         return Ok(());
-    }
-    let end = hard.min(libc::c_int::MAX as libc::rlim_t).min((last as libc::rlim_t).saturating_add(1));
+    };
     for fd in (first as libc::rlim_t)..end {
         // SAFETY: only the child's inherited descriptor table is affected.
         if unsafe { libc::close(fd as libc::c_int) } != 0 {
