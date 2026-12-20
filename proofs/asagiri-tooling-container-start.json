@@ -1,0 +1,72 @@
+{
+  "summary": "A tool's container argument is accepted exactly when it is at most 128 bytes, has at most one leading slash, and then an ASCII letter or digit followed only by ASCII letters, digits, '_', '.' and '-'; the name then starts right after that slash.",
+  "source": "crates/asagiri/src/tooling/container_start.rs",
+  "signature": "pub(super) fn container_start(value: &[u8]) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < value.len() {",
+      "file": "proofs/asagiri-tooling-container-start-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-off-by-one",
+      "before": "value.len() > 128",
+      "after": "value.len() > 129"
+    },
+    {
+      "name": "accept-leading-dash",
+      "before": "!matches!(value[start], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')",
+      "after": "!matches!(value[start], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-')"
+    },
+    {
+      "name": "accept-slash-inside",
+      "before": "b'_' | b'.' | b'-')",
+      "after": "b'_' | b'.' | b'-' | b'/')"
+    },
+    {
+      "name": "accept-question-mark",
+      "before": "b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_'",
+      "after": "b'0'..=b'?' | b'A'..=b'Z' | b'a'..=b'z' | b'_'"
+    },
+    {
+      "name": "slash-not-stripped",
+      "before": "value[0] == b'/' { 1 } else { 0 }",
+      "after": "value[0] == b'/' { 0 } else { 0 }"
+    },
+    {
+      "name": "accept-empty-name",
+      "before": "start >= value.len() || ",
+      "after": ""
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "            return None;\n        }\n        index += 1;",
+      "after": "            return Some(start);\n        }\n        index += 1;"
+    },
+    {
+      "name": "review-long-accepted",
+      "before": "        return None;\n    }\n    let start",
+      "after": "        return Some(0);\n    }\n    let start"
+    },
+    {
+      "name": "review-start-dropped",
+      "before": "    Some(start)\n}",
+      "after": "    Some(0)\n}"
+    }
+  ],
+  "retired_tests": []
+}

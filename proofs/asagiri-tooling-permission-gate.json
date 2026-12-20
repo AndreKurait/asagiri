@@ -1,0 +1,48 @@
+{
+  "summary": "An integration's tool call is refused as disabled whenever the integration is disabled, otherwise refused exactly when it changes a container while container changes are not allowed, and allowed in every other case.",
+  "source": "crates/asagiri/src/tooling/permission_gate.rs",
+  "signature": "pub(super) fn permission_gate(enabled: bool, allow_container_changes: bool, is_change: bool) -> Result<(), Denied> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "disabled-reads-run",
+      "before": "    if !enabled {",
+      "after": "    if !enabled && is_change {"
+    },
+    {
+      "name": "changes-checked-first",
+      "before": "    if !enabled {\n        return Err(Denied::Disabled);\n    }\n    if is_change && !allow_container_changes {\n        return Err(Denied::ChangesDisabled);\n    }",
+      "after": "    if is_change && !allow_container_changes {\n        return Err(Denied::ChangesDisabled);\n    }\n    if !enabled {\n        return Err(Denied::Disabled);\n    }"
+    },
+    {
+      "name": "changes-always-allowed",
+      "before": "    if is_change && !allow_container_changes {",
+      "after": "    if is_change && allow_container_changes {"
+    },
+    {
+      "name": "no-changes-check",
+      "before": "    if is_change && !allow_container_changes {",
+      "after": "    if false {"
+    },
+    {
+      "name": "reads-need-changes",
+      "before": "    if is_change && !allow_container_changes {",
+      "after": "    if !allow_container_changes {"
+    },
+    {
+      "name": "review-wrong-reason",
+      "before": "return Err(Denied::ChangesDisabled);",
+      "after": "return Err(Denied::Disabled);"
+    },
+    {
+      "name": "review-xor-gate",
+      "before": "    if is_change && !allow_container_changes {",
+      "after": "    if is_change != allow_container_changes {"
+    }
+  ],
+  "retired_tests": []
+}

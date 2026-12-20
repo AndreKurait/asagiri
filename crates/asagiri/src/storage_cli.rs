@@ -11,23 +11,12 @@ const USAGE: &str = "\
 usage: asagiri storage [status]   show storage location, disk usage, and reclaimable space
        asagiri storage reclaim    reclaim unused VM disk space back to the host";
 
-#[derive(Debug, PartialEq, Eq)]
-enum Cmd {
-    Help,
-    Status,
-    Reclaim,
-}
+mod parse_cmd;
+
+use parse_cmd::{Cmd, parse_cmd};
 
 fn parse(args: &[String]) -> Result<Cmd, String> {
-    match args.first().map(String::as_str) {
-        None => Ok(Cmd::Status),
-        Some("status") if args.len() == 1 => Ok(Cmd::Status),
-        Some("reclaim") if args.len() == 1 => Ok(Cmd::Reclaim),
-        Some("-h" | "--help" | "help") if args.len() == 1 => Ok(Cmd::Help),
-        Some("reclaim") if args.len() == 2 && matches!(args[1].as_str(), "-h" | "--help") => Ok(Cmd::Help),
-        Some("status") if args.len() == 2 && matches!(args[1].as_str(), "-h" | "--help") => Ok(Cmd::Help),
-        _ => Err(USAGE.into()),
-    }
+    parse_cmd(args).ok_or_else(|| USAGE.into())
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -187,15 +176,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_status_reclaim_and_help() {
-        assert_eq!(parse(&[]), Ok(Cmd::Status));
-        assert_eq!(parse(&args("status")), Ok(Cmd::Status));
+    fn parse_returns_the_command_or_the_usage() {
+        // which word list means which command is proved for every list
+        // (proofs/asagiri-storage-cli-parse-cmd.rs); this checks the wrapper
         assert_eq!(parse(&args("reclaim")), Ok(Cmd::Reclaim));
-        assert_eq!(parse(&args("--help")), Ok(Cmd::Help));
-        assert_eq!(parse(&args("-h")), Ok(Cmd::Help));
-        assert_eq!(parse(&args("help")), Ok(Cmd::Help));
-        assert_eq!(parse(&args("reclaim --help")), Ok(Cmd::Help));
-        assert_eq!(parse(&args("status -h")), Ok(Cmd::Help));
         for bad in ["bogus", "status extra", "reclaim --now"] {
             assert!(parse(&args(bad)).unwrap_err().starts_with("usage:"), "{bad}");
         }

@@ -1,0 +1,6 @@
+                    proof {
+                        assert(frames(rest@, cut) == Ok::<Seq<u8>, LogFrameError>(Seq::<u8>::empty()));
+                    }
+                    break;
+                }
+                return Err(LogFrameError::Incomplete);

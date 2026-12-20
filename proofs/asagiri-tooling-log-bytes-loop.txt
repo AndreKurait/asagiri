@@ -1,0 +1,13 @@
+        while !rest.is_empty()
+            invariant_except_break
+                frames(body@, cut) == prepend(output@, frames(rest@, cut)),
+            invariant
+                !tty,
+                truncated == cut,
+            ensures
+                !tty,
+                truncated == cut,
+                frames(body@, cut) == prepend(output@, Ok(Seq::<u8>::empty())),
+            decreases rest@.len(),
+        {
+            let ghost whole = rest@;

@@ -1,0 +1,43 @@
+{
+  "summary": "The RSA signature hash for a sign request's flags is SHA-256 whenever bit 1 is set, else SHA-512 whenever bit 2 is set, else none (never SHA-1), for every u32.",
+  "source": "crates/asagiri/src/sshfwd/rsa_hash.rs",
+  "signature": "pub(super) fn rsa_hash(flags: u32) -> Option<RsaHash> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "sha-512-first",
+      "before": "    if flags & RSA_SHA2_256 != 0 {\n        Some(RsaHash::Sha256)\n    } else if flags & RSA_SHA2_512 != 0 {\n        Some(RsaHash::Sha512)",
+      "after": "    if flags & RSA_SHA2_512 != 0 {\n        Some(RsaHash::Sha512)\n    } else if flags & RSA_SHA2_256 != 0 {\n        Some(RsaHash::Sha256)"
+    },
+    {
+      "name": "sha-1-fallback",
+      "before": "    } else {\n        None\n    }",
+      "after": "    } else {\n        Some(RsaHash::Sha256)\n    }"
+    },
+    {
+      "name": "wrong-512-bit",
+      "before": "RSA_SHA2_512: u32 = 4;",
+      "after": "RSA_SHA2_512: u32 = 8;"
+    },
+    {
+      "name": "inverted-256-test",
+      "before": "flags & RSA_SHA2_256 != 0",
+      "after": "flags & RSA_SHA2_256 == 0"
+    },
+    {
+      "name": "review-sha1-bit-counts",
+      "before": "flags & RSA_SHA2_256 != 0",
+      "after": "flags & (RSA_SHA2_256 | 1) != 0"
+    },
+    {
+      "name": "review-compare-not-mask",
+      "before": "flags & RSA_SHA2_512 != 0",
+      "after": "flags >= RSA_SHA2_512"
+    }
+  ],
+  "retired_tests": []
+}

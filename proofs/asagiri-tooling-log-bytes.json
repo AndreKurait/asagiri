@@ -1,0 +1,101 @@
+{
+  "summary": "A container log response becomes its body for a TTY container, otherwise the concatenated payloads of its stream frames (refusing a bad header, and an early end unless the engine cut the response), kept to at most LOG_LIMIT bytes with a flag that is set exactly when the engine cut it or the limit did.",
+  "source": "crates/asagiri/src/tooling/log_bytes.rs",
+  "signature": "pub(super) fn log_bytes(body: &[u8], tty: bool, cut: bool) -> Result<(Vec<u8>, bool), LogFrameError> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "        while !rest.is_empty() {",
+      "file": "proofs/asagiri-tooling-log-bytes-loop.txt"
+    },
+    {
+      "anchor": "                    break;\n                }\n                return Err(LogFrameError::Incomplete);",
+      "file": "proofs/asagiri-tooling-log-bytes-short.txt"
+    },
+    {
+      "anchor": "            output.extend_from_slice(&rest[..size]);\n            rest = &rest[size..];",
+      "file": "proofs/asagiri-tooling-log-bytes-step.txt"
+    },
+    {
+      "anchor": "                output.extend_from_slice(rest);\n                break;",
+      "file": "proofs/asagiri-tooling-log-bytes-partial.txt"
+    },
+    {
+      "anchor": "    }\n    if output.len()",
+      "file": "proofs/asagiri-tooling-log-bytes-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-stream-3",
+      "before": "!matches!(rest[0], 1 | 2)",
+      "after": "!matches!(rest[0], 1 | 2 | 3)"
+    },
+    {
+      "name": "ignore-padding",
+      "before": " || rest[2] != 0 || rest[3] != 0",
+      "after": " || rest[2] != 0"
+    },
+    {
+      "name": "short-header-ok-uncut",
+      "before": "                if cut {\n                    break;\n                }",
+      "after": "                if true {\n                    break;\n                }"
+    },
+    {
+      "name": "partial-payload-ok-uncut",
+      "before": "                if !cut {\n                    return Err(LogFrameError::Incomplete);",
+      "after": "                if false {\n                    return Err(LogFrameError::Incomplete);"
+    },
+    {
+      "name": "little-endian-size",
+      "before": "(rest[4] as usize) * 0x100_0000 + (rest[5] as usize) * 0x1_0000 + (rest[6] as usize) * 0x100 + rest[7] as usize",
+      "after": "(rest[7] as usize) * 0x100_0000 + (rest[6] as usize) * 0x1_0000 + (rest[5] as usize) * 0x100 + rest[4] as usize"
+    },
+    {
+      "name": "limit-off-by-one",
+      "before": "if output.len() > LOG_LIMIT {",
+      "after": "if output.len() > LOG_LIMIT + 1 {"
+    },
+    {
+      "name": "limit-not-flagged",
+      "before": "        truncated = true;",
+      "after": "        truncated = cut;"
+    },
+    {
+      "name": "cut-not-flagged",
+      "before": "    let mut truncated = cut;",
+      "after": "    let mut truncated = false;"
+    },
+    {
+      "name": "header-kept",
+      "before": "            rest = &rest[8..];",
+      "after": "            rest = &rest[4..];"
+    },
+    {
+      "name": "tty-is-framed",
+      "before": "    if tty {",
+      "after": "    if false {"
+    },
+    {
+      "name": "review-truncate-short",
+      "before": "output.truncate(LOG_LIMIT);",
+      "after": "output.truncate(LOG_LIMIT - 1);"
+    },
+    {
+      "name": "review-exact-payload-incomplete",
+      "before": "if size > rest.len() {",
+      "after": "if size >= rest.len() {"
+    }
+  ],
+  "retired_tests": []
+}

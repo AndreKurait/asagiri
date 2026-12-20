@@ -1,0 +1,9 @@
+    }
+    proof {
+        if !tty {
+            lemma_append_empty(output@);
+        } else {
+            assert(output@ =~= body@);
+        }
+    }
+    if output.len()
