@@ -1,0 +1,22 @@
+{
+  "summary": "A balloon sample is under pressure exactly when PSI stall is at least 100 (1%), the refault counter grew by 256 or more, or the OOM-kill counter grew since the previous sample; the first sample and counter resets never count.",
+  "source": "crates/asagiri/src/daemon/balloon/under_pressure.rs",
+  "signature": "pub(super) fn under_pressure(previous_refaults: Option<u64>, refaults: u64, previous_oom_kills: Option<u64>, oom_kills: u64, stall: u64) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "stall-strict", "before": "stall >= 100", "after": "stall > 100"},
+    {"name": "refault-threshold-strict", "before": "refaults.saturating_sub(previous) >= REFAULT_THRESHOLD", "after": "refaults.saturating_sub(previous) > REFAULT_THRESHOLD"},
+    {"name": "reset-is-pressure", "before": "refaults.saturating_sub(previous)", "after": "refaults.wrapping_sub(previous)"},
+    {"name": "first-sample-is-pressure", "before": "        None => false,\n    };\n    let killed", "after": "        None => refaults >= REFAULT_THRESHOLD,\n    };\n    let killed"},
+    {"name": "same-kills-count", "before": "oom_kills > previous", "after": "oom_kills >= previous"},
+    {"name": "threshold-lowered", "before": "REFAULT_THRESHOLD: u64 = 256", "after": "REFAULT_THRESHOLD: u64 = 255"},
+    {"name": "review-refaults-and-kills", "before": "refaulting || killed || stall >= 100", "after": "refaulting && killed || stall >= 100"},
+    {"name": "review-kills-going-down", "before": "Some(previous) => oom_kills > previous,", "after": "Some(previous) => previous > oom_kills,"}
+  ],
+  "retired_tests": []
+}

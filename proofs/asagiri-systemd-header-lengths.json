@@ -1,0 +1,29 @@
+{
+  "summary": "A D-Bus message's fixed header is refused for a byte order other than l or B, a version other than 1, or header fields over 64 KiB or a body over 4 MiB (read as exact 32-bit numbers in its byte order); otherwise it gives the byte order, the field length, the body start at the fields padded to 8 bytes and the exact rest length, at most 64 KiB + 4 MiB.",
+  "source": "crates/asagiri/src/daemon/cgroups/systemd/header_lengths.rs",
+  "signature": "pub(super) fn header_lengths(fixed: &[u8; 16]) -> Result<(bool, usize, usize, usize), HeaderFault> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "    let body_len = body_word as usize;\n", "file": "proofs/asagiri-systemd-header-lengths-words.txt"}
+  ],
+  "mutants": [
+    {"name": "fields-limit-inclusive", "before": "fields_len > MAX_FIELDS_LEN", "after": "fields_len >= MAX_FIELDS_LEN"},
+    {"name": "body-unlimited", "before": " || body_len > MAX_BODY_LEN", "after": ""},
+    {"name": "version-ignored", "before": "if fixed[3] != 1 {", "after": "if fixed[3] > 1 {"},
+    {"name": "no-padding", "before": "let body_start = fields_len + (8 - (fields_len % 8)) % 8;", "after": "let body_start = fields_len;"},
+    {"name": "pad-full-block", "before": "fields_len + (8 - (fields_len % 8)) % 8;", "after": "fields_len + (8 - (fields_len % 8));"},
+    {"name": "byte-order-swapped", "before": "        b'l' => true,\n        b'B' => false,", "after": "        b'l' => false,\n        b'B' => true,"},
+    {"name": "big-endian-low-byte", "before": "((fixed[12] as u32) << 24) | ((fixed[13] as u32) << 16)", "after": "((fixed[12] as u32) << 16) | ((fixed[13] as u32) << 24)"},
+    {"name": "body-from-serial", "before": "(fixed[4] as u32) | ((fixed[5] as u32) << 8)", "after": "(fixed[8] as u32) | ((fixed[5] as u32) << 8)"},
+    {"name": "body-limit-raised", "before": "MAX_BODY_LEN: usize = 4 * 1024 * 1024", "after": "MAX_BODY_LEN: usize = 8 * 1024 * 1024"},
+    {"name": "review-version-payload", "before": "return Err(HeaderFault::Version(fixed[3]));", "after": "return Err(HeaderFault::Version(fixed[2]));"},
+    {"name": "review-total-unpadded", "before": "Ok((le, fields_len, body_start, body_start + body_len))", "after": "Ok((le, fields_len, body_start, fields_len + body_len))"},
+    {"name": "review-too-large-swapped", "before": "return Err(HeaderFault::TooLarge(fields_len, body_len));", "after": "return Err(HeaderFault::TooLarge(body_len, fields_len));"}
+  ],
+  "retired_tests": []
+}

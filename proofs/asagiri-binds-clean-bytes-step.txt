@@ -1,0 +1,4 @@
+        let byte = path[index];
+        proof {
+            assert(path@.subrange(0, index as int + 1).drop_last() =~= path@.subrange(0, index as int));
+        }
