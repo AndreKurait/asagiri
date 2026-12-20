@@ -1,0 +1,11 @@
+    while i < n
+        invariant
+            raw@.len() > 0,
+            len == sa_len(raw@),
+            4 < len <= raw@.len(),
+            n == if len - 4 < 4 { len - 4 } else { 4 },
+            0 <= i <= n,
+            forall|j: int| 0 <= j < i ==> out@[j] == raw@[4 + j],
+            forall|j: int| i <= j < 4 ==> out@[j] == 0,
+        decreases n - i,
+    {
