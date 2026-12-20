@@ -79,6 +79,16 @@
       "name": "component-start-not-reset",
       "before": " = at + 1;",
       "after": " = at;"
+    },
+    {
+      "name": "walk-starts-after-root",
+      "before": "    let mut at = 0;",
+      "after": "    let mut at = 25;"
+    },
+    {
+      "name": "space-refused",
+      "before": "b'\\r' | 0)",
+      "after": "b'\\r' | 0 | b' ')"
     }
   ],
   "retired_tests": []
