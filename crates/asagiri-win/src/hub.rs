@@ -24,6 +24,13 @@ mod tagorder;
 // The rows as the page gets them, typed: the Mac and Linux window's own file.
 #[path = "../../asagiri/src/ui/hubrows.rs"]
 mod hubrows;
+// The checks on a name the page sends, each proved for every input.
+mod hub_repo_ok;
+use hub_repo_ok::hub_repo_ok;
+mod on_registry_bytes;
+use on_registry_bytes::on_registry_bytes;
+mod registry_name_ok;
+use registry_name_ok::registry_name_ok;
 
 /// How long an answer is used without asking Docker Hub again.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -135,7 +142,7 @@ fn search(term: &str) -> Result<Value, String> {
 fn tags(repo: &str) -> Result<Vec<String>, String> {
     // A repository name as the page sends it: no way to smuggle a different
     // URL, or a curl option, in.
-    if repo.is_empty() || repo.starts_with('-') || repo.contains("..") || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b)) {
+    if !hub_repo_ok(repo.as_bytes()) {
         return Err("not a Docker Hub repository name".to_owned());
     }
     let repo = if repo.contains('/') { repo.to_owned() } else { format!("library/{repo}") };
@@ -166,19 +173,17 @@ fn order_tags(mut tags: Vec<String>) -> Vec<String> {
 /// A name with a registry host first (`ghcr.io/o/r`, `public.ecr.aws/o/r`),
 /// as the Mac's hub.rs tells them from Hub names.
 fn on_registry(name: &str) -> bool {
-    name.split_once('/').is_some_and(|(first, _)| first.contains('.') || first.contains(':') || first == "localhost")
+    on_registry_bytes(name.as_bytes())
 }
 
 /// A registry's tags, newest version first, as the distribution API lists
 /// them: asked anonymously; a Bearer challenge is answered with the token
 /// its realm gives; the list is read a page at a time (up to 20).
 fn registry_tags(name: &str) -> Result<Vec<String>, String> {
-    let (host, repo) = name.split_once('/').ok_or("not a registry image name")?;
-    let host_ok = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b));
-    let repo_ok = !repo.is_empty() && !repo.contains("..") && !repo.starts_with(['-', '/']) && repo.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/".contains(&b));
-    if !host_ok || !repo_ok {
+    if !registry_name_ok(name.as_bytes()) {
         return Err("not a registry image name".to_owned());
     }
+    let (host, repo) = name.split_once('/').ok_or("not a registry image name")?;
     let base = format!("https://{host}");
     let mut url = format!("{base}/v2/{repo}/tags/list?n=1000");
     let mut token: Option<String> = None;
@@ -297,15 +302,6 @@ pub fn ask(kind: Kind, key: String, emit: fn(String)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_name_with_a_host_is_asked_of_that_registry() {
-        assert!(on_registry("ghcr.io/home-assistant/home-assistant"));
-        assert!(on_registry("public.ecr.aws/nginx/nginx"));
-        assert!(on_registry("localhost:5000/app"));
-        assert!(!on_registry("library/postgres"));
-        assert!(!on_registry("postgres"));
-    }
 
     #[test]
     fn curls_answer_is_split_after_any_continue() {

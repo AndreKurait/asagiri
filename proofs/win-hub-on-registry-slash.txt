@@ -1,0 +1,28 @@
+            proof {
+                assert(first_slash(name@, index as int));
+                assert forall|k: int| #[trigger] first_slash(name@, k) implies k == index by {
+                    if k < index {
+                        assert(name@[k] != b'/');
+                    } else if k > index {
+                        assert(name@[index as int] != b'/');
+                    }
+                }
+                if index == 9 {
+                    if name@[0] == b'l' && name@[1] == b'o' && name@[2] == b'c' && name@[3] == b'a' && name@[4] == b'l' && name@[5] == b'h' && name@[6] == b'o' && name@[7] == b's' && name@[8] == b't' {
+                        assert(name@.subrange(0, 9) =~= localhost());
+                    } else if name@.subrange(0, 9) =~= localhost() {
+                        assert(name@[0] == name@.subrange(0, 9)[0]);
+                        assert(name@[1] == name@.subrange(0, 9)[1]);
+                        assert(name@[2] == name@.subrange(0, 9)[2]);
+                        assert(name@[3] == name@.subrange(0, 9)[3]);
+                        assert(name@[4] == name@.subrange(0, 9)[4]);
+                        assert(name@[5] == name@.subrange(0, 9)[5]);
+                        assert(name@[6] == name@.subrange(0, 9)[6]);
+                        assert(name@[7] == name@.subrange(0, 9)[7]);
+                        assert(name@[8] == name@.subrange(0, 9)[8]);
+                    }
+                } else {
+                    assert(name@.subrange(0, index as int).len() != localhost().len());
+                }
+            }
+            return marked

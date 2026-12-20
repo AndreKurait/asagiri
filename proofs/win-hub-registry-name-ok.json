@@ -1,0 +1,85 @@
+{
+  "summary": "A registry image name is accepted exactly when it is a nonempty host of ASCII letters, digits and . - :, a '/', and a nonempty repository of lowercase letters, digits and . _ - / that starts with neither '-' nor '/' and holds no '..'.",
+  "source": "crates/asagiri-win/src/hub/registry_name_ok.rs",
+  "signature": "pub(super) fn registry_name_ok(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while slash < name.len() && name[slash] != b'/' {",
+      "file": "proofs/win-hub-registry-name-ok-host.txt"
+    },
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/win-hub-registry-name-ok-repo.txt"
+    },
+    {
+      "anchor": "            return false;\n        }\n        index += 1;",
+      "file": "proofs/win-hub-registry-name-ok-pair.txt"
+    },
+    {
+      "anchor": "    true",
+      "file": "proofs/win-hub-registry-name-ok-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty-host",
+      "before": "slash == 0 || ",
+      "after": ""
+    },
+    {
+      "name": "accept-empty-repository",
+      "before": "slash + 1 == name.len() || ",
+      "after": ""
+    },
+    {
+      "name": "accept-leading-dash",
+      "before": "matches!(name[slash + 1], b'-' | b'/')",
+      "after": "matches!(name[slash + 1], b'/')"
+    },
+    {
+      "name": "accept-at-in-host",
+      "before": "b'.' | b'-' | b':') {",
+      "after": "b'.' | b'-' | b':' | b'@') {"
+    },
+    {
+      "name": "accept-uppercase-repository",
+      "before": "b'0'..=b'9' | b'a'..=b'z' | b'.' | b'_'",
+      "after": "b'0'..=b'9' | b'A'..=b'z' | b'.' | b'_'"
+    },
+    {
+      "name": "accept-dot-pair",
+      "before": "&& name[index + 1] == b'.'",
+      "after": "&& name[index + 1] == b'_'"
+    },
+    {
+      "name": "skip-first-repository-byte",
+      "before": "let mut index = slash + 1;",
+      "after": "let mut index = slash + 2;"
+    },
+    {
+      "name": "bad-host-byte-accepts",
+      "before": "            return false;\n        }\n        slash += 1;",
+      "after": "            return true;\n        }\n        slash += 1;"
+    },
+    {
+      "name": "refuse-leading-dot-repository",
+      "before": "matches!(name[slash + 1], b'-' | b'/')",
+      "after": "matches!(name[slash + 1], b'-' | b'/' | b'.')"
+    },
+    {
+      "name": "refuse-uppercase-host",
+      "before": "b'A'..=b'Z' | ",
+      "after": ""
+    }
+  ],
+  "retired_tests": []
+}

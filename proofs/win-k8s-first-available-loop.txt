@@ -1,0 +1,8 @@
+    loop
+        invariant
+            forall|p: u16| #[trigger] available.requires((p,)),
+            last as int == window_end(want, tries),
+            want <= port <= last,
+            forall|q: u16| want <= q < port ==> #[trigger] available.ensures((q,), false),
+        decreases last - port,
+    {

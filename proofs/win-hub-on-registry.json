@@ -1,0 +1,72 @@
+{
+  "summary": "An image name is asked of its own registry exactly when it has a '/' and the text before the first '/' holds a '.' or a ':' or is localhost.",
+  "source": "crates/asagiri-win/src/hub/on_registry_bytes.rs",
+  "signature": "pub(super) fn on_registry_bytes(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/win-hub-on-registry-loop.txt"
+    },
+    {
+      "anchor": "            return marked",
+      "file": "proofs/win-hub-on-registry-slash.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "colon-not-a-mark",
+      "before": "b == b'.' || b == b':'",
+      "after": "b == b'.' || b == b';'"
+    },
+    {
+      "name": "no-slash-is-registry",
+      "before": "    false\n}",
+      "after": "    marked\n}"
+    },
+    {
+      "name": "localhost-prefix-only",
+      "before": "index == 9\n",
+      "after": "index >= 9\n"
+    },
+    {
+      "name": "last-slash-decides",
+      "before": "        if b == b'/' {",
+      "after": "        if b == b'/' && index + 1 == name.len() {"
+    },
+    {
+      "name": "localhost-letter",
+      "before": "name[8] == b't'",
+      "after": "name[8] == b'x'"
+    },
+    {
+      "name": "mark-forgotten",
+      "before": "            marked = true;",
+      "after": "            marked = false;"
+    },
+    {
+      "name": "empty-host-is-registry",
+      "before": "index == 9\n",
+      "after": "index == 0 || index == 9\n"
+    },
+    {
+      "name": "localhost-any-case",
+      "before": "name[0] == b'l'",
+      "after": "(name[0] | 0x20) == b'l'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::hub::tests::a_name_with_a_host_is_asked_of_that_registry",
+      "covered_by": "ensures result == exists k first_slash(name, k) && host_like(name, k) for on_registry_bytes, which hub::on_registry calls on name.as_bytes(): ghcr.io/.. and public.ecr.aws/.. hold '.' before the first '/', localhost:5000/app holds ':', library/postgres has neither and is not localhost, postgres has no '/'"
+    }
+  ]
+}

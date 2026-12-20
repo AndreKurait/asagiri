@@ -32,6 +32,9 @@ use items::{summarize, valid};
 // kubectl's own file, as the Mac's `asagiri k8s` writes it.
 #[path = "../../asagiri/src/kubeconfig.rs"]
 mod kubeconfig;
+// The port window a start searches, proved for every input.
+mod first_available;
+use first_available::first_available;
 
 const IMAGE: (&str, &str) = ("rancher/k3s", "v1.37.1-k3s1");
 const DEFAULT_IMAGE: &str = "rancher/k3s:v1.37.1-k3s1";
@@ -303,9 +306,9 @@ fn pick_port(want: u16, lan: bool) -> io::Result<u16> {
     first_free_port(want, |port| port_free(port, lan))
 }
 
-fn first_free_port(want: u16, mut available: impl FnMut(u16) -> bool) -> io::Result<u16> {
-    let last = want.saturating_add(PORT_TRIES);
-    (want..=last).find(|&p| available(p)).ok_or_else(|| {
+fn first_free_port(want: u16, available: impl Fn(u16) -> bool) -> io::Result<u16> {
+    first_available(want, PORT_TRIES, available).ok_or_else(|| {
+        let last = want.saturating_add(PORT_TRIES);
         io::Error::other(format!(
             "ports {want}–{last} are all in use on this PC, so the cluster's API server has none to take. Choose another in Settings → Kubernetes, or stop what holds them, such as another Kubernetes"
         ))
