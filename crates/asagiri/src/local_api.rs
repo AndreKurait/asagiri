@@ -13,6 +13,11 @@ use std::os::unix::net::UnixStream;
 #[allow(dead_code)]
 mod pipe;
 
+// What a request may name before it is written on the connection.
+mod request_ok;
+
+use request_ok::request_ok;
+
 const HEADER_LIMIT: usize = 16 * 1024;
 pub const JSON_LIMIT: usize = 4 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(200);
@@ -92,9 +97,7 @@ impl Client {
     pub fn at(path: std::path::PathBuf) -> Self { Self { path } }
 
     pub fn request(&self, method: &str, path: &str, control: Arc<Control>, limit: usize, truncate: bool) -> io::Result<Response> {
-        if !matches!(method, "GET" | "POST") || !path.starts_with('/')
-            || path.bytes().any(|b| b <= 0x20 || b >= 0x7f)
-        {
+        if !request_ok(method, path) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid local API request"));
         }
         control.check()?;

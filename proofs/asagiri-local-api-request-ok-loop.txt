@@ -1,0 +1,10 @@
+    while index < bytes.len()
+        invariant
+            0 <= index <= bytes@.len(),
+            bytes@ == vstd::utf8::encode_utf8(path@),
+            method@ == "GET"@ || method@ == "POST"@,
+            1 <= bytes@.len(),
+            bytes@[0] == b'/',
+            forall|i: int| 0 <= i < index ==> visible(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {
