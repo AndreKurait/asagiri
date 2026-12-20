@@ -915,14 +915,16 @@ fn epoch(v: Option<&str>) -> Option<f64> {
 
 /// Strips any tag or digest from an image reference and drops canonical Docker Hub
 /// prefixes (`docker.io/`, `library/`) so `alpine` matches `alpine:latest` and
-/// `docker.io/library/alpine:latest`, matching Docker's `reference.FamiliarName`.
+/// `docker.io/library/alpine:latest`, matching Docker's `reference.FamiliarName`:
+/// `library/` goes only from an official image's one-part name, as in
+/// `Reference::short`, so `docker.io/library/a/b` stays `library/a/b`.
 fn familiar_image_name(image: &str) -> Option<String> {
     if image.is_empty() || image.starts_with("sha256:") {
         return None;
     }
     if let Ok(r) = asagiri_image::Reference::parse(image) {
         return Some(if r.registry == "docker.io" {
-            r.repository.strip_prefix("library/").unwrap_or(&r.repository).to_owned()
+            r.repository.strip_prefix("library/").filter(|rest| !rest.contains('/')).unwrap_or(&r.repository).to_owned()
         } else {
             format!("{}/{}", r.registry, r.repository)
         });
@@ -1175,6 +1177,20 @@ mod events_tests {
         let only_c3 = Filters::parse(Some(r#"{"container":["c3"]}"#)).unwrap();
         assert!(replayed(&recent, &only_c3, None, Some(2.5)).is_empty());
         assert_eq!(ids(replayed(&recent, &only_c3, None, Some(3.0))), ["c3"]);
+    }
+
+    /// As Docker's `FamiliarName`: `library/` is dropped only from a one-part
+    /// Docker Hub name, so a nested `library/a/b` keeps it (and `a/b` is a
+    /// different repository).
+    #[test]
+    fn familiar_image_name_keeps_library_for_nested_hub_repositories() {
+        use super::familiar_image_name;
+
+        assert_eq!(familiar_image_name("docker.io/library/a/b:1").as_deref(), Some("library/a/b"));
+        assert_eq!(familiar_image_name("library/a/b").as_deref(), Some("library/a/b"));
+        assert_eq!(familiar_image_name("alpine").as_deref(), Some("alpine"));
+        assert_eq!(familiar_image_name("docker.io/library/alpine:3.21").as_deref(), Some("alpine"));
+        assert_eq!(familiar_image_name("myorg/demo:2").as_deref(), Some("myorg/demo"));
     }
 
     #[test]
