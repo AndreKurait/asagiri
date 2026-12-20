@@ -1,0 +1,11 @@
+        while j < fallback.len()
+            invariant
+                only_loopback(resolv@),
+                0 <= j <= fallback@.len(),
+                out@ == merged(resolv@, fallback@, j as int),
+                out@.len() >= resolv@.len(),
+                out@.subrange(0, resolv@.len() as int) == resolv@,
+                forall|x: [u8; 4]| #[trigger] out@.contains(x) <==> (resolv@.contains(x) || fallback@.subrange(0, j as int).contains(x)),
+                no_dup(resolv@) ==> no_dup(out@),
+            decreases fallback@.len() - j,
+        {

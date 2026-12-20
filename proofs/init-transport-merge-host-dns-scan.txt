@@ -1,0 +1,8 @@
+    while i < out.len()
+        invariant
+            out@ == resolv@,
+            0 <= i <= out@.len(),
+            all_loopback ==> forall|k: int| 0 <= k < i ==> (#[trigger] out@[k])[0] == 127u8,
+            !all_loopback ==> !only_loopback(resolv@),
+        decreases out@.len() - i,
+    {

@@ -1,0 +1,23 @@
+{
+  "summary": "close_fds_from's close_range(2) ranges are at most two ascending nonempty ranges that together hold exactly the descriptors from max(min_fd, 0) to u32::MAX other than keep, for every pair of i32 values.",
+  "source": "crates/asagiri-init/src/linux/sys/close_fds_ranges.rs",
+  "signature": "pub(super) fn close_fds_ranges(min_fd: i32, keep: i32) -> (Option<(u32, u32)>, (u32, u32)) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "old-compare-with-raw-min", "before": "if keep >= first {", "after": "if keep >= min_fd {"},
+    {"name": "empty-range-below-start", "before": "if keep > first {", "after": "if keep >= first {"},
+    {"name": "keep-closed-below", "before": "(keep - 1) as u32", "after": "keep as u32"},
+    {"name": "keep-closed-above", "before": "(keep as u32 + 1, u32::MAX)", "after": "(keep as u32, u32::MAX)"},
+    {"name": "old-wrapping-above", "before": "(keep as u32 + 1, u32::MAX)", "after": "(keep.wrapping_add(1) as u32, u32::MAX)"},
+    {"name": "negative-start-skips-zero", "before": "if min_fd < 0 { 0 }", "after": "if min_fd < 0 { 1 }"},
+    {"name": "top-stops-short", "before": "(first as u32, u32::MAX)", "after": "(first as u32, u32::MAX - 1)"},
+    {"name": "below-starts-at-zero", "before": "Some((first as u32,", "after": "Some((0u32,"},
+    {"name": "largest-keep-closed", "before": "if keep >= first {", "after": "if keep >= first && keep < i32::MAX {"}
+  ],
+  "retired_tests": []
+}
