@@ -178,6 +178,9 @@ fn is_asagiri_multicall(path: &Path) -> bool {
         .is_some_and(|n| n == "asagiri" || n == "asagiri.exe" || n == crate::flavor::CONTEXT.1)
 }
 
+mod trusted_binary_metadata;
+use trusted_binary_metadata::trusted_binary_metadata;
+
 /// Verifies ownership and permissions before executing a standalone user/brew
 /// `asagiri-forge` binary (important when the daemon runs as root on Linux).
 fn trusted_standalone_binary(path: &Path, allow_root: bool) -> bool {
@@ -186,19 +189,18 @@ fn trusted_standalone_binary(path: &Path, allow_root: bool) -> bool {
     let Ok(lmeta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if lmeta.file_type().is_symlink()
-        && lmeta.uid() != euid
-        && !(allow_root && lmeta.uid() == 0)
-    {
-        return false;
-    }
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    meta.is_file()
-        && (meta.mode() & 0o111) != 0
-        && (meta.mode() & 0o022) == 0
-        && (meta.uid() == euid || (allow_root && meta.uid() == 0))
+    trusted_binary_metadata(
+        lmeta.file_type().is_symlink(),
+        lmeta.uid(),
+        meta.is_file(),
+        meta.mode(),
+        meta.uid(),
+        euid,
+        allow_root,
+    )
 }
 
 fn bundled_candidates() -> Vec<PathBuf> {
