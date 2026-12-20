@@ -1,0 +1,12 @@
+    loop
+        invariant
+            12 <= i <= q@.len() + 64,
+            q@.len() >= 12,
+            q@.len() <= isize::MAX,
+            q[4] as int * 256 + q[5] as int != 0,
+            labels_end(q@, i as int) == labels_end(q@, 12),
+        ensures
+            i < q@.len(),
+            labels_end(q@, 12) == Some(i as int),
+        decreases q@.len() + 64 - i,
+    {

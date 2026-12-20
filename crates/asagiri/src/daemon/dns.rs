@@ -8,6 +8,9 @@
 //! (`serve_relay`): the guest agent sends them here over vsock, and they're
 //! asked of the Mac's own resolvers.
 
+mod question_end;
+
+use question_end::question_end;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::os::fd::AsRawFd;
@@ -372,25 +375,6 @@ fn nxdomain(query: &[u8]) -> Vec<u8> {
         r[4..6].fill(0);
     }
     r
-}
-
-/// Offset just past the first question, if there is one.
-fn question_end(q: &[u8]) -> Option<usize> {
-    if q.len() < 12 || u16::from_be_bytes([q[4], q[5]]) == 0 {
-        return None;
-    }
-    let mut i = 12;
-    loop {
-        let len = *q.get(i)? as usize;
-        if len == 0 {
-            break;
-        }
-        if len > 63 {
-            return None;
-        }
-        i += 1 + len;
-    }
-    (i + 5 <= q.len()).then_some(i + 5)
 }
 
 /// The first question's name, lowercase, without the trailing dot.
