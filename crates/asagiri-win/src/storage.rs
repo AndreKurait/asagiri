@@ -19,11 +19,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod compact_wanted;
 mod effective_vhdx_in_use;
 mod key_within;
 mod local_drive_path;
 mod path_key;
 mod reclaimable_bytes;
+use compact_wanted::compact_wanted;
 use effective_vhdx_in_use::effective_vhdx_in_use;
 use key_within::key_within;
 use local_drive_path::local_drive_path;
@@ -324,21 +326,14 @@ pub(crate) fn build_report(input: ReportInput) -> serde_json::Value {
 }
 
 /// Whether offline VHDX compaction (`Optimize-VHD` / `diskpart`) should run
-/// after guest `fstrim`. Sparse VHDX files must never invoke `compact_vhdx`
-/// (which fails on sparse VHDX files and would needlessly trigger UAC).
+/// after guest `fstrim` (compact_wanted.rs, with [`reclaimable_bytes`]).
 pub(crate) fn should_compact_vhdx(
     vhdx_sparse: bool,
     before: u64,
     mid: u64,
     effective_in_use: Option<u64>,
 ) -> bool {
-    if vhdx_sparse {
-        return false;
-    }
-    match reclaimable_bytes(Some(mid), effective_in_use) {
-        Some(reclaimable) => reclaimable > 0,
-        None => mid >= before,
-    }
+    compact_wanted(vhdx_sparse, before, mid, effective_in_use, reclaimable_bytes)
 }
 
 #[derive(Debug, PartialEq, Eq)]
