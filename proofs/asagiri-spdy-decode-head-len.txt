@@ -1,0 +1,6 @@
+    // Bytes 5..8: the body length, big endian.
+    proof {
+        let (a, b, c) = (h[5] as usize, h[6] as usize, h[7] as usize);
+        assert((a << 16) | (b << 8) | c == a * 0x1_0000 + b * 0x100 + c) by (bit_vector)
+            requires a <= 0xff, b <= 0xff, c <= 0xff;
+    }
