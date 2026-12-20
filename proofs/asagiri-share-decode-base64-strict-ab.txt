@@ -1,0 +1,4 @@
+        proof {
+            lemma_bits(a, b, 0, 0);
+        }
+        if bytes[i + 2] == b'=' {

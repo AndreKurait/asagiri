@@ -1,0 +1,6 @@
+    while i < s.len()
+        invariant
+            0 <= i <= s@.len(),
+            out@ == enc(s@.subrange(0, i as int)),
+        decreases s@.len() - i,
+    {

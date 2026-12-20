@@ -1,0 +1,15 @@
+    proof {
+        assert(from < end);
+        assert(framed(h@, start as int, from as int, end as int));
+        assert(payload_at(h@, from as int, end as int));
+        assert forall|k: int, a2: int, b2: int| framed(h@, k, a2, b2) implies a2 == from && b2 == end by {
+            lemma_framing_unique(h@, start as int, end as int, split as int, k, a2, b2);
+            if a2 < from {
+                assert(ws(h@[a2]));
+            }
+            if a2 > from {
+                assert(ws(h@[from as int]));
+            }
+        }
+    }
+    Some((

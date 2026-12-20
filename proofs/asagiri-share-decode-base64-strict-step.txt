@@ -1,0 +1,5 @@
+        i += 4;
+        proof {
+            let s = bytes@.subrange(i - 4, bytes@.len() as int);
+            assert(s.subrange(4, s.len() as int) =~= bytes@.subrange(i as int, bytes@.len() as int));
+        }

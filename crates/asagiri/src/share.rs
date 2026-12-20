@@ -827,16 +827,14 @@ fn parse_discovery(v: &Value) -> Discovery {
     Discovery { sso: v["sso"].as_bool() == Some(true) && team.is_some(), provider: plain_text(&v["provider"], 40).filter(|_| team.is_some()), team }
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/percent_encode.rs"]
+mod percent_encode;
+use percent_encode::percent_encode;
+
 fn encode_query_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    // percent_encode returns ASCII only, so each byte is the char it stands for.
+    percent_encode(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// The discover request for `email`: the server is the one this person
@@ -1312,64 +1310,27 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(ct_diff(a, b)) == 0
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/basic_auth_payload.rs"]
+mod basic_auth_payload;
+use basic_auth_payload::basic_auth_payload;
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/base64_value.rs"]
+mod base64_value;
+use base64_value::base64_value;
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/decode_base64_strict.rs"]
+mod decode_base64_strict;
+use decode_base64_strict::decode_base64_strict;
+
 fn decode_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {
-    let trimmed = header_val.trim_matches(|c: char| c == ' ' || c == '\t');
-    let split = trimmed.find([' ', '\t'])?;
-    let (scheme, rest) = trimmed.split_at(split);
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return None;
-    }
-    let b64 = rest.trim_matches(|c: char| c == ' ' || c == '\t');
-    let decoded = decode_base64_strict(b64)?;
+    let header = header_val.as_bytes();
+    let (start, end) = basic_auth_payload(header)?;
+    let decoded = decode_base64_strict(&header[start..end], base64_value)?;
     let colon = decoded.iter().position(|&b| b == b':')?;
     Some((decoded[..colon].to_vec(), decoded[colon + 1..].to_vec()))
-}
-
-fn decode_base64_strict(s: &str) -> Option<Vec<u8>> {
-    let bytes = s.as_bytes();
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let val = |b: u8| -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    let chunks = bytes.len() / 4;
-    for (ci, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-        let last = ci + 1 == chunks;
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        if chunk[2] == b'=' {
-            if !last || chunk[3] != b'=' || (b & 0x0f) != 0 {
-                return None;
-            }
-            out.push((a << 2) | (b >> 4));
-        } else if chunk[3] == b'=' {
-            if !last {
-                return None;
-            }
-            let c = val(chunk[2])?;
-            if (c & 0x03) != 0 {
-                return None;
-            }
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-        } else {
-            let c = val(chunk[2])?;
-            let d = val(chunk[3])?;
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-            out.push((c << 6) | d);
-        }
-    }
-    Some(out)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1582,12 +1543,15 @@ enum End {
     Final(String),
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/backoff_micros.rs"]
+mod backoff_micros;
+use backoff_micros::backoff_micros;
+
 fn backoff(attempt: u32) -> Duration {
-    let base = Duration::from_millis(500) * 2u32.pow(attempt.min(6));
-    let base = base.min(Duration::from_secs(30));
     // 50–150 %, so a fleet of clients doesn't reconnect in lockstep.
-    let jitter = std::collections::hash_map::RandomState::new().hash_one(Instant::now()) % 1000;
-    base * (500 + jitter as u32) / 1000
+    let jitter = std::collections::hash_map::RandomState::new().hash_one(Instant::now());
+    Duration::from_micros(backoff_micros(attempt, jitter))
 }
 
 /// How long after losing a link its name may still look busy: the edge
@@ -1975,6 +1939,11 @@ enum BodyMode {
     Chunked(ChunkTracker),
     Upgrade { initial_len: u64 },
 }
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/body_take.rs"]
+mod body_take;
+use body_take::body_take;
 
 enum RequestAuthVerdict {
     Authorized {
@@ -2951,11 +2920,11 @@ impl Session {
             }
             match &mut body_mode {
                 BodyMode::Fixed(rem) => {
-                    let take = (*rem).min(slice.len() as u64) as usize;
+                    let (take, left) = body_take(*rem, slice.len());
                     if !write_or_reset(sock, &slice[..take]) {
                         return false;
                     }
-                    *rem -= take as u64;
+                    *rem = left;
                     if *rem == 0 {
                         done_writing = true;
                         if take < slice.len() {
@@ -2982,11 +2951,11 @@ impl Session {
                     }
                 },
                 BodyMode::Upgrade { initial_len } => {
-                    let take = (*initial_len).min(slice.len() as u64) as usize;
+                    let (take, left) = body_take(*initial_len, slice.len());
                     if !write_or_reset(sock, &slice[..take]) {
                         return false;
                     }
-                    *initial_len -= take as u64;
+                    *initial_len = left;
                     if *initial_len == 0 {
                         match stream.wait_upgrade() {
                             UpgradeState::Confirmed => {
@@ -4377,9 +4346,9 @@ mod tests {
         assert!(!auth.matches_header("Basic cGFzcw")); // unpadded "pass"
         assert!(!auth.matches_header("Basic c==c"));
         assert!(!auth.matches_header("Basic cGFz!"));
-        assert!(decode_base64_strict("YWI=").is_some());
+        assert!(decode_base64_strict(b"YWI=", base64_value).is_some());
         // Non-canonical trailing bits in 2-byte padded group: 'a','b' with bottom 2 bits non-zero
-        assert!(decode_base64_strict("YWL=").is_none());
+        assert!(decode_base64_strict(b"YWL=", base64_value).is_none());
     }
 
     #[test]

@@ -1,0 +1,4 @@
+            let d = value(bytes[i + 3])?;
+            proof {
+                lemma_bits(a, b, c, d);
+            }

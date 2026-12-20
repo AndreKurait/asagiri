@@ -1,0 +1,8 @@
+        i += 1;
+        proof {
+            assert(b >> 4 == b / 16) by (bit_vector);
+            assert(b & 0x0f == b % 16) by (bit_vector);
+            lemma_enc_append(s@.subrange(0, i - 1), b);
+            assert(s@.subrange(0, i as int) =~= s@.subrange(0, i - 1).push(b));
+            assert(out@ =~= enc(s@.subrange(0, i - 1)) + enc_byte(b));
+        }
