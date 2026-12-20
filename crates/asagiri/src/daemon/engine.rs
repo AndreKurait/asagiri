@@ -25,6 +25,7 @@ mod in_k8s_ranges;
 mod port_forward_target_for;
 mod pressure_is_shortage;
 mod stop_wait_secs;
+mod swap_mib_from;
 mod unpack_matches;
 mod vm_end;
 
@@ -33,6 +34,8 @@ pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
 use stop_wait_secs::stop_wait_secs;
+pub use swap_mib_from::MAX_SWAP_MIB;
+use swap_mib_from::swap_mib_from;
 use unpack_matches::unpack_matches;
 use vm_end::{VmEnd, vm_end};
 
@@ -304,9 +307,6 @@ pub fn nested_virtualization_unsupported_reason() -> &'static str {
     asagiri_vmm::nested_virtualization_unsupported_reason()
 }
 
-/// The most swap Settings → Resources offers, in MiB.
-pub const MAX_SWAP_MIB: u64 = 16 << 10;
-
 /// The VM's swap file on its data disk, in MiB (#326): `ASAGIRI_SWAP_MIB`,
 /// else Settings → Resources (`vm.json`'s `swap_mib`), else 1 GiB, as
 /// Docker Desktop has. 0 is no swap.
@@ -314,8 +314,10 @@ pub fn vm_swap_mib() -> u64 {
     swap_mib_for(std::env::var("ASAGIRI_SWAP_MIB").ok().as_deref(), resources()["swap_mib"].as_u64())
 }
 
+/// `swap_mib_from` on the variable's text with surrounding whitespace
+/// trimmed, as `str::trim` does it.
 pub fn swap_mib_for(env: Option<&str>, configured: Option<u64>) -> u64 {
-    env.and_then(|v| v.trim().parse().ok()).or(configured).unwrap_or(1024).min(MAX_SWAP_MIB)
+    swap_mib_from(env.map(|v| v.trim().as_bytes()), configured)
 }
 
 /// Configured `balloon` from `vm.json`, if present.
@@ -11342,7 +11344,7 @@ mod resource_setting_tests {
     use super::pressure_is_shortage::{MEMORY_HEADROOM_MAX, MEMORY_HEADROOM_MIN, PRESSURE_CRITICAL_AVAIL};
     use super::{
         balloon_enabled_for, boot_without_vm, should_log_balloon, swap_mib_for, BalloonLogEvent, BalloonLogSnapshot, BalloonReason, Event,
-        LinkId, BALLOON_LOG_INTERVAL, BALLOON_LOG_STEP, MAX_SWAP_MIB,
+        LinkId, BALLOON_LOG_INTERVAL, BALLOON_LOG_STEP,
     };
 
     const MIB: u64 = 1 << 20;
@@ -11425,17 +11427,14 @@ mod resource_setting_tests {
         assert_eq!(PRESSURE_CRITICAL_AVAIL.max(memory_headroom(GIB) / 2), PRESSURE_CRITICAL_AVAIL);
     }
 
-    /// The VM's swap (#326): `ASAGIRI_SWAP_MIB`, else `vm.json`, else 1 GiB
-    /// as in Docker Desktop, never above the most Settings offers.
+    /// The VM's swap (#326): `ASAGIRI_SWAP_MIB`, trimmed, before `vm.json`.
+    /// The choice itself, the 1 GiB default and the cap are proved for every
+    /// input (proofs/asagiri-engine-swap-mib-from.rs); this checks the wrapper.
     #[test]
-    fn swap_is_the_environment_then_the_setting_then_one_gib() {
-        assert_eq!(swap_mib_for(None, None), 1024);
-        assert_eq!(swap_mib_for(None, Some(0)), 0);
-        assert_eq!(swap_mib_for(None, Some(4096)), 4096);
+    fn swap_reads_the_trimmed_environment_before_the_setting() {
         assert_eq!(swap_mib_for(Some("512"), Some(4096)), 512);
         assert_eq!(swap_mib_for(Some(" 0 "), None), 0);
         assert_eq!(swap_mib_for(Some("lots"), Some(2048)), 2048, "an unreadable variable is ignored");
-        assert_eq!(swap_mib_for(None, Some(1 << 30)), MAX_SWAP_MIB);
     }
 
     /// `"balloon": false` in `vm.json` and `ASAGIRI_NO_BALLOON=1` disable

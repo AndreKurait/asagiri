@@ -1,0 +1,13 @@
+        while valid && index < text.len()
+            invariant
+                start == (if text@.len() > 1 && text@[0] == 43 { 1int } else { 0int }),
+                start <= index <= text@.len(),
+                digits(text@) =~= text@.subrange(start as int, text@.len() as int),
+                valid ==> start < text@.len(),
+                valid ==> all_digits(text@.subrange(start as int, index as int)),
+                valid ==> decimal(text@.subrange(start as int, index as int)) == value as int,
+                !valid ==> from_str(text@) is None,
+                chosen == configured,
+                env == Some(text),
+            decreases text@.len() - index,
+        {

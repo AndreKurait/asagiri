@@ -1,0 +1,11 @@
+                valid = false;
+                proof {
+                    let d = b as int - 48;
+                    let v = value as int;
+                    if 48 <= b <= 57 {
+                        assert(v > (u64::MAX - d) / 10);
+                        assert(v * 10 + d > u64::MAX) by (nonlinear_arith)
+                            requires v > (u64::MAX - d) / 10, 0 <= d <= 9;
+                    }
+                    lemma_stop(text@, start as int, index as int, v);
+                }
