@@ -35,17 +35,19 @@ use std::sync::Arc;
 use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 
+mod request_kind;
 mod rsa_hash;
 
+use request_kind::{Kind, request_kind};
+#[cfg(test)]
+use request_kind::{REQUEST_IDENTITIES, SIGN_REQUEST};
 use rsa_hash::{RsaHash, rsa_hash};
 #[cfg(test)]
 use rsa_hash::{RSA_SHA2_256, RSA_SHA2_512};
 
 /// Requests and answers (draft-miller-ssh-agent).
 const FAILURE: u8 = 5;
-const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
-const SIGN_REQUEST: u8 = 13;
 const SIGN_RESPONSE: u8 = 14;
 /// A request larger than this is not an agent request (OpenSSH's own
 /// agent takes at most 256 KiB).
@@ -273,8 +275,8 @@ impl Key {
 /// length).
 fn answer(keys: &[Key], req: &[u8]) -> Vec<u8> {
     let fail = vec![FAILURE];
-    match req.split_first() {
-        Some((&REQUEST_IDENTITIES, _)) => {
+    match request_kind(req) {
+        Kind::Identities => {
             let mut out = vec![IDENTITIES_ANSWER];
             out.extend_from_slice(&(keys.len() as u32).to_be_bytes());
             for k in keys {
@@ -284,8 +286,9 @@ fn answer(keys: &[Key], req: &[u8]) -> Vec<u8> {
             }
             out
         }
-        Some((&SIGN_REQUEST, rest)) => {
-            let mut r = Reader(rest);
+        Kind::Sign => {
+            // a sign request has its type byte (request_kind)
+            let mut r = Reader(&req[1..]);
             let (Some(blob), Some(data), Some(flags)) = (r.string(), r.string(), r.u32()) else { return fail };
             let Some(key) = keys.iter().find(|k| k.blob() == blob) else { return fail };
             match key.sign(data, flags) {
@@ -297,7 +300,7 @@ fn answer(keys: &[Key], req: &[u8]) -> Vec<u8> {
                 None => fail,
             }
         }
-        _ => fail,
+        Kind::Other => fail,
     }
 }
 
@@ -345,7 +348,7 @@ fn write_frame(c: &mut UnixStream, m: &[u8]) -> io::Result<()> {
 /// connections, when either side ends or sends a bad frame.
 fn filter(mut step: UnixStream, mut agent: UnixStream) -> io::Result<()> {
     while let Some(req) = read_frame(&mut step)? {
-        let a = if matches!(req[0], REQUEST_IDENTITIES | SIGN_REQUEST) {
+        let a = if matches!(request_kind(&req), Kind::Identities | Kind::Sign) {
             write_frame(&mut agent, &req)?;
             match read_frame(&mut agent)? {
                 Some(a) => a,
