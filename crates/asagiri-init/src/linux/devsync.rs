@@ -40,10 +40,14 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 mod is_loop_block_name;
 use is_loop_block_name::is_loop_block_name;
 
+/// `major:minor` over bytes, as `split_once(':')` and `u32::from_str` read it
+/// (proved: proofs/init-devsync-parse-major-minor-bytes.rs).
+mod parse_major_minor_bytes;
+use parse_major_minor_bytes::parse_major_minor_bytes;
+
 /// Parses `major:minor` from `/sys/class/block/<name>/dev`.
 pub fn parse_major_minor(text: &str) -> Option<(u32, u32)> {
-    let (maj, min) = text.trim().split_once(':')?;
-    Some((maj.parse().ok()?, min.parse().ok()?))
+    parse_major_minor_bytes(text.trim().as_bytes())
 }
 
 /// True when a NUL-separated kernel `NETLINK_KOBJECT_UEVENT` datagram reports a

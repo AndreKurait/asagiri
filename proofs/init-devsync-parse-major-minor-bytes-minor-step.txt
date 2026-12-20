@@ -1,0 +1,11 @@
+        proof {
+            let start = start_of(text@, colon as int + 1, text@.len() as int);
+            assert(value(text@, start, index as int + 1) == minor as int * 10 + (text@[index as int] - b'0'));
+            if minor as int * 10 + (text@[index as int] - b'0') > u32::MAX {
+                if forall|i: int| start <= i < text@.len() ==> dig(#[trigger] text@[i]) {
+                    grows(text@, start, index as int + 1, text@.len() as int);
+                }
+                assert(number(text@, colon as int + 1, text@.len() as int) is None);
+            }
+        }
+        minor = minor.checked_mul(10)?
