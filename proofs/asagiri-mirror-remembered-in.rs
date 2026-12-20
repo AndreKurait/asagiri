@@ -201,6 +201,8 @@ fn remembered_in(seen: &mut Vec<String>, now: Vec<String>) -> (result: Vec<Strin
 }
 
 fn main() {
+    // The memory's size is part of the contract: 256 registries.
+    assert(MAX_SEEN == 256usize);
     let mut seen: Vec<String> = Vec::new();
     let now = vec!["docker.io".to_owned(), "ghcr.io".to_owned()];
     proof {

@@ -98,6 +98,21 @@
       "name": "copy-the-first-only",
       "before": "names.push(seen[j].clone());",
       "after": "names.push(seen[0].clone());"
+    },
+    {
+      "name": "duplicate-check-skips-the-first",
+      "before": "        let mut i = 0;\n        while !known",
+      "after": "        let mut i = 1;\n        while !known"
+    },
+    {
+      "name": "answer-skips-the-oldest",
+      "before": "    let mut j = 0;\n    while j < seen.len() {",
+      "after": "    let mut j = 1;\n    while j < seen.len() {"
+    },
+    {
+      "name": "smaller-memory",
+      "before": "MAX_SEEN: usize = 256",
+      "after": "MAX_SEEN: usize = 255"
     }
   ],
   "retired_tests": []

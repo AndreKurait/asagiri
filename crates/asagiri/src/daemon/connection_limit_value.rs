@@ -7,6 +7,8 @@ const DEFAULT_CONNECTIONS: usize = 2048;
 /// The largest limit taken.
 const MAX_CONNECTIONS: usize = 4096;
 
+// The pinned Verus has no is_ascii_digit, so the digit test is a byte range.
+#[allow(clippy::manual_is_ascii_check)]
 pub(super) fn connection_limit_value(value: Option<&[u8]>) -> Option<usize> {
     let digits = match value {
         Some(digits) => digits,

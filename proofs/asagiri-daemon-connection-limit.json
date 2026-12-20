@@ -23,7 +23,9 @@
     {"name": "accept-colon", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
     {"name": "accept-the-limit-plus-one", "before": "limit > MAX_CONNECTIONS", "after": "limit > MAX_CONNECTIONS + 1"},
     {"name": "drop-a-digit", "before": "limit = limit * 10 + (byte - b'0') as usize;", "after": "limit = (byte - b'0') as usize;"},
-    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"}
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "refuse-the-limit", "before": "limit > MAX_CONNECTIONS", "after": "limit >= MAX_CONNECTIONS"},
+    {"name": "accept-many-zeros", "before": "if limit == 0 {", "after": "if limit == 0 && digits.len() == 1 {"}
   ],
   "retired_tests": []
 }
