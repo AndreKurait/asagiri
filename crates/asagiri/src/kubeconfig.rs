@@ -26,6 +26,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in kubeconfig/.
+#[path = "kubeconfig/validate_token.rs"]
+mod validate_token;
+
+use validate_token::validate_token;
+
 /// The lists a context lives in.
 const LISTS: [&str; 3] = ["clusters", "contexts", "users"];
 
@@ -728,23 +735,6 @@ fn validate_base64(s: &str) -> Result<(), &'static str> {
         if last & 0b1111 != 0 {
             return Err("non-canonical base64 padding bits");
         }
-    }
-    Ok(())
-}
-
-fn validate_token(s: &str) -> Result<(), &'static str> {
-    if s.is_empty() || s.len() > 8192 {
-        return Err("must be non-empty and <= 8192 bytes");
-    }
-    let eq_pos = s.find('=').unwrap_or(s.len());
-    if !s[eq_pos..].bytes().all(|b| b == b'=') || eq_pos == 0 {
-        return Err("invalid trailing `=` padding in token");
-    }
-    if !s.as_bytes()[..eq_pos]
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'-'))
-    {
-        return Err("invalid character in token");
     }
     Ok(())
 }
