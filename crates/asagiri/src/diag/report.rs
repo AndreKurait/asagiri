@@ -450,13 +450,20 @@ fn crash_files(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The last second a crash file's name may carry, 9999-12-31T23:59:59Z:
+/// a later one would overflow `UNIX_EPOCH + Duration::from_secs(secs)`.
+const LAST_CRASH_SECS: u64 = 253_402_300_799;
+
 /// `1792800000-daemon.txt` (or `-1.txt`, `.sent.txt`, `.txt.sending`):
 /// its time and part.
 fn crash_name(name: &str) -> Option<(u64, Part)> {
     let stem = name.strip_suffix(".sending").unwrap_or(name).strip_suffix(".txt")?;
     let stem = stem.strip_suffix(".sent").unwrap_or(stem);
     let mut bits = stem.split('-');
-    let secs = bits.next()?.parse().ok()?;
+    let secs: u64 = bits.next()?.parse().ok()?;
+    if secs > LAST_CRASH_SECS {
+        return None;
+    }
     let part = Part::parse(bits.next()?)?;
     Some((secs, part))
 }
@@ -1048,6 +1055,13 @@ mod tests {
         assert_eq!(crash_name("1792800000-cli.txt.sending"), Some((1_792_800_000, Part::Cli)));
         assert_eq!(crash_name(".window-opened"), None);
         assert_eq!(crash_name("notes.txt"), None);
+    }
+
+    #[test]
+    fn a_crash_time_past_the_year_9999_is_not_a_crash_file() {
+        assert_eq!(crash_name("253402300799-ui.txt"), Some((253_402_300_799, Part::Ui)));
+        assert_eq!(crash_name("253402300800-ui.txt"), None);
+        assert_eq!(crash_name("18446744073709551615-ui.txt"), None);
     }
 
     #[test]
