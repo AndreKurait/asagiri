@@ -11,8 +11,10 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 mod header_lengths;
+mod text_span;
 
 use header_lengths::{HeaderFault, header_lengths};
+use text_span::{ReadFault, text_span};
 
 pub const SYSTEM_BUS_PATH: &str = "/run/dbus/system_bus_socket";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -355,17 +357,17 @@ impl<'a> Reader<'a> {
     }
     fn u8(&mut self) -> Result<u8, Error> { Ok(self.take(1)?[0]) }
     fn u32(&mut self) -> Result<u32, Error> { self.align(4)?; Ok(read_u32_raw(self.take(4)?, self.le)) }
-    fn string(&mut self) -> Result<String, Error> {
-        let len = self.u32()? as usize;
-        let bytes = self.take(len)?;
-        if self.u8()? != 0 { return Err(Error::Protocol("unterminated D-Bus string".into())); }
-        String::from_utf8(bytes.to_vec()).map_err(|_| Error::Protocol("non-UTF-8 D-Bus string".into()))
-    }
-    fn sig(&mut self) -> Result<String, Error> {
-        let len = self.u8()? as usize;
-        let bytes = self.take(len)?;
-        if self.u8()? != 0 { return Err(Error::Protocol("unterminated D-Bus signature".into())); }
-        String::from_utf8(bytes.to_vec()).map_err(|_| Error::Protocol("non-UTF-8 D-Bus signature".into()))
+    fn string(&mut self) -> Result<String, Error> { self.text(true, "string") }
+    fn sig(&mut self) -> Result<String, Error> { self.text(false, "signature") }
+    /// A string (`wide`) or signature, and the position after its NUL. After
+    /// an error the reader is not used again.
+    fn text(&mut self, wide: bool, what: &str) -> Result<String, Error> {
+        let (start, end) = text_span(self.buf, self.pos, self.le, wide).map_err(|fault| match fault {
+            ReadFault::Truncated => Error::Protocol("truncated D-Bus message".into()),
+            ReadFault::Unterminated => Error::Protocol(format!("unterminated D-Bus {what}")),
+        })?;
+        self.pos = end + 1;
+        String::from_utf8(self.buf[start..end].to_vec()).map_err(|_| Error::Protocol(format!("non-UTF-8 D-Bus {what}")))
     }
     fn skip_basic(&mut self, sig: &str) -> Result<(), Error> {
         match sig {
