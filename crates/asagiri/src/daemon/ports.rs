@@ -2713,12 +2713,7 @@ pub fn cidr_contains(net: [u8; 4], prefix: u8, ip: [u8; 4]) -> bool {
 /// subnet in `vm_subnets`).
 pub fn egress_allowed(ip: std::net::Ipv4Addr, port: u16, vm_subnets: &[([u8; 4], u8)]) -> bool {
     let o = ip.octets();
-    if port == 0
-        || o[0] == 0
-        || o[0] == 127
-        || (o[0] == 169 && o[1] == 254)
-        || o[0] >= 224
-        || o == [198, 19, 248, 254]
+    if egress_fixed_refused(o, port)
         || cidr_contains(DEFAULT_VM_SUBNET.0, DEFAULT_VM_SUBNET.1, o)
         || vm_subnets.iter().any(|&(net, prefix)| cidr_contains(net, prefix, o))
     {
@@ -2726,6 +2721,9 @@ pub fn egress_allowed(ip: std::net::Ipv4Addr, port: u16, vm_subnets: &[([u8; 4],
     }
     true
 }
+
+mod egress_fixed_refused;
+use egress_fixed_refused::egress_fixed_refused;
 
 /// Records the VM's NAT uplink subnet, learned from the agent's `Uplink`
 /// (its gateway is the Mac's side of the NAT network), so the host egress
