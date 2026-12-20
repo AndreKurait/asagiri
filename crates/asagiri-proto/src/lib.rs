@@ -40,9 +40,8 @@ pub fn fmt_err_chain(err: &(dyn core::error::Error + 'static)) -> String {
 /// vsock port the host listens on; the guest dials it once it is ready.
 pub const HOST_PORT: u32 = 1024;
 
-/// Largest frame either side will accept. Anything bigger is a protocol error,
-/// which keeps a misbehaving peer from making us allocate without bound.
-pub const MAX_FRAME: usize = 1 << 20;
+mod frame_len;
+pub use frame_len::{DecodeError, MAX_FRAME, frame_len};
 
 /// Bytes before the payload on VM / node-agent frames: length (4) + kind (2).
 pub const HEADER: usize = 6;
@@ -1578,14 +1577,6 @@ pub mod kind {
     pub const RESUME: u16 = 107;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecodeError {
-    TooLarge(usize),
-    UnknownKind(u16),
-    Truncated,
-    BadUtf8,
-}
-
 fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
@@ -2342,16 +2333,6 @@ impl<'a> Reader<'a> {
     fn remaining(&self) -> usize {
         self.buf.len() - self.pos
     }
-}
-
-/// Returns the total size of the frame at the start of `buf` once its header
-/// is available, so readers can size exactly one read for the body.
-pub fn frame_len(header: &[u8; 4]) -> Result<usize, DecodeError> {
-    let len = u32::from_le_bytes(*header) as usize;
-    if !(2..=MAX_FRAME - 4).contains(&len) {
-        return Err(DecodeError::TooLarge(len));
-    }
-    Ok(len + 4)
 }
 
 /// Decodes one complete frame (header included).
@@ -3306,8 +3287,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_unknown_and_truncated() {
-        assert!(frame_len(&(MAX_FRAME as u32).to_le_bytes()).is_err());
+    fn rejects_unknown_and_truncated() {
         let mut buf = Vec::new();
         Msg::Shutdown.encode(&mut buf);
         buf[4] = 0xff;

@@ -1,0 +1,4 @@
+ as usize;
+    proof {
+        max_frame_is_one_mib();
+    }
