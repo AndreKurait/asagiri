@@ -39,6 +39,16 @@
       "name": "mebibytes",
       "before": "GIB: u64 = 1 << 30",
       "after": "GIB: u64 = 1 << 20"
+    },
+    {
+      "name": "reject-one-gib",
+      "before": "Some(bytes) if bytes <= i64::MAX as u64 =>",
+      "after": "Some(bytes) if bytes <= i64::MAX as u64 && gb != 1 =>"
+    },
+    {
+      "name": "one-byte-short",
+      "before": "=> Some(bytes),",
+      "after": "=> Some(bytes - 1),"
     }
   ],
   "retired_tests": []

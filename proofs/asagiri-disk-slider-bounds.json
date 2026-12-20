@@ -37,6 +37,16 @@
       "name": "swapped-pair",
       "before": "    (min_gb, max_gb)\n}",
       "after": "    (max_gb, min_gb)\n}"
+    },
+    {
+      "name": "maximum-uses-raw-current",
+      "before": "std::cmp::max(ceiling_gb, min_gb)",
+      "after": "std::cmp::max(ceiling_gb, current_gb)"
+    },
+    {
+      "name": "maximum-one-past",
+      "before": "    (min_gb, max_gb)\n}",
+      "after": "    (min_gb, max_gb.saturating_add(1))\n}"
     }
   ],
   "retired_tests": []

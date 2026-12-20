@@ -21,7 +21,9 @@
     {"name": "accept-colon", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
     {"name": "ignore-overflow", "before": "next > u64::MAX as u128", "after": "false"},
     {"name": "hexadecimal-base", "before": "value as u128 * 10", "after": "value as u128 * 16"},
-    {"name": "skip-digit", "before": "value = next as u64;", "after": "value = 0;"}
+    {"name": "skip-digit", "before": "value = next as u64;", "after": "value = 0;"},
+    {"name": "reject-u64-max", "before": "next > u64::MAX as u128", "after": "next >= u64::MAX as u128"},
+    {"name": "reject-zero-digit", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"}
   ],
   "retired_tests": []
 }

@@ -14,7 +14,9 @@
     {"name": "limit-one-too-high", "before": "MAX_GB: u64 = 8_589_934_591", "after": "MAX_GB: u64 = 8_589_934_592"},
     {"name": "invalid-env-blocks-config", "before": "(_, Some(gb @ 1..=MAX_GB)) => gb,", "after": "(None, Some(gb @ 1..=MAX_GB)) => gb,"},
     {"name": "floor-ignores-current", "before": "let min_gb = std::cmp::max(current_gb, default_gb);", "after": "let min_gb = default_gb;"},
-    {"name": "config-before-env", "before": "let wanted = match (env_gb, configured_gb) {", "after": "let wanted = match (configured_gb, env_gb) {"}
+    {"name": "config-before-env", "before": "let wanted = match (env_gb, configured_gb) {", "after": "let wanted = match (configured_gb, env_gb) {"},
+    {"name": "env-plus-one", "before": "(Some(gb @ 1..=MAX_GB), _) => gb,", "after": "(Some(gb @ 1..=MAX_GB), _) => gb + 1,"},
+    {"name": "config-one-ignored", "before": "(_, Some(gb @ 1..=MAX_GB)) => gb,", "after": "(_, Some(gb @ 2..=MAX_GB)) => gb,"}
   ],
   "retired_tests": []
 }
