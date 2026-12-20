@@ -1,0 +1,9 @@
+            return n;
+        }
+        proof {
+            assert(taken@[index as int].1 == n);
+            assert(held(taken@, n as int));
+            if n == u32::MAX {
+                lemma_pigeonhole(taken@, n as int);
+            }
+        }

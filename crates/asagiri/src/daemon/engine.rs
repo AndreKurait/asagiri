@@ -24,6 +24,7 @@ mod asks_no_new_privileges;
 mod container_exec_caps;
 mod cpu_wire;
 mod exec_caps_within;
+mod free_ifnum;
 mod in_k8s_ranges;
 mod port_forward_target_for;
 mod pressure_is_shortage;
@@ -37,6 +38,7 @@ use asks_no_new_privileges::asks_no_new_privileges;
 use container_exec_caps::container_exec_caps;
 use cpu_wire::cpu_wire;
 use exec_caps_within::exec_caps_within;
+use free_ifnum::free_ifnum;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
@@ -10539,12 +10541,6 @@ fn take_network_address<T>(addresses: &mut Vec<(String, T)>, network: &str) -> O
     addresses.iter().position(|(name, _)| name == network).map(|i| addresses.remove(i).1)
 }
 
-/// The lowest `n` for which a running container has no `eth{n}` yet, given
-/// its extra networks as (network, n). `eth0` is its first network.
-fn free_ifnum(taken: &[(String, u32)]) -> u32 {
-    (1..).find(|n| taken.iter().all(|(_, t)| t != n)).expect("fewer networks than numbers")
-}
-
 /// Takes the lowest free interface number for `network`.
 fn take_ifnum(taken: &mut Vec<(String, u32)>, network: &str) -> u32 {
     let n = free_ifnum(taken);
@@ -11771,17 +11767,6 @@ impl Engine {
 
 #[cfg(test)]
 mod ifnum_tests {
-    #[test]
-    fn a_new_network_takes_the_lowest_interface_number_not_in_use() {
-        let on = |ns: &[u32]| ns.iter().map(|n| (format!("net{n}"), *n)).collect::<Vec<_>>();
-        assert_eq!(super::free_ifnum(&on(&[])), 1);
-        assert_eq!(super::free_ifnum(&on(&[1, 2])), 3);
-        // The first of two has left: its number is free, the second's is not.
-        assert_eq!(super::free_ifnum(&on(&[2])), 1);
-        assert_eq!(super::free_ifnum(&on(&[2, 1])), 3);
-        assert_eq!(super::free_ifnum(&on(&[1, 3])), 2);
-    }
-
     #[test]
     fn an_interface_number_is_taken_from_the_moment_it_is_picked() {
         // Two networks joining at once: the second picks while the first is
