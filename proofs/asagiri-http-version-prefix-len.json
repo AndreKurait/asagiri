@@ -47,6 +47,16 @@
       "name": "cut-after-slash",
       "before": "b[i] == b'/' { i }",
       "after": "b[i] == b'/' { i + 1 }"
+    },
+    {
+      "name": "cut-whole-when-unversioned",
+      "before": "{ i } else { 0 }",
+      "after": "{ i } else { b.len() }"
+    },
+    {
+      "name": "any-letter-but-slash",
+      "before": "b[1] != b'v'",
+      "after": "b[1] == b'/'"
     }
   ],
   "retired_tests": []

@@ -75,6 +75,16 @@
       "name": "drop-a-byte",
       "before": "                step = 3;",
       "after": "                step = 4;"
+    },
+    {
+      "name": "plus-only-outside-form",
+      "before": "byte == b'+' && form",
+      "after": "byte == b'+' && !form"
+    },
+    {
+      "name": "low-digit-off-by-one",
+      "before": "let low = match b[i + 2] {\n                d @ b'0'..=b'9' => d - b'0',",
+      "after": "let low = match b[i + 2] {\n                d @ b'0'..=b'9' => d - b'0' + 1,"
     }
   ],
   "retired_tests": []

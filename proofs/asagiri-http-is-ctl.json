@@ -9,7 +9,9 @@
     {"name": "refuse-space", "before": "b < 0x20 &&", "after": "b <= 0x20 &&"},
     {"name": "refuse-htab", "before": "b != b'\\t'", "after": "b != b'\\n'"},
     {"name": "allow-del", "before": "|| b == 0x7f", "after": "|| b == 0x7e"},
-    {"name": "refuse-high-bytes", "before": "|| b == 0x7f", "after": "|| b >= 0x7f"}
+    {"name": "refuse-high-bytes", "before": "|| b == 0x7f", "after": "|| b >= 0x7f"},
+    {"name": "refuse-c1-csi", "before": "|| b == 0x7f", "after": "|| b == 0x7f || b == 0x9b"},
+    {"name": "drop-htab-exception", "before": "b < 0x20 && b != b'\\t'", "after": "b < 0x20"}
   ],
   "retired_tests": []
 }

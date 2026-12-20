@@ -12,7 +12,9 @@
     {"name": "accept-coding-in-http10", "before": "if http10 && codings > 0 {", "after": "if http10 && codings > 1 {"},
     {"name": "accept-invalid-length", "before": "if lengths > 0 && !first_length_valid {", "after": "if lengths > 1 && !first_length_valid {"},
     {"name": "ambiguity-before-coding", "before": "        return Framing::Coding;", "after": "        return Framing::Ambiguous;"},
-    {"name": "http10-as-ambiguous", "before": "        return Framing::CodingInHttp10;", "after": "        return Framing::Ambiguous;"}
+    {"name": "http10-as-ambiguous", "before": "        return Framing::CodingInHttp10;", "after": "        return Framing::Ambiguous;"},
+    {"name": "refuse-http10-always", "before": "if http10 && codings > 0 {", "after": "if http10 {"},
+    {"name": "invalid-length-as-sound", "before": "        return Framing::InvalidLength;", "after": "        return Framing::Sound;"}
   ],
   "retired_tests": []
 }
