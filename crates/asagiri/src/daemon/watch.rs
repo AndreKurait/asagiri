@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 
 use super::engine::Engine;
 
+mod since_for;
+use since_for::{SINCE_NOW, since_for};
+
 /// Where the Mac's filesystem is mounted in the VM.
 const MAC_ROOT: &str = "/mnt/mac";
 /// How often the set of bind sources is looked at again.
@@ -508,12 +511,6 @@ fn lines_with_lost(first: Vec<(String, u32)>, rx: &Receiver<Vec<(String, u32)>>,
     (out, rescan)
 }
 
-/// Where a new stream starts: after the last event the old one delivered,
-/// or now if it delivered none.
-fn since_for(last: u64) -> u64 {
-    if last == 0 { SINCE_NOW } else { last }
-}
-
 /// A bind source being watched.
 #[derive(Clone, Debug)]
 struct Root {
@@ -902,7 +899,6 @@ unsafe extern "C" {
 }
 
 const UTF8: u32 = 0x0800_0100;
-const SINCE_NOW: u64 = u64::MAX;
 const CREATE_NO_DEFER: u32 = 0x2;
 const CREATE_FILE_EVENTS: u32 = 0x10;
 
@@ -1060,7 +1056,7 @@ impl Drop for Stream {
 
 #[cfg(test)]
 mod tests {
-    use super::{Known, Meta, Root, flag, ops, since_for, stale, trimmed, under, SINCE_NOW};
+    use super::{Known, Meta, Root, flag, ops, stale, trimmed, under, SINCE_NOW};
 
     fn root(path: &str, sensitive: bool, start_id: u64) -> Root {
         Root { path: path.to_owned(), sensitive, start_id, local: true }
@@ -1253,12 +1249,6 @@ mod tests {
         std::fs::write(&young, "x").unwrap();
         assert_eq!(k.check(&young, flag::LOST), ['C', 'M']);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_new_stream_starts_where_the_old_one_stopped() {
-        assert_eq!(since_for(0), SINCE_NOW);
-        assert_eq!(since_for(12345), 12345);
     }
 
     #[test]
