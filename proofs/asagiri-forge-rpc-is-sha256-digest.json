@@ -19,7 +19,9 @@
     {"name": "skip-every-other-digit", "before": "i += 1;", "after": "i += 2;"},
     {"name": "ignore-algorithm-digit", "before": " || s[4] != b'5'", "after": ""},
     {"name": "ignore-separator", "before": " || s[6] != b':'", "after": ""},
-    {"name": "check-prefix-as-hex", "before": "let mut i = 7;", "after": "let mut i = 8;"}
+    {"name": "check-prefix-as-hex", "before": "let mut i = 7;", "after": "let mut i = 8;"},
+    {"name": "zero-not-a-digit", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"},
+    {"name": "uppercase-algorithm-name", "before": "s[0] != b's'", "after": "s[0] != b'S'"}
   ],
   "retired_tests": []
 }

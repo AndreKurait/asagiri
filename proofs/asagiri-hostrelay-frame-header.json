@@ -21,7 +21,9 @@
     {"name": "refuse-at-limit", "before": "len > MAX_FRAME", "after": "len >= MAX_FRAME", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
     {"name": "raise-limit", "before": "1 << 20", "after": "1 << 21", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
     {"name": "swapped-length-bytes", "before": "h[7] as u32 * 0x100 + h[8] as u32", "after": "h[8] as u32 * 0x100 + h[7] as u32", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
-    {"name": "kind-from-id", "before": "Ok((h[0], id, len))", "after": "Ok((h[1], id, len))", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"}
+    {"name": "kind-from-id", "before": "Ok((h[0], id, len))", "after": "Ok((h[1], id, len))", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
+    {"name": "kind-zeroed", "before": "[kind, ", "after": "[0, ", "source": "crates/asagiri/src/hostrelay/encode_frame_header.rs"},
+    {"name": "clamp-instead-of-refuse", "before": "return Err(len);", "after": "return Ok((h[0], id, MAX_FRAME));", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"}
   ],
   "retired_tests": []
 }

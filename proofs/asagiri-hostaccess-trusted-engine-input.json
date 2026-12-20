@@ -13,7 +13,9 @@
     {"name": "group-execute-suffices", "before": "mode & 0o100 != 0", "after": "mode & 0o110 != 0"},
     {"name": "drop-owner-check", "before": "(readonly_fuse || uid == euid)", "after": "true"},
     {"name": "fuse-ignored", "before": "(readonly_fuse || uid == euid)", "after": "uid == euid"},
-    {"name": "accept-non-file", "before": "is_file && ", "after": ""}
+    {"name": "accept-non-file", "before": "is_file && ", "after": ""},
+    {"name": "refuse-setuid", "before": "mode & 0o022 == 0", "after": "mode & 0o4022 == 0"},
+    {"name": "fuse-skips-mode-checks", "before": "is_file && mode", "after": "readonly_fuse || is_file && mode"}
   ],
   "retired_tests": []
 }

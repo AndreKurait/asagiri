@@ -13,7 +13,9 @@
     {"name": "no-separator-check", "before": "\n        && guest_path[8] == b'/'", "after": ""},
     {"name": "sibling-directory", "before": "guest_path[8] == b'/'", "after": "guest_path[8] != 0"},
     {"name": "any-first-byte", "before": "\n        && guest_path[0] == b'/'", "after": ""},
-    {"name": "wrong-letter", "before": "guest_path[7] == b'c'", "after": "guest_path[7] == b'C'"}
+    {"name": "wrong-letter", "before": "guest_path[7] == b'c'", "after": "guest_path[7] == b'C'"},
+    {"name": "backslash-separator", "before": "guest_path[8] == b'/'", "after": "(guest_path[8] == b'/' || guest_path[8] == b'\\\\')"},
+    {"name": "refuse-share-root", "before": "guest_path.len() > 8", "after": "guest_path.len() > 9"}
   ],
   "retired_tests": []
 }
