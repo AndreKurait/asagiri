@@ -1,0 +1,5 @@
+    proof {
+        assert(number(text@, 0, colon as int) == Some(major as int));
+        assert(index == start_of(text@, colon as int + 1, text@.len() as int));
+    }
+    let mut minor: u32 = 0;

@@ -1,0 +1,92 @@
+{
+  "summary": "A trimmed sysfs dev text gives (major, minor) exactly when it splits at its first ':' into two parts that u32::from_str takes (an optional '+', then one or more ASCII digits with a value that fits u32), and those are their values; no colon, an empty side, a sign alone, another byte or overflow gives none.",
+  "source": "crates/asagiri-init/src/linux/devsync/parse_major_minor_bytes.rs",
+  "signature": "pub(super) fn parse_major_minor_bytes(text: &[u8]) -> Option<(u32, u32)> {",
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while colon < text.len() && text[colon] != b':' {",
+      "file": "proofs/init-devsync-parse-major-minor-bytes-colon.txt"
+    },
+    {
+      "anchor": "    let mut major: u32 = 0;",
+      "file": "proofs/init-devsync-parse-major-minor-bytes-major-start.txt"
+    },
+    {
+      "anchor": "    while index < colon {",
+      "file": "proofs/init-devsync-parse-major-minor-bytes-major-loop.txt"
+    },
+    {
+      "anchor": "        major = major.checked_mul(10)?",
+      "file": "proofs/init-devsync-parse-major-minor-bytes-major-step.txt"
+    },
+    {
+      "anchor": "    let mut minor: u32 = 0;",
+      "file": "proofs/init-devsync-parse-major-minor-bytes-minor-start.txt"
+    },
+    {
+      "anchor": "    while index < text.len() {",
+      "file": "proofs/init-devsync-parse-major-minor-bytes-minor-loop.txt"
+    },
+    {
+      "anchor": "        minor = minor.checked_mul(10)?",
+      "file": "proofs/init-devsync-parse-major-minor-bytes-minor-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-colon-accepted",
+      "before": "    if colon == text.len() {\n        return None;",
+      "after": "    if colon == text.len() {\n        return Some((0, 0));"
+    },
+    {
+      "name": "empty-major-accepted",
+      "before": "    if index == colon {\n        return None;",
+      "after": "    if index > colon {\n        return None;"
+    },
+    {
+      "name": "minus-taken-as-plus",
+      "before": "if index < colon && text[index] == b'+'",
+      "after": "if index < colon && text[index] == b'-'"
+    },
+    {
+      "name": "plus-skips-a-digit",
+      "before": "if index < text.len() && text[index] == b'+' {\n        index += 1;",
+      "after": "if index < text.len() && text[index] == b'+' {\n        index += 2;"
+    },
+    {
+      "name": "minor-includes-colon",
+      "before": "index = colon + 1;",
+      "after": "index = colon;"
+    },
+    {
+      "name": "hex-letters",
+      "before": "    while index < colon {\n        if !matches!(text[index], b'0'..=b'9') {",
+      "after": "    while index < colon {\n        if !matches!(text[index], b'0'..=b'f') {"
+    },
+    {
+      "name": "minor-overflow-ignored",
+      "before": "as u32)?;\n        index += 1;\n    }\n    Some",
+      "after": "as u32).unwrap_or(u32::MAX);\n        index += 1;\n    }\n    Some"
+    },
+    {
+      "name": "trailing-byte-ignored",
+      "before": "    while index < text.len() {\n        if !matches!(text[index], b'0'..=b'9') {\n            return None;",
+      "after": "    while index < text.len() {\n        if !matches!(text[index], b'0'..=b'9') {\n            break;"
+    },
+    {
+      "name": "major-digit-off-by-one",
+      "before": "as u32)?;\n        index += 1;\n    }\n    // The minor",
+      "after": "as u32 + 1)?;\n        index += 1;\n    }\n    // The minor"
+    }
+  ],
+  "retired_tests": []
+}

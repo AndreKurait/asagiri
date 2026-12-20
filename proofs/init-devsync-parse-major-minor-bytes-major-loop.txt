@@ -1,0 +1,9 @@
+    while index < colon
+        invariant
+            colon_at(text@, colon as int),
+            start_of(text@, 0, colon as int) < colon,
+            start_of(text@, 0, colon as int) <= index <= colon,
+            forall|i: int| start_of(text@, 0, colon as int) <= i < index ==> dig(#[trigger] text@[i]),
+            value(text@, start_of(text@, 0, colon as int), index as int) == major as int,
+        decreases colon - index,
+    {
