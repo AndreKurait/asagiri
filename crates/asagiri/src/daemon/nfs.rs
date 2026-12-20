@@ -446,9 +446,9 @@ impl Attr {
         // SAFETY: getuid/getgid cannot fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         o.u32(ftype).u32(mode).u32(if self.dir { 2 } else { 1 }).u32(uid).u32(gid);
-        o.u64(self.size).u64(self.size.div_ceil(4096) * 4096).u32(0).u32(0).u64(FSID).u64(self.fileid);
+        o.u64(self.size).u64(self.size.div_ceil(4096).saturating_mul(4096)).u32(0).u32(0).u64(FSID).u64(self.fileid);
         for _ in 0..3 {
-            o.u32(self.mtime.max(0) as u32).u32(self.mtime_nsec);
+            o.u32(u32::try_from(self.mtime.max(0)).unwrap_or(u32::MAX)).u32(self.mtime_nsec);
         }
     }
 
@@ -1055,6 +1055,19 @@ mod tests {
         assert_eq!(a.opaque(), Some(&b"abcde"[..]));
         assert_eq!(a.pos, 12);
         assert_eq!(a.u32(), None);
+    }
+
+    #[test]
+    fn far_sizes_and_times_saturate() {
+        // nfstime3 seconds are 32 bits: a year-2200 file shows the latest
+        // time NFS can say, not 1970; space used never wraps to 0.
+        let mut o = Out::default();
+        Attr { dir: false, link: false, mode: 0o100644, size: u64::MAX, mtime: 1 << 32, mtime_nsec: 0, fileid: 2 }.put(&mut o);
+        assert_eq!(o.0.len(), 84);
+        let mut a = Args { b: &o.0, pos: 28 };
+        assert_eq!(a.u64(), Some(u64::MAX));
+        a.pos = 60;
+        assert_eq!(a.u32(), Some(u32::MAX));
     }
 
     fn scratch(name: &str) -> PathBuf {
