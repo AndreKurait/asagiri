@@ -2989,10 +2989,12 @@ pub fn parse_macos_egress_plan(
             continue;
         }
         let Some(dst_ip) = dst else { continue };
+        // No RTA_NETMASK means the radix tree holds the key alone, a host
+        // route, even when RTF_HOST is not set: never read it as a default.
         let prefix = if flags & RTF_HOST != 0 {
             32
         } else {
-            mask_prefix.unwrap_or(0)
+            mask_prefix.unwrap_or(32)
         };
         let Some(ifname) = ifname_of(ifindex).filter(|s| !s.is_empty()) else { continue };
         let net = mask_ipv4(dst_ip, prefix);
@@ -5665,6 +5667,21 @@ mod tests {
                 ([10, 0, 5, 0], 24),
             ]
         );
+    }
+
+    #[test]
+    fn macos_net_rt_dump_route_without_netmask_is_a_host_route_not_a_default() {
+        const RTF_UP: i32 = 0x1;
+        const RTF_STATIC: i32 = 0x800;
+
+        // A tunnel route with no RTA_NETMASK and no RTF_HOST: the kernel
+        // matches it as a host route, so it must not become 0.0.0.0/0.
+        let dump = bsd_rtm(2, RTF_UP | RTF_STATIC, [10, 7, 0, 9], None);
+        let ifname = |idx: u16| match idx {
+            2 => Some("utun4".into()),
+            _ => None,
+        };
+        assert_eq!(super::parse_macos_routes(&dump, ifname), vec![([10, 7, 0, 9], 32)]);
     }
 
     #[test]
