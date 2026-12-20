@@ -1,0 +1,24 @@
+{
+  "summary": "xml_escape returns, for every string, the input with each & < > \" written as &amp; &lt; &gt; &quot; and every other character kept; the result contains no < > or \", every & in it begins one of those entities, and reading the entities back gives exactly the input.",
+  "source": "crates/asagiri/src/setup/xml_escape.rs",
+  "signature": "pub(super) fn xml_escape(s: &str) -> String {",
+  "minimum_verified": 11,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {"anchor": "    for c in s.chars() {", "file": "proofs/asagiri-setup-xml-escape-loop.txt"},
+    {"anchor": "    }\n    out", "file": "proofs/asagiri-setup-xml-escape-end.txt"}
+  ],
+  "mutants": [
+    {"name": "ampersand-kept", "before": "out.push_str(\"&amp;\");", "after": "out.push('&');"},
+    {"name": "less-than-as-greater", "before": "out.push_str(\"&lt;\");", "after": "out.push_str(\"&gt;\");"},
+    {"name": "quote-not-escaped", "before": "} else if c == '\"' {", "after": "} else if false {"},
+    {"name": "entity-without-semicolon", "before": "out.push_str(\"&quot;\");", "after": "out.push_str(\"&quot\");"},
+    {"name": "other-characters-dropped", "before": "            out.push(c);", "after": "            out.push(' ');"}
+  ],
+  "retired_tests": []
+}

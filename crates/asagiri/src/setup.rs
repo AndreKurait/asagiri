@@ -413,12 +413,9 @@ fn validate_plist_path_arg<'a>(path: &'a Path, what: &str) -> io::Result<&'a str
     Ok(s)
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+// The plist's XML entities.
+mod xml_escape;
+use xml_escape::xml_escape;
 
 fn docker_socket_plist_xml_for(ours: &Path, helper_path: &Path, app_id: &str) -> io::Result<String> {
     let ours_s = validate_plist_path_arg(ours, "socket path")?;
