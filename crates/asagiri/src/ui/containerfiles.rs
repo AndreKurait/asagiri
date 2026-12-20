@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 use crate::client;
 
 mod container_name;
+mod escape_bytes;
 mod padding;
 mod tar_number;
 
 use container_name::container_name;
+use escape_bytes::escape_bytes;
 use padding::padding;
 use tar_number::tar_number;
 
@@ -199,8 +201,10 @@ fn archive(name: &str, file: &str) -> io::Result<Body> {
     }
 }
 
+/// The escaped bytes are ASCII (proofs/asagiri-containerfiles-escape-bytes.rs),
+/// so each one is its own char.
 fn escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// A streamed response's chunks as one reader.
