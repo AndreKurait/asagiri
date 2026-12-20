@@ -19,6 +19,20 @@ use super::filters::Filters;
 use super::http::{self, Request};
 use super::time;
 
+mod binfmt_runs_amd64_bytes;
+mod parse_link_bounds;
+mod path_within;
+mod upload_compression;
+mod valid_hostname_bytes;
+mod valid_hosts_name_bytes;
+
+use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
+use parse_link_bounds::parse_link_bounds;
+use path_within::path_within;
+use upload_compression::{Upload, upload_compression};
+use valid_hostname_bytes::valid_hostname_bytes;
+use valid_hosts_name_bytes::valid_hosts_name_bytes;
+
 pub(super) const HEADER_TIMEOUT: Duration = http::HEADER_TIMEOUT;
 
 /// Serves one client connection until it closes. `caller`: where it
@@ -2557,7 +2571,13 @@ fn port_bindings(body: &Value, image_cfg: &Value) -> Result<Vec<super::ports::Bi
             for b in list.as_array().into_iter().flatten() {
                 let host_port = match b["HostPort"].as_str().unwrap_or("") {
                     "" => 0,
-                    p => p.parse().map_err(|_| Error::BadRequest(format!("invalid host port {p}")))?,
+                    // Digits only, as for the container port: u16's parser
+                    // would take "+8080", which Docker refuses.
+                    p => p
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|_| p.bytes().all(|b| b.is_ascii_digit()))
+                        .ok_or_else(|| Error::BadRequest(format!("invalid host port {p}")))?,
                 };
                 out.push(super::ports::Binding {
                     container_port,
@@ -2712,7 +2732,7 @@ const MAC_SHARES: &[&str] = &["/Users", "/Volumes", "/private", "/tmp", "/var/fo
 
 fn mac_shared(src: &str) -> bool {
     let clean = lexical_path(src);
-    MAC_SHARES.iter().any(|s| clean.strip_prefix(s).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    MAC_SHARES.iter().any(|s| path_within(clean.as_bytes(), s.as_bytes()))
 }
 
 /// Resolves the deepest existing prefix of `clean` (an already `lexical_path`-normalized
@@ -3407,10 +3427,10 @@ fn guest_share_path(src: &str, root: &str) -> bool {
     }
     let clean = lexical_path(src);
     let r = lexical_path(root);
-    clean == r
-        || clean.strip_prefix(&r).is_some_and(|rest| rest.starts_with('/'))
+    // The share or beneath it, `/`, or an ancestor of the share.
+    path_within(clean.as_bytes(), r.as_bytes())
         || clean == "/"
-        || r.strip_prefix(&clean).is_some_and(|rest| rest.starts_with('/'))
+        || path_within(r.as_bytes(), clean.as_bytes())
         || is_proc_magic_path(&clean)
 }
 
@@ -3579,14 +3599,14 @@ fn wire_text(what: &str, s: &str) -> Result<(), Error> {
 /// files rely on it, so only what would add a line or a field of its own is
 /// refused: a newline, carriage return, tab, NUL or other control character.
 fn valid_hostname(name: &str) -> bool {
-    !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control())
+    valid_hostname_bytes(name.as_bytes())
 }
 
 /// A `--add-host` name, one field of a hosts line. Docker takes any name
 /// here too (`my_app.local`, even `a b`), so, as for a hostname, only a
 /// control character, which would add a line or a field of its own, is refused.
 fn valid_hosts_name(name: &str) -> bool {
-    !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control())
+    valid_hosts_name_bytes(name.as_bytes())
 }
 
 /// Prepares a host bind-mount source path before adding it to a container spec.
@@ -4349,10 +4369,11 @@ fn ports_map_of(bound: &[(super::ports::Binding, String, u16)], exposed: Option<
     Value::Object(m)
 }
 
-/// `[rows, cols]`, as Docker sends `ConsoleSize`; zeros mean unknown.
+/// `[rows, cols]`, as Docker sends `ConsoleSize`; zeros mean unknown. A
+/// size past 65535 is refused, as a resize's is, never cut to its low bits.
 fn console_size(v: &Value) -> Option<(u16, u16)> {
     let a = v.as_array()?;
-    let (h, w) = (a.first()?.as_u64()? as u16, a.get(1)?.as_u64()? as u16);
+    let (h, w) = (u16::try_from(a.first()?.as_u64()?).ok()?, u16::try_from(a.get(1)?.as_u64()?).ok()?);
     (h > 0 && w > 0).then_some((h, w))
 }
 
@@ -4460,13 +4481,23 @@ fn caps_from(host: &Value) -> Result<u64, Error> {
         }
         CAPS.iter().position(|c| *c == n).map(|i| 1u64 << i).ok_or_else(|| Error::BadRequest(format!("unknown capability: {name:?}")))
     };
-    let mut mask = DEFAULT_CAPS.iter().map(|c| bit(c)).sum::<Result<u64, Error>>()?;
-    for d in &drop {
-        mask &= !bit(d)?;
-    }
-    for a in &add {
-        mask |= bit(a)?;
-    }
+    let all = (1u64 << CAPS.len()) - 1;
+    let drops = drop.iter().map(|d| bit(d)).collect::<Result<Vec<u64>, Error>>()?;
+    let adds = add.iter().map(|a| bit(a)).collect::<Result<Vec<u64>, Error>>()?;
+    // Docker's TweakCapabilities: with ALL added, every capability is kept
+    // but the ones dropped by name (a dropped ALL drops none of them).
+    let mask = if adds.contains(&all) {
+        drops.iter().filter(|&&d| d != all).fold(all, |m, d| m & !d)
+    } else {
+        let mut mask = DEFAULT_CAPS.iter().map(|c| bit(c)).sum::<Result<u64, Error>>()?;
+        for d in &drops {
+            mask &= !d;
+        }
+        for a in &adds {
+            mask |= a;
+        }
+        mask
+    };
     // Dropping everything still has to be told apart from "default".
     Ok(if mask == 0 { 1u64 << 63 } else { mask })
 }
@@ -4486,7 +4517,7 @@ fn amd64_runs() -> bool {
 /// One binfmt_misc rule, as the kernel prints it: enabled, and its magic is
 /// an x86-64 ELF header (class 64, little-endian, machine 0x3e).
 fn binfmt_runs_amd64(rule: &str) -> bool {
-    rule.lines().next() == Some("enabled") && rule.lines().any(|l| l.strip_prefix("magic ").is_some_and(|m| m.starts_with("7f454c460201") && m.get(36..40) == Some("3e00")))
+    binfmt_runs_amd64_bytes(rule.as_bytes())
 }
 
 /// cgroup v2's `cpu.weight` (1–10000) for Docker's CPU shares (2–262144), as
@@ -5266,14 +5297,10 @@ pub(super) fn endpoint_address(ep: &Value) -> Result<(String, String, String), E
 
 /// `HostConfig.Links`: `name:alias`, `name` or Docker's own `/name:/me/alias`.
 pub(super) fn parse_link(l: &str) -> Option<(&str, &str)> {
-    let (name, alias) = l.split_once(':').unwrap_or((l, l));
-    let name = name.trim_start_matches('/');
-    let alias = alias.rsplit('/').next().unwrap_or(alias);
-    (!name.is_empty()
-        && !name.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-        && valid_hosts_name(alias)
-        && !alias.bytes().any(|b| b.is_ascii_whitespace()))
-    .then_some((name, alias))
+    let (start, end, alias) = parse_link_bounds(l.as_bytes())?;
+    // Each bound is an end of the text or next to an ASCII ':' or '/', so
+    // it falls between characters.
+    Some((&l[start..end], &l[alias..]))
 }
 
 fn links_from(list: &[String], engine: &Engine) -> Result<Vec<super::engine::Link>, Error> {
@@ -6631,29 +6658,6 @@ pub(super) fn archive_get(req: &Request, engine: &Engine, id: &str, caller: &Cal
     http::end(w)?;
     drop(stream);
     Ok(Next::KeepAlive)
-}
-
-/// `docker cp` into a container: the body is a tar archive, streamed to the
-/// guest as it arrives.
-#[derive(Debug, PartialEq)]
-enum Upload {
-    Tar,
-    Gzip,
-    Zstd,
-    Unsupported(&'static str),
-}
-
-/// What an archive upload (`docker cp` in, `docker load`) is, from its first
-/// bytes. Docker accepts tar, gzip, bzip2, xz and zstd here; anything that
-/// isn't compressed is tar.
-fn upload_compression(head: &[u8]) -> Upload {
-    match head {
-        [0x1f, 0x8b, ..] => Upload::Gzip,
-        [b'B', b'Z', b'h', ..] => Upload::Unsupported("bzip2"),
-        [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Upload::Unsupported("xz"),
-        [0x28, 0xb5, 0x2f, 0xfd, ..] => Upload::Zstd,
-        _ => Upload::Tar,
-    }
 }
 
 /// A read of the upload failed. A damaged gzip or zstd archive is the
@@ -8581,6 +8585,16 @@ mod tests {
         assert_eq!(exposed_ports(&exposed_port_keys(&body, &Value::Null)), vec![443]);
     }
 
+    /// A host port is digits, as a container port is: "+8080" is refused
+    /// like Docker refuses it, not bound as 8080.
+    #[test]
+    fn host_ports_with_a_sign_are_refused() {
+        let with = |host_port: &str| json!({"HostConfig": {"PortBindings": {"80/tcp": [{"HostPort": host_port}]}}});
+        assert_eq!(port_bindings(&with("8080"), &Value::Null).unwrap()[0].host_port, 8080);
+        assert_eq!(port_bindings(&with(""), &Value::Null).unwrap()[0].host_port, 0);
+        assert!(matches!(port_bindings(&with("+8080"), &Value::Null), Err(Error::BadRequest(_))));
+    }
+
     #[test]
     fn inspection_preserves_exposed_protocols_and_legacy_records() {
         use super::super::ports::Binding;
@@ -9369,14 +9383,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// `ConsoleSize` past what a terminal size holds is ignored, not
+    /// wrapped: 65537 rows used to become 1 row.
     #[test]
-    fn archive_uploads_are_sniffed() {
-        assert_eq!(upload_compression(&[0x1f, 0x8b, 8, 0, 0, 0]), Upload::Gzip);
-        assert_eq!(upload_compression(b"BZh91A"), Upload::Unsupported("bzip2"));
-        assert_eq!(upload_compression(&[0xfd, b'7', b'z', b'X', b'Z', 0]), Upload::Unsupported("xz"));
-        assert_eq!(upload_compression(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0]), Upload::Zstd);
-        assert_eq!(upload_compression(b"etc/ho"), Upload::Tar);
-        assert_eq!(upload_compression(b""), Upload::Tar);
+    fn console_sizes_past_u16_are_ignored() {
+        assert_eq!(console_size(&json!([24, 80])), Some((24, 80)));
+        assert_eq!(console_size(&json!([65535, 65535])), Some((65535, 65535)));
+        assert_eq!(console_size(&json!([65537, 80])), None);
+        assert_eq!(console_size(&json!([24, 65616])), None);
+        assert_eq!(console_size(&json!([65536, 80])), None);
+        assert_eq!(console_size(&json!([0, 80])), None);
+    }
+
+    /// `--cap-add ALL --cap-drop MKNOD` keeps every capability but MKNOD,
+    /// as Docker's TweakCapabilities does; the drop used to be undone.
+    #[test]
+    fn a_drop_beside_cap_add_all_is_kept() {
+        let all = (1u64 << CAPS.len()) - 1;
+        let bit = |name: &str| 1u64 << CAPS.iter().position(|c| *c == name).unwrap();
+        let caps = |add: Value, drop: Value| caps_from(&json!({"CapAdd": add, "CapDrop": drop})).unwrap();
+        assert_eq!(caps(json!(["ALL"]), json!(["MKNOD"])), all & !bit("MKNOD"));
+        assert_eq!(caps(json!(["ALL"]), json!(["ALL"])), all);
+        assert_eq!(caps(json!(["ALL"]), json!([])), all);
+        assert_eq!(caps(json!(["NET_ADMIN"]), json!(["ALL"])), bit("NET_ADMIN"));
+        assert_eq!(caps(json!(["NET_ADMIN"]), json!(["NET_ADMIN"])), default_caps_mask() | bit("NET_ADMIN"));
+        assert_eq!(caps(json!([]), json!(["MKNOD"])), default_caps_mask() & !bit("MKNOD"));
     }
 
     /// `docker image inspect` shows the image's `config.Labels` (#206): a
@@ -11259,10 +11290,8 @@ mod network_option_tests {
         let qemu = "enabled\ninterpreter /usr/libexec/qemu-binfmt/x86_64-binfmt-P\nflags: POCF\noffset 0\nmagic 7f454c4602010100000000000000000002003e00\nmask fffffffffffefefcfffffffffffffffffeffffff\n";
         assert!(super::binfmt_runs_amd64(qemu));
         assert!(!super::binfmt_runs_amd64(&qemu.replace("enabled", "disabled")));
-        // aarch64 (machine b7) and 32-bit x86 (class 01, machine 03) are not it.
-        assert!(!super::binfmt_runs_amd64(&qemu.replace("02003e00", "0200b700")));
-        assert!(!super::binfmt_runs_amd64("enabled\nmagic 7f454c4601010100000000000000000002000300\n"));
-        assert!(!super::binfmt_runs_amd64("enabled\nextension .exe\n"));
+        // Every other rule (aarch64, 32-bit x86, no magic line) is proved:
+        // proofs/asagiri-api-binfmt-runs-amd64-bytes.
     }
 
     #[test]
@@ -12812,24 +12841,15 @@ mod network_option_tests {
     }
 
     /// `--add-host name:ip` and `--hostname` are written into the container's
-    /// /etc/hosts by the guest, so neither may add a line of its own.
+    /// /etc/hosts by the guest, so neither may add a line of its own. Every
+    /// byte string is proved (proofs/asagiri-api-valid-hostname-bytes and
+    /// -valid-hosts-name-bytes); this checks that the names reach them.
     #[test]
     fn host_names_are_checked_before_they_are_written() {
-        assert!(super::valid_hostname("db"));
-        assert!(super::valid_hostname("host.docker.internal"));
-        // What Docker takes, Asagiri takes: Compose files name hosts like these.
-        for ok in ["my_app", "My.Host_1", "-db", "db-", "a..b", "db."] {
-            assert!(super::valid_hostname(ok), "{ok}");
-        }
-        for bad in ["db\n1.2.3.4 evil", "db\r", "db\tx", "db\0", ""] {
-            assert!(!super::valid_hostname(bad), "{bad:?}");
-        }
-        // A hosts name is as free as Docker leaves it, short of a control character.
-        assert!(super::valid_hosts_name("my_app.local"));
+        assert!(super::valid_hostname("my_app"));
+        assert!(!super::valid_hostname("db\n1.2.3.4 evil"));
         assert!(super::valid_hosts_name("a b"), "Docker takes it: two names for one address");
-        for bad in ["db\t1.2.3.4 evil", "db\n", "db\r", "db\0", ""] {
-            assert!(!super::valid_hosts_name(bad), "{bad:?}");
-        }
+        assert!(!super::valid_hosts_name("db\t1.2.3.4 evil"));
     }
 
     /// `--memory-swap` as Docker Engine takes it (Kiri-523): memory plus swap,

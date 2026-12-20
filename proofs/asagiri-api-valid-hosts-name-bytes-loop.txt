@@ -1,0 +1,7 @@
+    while index < name.len()
+        invariant
+            0 <= index <= name@.len(),
+            name@.len() > 0,
+            forall|i: int| 0 <= i < index ==> !control(#[trigger] name@[i]),
+        decreases name@.len() - index,
+    {

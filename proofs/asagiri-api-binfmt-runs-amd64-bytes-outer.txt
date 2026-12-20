@@ -1,0 +1,13 @@
+    proof {
+        assert(MAGIC@ =~= magic_bytes());
+        assert(MACHINE@ =~= machine_bytes());
+    }
+    while rule.len() - start >= 46
+        invariant
+            start <= rule@.len(),
+            first_line_enabled(rule@),
+            MAGIC@ == magic_bytes(),
+            MACHINE@ == machine_bytes(),
+            forall|s: int| 0 <= s < start ==> !#[trigger] magic_line_at(rule@, s),
+        decreases rule@.len() - start,
+    {

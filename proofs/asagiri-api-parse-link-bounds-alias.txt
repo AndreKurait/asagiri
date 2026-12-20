@@ -1,0 +1,16 @@
+    while alias > alias_from && l[alias - 1] != b'/'
+        invariant
+            colon as int == colon_of(l@),
+            colon <= l@.len(),
+            alias_from as int == alias_from_of(l@),
+            alias_from <= alias <= l@.len(),
+            start as int == name_start_of(l@),
+            start <= colon,
+            start == colon || l@[start as int] != 0x2f,
+            forall|k: int| 0 <= k < start ==> #[trigger] l@[k] == 0x2f,
+            forall|k: int| 0 <= k < colon ==> #[trigger] l@[k] != 0x3a,
+            colon == l@.len() || l@[colon as int] == 0x3a,
+            after_last_slash(l@, alias_from as int, alias as int) == alias_start_of(l@),
+            forall|k: int| alias <= k < l@.len() ==> #[trigger] l@[k] != 0x2f,
+        decreases alias - alias_from,
+    {

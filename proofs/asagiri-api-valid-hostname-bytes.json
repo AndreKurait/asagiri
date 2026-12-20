@@ -1,0 +1,63 @@
+{
+  "summary": "A hostname written into /etc/hostname and /etc/hosts is accepted exactly when it is nonempty and holds no ASCII control byte (0x00-0x1f, 0x7f), so it can never add a line or a field.",
+  "source": "crates/asagiri/src/daemon/api/valid_hostname_bytes.rs",
+  "signature": "pub(super) fn valid_hostname_bytes(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/asagiri-api-valid-hostname-bytes-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "if name.is_empty() {",
+      "after": "if name.len() > 1 && name.is_empty() {"
+    },
+    {
+      "name": "accept-unit-separator",
+      "before": "name[index] <= 0x1f",
+      "after": "name[index] < 0x1f"
+    },
+    {
+      "name": "refuse-space",
+      "before": "name[index] <= 0x1f",
+      "after": "name[index] <= 0x20"
+    },
+    {
+      "name": "accept-delete",
+      "before": " || name[index] == 0x7f",
+      "after": ""
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "start-past-first",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "single-byte-refused",
+      "before": "    true\n}",
+      "after": "    index > 1\n}"
+    },
+    {
+      "name": "non-ascii-refused",
+      "before": "name[index] <= 0x1f ||",
+      "after": "name[index] >= 0x80 || name[index] <= 0x1f ||"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,11 @@
+    proof {
+        assert(ENABLED@ =~= enabled_bytes());
+    }
+    while index < 7
+        invariant
+            0 <= index <= 7,
+            rule@.len() >= 7,
+            ENABLED@ == enabled_bytes(),
+            forall|k: int| 0 <= k < index ==> #[trigger] rule@[k] == enabled_bytes()[k],
+        decreases 7 - index,
+    {
