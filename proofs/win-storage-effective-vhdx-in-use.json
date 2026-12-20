@@ -1,0 +1,18 @@
+{
+  "summary": "The effective VHDX in-use size is the raw guest bytes plus the recorded metadata floor, lowered to host minus raw (and reported for recording) when that would pass the host allocation, so it is never below raw and never invents reclaimable space; unknown raw bytes give nothing.",
+  "source": "crates/asagiri-win/src/storage/effective_vhdx_in_use.rs",
+  "signature": "pub(super) fn effective_vhdx_in_use(disk_host: Option<u64>, raw_in_use: Option<u64>, recorded_overhead: Option<u64>) -> (Option<u64>, Option<u64>) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "floor-not-clamped", "before": "saved.min(host.saturating_sub(raw))", "after": "saved"},
+    {"name": "clamp-to-host-not-excess", "before": "host.saturating_sub(raw)", "after": "host"},
+    {"name": "equal-floor-recorded", "before": "if overhead < saved", "after": "if overhead <= saved"},
+    {"name": "floor-raised", "before": "saved.min(", "after": "saved.max("},
+    {"name": "unclamped-floor-added", "before": "raw.saturating_add(overhead)", "after": "raw.saturating_add(saved)"},
+    {"name": "guess-floor-without-record", "before": "return (Some(raw), None);", "after": "return (Some(raw), Some(0));"},
+    {"name": "review-unknown-host-floor-dropped", "before": "None => saved,", "after": "None => 0,"},
+    {"name": "review-wrapping-sum", "before": "raw.saturating_add(overhead)", "after": "raw.wrapping_add(overhead)"}
+  ],
+  "retired_tests": []
+}
