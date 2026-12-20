@@ -26,7 +26,9 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 mod header_block_bounds;
+mod sanitize_authority_bytes;
 use header_block_bounds::{FRAME_HEADER_LEN, FRAME_TYPE_HEADERS, header_block_bounds};
+use sanitize_authority_bytes::sanitize_authority_bytes;
 
 /// HTTP/2 client connection preface (RFC 9113 §3.5).
 const H2_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -373,25 +375,11 @@ fn is_valid_authority(raw: &[u8]) -> bool {
 /// interior dots, replacing percent-escapes/slashes/etc. with `-` (or `x` at
 /// boundaries).
 fn sanitize_authority(raw: &[u8]) -> Vec<u8> {
-    let n = raw.len();
-    let mut out = Vec::with_capacity(n);
-    for (i, &b) in raw.iter().enumerate() {
-        let edge = i == 0 || i + 1 == n;
-        let c = if b.is_ascii_alphanumeric() {
-            b.to_ascii_lowercase()
-        } else if !edge && b == b'.' && out.last().copied() != Some(b'.') {
-            b'.'
-        } else if !edge {
-            b'-'
-        } else {
-            b'x'
-        };
-        out.push(c);
-    }
+    let out = sanitize_authority_bytes(raw);
     if is_valid_authority(&out) {
         out
     } else {
-        vec![b'x'; n]
+        vec![b'x'; raw.len()]
     }
 }
 
