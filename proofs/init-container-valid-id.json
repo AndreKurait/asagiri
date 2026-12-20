@@ -1,0 +1,29 @@
+{
+  "summary": "A container or exec id is accepted exactly when it is nonempty and every byte is an ASCII letter, digit, '-' or '_', so no '/', '.', NUL, space or non-ASCII byte reaches a path built from it.",
+  "source": "crates/asagiri-init/src/linux/container/valid_id_bytes.rs",
+  "signature": "pub(super) fn valid_id_bytes(id: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < id.len() {", "file": "proofs/init-container-valid-id-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "    if id.is_empty() {\n        return false;\n    }\n", "after": ""},
+    {"name": "accept-dot", "before": "b'-' | b'_'", "after": "b'-' | b'_' | b'.'"},
+    {"name": "accept-slash", "before": "b'0'..=b'9'", "after": "b'/'..=b'9'"},
+    {"name": "refuse-underscore", "before": "b'-' | b'_'", "after": "b'-'"},
+    {"name": "accept-backtick", "before": "b'a'..=b'z'", "after": "b'`'..=b'z'"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "bad-byte-accepts", "before": "            return false;\n        }\n        index += 1;", "after": "            return true;\n        }\n        index += 1;"},
+    {"name": "first-byte-unchecked", "before": "    let mut index = 0usize;", "after": "    let mut index = 1usize;"},
+    {"name": "length-capped", "before": "    true\n}", "after": "    id.len() < 64\n}"}
+  ],
+  "retired_tests": []
+}

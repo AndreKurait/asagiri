@@ -1,0 +1,29 @@
+{
+  "summary": "A --user or group part is refused as an id exactly when, after one optional leading '+' or '-', it is nonempty and all decimal digits and is either signed or at least u32::MAX (4294967295); every other text is a name and is not refused.",
+  "source": "crates/asagiri-init/src/linux/container/numeric_id_refused.rs",
+  "signature": "pub(super) fn numeric_id_refused(id: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < id.len() {", "file": "proofs/init-container-numeric-id-refused-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "invalid-uid-accepted", "before": "    signed || value >= ID_LIMIT\n", "after": "    signed || value > ID_LIMIT\n"},
+    {"name": "sign-accepted", "before": "    signed || value >= ID_LIMIT\n", "after": "    value >= ID_LIMIT\n"},
+    {"name": "plus-not-a-sign", "before": "(id[0] == b'+' || id[0] == b'-')", "after": "id[0] == b'-'"},
+    {"name": "limit-raised", "before": "ID_LIMIT: u64 = 4_294_967_295;", "after": "ID_LIMIT: u64 = 4_294_967_296;"},
+    {"name": "overflow-forgotten", "before": "        if value < ID_LIMIT {\n            value = value * 10 + (id[index] - b'0') as u64;\n        }\n", "after": "        value = (value * 10 + (id[index] - b'0') as u64) % 4294967296;\n"},
+    {"name": "lone-sign-refused", "before": "    if start == id.len() {\n        return false;\n    }\n", "after": "    if start == id.len() {\n        return signed;\n    }\n"},
+    {"name": "name-with-digits-refused", "before": "        if !matches!(id[index], b'0'..=b'9') {\n            return false;", "after": "        if !matches!(id[index], b'0'..=b'9') {\n            return signed;"},
+    {"name": "sign-not-skipped", "before": "let start = if signed { 1 } else { 0 };", "after": "let start = if signed { 0 } else { 0 };"},
+    {"name": "hex-accumulation", "before": "value = value * 10 +", "after": "value = value * 16 +"}
+  ],
+  "retired_tests": []
+}

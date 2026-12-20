@@ -2126,8 +2126,11 @@ pub fn retain(paths: &Paths, keep: StrList<'_>, running: &[&str]) {
     }
 }
 
+mod valid_id_bytes;
+use valid_id_bytes::valid_id_bytes;
+
 pub(super) fn valid_id(id: &str) -> io::Result<()> {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !valid_id_bytes(id.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad id"));
     }
     Ok(())
@@ -2606,34 +2609,29 @@ struct ImageVolume {
     sub: PathBuf,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Propagation {
-    RPrivate,
-    Private,
-    RSlave,
-    Slave,
-    RShared,
-    Shared,
-}
+mod propagation_word;
+mod rootfs_propagation_of;
+use propagation_word::propagation_word;
+use rootfs_propagation_of::{Propagation, rootfs_propagation_of};
 
 impl Propagation {
     fn parse(flags: &[&str]) -> io::Result<Option<Self>> {
-        let mut found = None;
-        for &f in flags {
-            let p = match f {
-                "rprivate" => Self::RPrivate,
-                "private" => Self::Private,
-                "rslave" => Self::RSlave,
-                "slave" => Self::Slave,
-                "rshared" => Self::RShared,
-                "shared" => Self::Shared,
-                _ => continue,
-            };
-            if found.replace(p).is_some_and(|prev| prev != p) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("conflicting mount propagation flag {f:?}")));
+        // At the indices `propagation_word` gives each word.
+        const BY_WORD: [Propagation; 6] = [
+            Propagation::RPrivate,
+            Propagation::Private,
+            Propagation::RSlave,
+            Propagation::Slave,
+            Propagation::RShared,
+            Propagation::Shared,
+        ];
+        match propagation_word(flags) {
+            Ok(found) => Ok(found.map(|word| BY_WORD[word])),
+            Err(index) => {
+                let f = flags[index];
+                Err(io::Error::new(io::ErrorKind::InvalidInput, format!("conflicting mount propagation flag {f:?}")))
             }
         }
-        Ok(found)
     }
 
     fn mount_flags(self) -> libc::c_ulong {
@@ -2667,13 +2665,8 @@ impl Propagation {
 /// Rootfs propagation needed by `mounts`: `RShared` if any bind is shared,
 /// `RSlave` if any bind is slave, or `None` to keep today's recursive private `/`.
 fn rootfs_propagation(mounts: &[Mount]) -> Option<Propagation> {
-    if mounts.iter().filter_map(|m| m.propagation).any(Propagation::is_shared) {
-        Some(Propagation::RShared)
-    } else if mounts.iter().filter_map(|m| m.propagation).any(Propagation::is_propagating) {
-        Some(Propagation::RSlave)
-    } else {
-        None
-    }
+    let props: Vec<Option<Propagation>> = mounts.iter().map(|m| m.propagation).collect();
+    rootfs_propagation_of(&props)
 }
 
 /// Deepest active mountpoint in `mountinfo` containing `rootfs`'s parent directory.
@@ -6019,6 +6012,9 @@ pub(super) fn resolve_user(user: &str) -> io::Result<(libc::uid_t, libc::gid_t)>
     resolve_user_in(user, &passwd, &group)
 }
 
+mod numeric_id_refused;
+use numeric_id_refused::numeric_id_refused;
+
 fn resolve_user_in(user: &str, passwd: &str, group: &str) -> io::Result<(libc::uid_t, libc::gid_t)> {
     let (u, g) = user.split_once(':').map_or((user, None), |(u, g)| (u, Some(g)));
     // A number is an id, never a name to look up: one that is signed (`-1`,
@@ -6026,13 +6022,8 @@ fn resolve_user_in(user: &str, passwd: &str, group: &str) -> io::Result<(libc::u
     // refused (CVE-2024-40635, CVE-2026-46680, GHSA-fqw6-gf59-qr4w), never
     // looked up as a username in the image's /etc/passwd.
     for id in [Some(u), g].into_iter().flatten() {
-        let rest = id.strip_prefix(['+', '-']).unwrap_or(id);
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-            let valid = id.bytes().all(|b| b.is_ascii_digit())
-                && id.parse::<u32>().is_ok_and(|v| v < u32::MAX);
-            if !valid {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("user {user}: {id} is out of range for an id")));
-            }
+        if numeric_id_refused(id.as_bytes()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("user {user}: {id} is out of range for an id")));
         }
     }
     let lookup_passwd = |name: &str| -> io::Result<Option<(u32, u32)>> {
@@ -8347,6 +8338,27 @@ mod tests {
         for unexpected in [libc::EINVAL, libc::EBUSY, libc::EXDEV, libc::ENOENT, libc::ENOMEM] {
             assert!(!super::mount_descriptor_fallback_expected(unexpected), "errno {unexpected} should be logged");
         }
+    }
+
+    /// Each propagation word parses to its own variant: the table beside the
+    /// proved `propagation_word`, and the word named in a conflict.
+    #[test]
+    fn each_propagation_word_parses_to_its_variant() {
+        use super::Propagation as P;
+        for (word, expected) in [
+            ("rprivate", P::RPrivate),
+            ("private", P::Private),
+            ("rslave", P::RSlave),
+            ("slave", P::Slave),
+            ("rshared", P::RShared),
+            ("shared", P::Shared),
+        ] {
+            assert_eq!(P::parse(&["ro", word, word]).unwrap(), Some(expected), "{word}");
+        }
+        assert_eq!(P::parse(&["ro", "bind"]).unwrap(), None);
+        let e = P::parse(&["rslave", "ro", "rshared"]).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("\"rshared\""), "{e}");
     }
 
     #[test]
