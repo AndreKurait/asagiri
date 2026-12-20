@@ -1,6 +1,8 @@
 //! Docker detach sequences, including sequences split between transport frames.
+mod detach_sequence;
 mod feed;
 
+use detach_sequence::detach_sequence;
 use feed::feed;
 
 pub(super) struct Keys {
@@ -11,29 +13,7 @@ pub(super) struct Keys {
 impl Keys {
     pub(super) fn parse(value: Option<&str>) -> Result<Self, &'static str> {
         let value = value.filter(|v| !v.is_empty()).unwrap_or("ctrl-p,ctrl-q");
-        let mut sequence = Vec::new();
-        if !value.is_empty() {
-            for key in value.split(',') {
-                let byte = if key.len() == 1 {
-                    key.as_bytes()[0]
-                } else if let Some(control) = key.strip_prefix("ctrl-") {
-                    match control.as_bytes() {
-                        [b'a'..=b'z'] => control.as_bytes()[0] - b'a' + 1,
-                        [b'@'] => 0,
-                        [b'['] => 27,
-                        [b'\\'] => 28,
-                        [b']'] => 29,
-                        [b'^'] => 30,
-                        [b'_'] => 31,
-                        _ => return Err("invalid detach keys"),
-                    }
-                } else {
-                    return Err("invalid detach keys");
-                };
-                if !byte.is_ascii() { return Err("invalid detach keys"); }
-                sequence.push(byte);
-            }
-        }
+        let sequence = detach_sequence(value.as_bytes()).ok_or("invalid detach keys")?;
         Ok(Self { sequence, pending: Vec::new() })
     }
 

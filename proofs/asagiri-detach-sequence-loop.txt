@@ -1,0 +1,7 @@
+    loop
+        invariant
+            0 <= start <= i <= value@.len(),
+            value@.len() > 0,
+            detach_keys(value@) == prepend(sequence@, keys_from(value@, start as int, i as int)),
+        decreases value@.len() - i,
+    {
