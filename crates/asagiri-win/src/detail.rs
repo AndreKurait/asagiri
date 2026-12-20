@@ -15,6 +15,10 @@ use crate::engine::{emit, notice, trf};
 #[path = "../../asagiri/src/ui/lastlogs.rs"]
 pub(crate) mod lastlogs;
 
+mod escape_bytes;
+
+use escape_bytes::escape_bytes;
+
 /// The one log stream and the one stats stream: what ends each, and a
 /// generation so a stream that was replaced says nothing more.
 static LOGS: Mutex<Option<Closer>> = Mutex::new(None);
@@ -458,8 +462,10 @@ pub fn download(name: String, path: String) {
     });
 }
 
+/// The escaped bytes are ASCII (proofs/win-detail-escape-bytes.rs), so each
+/// one is its own char.
 fn escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// One regular file's contents, from the archive API's tar.
