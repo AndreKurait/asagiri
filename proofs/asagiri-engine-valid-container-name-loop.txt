@@ -1,0 +1,8 @@
+    while index < bytes.len()
+        invariant
+            bytes@ == utf8(n),
+            1 <= index <= bytes@.len(),
+            alnum(bytes@[0]),
+            forall|i: int| 0 <= i < index ==> name_byte(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

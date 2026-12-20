@@ -33,6 +33,7 @@ mod restart_next_count;
 mod stop_wait_secs;
 mod swap_mib_from;
 mod unpack_matches;
+mod valid_container_name;
 mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
@@ -49,6 +50,7 @@ use stop_wait_secs::stop_wait_secs;
 pub use swap_mib_from::MAX_SWAP_MIB;
 use swap_mib_from::swap_mib_from;
 use unpack_matches::unpack_matches;
+pub(super) use valid_container_name::valid_container_name;
 use vm_end::{VmEnd, vm_end};
 
 /// Ignore mild PSI stalls for this long after a shrink step: inflating the
@@ -10912,14 +10914,6 @@ fn valid_domain_name(d: &str) -> bool {
     crate::weburl::plain_name(d)
 }
 
-/// Docker's container-name rule: `[a-zA-Z0-9][a-zA-Z0-9_.-]*`. A name is a
-/// DNS label on user networks and part of `<name>.asagiri.localhost`, so it
-/// must not carry spaces, slashes or control characters, nor start with a
-/// dot, dash or underscore.
-pub(super) fn valid_container_name(n: &str) -> bool {
-    n.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-}
-
 /// Docker's words for a name another container has, on create and rename,
 /// naming that container. Clients match on them: Testcontainers retries its
 /// shared reaper's create only when the message says "already in use by",
@@ -14910,15 +14904,11 @@ mod leave_first_network_tests {
         done(engine, dir);
     }
 
-    /// A container name starts with a letter or digit, as Docker's does.
+    /// A rename to a name Docker's rule refuses is a bad request. The rule
+    /// itself is proved for every string
+    /// (proofs/asagiri-engine-valid-container-name.rs).
     #[test]
-    fn a_container_name_starts_with_a_letter_or_digit() {
-        for ok in ["a", "db", "0db", "my_db-1.x", "DB"] {
-            assert!(valid_container_name(ok), "{ok}");
-        }
-        for bad in ["", ".db", "-db", "_db", "d b", "d/b", "dé"] {
-            assert!(!valid_container_name(bad), "{bad}");
-        }
+    fn a_rename_to_a_name_starting_with_an_underscore_is_refused() {
         let (engine, id, dir) = engine("badname", &[]);
         assert!(matches!(engine.rename(&id, "_x"), Err(Error::BadRequest(_))));
         done(engine, dir);
