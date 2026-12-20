@@ -33,6 +33,7 @@
 //! 4), and the CRI's RuntimeService and ImageService (`super::cri`, phase
 //! 5). What is not answers `Unimplemented`.
 
+mod cgroup_path_len;
 pub mod containers;
 mod content;
 mod diff;
@@ -50,7 +51,11 @@ pub mod streaming;
 pub mod tasks;
 pub mod taskio;
 pub mod transfer;
+mod unified_cgroup_line;
 pub mod version;
+
+use cgroup_path_len::cgroup_path_len;
+use unified_cgroup_line::unified_cgroup_line;
 
 use std::collections::HashMap;
 use std::io;
@@ -532,14 +537,13 @@ fn normalize_cgroup(raw: &str) -> Option<String> {
 /// The unified cgroup v2 path (`0::...`) from a `/proc/<pid>/cgroup` snapshot.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn cgroup2_path(cgroup: &str) -> Option<&str> {
-    cgroup.lines().find_map(|l| l.strip_prefix("0::")).and_then(|p| {
-        let p = p.trim_end();
-        if !p.starts_with('/') {
-            return None;
-        }
-        let trimmed = p.trim_end_matches('/');
-        Some(if trimmed.is_empty() { "/" } else { trimmed })
-    })
+    // Both offsets sit beside ASCII bytes (`:` or `\n`) or at the end, and the
+    // kept length ends at the end or before a `/`, so every slice is on a char
+    // boundary. `trim_end` stays here: it trims Unicode whitespace.
+    let (start, end) = unified_cgroup_line(cgroup.as_bytes())?;
+    let p = cgroup[start..end].trim_end();
+    let len = cgroup_path_len(p.as_bytes())?;
+    Some(&p[..len])
 }
 
 /// Collects the live `(container_id, cgroup)` pairs relevant to `peer_cgroup`:

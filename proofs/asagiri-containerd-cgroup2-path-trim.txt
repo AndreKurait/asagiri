@@ -1,0 +1,7 @@
+    while len > 1 && path[len - 1] == b'/'
+        invariant
+            1 <= len <= path@.len(),
+            path@[0] == 0x2f,
+            forall|j: int| len <= j < path@.len() ==> path@[j] == 0x2f,
+        decreases len,
+    {
