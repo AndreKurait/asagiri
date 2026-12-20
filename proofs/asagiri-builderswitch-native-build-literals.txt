@@ -1,0 +1,6 @@
+    proof {
+        reveal_strlit("0");
+        reveal_strlit("false");
+        reveal_strlit("off");
+    }
+    if trimmed.is_empty() {
