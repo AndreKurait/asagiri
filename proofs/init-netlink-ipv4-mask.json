@@ -1,0 +1,45 @@
+{
+  "summary": "The netlink IPv4 netmask bytes of every u8 prefix length have exactly the first min(prefix, 32) address bits set, counting from the top bit of the first byte: 0.0.0.0 for /0 and 255.255.255.255 from /32 up.",
+  "source": "crates/asagiri-init/src/linux/netlink/ipv4_mask.rs",
+  "signature": "pub(super) fn ipv4_mask(prefix: u8) -> [u8; 4] {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    [(m >> 24) as u8,",
+      "file": "proofs/init-netlink-ipv4-mask-bits.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "clamp-at-31",
+      "before": "prefix.min(32)",
+      "after": "prefix.min(31)"
+    },
+    {
+      "name": "slash-zero-one-bit",
+      "before": "{ 0 } else",
+      "after": "{ 1 } else"
+    },
+    {
+      "name": "one-bit-long",
+      "before": "(32 - p)",
+      "after": "(31 - p)"
+    },
+    {
+      "name": "low-bytes-swapped",
+      "before": "(m >> 8) as u8, m as u8]",
+      "after": "m as u8, (m >> 8) as u8]"
+    },
+    {
+      "name": "low-bits-instead",
+      "before": "u32::MAX << (32 - p)",
+      "after": "u32::MAX >> (32 - p)"
+    }
+  ],
+  "retired_tests": []
+}
