@@ -35,6 +35,10 @@ use std::sync::Mutex;
 
 use super::netlink::{self, Chain};
 
+mod foreign_drop;
+
+use foreign_drop::{NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, foreign_drop};
+
 /// Why the firewall is looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
@@ -46,14 +50,10 @@ pub enum Why {
     Stop,
 }
 
-const FORWARD: &str = "FORWARD";
 const POSTROUTING: &str = "POSTROUTING";
 
-const NFPROTO_INET: u8 = 1;
-const NFPROTO_IPV4: u8 = libc::NFPROTO_IPV4 as u8;
-const NFPROTO_IPV6: u8 = libc::NFPROTO_IPV6 as u8;
-const NF_INET_FORWARD: u32 = 2;
-const NF_DROP: u32 = 0;
+// The family numbers foreign_drop states are the kernel's.
+const _: () = assert!(NFPROTO_IPV4 as i32 == libc::NFPROTO_IPV4 && NFPROTO_IPV6 as i32 == libc::NFPROTO_IPV6);
 
 /// What the host's nf_tables chains say about its forward hook.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -74,10 +74,7 @@ pub fn read_hook(chains: &[Chain]) -> Hook {
         h.asagiri[i] = chains.iter().any(|c| c.family == family && c.table == "asagiri" && c.name == "forward");
     }
     for c in chains {
-        let iptables = matches!(c.family, NFPROTO_IPV4 | NFPROTO_IPV6) && c.table == "filter" && c.name == FORWARD;
-        let ours = c.table == "asagiri" && c.family != NFPROTO_INET;
-        let firewalld = c.family == NFPROTO_INET && c.table == "firewalld";
-        if c.hook == Some(NF_INET_FORWARD) && c.policy == Some(NF_DROP) && matches!(c.family, NFPROTO_INET | NFPROTO_IPV4 | NFPROTO_IPV6) && !iptables && !ours && !firewalld {
+        if foreign_drop(c.family, &c.table, &c.name, c.hook, c.policy) {
             h.foreign.push((c.family, c.table.clone(), c.name.clone()));
         }
     }
