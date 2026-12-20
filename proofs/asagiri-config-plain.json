@@ -47,6 +47,16 @@
       "name": "accept-bad-byte",
       "before": "            return false;\n        }\n        index",
       "after": "            return true;\n        }\n        index"
+    },
+    {
+      "name": "accept-brace-in-tail",
+      "before": "b'a'..=b'z' | b'_' | b'.' | b'-') {",
+      "after": "b'a'..=b'{' | b'_' | b'.' | b'-') {"
+    },
+    {
+      "name": "reject-zero-in-tail",
+      "before": "matches!(bytes[index], b'0'..=b'9'",
+      "after": "matches!(bytes[index], b'1'..=b'9'"
     }
   ],
   "retired_tests": [

@@ -55,6 +55,16 @@
       "name": "accept-empty",
       "before": "bytes.is_empty() || ",
       "after": ""
+    },
+    {
+      "name": "reject-uppercase-first",
+      "before": "!matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')",
+      "after": "!matches!(bytes[0], b'0'..=b'9' | b'a'..=b'z')"
+    },
+    {
+      "name": "stop-scan-at-64",
+      "before": "        index += 1;\n    }\n    true",
+      "after": "        index += 1;\n        if index == 64 {\n            return true;\n        }\n    }\n    true"
     }
   ],
   "retired_tests": []
