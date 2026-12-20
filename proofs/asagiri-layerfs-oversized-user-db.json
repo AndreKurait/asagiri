@@ -7,7 +7,8 @@
     "postcondition not satisfied",
     "assertion failed",
     "invariant not satisfied at end of loop body",
-    "invariant not satisfied before loop"
+    "invariant not satisfied before loop",
+    "possible arithmetic underflow/overflow"
   ],
   "annotations": [
     {"anchor": "    while index < layers.len() {", "file": "proofs/asagiri-layerfs-oversized-user-db-loop.txt"}
@@ -21,7 +22,10 @@
     {"name": "wrong-size-reported", "before": "Some((\"/etc/group\", group))", "after": "Some((\"/etc/group\", passwd))"},
     {"name": "wrong-name-reported", "before": "Some((\"/etc/passwd\", passwd))", "after": "Some((\"/etc/group\", passwd))"},
     {"name": "raise-limit", "before": "MAX_USER_DB: u64 = 10 << 20;", "after": "MAX_USER_DB: u64 = 11 << 20;"},
-    {"name": "first-layer-skipped", "before": "let mut index = 0;", "after": "let mut index = 1;"}
+    {"name": "first-layer-skipped", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "passwd-takes-group-size", "before": "passwd = l.passwd_size;", "after": "passwd = l.group_size;"},
+    {"name": "passwd-whiteout-hides-group", "before": "if l.hides_group {", "after": "if l.hides_group || l.hides_passwd {"},
+    {"name": "every-other-layer", "before": "index += 1;", "after": "index += 2;"}
   ],
   "retired_tests": []
 }
