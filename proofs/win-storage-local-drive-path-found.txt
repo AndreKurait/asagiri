@@ -1,0 +1,2 @@
+            assert(dotdot_at(s@, index as int));
+            return false;

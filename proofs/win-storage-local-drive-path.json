@@ -1,0 +1,66 @@
+{
+  "summary": "A trimmed path is accepted as a local Windows drive path exactly when it starts with an ASCII letter, ':' and a separator and has no '..' segment; UNC shares, relative and too-short paths are refused.",
+  "source": "crates/asagiri-win/src/storage/local_drive_path.rs",
+  "signature": "pub(super) fn local_drive_path(s: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index + 1 < s.len() {",
+      "file": "proofs/win-storage-local-drive-path-loop.txt"
+    },
+    {
+      "anchor": "            return false;",
+      "file": "proofs/win-storage-local-drive-path-found.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-drive-colon",
+      "before": "s[1] != b':'",
+      "after": "s[1] == b'\\\\'"
+    },
+    {
+      "name": "allow-relative-after-colon",
+      "before": "(s[2] != b'\\\\' && s[2] != b'/')",
+      "after": "(s[2] == b':')"
+    },
+    {
+      "name": "letter-range-off-by-one",
+      "before": "b'A'..=b'Z'",
+      "after": "b'@'..=b'Z'"
+    },
+    {
+      "name": "parent-at-end-allowed",
+      "before": "index + 2 == s.len() ||",
+      "after": "false ||"
+    },
+    {
+      "name": "dotdot-prefix-of-name",
+      "before": "&& starts && ends",
+      "after": "&& starts"
+    },
+    {
+      "name": "skip-first-pair",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "review-dotdot-end-backslash-only",
+      "before": "s[index + 2] == b'/'",
+      "after": "false"
+    },
+    {
+      "name": "review-refuse-dot-segment-too",
+      "before": "s[index] == b'.' && s[index + 1] == b'.' && starts && ends",
+      "after": "s[index] == b'.' && (s[index + 1] == b'.' && ends || s[index + 1] == b'\\\\') && starts"
+    }
+  ],
+  "retired_tests": []
+}

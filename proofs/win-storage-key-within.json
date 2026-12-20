@@ -1,0 +1,66 @@
+{
+  "summary": "A path key is within another exactly when it equals it or continues it after a '/' (the parent's own trailing '/' counts), so a sibling sharing a name prefix is never inside.",
+  "source": "crates/asagiri-win/src/storage/key_within.rs",
+  "signature": "pub(super) fn key_within(child: &[u8], parent: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < n {",
+      "file": "proofs/win-storage-key-within-loop.txt"
+    },
+    {
+      "anchor": "    child.len() == n",
+      "file": "proofs/win-storage-key-within-differ.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "sibling-prefix",
+      "before": "|| child[n] == b'/'",
+      "after": "|| true"
+    },
+    {
+      "name": "ignore-parent-slash",
+      "before": "|| (n > 0 && parent[n - 1] == b'/') ||",
+      "after": "||"
+    },
+    {
+      "name": "first-byte-only",
+      "before": "        index += 1;",
+      "after": "        index = n;"
+    },
+    {
+      "name": "shorter-child-inside",
+      "before": "    if child.len() < n {\n        return false;",
+      "after": "    if child.len() < n {\n        return true;"
+    },
+    {
+      "name": "backslash-separator",
+      "before": "|| child[n] == b'/'",
+      "after": "|| child[n] == b'\\\\'"
+    },
+    {
+      "name": "any-nonempty-parent",
+      "before": "(n > 0 && parent[n - 1] == b'/')",
+      "after": "(n > 0)"
+    },
+    {
+      "name": "review-ascii-case-insensitive-compare",
+      "before": "child[index] != parent[index]",
+      "after": "child[index] | 0x20 != parent[index] | 0x20"
+    },
+    {
+      "name": "review-skip-first-byte",
+      "before": "child[index] != parent[index]",
+      "after": "index > 0 && child[index] != parent[index]"
+    }
+  ],
+  "retired_tests": []
+}

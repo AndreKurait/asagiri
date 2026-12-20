@@ -19,6 +19,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod key_within;
+mod local_drive_path;
+mod path_key;
+use key_within::key_within;
+use local_drive_path::local_drive_path;
+use path_key::path_key;
+
 /// The settings file, under `%LOCALAPPDATA%\Asagiri`.
 pub const FILE: &str = "storage.json";
 
@@ -133,45 +140,27 @@ pub fn unavailable_for(choice: Option<&Choice>, default: &Path) -> Option<PathBu
     }
 }
 
-/// Case-insensitive normalized comparison suitable for Windows paths.
+/// Case-insensitive (ASCII) normalized comparison suitable for Windows
+/// paths: `\` and `/` alike, empty and `.` segments dropped (path_key.rs).
 pub fn same_path(a: &Path, b: &Path) -> bool {
     norm_key(a) == norm_key(b)
 }
 
-/// Whether `child` is inside `parent` (strictly or equal), case-insensitively.
+/// Whether `child` is inside `parent` (strictly or equal), compared by the
+/// same key as [`same_path`] (key_within.rs).
 pub fn is_within(child: &Path, parent: &Path) -> bool {
-    let c = norm_key(child);
-    let p = norm_key(parent);
-    if c == p {
-        return true;
-    }
-    let prefix = if p.ends_with('/') { p } else { format!("{p}/") };
-    c.starts_with(&prefix)
+    key_within(&norm_key(child), &norm_key(parent))
 }
 
-fn norm_key(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
-    let s = s.trim_end_matches('/');
-    // Preserve root drive like "c:" -> "c:/"
-    if s.len() == 2 && s.as_bytes()[1] == b':' {
-        format!("{}/", s.to_ascii_lowercase())
-    } else {
-        s.to_ascii_lowercase()
-    }
+fn norm_key(p: &Path) -> Vec<u8> {
+    path_key(p.to_string_lossy().as_bytes())
 }
 
 /// Whether `raw` is an absolute local Windows drive path (`C:\...`),
-/// rejecting relative paths, parent traversal (`..`), and UNC shares (`\\...`).
+/// rejecting relative paths, parent traversal (`..`), and UNC shares (`\\...`)
+/// (local_drive_path.rs, after trimming).
 pub fn is_local_windows_path(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.starts_with(r"\\") || s.starts_with("//") {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || (bytes[2] != b'\\' && bytes[2] != b'/') {
-        return false;
-    }
-    !s.split(['\\', '/']).any(|seg| seg == "..")
+    local_drive_path(raw.trim().as_bytes())
 }
 
 /// Filesystems that cannot reliably hold a WSL 2 `ext4.vhdx`.
@@ -739,7 +728,7 @@ fn validate_target_with_near(
     }
     let creates_subdir = !same_path(&target, near);
     probe_write(near, creates_subdir).map_err(|e| format!("Asagiri can't write in {}: {e}", near.display()))?;
-    let needed = if copy { used_bytes + headroom(used_bytes) } else { headroom(0) };
+    let needed = if copy { used_bytes.saturating_add(headroom(used_bytes)) } else { headroom(0) };
     let free = free_bytes(near).map_err(|e| format!("{}: {e}", near.display()))?;
     if free < needed {
         return Err(format!("{} has {} free, and Asagiri's data needs {} there", near.display(), format_gb(free), format_gb(needed)));
@@ -2019,11 +2008,10 @@ mod tests {
 
     #[test]
     fn validates_windows_paths_case_insensitively_and_refuses_fat_exfat_unc() {
+        // The byte rules are proved (proofs/win-storage-local-drive-path.rs); these check the trimming wrapper.
         assert!(is_local_windows_path(r"D:\Asagiri"));
-        assert!(is_local_windows_path("E:/asagiri/data"));
-        assert!(!is_local_windows_path(r"\\nas\share\asagiri"));
-        assert!(!is_local_windows_path(r"relative\asagiri"));
-        assert!(!is_local_windows_path(r"D:\Asagiri\..\Other"));
+        assert!(is_local_windows_path(" D:\\Asagiri\n"));
+        assert!(!is_local_windows_path(" relative "));
         assert!(same_path(Path::new(r"C:\Users\Me\Asagiri"), Path::new(r"c:\users\me\asagiri\")));
         assert!(is_within(Path::new(r"D:\Asagiri\sub"), Path::new(r"d:\asagiri")));
         assert!(!is_within(Path::new(r"D:\Asagiri2"), Path::new(r"d:\asagiri")));
@@ -2063,6 +2051,33 @@ mod tests {
         let r = validate_target(cur, r"D:\Asagiri", 5_000_000_000, true, |_| Ok("exFAT".into()), plenty, writable);
         assert!(r.is_err());
         let _ = (Checked { needed: 0, free: 0, replaces: false }, IGNORED, MOVING, format_gb(1_000_000_000));
+    }
+
+    #[test]
+    fn validate_target_refuses_dot_and_doubled_separator_aliases_of_the_data_folder() {
+        let ok_fs = |_: &Path| Ok("NTFS".to_owned());
+        let plenty = |_: &Path| Ok(100_000_000_000u64);
+        let writable = |_: &Path, _: bool| Ok(());
+        let cur = Path::new(r"C:\Users\u\AppData\Local\Asagiri\wsl\asagiri");
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\.\asagiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("already in"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\\asagiri\.", 0, true, ok_fs, plenty, writable).unwrap_err().contains("already in"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\\asagiri\sub", 0, true, ok_fs, plenty, writable).unwrap_err().contains("inside Asagiri's data folder"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\.\Asagiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("is inside"));
+    }
+
+    #[test]
+    fn validate_target_needed_space_saturates_instead_of_wrapping() {
+        let r = validate_target_with_near(
+            Path::new(r"C:\Users\u\AppData\Local\Asagiri\wsl\asagiri"),
+            r"D:\asagiri-team-needed-space",
+            u64::MAX - 1,
+            true,
+            |_| Some(Path::new(r"D:\")),
+            |_| Ok("NTFS".into()),
+            |_| Ok(u64::MAX - 1),
+            |_, _| Ok(()),
+        );
+        assert!(r.unwrap_err().contains("free"));
     }
 
     #[test]

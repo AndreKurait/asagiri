@@ -1,0 +1,108 @@
+{
+  "summary": "A Windows path's comparison key is its leading separators as '/', then its non-empty, non-'.' segments ASCII-lowercased and joined by one '/', a lone drive keeping its root, so '.' and doubled-separator aliases share one key.",
+  "source": "crates/asagiri-win/src/storage/path_key.rs",
+  "signature": "pub(super) fn path_key(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 12,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() && (s[index] == b'\\\\' || s[index] == b'/') {",
+      "file": "proofs/win-storage-path-key-lead.txt"
+    },
+    {
+      "anchor": "    let lead = index;",
+      "file": "proofs/win-storage-path-key-lead-end.txt"
+    },
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/win-storage-path-key-outer.txt"
+    },
+    {
+      "anchor": "        let start = index;",
+      "file": "proofs/win-storage-path-key-start.txt"
+    },
+    {
+      "anchor": "        while index < s.len() && s[index] != b'\\\\' && s[index] != b'/' {",
+      "file": "proofs/win-storage-path-key-scan.txt"
+    },
+    {
+      "anchor": "        if index - start",
+      "file": "proofs/win-storage-path-key-kept.txt"
+    },
+    {
+      "anchor": "            let mut at = start;",
+      "file": "proofs/win-storage-path-key-at.txt"
+    },
+    {
+      "anchor": "            while at < index {",
+      "file": "proofs/win-storage-path-key-push.txt"
+    },
+    {
+      "anchor": "                at += 1;",
+      "file": "proofs/win-storage-path-key-push-step.txt"
+    },
+    {
+      "anchor": "        if index < s.len() {\n            index += 1;\n        }",
+      "file": "proofs/win-storage-path-key-next.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "old-keeps-dot-segments",
+      "before": "s[start] != b'.'",
+      "after": "s[start] != b'?'"
+    },
+    {
+      "name": "old-keeps-empty-segments",
+      "before": "index - start > 1 ||",
+      "after": "index - start != 1 ||"
+    },
+    {
+      "name": "lowercase-off-by-one",
+      "before": "{ b + 32 }",
+      "after": "{ b + 31 }"
+    },
+    {
+      "name": "fold-at-too",
+      "before": "b'A'..=b'Z'",
+      "after": "b'@'..=b'Z'"
+    },
+    {
+      "name": "drop-drive-root",
+      "before": "key[1] == b':'",
+      "after": "key[1] == b';'"
+    },
+    {
+      "name": "drop-leading-separators",
+      "before": "        key.push(b'/');\n        index += 1;",
+      "after": "        index += 1;"
+    },
+    {
+      "name": "separator-before-first-segment",
+      "before": "if key.len() > lead {",
+      "after": "if key.len() >= lead {"
+    },
+    {
+      "name": "root-only-keeps-separators",
+      "before": "        return Vec::new();",
+      "after": "        return key;"
+    },
+    {
+      "name": "review-fold-latin1-too",
+      "before": "matches!(b, b'A'..=b'Z')",
+      "after": "matches!(b, b'A'..=b'Z' | 0xc0..=0xde)"
+    },
+    {
+      "name": "review-drive-root-only-without-lead",
+      "before": "key[1] == b':'",
+      "after": "key[1] == b':' && lead == 0"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,8 @@
+    while index < s.len()
+        invariant
+            lead == lead_len(s@, 0),
+            0 <= lead <= index <= s@.len(),
+            key@.len() >= lead,
+            key@ + segments(s@, index as int, key@.len() > lead) == Seq::new(lead as nat, |_k: int| 0x2fu8) + segments(s@, lead as int, false),
+        decreases s@.len() - index,
+    {

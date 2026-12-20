@@ -1,0 +1,12 @@
+        if index < s.len() {
+            index += 1;
+        }
+        proof {
+            let seg = s@.subrange(start as int, seg_end(s@, start as int));
+            if kept(seg) {
+                assert(key@ =~= old_key + (if joined { seq![0x2fu8] } else { Seq::<u8>::empty() }) + lowered(seg));
+                assert(old_key + segments(s@, start as int, joined) =~= key@ + segments(s@, index as int, true));
+            } else {
+                assert(key@ == old_key);
+            }
+        }
