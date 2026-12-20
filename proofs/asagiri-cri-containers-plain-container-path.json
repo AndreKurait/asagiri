@@ -57,6 +57,16 @@
       "name": "lower-the-limit",
       "before": "MAX_PATH: usize = 4096",
       "after": "MAX_PATH: usize = 4095"
+    },
+    {
+      "name": "review-break-instead-of-refuse",
+      "before": "            return false;",
+      "after": "            break;"
+    },
+    {
+      "name": "review-accept-dot-start",
+      "before": "bytes[0] != b'/'",
+      "after": "bytes[0] != b'/' && bytes[0] != b'.'"
     }
   ],
   "retired_tests": [

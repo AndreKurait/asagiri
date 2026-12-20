@@ -46,6 +46,16 @@
       "name": "skip-an-element",
       "before": "        out.push(first[index].clone());\n        index += 1;",
       "after": "        out.push(first[index].clone());\n        index += 2;"
+    },
+    {
+      "name": "review-second-reversed",
+      "before": "out.push(second[index].clone());",
+      "after": "out.push(second[second.len() - 1 - index].clone());"
+    },
+    {
+      "name": "review-one-word-command-ignored",
+      "before": "if !command.is_empty() {",
+      "after": "if command.len() > 1 {"
     }
   ],
   "retired_tests": []

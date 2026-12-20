@@ -34,6 +34,16 @@
       "name": "rtmax-wrong-base",
       "before": "Some(64 - (65 - s) as u32)",
       "after": "Some(65 - (65 - s) as u32)"
+    },
+    {
+      "name": "review-unknown-as-default",
+      "before": "_ => None,",
+      "after": "_ => Some(0),"
+    },
+    {
+      "name": "review-default-unmapped",
+      "before": "0..=34 =>",
+      "after": "1..=34 =>"
     }
   ],
   "retired_tests": []
