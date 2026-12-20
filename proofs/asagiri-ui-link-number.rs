@@ -2,6 +2,8 @@ use vstd::prelude::*;
 
 verus! {
 
+/* EXECUTABLE_ITEMS */
+
 /// The value of the decimal digits s[start..end]; None when one is not a
 /// digit or a prefix exceeds u64::MAX (leading zeroes are allowed).
 spec fn decimal(s: Seq<u8>, start: int, end: int) -> Option<int>

@@ -23,7 +23,9 @@
     {"name": "minus-as-sign", "before": "bytes[0] == b'+'", "after": "bytes[0] == b'-'"},
     {"name": "wrap-on-overflow", "before": "if next > u64::MAX as u128 {", "after": "if next > u128::MAX {"},
     {"name": "skip-a-digit", "before": "        index += 1;", "after": "        index += 2;"},
-    {"name": "colon-is-a-digit", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"}
+    {"name": "colon-is-a-digit", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
+    {"name": "review-max-refused", "before": "if next > u64::MAX as u128 {", "after": "if next >= u64::MAX as u128 {"},
+    {"name": "review-wrong-base", "before": "value as u128 * 10", "after": "value as u128 * 16"}
   ],
   "retired_tests": []
 }

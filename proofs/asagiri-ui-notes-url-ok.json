@@ -21,7 +21,9 @@
     {"name": "allow-query", "before": "b'~' | b'/' | b'#')", "after": "b'~' | b'/' | b'#' | b'?')"},
     {"name": "dot-after-slash", "before": "bytes[index - 1] == b'.'", "after": "bytes[index - 1] == b'/'"},
     {"name": "first-pair-unchecked", "before": "index > prefix.len() &&", "after": "index > prefix.len() + 1 &&"},
-    {"name": "short-address", "before": "bytes.len() < prefix.len()", "after": "bytes.len() + 1 < prefix.len()"}
+    {"name": "short-address", "before": "bytes.len() < prefix.len()", "after": "bytes.len() + 1 < prefix.len()"},
+    {"name": "review-first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "review-every-later-dot-refused", "before": "bytes[index - 1] == b'.'", "after": "true"}
   ],
   "retired_tests": []
 }

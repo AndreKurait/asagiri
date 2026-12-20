@@ -15,7 +15,9 @@
     {"name": "one-script-short", "before": "queued.len() >= MAX_QUEUED", "after": "queued.len() + 1 >= MAX_QUEUED"},
     {"name": "drop-newest", "before": "queued.pop_front();", "after": "queued.pop_back();"},
     {"name": "raise-bound", "before": "MAX_QUEUED: usize = 64", "after": "MAX_QUEUED: usize = 65"},
-    {"name": "queue-and-run", "before": "    queued.push_back(js);\n    None", "after": "    queued.push_back(js.clone());\n    Some(js)"}
+    {"name": "queue-and-run", "before": "    queued.push_back(js);\n    None", "after": "    queued.push_back(js.clone());\n    Some(js)"},
+    {"name": "review-drop-two", "before": "        queued.pop_front();", "after": "        queued.pop_front();\n        queued.pop_front();"},
+    {"name": "review-live-script-replaced", "before": "return Some(js);", "after": "return Some(String::new());"}
   ],
   "retired_tests": [
     {

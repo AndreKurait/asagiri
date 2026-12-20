@@ -3,6 +3,8 @@
 //! decimal digit, no overflow), and refused when it is 0: `sharing` numbers
 //! links from 1. Proved for every input by proofs/asagiri-ui-link-number.rs.
 
+// The digit test stays a byte range, the form the proof reads.
+#[allow(clippy::manual_is_ascii_check)]
 pub(super) fn link_number(bytes: &[u8]) -> Option<u64> {
     let start = if !bytes.is_empty() && bytes[0] == b'+' { 1 } else { 0 };
     if start >= bytes.len() {
