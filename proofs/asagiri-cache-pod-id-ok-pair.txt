@@ -1,0 +1,6 @@
+        proof {
+            if bytes@[index as int] == b'.' && index + 1 < bytes@.len() && bytes@[index as int + 1] == b'.' {
+                assert(double_dot_at(bytes@, index as int));
+            }
+        }
+        if bytes[index] == b'.' && index + 1

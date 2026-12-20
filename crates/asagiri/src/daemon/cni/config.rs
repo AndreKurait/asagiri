@@ -25,6 +25,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+mod plain;
+mod trust_verdict;
+use plain::plain;
+use trust_verdict::{trust_verdict, Verdict};
+
 /// The spec versions Asagiri speaks, oldest first.
 pub const VERSIONS: [&str; 5] = ["0.3.0", "0.3.1", "0.4.0", "1.0.0", "1.1.0"];
 
@@ -55,18 +60,12 @@ impl Trust {
         if path != self.from && self.from.starts_with(path) {
             return Ok(());
         }
-        if m.uid() != self.uid {
-            return Err(Walk::Refused(format!("{} is owned by uid {}, not {}", path.display(), m.uid(), self.uid)));
+        // Group-write is allowed on `root:root` only: see trust_verdict.rs.
+        match trust_verdict(self.uid, m.uid(), m.gid(), m.mode()) {
+            Verdict::Trusted => Ok(()),
+            Verdict::OtherOwner => Err(Walk::Refused(format!("{} is owned by uid {}, not {}", path.display(), m.uid(), self.uid))),
+            Verdict::Writable => Err(Walk::Refused(format!("{} is writable by group or others (mode {:o})", path.display(), m.mode() & 0o7777))),
         }
-        // Official Kubernetes packages (e.g. Debian/Ubuntu `kubernetes-cni`)
-        // install `/etc/cni` as `0775 root:root`; group-write on `root:root`
-        // grants write access only to root, whereas world-write or non-root
-        // group-write would let unprivileged users tamper with CNI plugins.
-        let group_writable_non_root = (m.mode() & 0o020 != 0) && !(self.uid == 0 && m.gid() == 0);
-        if (m.mode() & 0o002 != 0) || group_writable_non_root {
-            return Err(Walk::Refused(format!("{} is writable by group or others (mode {:o})", path.display(), m.mode() & 0o7777)));
-        }
-        Ok(())
     }
 }
 
@@ -338,11 +337,6 @@ fn check((mut net, version, versions): (NetConfList, Option<String>, Vec<String>
     Ok(net)
 }
 
-/// `^[A-Za-z0-9][A-Za-z0-9_.-]*$`: a name in a bin dir, never a path.
-fn plain(kind: &str) -> bool {
-    kind.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,16 +387,6 @@ mod tests {
             ("a.conflist", r#"{"name":"n","cniVersion":1,"plugins":[{"type":"bridge"}]}"#),
         ] {
             assert!(parse(Path::new(f), text.as_bytes().to_vec()).is_err(), "{text}");
-        }
-    }
-
-    #[test]
-    fn plugin_types_are_plain_names() {
-        for good in ["bridge", "host-local", "cilium-cni", "calico_ipam", "a.b", "0"] {
-            assert!(plain(good), "{good}");
-        }
-        for bad in ["../x", "x/y", "/bin/sh", ".hidden", "-x", "_x", "a b", "a\0b", ""] {
-            assert!(!plain(bad), "{bad}");
         }
     }
 }
