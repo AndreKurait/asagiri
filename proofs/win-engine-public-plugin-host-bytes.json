@@ -1,0 +1,120 @@
+{
+  "summary": "A plugin may have the window open a host exactly when it is a public DNS name: at most 253 bytes, two or more valid a-z/0-9/- labels, no localhost label, a letter or xn-- top level that is not a private one, and not under home.arpa.",
+  "source": "crates/asagiri-win/src/engine/public_plugin_host_bytes.rs",
+  "signature": "pub(super) fn public_plugin_host_bytes(s: &[u8]) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    loop {",
+      "file": "proofs/win-engine-public-plugin-host-bytes-outer.txt"
+    },
+    {
+      "anchor": "        while end < s.len() && s[end] != b'.' {",
+      "file": "proofs/win-engine-public-plugin-host-bytes-end.txt"
+    },
+    {
+      "anchor": "        let label = &s[start..end];",
+      "file": "proofs/win-engine-public-plugin-host-bytes-label.txt"
+    },
+    {
+      "anchor": "        while index < label.len() {",
+      "file": "proofs/win-engine-public-plugin-host-bytes-class.txt"
+    },
+    {
+      "anchor": "                return false;\n            }\n            if !matches!(b, b'a'..=b'z') {",
+      "file": "proofs/win-engine-public-plugin-host-bytes-byte.txt"
+    },
+    {
+      "anchor": "            return false;\n        }\n        if end == s.len() {",
+      "file": "proofs/win-engine-public-plugin-host-bytes-localhost.txt"
+    },
+    {
+      "anchor": "            // The last label, the top level: a name has at least one label before it.",
+      "file": "proofs/win-engine-public-plugin-host-bytes-last.txt"
+    },
+    {
+      "anchor": "                || label == CORP;",
+      "file": "proofs/win-engine-public-plugin-host-bytes-result.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "longer-name",
+      "before": "s.len() > 253",
+      "after": "s.len() > 254"
+    },
+    {
+      "name": "longer-label",
+      "before": "label.len() > 63",
+      "after": "label.len() > 64"
+    },
+    {
+      "name": "allow-leading-hyphen",
+      "before": "label[0] == b'-'",
+      "after": "label[0] == b'#'"
+    },
+    {
+      "name": "allow-trailing-hyphen",
+      "before": "label[label.len() - 1] == b'-'",
+      "after": "label[label.len() - 1] == b'#'"
+    },
+    {
+      "name": "allow-uppercase",
+      "before": "b'a'..=b'z' | b'0'..=b'9' | b'-')",
+      "after": "b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-')"
+    },
+    {
+      "name": "allow-a-single-label",
+      "before": "return start > 0 && tld",
+      "after": "return tld"
+    },
+    {
+      "name": "allow-lan",
+      "before": "                || label == LAN\n",
+      "after": ""
+    },
+    {
+      "name": "allow-under-home-arpa",
+      "before": "!s.ends_with(&UNDER_HOME_ARPA)",
+      "after": "true"
+    },
+    {
+      "name": "allow-localhost6",
+      "before": "matches!(label[9], b'4' | b'6')",
+      "after": "matches!(label[9], b'4')"
+    },
+    {
+      "name": "allow-a-digit-top-level",
+      "before": "                letters = false;",
+      "after": "                letters = true;"
+    },
+    {
+      "name": "allow-localhost-label",
+      "before": "if label == LOCALHOST ||",
+      "after": "if false ||"
+    },
+    {
+      "name": "review-allow-one-letter-top-level",
+      "before": "(label.len() >= 2 && letters)",
+      "after": "(label.len() >= 1 && letters)"
+    },
+    {
+      "name": "review-allow-home-arpa",
+      "before": "s != HOME_ARPA &&",
+      "after": "true &&"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::engine::plugin_open_tests::public_host_names_only",
+      "covered_by": "result == public_host(s@) for public_plugin_host_bytes, which engine::public_plugin_host calls on s.as_bytes(): example.com, web-8080.example.co.uk and site.xn--p1ai have a dot, only valid labels and a letter or xn-- top level that is not private; \"\", intranet and localhost fail has_dot; app.localhost, box.local, svc.internal and router.lan fail last_label_valid (a private top level); x.home.arpa is under_home_arpa; 127.0.0.1 fails last_label_valid (top level \"1\"); *.example.com and -a.example.com fail every_label_valid ('*' is not ldh, a leading '-')"
+    }
+  ]
+}

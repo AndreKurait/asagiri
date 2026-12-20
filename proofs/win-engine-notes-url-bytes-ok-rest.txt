@@ -1,0 +1,8 @@
+    while index < url.len()
+        invariant
+            48 <= index <= url@.len(),
+            has_prefix(url@),
+            forall|j: int| 48 <= j < index ==> allowed(#[trigger] url@[j]),
+            forall|j: int| 48 <= j && j + 1 < index ==> !(#[trigger] url@[j] == b'.' && url@[j + 1] == b'.'),
+        decreases url@.len() - index,
+    {
