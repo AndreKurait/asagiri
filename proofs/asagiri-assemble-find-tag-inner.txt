@@ -1,0 +1,11 @@
+        while same && j < n
+            invariant
+                n == w@.len(),
+                lower@ == t@,
+                want@ == w@,
+                lower@.len() <= usize::MAX,
+                i + n <= t@.len(),
+                0 <= j <= n,
+                same == (forall|jj: int| 0 <= jj < j ==> lower_ascii(#[trigger] t@[i + jj]) == lower_ascii(w@[jj])),
+            decreases n - j,
+        {

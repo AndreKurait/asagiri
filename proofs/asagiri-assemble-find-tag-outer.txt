@@ -1,0 +1,14 @@
+    while i < end
+        invariant
+            n == w@.len(),
+            1 <= n,
+            lower@ == t@,
+            want@ == w@,
+            t@ == utf8(text),
+            w@ == utf8(name),
+            lower@.len() <= usize::MAX,
+            end as int == (if t@.len() >= n - 1 { t@.len() - (n - 1) } else { 0 }),
+            from <= i,
+            forall|k: int| from <= k < i ==> !tag_at(t@, w@, k),
+        decreases end - i,
+    {
