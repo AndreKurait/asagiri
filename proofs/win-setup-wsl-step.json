@@ -16,7 +16,9 @@
     {"name": "still-off-without-restart", "before": "Some(at) => restarted(at),\n            None => false,", "after": "Some(at) => !restarted(at),\n            None => false,"},
     {"name": "still-off-without-record", "before": "Some(at) => restarted(at),\n            None => false,", "after": "Some(at) => restarted(at),\n            None => true,"},
     {"name": "components-ignored", "before": "    if components_off() {", "after": "    if false {"},
-    {"name": "ready-is-welcome", "before": "    WslStep::Ready\n}", "after": "    WslStep::Welcome\n}"}
+    {"name": "ready-is-welcome", "before": "    WslStep::Ready\n}", "after": "    WslStep::Welcome\n}"},
+    {"name": "pending-restart-is-ready", "before": "        return WslStep::Restart;", "after": "        return WslStep::Ready;"},
+    {"name": "components-off-is-ready", "before": "        return WslStep::Welcome;\n    }\n    WslStep::Ready", "after": "        return WslStep::Ready;\n    }\n    WslStep::Ready"}
   ],
   "retired_tests": []
 }

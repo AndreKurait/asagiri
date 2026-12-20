@@ -19,7 +19,9 @@
     {"name": "accept-g", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
     {"name": "refuse-capital-a", "before": "b'A'..=b'F'", "after": "b'B'..=b'F'"},
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
-    {"name": "accept-space", "before": "b'0'..=b'9' |", "after": "b' ' | b'0'..=b'9' |"}
+    {"name": "accept-space", "before": "b'0'..=b'9' |", "after": "b' ' | b'0'..=b'9' |"},
+    {"name": "accept-any-byte", "before": "            _ => return false,", "after": "            _ => {}"},
+    {"name": "skip-first-byte", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"}
   ],
   "retired_tests": []
 }

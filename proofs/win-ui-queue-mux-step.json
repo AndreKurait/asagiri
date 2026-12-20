@@ -19,7 +19,9 @@
     {"name": "stdout-is-stderr", "before": "stderr: stream_type == 2", "after": "stderr: stream_type == 1"},
     {"name": "length-byte-weight", "before": "pending[5] as usize * 65_536", "after": "pending[5] as usize * 65_535"},
     {"name": "length-bytes-swapped", "before": "pending[6] as usize * 256 + pending[7] as usize", "after": "pending[7] as usize * 256 + pending[6] as usize"},
-    {"name": "bigger-limit", "before": "16 * 1024 * 1024", "after": "17 * 1024 * 1024"}
+    {"name": "bigger-limit", "before": "16 * 1024 * 1024", "after": "17 * 1024 * 1024"},
+    {"name": "padding-byte-two-unchecked", "before": "pending[2] == 0", "after": "pending[1] == 0"},
+    {"name": "high-length-byte-dropped", "before": "pending[4] as usize * 16_777_216", "after": "pending[4] as usize * 0"}
   ],
   "retired_tests": []
 }

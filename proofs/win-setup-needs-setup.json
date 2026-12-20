@@ -43,6 +43,16 @@
       "name": "empty-list-is-fine",
       "before": "    }\n    true\n}",
       "after": "    }\n    false\n}"
+    },
+    {
+      "name": "match-inverted",
+      "before": "names[index].as_str() == name",
+      "after": "names[index].as_str() != name"
+    },
+    {
+      "name": "first-name-skipped",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
     }
   ],
   "retired_tests": []
