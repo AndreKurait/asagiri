@@ -1,0 +1,26 @@
+{
+  "summary": "The USB helper's install script quotes every path as text a POSIX shell reads back as exactly one word equal to the input, with no expansion, globbing or splitting, for every string.",
+  "source": "crates/asagiri/src/usb/helper/sh_quote.rs",
+  "signature": "pub(super) fn sh_quote(s: &str) -> String {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "    for ch in s.chars() {", "file": "proofs/asagiri-helper-sh-quote-loop.txt"},
+    {"anchor": "        // Inside single quotes only a quote is special.", "file": "proofs/asagiri-helper-sh-quote-step.txt"},
+    {"anchor": "    // The closing quote.", "file": "proofs/asagiri-helper-sh-quote-close.txt"}
+  ],
+  "mutants": [
+    {"name": "no-reopen", "before": "out.push_str(\"'\\\\''\");", "after": "out.push_str(\"'\\\\'\");"},
+    {"name": "backslash-in-quotes", "before": "out.push_str(\"'\\\\''\");", "after": "out.push_str(\"\\\\'\");"},
+    {"name": "escape-double-quote", "before": "if ch == '\\'' {", "after": "if ch == '\"' {"},
+    {"name": "no-closing-quote", "before": "    out.push('\\'');\n    out\n", "after": "    out\n"},
+    {"name": "drop-backslashes", "before": "            out.push(ch);", "after": "            if ch != '\\\\' { out.push(ch); }"},
+    {"name": "open-with-double-quote", "before": "    out.push('\\'');\n    for ch", "after": "    out.push('\"');\n    for ch"}
+  ],
+  "retired_tests": []
+}
