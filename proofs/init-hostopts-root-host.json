@@ -1,0 +1,57 @@
+{
+  "summary": "The host id mapped to container root is that of the first user-namespace line with container id 0 and a nonzero length, and None exactly when no line has both.",
+  "source": "crates/asagiri-init/src/linux/hostopts/root_host.rs",
+  "signature": "pub(super) fn root_host(maps: &[IdMap]) -> Option<u32> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < maps.len() {",
+      "file": "proofs/init-hostopts-root-host-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-line-maps-root",
+      "before": "map.container_id == 0 && map.length > 0",
+      "after": "map.container_id == 0"
+    },
+    {
+      "name": "any-line-maps-root",
+      "before": "map.container_id == 0 && map.length > 0",
+      "after": "map.length > 0"
+    },
+    {
+      "name": "container-id-returned",
+      "before": "return Some(map.host_id);",
+      "after": "return Some(map.container_id);"
+    },
+    {
+      "name": "first-line-skipped",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "none-is-zero",
+      "before": "    None\n}",
+      "after": "    Some(0)\n}"
+    },
+    {
+      "name": "single-id-line-refused",
+      "before": "map.length > 0",
+      "after": "map.length > 1"
+    },
+    {
+      "name": "odd-lines-skipped",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    }
+  ],
+  "retired_tests": []
+}

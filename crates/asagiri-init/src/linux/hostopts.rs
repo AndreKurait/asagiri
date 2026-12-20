@@ -19,8 +19,13 @@ use asagiri_proto::StrList;
 use super::devices::{self, Rule};
 use super::sys;
 
+mod parse_strict_id;
+mod root_host;
 mod userns_entry_ok;
 
+pub(super) use parse_strict_id::parse_strict_id;
+pub use root_host::IdMap;
+use root_host::root_host;
 use userns_entry_ok::userns_entry_ok;
 
 /// Which namespace a sysctl is written in.
@@ -100,14 +105,6 @@ pub enum GroupsPolicy {
     Strict,
 }
 
-/// One Linux user-namespace UID or GID mapping (`<container_id> <host_id> <length>`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IdMap {
-    pub container_id: u32,
-    pub host_id: u32,
-    pub length: u32,
-}
-
 #[derive(Debug, Default)]
 pub struct HostOpts {
     pub seccomp: Option<String>,
@@ -180,12 +177,8 @@ impl HostOpts {
     /// Returns the host `(uid, gid)` mapped to container `0:0` when a valid
     /// user-namespace mapping is configured.
     pub fn mapped_root(&self) -> Option<(u32, u32)> {
-        let uid0 = self.userns_uids.iter().find_map(|m| {
-            (m.container_id == 0 && m.length > 0).then_some(m.host_id)
-        })?;
-        let gid0 = self.userns_gids.iter().find_map(|m| {
-            (m.container_id == 0 && m.length > 0).then_some(m.host_id)
-        })?;
+        let uid0 = root_host(&self.userns_uids)?;
+        let gid0 = root_host(&self.userns_gids)?;
         Some((uid0, gid0))
     }
 
@@ -491,15 +484,6 @@ fn unified_number(val: &str) -> Option<u64> {
         return None;
     }
     val.parse().ok()
-}
-
-/// Strict Linux UID/GID parser for `/etc/passwd` and `/etc/group` columns:
-/// ASCII digits only, strictly `< u32::MAX` (rejects `+0`, `-1`, `u32::MAX`).
-pub(super) fn parse_strict_id(s: &str) -> Option<u32> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse::<u32>().ok().filter(|&v| v < u32::MAX)
 }
 
 /// The nodes `--device` asks for and the rules that let the container use
@@ -1222,12 +1206,8 @@ mod tests {
 
     #[test]
     fn security_audit_hostopts_regressions() {
-        // M5: strict numeric ID parsing rejects signed/overflow/non-digit inputs.
-        assert_eq!(parse_strict_id("0"), Some(0));
-        assert_eq!(parse_strict_id("1000"), Some(1000));
-        for bad in ["", "+0", "-1", "4294967296", "100abc", " 0"] {
-            assert_eq!(parse_strict_id(bad), None, "{bad:?} must be rejected");
-        }
+        // M5 (strict numeric ID parsing) is proved for every input:
+        // proofs/init-hostopts-parse-strict-id.rs.
 
         // C1: unprivileged resolve_devices rejects non-/dev paths, /dev/ directory,
         // traversal, and invalid permissions.

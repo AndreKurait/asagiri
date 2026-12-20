@@ -1,0 +1,11 @@
+    loop
+        invariant
+            0 <= start <= index <= path@.len(),
+            starts(path@, start as int),
+            no_slash(path@, start as int, index as int),
+            forall|k: int| 0 <= k < out@.len() ==> name(path@, #[trigger] out@[k]),
+            forall|k: int| 0 <= k < out@.len() - 1 ==> (#[trigger] out@[k]).1 < out@[k + 1].0,
+            forall|k: int| 0 <= k < out@.len() ==> (#[trigger] out@[k]).1 < start,
+            forall|j: int| 0 <= j < start && kept(path@, j) ==> covered(out@, j),
+        decreases path@.len() - index,
+    {
