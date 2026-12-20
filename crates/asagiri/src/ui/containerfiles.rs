@@ -13,8 +13,10 @@ use serde_json::{Value, json};
 
 use crate::client;
 
+mod padding;
 mod tar_number;
 
+use padding::padding;
 use tar_number::tar_number;
 
 /// `link|type|size|mtime|name` for each entry of the folder `$1`, the name
@@ -273,10 +275,6 @@ fn entry(r: &mut impl Read) -> io::Result<Entry> {
             _ => return Ok(Entry::Other),
         }
     }
-}
-
-fn padding(size: u64) -> usize {
-    ((512 - size % 512) % 512) as usize
 }
 
 /// A NUL-ended header field or record as text.
