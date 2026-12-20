@@ -566,7 +566,7 @@ pub fn post_lines_unbounded(path: &str, on_line: impl FnMut(Value)) -> io::Resul
 }
 
 #[cfg(unix)]
-fn post_lines_inner(path: &str, auth: Option<&str>, timeout: Option<Duration>, opened: impl FnOnce(&UnixStream), mut on_line: impl FnMut(Value)) -> io::Result<u16> {
+fn post_lines_inner(path: &str, auth: Option<&str>, timeout: Option<Duration>, opened: impl FnOnce(&UnixStream), on_line: impl FnMut(Value)) -> io::Result<u16> {
     if auth.is_some_and(|a| a.contains(['\r', '\n'])) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "header contains a line break"));
     }
@@ -575,32 +575,7 @@ fn post_lines_inner(path: &str, auth: Option<&str>, timeout: Option<Duration>, o
     opened(&s);
     let req = format!("POST {path} HTTP/1.1\r\nHost: asagiri\r\nConnection: close\r\n{auth}{}Content-Type: application/json\r\nContent-Length: 0\r\n\r\n", op_header());
     s.write_all(req.as_bytes())?;
-    let mut r = BufReader::new(s);
-    let (status, len, chunked) = head(&mut r)?;
-    let mut pending = Vec::new();
-    let mut lines = |pending: &mut Vec<u8>| {
-        while let Some(i) = pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = pending.drain(..=i).collect();
-            if let Ok(v) = serde_json::from_slice::<Value>(&line) {
-                on_line(v);
-            }
-        }
-    };
-    if chunked {
-        while let Some(c) = chunk(&mut r)? {
-            pending.extend_from_slice(&c);
-            lines(&mut pending);
-        }
-    } else if let Some(n) = len {
-        pending.resize(n, 0);
-        r.read_exact(&mut pending)?;
-    } else if status != 204 {
-        r.read_to_end(&mut pending)?;
-    }
-    // A last line with no newline, or a plain error body.
-    pending.push(b'\n');
-    lines(&mut pending);
-    Ok(status)
+    json_lines_reply(s, on_line)
 }
 
 /// A POST of a JSON body whose answer is JSON lines arriving over time,
@@ -608,10 +583,17 @@ fn post_lines_inner(path: &str, auth: Option<&str>, timeout: Option<Duration>, o
 /// Returns the HTTP status; a body that is not lines (an error) comes to
 /// `on_line` as one value if it is JSON.
 #[cfg(unix)]
-pub fn post_json_lines(path: &str, body: &Value, mut on_line: impl FnMut(Value)) -> io::Result<u16> {
+pub fn post_json_lines(path: &str, body: &Value, on_line: impl FnMut(Value)) -> io::Result<u16> {
     let mut s = connect(None)?;
     let payload = body.to_string();
     write!(s, "POST {path} HTTP/1.1\r\nHost: asagiri\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}", payload.len())?;
+    json_lines_reply(s, on_line)
+}
+
+/// Reads a reply whose body is JSON lines and hands each line that parses to
+/// `on_line`; returns the HTTP status.
+#[cfg(unix)]
+fn json_lines_reply(s: impl Read, mut on_line: impl FnMut(Value)) -> io::Result<u16> {
     let mut r = BufReader::new(s);
     let (status, len, chunked) = head(&mut r)?;
     let mut pending = Vec::new();
@@ -629,11 +611,15 @@ pub fn post_json_lines(path: &str, body: &Value, mut on_line: impl FnMut(Value))
             lines(&mut pending);
         }
     } else if let Some(n) = len {
-        pending.resize(n, 0);
-        r.read_exact(&mut pending)?;
+        // As in answer: no allocation of a claimed Content-Length up front.
+        r.by_ref().take(n as u64).read_to_end(&mut pending)?;
+        if pending.len() != n {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "body ended early"));
+        }
     } else if status != 204 {
         r.read_to_end(&mut pending)?;
     }
+    // A last line with no newline, or a plain error body.
     pending.push(b'\n');
     lines(&mut pending);
     Ok(status)
@@ -1096,5 +1082,17 @@ mod tests {
         assert!(matches!(super::answer(reply), Err(e) if e.kind() == io::ErrorKind::UnexpectedEof));
         let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef"[..];
         assert!(matches!(super::answer(reply), Ok(r) if r.status == 200 && r.body == b"abc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn json_lines_reply_refuses_a_claimed_size_the_reply_does_not_carry() {
+        let mut seen = Vec::new();
+        let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: 1152921504606846976\r\n\r\n{\"a\":1}\n"[..];
+        assert!(matches!(super::json_lines_reply(reply, |v| seen.push(v)), Err(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        assert!(seen.is_empty());
+        let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{\"a\":1}\n{\"b\":2}\n"[..];
+        assert_eq!(super::json_lines_reply(reply, |v| seen.push(v)).unwrap(), 200);
+        assert_eq!(seen, vec![serde_json::json!({"a": 1}), serde_json::json!({"b": 2})]);
     }
 }
