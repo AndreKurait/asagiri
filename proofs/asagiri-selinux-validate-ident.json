@@ -24,7 +24,9 @@
     {"name": "accept-backtick", "before": "b'a'..=b'z'", "after": "b'`'..=b'z'"},
     {"name": "accept-any-byte", "before": "_ => return Err(format!(\"invalid SELinux {what} {val:?}\")),", "after": "_ => index += 1,"},
     {"name": "skip-a-byte", "before": "=> index += 1,", "after": "=> index += 2,"},
-    {"name": "skip-first-byte", "before": "let mut index = 0;", "after": "let mut index = 1;"}
+    {"name": "skip-first-byte", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "accept-after-first-good-byte", "before": "=> index += 1,", "after": "=> return Ok(()),"},
+    {"name": "accept-non-ascii", "before": "b'.' | b'_' | b'-' =>", "after": "b'.' | b'_' | b'-' | 0x80..=0xff =>"}
   ],
   "retired_tests": []
 }
