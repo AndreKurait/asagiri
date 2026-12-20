@@ -1,0 +1,16 @@
+{
+  "summary": "The DTB v17 header for a structure block of s bytes and a strings block of t bytes is magic d00dfeed, totalsize 56 + s + t, structure at 56, strings at 56 + s, reservation map at 40, version 17 back to 16, boot CPU 0 and both sizes, and a blob whose size does not fit a u32 is refused instead of wrapping.",
+  "source": "crates/asagiri-vmm/src/hvf/fdt/fdt_header.rs",
+  "signature": "pub(super) fn fdt_header(size_dt_struct: u32, size_dt_strings: u32) -> Option<[u32; 10]> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "strings-over-struct", "before": "let off_dt_strings = OFF_DT_STRUCT.checked_add(size_dt_struct)?;", "after": "let off_dt_strings = OFF_DT_STRUCT.checked_add(0)?;"},
+    {"name": "total-without-strings", "before": "let totalsize = off_dt_strings.checked_add(size_dt_strings)?;", "after": "let totalsize = off_dt_strings.checked_add(0)?;"},
+    {"name": "sizes-swapped", "before": "        size_dt_strings,\n        size_dt_struct,", "after": "        size_dt_struct,\n        size_dt_strings,"},
+    {"name": "struct-over-reservation-map", "before": "OFF_DT_STRUCT: u32 = 56", "after": "OFF_DT_STRUCT: u32 = 40"},
+    {"name": "wrapping-total", "before": "let totalsize = off_dt_strings.checked_add(size_dt_strings)?;", "after": "let totalsize = off_dt_strings.wrapping_add(size_dt_strings);"},
+    {"name": "version-16", "before": "FDT_VERSION: u32 = 17", "after": "FDT_VERSION: u32 = 16"}
+  ],
+  "retired_tests": []
+}
