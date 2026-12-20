@@ -1,0 +1,13 @@
+        let ghost a0 = acc;
+        let ghost b0 = bits;
+        let ghost big = bytes_number(out@);
+        let ghost old_out = out@;
+        let ghost before = sextets(s@.subrange(0, index - 1));
+        let ghost w: u32 = v as u32;
+        proof {
+            assert(sextet(c) == v as int);
+            assert(sextets(s@.subrange(0, index as int)) == before.push(v as int));
+            assert(before.push(v as int).drop_last() =~= before);
+            assert(number(before.push(v as int), 64) == number(before, 64) * 64 + v);
+        }
+        acc = (acc << 6) | v as u32;
