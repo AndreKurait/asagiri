@@ -1,0 +1,15 @@
+    for c in walk: command.chars()
+        invariant
+            walk.iter.obeys_prophetic_iter_laws(),
+            walk.seq() == command@,
+            command@.subrange(0, command@.len() as int) == command@,
+            plain(walk.seq().subrange(0, walk.index() as int)),
+            out@ == head() + esc(walk.seq().subrange(0, walk.index() as int)),
+    {
+        proof {
+            let i = walk.index() as int;
+            let done = walk.seq().subrange(0, i + 1);
+            assert(done.drop_last() =~= walk.seq().subrange(0, i));
+            assert(done.last() == c);
+            assert(done[i] == c);
+        }
