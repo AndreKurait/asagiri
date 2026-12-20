@@ -1,0 +1,15 @@
+{
+  "summary": "The head of a UDP session's stream from the host is a whole datagram of the big-endian u16 length L exactly when it holds 2 + L bytes and 2 + L fits the limit; a frame longer than the limit is refused at once, and anything shorter is waited for; a datagram never reaches past the bytes held or the limit.",
+  "source": "crates/asagiri-init/src/linux/relay/next_frame.rs",
+  "signature": "pub(super) fn next_frame(buf: &[u8], limit: usize) -> Frame {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "little-endian", "before": "buf[0] as usize * 256 + buf[1] as usize", "after": "buf[1] as usize * 256 + buf[0] as usize"},
+    {"name": "limit-off-by-one", "before": "2 + len > limit", "after": "2 + len >= limit"},
+    {"name": "waits-for-too-long", "before": "return Frame::TooLong;", "after": "return Frame::Partial;"},
+    {"name": "one-byte-short", "before": "buf.len() < 2 + len", "after": "buf.len() < 1 + len"},
+    {"name": "length-includes-header", "before": "Frame::Datagram(len)\n}", "after": "Frame::Datagram(len + 2)\n}"}
+  ],
+  "retired_tests": []
+}

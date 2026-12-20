@@ -21,6 +21,8 @@ mod frame_room;
 use frame_room::frame_room;
 mod loopback_port_of;
 use loopback_port_of::loopback_port_of;
+mod next_frame;
+use next_frame::{Frame, next_frame};
 mod redirected_from;
 use redirected_from::redirected_from;
 mod redirected_from6;
@@ -492,18 +494,18 @@ fn udp_step(host: RawFd, target: RawFd, up: &mut Pipe, down: &mut Pipe) -> io::R
             Err(e) => return Err(e),
         }
     }
-    while up.buf.len() >= 2 {
-        let len = u16::from_be_bytes([up.buf[0], up.buf[1]]) as usize;
-        // A frame that can never fit the buffer would stop the relay for
-        // good: it ends the session instead.
-        if 2 + len > BUF {
-            up.shut = true;
-            down.shut = true;
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "a datagram frame longer than the relay's buffer"));
-        }
-        if up.buf.len() < 2 + len {
-            break;
-        }
+    loop {
+        let len = match next_frame(&up.buf, BUF) {
+            Frame::Partial => break,
+            // A frame that can never fit the buffer would stop the relay for
+            // good: it ends the session instead.
+            Frame::TooLong => {
+                up.shut = true;
+                down.shut = true;
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "a datagram frame longer than the relay's buffer"));
+            }
+            Frame::Datagram(len) => len,
+        };
         // SAFETY: sending from a buffer we own on a connected socket.
         unsafe { libc::send(target, up.buf[2..].as_ptr().cast(), len, libc::MSG_DONTWAIT) };
         up.buf.drain(..2 + len);
