@@ -14,7 +14,9 @@
     {"name": "creat-as-trunc", "before": "{ MACOS_O_CREAT } else", "after": "{ MACOS_O_TRUNC } else"},
     {"name": "x86-directory-bit", "before": "LINUX_O_DIRECTORY: u32 = 0o40000", "after": "LINUX_O_DIRECTORY: u32 = 0o200000"},
     {"name": "darwin-excl-value", "before": "MACOS_O_EXCL: i32 = 0x800", "after": "MACOS_O_EXCL: i32 = 0x400"},
-    {"name": "nofollow-always", "before": "if lf & LINUX_O_NOFOLLOW != 0 {", "after": "if true {"}
+    {"name": "nofollow-always", "before": "if lf & LINUX_O_NOFOLLOW != 0 {", "after": "if true {"},
+    {"name": "reserved-mode-passthrough", "before": "_ => MACOS_O_RDONLY,", "after": "_ => (lf & 3) as i32,"},
+    {"name": "cloexec-bit-leaks", "before": "{ MACOS_O_NOFOLLOW } else { 0 }", "after": "{ MACOS_O_NOFOLLOW } else { 0x1000000 }"}
   ],
   "retired_tests": [
     {"test": "asagiri_vmm::hvf::fs::tests::translates_linux_open_flags", "covered_by": "result & 3i32 == access_mode(lf) (O_RDWR for mode 2), the O_CREAT, O_TRUNC and O_NOFOLLOW clauses; fs.rs checks MACOS_O_* == libc::O_* at compile time; main witnesses this exact input (0o101102 gives 0x702)"}

@@ -12,7 +12,9 @@
     {"name": "uid-is-gid", "before": "uid: req[24] as u32 + req[25] as u32 * 0x100 + req[26] as u32 * 0x1_0000 + req[27] as u32 * 0x100_0000", "after": "uid: req[28] as u32 + req[29] as u32 * 0x100 + req[30] as u32 * 0x1_0000 + req[31] as u32 * 0x100_0000"},
     {"name": "unique-top-byte-dropped", "before": "+ req[15] as u64 * 0x100_0000_0000_0000,", "after": ","},
     {"name": "nodeid-byte-weight", "before": "+ req[17] as u64 * 0x100\n", "after": "+ req[17] as u64 * 0x1_0000\n"},
-    {"name": "gid-big-endian-pair", "before": "gid: req[28] as u32 + req[29] as u32 * 0x100", "after": "gid: req[29] as u32 + req[28] as u32 * 0x100"}
+    {"name": "gid-big-endian-pair", "before": "gid: req[28] as u32 + req[29] as u32 * 0x100", "after": "gid: req[29] as u32 + req[28] as u32 * 0x100"},
+    {"name": "nodeid-low-byte-from-unique", "before": "nodeid: req[16] as u64", "after": "nodeid: req[8] as u64"},
+    {"name": "uid-high-byte-from-padding", "before": "req[27] as u32 * 0x100_0000", "after": "req[32] as u32 * 0x100_0000"}
   ],
   "retired_tests": []
 }

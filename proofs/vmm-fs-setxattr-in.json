@@ -17,7 +17,9 @@
     {"name": "value-half-checked", "before": "if body.len() - value_start < size {", "after": "if body.len() - value_start < size / 2 {"},
     {"name": "value-includes-nul", "before": "let value_start = name_end + 1;", "after": "let value_start = name_end;"},
     {"name": "exact-value-refused", "before": "if body.len() - value_start < size {", "after": "if body.len() - value_start <= size {"},
-    {"name": "size-byte-weight", "before": "body[1] as u32 * 0x100 + body[2]", "after": "body[1] as u32 * 0x1_0000 + body[2]"}
+    {"name": "size-byte-weight", "before": "body[1] as u32 * 0x100 + body[2]", "after": "body[1] as u32 * 0x1_0000 + body[2]"},
+    {"name": "value-end-misses-nul", "before": "value_end: value_start + size", "after": "value_end: name_end + size"},
+    {"name": "flags-top-byte-ignored", "before": " + body[7] as u32 * 0x100_0000;", "after": ";"}
   ],
   "retired_tests": []
 }
