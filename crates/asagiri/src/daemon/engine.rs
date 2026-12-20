@@ -209,10 +209,12 @@ fn stopped_marker() -> Option<std::path::PathBuf> {
 /// else half the Mac's RAM up to 8 GiB.
 pub fn memory_ceiling() -> u64 {
     if let Some(mib) = std::env::var("ASAGIRI_MEMORY_MIB").ok().and_then(|v| v.parse::<u64>().ok()) {
-        return mib << 20;
+        return mib.saturating_mul(1 << 20);
     }
     if let Some(mib) = resources()["memory_mib"].as_u64() {
-        return (mib << 20).clamp(1 << 30, physical_memory());
+        // A host under 1 GiB (or a failed read, 0) gets the 1 GiB floor
+        // rather than a `clamp` panic with min > max.
+        return mib.saturating_mul(1 << 20).clamp(1 << 30, physical_memory().max(1 << 30));
     }
     (physical_memory() / 2).clamp(2 << 30, 8 << 30)
 }
