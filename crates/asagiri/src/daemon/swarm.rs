@@ -29,6 +29,8 @@ use super::time;
 
 mod id_digits;
 use id_digits::id_digits;
+mod restart_due;
+use restart_due::restart_due;
 mod still_monitored;
 use still_monitored::still_monitored;
 mod update_budget;
@@ -1660,19 +1662,9 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
         let last = ts.iter().filter(|t| t.desired == "running" || ended(t)).max_by_key(|t| t.created);
         let restart = match last {
             None => true,
-            // Shut down on purpose (an update's stop-first, a scale down
-            // undone): replaced at once. One that failed or completed by
-            // itself is the restart policy's.
-            Some(t) if now_state(t) == "shutdown" => true,
             Some(t) => {
-                let s = now_state(t);
                 let attempts = ts.iter().filter(|x| up_to_date(x) && matches!(now_state(x), "failed" | "complete" | "rejected")).count() as u64;
-                let allowed = match condition.as_str() {
-                    "none" => false,
-                    "on-failure" => s != "complete",
-                    _ => true,
-                };
-                allowed && (max_attempts == 0 || attempts < max_attempts) && now >= t.timestamp.saturating_add(delay.as_nanos() as u64)
+                restart_due(now_state(t), &condition, attempts, max_attempts, now, t.timestamp, delay.as_nanos() as u64)
             }
         };
         if !restart {
