@@ -25,7 +25,9 @@
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
     {"name": "accept-relative", "before": "bytes[0] != b'/'", "after": "false"},
     {"name": "absolute-checked-at-end", "before": "bytes[0] != b'/'", "after": "bytes[bytes.len() - 1] != b'/'"},
-    {"name": "swap-fault", "before": "return Err(TargetFault::NotAbsolute);", "after": "return Err(TargetFault::InvalidCharacters);"}
+    {"name": "swap-fault", "before": "return Err(TargetFault::NotAbsolute);", "after": "return Err(TargetFault::InvalidCharacters);"},
+    {"name": "reject-tab-too", "before": "b'\\0' | b'\\n' | b'\\r'", "after": "b'\\0' | b'\\n' | b'\\r' | b'\\t'"},
+    {"name": "reject-bare-root", "before": "if bytes[0] != b'/' {", "after": "if bytes[0] != b'/' || bytes.len() < 2 {"}
   ],
   "retired_tests": []
 }
