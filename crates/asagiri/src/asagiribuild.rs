@@ -1242,10 +1242,11 @@ mod tests {
     /// A `-f` read here (a fifo, `<(...)`) is given to docker as `-f -`
     /// with its text on stdin; nothing else changes. (Every argument list
     /// is proved by proofs/asagiri-asagiribuild-dockerfile-on-stdin.rs;
-    /// this checks the wrapper hands it `takes_value`.)
+    /// the `--label` case checks the wrapper hands it `takes_value`.)
     #[test]
     fn a_dockerfile_read_here_goes_to_docker_on_stdin() {
         assert_eq!(with_dockerfile_on_stdin(&sv(&["-t", "/p", "--file", "/p", "."]), "/p"), sv(&["-t", "/p", "--file", "-", "."]), "a tag spelled like the path stays");
+        assert_eq!(with_dockerfile_on_stdin(&sv(&["--label", "--file=/p", "."]), "/p"), sv(&["--label", "--file=/p", "."]), "a flag's value is read as given");
         assert_eq!(dockerfile_arg(&sv(&["-t", "-f", "--file", "rel/df", "."])).as_deref(), Some("rel/df"));
         assert_eq!(dockerfile_arg(&sv(&["--file=x", "."])).as_deref(), Some("x"));
         assert_eq!(dockerfile_arg(&sv(&["."])), None);

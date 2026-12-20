@@ -29,7 +29,9 @@
     {"name": "path-after-f-kept", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "            out.push(\"-\".to_owned());", "after": "            out.push(rest[i].clone());"},
     {"name": "flag-value-not-skipped", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "if takes_value(a.as_str()) && i < rest.len() {", "after": "if false && i < rest.len() {"},
     {"name": "file-flag-dropped", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "            out.push(a.clone());\n            out.push(\"-\".to_owned());", "after": "            out.push(\"-\".to_owned());"},
-    {"name": "tag-no-value", "source": "crates/asagiri/src/asagiribuild/takes_value.rs", "before": "    name == \"-t\"\n        || ", "after": "    "}
+    {"name": "tag-no-value", "source": "crates/asagiri/src/asagiribuild/takes_value.rs", "before": "    name == \"-t\"\n        || ", "after": "    "},
+    {"name": "label-not-a-value-flag", "source": "crates/asagiri/src/asagiribuild/takes_value.rs", "before": "|| name == \"--label\"", "after": "|| name == \"--labels\""},
+    {"name": "double-dash-names-file", "source": "crates/asagiri/src/asagiribuild/dockerfile_on_stdin.rs", "before": "(a.as_str() == \"-f\" || a.as_str() == \"--file\")", "after": "(a.as_str() == \"-f\" || a.as_str() == \"--file\" || a.as_str() == \"--\")"}
   ],
   "retired_tests": []
 }

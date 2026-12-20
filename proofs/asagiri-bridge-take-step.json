@@ -12,7 +12,9 @@
     {"name": "one-more-byte-before-waiting", "before": "} else if used >= window {", "after": "} else if used > window {"},
     {"name": "closed-full-window-waits", "before": "    if closed {", "after": "    if closed && used < window {"},
     {"name": "grant-not-counted", "before": "TakeStep::Granted(used + n)", "after": "TakeStep::Granted(used)"},
-    {"name": "closed-still-grants", "before": "        TakeStep::Closed\n", "after": "        TakeStep::Granted(used + n)\n"}
+    {"name": "closed-still-grants", "before": "        TakeStep::Closed\n", "after": "        TakeStep::Granted(used + n)\n"},
+    {"name": "full-window-reads-as-closed", "before": "        TakeStep::Wait\n", "after": "        TakeStep::Closed\n"},
+    {"name": "open-reads-as-closed", "before": "    if closed {", "after": "    if !closed {"}
   ],
   "retired_tests": []
 }

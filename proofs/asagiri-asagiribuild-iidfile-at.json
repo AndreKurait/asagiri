@@ -23,7 +23,9 @@
     {"name": "bare-value-is-the-flag", "before": "return Some((i + 1, 0));", "after": "return Some((i, 0));"},
     {"name": "prefix-not-checked", "before": "            joined = bytes[k] == flag[k];", "after": "            joined = true;"},
     {"name": "bare-last-reads-the-flag", "before": "            return None;\n", "after": "            return Some((i, 0));\n"},
-    {"name": "bare-flag-ignored", "before": "if a == \"--iidfile\" {", "after": "if a == \"--iidfile \" {"}
+    {"name": "bare-flag-ignored", "before": "if a == \"--iidfile\" {", "after": "if a == \"--iidfile \" {"},
+    {"name": "joined-value-off-by-one", "before": "return Some((i, flag.len()));", "after": "return Some((i, flag.len() - 1));"},
+    {"name": "first-argument-skipped", "before": "    let mut i = 0;", "after": "    let mut i = 1;"}
   ],
   "retired_tests": []
 }

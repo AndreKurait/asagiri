@@ -14,7 +14,9 @@
     {"name": "acknowledged-without-credit", "before": "if credit && (", "after": "if true && ("},
     {"name": "count-not-reset", "before": "(0, Some(total as u32))", "after": "(total, Some(total as u32))"},
     {"name": "only-this-frame-acknowledged", "before": "Some(total as u32)", "after": "Some(len as u32)"},
-    {"name": "frame-not-counted", "before": "let total = done + len;", "after": "let total = done;"}
+    {"name": "frame-not-counted", "before": "let total = done + len;", "after": "let total = done;"},
+    {"name": "broken-waits-for-threshold", "before": "(total >= every || broken)", "after": "(total >= every && broken)"},
+    {"name": "ack-carries-threshold", "before": "Some(total as u32)", "after": "Some(every as u32)"}
   ],
   "retired_tests": []
 }
