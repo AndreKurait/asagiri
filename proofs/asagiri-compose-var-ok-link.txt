@@ -1,0 +1,5 @@
+    proof {
+        assert(u@ =~= image(b@));
+        image_names(b@);
+    }
+    !matches!(

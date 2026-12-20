@@ -1,0 +1,10 @@
+    while i < b.len()
+        invariant
+            b@ == utf8(k),
+            b@.len() > 0,
+            0 <= i <= b@.len(),
+            forall|j: int| 0 <= j < i ==> word_char(#[trigger] b@[j]),
+            forall|j: int| 0 <= j < 12 ==> #[trigger] u@[j] == image(b@)[j] || j >= i,
+            forall|j: int| i <= j < 12 ==> #[trigger] u@[j] == 0,
+        decreases b@.len() - i,
+    {

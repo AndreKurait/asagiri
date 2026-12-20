@@ -29,6 +29,13 @@ use serde_json::{Value, json};
 use super::composetech as tech;
 use crate::client;
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in compose/.
+#[path = "compose/var_ok.rs"]
+mod var_ok;
+
+use var_ok::var_ok;
+
 /// A docker CLI command that reaches Asagiri: the shell makes it (DOCKER_HOST
 /// on the Mac and Linux; the Asagiri context and no console window on Windows).
 pub type Cli = fn() -> io::Result<Command>;
@@ -73,28 +80,6 @@ pub struct Project {
 /// dropped on another.
 pub fn is_compose_cmd(cmd: &str) -> bool {
     matches!(cmd, "composecreate" | "composeprojects" | "composefile" | "composeplan" | "composeapply" | "composelogs" | "composeforget" | "composecancel" | "composerestore" | "composeaction" | "composevars")
-}
-
-/// A name the person may set for a project. The rest belong to the CLI, the
-/// engine or the OS: a UI value over one of them would break the connection
-/// (`DOCKER_HOST`) or change what every child process sees.
-fn var_ok(k: &str) -> bool {
-    let reserved = |k: &str| {
-        let u = k.to_ascii_uppercase();
-        matches!(
-            u.as_str(),
-            "PATH" | "HOME" | "TMPDIR" | "WSLENV" | "USERPROFILE" | "SYSTEMROOT" | "COMSPEC" | "PATHEXT"
-        ) || u.starts_with("DOCKER_")
-            || u.starts_with("COMPOSE_")
-            || u.starts_with("ASAGIRI_")
-            || u.starts_with("BUILDKIT_")
-            || u.starts_with("LD_")
-            || u.starts_with("DYLD_")
-    };
-    !k.is_empty()
-        && !reserved(k)
-        && k.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-        && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// The page's `KEY=VALUE`s, checked before any is written or handed to a
