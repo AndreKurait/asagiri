@@ -6,6 +6,7 @@
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use super::sys;
@@ -18,9 +19,17 @@ pub fn host_dir() -> Option<&'static PathBuf> {
     DIR.get_or_init(|| std::env::var_os("ASAGIRI_AGENT_DIR").map(PathBuf::from)).as_ref()
 }
 
-/// True when the agent runs on a Linux host rather than as the VM's PID 1.
+static HOST_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+/// Marks this process as running on a native Linux host (used by `--keeper`
+/// pod keepers, which run on a Linux host without `ASAGIRI_AGENT_DIR`).
+pub fn mark_host_process() {
+    HOST_OVERRIDE.store(true, Ordering::Relaxed);
+}
+
+/// True when the agent or pod keeper runs on a Linux host rather than as the VM's PID 1.
 pub fn is_host_process() -> bool {
-    host_dir().is_some()
+    host_dir().is_some() || HOST_OVERRIDE.load(Ordering::Relaxed)
 }
 
 fn unix_addr(path: &std::path::Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
@@ -116,21 +125,43 @@ pub fn dial_within(port: u32, timeout: std::time::Duration) -> io::Result<OwnedF
 
 /// The host's own DNS servers, for a host process (no DHCP lease to ask).
 /// Keep local stubs: container DNS goes through the agent, which can reach
-/// them from the host namespace and preserve VPN/split-DNS routing.
+/// them from the host namespace and preserve VPN/split-DNS routing. A
+/// loopback stub in `/etc/resolv.conf` (`127.0.0.53`, systemd-resolved) is
+/// kept first, followed by systemd-resolved's non-loopback upstreams as
+/// fallbacks when `/etc/resolv.conf` names no non-loopback server of its own.
 pub fn host_dns() -> Vec<[u8; 4]> {
-    let parse = |path: &str| -> Vec<[u8; 4]> {
-        dns_servers(&std::fs::read_to_string(path).unwrap_or_default())
-    };
-    let direct = parse("/etc/resolv.conf");
-    if direct.is_empty() { parse("/run/systemd/resolve/resolv.conf") } else { direct }
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    host_dns_from(&read("/etc/resolv.conf"), &read("/run/systemd/resolve/resolv.conf"))
 }
 
-fn dns_servers(contents: &str) -> Vec<[u8; 4]> {
-    contents.lines().filter_map(|line| {
+fn host_dns_from(resolv_conf: &str, systemd_resolv_conf: &str) -> Vec<[u8; 4]> {
+    let mut out = dns_servers(resolv_conf, true);
+    if out.iter().all(|ip| ip[0] == 127) {
+        for ip in dns_servers(systemd_resolv_conf, false) {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    out
+}
+
+/// A resolv.conf's IPv4 nameservers, keeping loopback ones (`127.0.0.0/8`)
+/// only when `allow_loopback` is set. An address of this machine's on another
+/// interface, or on `lo` outside 127/8 (WSL's 10.255.255.254), is always
+/// kept: `net::local_resolver` tells it.
+fn dns_servers(contents: &str, allow_loopback: bool) -> Vec<[u8; 4]> {
+    let mut out = Vec::new();
+    for ip in contents.lines().filter_map(|line| {
         let mut fields = line.split_ascii_whitespace();
         if fields.next()? != "nameserver" { return None; }
-        fields.next()?.parse::<std::net::Ipv4Addr>().ok().map(|ip| ip.octets())
-    }).collect()
+        fields.next()?.parse::<std::net::Ipv4Addr>().ok()
+    }).filter(|ip| allow_loopback || !ip.is_loopback()).map(|ip| ip.octets()) {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -138,7 +169,35 @@ mod dns_tests {
     #[test]
     fn retain_host_stubs_for_the_agents_namespace() {
         assert_eq!(super::dns_servers(
-            "# nameserver 8.8.8.8\n nameserver 127.0.0.53 # local\nnameserver 127.0.0.11\nnameserver 10.255.255.254\n"),
+            "# nameserver 8.8.8.8\n nameserver 127.0.0.53 # local\nnameserver 127.0.0.11\nnameserver 10.255.255.254\n", true),
             [[127, 0, 0, 53], [127, 0, 0, 11], [10, 255, 255, 254]]);
+    }
+
+    #[test]
+    fn host_resolvers_keep_loopback_stub_with_systemd_fallbacks_and_keep_wsls() {
+        // Asagiri keeps loopback stubs (systemd-resolved's included): the
+        // agent reaches them from the host namespace.
+        assert_eq!(super::dns_servers("nameserver 127.0.0.53\noptions edns0 trust-ad\n", true), [[127, 0, 0, 53]]);
+        // systemd-resolved's stub alone (no /run/systemd/resolve/resolv.conf):
+        // kept so the host-netns agent forwards container lookups to 127.0.0.53.
+        assert_eq!(super::host_dns_from("nameserver 127.0.0.53\noptions edns0 trust-ad\n", ""), [[127, 0, 0, 53]]);
+        // Stub with systemd-resolved's upstream file: stub first (split-DNS),
+        // then non-loopback upstreams as fallbacks if nothing listens on the stub.
+        assert_eq!(
+            super::host_dns_from("nameserver 127.0.0.53\n", "nameserver 127.0.0.53\nnameserver 168.63.129.16\n"),
+            [[127, 0, 0, 53], [168, 63, 129, 16]]
+        );
+        // Empty /etc/resolv.conf falls back to systemd-resolved's upstreams.
+        assert_eq!(super::host_dns_from("", "nameserver 10.0.2.3\n"), [[10, 0, 2, 3]]);
+        // Non-loopback /etc/resolv.conf is used as-is without mixing in stale systemd files.
+        assert_eq!(
+            super::host_dns_from("nameserver 192.168.5.2\nnameserver fe80::1\n", "nameserver 10.0.2.3\n"),
+            [[192, 168, 5, 2]]
+        );
+        // WSL 2's forwarder is on `lo` but outside 127/8: kept, and then
+        // asked through the agent (net::local_resolver).
+        assert_eq!(super::dns_servers("# generated by WSL\nnameserver 10.255.255.254\n", true), [[10, 255, 255, 254]]);
+        assert_eq!(super::host_dns_from("# generated by WSL\nnameserver 10.255.255.254\n", ""), [[10, 255, 255, 254]]);
+        assert_eq!(super::dns_servers("nameserver 192.168.5.2\nnameserver fe80::1\n", true), [[192, 168, 5, 2]]);
     }
 }

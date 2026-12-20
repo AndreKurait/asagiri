@@ -79,13 +79,15 @@ struct Saved {
     distro: Option<String>,
     /// Unix seconds of the WSL install that needs a restart.
     restart_after: Option<u64>,
-    /// Unix seconds of the elevated run that turned WSL's optional
-    /// components on, to tell a component still off after the restart.
+    /// Unix seconds of the last time setup turned WSL's optional components
+    /// on and went to the restart step for them.
     components_on_at: Option<u64>,
     /// Why setup last stopped, kept so a restart of Asagiri doesn't lose it.
     last_error: Option<String>,
-    /// Why the first-run image could not be pulled. A blocked Docker Hub
+    /// Why the first-run test container did not pass. A blocked Docker Hub
     /// does not trap setup; failures to run a pulled image still stop it.
+    /// Either way a resumed setup repeats the test; only a test that said
+    /// hello clears it.
     test_error: Option<String>,
 }
 
@@ -126,33 +128,217 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Asagiri")).unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Strips embedded UTF-16 NULs (`\0`), byte-order marks (`\u{feff}`), and
+/// surrounding whitespace from a persisted WSL distro name.
+pub(crate) fn clean_distro_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|&c| c != '\0' && c != '\u{feff}').collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn saved_from(path: &Path) -> Saved {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Saved::default();
+    };
+    let json = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let Ok(mut s) = serde_json::from_slice::<Saved>(json) else {
+        return Saved::default();
+    };
+    let raw_distro = s.distro.clone();
+    s.distro = s.distro.as_deref().and_then(clean_distro_name);
+    if raw_distro != s.distro {
+        // Best-effort self-heal of legacy NUL-contaminated setup.json files;
+        // read-only or transient write errors are ignored so startup never fails.
+        save_to(path, &s);
+    }
+    s
+}
+
 fn saved() -> Saved {
-    std::fs::read(dir().join("setup.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    saved_from(&dir().join("setup.json"))
+}
+
+/// Removes `%LOCALAPPDATA%\Asagiri\downloads` once `setup.json` records `done = true`.
+/// Never deletes `downloads` while `done == false`, so a reboot or retry keeps
+/// downloaded WSL/Ubuntu installers intact.
+pub fn clean_stale_downloads() {
+    clean_stale_downloads_in(&dir());
+}
+
+fn clean_stale_downloads_in(root: &Path) {
+    let dl = root.join("downloads");
+    let Ok(meta) = std::fs::symlink_metadata(&dl) else { return };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    if !saved_from(&root.join("setup.json")).done {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(&dl);
 }
 
 /// The WSL distro setup put the engine in, if it has.
 pub(crate) fn saved_distro() -> Option<String> {
-    saved().distro
+    saved().distro.as_deref().and_then(clean_distro_name)
+}
+
+fn save_to(path: &Path, s: &Saved) {
+    let mut cleaned = s.clone();
+    cleaned.distro = cleaned.distro.as_deref().and_then(clean_distro_name);
+    let Ok(bytes) = serde_json::to_vec_pretty(&cleaned) else {
+        return;
+    };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp-{}-{seq}", std::process::id()));
+    let write_res = (|| -> io::Result<()> {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 fn save(s: &Saved) {
-    let _ = std::fs::create_dir_all(dir());
-    let _ = std::fs::write(dir().join("setup.json"), serde_json::to_vec_pretty(s).unwrap_or_default());
+    save_to(&dir().join("setup.json"), s);
 }
 
 /// The distro setup put Asagiri in, for the bridge.
 pub fn distro() -> Option<String> {
-    saved().distro
+    saved_distro()
 }
 
 /// The SHA-256 of each bundle file, embedded at build time by
 /// `cargo xtask windows` (`name=hash;…`). A dev build has none.
 const BUNDLE_SHA256: Option<&str> = option_env!("ASAGIRI_BUNDLE_SHA256");
+
+fn expected_sha256(rel: &str) -> io::Result<Option<&'static str>> {
+    match BUNDLE_SHA256.and_then(|m| m.split(';').find_map(|e| e.strip_prefix(rel).and_then(|r| r.strip_prefix('=')))) {
+        Some(want) => Ok(Some(want)),
+        // A debug build (plain `cargo build`) has no manifest and uses the
+        // file as is. A release must have one: otherwise building asagiri-win on
+        // its own would quietly skip every bundle check.
+        None if cfg!(debug_assertions) => Ok(None),
+        None => Err(io::Error::other(format!("this build carries no checksum for {rel}; build the bundle with `cargo xtask windows`"))),
+    }
+}
+
+fn is_disk_file(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+    // SAFETY: `file` owns a valid open Windows handle.
+    unsafe { GetFileType(file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE) == FILE_TYPE_DISK }
+}
+
+fn normalize_final_path(raw: &str) -> PathBuf {
+    let normalized = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(drive) = raw.strip_prefix(r"\\?\")
+        && matches!(drive.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..])
+    {
+        drive.to_owned()
+    } else {
+        raw.to_owned()
+    };
+    PathBuf::from(normalized)
+}
+
+fn final_path(file: &std::fs::File) -> io::Result<PathBuf> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS};
+
+    let handle = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    let mut buf = vec![0u16; 260];
+    // SAFETY: `handle` is a valid open file handle and `buf` is a writable UTF-16 buffer.
+    let mut len = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, flags) } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= buf.len() {
+        buf.resize(len + 1, 0);
+        // SAFETY: `buf` is resized to hold the full UTF-16 path plus NUL terminator.
+        len = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, flags) } as usize;
+        if len == 0 || len >= buf.len() {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let raw = String::from_utf16_lossy(&buf[..len]);
+    Ok(normalize_final_path(&raw))
+}
+
+/// A verified bundle script held open with `FILE_SHARE_READ` only (no write or
+/// delete sharing) so no process can modify, truncate, rename, or delete it (or
+/// its ancestor directories) between SHA-256 verification and execution across a
+/// UAC prompt.
+#[derive(Debug)]
+pub struct VerifiedScript {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl VerifiedScript {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn open(rel: &str) -> io::Result<Self> {
+        let want = expected_sha256(rel)?;
+        let path = bundle().join(rel);
+        match Self::open_path(&path, rel, want) {
+            Ok(s) => Ok(s),
+            Err(e) if want.is_none() && e.kind() == io::ErrorKind::NotFound => {
+                let contrib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contrib/windows").join(rel);
+                if contrib.is_file() {
+                    return Self::open_path(&contrib, rel, None);
+                }
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) fn open_path(path: &Path, rel: &str, expected: Option<&str>) -> io::Result<Self> {
+        let mut file = match crate::win::open_locked_read(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Asagiri's folder")));
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && path.is_dir() => {
+                return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Asagiri's folder")));
+            }
+            Err(e) => return Err(e),
+        };
+        if !file.metadata()?.is_file() || !is_disk_file(&file) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Asagiri's folder")));
+        }
+        let resolved = final_path(&file)?;
+        if let Some(want) = expected {
+            let got = sha256_reader(&mut file)?;
+            if got != want {
+                return Err(io::Error::other(format!("{rel} in Asagiri's folder does not match this build (SHA-256 {got}); download Asagiri again")));
+            }
+        }
+        Ok(Self { path: resolved, _file: file })
+    }
+}
 
 /// A file from the bundle, checked against its embedded SHA-256 so a file
 /// swapped in the unzipped folder (a drive-by download, another process)
@@ -160,17 +346,18 @@ const BUNDLE_SHA256: Option<&str> = option_env!("ASAGIRI_BUNDLE_SHA256");
 /// embedded hashes (a dev build) the file is used as is.
 pub(crate) fn verified(rel: &str) -> io::Result<PathBuf> {
     let path = bundle().join(rel);
-    let Some(want) = BUNDLE_SHA256.and_then(|m| m.split(';').find_map(|e| e.strip_prefix(rel).and_then(|r| r.strip_prefix('=')))) else {
-        // A debug build (plain `cargo build`) has no manifest and uses the
-        // file as is. A release must have one: otherwise building asagiri-win on
-        // its own would quietly skip every bundle check.
-        if cfg!(debug_assertions) {
-            return Ok(path);
+    let Some(want) = expected_sha256(rel)? else {
+        if !path.is_file() {
+            let contrib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contrib/windows").join(rel);
+            if contrib.is_file() {
+                return Ok(contrib);
+            }
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Asagiri's folder")));
         }
-        return Err(io::Error::other(format!("this build carries no checksum for {rel}; build the bundle with `cargo xtask windows`")));
+        return Ok(path);
     };
     if !path.is_file() {
-        return Err(io::Error::other(format!("{rel} is missing from Asagiri's folder")));
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{rel} is missing from Asagiri's folder")));
     }
     let got = sha256(&path)?;
     if got != want {
@@ -201,43 +388,157 @@ fn quiet(program: &str) -> Command {
     c
 }
 
-use crate::wsl_text::decode as wsl_text;
-
 pub(crate) fn wsl_output(stdout: &[u8], stderr: &[u8]) -> String {
     wsl_text(stdout) + &wsl_text(stderr)
 }
 
-fn wsl_installed() -> bool {
-    quiet("wsl.exe").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+/// WSL's own messages are UTF-16LE, in the language of the Windows it runs
+/// on; what a Linux program prints through wsl.exe is UTF-8. WSL's UTF-16
+/// always has ASCII in it (its `Wsl/...` error codes, CRLFs, spaces), whose
+/// units carry a NUL high byte at an odd offset; UTF-8 text has none. So a
+/// byte-order mark, or such NULs in at least a quarter of the units, reads
+/// as UTF-16LE, and anything else as UTF-8. UTF-16 with no ASCII and no BOM
+/// at all is the one thing this cannot tell from UTF-8. NULs and a leading
+/// BOM are dropped either way.
+fn wsl_text(bytes: &[u8]) -> String {
+    let (bytes, bom) = bytes.strip_prefix(&[0xFF, 0xFE]).map_or((bytes, false), |rest| (rest, true));
+    let text = if bom || looks_utf16(bytes) {
+        // Output cut short mid-unit leaves a lone byte: half a code unit, dropped.
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&p| u16::from_le_bytes(p)).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    text.trim_start_matches('\u{feff}').replace('\0', "")
 }
 
-fn wsl_component_missing() -> bool {
-    // Upstream Kiri reads it from `wsl -l -q`; either saying so is enough.
-    quiet("wsl.exe").arg("--status").output()
-        .is_ok_and(|output| crate::wsl_text::missing_component(&output.stdout, &output.stderr))
-        || crate::update::output_within(quiet("wsl.exe").args(["-l", "-q"]), crate::update::WSL_LIMIT)
-            .is_ok_and(|output| crate::wsl_text::missing_component(&output.stdout, &output.stderr))
+/// Whether `bytes` (no BOM) has the odd-offset NULs of UTF-16LE ASCII units
+/// in at least a quarter of its units. Two at least: a stray NUL in short
+/// UTF-8 is not UTF-16.
+fn looks_utf16(bytes: &[u8]) -> bool {
+    let units = bytes.len() / 2;
+    let ascii = bytes.as_chunks::<2>().0.iter().filter(|&&[lo, hi]| lo != 0 && hi == 0).count();
+    ascii >= 2 && ascii * 4 >= units
 }
 
-fn probe_distros() -> io::Result<Vec<String>> {
-    let output = crate::update::output_within(quiet("wsl.exe").args(["-l", "-q"]), crate::update::WSL_LIMIT)?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!("WSL distro list failed: {}", output.status)));
+/// What `wsl.exe --version` said.
+#[derive(Debug, PartialEq)]
+enum Wsl {
+    /// It answered: WSL is installed.
+    There,
+    /// It failed, or there is no wsl.exe: WSL is not installed.
+    Missing,
+    /// It ran past its limit (killed): WSL is there, only not answering;
+    /// the text says so.
+    Silent(String),
+}
+
+/// The most `wsl.exe --version` or `wsl.exe -l -q` may take when Asagiri
+/// works out whether to open setup, and at which step.
+/// It reads WSL's installed version and answers in well under a second;
+/// right after Windows starts or wakes the WSL service can take a few
+/// seconds more. WSL_LIMIT (60 s) is sized for calls that start the VM and
+/// run something in it: too long for a first-run window to sit empty.
+const WSL_ANSWER_LIMIT: Duration = Duration::from_secs(15);
+
+fn wsl_check(cmd: &mut Command, limit: Duration) -> Wsl {
+    match crate::update::output_within(cmd, limit) {
+        Ok(o) if o.status.success() => Wsl::There,
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Wsl::Silent(e.to_string()),
+        _ => Wsl::Missing,
     }
-    Ok(wsl_text(&output.stdout).lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect())
 }
 
-pub(crate) fn distros() -> Vec<String> {
-    probe_distros().unwrap_or_default()
+fn wsl_answer() -> Wsl {
+    wsl_check(quiet("wsl.exe").arg("--version"), WSL_ANSWER_LIMIT)
+}
+
+/// WSL's distros, or None when WSL did not answer: wsl.exe failed, or ran
+/// past WSL_ANSWER_LIMIT. Empty when there is nothing to list: no
+/// distros, no WSL turned on, or no wsl.exe at all. `wsl -l` starts no VM,
+/// so it gets the same limit as `wsl --version`: needed() asks it before
+/// the window opens, which must not sit unseen for WSL_LIMIT.
+pub(crate) fn distros() -> Option<Vec<String>> {
+    listed_by(quiet("wsl.exe").args(["-l", "-q"]), WSL_ANSWER_LIMIT)
+}
+
+/// What `cmd` (wsl.exe -l -q) lists, as distros() says it.
+fn listed_by(cmd: &mut Command, limit: Duration) -> Option<Vec<String>> {
+    listing_by(cmd, limit).distros
+}
+
+/// One run of `wsl.exe -l -q`, read for both of its answers.
+struct Listing {
+    /// As distros() says it.
+    distros: Option<Vec<String>>,
+    /// It failed because WSL's optional component is off.
+    components_off: bool,
+}
+
+fn listing_by(cmd: &mut Command, limit: Duration) -> Listing {
+    let o = match crate::update::output_within(cmd, limit) {
+        Ok(o) => o,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Listing { distros: Some(Vec::new()), components_off: false },
+        Err(_) => return Listing { distros: None, components_off: false },
+    };
+    if !o.status.success() {
+        return Listing {
+            distros: (nothing_listed(&o.stdout) || nothing_listed(&o.stderr)).then(Vec::new),
+            components_off: component_required(&o.stdout) || component_required(&o.stderr),
+        };
+    }
+    Listing { distros: Some(wsl_text(&o.stdout).lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()), components_off: false }
+}
+
+fn listing() -> Listing {
+    listing_by(quiet("wsl.exe").args(["-l", "-q"]), WSL_ANSWER_LIMIT)
+}
+
+/// Whether WSL's output carries one of its error codes. They are ASCII and
+/// read the same in every language: with the NULs gone they match in UTF-16
+/// at any length or offset, and in UTF-8, whatever the translated text
+/// around them.
+fn wsl_says(out: &[u8], codes: &[&str]) -> bool {
+    let text = String::from_utf8_lossy(out).replace('\0', "");
+    codes.iter().any(|code| text.contains(code))
+}
+
+/// Whether a failed `wsl.exe -l` said there is nothing to list, rather than
+/// that WSL did not answer.
+fn nothing_listed(out: &[u8]) -> bool {
+    wsl_says(out, &["WSL_E_DEFAULT_DISTRO_NOT_FOUND", "WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED"])
+}
+
+/// Whether WSL's output says its optional component is off.
+fn component_required(out: &[u8]) -> bool {
+    crate::wsl_text::missing_component(out, b"")
+}
+
+/// Whether WSL's optional component is off: `wsl.exe -l -q` failed saying
+/// so, or `wsl.exe --status` says so.
+fn components_off() -> bool {
+    let listed = listing();
+    listed.components_off || status_component_off(&listed)
+}
+
+/// Asagiri's own probe (bed4e2dc, sync-divergences 35), kept beside
+/// upstream's listing: `wsl.exe --status` names the missing optional
+/// component even where `wsl -l -q` does not. Asked only when the listing
+/// did not say so already, and within WSL_ANSWER_LIMIT (Kiri-627), so a hung
+/// WSL service does not hold setup's window.
+fn status_component_off(listed: &Listing) -> bool {
+    !listed.components_off
+        && crate::update::output_within(quiet("wsl.exe").arg("--status"), WSL_ANSWER_LIMIT)
+            .is_ok_and(|o| crate::wsl_text::missing_component(&o.stdout, &o.stderr))
 }
 
 fn existing_ubuntu() -> Option<String> {
-    distros().into_iter().find(|d| d.starts_with("Ubuntu"))
+    distros().unwrap_or_default().into_iter().find(|d| d.starts_with("Ubuntu"))
 }
 
 /// Another Docker on this PC: Docker Desktop, or a docker CLI on PATH that is not Asagiri's.
 fn other_docker() -> bool {
-    let desktop = std::env::var_os("ProgramFiles").is_some_and(|p| Path::new(&p).join(r"Docker\Docker\Docker Desktop.exe").is_file());
+    let desktop = crate::dockerctx::docker_desktop_installed();
     let ours = dir().join("bin");
     let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d != ours && d.join("docker.exe").is_file()));
     desktop || on_path
@@ -255,53 +556,49 @@ fn restarted_since(at: u64) -> bool {
 }
 
 /// Whether the window should open on setup rather than Asagiri.
+/// Never opens setup (which could re-create an empty distro) when a custom
+/// storage folder in `storage.json` is currently offline.
 pub fn needed() -> bool {
     if crate::storage::unavailable().is_some() {
         return false;
     }
     let s = saved();
-    setup_needed(&s, probe_distros)
+    needs_setup(s.done, s.distro.as_deref(), distros)
 }
 
-fn setup_needed(s: &Saved, probe: impl FnOnce() -> io::Result<Vec<String>>) -> bool {
-    let Some(distro) = s.distro.as_ref().filter(|_| s.done) else { return true };
-    match probe() {
-        Ok(installed) => !installed.contains(distro),
-        Err(error) => error.kind() == io::ErrorKind::NotFound,
+/// Setup is needed when it never finished, or its distro has gone from
+/// WSL's list. A WSL that does not answer (`listed` gives None) is not a
+/// missing one: the main window says why the engine is down.
+fn needs_setup(done: bool, distro: Option<&str>, listed: impl FnOnce() -> Option<Vec<String>>) -> bool {
+    !done || distro.is_none_or(|d| listed().is_some_and(|l| !l.iter().any(|x| x == d)))
+}
+
+/// The step to show now, from what is on this PC, and why WSL did not
+/// answer when it didn't.
+fn current_step(s: &Saved) -> (&'static str, Option<String>) {
+    // `wsl -l -q` runs once, when a check first needs it, for both answers.
+    let listing = std::cell::LazyCell::new(listing);
+    let off = std::cell::Cell::new(None);
+    let step = step_from(wsl_answer(), s, restarted_since, || {
+        let is_off = listing.components_off || status_component_off(&listing);
+        off.set(Some(is_off));
+        is_off
+    }, || ready_step(s, listing.distros.as_deref(), crate::client::alive));
+    // The components read as on: what setup recorded about turning them on is spent.
+    if off.get() == Some(false) && s.components_on_at.is_some() {
+        let mut fresh = saved();
+        fresh.components_on_at = None;
+        save(&fresh);
     }
+    step
 }
 
-/// The step to show now, from what is on this PC, and why it is the first
-/// step again when Windows restarted and WSL's component is still off.
-fn current_step(s: &Saved) -> (&'static str, Option<&'static str>) {
-    let missing = std::cell::Cell::new(false);
-    let step = resume_step(s, wsl_installed(), restarted_since, || { missing.set(wsl_component_missing()); missing.get() }, distros, crate::client::alive);
-    (step, components_still_off(s, missing.get(), restarted_since).then_some(COMPONENTS_STILL_OFF))
-}
-
-const COMPONENTS_STILL_OFF: &str = "Windows restarted, but its Windows Subsystem for Linux component is still off. Turn on Windows Subsystem for Linux and Virtual Machine Platform in Windows Features (optionalfeatures.exe), restart, then try again";
-
-/// Whether setup turned WSL's components on, Windows has restarted since,
-/// and the component still reads as off: installing again would not help.
-fn components_still_off(s: &Saved, missing: bool, restarted: impl FnOnce(u64) -> bool) -> bool {
-    missing && s.components_on_at.is_some_and(restarted)
-}
-
-fn resume_step(s: &Saved, wsl: bool, restarted: impl FnOnce(u64) -> bool, missing_component: impl FnOnce() -> bool, installed: impl FnOnce() -> Vec<String>, alive: impl FnOnce() -> bool) -> &'static str {
-    if !wsl {
-        return "welcome";
-    }
-    if let Some(at) = s.restart_after {
-        if !restarted(at) {
-            return "restart";
-        }
-    }
-    // The MSI can be installed while Windows' optional component is off.
-    // Offer the same installation/repair step, preserving an approved reboot.
-    if missing_component() { return "welcome"; }
-    let installed = installed();
+/// The step for a WSL that is ready, from what it lists: the engine or the
+/// tools once setup's distro is there (the engine again while the test
+/// container's pull has not worked), otherwise Choose a Linux.
+fn ready_step(s: &Saved, listed: Option<&[String]>, alive: impl FnOnce() -> bool) -> &'static str {
     match &s.distro {
-        Some(d) if installed.contains(d) => {
+        Some(d) if listed.is_some_and(|l| l.contains(d)) => {
             if s.test_error.is_none() && alive() {
                 "tools"
             } else {
@@ -312,14 +609,49 @@ fn resume_step(s: &Saved, wsl: bool, restarted: impl FnOnce(u64) -> bool, missin
     }
 }
 
+/// What setup turned on and a restart did not bring.
+const COMPONENTS_STILL_OFF: &str = "Windows restarted, but its Windows Subsystem for Linux component is still off. Turn on Windows Subsystem for Linux and Virtual Machine Platform in Windows Features (optionalfeatures.exe), restart, then try again";
+
+/// current_step from what WSL answered, with the PC's checks passed in:
+/// `restarted` (since a time), `components_off`, and `installed`, the step
+/// for a WSL that is ready.
+fn step_from(answer: Wsl, s: &Saved, restarted: impl Fn(u64) -> bool, components_off: impl FnOnce() -> bool, installed: impl FnOnce() -> &'static str) -> (&'static str, Option<String>) {
+    let silent = match answer {
+        Wsl::Missing => return ("welcome", None),
+        Wsl::There => None,
+        Wsl::Silent(why) => Some(why),
+    };
+    if let Some(at) = s.restart_after
+        && !restarted(at)
+    {
+        return ("restart", None);
+    }
+    // Not answering is not missing: Choose a Linux, saying why, rather than
+    // Install WSL (or asking for its distros, which would hang too).
+    if silent.is_some() {
+        return ("choose", silent);
+    }
+    // wsl.exe answers, but WSL's optional component is off (a setup before
+    // this one turned on Virtual Machine Platform alone, or the MSI was
+    // installed while the component was off): no distro would import, so
+    // step 1 again, which turns the components on, keeping an approved
+    // restart. When setup turned them on already and Windows has restarted
+    // since, step 1 says so rather than only asking again.
+    if components_off() {
+        let why = s.components_on_at.is_some_and(&restarted).then(|| COMPONENTS_STILL_OFF.to_owned());
+        return ("welcome", why);
+    }
+    (installed(), None)
+}
+
 fn selectable_distro(name: &str) -> bool {
     !name.eq_ignore_ascii_case(ASAGIRI_DISTRO)
         && !matches!(name.to_ascii_lowercase().as_str(), "docker-desktop" | "docker-desktop-data")
 }
 
-fn fresh_state(step: &'static str, s: &Saved) -> State {
+/// `registered`: the distros WSL lists, asked only of a WSL that answered.
+fn fresh_state(step: &'static str, s: &Saved, registered: Vec<String>) -> State {
     let other = other_docker();
-    let registered = distros();
     State {
         step,
         linux: s.linux.clone(),
@@ -397,7 +729,7 @@ fn run(step: &'static str, work: impl FnOnce() -> io::Result<()> + Send + 'stati
         s.progress = None;
         s.log.clear();
     });
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-setup-step", move || {
         let r = work();
         BUSY.store(false, Ordering::SeqCst);
         if let Err(e) = r {
@@ -423,7 +755,10 @@ fn run(step: &'static str, work: impl FnOnce() -> io::Result<()> + Send + 'stati
                 }
             });
         }
-    });
+    }) {
+        BUSY.store(false, Ordering::SeqCst);
+        update(|s| s.error = Some(e.to_string()));
+    }
 }
 
 /// Bytes in MB as the page shows them (1 MB = 1,000,000 bytes, rounded),
@@ -487,12 +822,11 @@ fn download(pin: &Pin, task_index: usize) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
-pub(crate) fn sha256(path: &Path) -> io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
+pub(crate) fn sha256_reader<R: Read>(reader: &mut R) -> io::Result<String> {
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -501,15 +835,20 @@ pub(crate) fn sha256(path: &Path) -> io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+pub(crate) fn sha256(path: &Path) -> io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    sha256_reader(&mut f)
+}
+
 /// Runs asagiri-admin.ps1 (contrib/windows, installed beside this exe) with
 /// `args` in an elevated PowerShell (Windows asks for approval) and returns
-/// its exit code; a refusal is "cancelled". A script file checked against
-/// this build's SHA-256, not script text in this binary run with
-/// -EncodedCommand: an elevated, hidden PowerShell fed an encoded script is
-/// what malware droppers do, and Defender quarantined asagiri-win.exe 0.1.7 as
-/// Trojan:Win32/Bearfoos.A!ml for carrying it.
+/// its exit code; a refusal is "cancelled". A script file held open with
+/// `FILE_SHARE_READ` only and checked against this build's SHA-256, not script
+/// text in this binary run with -EncodedCommand: an elevated, hidden
+/// PowerShell fed an encoded script is what malware droppers do, and Defender
+/// quarantined asagiri-win.exe 0.1.7 as Trojan:Win32/Bearfoos.A!ml for carrying it.
 fn elevated(args: &[&str]) -> io::Result<i32> {
-    let script = verified("asagiri-admin.ps1")?;
+    let script = VerifiedScript::open("asagiri-admin.ps1")?;
     match crate::win::elevated_script(&script, args) {
         // As before: anything that kept it from starting reads as declined.
         Err(e) => {
@@ -521,56 +860,98 @@ fn elevated(args: &[&str]) -> io::Result<i32> {
     }
 }
 
-/// Step 1: download WSL, then in one elevated run turn on Virtual Machine
-/// Platform, enable the WSL component and install WSL. Any 3010 means a restart.
+/// What a `asagiri-admin.ps1 -Wsl` or `-Components` exit code says went
+/// wrong; None when it succeeded (0, or 3010: Windows must restart). Codes
+/// the script does not give a meaning of its own are dism.exe's, passed
+/// through.
+fn admin_wsl_failed(code: i32) -> Option<String> {
+    Some(match code {
+        0 | 3010 => return None,
+        22 => "the downloaded WSL installer changed on disk; try again".into(),
+        23 => "the WSL installer is not validly signed by Microsoft".into(),
+        // Asagiri's -Wsl run turned Virtual Machine Platform on in a dism.exe
+        // call of its own, which gave 20 when it failed.
+        20 => "Windows could not turn on Virtual Machine Platform (is virtualization on in the BIOS?)".into(),
+        24 => "Windows could not turn on WSL's optional components (dism.exe failed)".into(),
+        21 => "the WSL installer failed".into(),
+        1 => "the administrator step failed (exit code 1)".into(),
+        // An HRESULT (0x800F...) reads as one; a Win32 code as a number.
+        dism if dism < 0 => format!("Windows could not turn on WSL's optional components (dism.exe exit code {dism:#010X})"),
+        dism => format!("Windows could not turn on WSL's optional components (dism.exe exit code {dism})"),
+    })
+}
+
+/// Step 1's elevated run: with WSL's installer when WSL is not installed,
+/// or, when wsl.exe answers already, its optional components alone.
+fn admin_args(msi: Option<&str>) -> Vec<&str> {
+    match msi {
+        Some(msi) => vec!["-Wsl", "-Msi", msi, "-Sha256", WSL_MSI.sha256],
+        None => vec!["-Components"],
+    }
+}
+
+/// Whether step 1 ends at the restart rather than at Choose a Linux, once
+/// the elevated run succeeded: Windows asked for one (3010), WSL does not
+/// answer yet, or its optional components still read as off (they take
+/// effect at the restart).
+fn restart_after_admin(code: i32, answers: impl FnOnce() -> bool, components_off: impl FnOnce() -> bool) -> bool {
+    code == 3010 || !answers() || components_off()
+}
+
+/// Step 1: download WSL, then in one elevated run turn on WSL's optional
+/// components and install WSL; or, when WSL is installed already, turn on
+/// the components alone. Exit 3010 means a restart.
 fn install_wsl() -> io::Result<()> {
-    update(|s| s.tasks = tasks(&[tr("Download WSL"), tr("Administrator approval"), tr("Turn on Virtual Machine Platform"), tr("Install WSL")]));
+    // WSL already answers, so only its optional components are off (see
+    // current_step): turn them on, with no installer to download or run.
+    let components_only = wsl_answer() == Wsl::There;
+    // Task indexes: Download WSL and Install WSL only with the installer.
+    let (approval, components, install) = if components_only {
+        update(|s| s.tasks = tasks(&[tr("Administrator approval"), tr("Turn on WSL's Windows components")]));
+        (0, 1, None)
+    } else {
+        update(|s| s.tasks = tasks(&[tr("Download WSL"), tr("Administrator approval"), tr("Turn on WSL's Windows components"), tr("Install WSL")]));
+        (1, 2, Some(3))
+    };
     // WSL_MSI is this build's architecture's; on another PC it would not install.
     if let Some(e) = crate::win::arch_mismatch() {
         return Err(io::Error::other(e));
     }
-    let msi = download(&WSL_MSI, 0)?;
+    let msi = if components_only { None } else { Some(download(&WSL_MSI, 0)?) };
     update(|s| s.progress = Some(json!({"pct": null, "done": null, "total": null, "rate": null, "eta": null, "label": tr("Waiting for Windows' approval")})));
-    task(1, "active", &tr("Windows is asking"));
+    task(approval, "active", &tr("Windows is asking"));
     // The downloaded MSI lives in a user-writable folder, so a process at
     // the user's own integrity could swap it between its SHA-256 check above
     // and the elevated install. asagiri-admin.ps1 -Wsl re-verifies it, as admin,
     // on a copy the user cannot touch, and requires it to be Microsoft-signed,
     // before running it; its exit codes are read below.
-    let msi = msi.to_string_lossy();
-    let code = elevated(&["-Wsl", "-Msi", &msi, "-Sha256", WSL_MSI.sha256])?;
-    task(1, "done", &tr("approved"));
+    let msi_path = msi.as_ref().map(|m| m.to_string_lossy().into_owned());
+    let code = elevated(&admin_args(msi_path.as_deref()))?;
+    task(approval, "done", &tr("approved"));
     match code {
-        22 => return Err(io::Error::other("the downloaded WSL installer changed on disk; try again")),
-        23 => return Err(io::Error::other("the WSL installer is not validly signed by Microsoft")),
-        20 => {
-            task(2, "error", "");
-            return Err(io::Error::other("Windows could not turn on Virtual Machine Platform (is virtualization on in the BIOS?)"));
-        }
-        21 => {
-            task(2, "done", "");
-            task(3, "error", "");
-            return Err(io::Error::other("the WSL installer failed"));
-        }
-        24 => {
-            task(2, "done", "");
-            task(3, "error", "");
-            return Err(io::Error::other("Windows could not enable the Windows Subsystem for Linux optional component"));
-        }
         0 | 3010 => {}
-        code => {
-            task(3, "error", "");
-            return Err(io::Error::other(format!("WSL setup failed with exit code {code}")));
+        1 | 22 | 23 => task(components, "error", ""),
+        21 => {
+            task(components, "done", "");
+            if let Some(i) = install {
+                task(i, "error", "");
+            }
         }
+        _ => task(components, "error", ""),
     }
-    task(2, "done", "");
-    task(3, "done", "");
-    let mut s = saved();
-    s.components_on_at = Some(now_secs());
-    save(&s);
-    if code == 3010 || !wsl_installed() {
+    if let Some(why) = admin_wsl_failed(code) {
+        return Err(io::Error::other(why));
+    }
+    task(components, "done", "");
+    if let Some(i) = install {
+        task(i, "done", "");
+    }
+    // Just installed and not answering yet, or the components not on until
+    // Windows restarts: the restart step.
+    if restart_after_admin(code, || wsl_answer() == Wsl::There, components_off) {
         let mut s = saved();
         s.restart_after = Some(now_secs());
+        s.components_on_at = s.restart_after;
         save(&s);
         // After the restart, Asagiri opens once by itself and carries on.
         if let Ok(exe) = std::env::current_exe() {
@@ -609,7 +990,7 @@ fn install_linux(kind: &str) -> io::Result<()> {
         let tar = verified("asagiri-linux.tar.gz")?;
         task(0, "done", &format!("{} MB", std::fs::metadata(&tar)?.len().div_ceil(1_000_000)));
         task(1, "active", "");
-        if !distros().iter().any(|d| d == ASAGIRI_DISTRO) {
+        if !distros().unwrap_or_default().iter().any(|d| d == ASAGIRI_DISTRO) {
             log_line(&format!("wsl --import {ASAGIRI_DISTRO} {} asagiri-linux.tar.gz --version 2", base.join(ASAGIRI_DISTRO).display()));
             wsl_ok(quiet("wsl.exe").args(["--import", ASAGIRI_DISTRO]).arg(base.join(ASAGIRI_DISTRO)).arg(&tar).args(["--version", "2"]))?;
         }
@@ -620,7 +1001,7 @@ fn install_linux(kind: &str) -> io::Result<()> {
         ASAGIRI_DISTRO.to_owned()
     } else {
         let existing = if let Some(name) = kind.strip_prefix("existing:") {
-            if !selectable_distro(name) || !probe_distros()?.iter().any(|registered| registered == name) {
+            if !selectable_distro(name) || !distros().ok_or_else(|| io::Error::other("WSL did not list its distributions"))?.iter().any(|registered| registered == name) {
                 return Err(io::Error::other(format!("WSL distribution is unavailable: {name}")));
             }
             Some(name.to_owned())
@@ -655,6 +1036,9 @@ fn install_linux(kind: &str) -> io::Result<()> {
         // The engine binaries install.sh copies are checked too.
         verified("asagiri")?;
         verified("asagiri-init")?;
+        if bundle().join("asagiri-forge").is_file() {
+            verified("asagiri-forge")?;
+        }
         let install = to_wsl(&distro, &verified("install.sh")?)?;
         wsl_ok(quiet("wsl.exe").args(["-d", &distro, "-u", "root", "--", "sh", &install]))?;
         task(1, "done", "");
@@ -743,15 +1127,14 @@ fn engine() -> io::Result<()> {
             for l in text.lines().map(str::trim).filter(|l| !l.is_empty()).take(20) {
                 crate::serve::log(&format!("setup engine: docker: {l}"));
             }
-            return Err(io::Error::other(test_failure(&text, false)));
+            let why = test_failure(&text, false);
+            remember_test(Some(why.clone()));
+            return Err(io::Error::other(why));
         }
         let why = test_failure(&text, true);
         log_line(&why);
         task(2, "error", &why);
-        update(|s| s.test_error = Some(why.clone()));
-        let mut s = saved();
-        s.test_error = Some(why);
-        save(&s);
+        remember_test(Some(why));
         return tools();
     }
     let out = quiet(&docker().to_string_lossy()).args(["--host", &host, "run", "--pull=never", "--rm", "alpine", "echo", "hello"]).output()?;
@@ -764,15 +1147,24 @@ fn engine() -> io::Result<()> {
         for l in text.lines().map(str::trim).filter(|l| !l.is_empty()).take(20) {
             crate::serve::log(&format!("setup engine: docker: {l}"));
         }
-        return Err(io::Error::other(test_failure(&text, false)));
+        let why = test_failure(&text, false);
+        remember_test(Some(why.clone()));
+        return Err(io::Error::other(why));
     } else {
         task(2, "done", "hello");
-        update(|s| s.test_error = None);
-        let mut s = saved();
-        s.test_error = None;
-        save(&s);
+        remember_test(None);
     }
     tools()
+}
+
+/// How the test container went, kept for a setup resumed later: with the
+/// engine still answering, a test that failed is run again, not taken as
+/// passed (`ready_step`), and the ready page does not say it said hello.
+fn remember_test(failure: Option<String>) {
+    update(|s| s.test_error = failure.clone());
+    let mut s = saved();
+    s.test_error = failure;
+    save(&s);
 }
 
 /// Whether docker printed the engine's refusal to run on a cgroup v1 or
@@ -811,14 +1203,18 @@ fn tools() -> io::Result<()> {
         verified(f)?;
     }
     let make_default = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default);
+    let before_ctx = crate::dockerctx::docker_dir().and_then(|d| {
+        let cfg: Value = crate::dockerctx::read_json(&d.join("config.json")).ok()?;
+        cfg["currentContext"].as_str().map(str::to_owned)
+    });
     // setup-tools.ps1 (contrib/windows), checked like the bundle's other
     // files and run from its file with its parameters as arguments. Not a
     // copy in this binary run through [scriptblock]::Create from Base64:
     // that is the textbook dropper, and Defender's heuristics flagged
     // asagiri-win.exe 0.1.7 for it (Trojan:Win32/Bearfoos.A!ml).
-    let script = verified("setup-tools.ps1")?;
+    let script = VerifiedScript::open("setup-tools.ps1")?;
     let mut cmd = quiet("powershell.exe");
-    cmd.args(crate::win::PS_FILE).arg(&script).arg("-Bundle").arg(bundle());
+    cmd.args(crate::win::PS_FILE).arg(script.path()).arg("-Bundle").arg(bundle());
     if make_default {
         cmd.arg("-Default");
     }
@@ -826,12 +1222,13 @@ fn tools() -> io::Result<()> {
     let stdout = child.stdout.take().ok_or_else(|| io::Error::other("no output"))?;
     // stderr is drained as it comes: docker writes progress there, and a
     // full pipe would stall the script. It is only a fallback for the error.
-    let stderr = child.stderr.take().map(|mut e| {
-        std::thread::spawn(move || {
+    let stderr = child.stderr.take().and_then(|mut e| {
+        crate::win::spawn_thread("asagiri-setup-stderr", move || {
             let mut s = String::new();
             let _ = e.read_to_string(&mut s);
             s
         })
+        .ok()
     });
     // The script reports its own failure as "ERROR <why>" on stdout, so
     // the message is the real one, not whatever docker said on stderr first.
@@ -847,6 +1244,7 @@ fn tools() -> io::Result<()> {
         }
     }
     let status = child.wait()?;
+    drop(script);
     let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
     if !status.success() {
         let why = error
@@ -855,6 +1253,22 @@ fn tools() -> io::Result<()> {
             .unwrap_or_else(|| "installing the Docker tools failed".to_owned());
         return Err(io::Error::other(why));
     }
+    // The user may have toggled "Make Asagiri the default for docker" while
+    // setup-tools.ps1 ran, after `make_default` above was already read (#369).
+    let want_default = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default);
+    if want_default {
+        crate::engine::use_asagiri_context()?;
+        if !make_default {
+            task(4, "done", "");
+        }
+    } else if make_default
+        && let Some(dir) = crate::dockerctx::docker_dir()
+    {
+        let _ = crate::dockerctx::set_current(&dir.join("config.json"), before_ctx.as_deref().unwrap_or("default"));
+        task(4, "done", &tr("skipped"));
+    }
+    let bin_dir = dir().join("bin");
+    let _ = crate::dockerctx::ensure_windows_forge_exe(&bin_dir, &bin_dir.join("asagiri.exe"));
     // From here on Asagiri runs from %LOCALAPPDATA%\Asagiri, not the download folder.
     if let Ok(exe) = std::env::current_exe() {
         let installed = dir().join("asagiri-win.exe");
@@ -872,6 +1286,13 @@ fn tools() -> io::Result<()> {
 /// Ready → Open Asagiri: remember setup is done, start at sign-in if asked.
 fn finish() {
     let autostart = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(|s| s.autostart);
+    crate::engine::heal_docker_config(&crate::client::pipe());
+    // Apply "Make Asagiri the default for docker" on finish too (e.g. if checked after tools finished).
+    if STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default)
+        && let Err(e) = crate::engine::use_asagiri_context()
+    {
+        crate::serve::log(&format!("docker context: could not make asagiri default ({e})"));
+    }
     // Which builder docker build uses: asked with another engine here, Asagiri's without.
     let asked = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|s| s.other_docker).map(|s| s.build_asagiri);
     let built = match asked {
@@ -887,20 +1308,87 @@ fn finish() {
     s.components_on_at = None;
     s.last_error = None;
     save(&s);
+    clean_stale_downloads();
     crate::serve::set_setup_pending(false);
     let exe = dir().join("asagiri-win.exe");
-    let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     if autostart {
         if exe.is_file() {
-            let _ = quiet("reg.exe").args(["add", run_key, "/v", "Asagiri", "/t", "REG_SZ", "/d", &format!("\"{}\" --background", exe.display()), "/f"]).status();
+            let _ = set_start_at_login_named(RUN_VALUE, true, &exe);
         } else {
             crate::serve::log("not set to start at sign-in: asagiri-win.exe is not installed");
         }
     } else {
-        let _ = quiet("reg.exe").args(["delete", run_key, "/v", "Asagiri", "/f"]).status();
+        let _ = set_start_at_login_named(RUN_VALUE, false, &exe);
     }
     let _ = quiet("reg.exe").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce", "/v", "AsagiriSetup", "/f"]).status();
     Handle.run(|ui| ui.navigate_main());
+}
+
+pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+pub const RUN_VALUE: &str = "Asagiri";
+
+pub fn run_reg_value(exe: &Path) -> String {
+    format!("\"{}\" --background", exe.display())
+}
+
+pub fn run_reg_args(value_name: &str, on: bool, exe: &Path) -> Vec<String> {
+    if on {
+        vec![
+            "add".into(),
+            RUN_KEY.into(),
+            "/v".into(),
+            value_name.into(),
+            "/t".into(),
+            "REG_SZ".into(),
+            "/d".into(),
+            run_reg_value(exe),
+            "/f".into(),
+        ]
+    } else {
+        vec!["delete".into(), RUN_KEY.into(), "/v".into(), value_name.into(), "/f".into()]
+    }
+}
+
+#[cfg(test)]
+pub fn parse_run_reg_query(status_ok: bool, stdout: &str, value_name: &str) -> bool {
+    status_ok
+        && stdout.lines().any(|l| {
+            let mut parts = l.split_whitespace();
+            parts.next().is_some_and(|n| n.eq_ignore_ascii_case(value_name))
+                && parts.next().is_some_and(|t| t.eq_ignore_ascii_case("REG_SZ"))
+        })
+}
+
+pub fn start_at_login_named(value_name: &str) -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0".encode_utf16().collect();
+    let val: Vec<u16> = value_name.encode_utf16().chain([0]).collect();
+    let mut size: u32 = 0;
+    // SAFETY: valid NUL-terminated UTF-16 registry subkey and value name; null pvData queries existence and type.
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, subkey.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) == 0 }
+}
+
+pub fn start_at_login() -> bool {
+    start_at_login_named(RUN_VALUE)
+}
+
+pub fn set_start_at_login_named(value_name: &str, on: bool, exe: &Path) -> io::Result<()> {
+    if !on && !start_at_login_named(value_name) {
+        return Ok(());
+    }
+    let args = run_reg_args(value_name, on, exe);
+    let out = quiet("reg.exe").args(&args).output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned()))
+    }
+}
+
+pub fn set_start_at_login(on: bool) -> io::Result<()> {
+    let installed = dir().join("asagiri-win.exe");
+    let exe = if installed.is_file() { installed } else { std::env::current_exe()? };
+    set_start_at_login_named(RUN_VALUE, on, &exe)
 }
 
 fn copy_to_clipboard(text: &str) {
@@ -925,21 +1413,21 @@ pub fn on_message(msg: &str) {
         // cold WSL can take long (and the ping has no deadline): off the
         // window's thread, so it keeps drawing and answering.
         "setup-ready" => {
-            std::thread::spawn(|| {
+            crate::win::spawn_logged("asagiri-setup-ready", || {
                 let s = saved();
-                let (step, still_off) = current_step(&s);
-                let mut fresh = fresh_state(step, &s);
-                if let Some(e) = &s.last_error {
+                let (step, silent) = current_step(&s);
+                let registered = if silent.is_none() { distros().unwrap_or_default() } else { Vec::new() };
+                let mut fresh = fresh_state(step, &s, registered);
+                if let Some(why) = silent {
+                    crate::serve::log(&format!("setup: {why}; showing {step}"));
+                    fresh.error = Some(why);
+                } else if let Some(e) = &s.last_error {
                     crate::serve::log(&format!("setup: carrying on at {step}; last time it stopped with: {e}"));
                     // A step that carries on by itself shows its own result;
                     // one waiting for a choice shows why setup stopped.
                     if matches!(step, "choose" | "welcome") {
                         fresh.error = Some(e.clone());
                     }
-                }
-                if let Some(why) = still_off {
-                    crate::serve::log(&format!("setup: {why}"));
-                    fresh.error = Some(why.to_owned());
                 }
                 *STATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(fresh);
                 update(|_| {});
@@ -966,7 +1454,7 @@ pub fn on_message(msg: &str) {
         }
         "setup-switch" => {
             CANCEL.store(true, Ordering::SeqCst);
-            std::thread::spawn(|| {
+            crate::win::spawn_logged("asagiri-setup-switch", || {
                 while BUSY.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -1001,42 +1489,274 @@ pub fn on_message(msg: &str) {
 mod tests {
     #[test]
     fn incomplete_setup_resumes_from_persisted_state() {
-        use super::{resume_step, setup_needed, Saved};
-        use std::io;
+        use super::{needs_setup, ready_step, step_from, Saved, Wsl};
         let saved: Saved = serde_json::from_str(r#"{"done":false,"distro":"asagiri","lastError":"pull failed"}"#).unwrap();
         let installed = vec!["asagiri".to_owned()];
-        assert!(setup_needed(&saved, || panic!("unfinished setup must not wait for WSL")));
-        assert_eq!(resume_step(&saved, true, |_| true, || false, || installed.clone(), || false), "engine");
-        assert_eq!(resume_step(&saved, true, |_| true, || false, || installed.clone(), || true), "tools");
-        assert_eq!(resume_step(&saved, true, |_| true, || false, Vec::new, || panic!("no daemon probe without a distro")), "choose");
-        assert_eq!(resume_step(&saved, true, |_| true, || true, || panic!("repair the Windows component first"), || panic!("repair first")), "welcome");
+        assert!(needs_setup(saved.done, saved.distro.as_deref(), || panic!("unfinished setup must not wait for WSL")));
+        assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(installed.as_slice()), || false)), ("engine", None));
+        assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(installed.as_slice()), || true)), ("tools", None));
+        assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(&[][..]), || panic!("no daemon probe without a distro"))), ("choose", None));
+        assert_eq!(ready_step(&saved, None, || panic!("no daemon probe without a listing")), "choose");
+        assert_eq!(step_from(Wsl::There, &saved, |_| true, || true, || panic!("repair the Windows component first")), ("welcome", None));
         let failed_pull = Saved { test_error: Some("proxy refused".into()), ..saved.clone() };
-        assert_eq!(resume_step(&failed_pull, true, |_| true, || false, || installed.clone(), || true), "engine");
+        assert_eq!(step_from(Wsl::There, &failed_pull, |_| true, || false, || ready_step(&failed_pull, Some(installed.as_slice()), || true)), ("engine", None));
         let complete = Saved { done: true, ..saved };
-        assert!(!setup_needed(&complete, || Ok(installed.clone())));
-        assert!(setup_needed(&complete, || Ok(Vec::new())));
-        assert!(setup_needed(&complete, || Err(io::ErrorKind::NotFound.into())));
-        assert!(!setup_needed(&complete, || Err(io::ErrorKind::TimedOut.into())));
-        assert!(!setup_needed(&complete, || Err(io::Error::other("WSL unavailable"))));
+        assert!(!needs_setup(complete.done, complete.distro.as_deref(), || Some(installed.clone())));
+        assert!(needs_setup(complete.done, complete.distro.as_deref(), || Some(Vec::new())));
+        // No wsl.exe at all lists nothing (listing_by): setup. WSL timing out
+        // or failing otherwise lists nothing known: not setup.
+        assert!(!needs_setup(complete.done, complete.distro.as_deref(), || None));
         let restarting = Saved { restart_after: Some(123), ..complete };
-        assert_eq!(resume_step(&restarting, false, |_| panic!("WSL is absent"), || panic!("WSL is absent"), || panic!("WSL is absent"), || panic!("WSL is absent")), "welcome");
-        assert_eq!(resume_step(&restarting, true, |at| { assert_eq!(at, 123); false }, || panic!("restart is pending"), || panic!("restart is pending"), || panic!("restart is pending")), "restart");
-        assert_eq!(resume_step(&restarting, true, |_| true, || true, || panic!("component still missing after restart"), || panic!("repair first")), "welcome");
-        assert_eq!(resume_step(&restarting, true, |_| true, || false, || installed.clone(), || false), "engine");
+        assert_eq!(step_from(Wsl::Missing, &restarting, |_| panic!("WSL is absent"), || panic!("WSL is absent"), || panic!("WSL is absent")), ("welcome", None));
+        assert_eq!(step_from(Wsl::There, &restarting, |at| { assert_eq!(at, 123); false }, || panic!("restart is pending"), || panic!("restart is pending")), ("restart", None));
+        assert_eq!(step_from(Wsl::There, &restarting, |_| true, || true, || panic!("component still missing after restart")), ("welcome", None));
+        assert_eq!(step_from(Wsl::There, &restarting, |_| true, || false, || ready_step(&restarting, Some(installed.as_slice()), || false)), ("engine", None));
+    }
+
+    #[test]
+    fn wsl_output_is_read_in_any_language() {
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        // WSL appends an ASCII `Wsl/...` code to its errors in every
+        // language, so even a fully non-Latin message has NULs in its
+        // UTF-16 bytes and the check catches it whatever the script.
+        let code = "Error code: Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n";
+        let messages = [
+            "Error code: Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n".to_owned(),
+            format!("Für diese Anwendung ist die Komponente „Windows-Subsystem für Linux“ erforderlich. {code}"),
+            format!("Для этого приложения требуется дополнительный компонент подсистемы Windows для Linux. {code}"),
+            format!("此应用程序需要适用于 Linux 的 Windows 子系统组件。{code}"),
+            format!("このアプリケーションには Windows Subsystem for Linux の追加コンポーネントが必要です。{code}"),
+            format!("이 애플리케이션에는 Linux용 Windows 하위 시스템 구성 요소가 필요합니다. {code}"),
+            format!("هذا التطبيق يتطلب مكون Windows الفرعي لنظام Linux. {code}"),
+            format!("Εφαρμογή: απαιτείται το υποσύστημα Windows για Linux. {code}"),
+            format!("יישות זה דורש את רכיב Windows עבור Linux. {code}"),
+            format!("Энэ programa Linux üçün Windows podsistemi əlavə komponentini tələb edir. {code}"),
+        ];
+        for m in &messages {
+            assert_eq!(super::wsl_text(&utf16(m)), *m, "UTF-16: {m}");
+            assert_eq!(super::wsl_text(m.as_bytes()), *m, "UTF-8: {m}");
+            // With a byte-order mark: the mark goes.
+            assert_eq!(super::wsl_text(&[&[0xFF, 0xFE][..], &utf16(m)].concat()), *m, "UTF-16 BOM: {m}");
+            // Cut short at an odd byte (killed at its limit): no NULs left,
+            // and the code still reads.
+            let mut cut = utf16(m);
+            cut.truncate(cut.len() - 3);
+            let got = super::wsl_text(&cut);
+            assert!(!got.contains('\0') && m.starts_with(&got) && got.len() + 2 >= m.len(), "odd UTF-16: {got:?}");
+            assert!(super::nothing_listed(&cut) && super::component_required(&cut), "{m}");
+            assert!(super::nothing_listed(&utf16(m)) && super::component_required(&utf16(m)), "{m}");
+        }
+        // A distro list cut short at an odd byte loses the half unit, not a letter more.
+        assert_eq!(super::wsl_text(&utf16("asagiri\r\nUbuntu")[..29]), "asagiri\r\nUbunt");
+        // UTF-16 with no ASCII and no BOM is byte for byte valid UTF-8: only
+        // the mark tells it apart.
+        assert_eq!(super::wsl_text(&[&[0xFF, 0xFE][..], &utf16("ぁぃぅ")].concat()), "ぁぃぅ");
+    }
+
+    #[test]
+    fn linux_output_stays_utf8() {
+        // What a Linux command run through wsl.exe prints is UTF-8, colour
+        // codes and all, whatever its length.
+        for m in [
+            "\x1b[31merror:\x1b[0m asagiri-start: no such file\n",
+            "\x1b[1mok\x1b[0m\r\n",
+            "Für\n",
+            "Für\r\n",
+            "Для\r\n",
+            // Even lengths with a terminal title (BEL), a spinner (BS), DEL,
+            // a C1 control and a literal replacement character.
+            "\x1b]0;asagiri\x07ok\n",
+            "\x1b]8;;https://x\x07link\x1b]8;;\x07\n",
+            "|\x08/\x08-ok\n",
+            "a\x7fb\n",
+            "\u{9b}31mred\n",
+            "\u{fffd} ok\n",
+        ] {
+            assert_eq!(super::wsl_text(m.as_bytes()), m, "{m:?}");
+        }
+        // An invalid byte, even length: the rest stays as it was.
+        assert_eq!(super::wsl_text(b"ok \xff done\n"), "ok \u{fffd} done\n");
+        // A stray NUL in UTF-8, at an odd offset or not, even length or odd: dropped.
+        assert_eq!(super::wsl_text(b"o\0k\n"), "ok\n");
+        assert_eq!(super::wsl_text(b"error: \0 at the end\n"), "error:  at the end\n");
+        assert_eq!(super::wsl_text(b"error: \0at the end\n"), "error: at the end\n");
+        // A UTF-8 BOM goes too.
+        assert_eq!(super::wsl_text("\u{feff}ok\n".as_bytes()), "ok\n");
+    }
+
+    #[test]
+    fn a_turned_off_component_is_seen_in_any_language() {
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        assert!(super::component_required(&utf16("Для подсистемы Windows для Linux требуется дополнительный компонент.\r\nWsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n")));
+        assert!(super::component_required(b"Error code: Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n"));
+        assert!(!super::component_required(&utf16("Windows Subsystem for Linux has no installed distributions.\r\nError code: Wsl/WSL_E_DEFAULT_DISTRO_NOT_FOUND\r\n")));
+    }
+
+    /// asagiri-admin.ps1 as installed beside asagiri-win.exe.
+    const ADMIN_SCRIPT: &str = include_str!("../../../contrib/windows/asagiri-admin.ps1");
+
+    /// The script's lines that are not comments.
+    fn admin_code() -> impl Iterator<Item = &'static str> {
+        ADMIN_SCRIPT.lines().filter(|l| !l.trim_start().starts_with('#'))
+    }
+
+    /// The code of the script's `if (<mode>) { ... }` block, up to the
+    /// next blank line.
+    fn admin_block(mode: &str) -> String {
+        let open = format!("if (${mode}) {{");
+        admin_code().skip_while(|l| !l.starts_with(&open)).take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_admin_script_turns_on_both_wsl_components() {
+        // Asagiri's shape (sync-divergences 35, bed4e2dc): two dism.exe
+        // calls of their own, Virtual Machine Platform first, each with
+        // its own exit code, in -Wsl (through Install-WslPrerequisites)
+        // and in -Components.
+        let feature = |name: &str| admin_code().any(|l| l.contains(&format!("'/featurename:{name}'")));
+        assert!(feature("Microsoft-Windows-Subsystem-Linux"), "asagiri-admin.ps1 must turn on the Subsystem for Linux component");
+        assert!(feature("VirtualMachinePlatform"), "asagiri-admin.ps1 must turn on Virtual Machine Platform");
+        assert!(admin_code().any(|l| l.contains("[switch]$Components")), "asagiri-admin.ps1 has no -Components");
+        let both = |block: &str, what: &str| {
+            let dism: Vec<&str> = block.lines().filter(|l| l.contains(r#"System32\dism.exe" -ArgumentList"#)).collect();
+            assert_eq!(dism.len(), 2, "{what} must run dism.exe twice:\n{block}");
+            for (line, name) in dism.iter().zip(["VirtualMachinePlatform", "Microsoft-Windows-Subsystem-Linux"]) {
+                assert!(line.contains(&format!("'/featurename:{name}'")), "{what}: {name} out of order: {line}");
+                for a in ["'/online'", "'/enable-feature'", "'/all'", "'/norestart'"] {
+                    assert!(line.contains(a), "{what}: dism.exe lacks {a}: {line}");
+                }
+            }
+        };
+        let prerequisites = admin_code().skip_while(|l| !l.starts_with("function Install-WslPrerequisites(")).take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
+        both(&prerequisites, "Install-WslPrerequisites");
+        for code in ["return 20", "return 24", "return 21", "return 3010"] {
+            assert!(prerequisites.contains(code), "Install-WslPrerequisites lacks {code}:\n{prerequisites}");
+        }
+        let wsl = admin_block("Wsl");
+        assert!(wsl.contains("Install-WslPrerequisites -Installer $dst") && wsl.contains("exit $result"), "-Wsl does not pass Install-WslPrerequisites' code on:\n{wsl}");
+        let components = admin_block("Components");
+        both(&components, "-Components");
+        for code in ["exit 20", "exit 24", "{ exit 3010 } else { exit 0 }"] {
+            assert!(components.contains(code), "-Components lacks {code}:\n{components}");
+        }
+    }
+
+    #[test]
+    fn the_admin_script_takes_one_mode_per_run() {
+        let check = admin_code().position(|l| l.contains("@($Wsl.IsPresent, $Components.IsPresent, $Dns.IsPresent, $CompactVhdx.IsPresent) -eq $true).Count -ne 1) { throw"));
+        let first_mode = admin_code().position(|l| l.starts_with("if ($Wsl) {"));
+        assert!(check.is_some() && check < first_mode, "asagiri-admin.ps1 must refuse two modes before running either");
+        let compact = admin_block("CompactVhdx");
+        assert!(compact.contains("Optimize-VHD"), "asagiri-admin.ps1 -CompactVhdx must try Optimize-VHD first:\n{compact}");
+        assert!(compact.contains(r#"System32\diskpart.exe"#), "asagiri-admin.ps1 -CompactVhdx must fall back to System32\\diskpart.exe:\n{compact}");
+    }
+
+    #[test]
+    fn every_admin_script_exit_code_is_read() {
+        assert_eq!(super::admin_wsl_failed(0), None);
+        assert_eq!(super::admin_wsl_failed(3010), None);
+        // Every `exit` in the script's code, any case, inline comments and
+        // strings aside: a number, or dism.exe's own code passed on.
+        let mut codes = Vec::new();
+        for line in admin_code() {
+            let mut quote = None;
+            let code: String = line.chars().take_while(|&c| {
+                match (quote, c) {
+                    (None, '#') => return false,
+                    (None, '\'' | '"') => quote = Some(c),
+                    (Some(q), c) if c == q => quote = None,
+                    _ => {}
+                }
+                true
+            }).collect();
+            let lower = code.to_ascii_lowercase();
+            let words: Vec<&str> = lower.split(|c: char| c.is_whitespace() || c == ';' || c == '{' || c == '}').filter(|w| !w.is_empty()).collect();
+            // `return N` is Install-WslPrerequisites' code, which -Wsl exits
+            // with (`exit $result`).
+            for pair in words.windows(2).filter(|w| w[0] == "exit" || w[0] == "return") {
+                // A script block's `return @(..)` hands back a list (diskpart's
+                // code and output), never the script's exit code.
+                if pair[0] == "return" && pair[1].starts_with("@(") {
+                    continue;
+                }
+                match pair[1].parse::<i32>() {
+                    Ok(n) => codes.push(n),
+                    Err(_) => assert!(pair[0] == "exit" && pair[1] == "$result", "asagiri-admin.ps1 {}s with {:?}: {line}", pair[0], pair[1]),
+                }
+            }
+            assert!(!words.last().is_some_and(|w| *w == "exit"), "a bare exit: {line}");
+        }
+        assert!(codes.contains(&21) && codes.contains(&22) && codes.contains(&23), "{codes:?}");
+        // Each code the script gives its own meaning has its own message: a
+        // code added to the script without one would fall to dism.exe's
+        // wording, so it must be listed here too.
+        let own = [
+            (20, "Windows could not turn on Virtual Machine Platform (is virtualization on in the BIOS?)"),
+            (21, "the WSL installer failed"),
+            (22, "the downloaded WSL installer changed on disk; try again"),
+            (23, "the WSL installer is not validly signed by Microsoft"),
+            (24, "Windows could not turn on WSL's optional components (dism.exe failed)"),
+        ];
+        for code in codes.into_iter().filter(|c| !matches!(c, 0 | 1 | 3010)) {
+            assert!(own.iter().any(|(c, _)| *c == code), "exit {code} from asagiri-admin.ps1 has no message of its own");
+        }
+        for (code, why) in own {
+            assert_eq!(super::admin_wsl_failed(code).as_deref(), Some(why), "exit {code}");
+        }
+        assert_eq!(super::admin_wsl_failed(1).as_deref(), Some("the administrator step failed (exit code 1)"));
+        // dism.exe's code, passed on, is shown, and does not blame the BIOS.
+        assert_eq!(super::admin_wsl_failed(0x800F_081Fu32 as i32).as_deref(), Some("Windows could not turn on WSL's optional components (dism.exe exit code 0x800F081F)"));
+        assert_eq!(super::admin_wsl_failed(50).as_deref(), Some("Windows could not turn on WSL's optional components (dism.exe exit code 50)"));
+        assert!(!super::admin_wsl_failed(24).unwrap_or_default().contains("BIOS"));
+    }
+
+    #[test]
+    fn step_one_turns_on_the_components_alone_for_an_installed_wsl() {
+        use super::{admin_args, restart_after_admin, step_from, Saved, Wsl, COMPONENTS_STILL_OFF};
+        assert_eq!(admin_args(None), ["-Components"]);
+        assert_eq!(admin_args(Some(r"C:\wsl.msi")), ["-Wsl", "-Msi", r"C:\wsl.msi", "-Sha256", super::WSL_MSI.sha256]);
+
+        let ready = || "engine";
+        let never = |_: u64| false;
+        let always = |_: u64| true;
+        let fresh = Saved::default();
+        // No WSL: step 1, without asking about components.
+        assert_eq!(step_from(Wsl::Missing, &fresh, always, || panic!("asked"), ready), ("welcome", None));
+        // WSL answers but its component is off: step 1 again.
+        assert_eq!(step_from(Wsl::There, &fresh, always, || true, ready), ("welcome", None));
+        assert_eq!(step_from(Wsl::There, &fresh, always, || false, ready), ("engine", None));
+        // Turned on, and waiting for the restart: the restart step.
+        let waiting = Saved { restart_after: Some(5), components_on_at: Some(5), ..Saved::default() };
+        assert_eq!(step_from(Wsl::There, &waiting, never, || panic!("asked"), ready), ("restart", None));
+        // Restarted and still off: step 1, saying so.
+        assert_eq!(step_from(Wsl::There, &waiting, always, || true, ready), ("welcome", Some(COMPONENTS_STILL_OFF.to_owned())));
+        assert_eq!(step_from(Wsl::There, &waiting, always, || false, ready), ("engine", None));
+        // Silent: Choose a Linux, saying why.
+        assert_eq!(step_from(Wsl::Silent("slow".into()), &fresh, always, || panic!("asked"), ready), ("choose", Some("slow".into())));
+
+        // After the elevated run: restart on 3010, on a WSL that does not
+        // answer, or when the components still read as off.
+        assert!(restart_after_admin(3010, || panic!("asked"), || panic!("asked")));
+        assert!(restart_after_admin(0, || false, || panic!("asked")));
+        assert!(restart_after_admin(0, || true, || true));
+        assert!(!restart_after_admin(0, || true, || false));
     }
 
     /// Kiri-297: the component setup turned on still reads as off after the
     /// restart. Setup says so rather than offering the same install again.
     #[test]
     fn a_component_still_off_after_the_restart_is_explained() {
-        use super::{components_still_off, Saved};
+        // Adapted to the merged step_from, which carries this check (Kiri-297 port).
+        use super::{step_from, Saved, Wsl, COMPONENTS_STILL_OFF};
         let saved: Saved = serde_json::from_str(r#"{"done":false,"distro":"asagiri","componentsOnAt":123}"#).unwrap();
         assert_eq!(saved.components_on_at, Some(123));
-        assert!(components_still_off(&saved, true, |at| { assert_eq!(at, 123); true }));
-        assert!(!components_still_off(&saved, true, |_| false), "not restarted yet");
-        assert!(!components_still_off(&saved, false, |_| panic!("the component is on")));
+        let ready = || "tools";
+        let still_off = ("welcome", Some(COMPONENTS_STILL_OFF.to_owned()));
+        assert_eq!(step_from(Wsl::There, &saved, |at| { assert_eq!(at, 123); true }, || true, ready), still_off);
+        assert_eq!(step_from(Wsl::There, &saved, |_| false, || true, ready), ("welcome", None), "not restarted yet");
+        assert_eq!(step_from(Wsl::There, &saved, |_| panic!("the component is on"), || false, ready), ("tools", None));
         let never = Saved { components_on_at: None, ..saved };
-        assert!(!components_still_off(&never, true, |_| panic!("setup never turned it on")));
+        assert_eq!(step_from(Wsl::There, &never, |_| panic!("setup never turned it on"), || true, ready), ("welcome", None));
         // Older saved setups have no such field.
         let old: Saved = serde_json::from_str(r#"{"done":false,"restartAfter":5}"#).unwrap();
         assert_eq!(old.components_on_at, None);
@@ -1068,6 +1788,583 @@ mod tests {
             let pull = format!("Using default tag: latest\nError response from daemon: {why}\n");
             assert!(super::unsupported_cgroups(&pull));
             assert_eq!(super::test_failure(&pull, false), format!("the test container did not run: {}", why.trim_end_matches('.')));
+        }
+    }
+
+    /// A test container that did not run is remembered: setup reopened while
+    /// the engine still answers /_ping runs the test again instead of going
+    /// on to the ready page, until a test says hello.
+    #[test]
+    fn a_failed_test_run_is_repeated_on_resume() {
+        // Adapted to the merged ready_step, which decides engine or tools.
+        use super::{ready_step, Saved};
+        let installed = vec!["asagiri".to_owned()];
+        for text in [
+            "Using default tag: latest\nError response from daemon: Asagiri needs cgroup v2 at /sys/fs/cgroup (this machine has cgroup v1 or a hybrid tree there)\n",
+            "docker: Error response from daemon: no space left on device.\n",
+        ] {
+            let failed = Saved { distro: Some("asagiri".into()), test_error: Some(super::test_failure(text, false)), ..Saved::default() };
+            let kept: Saved = serde_json::from_slice(&serde_json::to_vec_pretty(&failed).unwrap()).unwrap();
+            assert_eq!(kept.test_error, failed.test_error);
+            assert_eq!(ready_step(&kept, Some(installed.as_slice()), || true), "engine");
+            let passed = Saved { test_error: None, ..kept };
+            assert_eq!(ready_step(&passed, Some(installed.as_slice()), || true), "tools");
+        }
+    }
+
+    #[test]
+    fn a_wsl_that_never_answers_is_silent_within_its_limit() {
+        use super::{quiet, wsl_check, Wsl};
+        use std::time::{Duration, Instant};
+        // Stands in for a hung wsl.exe: about ten minutes of pings, killed at the limit.
+        let t = Instant::now();
+        let got = wsl_check(quiet("ping.exe").args(["-n", "600", "127.0.0.1"]), Duration::from_millis(300));
+        assert!(t.elapsed() < Duration::from_secs(10), "waited {:?}", t.elapsed());
+        assert!(matches!(&got, Wsl::Silent(why) if why.starts_with("WSL did not finish")), "{got:?}");
+        // One that answers is there; one that fails, or isn't there at all, is missing.
+        assert_eq!(wsl_check(quiet("cmd.exe").args(["/c", "exit 0"]), Duration::from_secs(10)), Wsl::There);
+        assert_eq!(wsl_check(quiet("cmd.exe").args(["/c", "exit 1"]), Duration::from_secs(10)), Wsl::Missing);
+        assert_eq!(wsl_check(&mut std::process::Command::new("asagiri-no-such-wsl.exe"), Duration::from_secs(10)), Wsl::Missing);
+        // The limit a first-run window waits: well under WSL_LIMIT.
+        assert!(super::WSL_ANSWER_LIMIT < crate::update::WSL_LIMIT);
+    }
+
+    #[test]
+    fn a_wsl_that_does_not_answer_is_not_a_missing_wsl() {
+        use super::needs_setup;
+        let listed = |names: &[&str]| -> Option<Vec<String>> { Some(names.iter().map(|n| n.to_string()).collect()) };
+        // First run, or no distro picked yet: setup, without asking WSL.
+        assert!(needs_setup(false, Some("asagiri"), || panic!("asked WSL")));
+        assert!(needs_setup(true, None, || panic!("asked WSL")));
+        // Asagiri's distro listed: Asagiri. Gone from the list: setup again.
+        assert!(!needs_setup(true, Some("asagiri"), || listed(&["docker-desktop", "asagiri"])));
+        assert!(needs_setup(true, Some("asagiri"), || listed(&["Ubuntu"])));
+        assert!(needs_setup(true, Some("asagiri"), || listed(&[])));
+        // WSL failed or timed out: not a missing distro.
+        assert!(!needs_setup(true, Some("asagiri"), || None));
+
+        // A failed `wsl -l` that says there is nothing to list, in WSL's
+        // UTF-16, translated too, against one that only timed out.
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        assert!(super::nothing_listed(&utf16("Windows Subsystem for Linux has no installed distributions.\r\nError code: Wsl/WSL_E_DEFAULT_DISTRO_NOT_FOUND\r\n")));
+        assert!(super::nothing_listed(&utf16("Для подсистемы Windows для Linux требуется дополнительный компонент.\r\nWsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n")));
+        assert!(!super::nothing_listed(&utf16("Error code: Wsl/Service/WSAETIMEDOUT\r\n")));
+        assert!(!super::nothing_listed(b""));
+    }
+
+    #[test]
+    fn a_set_up_asagiri_opens_its_window_when_wsl_never_answers() {
+        use super::{listed_by, needs_setup, quiet};
+        use std::os::windows::process::CommandExt;
+        use std::time::{Duration, Instant};
+        let ten = Duration::from_secs(10);
+        // Setup done, and `wsl -l -q` hangs (about ten minutes of pings
+        // stand in for it): the main window, once the limit kills it.
+        let t = Instant::now();
+        assert!(!needs_setup(true, Some("asagiri"), || listed_by(quiet("ping.exe").args(["-n", "600", "127.0.0.1"]), Duration::from_millis(300))));
+        assert!(t.elapsed() < ten, "waited {:?}", t.elapsed());
+        // It fails with WSL's own time-out: the main window too.
+        assert!(!needs_setup(true, Some("asagiri"), || listed_by(quiet("cmd.exe").raw_arg("/c echo Error code: Wsl/Service/WSAETIMEDOUT 1>&2 & exit 1"), ten)));
+        // It answers: Asagiri's distro listed, the main window; gone, setup.
+        assert!(!needs_setup(true, Some("asagiri"), || listed_by(quiet("cmd.exe").raw_arg("/c echo docker-desktop& echo asagiri"), ten)));
+        assert!(needs_setup(true, Some("asagiri"), || listed_by(quiet("cmd.exe").raw_arg("/c echo Ubuntu"), ten)));
+        // No WSL at all lists nothing: setup.
+        assert!(needs_setup(true, Some("asagiri"), || listed_by(&mut std::process::Command::new("asagiri-no-such-wsl.exe"), ten)));
+        // A first run never waits on WSL before the window opens.
+        assert!(needs_setup(false, Some("asagiri"), || panic!("asked WSL")));
+    }
+
+    #[test]
+    fn one_wsl_listing_gives_both_answers() {
+        use super::{listing_by, quiet};
+        use std::os::windows::process::CommandExt;
+        use std::time::Duration;
+        let ten = Duration::from_secs(10);
+        let off = listing_by(quiet("cmd.exe").raw_arg("/c echo Error code: Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED 1>&2 & exit 1"), ten);
+        assert!(off.components_off && off.distros == Some(Vec::new()));
+        let on = listing_by(quiet("cmd.exe").raw_arg("/c echo asagiri"), ten);
+        assert!(!on.components_off && on.distros == Some(vec!["asagiri".to_owned()]));
+        let silent = listing_by(quiet("cmd.exe").raw_arg("/c echo Error code: Wsl/Service/WSAETIMEDOUT 1>&2 & exit 1"), ten);
+        assert!(!silent.components_off && silent.distros.is_none());
+    }
+
+    #[test]
+    fn start_at_login_registry_commands_and_query_parsing() {
+        let exe = std::path::Path::new(r"C:\Users\me\AppData\Local\Asagiri\asagiri-win.exe");
+        assert_eq!(super::run_reg_value(exe), r#""C:\Users\me\AppData\Local\Asagiri\asagiri-win.exe" --background"#);
+        assert_eq!(
+            super::run_reg_args("Asagiri", true, exe),
+            vec![
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "Asagiri",
+                "/t",
+                "REG_SZ",
+                "/d",
+                r#""C:\Users\me\AppData\Local\Asagiri\asagiri-win.exe" --background"#,
+                "/f",
+            ]
+        );
+        assert_eq!(
+            super::run_reg_args("Asagiri", false, exe),
+            vec!["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Asagiri", "/f"]
+        );
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Asagiri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Asagiri\\asagiri-win.exe\" --background\r\n\r\n";
+        assert!(super::parse_run_reg_query(true, out, "Asagiri"));
+        assert!(!super::parse_run_reg_query(false, out, "Asagiri"));
+        assert!(!super::parse_run_reg_query(true, "", "Asagiri"));
+
+        let test_val = format!("AsagiriTest368_{}", std::process::id());
+        let _ = super::set_start_at_login_named(&test_val, false, exe);
+        assert!(!super::start_at_login_named(&test_val));
+        super::set_start_at_login_named(&test_val, true, exe).unwrap();
+        assert!(super::start_at_login_named(&test_val));
+        super::set_start_at_login_named(&test_val, false, exe).unwrap();
+        assert!(!super::start_at_login_named(&test_val));
+    }
+
+    #[test]
+    fn clean_distro_name_strips_utf16_nuls_and_heals_setup_json() {
+        assert_eq!(super::clean_distro_name("a\0s\0a\0g\0i\0r\0i\0"), Some("asagiri".to_owned()));
+        assert_eq!(super::clean_distro_name("\u{feff}U\0b\0u\0n\0t\0u\0-24.04\r\0\n\0"), Some("Ubuntu-24.04".to_owned()));
+        assert_eq!(super::clean_distro_name("  Ubuntu  "), Some("Ubuntu".to_owned()));
+        assert_eq!(super::clean_distro_name("\0\0  \r\n\0"), None);
+        assert_eq!(super::clean_distro_name(""), None);
+
+        let dir = std::env::temp_dir().join(format!("asagiri-setup-nul-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join("setup.json");
+
+        // `saved_from` itself proactively heals a legacy NUL-contaminated setup.json on disk.
+        std::fs::write(&tmp, br#"{"done":true,"linux":"asagiri","distro":"a\u0000s\u0000a\u0000g\u0000i\u0000r\u0000i\u0000\r\u0000\n\u0000"}"#).unwrap();
+        let loaded = super::saved_from(&tmp);
+        assert!(loaded.done);
+        assert_eq!(loaded.linux.as_deref(), Some("asagiri"));
+        assert_eq!(loaded.distro.as_deref(), Some("asagiri"));
+        assert!(!super::needs_setup(loaded.done, loaded.distro.as_deref(), || Some(vec!["asagiri".to_owned()])));
+        let disk = std::fs::read_to_string(&tmp).unwrap();
+        assert!(!disk.contains("\\u0000") && !disk.contains('\0'), "{disk}");
+        assert!(disk.contains(r#""distro": "asagiri""#), "{disk}");
+        assert!(disk.contains(r#""done": true"#), "{disk}");
+        assert!(disk.contains(r#""linux": "asagiri""#), "{disk}");
+
+        // Already-clean setup.json is left untouched (no needless rewrite).
+        let sentinel = br#"{"done":true,"linux":"asagiri","distro":"asagiri"}"#;
+        std::fs::write(&tmp, sentinel).unwrap();
+        let clean_loaded = super::saved_from(&tmp);
+        assert_eq!(clean_loaded.distro.as_deref(), Some("asagiri"));
+        assert_eq!(std::fs::read(&tmp).unwrap(), sentinel);
+
+        // BOM + whitespace heals on disk as well.
+        std::fs::write(&tmp, "{\"done\":true,\"distro\":\"\u{feff}  Ubuntu-24.04  \"}").unwrap();
+        let bom_loaded = super::saved_from(&tmp);
+        assert_eq!(bom_loaded.distro.as_deref(), Some("Ubuntu-24.04"));
+        let disk_bom = std::fs::read_to_string(&tmp).unwrap();
+        assert!(!disk_bom.contains('\u{feff}') && disk_bom.contains(r#""distro": "Ubuntu-24.04""#), "{disk_bom}");
+
+        // NUL-only distro heals to null on disk.
+        std::fs::write(&tmp, br#"{"done":true,"distro":"\u0000 \u0000"}"#).unwrap();
+        let empty = super::saved_from(&tmp);
+        assert_eq!(empty.distro, None);
+        let disk_empty = std::fs::read_to_string(&tmp).unwrap();
+        assert!(!disk_empty.contains("\\u0000") && disk_empty.contains(r#""distro": null"#), "{disk_empty}");
+
+        // Read-only NUL-contaminated file must still return cleaned distro without failing startup or leaving temp files.
+        let ro_raw = br#"{"done":true,"distro":"a\u0000s\u0000a\u0000g\u0000i\u0000r\u0000i\u0000"}"#;
+        std::fs::write(&tmp, ro_raw).unwrap();
+        let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&tmp, perms).unwrap();
+        let ro_loaded = super::saved_from(&tmp);
+        assert_eq!(ro_loaded.distro.as_deref(), Some("asagiri"));
+        assert_eq!(std::fs::read(&tmp).unwrap(), ro_raw);
+
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["setup.json"]);
+
+        let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&tmp, perms).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_from_accepts_leading_utf8_bom() {
+        let root = std::env::temp_dir().join(format!("asagiri-setup-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dl = root.join("downloads");
+        std::fs::create_dir_all(&dl).unwrap();
+        let wsl_msi = dl.join("wsl.msi");
+        std::fs::write(&wsl_msi, b"installer").unwrap();
+
+        let setup_path = root.join("setup.json");
+        let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+        with_bom.extend_from_slice(br#"{"done":true,"linux":"asagiri","distro":"asagiri"}"#);
+        std::fs::write(&setup_path, &with_bom).unwrap();
+
+        let loaded = super::saved_from(&setup_path);
+        assert!(loaded.done, "BOM-prefixed setup.json must still parse done=true");
+        assert_eq!(loaded.linux.as_deref(), Some("asagiri"));
+        assert_eq!(loaded.distro.as_deref(), Some("asagiri"));
+        assert_eq!(std::fs::read(&setup_path).unwrap(), with_bom, "clean BOM-prefixed file is not needlessly rewritten");
+
+        super::clean_stale_downloads_in(&root);
+        assert!(!dl.exists(), "BOM-prefixed setup.json with done=true must still clean downloads");
+
+        // BOM prefix combined with legacy NUL-contaminated distro still parses and self-heals.
+        let mut bom_and_nul = vec![0xEF, 0xBB, 0xBF];
+        bom_and_nul.extend_from_slice(br#"{"done":true,"distro":"a\u0000s\u0000a\u0000g\u0000i\u0000r\u0000i\u0000"}"#);
+        std::fs::write(&setup_path, &bom_and_nul).unwrap();
+        let healed = super::saved_from(&setup_path);
+        assert!(healed.done);
+        assert_eq!(healed.distro.as_deref(), Some("asagiri"));
+        let disk = std::fs::read(&setup_path).unwrap();
+        assert!(!disk.starts_with(&[0xEF, 0xBB, 0xBF]), "self-healed setup.json must be clean UTF-8");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clean_stale_downloads_deletes_only_when_setup_done_is_true() {
+        let root = std::env::temp_dir().join(format!("asagiri-setup-dl-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dl = root.join("downloads");
+        std::fs::create_dir_all(&dl).unwrap();
+        let wsl_msi = dl.join("wsl.3.0.3.0.x64.msi");
+        std::fs::write(&wsl_msi, b"installer").unwrap();
+
+        // 1. Missing setup.json -> done is false -> keeps downloads intact.
+        super::clean_stale_downloads_in(&root);
+        assert!(wsl_msi.is_file(), "must keep downloads when setup.json is missing");
+
+        // 2. setup.json with done: false -> keeps downloads intact for reboot/resume.
+        super::save_to(&root.join("setup.json"), &super::Saved { done: false, linux: Some("ubuntu".into()), ..Default::default() });
+        super::clean_stale_downloads_in(&root);
+        assert!(wsl_msi.is_file(), "must keep downloads while setup done == false");
+
+        // 3. setup.json with done: true -> removes downloads directory.
+        super::save_to(&root.join("setup.json"), &super::Saved { done: true, linux: Some("ubuntu".into()), ..Default::default() });
+        super::clean_stale_downloads_in(&root);
+        assert!(!dl.exists(), "must remove downloads once setup done == true");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verified_script_locks_against_tampering_until_dropped() {
+        use std::os::windows::process::CommandExt;
+
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let root = std::env::temp_dir().join(format!("asagiri-setup-script-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("bundle");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("asagiri-admin.ps1");
+        let body = b"Write-Output 'asagiri-locked-ps-ok'\r\nexit 0\r\n";
+        std::fs::write(&script_path, body).unwrap();
+        let expected = super::sha256_reader(&mut &body[..]).unwrap();
+
+        let verified = super::VerifiedScript::open_path(&script_path, "asagiri-admin.ps1", Some(&expected)).unwrap();
+        // Read-only openings (including a second VerifiedScript guard) succeed under FILE_SHARE_READ.
+        let concurrent = super::VerifiedScript::open_path(&script_path, "asagiri-admin.ps1", Some(&expected)).unwrap();
+        assert!(std::fs::File::open(verified.path()).is_ok());
+        drop(concurrent);
+
+        // Modifying, truncating, renaming, or deleting the script or its parent fails while held.
+        let write_err = std::fs::write(&script_path, b"Write-Output 'tampered'\r\n").unwrap_err();
+        assert_eq!(write_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "write: {write_err}");
+
+        let open_write_err = std::fs::OpenOptions::new().write(true).open(&script_path).unwrap_err();
+        assert_eq!(open_write_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "open write: {open_write_err}");
+
+        let trunc_err = std::fs::OpenOptions::new().write(true).truncate(true).open(&script_path).unwrap_err();
+        assert_eq!(trunc_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "truncate: {trunc_err}");
+
+        let rename_err = std::fs::rename(&script_path, dir.join("renamed.ps1")).unwrap_err();
+        assert_eq!(rename_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "rename: {rename_err}");
+
+        let delete_err = std::fs::remove_file(&script_path).unwrap_err();
+        assert_eq!(delete_err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "delete: {delete_err}");
+
+        let dir_rename_err = std::fs::rename(&dir, root.join("bundle-renamed")).unwrap_err();
+        assert!(dir_rename_err.kind() == std::io::ErrorKind::PermissionDenied || dir_rename_err.raw_os_error() == Some(ERROR_SHARING_VIOLATION), "dir rename: {dir_rename_err}");
+
+        // Real powershell.exe -ExecutionPolicy Bypass -File can open and run the FILE_SHARE_READ-locked script.
+        let out = crate::win::tool("powershell.exe")
+            .creation_flags(super::CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .args(crate::win::PS_FILE)
+            .arg(verified.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "powershell failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("asagiri-locked-ps-ok"));
+
+        // Dropping VerifiedScript releases the lock cleanly.
+        drop(verified);
+        std::fs::write(&script_path, b"Write-Output 'unlocked'\r\n").unwrap();
+        let moved = dir.join("moved.ps1");
+        std::fs::rename(&script_path, &moved).unwrap();
+        std::fs::remove_file(&moved).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verified_script_rejects_mismatch_missing_and_resolves_junctions() {
+        let root = std::env::temp_dir().join(format!("asagiri-setup-script-edge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("real");
+        let junc = root.join("junc");
+        std::fs::create_dir_all(&real).unwrap();
+
+        // Missing file preserves ErrorKind::NotFound (required for storage::compact_vhdx fallback).
+        let missing = real.join("asagiri-admin.ps1");
+        let missing_err = super::VerifiedScript::open_path(&missing, "asagiri-admin.ps1", None).unwrap_err();
+        assert_eq!(missing_err.kind(), std::io::ErrorKind::NotFound, "{missing_err}");
+
+        // Directory at script path also fails cleanly with NotFound.
+        let dir_err = super::VerifiedScript::open_path(&real, "asagiri-admin.ps1", None).unwrap_err();
+        assert_eq!(dir_err.kind(), std::io::ErrorKind::NotFound, "{dir_err}");
+
+        // Hash mismatch refuses and releases its lock immediately.
+        let script = real.join("asagiri-admin.ps1");
+        let body = b"Write-Output 'ok'\r\n";
+        std::fs::write(&script, body).unwrap();
+        let wrong = "0".repeat(64);
+        let mismatch_err = super::VerifiedScript::open_path(&script, "asagiri-admin.ps1", Some(&wrong)).unwrap_err();
+        assert!(mismatch_err.to_string().contains("does not match this build"), "{mismatch_err}");
+        std::fs::write(&script, body).unwrap();
+
+        // Opening through a junction resolves verified.path() to the real locked target
+        // (or fails with ERROR_UNTRUSTED_MOUNT_POINT 448 under RedirectionGuard).
+        let expected = super::sha256_reader(&mut &body[..]).unwrap();
+        let mk = super::quiet("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&real)
+            .output()
+            .unwrap();
+        assert!(mk.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&mk.stderr));
+        let via_junc = junc.join("asagiri-admin.ps1");
+        match super::VerifiedScript::open_path(&via_junc, "asagiri-admin.ps1", Some(&expected)) {
+            Ok(verified) => {
+                let canon_script = super::final_path(&std::fs::File::open(&script).unwrap()).unwrap();
+                assert_eq!(verified.path(), canon_script.as_path(), "resolved path must bypass junction");
+                // Even if an attacker deletes the junction after open, verified.path() stays valid and locked.
+                std::fs::remove_dir(&junc).unwrap();
+                assert_eq!(std::fs::write(&script, b"tamper").unwrap_err().raw_os_error(), Some(32));
+                drop(verified);
+            }
+            Err(e) if e.raw_os_error() == Some(448) => {
+                std::fs::remove_dir(&junc).unwrap();
+            }
+            Err(e) => panic!("unexpected junction open error: {e}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn final_path_normalizes_multibyte_drive_paths_and_preserves_volume_guid() {
+        use std::os::windows::process::CommandExt;
+
+        let seg = "日本語".repeat(28); // 84 UTF-16 code units (< 248), 252 UTF-8 bytes (>= 248)
+        let raw_drive = format!(r"\\?\C:\Users\{seg}\asagiri-admin.ps1");
+        let stripped = raw_drive.strip_prefix(r"\\?\").unwrap();
+        assert!(stripped.len() >= 248 && stripped.encode_utf16().count() < 248);
+        assert_eq!(super::normalize_final_path(&raw_drive), std::path::Path::new(stripped));
+        assert_eq!(super::normalize_final_path(r"\\?\UNC\server\share\asagiri-admin.ps1"), std::path::Path::new(r"\\server\share\asagiri-admin.ps1"));
+        let vol = r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\asagiri\asagiri-admin.ps1";
+        assert_eq!(super::normalize_final_path(vol), std::path::Path::new(vol));
+
+        // End-to-end on real NTFS: >= 248 UTF-8 bytes with < 248 UTF-16 units strips `\\?\` so PowerShell -File succeeds.
+        let root = std::env::temp_dir().join(format!("asagiri-setup-multibyte-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let uni_dir = root.join(&seg);
+        std::fs::create_dir_all(&uni_dir).unwrap();
+        let script_path = uni_dir.join("asagiri-admin.ps1");
+        let body = b"Write-Output 'asagiri-multibyte-ok'\r\nexit 0\r\n";
+        std::fs::write(&script_path, body).unwrap();
+        let expected = super::sha256_reader(&mut &body[..]).unwrap();
+
+        let verified = super::VerifiedScript::open_path(&script_path, "asagiri-admin.ps1", Some(&expected)).unwrap();
+        let verified_str = verified.path().to_string_lossy();
+        assert!(verified_str.len() >= 248 && verified_str.encode_utf16().count() < 248, "{verified_str}");
+        assert!(!verified_str.starts_with(r"\\?\"), "must strip verbatim drive prefix on non-ASCII path: {verified_str}");
+
+        let out = crate::win::tool("powershell.exe")
+            .creation_flags(super::CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .args(crate::win::PS_FILE)
+            .arg(verified.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "powershell failed on multibyte path: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("asagiri-multibyte-ok"));
+
+        drop(verified);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn admin_script_checks_exact_microsoft_organization() {
+        let wsl_block = admin_block("Wsl");
+        assert!(wsl_block.contains("$sig.Status -ne 'Valid'"), "missing Status check:\n{wsl_block}");
+        assert!(wsl_block.contains("O=Microsoft Corporation"), "missing exact O=Microsoft Corporation check:\n{wsl_block}");
+        assert!(!wsl_block.contains("*Microsoft*"), "loose *Microsoft* wildcard must be removed:\n{wsl_block}");
+    }
+
+    /// Removing docker's current context resets it to `default`, so both
+    /// scripts must put the saved one back when they make Asagiri's again. With
+    /// DOCKER_CONTEXT=asagiri that is so whichever context is saved.
+    #[test]
+    fn remaking_the_context_keeps_the_current_one() {
+        use std::os::windows::process::CommandExt;
+        // A docker that only knows which context is saved.
+        const FAKE: &str = "param($cur)\n$docker = 'Fake'\n$Pipe = 'x'\nfunction Docker { & $docker @args }\nfunction Fake {\n  $global:LASTEXITCODE = 0\n  switch ($args[1]) {\n    'show' { 'asagiri' }\n    'rm' { $script:cur = 'default' }\n    'use' { $script:cur = $args[2] }\n  }\n}\n";
+        for (name, script) in [
+            ("setup-tools.ps1", include_str!("../../../contrib/windows/setup-tools.ps1")),
+            ("asagiri.ps1", include_str!("../../../contrib/windows/asagiri.ps1")),
+        ] {
+            let text = script.replace("\r\n", "\n");
+            let lines: Vec<&str> = text.lines().collect();
+            let create = lines.iter().position(|l| l.contains("context create asagiri")).unwrap();
+            let start = lines[..create].iter().rposition(|l| l.is_empty() || l.starts_with("$docker =")).unwrap() + 1;
+            let end = create + lines[create..].iter().position(|l| l.contains("buildx inspect")).unwrap();
+            let driver = std::env::temp_dir().join(format!("asagiri-setup-context-{}-{name}", std::process::id()));
+            std::fs::write(&driver, format!("{FAKE}{}\n\"now=$cur\"\n", lines[start..end].join("\n"))).unwrap();
+            let config = driver.with_extension("docker");
+            std::fs::create_dir_all(&config).unwrap();
+            for current in ["asagiri", "other"] {
+                std::fs::write(config.join("config.json"), format!("{{\"currentContext\":\"{current}\"}}")).unwrap();
+                let out = crate::win::tool("powershell.exe")
+                    .creation_flags(super::CREATE_NO_WINDOW)
+                    .stdin(std::process::Stdio::null())
+                    .args(crate::win::PS_FILE)
+                    .arg(&driver)
+                    .arg(current)
+                    .env("DOCKER_CONFIG", &config)
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&out.stdout);
+                assert!(said.contains(&format!("now={current}")), "{name}, from {current}: {said}{}", String::from_utf8_lossy(&out.stderr));
+            }
+            // Corrupt or empty config.json must not abort setup when reading currentContext.
+            for bad in ["", "{not json"] {
+                std::fs::write(config.join("config.json"), bad).unwrap();
+                let out = crate::win::tool("powershell.exe")
+                    .creation_flags(super::CREATE_NO_WINDOW)
+                    .stdin(std::process::Stdio::null())
+                    .args(crate::win::PS_FILE)
+                    .arg(&driver)
+                    .arg("default")
+                    .env("DOCKER_CONFIG", &config)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{name}, bad config {bad:?}: {}", String::from_utf8_lossy(&out.stderr));
+            }
+            let _ = std::fs::remove_file(&driver);
+            let _ = std::fs::remove_dir_all(&config);
+        }
+    }
+
+    /// #1293: `asagiri setup` leaves asagiri-forge.exe and kfg.exe as hard links of
+    /// asagiri.exe, and Copy-Item onto a hard link of its own source failed, which
+    /// stopped step 4 with "installing the Docker tools failed". Both scripts
+    /// copy through Copy-Multicall, which must work on such links.
+    #[test]
+    fn multicall_copy_replaces_hard_links_of_its_source() {
+        use std::os::windows::process::CommandExt;
+        for (name, script) in [
+            ("setup-tools.ps1", include_str!("../../../contrib/windows/setup-tools.ps1")),
+            ("asagiri.ps1", include_str!("../../../contrib/windows/asagiri.ps1")),
+        ] {
+            let text = script.replace("\r\n", "\n");
+            let function: String = text
+                .lines()
+                .skip_while(|l| !l.starts_with("# BEGIN Copy-Multicall"))
+                .skip(1)
+                .take_while(|l| !l.starts_with("# END Copy-Multicall"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(function.contains("function Copy-Multicall"), "{name} lacks Copy-Multicall");
+            assert!(!text.contains("Copy-Item (Join-Path $bin \"asagiri.exe\")"), "{name} copies asagiri.exe without Copy-Multicall");
+
+            let root = std::env::temp_dir().join(format!("asagiri-setup-multicall-{}-{}", name.replace('.', "-"), std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let src = root.join("asagiri.exe");
+            let linked = root.join("asagiri-forge.exe");
+            let missing = root.join("kfg.exe");
+            let readonly = root.join("kfg-ro.exe");
+            let dir_dst = root.join("dir-dst");
+            let locked = root.join("locked.exe");
+            std::fs::write(&src, b"asagiri-v2-longer").unwrap();
+            std::fs::hard_link(&src, &linked).unwrap();
+            std::fs::write(&readonly, b"old-ro").unwrap();
+            let mut ro_perms = std::fs::metadata(&readonly).unwrap().permissions();
+            ro_perms.set_readonly(true);
+            std::fs::set_permissions(&readonly, ro_perms).unwrap();
+            std::fs::create_dir_all(&dir_dst).unwrap();
+            std::fs::write(&locked, b"keep-existing-locked").unwrap();
+
+            let driver = root.join("probar.ps1");
+            let code = format!(
+                "param([string]$Src, [string]$Dst)\r\n$ErrorActionPreference = 'Stop'\r\n{function}\r\nCopy-Multicall $Src $Dst\r\n"
+            );
+            std::fs::write(&driver, code).unwrap();
+            let run_copy = |s: &std::path::Path, d: &std::path::Path| {
+                crate::win::tool("powershell.exe")
+                    .creation_flags(super::CREATE_NO_WINDOW)
+                    .stdin(std::process::Stdio::null())
+                    .args(crate::win::PS_FILE)
+                    .arg(&driver)
+                    .arg(s)
+                    .arg(d)
+                    .output()
+                    .unwrap()
+            };
+
+            for dest in [&linked, &missing, &readonly] {
+                let out = run_copy(&src, dest);
+                assert!(
+                    out.status.success(),
+                    "{name}: Copy-Multicall failed for {}: {}{}",
+                    dest.display(),
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert_eq!(std::fs::read(dest).unwrap(), b"asagiri-v2-longer", "{name}: {}", dest.display());
+            }
+            // The copy is its own file now: changing it leaves asagiri.exe alone.
+            std::fs::write(&linked, b"other").unwrap();
+            assert_eq!(std::fs::read(&src).unwrap(), b"asagiri-v2-longer", "{name}: still a hard link");
+
+            // Same-path and directory destinations are rejected without destroying them.
+            assert!(!run_copy(&src, &src).status.success(), "{name}: same path must fail");
+            assert_eq!(std::fs::read(&src).unwrap(), b"asagiri-v2-longer", "{name}: source modified on same-path call");
+            assert!(!run_copy(&src, &dir_dst).status.success(), "{name}: directory destination must fail");
+            assert!(dir_dst.is_dir(), "{name}: directory destination removed");
+
+            // A locked destination fails cleanly without deleting the existing binary or leaking temp files.
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                let _lock = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&locked).unwrap();
+                assert!(!run_copy(&src, &locked).status.success(), "{name}: locked destination must fail");
+            }
+            assert_eq!(std::fs::read(&locked).unwrap(), b"keep-existing-locked", "{name}: locked destination was lost");
+            let leftover_tmp = std::fs::read_dir(&root)
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+            assert!(!leftover_tmp, "{name}: staged temp file leaked");
+
+            let _ = std::fs::remove_dir_all(&root);
         }
     }
 }

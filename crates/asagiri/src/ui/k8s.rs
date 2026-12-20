@@ -55,7 +55,7 @@ pub fn handle(action: &str, value: &Value) {
         "start" => op("start", vec!["start".into()]),
         "stop" => op("stop", vec!["stop".into()]),
         "deletecluster" => op("deletecluster", vec!["delete".into()]),
-        // Settings → Kubernetes → Network: saved, and the node recreated with them.
+        // Settings → Kubernetes: saved, and the node recreated with them.
         "set" => {
             let sans: Vec<&str> = value["tls_san"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let lan = if value["lan"] == true { "on" } else { "off" };
@@ -63,7 +63,27 @@ pub fn handle(action: &str, value: &Value) {
             if let Some(port) = value["port"].as_u64() {
                 args.extend(["--port".into(), port.to_string()]);
             }
+            if let Some(ver) = value.get("version") {
+                let raw = ver.as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("default");
+                args.extend(["--version".into(), raw.to_owned()]);
+            }
+            if let Some(kargs) = value.get("k3s_args").and_then(Value::as_array) {
+                let list: Vec<String> = kargs.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                if list.is_empty() {
+                    args.push("--clear-k3s-args".into());
+                } else {
+                    for a in list {
+                        args.extend(["--k3s-arg".into(), a]);
+                    }
+                }
+            }
             op("set", args);
+        }
+        "manifests" => {
+            if let Ok(dir) = crate::k8s::manifests_dir() {
+                let _ = std::fs::create_dir_all(&dir);
+                super::open(&dir);
+            }
         }
         "delete" => delete(arg("ns"), arg("pod")),
         "logs" => logs(arg("ns"), arg("pod"), arg("container"), value["previous"] == true),
@@ -233,6 +253,10 @@ fn read_lists() -> Value {
     v["op"] = json!(current_op());
     v["context"] = json!(crate::flavor::CONTEXT.get());
     v["config"] = json!(crate::k8s::config());
+    v["default_version"] = json!(crate::k8s::DEFAULT_VERSION);
+    if let Ok(dir) = crate::k8s::manifests_dir() {
+        v["manifests_dir"] = json!(dir);
+    }
     v
 }
 
@@ -394,41 +418,22 @@ fn logs(ns: String, pod: String, container: String, previous: bool) {
         }
         // No read timeout: a quiet pod can say nothing for minutes.
         let _ = r.get_ref().set_read_timeout(None);
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::sync_channel::<(bool, Vec<u8>)>(super::lastlogs::LIVE_CHAN_CAP);
         let flush_key = key.clone();
         spawn("asagiri-k8s-logs-emit", move || {
-            let mut batch: Vec<u8> = Vec::new();
-            loop {
-                let ended = match rx.recv_timeout(Duration::from_millis(60)) {
-                    Ok(piece) => {
-                        batch.extend_from_slice(&piece);
-                        if batch.len() < 256 * 1024 {
-                            continue;
-                        }
-                        false
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => false,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => true,
-                };
-                if LOGS_GEN.load(Ordering::SeqCst) != generation {
-                    return;
-                }
-                if !batch.is_empty() {
-                    let text = String::from_utf8_lossy(&batch).replace("\r\n", "\n");
-                    emit(json!({"type": "k8slogs", "key": flush_key, "parts": [{"e": false, "t": text}]}).to_string());
-                    batch.clear();
-                }
-                if ended {
-                    return emit(json!({"type": "k8slogs-end", "key": flush_key}).to_string());
-                }
-            }
+            super::lastlogs::run_paced_loop(
+                rx,
+                || LOGS_GEN.load(Ordering::SeqCst) == generation,
+                |parts| emit(json!({"type": "k8slogs", "key": flush_key, "parts": parts}).to_string()),
+                || emit(json!({"type": "k8slogs-end", "key": flush_key}).to_string()),
+            );
         });
         let mut buf = [0u8; 16 * 1024];
         loop {
             match r.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if LOGS_GEN.load(Ordering::SeqCst) != generation || tx.send(buf[..n].to_vec()).is_err() {
+                    if LOGS_GEN.load(Ordering::SeqCst) != generation || tx.send((false, buf[..n].to_vec())).is_err() {
                         break;
                     }
                 }
@@ -449,7 +454,7 @@ fn kill(pid: u32) {
     });
 }
 
-fn stop_logs() {
+pub(super) fn stop_logs() {
     LOGS_GEN.fetch_add(1, Ordering::SeqCst);
     if let Some(pid) = LOGS_PID.lock().unwrap_or_else(|e| e.into_inner()).take() {
         kill(pid);

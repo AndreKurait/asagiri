@@ -41,6 +41,12 @@ CLI, Compose and buildx; `asagiri-lite` includes only the engine. Service names,
 group, executable paths, socket, and data directories use Asagiri's identity.
 Installing the package does not start the engine. Set up host access explicitly
 with `sudo asagiri host-access "$USER"`. Membership grants host-level access.
+When `build.sh` is also given a window binary (its fifth argument), the full
+package carries the window and recommends GTK 3 and WebKitGTK 4.1 instead of
+depending on them, so `apt-get install --no-install-recommends` and hosts
+without those libraries (RHEL-family hosts without EPEL) still install the
+engine and Docker CLI. `asagiri ui` then names the missing libraries. Release
+packages are built without the window.
 
 Native packages link the headless engine against the host's GNU C library so
 account and group lookups use its configured NSS providers. The ELF gate limits
@@ -62,6 +68,10 @@ The init executable, portable Linux archives and Windows/WSL inputs remain
 static. Portable musl builds do not load host GNU NSS modules. The package
 assembly and release scripts keep the two engine builds separate and check
 their source and binary digests.
+
+Upgrading a Linux package leaves a running engine alone: it keeps running the
+old version until it restarts (`sudo systemctl restart asagiri`, which stops
+running containers) or the machine boots again.
 
 ## Linux AppImage
 
@@ -108,8 +118,27 @@ release's `SHA256SUMS` and attestations.
 The AppImage includes a 256×256 PNG `.DirIcon`, hicolor icons, and a copy of
 `asagiri.desktop` under `usr/share`. When AppRun opens the window, it adds
 that directory to `XDG_DATA_DIRS` so docks and window switchers can find the
-icon. Nothing is written to `~/.local/share`. For a menu entry, use an
-AppImage integration tool or install the distribution package.
+icon.
+
+Each time the window opens from the AppImage, it also adds itself to the
+application menu under `$XDG_DATA_HOME` (by default `~/.local/share`):
+
+- It copies the AppImage's hicolor icons to `icons/hicolor/<size>/apps/`
+  (`asagiri.png` and the scalable `asagiri.svg`), with the root
+  `asagiri.png` and a built-in 512 px PNG as fallbacks.
+- It writes `applications/asagiri.desktop`, which starts that AppImage file and
+  carries the line `X-Asagiri-AppImage=true`.
+
+It does nothing when no user `asagiri.desktop` exists and a distribution
+package installed `/usr/share/applications/asagiri.desktop` or
+`/usr/local/share/applications/asagiri.desktop`. It never replaces an
+`asagiri.desktop` without that marker line, and it writes no entry when another
+desktop file there already has `StartupWMClass=asagiri` or
+`X-AppImage-Name=Asagiri`, such as one from an AppImage integration tool; the
+icons are still copied. Files are rewritten only when their content changes,
+for example after the AppImage moves. There is no setting to turn this off:
+deleted files come back the next time the window opens from an AppImage. A
+failure is logged as `appimage desktop entry sync failed`.
 
 Known limitation: the window uses the host's WebKitGTK. In an openSUSE
 Tumbleweed aarch64 virtual machine with WebKitGTK 2.54.2, the distribution's
@@ -138,6 +167,19 @@ The AppImage tool and runtime downloads are pinned by SHA-256. Each AppImage
 contains the runtime's source archives, LGPL relinking/build instructions and
 license notices under `usr/share/doc/asagiri/appimage-runtime`. See
 [runtime source](linux/appimage-runtime-source.md) for the exact components.
+
+## Nix and NixOS
+
+`flake.nix` builds `asagiri` and `asagiri-init` from this repository's source on
+`x86_64-linux` and `aarch64-linux`; it fetches no prebuilt Asagiri binary.
+`nix build .#asagiri-lite` is the engine only; `nix build .#asagiri` (the
+default) adds the Docker CLI, Compose and buildx from nixpkgs. The same two
+packages are in `overlays.default`. It also exports `nixosModules.default`
+(`services.asagiri.enable = true;`), which creates the `asagiri` group, installs
+`asagiri-nm.conf` so NetworkManager leaves Asagiri's bridges and veths alone,
+and runs `asagiri.service` with the same cgroup delegation, limits and
+`/run/docker.sock` fallback link as the `.deb` and `.rpm` packages. No CI job
+builds the flake; `crates/asagiri/tests/nix_flake.rs` checks its text.
 
 ## Installer identity and artwork
 

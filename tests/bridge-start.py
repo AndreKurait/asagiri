@@ -102,7 +102,7 @@ class Fixture:
             deadline = time.monotonic() + 45
             selector = selectors.DefaultSelector()
             selector.register(process.stdout, selectors.EVENT_READ)
-            done, received = {}, {}
+            done, received, notes = {}, {}, []
 
             def read_exact(size):
                 data = bytearray()
@@ -127,6 +127,13 @@ class Fixture:
                         raise ValueError("Oversized bridge frame")
                     data = read_exact(size)
                     if kind == 5:  # hello / returned request credit
+                        continue
+                    # NOTE: a line for asagiri-win's log (crates/asagiri/src/bridge.rs),
+                    # only ever on connection 0; asagiri-win reads it only there.
+                    if kind == 6:
+                        if cid != 0:
+                            raise ValueError("Bridge note on a connection")
+                        notes.append(data.decode())
                         continue
                     if not 1 <= cid <= count or cid in done:
                         raise ValueError("Reply for an unknown or completed connection")
@@ -153,6 +160,8 @@ class Fixture:
                 process.stdin.close()
                 if process.wait(timeout=5) != 0:
                     raise RuntimeError("The bridge did not close normally")
+                self.notes = notes
+                self.record.setdefault("notes", {})[case] = notes
                 return [done[cid] for cid in range(1, count + 1)]
             finally:
                 selector.close()
@@ -228,8 +237,12 @@ def main():
         assert "asagiri bridge: engine started" in log, log
         daemons = fixture.inside("pgrep -f '^/usr/local/bin/[a]sagiri daemon($| )'").splitlines()
         assert len(daemons) == 1, daemons
+        # Each start line in the log is told to asagiri-win too (NOTE).
+        assert fixture.notes == ["engine not answering on its socket; starting it",
+                                 "engine started"], fixture.notes
         record["cases"].append({"case": "three connections, one startup", "passed": True})
         assert all(is_ping(reply) for reply in fixture.connections(1, "already-running"))
+        assert fixture.notes == [], fixture.notes
         log = fixture.inside("cat /var/log/asagiri.log").decode()
         assert log.count("engine not answering on its socket; starting it") == 1, log
         record["cases"].append({"case": "already running, no startup", "passed": True})
@@ -240,6 +253,8 @@ def main():
         assert fixture.inside("wc -l </tmp/starts").strip() == b"1"
         log = fixture.inside("cat /var/log/asagiri.log").decode()
         assert "asagiri bridge: engine did not start: " + NO_START in log, log
+        assert fixture.notes == ["engine not answering on its socket; starting it",
+                                 "engine did not start: " + NO_START], fixture.notes
         record["cases"].append({"case": "failed startup reason and one attempt", "passed": True})
         fixture.install_start(
             "#!/bin/sh\nset -eu\necho x >>/tmp/boots\n"

@@ -739,14 +739,17 @@
       "kind": "issue",
       "upstream_number": 209,
       "title": "Verify Kiri #209: Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS)",
-      "coverage": "partial",
+      "coverage": "platform-gap",
       "checks": [
         "crates/asagiri-init/src/linux/container.rs",
         "crates/asagiri-init/src/linux/transport.rs",
-        "tests/buildx-bootstrap.py"
+        "tests/buildx-bootstrap.py",
+        "crates/asagiri/src/daemon/builder.rs",
+        "tests/linux-host.sh",
+        "tests/native-window-regressions.md"
       ],
-      "remaining": "Default-bridge DNS now uses the reachable bridge gateway whenever a local host resolver needs the agent, including WSL. Local stubs are retained rather than replaced by public resolvers. Protocol/configuration tests cover the non-Mac path; native Windows VPN and BuildKit execution remain unverified.",
-      "qualification_note_date": "2026-11-16",
+      "remaining": "Default-bridge DNS uses the reachable bridge gateway whenever a local host resolver needs the agent, including WSL, and builds on Windows use Asagiri's resolver (Kiri-624, in \"Merge Kiri upstream through 2026-11-24\"). The managed builder keeps buildx's network, DNS and Env create options, so a --driver-opt network=host builder keeps the host network (Kiri-859, in \"Merge Kiri upstream through v0.3.0\"; daemon/builder.rs). Unit tests cover the resolver choice and the builder options; they have not run on the merged tree yet. Not verified: native Windows behind a corporate VPN with split-DNS names, and a live --driver-opt network=host build; the steps are in tests/native-window-regressions.md.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/209",
       "body_sha256": "186afacad824393bcce424af2a34426472945a44c2751679260e4a0e8b488f9d",
       "tracking": {
@@ -974,10 +977,11 @@
         "tests/appimage.py",
         "scripts/ci/appimage.sh",
         "packaging/linux/appimage.sh",
-        "packaging/linux/AppRun"
+        "packaging/linux/AppRun",
+        "crates/asagiri/src/ui/mod.rs"
       ],
-      "remaining": "Asagiri releases native x86_64 and aarch64 AppImages. This pull request adapts the packaging part of Kiri #1415: a 256 px PNG root icon with .DirIcon, hicolor icons, a bundled usr/share/applications/asagiri.desktop, XDG_DATA_DIRS for the window, and the GTK default icon and application name. tests/appimage.py asserts the layout and the running window's XDG_DATA_DIRS; it has not run yet (no Docker engine was available locally), so its first result is this pull request's Linux AppImage CI jobs. zsync update information is deliberately not added: releases are prereleases, and it would change the AppImage runtime integrity check and bypass SHA256SUMS. packaging/README.md records that no Flatpak is provided and that the blank window on an openSUSE Tumbleweed aarch64 VM is the distribution's JavaScriptCore crashing with SIGILL even in plain Python GI, without Asagiri. Recorded in Asagiri #132: Ubuntu 24.04 x86_64 and ARM64, Tumbleweed x86_64 userspace, Zorin OS 18.1. Not verified: a physical Tumbleweed desktop (especially aarch64) and the dock icon on a real Wayland compositor. Native check in docs/native-acceptance-checklist.md.",
-      "qualification_note_date": "2026-12-18",
+      "remaining": "Asagiri releases native x86_64 and aarch64 AppImages. This pull request adapts the packaging part of Kiri #1415: a 256 px PNG root icon with .DirIcon, hicolor icons, a bundled usr/share/applications/asagiri.desktop, XDG_DATA_DIRS for the window, and the GTK default icon and application name. \"Merge Kiri upstream through 2026-12-18\" also took the rest of Kiri-1415, its launch-time desktop integration (ui/mod.rs): when the window starts from an AppImage, it copies the AppImage's hicolor icons to $XDG_DATA_HOME/icons/hicolor (default ~/.local/share) and writes a marked $XDG_DATA_HOME/applications/asagiri.desktop that starts that AppImage, unless a distribution package's or another integrator's entry is there; packaging/README.md says what is written, and that deleted files come back the next time the window opens from an AppImage. tests/appimage.py asserts the layout and the running window's XDG_DATA_DIRS; it has not run yet (no Docker engine was available locally), so its first result is this pull request's Linux AppImage CI jobs. zsync update information is deliberately not added: releases are prereleases, and it would change the AppImage runtime integrity check and bypass SHA256SUMS. packaging/README.md records that no Flatpak is provided and that the blank window on an openSUSE Tumbleweed aarch64 VM is the distribution's JavaScriptCore crashing with SIGILL even in plain Python GI, without Asagiri. Recorded in Asagiri #132: Ubuntu 24.04 x86_64 and ARM64, Tumbleweed x86_64 userspace, Zorin OS 18.1. Not verified: a physical Tumbleweed desktop (especially aarch64) and the dock icon on a real Wayland compositor. Native check in docs/native-acceptance-checklist.md.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/251",
       "body_sha256": "1f459185e2e0ba2873897f93079af4c2ac97ac4358ea20034ad560a9950c65f3",
       "tracking": {
@@ -1176,10 +1180,13 @@
       "checks": [
         "docs/buildkit.md",
         "tests/buildkit-driver.py",
-        "tests/buildx-bootstrap.py"
+        "tests/buildx-bootstrap.py",
+        "crates/asagiri/src/daemon/ports.rs",
+        "crates/asagiri-init/src/linux/relay.rs",
+        "crates/asagiri/src/daemon/mirror.rs"
       ],
-      "remaining": "The new build-fails/pull-succeeds comment does not contain enough independent evidence to establish the exact failure cause. Retain the existing BuildKit checks and the unresolved application/host qualification.",
-      "qualification_note_date": "2026-11-16",
+      "remaining": "Upstream's fix for this report, Kiri-859, is in \"Merge Kiri upstream through v0.3.0\": digest-pinned local build bases are served (daemon/mirror.rs) and default-bridge stub DNS is relayed. The same merges bring the macOS host egress relay for VPN and security-extension routes (Kiri-822, Kiri-943, Kiri-1115: daemon/ports.rs, asagiri-init relay.rs). Unit tests cover them; they have not run on the merged tree yet. Not verified: the reporter's Dockerfile behind a full-tunnel VPN, and a live build-pinned-digest check (upstream's tests/linux-host.sh version depends on a registry command Asagiri does not have and was not taken).",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/288",
       "body_sha256": "57df30f4e263e141b1dcd3e28b9e272adb5b6d242fcfa5e693f79da43d535c0c",
       "tracking": {
@@ -1311,13 +1318,17 @@
       "kind": "issue",
       "upstream_number": 315,
       "title": "Verify Kiri #315: Support macOS 13 (Ventura): 0.2.1 x86_64 app requires macOS 14 even though the binary targets 10.12",
-      "coverage": "known-limitation",
+      "coverage": "platform-gap",
       "checks": [
         "packaging/README.md",
-        "xtask/src/main.rs"
+        "xtask/src/main.rs",
+        ".cargo/config.toml",
+        "site/install.sh",
+        "crates/asagiri-vmm/src/apple.rs",
+        "tests/native-window-regressions.md"
       ],
-      "remaining": "The Mac bundle minimum remains macOS 14. A CLI deployment target alone does not prove the Virtualization.framework/AppKit APIs work on Ventura. Intel macOS 13 VM, bind and port tests have not run, so the plist floor was not lowered.",
-      "qualification_note_date": "2026-11-16",
+      "remaining": "The bundle minimum is macOS 12.3, from upstream libracoder/kiri@5bef3afa (Kiri-1408) in \"Merge Kiri upstream through 2026-12-18\": MACOS_MIN_VERSION in xtask/src/main.rs sets MACOSX_DEPLOYMENT_TARGET and LSMinimumSystemVersion, .cargo/config.toml links both Apple targets with -mmacosx-version-min=12.3, site/install.sh refuses older versions, and the Rosetta share and the WebKit inspector setter are checked at run time before use. xtask's macos_bundle_targets_monterey_on_both_architectures test checks the constants. Not run: the app on macOS 12.3 to 13 on Intel or Apple silicon, and the minimum OS of a built bundle and of its bundled Docker tools; the checks are in tests/native-window-regressions.md.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/315",
       "body_sha256": "0cbe67873d2972c00896aa32c9eac3876f29727f638dc20ed91d19e12eb7ff5d",
       "tracking": {
@@ -1356,13 +1367,17 @@
       "kind": "issue",
       "upstream_number": 319,
       "title": "Verify Kiri #319: Mac: containers can't reach hosts behind a split-tunnel VPN",
-      "coverage": "deferred-feature",
+      "coverage": "platform-gap",
       "checks": [
-        "docs/features.md",
-        "docs/linux-firewall.md"
+        "crates/asagiri/src/daemon/ports.rs",
+        "crates/asagiri-init/src/linux/relay.rs",
+        "crates/asagiri-init/src/linux/netlink.rs",
+        "crates/asagiri-init/src/linux/net.rs",
+        "crates/asagiri-proto/src/lib.rs",
+        "docs/features.md"
       ],
-      "remaining": "A Mac host relay or equivalent split-tunnel VPN integration is not implemented or qualified. IPv4/IPv6 localhost checks do not establish private VPN reachability, and the host PF policy was left intact.",
-      "qualification_note_date": "2026-11-16",
+      "remaining": "The macOS host egress relay came with Kiri-822 and Kiri-943 (\"Merge Kiri upstream through v0.3.0\") and Kiri-1115 (\"Merge Kiri upstream through v0.3.1\"): outbound IPv4 TCP to prefixes the Mac routes into a tunnel interface, plus 198.18.0.0/15, or to everything when the tunnel takes the default route or a security network extension is active, is dialed by the Asagiri process on the Mac over vsock port 1038, so split-tunnel routes apply; ASAGIRI_HOST_EGRESS chooses auto, always, off or a CIDR list (docs/features.md). The relay refuses loopback, link-local, multicast and reserved addresses, host.docker.internal and the VM's own NAT subnet (egress_allowed in daemon/ports.rs). It is unit-tested; the tests have not run on the merged tree yet. Not verified: reachability through a real split-tunnel or full-tunnel VPN, or a security network extension, on a Mac.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/319",
       "body_sha256": "7010aac4e137d77b4c1d8a1cb470160483de10203ea01ba79d229c6b66580a1d",
       "tracking": {
@@ -1696,10 +1711,12 @@
       "title": "Verify Kiri #350: macOS: while the VM runs, host traffic loses the DF bit (pf 'scrub ... no-df' on the primary NIC), breaking large TLS 1.3 ClientHellos on some networks",
       "coverage": "platform-gap",
       "checks": [
-        "docs/features.md"
+        "docs/features.md",
+        "crates/asagiri/src/vm_cli.rs",
+        "crates/asagiri/src/daemon/ports.rs"
       ],
-      "remaining": "The reported macOS InternetSharing no-df effect and large TLS 1.3 ClientHello loss on the corporate path remain unverified. Container network tests do not cover host-wide PF normalization. No PF, MTU, TLS-security or network-control bypass was applied.",
-      "qualification_note_date": "2026-11-16",
+      "remaining": "\"Merge Kiri upstream through v0.3.0\" has the shared NAT opt-out (Kiri-904, libracoder/kiri@ca42f93d) and the host egress relay (Kiri-822), with unit tests that have not run on the merged tree yet: asagiri vm set --shared-nat off, ASAGIRI_SHARED_NAT=0, \"shared_nat\": false in vm.json or Settings > Network > Outbound VM traffic > Host relay boots the VM without Apple's shared NAT, so macOS Internet Sharing is not started; TCP and DNS then go through the relay (docs/features.md). Not verified on a live Mac: that the pf scrub no-df anchor and bridge100 are absent with it off, and the large TLS 1.3 ClientHello failure on the reporter's corporate path.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/350",
       "body_sha256": "3a0d2860b2b5cdaef2c6506573a58dc94b4347cfa66381e38f58e26848b23d21",
       "tracking": {
@@ -1866,10 +1883,15 @@
       "kind": "issue",
       "upstream_number": 367,
       "title": "Verify Kiri #367: Mac: containers have no working HTTP/HTTPS when a security network extension is active (DNS answers 198.18.x, TCP reset)",
-      "coverage": "platform-gap",
-      "checks": [],
-      "remaining": "A corporate network extension changes DNS answers to 198.18.x and resets HTTP/TLS. The exact extension and host environment are unverified; no PF, TLS interception or host-security changes are made.",
-      "qualification_note_date": "2026-11-16",
+      "coverage": "partial",
+      "checks": [
+        "crates/asagiri/src/daemon/ports.rs",
+        "crates/asagiri-init/src/linux/relay.rs",
+        "tests/e2e.sh",
+        "docs/features.md"
+      ],
+      "remaining": "With an active third-party security network extension the guest now redirects all outbound IPv4 TCP to the host egress relay (Kiri-822 and Kiri-943 in \"Merge Kiri upstream through v0.3.0\", Kiri-1115 in \"Merge Kiri upstream through v0.3.1\"), so connections leave from the Asagiri process on the Mac, where the extension's filters and DNS answers (198.18.0.0/15) apply. Unit tests cover the extension detection and route selection; they have not run on the merged tree yet. Not verified: a Mac with a security network extension active.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/367",
       "body_sha256": "460389eb85cbe9c84ffc890c13b6b78dcd74c501f89492990318ac60c8688538",
       "tracking": {
@@ -2006,12 +2028,16 @@
       "kind": "issue",
       "upstream_number": 378,
       "title": "Verify Kiri #378: Engine: --security-opt systempaths=unconfined is ignored, breaking bubblewrap (bwrap) inside non-privileged containers",
-      "coverage": "known-limitation",
+      "coverage": "partial",
       "checks": [
-        "crates/asagiri-init/src/linux/container.rs"
+        "crates/asagiri/src/daemon/hostopts.rs",
+        "crates/asagiri-init/src/linux/hostopts.rs",
+        "crates/asagiri-init/src/linux/container.rs",
+        "tests/e2e.sh",
+        "docs/features.md"
       ],
-      "remaining": "The reported systempaths=unconfined option is not handled and non-privileged process-path hardening is unconditional. Targeted option semantics and isolation regressions remain unfinished; no broad security bypass is added.",
-      "qualification_note_date": "2026-11-16",
+      "remaining": "Fixed upstream by Kiri-765 (libracoder/kiri@cbc56ae7), in \"Merge Kiri upstream through 2026-11-24\": Docker's masked and read-only paths apply to containers that are not privileged, --security-opt systempaths=unconfined (or systempaths:unconfined) and --privileged remove them, API MaskedPaths and ReadonlyPaths are validated and replace them, and inspect shows them (daemon/hostopts.rs, asagiri-init hostopts.rs and container.rs; docs/features.md). Unit tests cover parsing and inspect; they have not run on the merged tree yet. Not run: the tests/e2e.sh systempaths cases against a live engine, and bubblewrap in a container.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/378",
       "body_sha256": "60c60581924a18fac202fbefcbd775e1c1ade82af93f9ab5b0bb0228c5bef131",
       "tracking": {
@@ -2085,9 +2111,13 @@
       "upstream_number": 383,
       "title": "Verify Kiri #383: macOS: VM's NAT DNS proxy (mDNSResponder on port 53) blocks Cloudflare WARP with CF_DNS_PROXY_FAILURE",
       "coverage": "platform-gap",
-      "checks": [],
-      "remaining": "The report concerns macOS mDNSResponder/WARP port-53 ownership. Its proposed stop/restart workaround is unverified. No PF, host resolver, VPN, or Apple service changes are performed.",
-      "qualification_note_date": "2026-11-16",
+      "checks": [
+        "crates/asagiri/src/daemon/ports.rs",
+        "crates/asagiri/src/vm_cli.rs",
+        "docs/features.md"
+      ],
+      "remaining": "\"Merge Kiri upstream through v0.3.0\" has the shared NAT opt-out (Kiri-904): asagiri vm set --shared-nat off (or ASAGIRI_SHARED_NAT=0, \"shared_nat\": false in vm.json, or Settings > Network > Outbound VM traffic > Host relay) boots the VM without Apple's shared NAT, so macOS Internet Sharing and its mDNSResponder DNS proxy on *:53 are not started; outbound TCP and DNS then go through the host egress relay. A failed bind of port 53 on the Mac names the option (format_bind_error in daemon/ports.rs). docs/features.md describes it with the reported workaround (connect WARP before Asagiri starts the VM). Not verified: Cloudflare WARP with shared NAT off on a real Mac.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/383",
       "body_sha256": "127b0e686cb01f38769af35be65e9a2d4d58559fba4248bcf269e8cef0b30b48",
       "tracking": {
@@ -2752,7 +2782,7 @@
       "checks": [
         "crates/asagiri/src/daemon/engine.rs"
       ],
-      "remaining": "Asagiri #84 / PR #85 stop startup on malformed or unreadable records before cleanup. The old production blocks deleted retained logs; patched blocks preserve them. Full Engine::boot CI must pass before closure.",
+      "remaining": "Since the Kiri v0.2.2 sync Asagiri takes Kiri PR #452's recovery: an unparsable containers.json no longer stops startup. The engine starts with the records it can salvage, keeps the damaged file as a containers.json.corrupt-* copy, and while such a copy exists deletes no container logs, files or volumes (prunes and unforced removals are refused); a file that cannot be read at all still stops startup. Combined-candidate CI remains pending.",
       "qualification_note_date": "2026-11-18",
       "upstream_url": "https://github.com/libracoder/kiri/issues/438",
       "body_sha256": "a4884ffbaf00c1142583fc913999d1a16bf73b0260b94ec0b2f651a23613778c",
@@ -3343,10 +3373,13 @@
       "coverage": "partial",
       "checks": [
         "docs/features.md",
-        "tests/seccomp-profiles.py"
+        "tests/seccomp-profiles.py",
+        "crates/asagiri/src/daemon/api.rs",
+        "tests/e2e.sh",
+        "tests/linux-host.sh"
       ],
-      "remaining": "Document and verify inherited native-host io_uring restrictions separately from container seccomp profiles and explicit unconfined requests; preserve the host boundary.",
-      "qualification_note_date": "2026-11-18",
+      "remaining": "The host boundary is unchanged: io_uring and vsock sockets stay blocked even with seccomp=unconfined or --privileged. From upstream libracoder/kiri@4dec2193 (\"Merge Kiri upstream through 2026-11-24\"), a create that asks for an unconfined seccomp profile now gets a warning that says so (daemon/engine.rs seccomp_option, daemon/api.rs, unit test seccomp_unconfined_warns_that_the_host_boundary_stays). Not run: the tests/e2e.sh and tests/linux-host.sh cases against a live engine, and the unit test on the merged tree.",
+      "qualification_note_date": "2026-12-19",
       "upstream_url": "https://github.com/libracoder/kiri/issues/516",
       "body_sha256": "b2ebca5a4ba4219cb5027c69f6b42f1f155af4b33262d6a703a8b6f5b4d1ef0f",
       "tracking": {
@@ -3914,5 +3947,9 @@
       "url": "https://github.com/AndreKurait/asagiri/issues/78",
       "state": "Closed as a tracker by this pull request. Its last recorded gap, layer directory times through docker import on a Windows WSL 2 engine, gets the live check tests/import-directory-times.py in the Linux core live suite and the Windows Server 2025 WSL 2 job; it has not run yet, so its first result is this pull request's CI. The fix itself is in main (commit 728d57e7, adapted from Kiri #677 and #709). The 13 issues in pending_upstream_sync stay open until the upstream sync pull request lands; #506 stays open for an owner decision."
     }
+  },
+  "sync_update": {
+    "updated_at": "2026-12-19",
+    "note": "Sync update 2026-12-19: the full synchronization with Kiri through 2026-12-19 (see UPSTREAM.md) brings upstream's changes for Kiri-209, Kiri-288, Kiri-315, Kiri-319, Kiri-350, Kiri-367, Kiri-378, Kiri-383 and Kiri-516, and the rest of Kiri-1415 for Kiri-251. Those rows are updated as of that date; upstream states and close times are as read from the public issues on 2026-12-18, and each reason says what has not run. The linked Asagiri tasks stay open-verification."
   }
 }

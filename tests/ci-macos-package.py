@@ -18,10 +18,13 @@ SPEC.loader.exec_module(PACKAGE)
 
 def production_plist(version):
     # Exercise xtask's actual XML literal without building another complete app.
-    templates = re.findall(r'r#"(<\?xml[^\n]*\n<!DOCTYPE plist[^\n]*\n<plist.*?</plist>\n)"#',
-                           (ROOT / "xtask/src/main.rs").read_text(), re.DOTALL)
+    source = (ROOT / "xtask/src/main.rs").read_text()
+    templates = re.findall(r'r#"(<\?xml[^\n]*\n<!DOCTYPE plist[^\n]*\n<plist.*?</plist>\n)"#', source, re.DOTALL)
     assert len(templates) == 1
-    return templates[0].format(plain=version.split("-", 1)[0], version=version).encode()
+    # The template names xtask's macOS floor constant, as format! fills it in.
+    floor = re.findall(r'^const MACOS_MIN_VERSION: &str = "([^"]+)";$', source, re.MULTILINE)
+    assert len(floor) == 1
+    return templates[0].format(plain=version.split("-", 1)[0], version=version, MACOS_MIN_VERSION=floor[0]).encode()
 
 
 class PackageTests(unittest.TestCase):

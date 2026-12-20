@@ -321,7 +321,7 @@ jobs:
         # zizmor: ignore[cache-poisoning] release-only keyspace; PRs cannot run this workflow or write main-scoped entries
         with:
           path: target/release-guest
-          key: release-guest-v1-${{ hashFiles('guest/kernel/**', 'xtask/src/main.rs', 'scripts/ci/kernel-source.sh', 'scripts/ci/images.json') }}
+          key: release-guest-v1-${{ hashFiles('guest/kernel/**', 'xtask/src/main.rs', 'scripts/ci/kernel-source.sh', 'scripts/ci/images.json', 'crates/asagiri/src/cli_pins.rs') }}
       - uses: ./.github/actions/container-cache # zizmor: ignore[self-repository] action and inputs come from the verified release checkout
         if: steps.guest.outputs.cache-hit != 'true'
         with:

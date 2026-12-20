@@ -8,8 +8,12 @@ asagiri.on({ type: "k8s", state: "running", ready: true, context: "asagiri-dev",
   services: [{ ns: "default", name: "web", type: "ClusterIP", clusterIP: "10.43.42.10", ports: [{ port: 80, targetPort: 80, protocol: "TCP" }], selector: { app: "web" }, ingress: [], created: "2026-10-28T00:00:00Z" }],
   pods: [{ ns: "default", name: "web-5fc9", ip: "10.42.0.17", labels: { app: "web" }, owner: "ReplicaSet", status: "Running", phase: "Running", ready: "1/1", allReady: true, restarts: 0, created: "2026-10-28T00:00:00Z",
     containers: [{ name: "c", image: "nginx", ready: true, restarts: 0, state: "running", ports: [{ containerPort: 80, protocol: "TCP" }] }] }] });
-const items = [];
+const items = [], fails = [];
 const seen = (el) => !!el && !el.closest("[hidden]") && getComputedStyle(el).display !== "none";
+if (document.querySelector('aside [data-view="settings"]')) fails.push("FAIL Settings still in aside");
+if (seen(document.getElementById("strip-settings"))) items.push("strip settings");
+const asagiriLabel = [...document.querySelectorAll("aside .navlabel")].find((el) => el.textContent.trim() === "Asagiri");
+if (seen(asagiriLabel)) items.push("nav Asagiri heading");
 for (const b of document.querySelectorAll("nav [data-view]")) if (seen(b)) items.push(`nav ${b.dataset.view}`);
 if (seen(document.getElementById("k8s-label"))) items.push("nav Kubernetes heading");
 for (const v of ["containers", "pods", "services"]) {
@@ -24,6 +28,19 @@ for (const b of document.querySelectorAll("[data-imgtab]")) if (seen(b)) items.p
 asagiri.on({ type: "usb", can: "attach", devices: [{ key: "k", name: "Zigbee", id: "10c4:ea60", speed: "full", state: "host", path: "" }] });
 show("usb");
 for (const th of document.querySelectorAll("#content thead th")) { const h = th.textContent.trim(); if (h) items.push(`column usb: ${h}`); }
-show("settings");
+prefs.tab = "appearance"; show("settings");
 for (const b of document.querySelectorAll("[data-stab]")) items.push(`settings ${b.dataset.stab}`);
-report(items.map((x) => "ITEM " + x));
+for (const el of document.querySelectorAll(".settings .pref > .t")) if (seen(el)) items.push(`setting appearance: ${el.textContent.trim()}`);
+prefs.tab = "network";
+asagiri.on({ type: "status", version: "0.1.4", dev: false, share: true, app: "Asagiri", ours: "asagiri", context: "asagiri", pinned: null });
+asagiri.on({ type: "dockersock", path: "/var/run/docker.sock", owner: "asagiri", engine: null, target: null, hint: "DOCKER_HOST=unix:///asagiri", take: false });
+show("settings");
+for (const t of document.querySelectorAll("#content .pref .t")) items.push(`network ${t.textContent.trim()}`);
+const gear = document.getElementById("strip-settings");
+if (!gear || gear.getAttribute("aria-label") !== "Settings" || gear.title !== "Settings") fails.push("FAIL strip-settings missing label/title");
+if (gear?.getAttribute("aria-pressed") !== "true") fails.push("FAIL strip-settings not pressed when viewing settings");
+show("containers");
+if (gear?.getAttribute("aria-pressed") !== "false") fails.push("FAIL strip-settings stayed pressed off settings");
+document.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: !(WIN || LINUX), ctrlKey: WIN || LINUX, bubbles: true }));
+if (ui.view !== "settings" || gear?.getAttribute("aria-pressed") !== "true") fails.push("FAIL Cmd+, / Ctrl+, did not open settings");
+report([...fails, ...items.map((x) => "ITEM " + x)]);

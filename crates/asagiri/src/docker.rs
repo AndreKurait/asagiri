@@ -18,6 +18,18 @@ pub const COMMANDS: &[&str] = &[
     "run", "save", "search", "start", "stats", "stop", "system", "tag", "top", "unpause", "update", "version", "volume", "wait",
 ];
 
+/// `asagiri update` is two commands. Alone or with `--check` it updates Asagiri;
+/// with anything else it is Docker's `update`, which always names a
+/// container (`asagiri update --memory 256m web`). `--when-away` (Docker has
+/// none) is Asagiri's, with the on or off after it.
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+pub fn is_container_update(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--when-away" || a.starts_with("--when-away=")) {
+        return false;
+    }
+    args.iter().any(|a| !matches!(a.as_str(), "--check" | "--forge" | "-y" | "--yes" | "-h" | "--help"))
+}
+
 pub fn handles(command: &str) -> bool {
     COMMANDS.contains(&command)
 }
@@ -26,24 +38,82 @@ pub fn handles(command: &str) -> bool {
 /// the exit code are docker's own. Returns only if that fails.
 #[cfg(unix)]
 pub fn run(args: &[String]) -> io::Result<()> {
-    let docker = client::docker_cli().ok_or_else(|| io::Error::other("no docker CLI found; open Asagiri once to set it up"))?;
+    Err(command(args)?.exec())
+}
+
+/// `docker <args>` against Asagiri's daemon, as [`run`] runs it.
+#[cfg(unix)]
+pub fn command(args: &[String]) -> io::Result<std::process::Command> {
+    let first = args.first().map(String::as_str);
+    let docker = client::docker_cli();
     let socket = client::socket()?;
-    if !client::alive() {
-        return Err(io::Error::other("Asagiri isn't running. Open Asagiri, or start it with `asagiri daemon`"));
-    }
-    let mut cmd = std::process::Command::new(docker);
-    cmd.args(args).env("DOCKER_HOST", format!("unix://{}", socket.display())).env_remove("DOCKER_CONTEXT");
+    client::check_alive()?;
+    let mut cmd = if matches!(first, Some("build" | "buildx"))
+        && !buildkit_disabled()
+        && docker.as_deref().is_none_or(|d| !has_buildx(d))
+        && let Some(BuildxBackend::Standalone { plugin, mode }) = resolve_buildx(docker.as_deref())
+    {
+        let mut c = std::process::Command::new(plugin);
+        match (first, mode) {
+            (Some("build"), StandaloneInvoke::Direct) => {
+                c.args(args).env_remove("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND");
+            }
+            (Some("build"), StandaloneInvoke::PluginReexec) => {
+                c.arg("buildx").args(args).env("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND", "docker");
+            }
+            (_, StandaloneInvoke::Direct) => {
+                c.args(&args[1..]).env_remove("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND");
+            }
+            (_, StandaloneInvoke::PluginReexec) => {
+                c.args(args).env("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND", "docker");
+            }
+        }
+        c
+    } else {
+        let docker = docker.ok_or_else(|| io::Error::other("no docker CLI found; open Asagiri once to set it up"))?;
+        let mut c = std::process::Command::new(docker);
+        c.args(args);
+        c
+    };
+    cmd.env("DOCKER_HOST", format!("unix://{}", socket.display())).env_remove("DOCKER_CONTEXT");
+    #[cfg(target_os = "macos")]
+    ensure_asagiri_bin_on_path(&mut cmd);
     // DOCKER_HOST makes `default` the connected engine's Docker driver.
     // A global builder selected for plain docker must not redirect
-    // `asagiri build`. Explicit BUILDX_BUILDER remains the user's choice.
-    if std::env::var_os("BUILDX_BUILDER").is_none() {
+    // `asagiri build`. Explicit BUILDX_BUILDER (or `--builder`) remains the
+    // user's choice. Otherwise name Asagiri's builder, if buildx knows it.
+    if std::env::var_os("BUILDX_BUILDER").is_none() && !has_builder_arg(args) {
         if crate::buildwith::places().is_ok_and(|p| p.builtin()) {
             cmd.env("BUILDX_BUILDER", "default");
-        } else if buildx_knows(crate::builds::BUILDER.get()) {
+        } else if let Some(bx_dir) = buildx_instance_dir(crate::builds::BUILDER.get()) {
             cmd.env("BUILDX_BUILDER", crate::builds::BUILDER.get());
+            if std::env::var_os("BUILDX_CONFIG").is_none() && std::env::var_os("DOCKER_CONFIG").is_some() {
+                cmd.env("BUILDX_CONFIG", bx_dir);
+            }
         }
     }
-    Err(cmd.exec())
+    Ok(cmd)
+}
+
+/// Appends `~/.asagiri/bin` (where `docker-credential-osxkeychain` lives) to the
+/// child `docker` process's `PATH` if not already present, without shadowing
+/// any earlier credential helper or binary on `PATH` (#1450).
+#[cfg(target_os = "macos")]
+fn ensure_asagiri_bin_on_path(cmd: &mut std::process::Command) {
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let bin = std::path::PathBuf::from(home).join(crate::flavor::STATE.get()).join("bin");
+    if !bin.is_dir() {
+        return;
+    }
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut entries: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
+    if entries.iter().any(|p| p == &bin) {
+        return;
+    }
+    entries.push(bin);
+    if let Ok(joined) = std::env::join_paths(entries) {
+        cmd.env("PATH", joined);
+    }
 }
 
 /// On Windows: Asagiri's docker.exe, beside this asagiri.exe in
@@ -52,27 +122,654 @@ pub fn run(args: &[String]) -> io::Result<()> {
 /// Exits with docker's exit code.
 #[cfg(windows)]
 pub fn run(args: &[String]) -> io::Result<()> {
+    run_with_stdin(args, None)
+}
+
+#[cfg(windows)]
+pub fn run_with_stdin(args: &[String], stdin_bytes: Option<&[u8]>) -> io::Result<()> {
+    use std::io::Write as _;
+    crate::setup_win::heal_quietly();
     let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("docker.exe"))).filter(|d| d.is_file());
-    let mut command = std::process::Command::new(beside.unwrap_or_else(|| "docker.exe".into()));
+    let mut cmd = std::process::Command::new(beside.unwrap_or_else(|| "docker.exe".into()));
     if std::env::var_os("BUILDX_BUILDER").is_none() {
-        command.env("BUILDX_BUILDER", crate::flavor::CONTEXT.get());
+        cmd.env("BUILDX_BUILDER", crate::flavor::CONTEXT.get());
     }
-    let status = command.args(["--context", crate::flavor::CONTEXT.get()])
+    cmd.args(["--context", crate::flavor::CONTEXT.get()])
         .args(args)
         .env_remove("DOCKER_HOST")
-        .env_remove("DOCKER_CONTEXT")
-        .status()
+        .env_remove("DOCKER_CONTEXT");
+    if stdin_bytes.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    }
+    let mut child = cmd
+        .spawn()
         .map_err(|e| io::Error::other(format!("could not run docker.exe ({e}); open Asagiri once to set it up")))?;
+    if let (Some(bytes), Some(mut child_in)) = (stdin_bytes, child.stdin.take()) {
+        let _ = child_in.write_all(bytes);
+    }
+    let status = child.wait()?;
     std::process::exit(status.code().unwrap_or(1))
 }
 
-/// buildx has a builder of this name: its instance file, in BUILDX_CONFIG,
-/// else DOCKER_CONFIG/buildx, else ~/.docker/buildx.
+/// What `asagiri build`'s fallback lacks to reach BuildKit, as one line, or
+/// None. `needs` is what in the build only buildx takes (a BuildKit option,
+/// a Git context). Without the buildx plugin docker build is the legacy
+/// builder: the engine's classic API serves it in the same BuildKit, but
+/// the CLI stops at BuildKit's options ("unknown flag") and clones a Git
+/// context here, by its own rules and through this machine's names. With
+/// the plugin but without Asagiri's builder, buildx picks the engine's own
+/// docker-driver builder, which Asagiri does not serve: every build fails.
 #[cfg(unix)]
-fn buildx_knows(name: &str) -> bool {
-    let dir = std::env::var_os("BUILDX_CONFIG")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("DOCKER_CONFIG").map(|d| std::path::PathBuf::from(d).join("buildx")))
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".docker/buildx")));
-    dir.is_some_and(|d| d.join("instances").join(name).is_file())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StandaloneInvoke {
+    Direct,
+    PluginReexec,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BuildxBackend {
+    DockerCli(std::path::PathBuf),
+    Standalone {
+        plugin: std::path::PathBuf,
+        mode: StandaloneInvoke,
+    },
+}
+
+#[cfg(unix)]
+const DEFAULT_SYSTEM_PLUGIN_DIRS: &[&str] = &[
+    "/opt/homebrew/lib/docker/cli-plugins",
+    "/run/current-system/sw/libexec/docker/cli-plugins",
+    "/run/current-system/sw/lib/docker/cli-plugins",
+    "/nix/var/nix/profiles/default/libexec/docker/cli-plugins",
+    "/usr/local/lib/docker/cli-plugins",
+    "/usr/local/libexec/docker/cli-plugins",
+    "/usr/lib/docker/cli-plugins",
+    "/usr/libexec/docker/cli-plugins",
+];
+
+#[cfg(unix)]
+fn buildkit_disabled() -> bool {
+    std::env::var("DOCKER_BUILDKIT").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
+}
+
+#[cfg(unix)]
+pub fn has_builder_arg(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--builder" || a.starts_with("--builder="))
+}
+
+#[cfg(unix)]
+pub fn has_any_buildx() -> bool {
+    resolve_buildx(client::docker_cli().as_deref()).is_some()
+}
+
+#[cfg(unix)]
+pub fn buildkit_missing_for(needs: Option<&str>, explicit_builder: bool) -> Option<String> {
+    let docker = client::docker_cli();
+    let backend = resolve_buildx(docker.as_deref());
+    if docker.is_none() && backend.is_none() {
+        return Some("no docker CLI or docker-buildx plugin found; open Asagiri once (or run `asagiri setup`) to set it up".into());
+    }
+    let builder = explicit_builder
+        || std::env::var_os("BUILDX_BUILDER").is_some()
+        || buildx_instance_dir(crate::builds::BUILDER.get()).is_some();
+    buildkit_gap(docker.as_deref().unwrap_or_else(|| std::path::Path::new("docker")), backend.is_some(), builder, needs)
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn buildkit_missing(needs: Option<&str>) -> Option<String> {
+    buildkit_missing_for(needs, false)
+}
+
+/// The docker CLI builds with buildx: the plugin answers, and
+/// DOCKER_BUILDKIT does not ask for the legacy builder.
+#[cfg(unix)]
+fn has_buildx(docker: &std::path::Path) -> bool {
+    if buildkit_disabled() {
+        return false;
+    }
+    let quiet = std::process::Stdio::null;
+    std::process::Command::new(docker).args(["buildx", "version"]).stdin(quiet()).stdout(quiet()).stderr(quiet()).status().is_ok_and(|s| s.success())
+}
+
+#[cfg(unix)]
+fn expand_tilde(raw: &str, home: Option<&std::path::Path>) -> std::path::PathBuf {
+    if raw == "~"
+        && let Some(h) = home
+    {
+        return h.to_path_buf();
+    }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(h) = home
+    {
+        return h.join(rest);
+    }
+    std::path::PathBuf::from(raw)
+}
+
+#[cfg(unix)]
+fn extra_plugin_dirs_from_config(config_path: &std::path::Path, home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let Ok(bytes) = std::fs::read(config_path) else {
+        return Vec::new();
+    };
+    let raw = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let Ok(cfg) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    cfg["cliPluginsExtraDirs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(|s| expand_tilde(s, home))
+        .collect()
+}
+
+#[cfg(unix)]
+fn candidate_buildx_dirs(
+    docker: Option<&std::path::Path>,
+    current_exe: Option<&std::path::Path>,
+    docker_config: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+    system_dirs: &[std::path::PathBuf],
+    extra_bundled: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push = |p: std::path::PathBuf| {
+        if !p.as_os_str().is_empty() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    };
+    if let Some(cfg_dir) = docker_config.filter(|d| !d.as_os_str().is_empty()) {
+        for d in extra_plugin_dirs_from_config(&cfg_dir.join("config.json"), home) {
+            push(d);
+        }
+        push(cfg_dir.join("cli-plugins"));
+    }
+    if let Some(h) = home.filter(|h| !h.as_os_str().is_empty()) {
+        let def_cfg = h.join(".docker");
+        if docker_config != Some(def_cfg.as_path()) {
+            for d in extra_plugin_dirs_from_config(&def_cfg.join("config.json"), Some(h)) {
+                push(d);
+            }
+            push(def_cfg.join("cli-plugins"));
+        }
+    }
+    for sys in system_dirs {
+        push(sys.clone());
+    }
+    for bin in [docker.map(std::path::Path::to_path_buf), docker.and_then(|d| d.canonicalize().ok())].into_iter().flatten() {
+        if let Some(parent) = bin.parent() {
+            push(parent.join("cli-plugins"));
+            push(parent.join("../Resources/bin/cli-plugins"));
+            push(parent.join("../lib/docker/cli-plugins"));
+            push(parent.join("../libexec/docker/cli-plugins"));
+        }
+    }
+    for exe in [current_exe.map(std::path::Path::to_path_buf), current_exe.and_then(|e| e.canonicalize().ok())].into_iter().flatten() {
+        if let Some(parent) = exe.parent() {
+            push(parent.join("../Resources/bin/cli-plugins"));
+            push(parent.join("../libexec/asagiri/cli-plugins"));
+            push(parent.join("../libexec/docker/cli-plugins"));
+            push(parent.join("cli-plugins"));
+            push(parent.join("bin/cli-plugins"));
+        }
+    }
+    for d in extra_bundled {
+        push(d.clone());
+    }
+    dirs
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+}
+
+#[cfg(unix)]
+fn probe_standalone_buildx(plugin: &std::path::Path) -> Option<StandaloneInvoke> {
+    if !is_executable_file(plugin) {
+        return None;
+    }
+    let quiet = std::process::Stdio::null;
+    let direct_ok = std::process::Command::new(plugin)
+        .arg("version")
+        .env_remove("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND")
+        .stdin(quiet())
+        .stdout(quiet())
+        .stderr(quiet())
+        .status()
+        .is_ok_and(|s| s.success());
+    if direct_ok {
+        return Some(StandaloneInvoke::Direct);
+    }
+    let reexec_ok = std::process::Command::new(plugin)
+        .args(["buildx", "version"])
+        .env("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND", "docker")
+        .stdin(quiet())
+        .stdout(quiet())
+        .stderr(quiet())
+        .status()
+        .is_ok_and(|s| s.success());
+    reexec_ok.then_some(StandaloneInvoke::PluginReexec)
+}
+
+#[cfg(unix)]
+fn system_plugin_dirs() -> Vec<std::path::PathBuf> {
+    if let Some(override_dirs) = std::env::var_os("ASAGIRI_CLI_PLUGIN_SYSTEM_DIRS") {
+        return std::env::split_paths(&override_dirs).filter(|p| !p.as_os_str().is_empty()).collect();
+    }
+    let mut out = Vec::new();
+    if let Some(bp) = std::env::var_os("HOMEBREW_PREFIX").filter(|p| !p.is_empty()) {
+        out.push(std::path::PathBuf::from(bp).join("lib/docker/cli-plugins"));
+    }
+    out.extend(DEFAULT_SYSTEM_PLUGIN_DIRS.iter().map(std::path::PathBuf::from));
+    out
+}
+
+#[cfg(unix)]
+fn extra_bundled_plugin_dirs() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "macos")]
+    if let Ok(d) = crate::tools::dir() {
+        out.push(d.join("cli-plugins"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(exe) = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+            && let Some(dir) = exe.parent()
+        {
+            out.push(dir.join("../libexec/asagiri/cli-plugins"));
+        }
+        for p in ["/usr/local/lib/asagiri/cli/cli-plugins", "/usr/libexec/asagiri/cli-plugins", "/usr/lib/asagiri/cli-plugins"] {
+            out.push(std::path::PathBuf::from(p));
+        }
+    }
+    out
+}
+
+/// Every folder a docker CLI plugin may stand in, in the order they are tried.
+#[cfg(unix)]
+fn plugin_search_dirs(docker: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let docker_cfg = std::env::var_os("DOCKER_CONFIG").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    candidate_buildx_dirs(docker, exe.as_deref(), docker_cfg.as_deref(), home.as_deref(), &system_plugin_dirs(), &extra_bundled_plugin_dirs())
+}
+
+/// How Compose is reached from the window: through the docker CLI itself, or
+/// through a standalone `docker-compose` plugin that CLI can't see (a
+/// Homebrew docker whose plugin folder lacks Homebrew's), run as the CLI
+/// would run it: `docker-compose compose ...` with
+/// `DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND=docker`.
+#[cfg(all(unix, any(target_os = "macos", all(target_os = "linux", feature = "window"), test)))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ComposeVia {
+    Docker,
+    Plugin(std::path::PathBuf),
+    Missing,
+}
+
+/// The message for a docker that has no Compose, instead of its usage text.
+#[cfg(all(unix, any(target_os = "macos", all(target_os = "linux", feature = "window"), test)))]
+pub(crate) const NO_COMPOSE: &str =
+    "docker has no Compose plugin (`docker compose` is not available); install Docker Compose, or put `docker-compose` in ~/.docker/cli-plugins";
+
+#[cfg(all(unix, any(target_os = "macos", all(target_os = "linux", feature = "window"), test)))]
+fn compose_probe(mut cmd: std::process::Command, host: &str) -> bool {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    let quiet = std::process::Stdio::null;
+    cmd.env("DOCKER_HOST", host)
+        .env_remove("DOCKER_CONTEXT")
+        .stdin(quiet())
+        .stdout(quiet())
+        .stderr(quiet())
+        .process_group(0);
+    // Version checks run before the window's normal Compose command timeout.
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                crate::builds::kill_tree(&mut child);
+                return false;
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, any(target_os = "macos", all(target_os = "linux", feature = "window"), test)))]
+fn find_compose(docker: &std::path::Path, dirs: &[std::path::PathBuf], path_var: Option<&std::ffi::OsStr>, host: &str) -> ComposeVia {
+    let mut docker_compose = std::process::Command::new(docker);
+    docker_compose.args(["compose", "version"]);
+    if compose_probe(docker_compose, host) {
+        return ComposeVia::Docker;
+    }
+    let from_path: Vec<std::path::PathBuf> = path_var.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+    for dir in dirs.iter().chain(&from_path) {
+        let cand = dir.join("docker-compose");
+        if !is_executable_file(&cand) {
+            continue;
+        }
+        let mut c = std::process::Command::new(&cand);
+        c.args(["compose", "version"]).env("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND", "docker");
+        if compose_probe(c, host) {
+            return ComposeVia::Plugin(cand);
+        }
+    }
+    ComposeVia::Missing
+}
+
+/// The command that runs Compose by `via`, pointed at `host`; the caller adds
+/// the arguments, which start with `compose` either way.
+#[cfg(all(unix, any(target_os = "macos", all(target_os = "linux", feature = "window"), test)))]
+pub(crate) fn compose_command(docker: &std::path::Path, host: &str, via: ComposeVia) -> std::io::Result<std::process::Command> {
+    let mut cmd = match via {
+        ComposeVia::Docker => std::process::Command::new(docker),
+        ComposeVia::Plugin(plugin) => {
+            let mut c = std::process::Command::new(plugin);
+            c.env("DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND", "docker");
+            c
+        }
+        ComposeVia::Missing => return Err(std::io::Error::other(NO_COMPOSE)),
+    };
+    cmd.env("DOCKER_HOST", host).env_remove("DOCKER_CONTEXT");
+    Ok(cmd)
+}
+
+/// Whether `docker compose` works for `docker` (as the window runs it, against
+/// `host`), and if not, the standalone `docker-compose` plugin to run instead.
+/// What works is remembered for the run; a miss is looked up again each time.
+#[cfg(all(unix, any(target_os = "macos", all(target_os = "linux", feature = "window"), test)))]
+pub(crate) fn resolve_compose(docker: &std::path::Path, host: &str) -> ComposeVia {
+    static KNOWN: std::sync::Mutex<Option<(std::path::PathBuf, ComposeVia)>> = std::sync::Mutex::new(None);
+    if let Some((d, via)) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && d == docker
+    {
+        return via.clone();
+    }
+    let via = find_compose(docker, &plugin_search_dirs(Some(docker)), std::env::var_os("PATH").as_deref(), host);
+    if via != ComposeVia::Missing {
+        *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((docker.to_path_buf(), via.clone()));
+    }
+    via
+}
+
+#[cfg(unix)]
+pub(crate) fn resolve_buildx(docker: Option<&std::path::Path>) -> Option<BuildxBackend> {
+    if buildkit_disabled() {
+        return None;
+    }
+    if let Some(d) = docker
+        && has_buildx(d)
+    {
+        return Some(BuildxBackend::DockerCli(d.to_path_buf()));
+    }
+    for dir in plugin_search_dirs(docker) {
+        let cand = dir.join("docker-buildx");
+        if let Some(mode) = probe_standalone_buildx(&cand) {
+            return Some(BuildxBackend::Standalone { plugin: cand, mode });
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join("docker-buildx");
+            if let Some(mode) = probe_standalone_buildx(&cand) {
+                return Some(BuildxBackend::Standalone { plugin: cand, mode });
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn buildkit_gap(docker: &std::path::Path, buildx: bool, builder: bool, needs: Option<&str>) -> Option<String> {
+    let (b, c) = (crate::builds::BUILDER.get(), crate::flavor::CONTEXT.get());
+    if buildx && !builder {
+        return Some(format!(
+            "buildx has no builder `{b}` (`asagiri setup` makes it; by hand: docker context create {c} --docker host=unix://<Asagiri's socket>, then docker buildx create --name {b} --driver docker-container --driver-opt default-load=true {c})"
+        ));
+    }
+    match needs {
+        Some(what) if !buildx => Some(format!(
+            "{what} needs docker's buildx plugin, and {} has none (`docker buildx version` fails and no `docker-buildx` was found in cli-plugins or cliPluginsExtraDirs); run `asagiri setup` or install `docker-buildx` in ~/.docker/cli-plugins",
+            docker.display(),
+        )),
+        _ => None,
+    }
+}
+
+/// buildx store directory containing an instance of `name`: checks
+/// `BUILDX_CONFIG`, then `DOCKER_CONFIG/buildx`, then `~/.docker/buildx`.
+#[cfg(unix)]
+fn buildx_instance_dir(name: &str) -> Option<std::path::PathBuf> {
+    if let Some(bx) = std::env::var_os("BUILDX_CONFIG").filter(|v| !v.is_empty()).map(std::path::PathBuf::from) {
+        return bx.join("instances").join(name).is_file().then_some(bx);
+    }
+    if let Some(dc) = std::env::var_os("DOCKER_CONFIG").filter(|v| !v.is_empty()).map(std::path::PathBuf::from) {
+        let bx = dc.join("buildx");
+        if bx.join("instances").join(name).is_file() {
+            return Some(bx);
+        }
+    }
+    let bx = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".docker/buildx");
+    bx.join("instances").join(name).is_file().then_some(bx)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn fake_docker(name: &str, script: &str) -> std::path::PathBuf {
+        // Beside the test binary: /tmp is mounted noexec in CI and the QEMU run.
+        let d = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-fake-docker-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("docker");
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn buildx_is_found_by_asking_the_cli() {
+        let (none, buildx) = (fake_docker("none", "exit 1"), fake_docker("buildx", "[ \"$1 $2\" = \"buildx version\" ] && exit 0; exit 1"));
+        assert!(!has_buildx(&none));
+        assert!(has_buildx(&buildx));
+        for p in [none, buildx] {
+            let _ = std::fs::remove_dir_all(p.parent().unwrap());
+        }
+    }
+
+    fn fake_plugin(dir: &Path, script: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("docker-compose");
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    const ACTION: [&str; 6] = ["compose", "--ansi", "never", "-p", "shop", "down"];
+
+    #[test]
+    fn compose_runs_through_docker_when_docker_has_it() {
+        let docker = fake_docker("compose-ok", "[ \"$1 $2\" = \"compose version\" ] && exit 0; exit 125");
+        let dir = docker.parent().unwrap().join("plugins");
+        fake_plugin(&dir, "exit 0");
+        let via = find_compose(&docker, std::slice::from_ref(&dir), None, "unix:///x.sock");
+        assert_eq!(via, ComposeVia::Docker);
+        let cmd = compose_command(&docker, "unix:///x.sock", via).unwrap();
+        assert_eq!(cmd.get_program(), docker.as_os_str());
+        assert_eq!(cmd.get_args().count(), 0);
+    }
+
+    #[test]
+    fn hung_compose_version_falls_back_to_the_standalone_plugin() {
+        let docker = fake_docker("compose-hung", "sleep 15; exit 0");
+        let dir = docker.parent().unwrap().join("plugins");
+        fake_plugin(&dir, "exit 0");
+        let via = find_compose(&docker, std::slice::from_ref(&dir), None, "unix:///x.sock");
+        assert_eq!(via, ComposeVia::Plugin(dir.join("docker-compose")));
+    }
+
+    #[test]
+    fn compose_without_docker_plugin_runs_the_standalone_one_1309() {
+        let docker = fake_docker("compose-broken", "echo 'unknown flag: --ansi'; exit 125");
+        let dir = docker.parent().unwrap().join("plugins");
+        let log = docker.parent().unwrap().join("argv");
+        fake_plugin(
+            &dir,
+            &format!(
+                "[ \"$DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND\" = docker ] || exit 1\n[ \"$1 $2\" = \"compose version\" ] && exit 0\necho \"$DOCKER_HOST|${{DOCKER_CONTEXT-unset}}|$*\" > '{}'",
+                log.display()
+            ),
+        );
+        let via = find_compose(&docker, std::slice::from_ref(&dir), None, "unix:///x.sock");
+        assert_eq!(via, ComposeVia::Plugin(dir.join("docker-compose")));
+        let mut cmd = compose_command(&docker, "unix:///x.sock", via).unwrap();
+        // DOCKER_CONTEXT must be cleared for the child, whatever we inherit.
+        assert!(cmd.get_envs().any(|(k, v)| k == "DOCKER_CONTEXT" && v.is_none()));
+        assert!(cmd.args(ACTION).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "unix:///x.sock|unset|compose --ansi never -p shop down");
+        // The plugin is also found on PATH.
+        let via = find_compose(&docker, &[], Some(dir.as_os_str()), "unix:///x.sock");
+        assert_eq!(via, ComposeVia::Plugin(dir.join("docker-compose")));
+    }
+
+    #[test]
+    fn compose_with_neither_says_so_instead_of_dockers_usage_1309() {
+        let docker = fake_docker("compose-none", "echo 'unknown flag: --ansi'; exit 125");
+        let empty = docker.parent().unwrap().join("no-plugins");
+        std::fs::create_dir_all(&empty).unwrap();
+        // A docker-compose that is not a working plugin does not count.
+        let bad = docker.parent().unwrap().join("bad-plugins");
+        fake_plugin(&bad, "exit 1");
+        let via = find_compose(&docker, &[empty, bad], None, "unix:///x.sock");
+        assert_eq!(via, ComposeVia::Missing);
+        let e = compose_command(&docker, "unix:///x.sock", via).unwrap_err().to_string();
+        assert!(e.contains("no Compose plugin") && !e.contains("--ansi") && !e.contains("Usage"), "{e}");
+    }
+
+    #[test]
+    fn what_the_fallback_lacks_is_named_in_one_line() {
+        let docker = Path::new("/opt/x/docker");
+        assert_eq!(buildkit_gap(docker, true, true, Some("--ssh")), None);
+        assert_eq!(buildkit_gap(docker, false, false, None), None, "the classic API serves a build that needs nothing of buildx");
+        let no_plugin = buildkit_gap(docker, false, false, Some("--ssh")).unwrap();
+        assert!(no_plugin.contains("/opt/x/docker") && no_plugin.contains("buildx plugin") && no_plugin.contains("--ssh"), "{no_plugin}");
+        let no_builder = buildkit_gap(docker, true, false, None).unwrap();
+        let b = crate::builds::BUILDER.get();
+        assert!(no_builder.contains(&format!("docker buildx create --name {b} --driver docker-container --driver-opt default-load=true")), "{no_builder}");
+        for line in [no_plugin, no_builder] {
+            assert!(!line.contains('\n'), "{line}");
+        }
+    }
+
+    #[test]
+    fn discovers_buildx_across_extra_dirs_system_dirs_and_bundled_app_dirs() {
+        // Beside the test binary: the fake plugins run, and /tmp may be noexec.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-buildx-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let docker_cfg = dir.join("custom-docker");
+        let extra1 = dir.join("extra-one");
+        let extra_tilde = home.join("tilde-plugins");
+        let sys_brew = dir.join("homebrew/lib/docker/cli-plugins");
+        let app_res_bin = dir.join("Asagiri.app/Contents/Resources/bin");
+        let app_plugins = app_res_bin.join("cli-plugins");
+        let asagiri_bin = home.join(".asagiri/bin");
+        for d in [&home.join(".docker"), &docker_cfg, &extra1, &extra_tilde, &sys_brew, &app_plugins, &asagiri_bin] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(
+            docker_cfg.join("config.json"),
+            serde_json::json!({ "cliPluginsExtraDirs": [extra1.to_string_lossy(), "~/tilde-plugins"] }).to_string(),
+        )
+        .unwrap();
+        let bundled_docker = app_res_bin.join("docker");
+        std::fs::write(&bundled_docker, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&bundled_docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let linked_docker = asagiri_bin.join("docker");
+        std::os::unix::fs::symlink(&bundled_docker, &linked_docker).unwrap();
+
+        let cands = candidate_buildx_dirs(
+            Some(&linked_docker),
+            None,
+            Some(&docker_cfg),
+            Some(&home),
+            std::slice::from_ref(&sys_brew),
+            &[],
+        );
+        let canon_app_plugins = app_plugins.canonicalize().unwrap();
+        let i_extra1 = cands.iter().position(|p| p == &extra1).expect("extra1");
+        let i_tilde = cands.iter().position(|p| p == &extra_tilde).expect("tilde expanded");
+        let i_cfg_plugins = cands.iter().position(|p| p == &docker_cfg.join("cli-plugins")).expect("DOCKER_CONFIG/cli-plugins");
+        let i_home_plugins = cands.iter().position(|p| p == &home.join(".docker/cli-plugins")).expect("~/.docker/cli-plugins");
+        let i_brew = cands.iter().position(|p| p == &sys_brew).expect("system brew");
+        let i_bundled = cands.iter().position(|p| p == &canon_app_plugins).expect("bundled Asagiri.app cli-plugins via canonicalized docker symlink");
+        assert!(i_extra1 < i_tilde && i_tilde < i_cfg_plugins && i_cfg_plugins < i_home_plugins && i_home_plugins < i_brew && i_brew < i_bundled);
+
+        // Probe both standalone direct (`version`) and plugin-reexec (`buildx version`) plugins.
+        let direct_plugin = extra1.join("docker-buildx");
+        std::fs::write(&direct_plugin, "#!/bin/sh\n[ \"$1\" = version ] && [ -z \"$DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND\" ] && exit 0\nexit 1\n").unwrap();
+        std::fs::set_permissions(&direct_plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(probe_standalone_buildx(&direct_plugin), Some(StandaloneInvoke::Direct));
+
+        let reexec_plugin = app_plugins.join("docker-buildx");
+        std::fs::write(
+            &reexec_plugin,
+            "#!/bin/sh\n[ \"$1\" = buildx ] && [ \"$2\" = version ] && [ \"$DOCKER_CLI_PLUGIN_ORIGINAL_CLI_COMMAND\" = docker ] && exit 0\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&reexec_plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(probe_standalone_buildx(&reexec_plugin), Some(StandaloneInvoke::PluginReexec));
+
+        // NixOS & Nix flake layouts: `<exe_dir>/../libexec/asagiri/cli-plugins` and
+        // `/run/current-system/sw/libexec/docker/cli-plugins` are discovered automatically.
+        assert!(
+            DEFAULT_SYSTEM_PLUGIN_DIRS.contains(&"/run/current-system/sw/libexec/docker/cli-plugins"),
+            "NixOS system cli-plugins dir must be in DEFAULT_SYSTEM_PLUGIN_DIRS",
+        );
+        let nix_pkg = dir.join("nix-store-asagiri");
+        let nix_bin_asagiri = nix_pkg.join("bin/asagiri");
+        let nix_libexec_plugins = nix_pkg.join("libexec/asagiri/cli-plugins");
+        std::fs::create_dir_all(nix_bin_asagiri.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&nix_libexec_plugins).unwrap();
+        std::fs::write(&nix_bin_asagiri, "#!/bin/sh\n").unwrap();
+        let nix_cands = candidate_buildx_dirs(None, Some(&nix_bin_asagiri), None, None, &[], &[]);
+        let canon_nix_libexec = nix_libexec_plugins.canonicalize().unwrap();
+        assert!(
+            nix_cands.iter().any(|p| p.canonicalize().ok().as_ref() == Some(&canon_nix_libexec)),
+            "expected ../libexec/asagiri/cli-plugins in {nix_cands:?}",
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::is_container_update;
+
+    #[test]
+    fn update_alone_is_asagiris_and_with_a_container_is_dockers() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!is_container_update(&a(&[])));
+        assert!(!is_container_update(&a(&["--check"])));
+        assert!(!is_container_update(&a(&["--help"])));
+        assert!(is_container_update(&a(&["--memory", "256m", "web"])));
+        assert!(is_container_update(&a(&["web"])));
+        assert!(is_container_update(&a(&["--restart", "always", "web"])));
+        // Update first after two weeks away: Asagiri's, "off" is not a container.
+        assert!(!is_container_update(&a(&["--when-away"])));
+        assert!(!is_container_update(&a(&["--when-away", "off"])));
+        assert!(!is_container_update(&a(&["--when-away", "on"])));
+        assert!(!is_container_update(&a(&["--when-away=off"])));
+    }
 }

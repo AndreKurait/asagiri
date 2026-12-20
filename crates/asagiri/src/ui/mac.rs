@@ -2,7 +2,8 @@
 //! objc2. The page talks to `super::handle` through
 //! `webkit.messageHandlers.asagiri`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::io;
 use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
@@ -13,11 +14,11 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2::sel;
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSMenu, NSMenuDelegate, NSMenuItem,
-    NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSEvent, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSResponder, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
-use objc2_web_kit::{WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView, WKWebViewConfiguration};
+use objc2_web_kit::{WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView, WKWebViewConfiguration};
 
 use super::{Cmd, PAGE, diag, emit, engine, json_str, menu_state, prefs, reopen_after_exit, update_check};
 
@@ -27,8 +28,22 @@ thread_local! {
     static WEBVIEW: RefCell<Option<Retained<WKWebView>>> = const { RefCell::new(None) };
     /// The window, so the page can ask to be dragged or zoomed.
     static WINDOW: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
+    /// The page's navigation rule (the web view holds its delegate weakly).
+    static NAVIGATION: RefCell<Option<Retained<NavigationPolicy>>> = const { RefCell::new(None) };
+    /// The host just started loading the page: the one navigation let through.
+    static HOST_LOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The menu bar item; AppKit removes it once it is released.
     static STATUS_ITEM: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+    /// Where a page made again (after the window let go of its own) sends
+    /// its messages.
+    static PAGE_TX: RefCell<Option<Sender<Cmd>>> = const { RefCell::new(None) };
+    /// Scripts for a page made again, kept until it says `ready`: the menu
+    /// bar's Settings… or a container shows the window and sends at once.
+    static QUEUED: RefCell<Option<VecDeque<String>>> = const { RefCell::new(None) };
+    /// Rate-limits automatic reloads after `webViewWebContentProcessDidTerminate:`.
+    static RELOAD_GUARD: RefCell<super::ReloadGuard> = const { RefCell::new(super::ReloadGuard::new()) };
+    /// Set if the crash-loop guard paused reload so reopening the window tries again.
+    static NEEDS_RELOAD: Cell<bool> = const { Cell::new(false) };
     /// The last left mouse-down the app received (`watch_presses`), so a
     /// drag the page asks for starts where the button went down.
     static PRESS: RefCell<Option<Retained<objc2_app_kit::NSEvent>>> = const { RefCell::new(None) };
@@ -51,6 +66,7 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
             Err(e) => diag::error!("the staged update did not install", error = e),
         }
     }
+    crate::update::clean_stale();
     let (tx, rx) = mpsc::channel();
     let engine_tx = tx.clone();
     let engine = std::thread::Builder::new().name("asagiri-engine".into()).spawn(move || engine(rx, engine_tx))?;
@@ -62,6 +78,7 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
     set_appearance(prefs()["theme"].as_str().unwrap_or("system"));
+    super::seed_last_seen();
     app.setMainMenu(Some(&main_menu(mtm)));
     status_item(mtm, &delegate);
     let window = make_window(mtm, tx, autostart, view)?;
@@ -71,9 +88,12 @@ pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
         for name in ["NSWindowDidResizeNotification", "NSWindowDidExitFullScreenNotification", "NSWindowDidBecomeKeyNotification", "NSWindowDidResignKeyNotification"] {
             let _: () = msg_send![&*centre, addObserver: &*delegate, selector: sel!(windowLaidOut:), name: &*NSString::from_str(name), object: &*window];
         }
+        let _: () = msg_send![&*centre, addObserver: &*delegate, selector: sel!(windowWillClose:), name: &*NSString::from_str("NSWindowWillCloseNotification"), object: &*window];
     }
     window.center();
     window.makeKeyAndOrderFront(None);
+    // Before app.run(): the page's first check reads what this keeps.
+    super::window_shown(false);
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
     app.run();
@@ -132,23 +152,8 @@ fn make_window(mtm: MainThreadMarker, tx: Sender<Cmd>, autostart: bool, view: Op
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setMinSize(NSSize::new(760.0, 480.0));
 
-    // SAFETY: WebKit objects created and configured on the main thread.
-    let webview = unsafe {
-        let config = WKWebViewConfiguration::new(mtm);
-        let handler = MessageHandler::new(mtm, tx, autostart, view);
-        config
-            .userContentController()
-            .addScriptMessageHandler_name(ProtocolObject::from_ref(&*handler), &NSString::from_str("asagiri"));
-        let webview = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config);
-        if cfg!(debug_assertions) {
-            webview.setInspectable(true);
-        }
-        // Let the page paint its own background instead of white.
-        let no: Retained<AnyObject> = msg_send![objc2::class!(NSNumber), numberWithBool: false];
-        let _: () = msg_send![&webview, setValue: &*no, forKey: &*NSString::from_str("drawsBackground")];
-        webview.loadHTMLString_baseURL(&NSString::from_str(&super::assemble::page(PAGE, prefs()["lang"].as_str())), None);
-        webview
-    };
+    PAGE_TX.with(|t| *t.borrow_mut() = Some(tx.clone()));
+    let webview = make_webview(mtm, frame, tx, autostart, view);
     window.setContentView(Some(&webview));
     read_direction();
     place_lights(&window);
@@ -158,8 +163,92 @@ fn make_window(mtm: MainThreadMarker, tx: Sender<Cmd>, autostart: bool, view: Op
     Ok(window)
 }
 
+/// The page, in a new WebKit view of `frame`'s size.
+fn make_webview(mtm: MainThreadMarker, frame: NSRect, tx: Sender<Cmd>, autostart: bool, view: Option<String>) -> Retained<WKWebView> {
+    // SAFETY: WebKit objects created and configured on the main thread.
+    unsafe {
+        let config = WKWebViewConfiguration::new(mtm);
+        let handler = MessageHandler::new(mtm, tx, autostart, view);
+        config
+            .userContentController()
+            .addScriptMessageHandler_name(ProtocolObject::from_ref(&*handler), &NSString::from_str("asagiri"));
+        let webview = WebView::new(mtm, frame, &config);
+        webview.setAllowsLinkPreview(false);
+        if cfg!(debug_assertions) {
+            // `setInspectable:` arrived in macOS 13.3; guard so debug builds on macOS 12 do not throw.
+            let has_inspectable: bool = msg_send![&webview, respondsToSelector: objc2::sel!(setInspectable:)];
+            if has_inspectable {
+                webview.setInspectable(true);
+            }
+        }
+        // Let the page paint its own background instead of white.
+        let no: Retained<AnyObject> = msg_send![objc2::class!(NSNumber), numberWithBool: false];
+        let _: () = msg_send![&webview, setValue: &*no, forKey: &*NSString::from_str("drawsBackground")];
+        // Only the page itself loads; a link, a dropped file or a script
+        // sending the window elsewhere is cancelled, as on Windows.
+        let navigation = NavigationPolicy::new(mtm);
+        webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation)));
+        NAVIGATION.with(|n| *n.borrow_mut() = Some(navigation));
+        RELOAD_GUARD.with(|g| g.borrow_mut().reset());
+        load_page(&webview);
+        Retained::into_super(webview)
+    }
+}
+
+/// Loads (or reloads) Asagiri's assembled local HTML page into `webview`.
+fn load_page(webview: &WKWebView) {
+    NEEDS_RELOAD.with(|n| n.set(false));
+    HOST_LOAD.with(|h| h.set(true));
+    let html = super::assemble::page(PAGE, prefs()["lang"].as_str());
+    // SAFETY: main thread, valid WKWebView loading our assembled local HTML.
+    unsafe { webview.loadHTMLString_baseURL(&NSString::from_str(&html), None) };
+}
+
+/// Recovers when macOS kills the background `WebContent` process (for instance
+/// after overnight idle/memory pressure), guarded against crash loops.
+fn recover_terminated_webview(webview: &WKWebView) {
+    // Ignore callbacks for a WKWebView already detached by `release_page`.
+    if !WEBVIEW.with(|w| w.borrow().as_ref().is_some_and(|cur| std::ptr::eq(&**cur, webview))) {
+        return;
+    }
+    let reload = RELOAD_GUARD.with(|g| {
+        QUEUED.with(|q| NEEDS_RELOAD.with(|n| super::prepare_terminated_reload(g, q, n)))
+    });
+    if reload {
+        diag::warn!("web content process terminated; reloading window");
+        load_page(webview);
+    } else {
+        diag::warn!("web content process terminated repeatedly; pausing reload");
+    }
+}
+
+/// The window closed with Settings → Closing the window → Close: it lets go
+/// of its page, which ends WebKit's processes for it. The menu bar item and
+/// the engine stay; [`show_window`] makes the page again.
+fn release_page() {
+    if prefs()["closeButton"] != "close" {
+        return;
+    }
+    let Some(webview) = WEBVIEW.with(|w| w.borrow_mut().take()) else { return };
+    QUEUED.with(|q| *q.borrow_mut() = None);
+    NEEDS_RELOAD.with(|n| n.set(false));
+    RELOAD_GUARD.with(|g| g.borrow_mut().reset());
+    NAVIGATION.with(|n| *n.borrow_mut() = None);
+    // SAFETY: main thread; the content controller holds the message
+    // handler, which goes with the name it was added under.
+    unsafe { webview.configuration().userContentController().removeScriptMessageHandlerForName(&NSString::from_str("asagiri")) };
+    WINDOW.with(|w| {
+        if let Some(window) = w.borrow().as_ref() {
+            window.setContentView(None);
+        }
+    });
+    drop(webview);
+    super::page_gone();
+}
+
 /// Keeps each left mouse-down AppKit delivers, before the window gets it,
-/// for `drag`. The monitor hands every event on unchanged.
+/// for `drag`, and clears it on mouse-up. The monitor hands every event on
+/// unchanged.
 fn watch_presses() {
     use std::ptr::NonNull;
     use objc2_app_kit::{NSEvent, NSEventMask};
@@ -169,21 +258,27 @@ fn watch_presses() {
     }
     let handler = block2::RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: AppKit calls a local monitor on the main thread with a valid event.
-        let press = unsafe {
-            if event.as_ref().r#type() == objc2_app_kit::NSEventType::LeftMouseDown {
-                Retained::retain(event.as_ptr())
-            } else {
-                None
-            }
-        };
-        PRESS.with(|p| *p.borrow_mut() = press);
+        record_press(unsafe { event.as_ref() });
         event.as_ptr()
     });
+    let mask = NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp;
     // SAFETY: an NSEvent class method on the main thread; the handler
     // returns the event it was given, so delivery is as before.
     let monitor: Option<Retained<AnyObject>> =
-        unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: (NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp), handler: &*handler] };
+        unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: mask, handler: &*handler] };
     PRESS_MONITOR.with(|m| *m.borrow_mut() = monitor);
+}
+
+fn record_press(event: &objc2_app_kit::NSEvent) {
+    use objc2_app_kit::NSEventType;
+    let press = if event.r#type() == NSEventType::LeftMouseDown {
+        // SAFETY: `event` is a live NSEvent reference; retaining it keeps it
+        // alive after the current run-loop turn's autorelease pool drains.
+        unsafe { Retained::retain(std::ptr::from_ref(event).cast_mut()) }
+    } else {
+        None
+    };
+    PRESS.with(|p| *p.borrow_mut() = press);
 }
 
 /// The page's strip across the top (index.html's `.strip`), in points.
@@ -344,7 +439,33 @@ fn show_window(mtm: MainThreadMarker) {
     NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Regular);
     WINDOW.with(|w| {
         if let Some(window) = w.borrow().as_ref() {
+            // The page was let go of when the window closed: a new one,
+            // which opens on its first section, as at launch.
+            let mut page_kept = true;
+            if WEBVIEW.with(|v| v.borrow().is_none())
+                && let Some(tx) = PAGE_TX.with(|t| t.borrow().clone())
+            {
+                let frame = NSRect::new(NSPoint::new(0.0, 0.0), window.frame().size);
+                let webview = make_webview(mtm, frame, tx, false, None);
+                QUEUED.with(|q| *q.borrow_mut() = Some(VecDeque::new()));
+                window.setContentView(Some(&webview));
+                WEBVIEW.with(|v| *v.borrow_mut() = Some(webview));
+                place_lights(window);
+                page_kept = false;
+            } else if NEEDS_RELOAD.with(Cell::get) {
+                page_kept = false;
+                if let Some(webview) = WEBVIEW.with(|v| v.borrow().clone())
+                    && RELOAD_GUARD.with(|g| g.borrow_mut().allow())
+                {
+                    diag::warn!("reloading web content view on window reopen");
+                    QUEUED.with(|q| {
+                        q.borrow_mut().get_or_insert_with(VecDeque::new);
+                    });
+                    load_page(&webview);
+                }
+            }
             window.makeKeyAndOrderFront(None);
+            super::window_shown(page_kept);
         }
     });
     #[allow(deprecated)]
@@ -459,6 +580,7 @@ pub(super) fn relang() {
 /// Runs JavaScript in the page. Callable from any thread.
 pub(super) fn eval(js: String) {
     DispatchQueue::main().exec_async(move || {
+        let Some(js) = QUEUED.with(|q| super::queue_or_pass(&mut q.borrow_mut(), js)) else { return };
         WEBVIEW.with(|w| {
             if let Some(webview) = w.borrow().as_ref() {
                 let js = NSString::from_str(&js);
@@ -489,28 +611,43 @@ pub(super) fn quit() {
 /// mouse-up, and a drag started then waits for a release that already
 /// happened, holding the window until the next click.
 pub(super) fn drag() {
-    use objc2_app_kit::{NSEvent, NSEventType};
+    use objc2_app_kit::NSEvent;
     let Some(mtm) = MainThreadMarker::new() else { return };
-    if NSEvent::pressedMouseButtons() & 1 == 0 {
-        return;
-    }
+    let buttons = NSEvent::pressedMouseButtons();
     WINDOW.with(|w| {
         let Some(window) = w.borrow().clone() else { return };
-        // This window's press; without one (none seen yet), the current event if it is a press.
-        let press = PRESS.with(|p| p.borrow().clone()).filter(|e| e.windowNumber() == window.windowNumber());
-        let down = press.or_else(|| NSApplication::sharedApplication(mtm).currentEvent().filter(|e| e.r#type() == NSEventType::LeftMouseDown && e.windowNumber() == window.windowNumber()));
-        if let Some(down) = down {
+        if let Some(down) = press_for_drag(window.windowNumber(), buttons, || NSApplication::sharedApplication(mtm).currentEvent()) {
             window.performWindowDragWithEvent(&down);
         }
     });
 }
 
+fn press_for_drag(
+    window_number: isize,
+    buttons: usize,
+    current: impl FnOnce() -> Option<Retained<objc2_app_kit::NSEvent>>,
+) -> Option<Retained<objc2_app_kit::NSEvent>> {
+    use objc2_app_kit::NSEventType;
+    if buttons & 1 == 0 {
+        PRESS.with(|p| *p.borrow_mut() = None);
+        return None;
+    }
+    let ours = |e: &objc2_app_kit::NSEvent| e.r#type() == NSEventType::LeftMouseDown && e.windowNumber() == window_number;
+    // This window's press; without one (none seen yet), the current event if it is a press.
+    PRESS.with(|p| p.borrow().clone()).filter(|e| ours(e)).or_else(|| current().filter(|e| ours(e)))
+}
+
 /// Closes the window, as the menu's Close Window did before ⌘W went to the page.
+/// The page asks from inside WebKit's message callback, and closing can let
+/// go of that same page (`release_page`), so the close waits for the main
+/// queue's next turn.
 pub(super) fn close_window() {
-    WINDOW.with(|w| {
-        if let Some(window) = w.borrow().as_ref() {
-            window.performClose(None);
-        }
+    DispatchQueue::main().exec_async(|| {
+        WINDOW.with(|w| {
+            if let Some(window) = w.borrow().as_ref() {
+                window.performClose(None);
+            }
+        });
     });
 }
 
@@ -636,7 +773,39 @@ pub(super) fn font_families(mono: bool) -> Vec<String> {
 struct HandlerIvars {
     tx: Sender<Cmd>,
     autostart: bool,
-    view: Option<String>,
+    view: RefCell<Option<String>>,
+}
+
+define_class!(
+    // SAFETY: WKWebView is a main-thread AppKit view safe to subclass without Drop.
+    #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AsagiriWebView"]
+    struct WebView;
+
+    unsafe impl NSObjectProtocol for WebView {}
+
+    impl WebView {
+        /// Asagiri renders its own app editing menu (`#app-ctx` in `index.html`).
+        /// Clearing any AppKit `NSMenu` items WebKit builds guarantees Safari /
+        /// browser items (`Search with Google`, `Look Up`, `Translate`,
+        /// `Copy Link with Highlight`, `Share…`, `Speech`, `Services`) never
+        /// appear on macOS right-click or Ctrl-click.
+        #[unsafe(method(willOpenMenu:withEvent:))]
+        fn will_open_menu(&self, menu: &NSMenu, event: &NSEvent) {
+            menu.removeAllItems();
+            // SAFETY: forwarding `willOpenMenu:withEvent:` to `WKWebView` with valid args.
+            let _: () = unsafe { msg_send![super(self), willOpenMenu: menu, withEvent: event] };
+        }
+    }
+);
+
+impl WebView {
+    fn new(mtm: MainThreadMarker, frame: NSRect, config: &WKWebViewConfiguration) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: `WKWebView`'s designated initializer on a freshly allocated subclass instance.
+        unsafe { msg_send![super(this), initWithFrame: frame, configuration: config] }
+    }
 }
 
 define_class!(
@@ -656,14 +825,24 @@ define_class!(
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
             let ivars = self.ivars();
-            super::handle(&text.to_string(), &ivars.tx, ivars.autostart, ivars.view.as_deref());
+            let text = text.to_string();
+            // A page made again has loaded: what was sent meanwhile goes in now.
+            let initial_view = if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|m| m["cmd"] == "ready") {
+                for js in QUEUED.with(|q| q.borrow_mut().take()).unwrap_or_default() {
+                    eval(js);
+                }
+                ivars.view.borrow_mut().take()
+            } else {
+                None
+            };
+            super::handle(&text, &ivars.tx, ivars.autostart, initial_view.as_deref());
         }
     }
 );
 
 impl MessageHandler {
     fn new(mtm: MainThreadMarker, tx: Sender<Cmd>, autostart: bool, view: Option<String>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(HandlerIvars { tx, autostart, view });
+        let this = Self::alloc(mtm).set_ivars(HandlerIvars { tx, autostart, view: RefCell::new(view) });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
@@ -674,6 +853,8 @@ struct AppIvars {
     engine: RefCell<Option<JoinHandle<()>>>,
     /// The containers the menu bar menu lists, by item tag.
     shown: RefCell<Vec<(String, Option<String>)>>,
+    /// The Compose actions the menu lists, by item tag: project, action.
+    compose: RefCell<Vec<(String, String)>>,
 }
 
 define_class!(
@@ -711,7 +892,7 @@ define_class!(
             }
             // Later: a downloaded update goes in as the window quits, and
             // the engine moves to it now, not at the next login.
-            if crate::update::staged().is_some() {
+            if !super::update_in_flight() && crate::update::staged().is_some() {
                 match crate::update::install_staged() {
                     Ok(_) if stop_on_quit => {}
                     Ok(version) => {
@@ -748,6 +929,13 @@ define_class!(
                     place_lights(w);
                 }
             });
+        }
+
+        /// The window is closing (its button, ⌘W or Close Window).
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _note: &NSNotification) {
+            super::window_closed();
+            release_page();
         }
 
         #[unsafe(method(openWindow:))]
@@ -819,6 +1007,15 @@ define_class!(
                 }
             }
         }
+
+        /// Start all, Stop all or Restart all of a Compose project.
+        #[unsafe(method(composeAction:))]
+        fn compose_action(&self, sender: Option<&AnyObject>) {
+            // SAFETY: the sender is the NSMenuItem the action came from.
+            let tag: isize = sender.map_or(-1, |s| unsafe { msg_send![s, tag] });
+            let Some((name, action)) = usize::try_from(tag).ok().and_then(|i| self.ivars().compose.borrow().get(i).cloned()) else { return };
+            let _ = self.ivars().tx.send(Cmd::Compose { action, name });
+        }
     }
 );
 
@@ -827,19 +1024,30 @@ impl AppDelegate {
         let mtm = self.mtm();
         menu.removeAllItems();
         let state = menu_state();
-        let add = |title: &str, action: Option<objc2::runtime::Sel>, key: &str, tag: isize| {
+        // An item for this delegate; a shortcut key is only for the menu's
+        // own items, never a project's.
+        let make = |title: &str,
+                    action: Option<objc2::runtime::Sel>,
+                    key: &str,
+                    tag: isize|
+         -> Retained<NSMenuItem> {
             // SAFETY: standard menu item construction on the main thread; the
             // target is this delegate, which lives for the app's life.
             unsafe {
                 let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), action, &NSString::from_str(key));
                 if action.is_some() {
                     item.setTarget(Some(self));
-                } else {
-                    item.setEnabled(false);
                 }
                 item.setTag(tag);
-                menu.addItem(&item);
+                item
             }
+        };
+        let add = |title: &str, action: Option<objc2::runtime::Sel>, key: &str, tag: isize| {
+            let item = make(title, action, key, tag);
+            if action.is_none() {
+                item.setEnabled(false);
+            }
+            menu.addItem(&item);
         };
         let l = super::lang::resolve(prefs()["lang"].as_str());
         let tr = |en: &str| super::lang::tr(l, en);
@@ -847,15 +1055,83 @@ impl AppDelegate {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let mut shown = self.ivars().shown.borrow_mut();
         shown.clear();
-        if state.running.is_empty() {
+        let mut compose = self.ivars().compose.borrow_mut();
+        compose.clear();
+        if state.running.is_empty() && state.projects.is_empty() {
             add(&tr("No containers running"), None, "", 0);
         }
-        for (i, (id, name, url)) in state.running.iter().take(12).enumerate() {
+        // A Compose project is one workspace: Start all, Stop all and
+        // Restart all act on the whole of it, and its services are listed
+        // inside, as OrbStack's are.
+        for project in state.projects.iter().take(12) {
+            let sub = NSMenu::new(mtm);
+            let title = if project.running == 0 {
+                format!("{} · {}", project.name, tr("Stopped"))
+            } else {
+                project.name.clone()
+            };
+            let mut action = |label: &str, enabled: bool, what: &str| {
+                let tag = compose.len() as isize;
+                compose.push((project.name.clone(), what.to_owned()));
+                let item = make(label, enabled.then_some(sel!(composeAction:)), "", tag);
+                if !enabled {
+                    item.setEnabled(false);
+                }
+                sub.addItem(&item);
+            };
+            action(
+                &tr("Start all"),
+                project.running < project.services.len(),
+                "start",
+            );
+            action(&tr("Stop all"), project.running > 0, "stop");
+            action(&tr("Restart all"), project.running > 0, "restart");
+            if !project.services.is_empty() {
+                sub.addItem(&NSMenuItem::separatorItem(mtm));
+            }
+            for svc in project.services.iter().take(12) {
+                let title = match &svc.url {
+                    Some(u) => format!("{}  ·  {}", svc.name, u.trim_start_matches("http://")),
+                    None if svc.running => svc.name.clone(),
+                    None => format!("{} · {}", svc.name, tr("Stopped")),
+                };
+                if svc.running {
+                    let tag = shown.len() as isize;
+                    shown.push((svc.id.clone(), svc.url.clone()));
+                    sub.addItem(&make(&title, Some(sel!(openContainer:)), "", tag));
+                } else {
+                    let item = make(&title, None, "", 0);
+                    item.setEnabled(false);
+                    sub.addItem(&item);
+                }
+            }
+            if project.services.len() > 12 {
+                sub.addItem(&make(
+                    &tr("and {n} more…").replace("{n}", &(project.services.len() - 12).to_string()),
+                    Some(sel!(openWindow:)),
+                    "",
+                    0,
+                ));
+            }
+            let parent = make(&title, None, "", 0);
+            parent.setSubmenu(Some(&sub));
+            menu.addItem(&parent);
+        }
+        if state.projects.len() > 12 {
+            add(
+                &tr("and {n} more…").replace("{n}", &(state.projects.len() - 12).to_string()),
+                Some(sel!(openWindow:)),
+                "",
+                0,
+            );
+        }
+        for (id, name, url) in state.running.iter().take(12) {
             let title = match url {
                 Some(u) => format!("{name}  ·  {}", u.trim_start_matches("http://")),
                 None => name.clone(),
             };
-            add(&title, Some(sel!(openContainer:)), "", i as isize);
+            let tag = shown.len() as isize;
+            add(&title, Some(sel!(openContainer:)), "", tag);
             shown.push((id.clone(), url.clone()));
         }
         if state.running.len() > 12 {
@@ -874,8 +1150,123 @@ impl AppDelegate {
 
 impl AppDelegate {
     fn new(mtm: MainThreadMarker, tx: Sender<Cmd>, engine: JoinHandle<()>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(AppIvars { tx, engine: RefCell::new(Some(engine)), shown: RefCell::new(Vec::new()) });
+        let this = Self::alloc(mtm).set_ivars(AppIvars {
+            tx,
+            engine: RefCell::new(Some(engine)),
+            shown: RefCell::new(Vec::new()),
+            compose: RefCell::new(Vec::new()),
+        });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and this type has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AsagiriNavigationPolicy"]
+    struct NavigationPolicy;
+
+    unsafe impl NSObjectProtocol for NavigationPolicy {}
+
+    unsafe impl WKNavigationDelegate for NavigationPolicy {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide(&self, _webview: &WKWebView, action: &WKNavigationAction, decision: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            // SAFETY: reading the action WebKit just handed us, on the main thread.
+            let (main_frame, url) = unsafe {
+                let main_frame = action.targetFrame().is_some_and(|f| f.isMainFrame());
+                let url = action.request().URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+                (main_frame, url)
+            };
+            let allow = super::may_navigate(HOST_LOAD.with(|h| h.replace(false)), main_frame, &url);
+            decision.call((if allow { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn web_content_process_did_terminate(&self, webview: &WKWebView) {
+            recover_terminated_webview(webview);
+        }
+    }
+);
+
+impl NavigationPolicy {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's init on a freshly allocated object.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2::msg_send;
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+
+    use super::{PRESS, press_for_drag, record_press};
+
+    fn mouse_event(kind: NSEventType, window_number: isize, event_number: isize) -> Retained<NSEvent> {
+        // SAFETY: AppKit event constructor with valid value arguments and a nil graphics context.
+        let event: Option<Retained<NSEvent>> = unsafe {
+            msg_send![
+                objc2::class!(NSEvent),
+                mouseEventWithType: kind,
+                location: NSPoint::new(24.0, 12.0),
+                modifierFlags: NSEventModifierFlags::empty(),
+                timestamp: 1.0f64,
+                windowNumber: window_number,
+                context: Option::<&objc2::runtime::AnyObject>::None,
+                eventNumber: event_number,
+                clickCount: 1isize,
+                pressure: 1.0f32,
+            ]
+        };
+        event.expect("mouse event")
+    }
+
+    #[test]
+    fn drag_uses_the_kept_press_across_autorelease_pools_until_release() {
+        PRESS.with(|p| *p.borrow_mut() = None);
+
+        // A mouse-down captured in an earlier run-loop turn survives the pool
+        // drain and is chosen even after the current event has moved on.
+        autoreleasepool(|_| {
+            let down = mouse_event(NSEventType::LeftMouseDown, 7, 101);
+            record_press(&down);
+        });
+        let dragged = mouse_event(NSEventType::LeftMouseDragged, 7, 102);
+        let picked = press_for_drag(7, 1, || Some(dragged)).expect("kept press");
+        assert_eq!((picked.r#type(), picked.windowNumber(), picked.eventNumber()), (NSEventType::LeftMouseDown, 7, 101));
+
+        // Another window never takes this window's press, nor lends its own.
+        assert!(press_for_drag(8, 1, || None).is_none());
+        let other = mouse_event(NSEventType::LeftMouseDown, 8, 103);
+        record_press(&other);
+        assert!(press_for_drag(7, 1, || Some(other)).is_none());
+
+        // Once the button is up, a late drag message starts nothing and clears the press.
+        let down = mouse_event(NSEventType::LeftMouseDown, 7, 104);
+        record_press(&down);
+        assert!(press_for_drag(7, 0, || None).is_none());
+        assert!(PRESS.with(|p| p.borrow().is_none()));
+
+        // A mouse-up also clears the kept press, and without one a live mouse-down fallback works.
+        record_press(&down);
+        let up = mouse_event(NSEventType::LeftMouseUp, 7, 105);
+        record_press(&up);
+        assert!(PRESS.with(|p| p.borrow().is_none()));
+        assert!(press_for_drag(7, 1, || None).is_none());
+        let fallback = press_for_drag(7, 1, || Some(down)).expect("current mouse-down fallback");
+        assert_eq!(fallback.eventNumber(), 104);
+    }
+
+    #[test]
+    fn navigation_policy_registers_web_content_termination_delegate_method() {
+        use objc2::{ClassType, sel};
+        let cls = super::NavigationPolicy::class();
+        assert!(cls.responds_to(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)));
+        assert!(cls.responds_to(sel!(webViewWebContentProcessDidTerminate:)));
     }
 }

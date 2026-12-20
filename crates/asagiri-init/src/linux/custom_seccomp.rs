@@ -955,6 +955,32 @@ mod tests {
         assert!(enforced(&filter, || errno_of(unsafe { libc::syscall(libc::SYS_getppid) }) == 0));
     }
 
+    /// A runtime-spec `linux.seccomp`, as a containerd client puts it in an
+    /// OCI spec, is a subset of this format with the same meanings: the
+    /// daemon passes it on as is (crates/asagiri/src/daemon/spec.rs).
+    #[test]
+    fn a_runtime_spec_profile_is_built_as_docker_reads_it() {
+        let filter = compiled(json!({
+            "defaultAction": "SCMP_ACT_ERRNO", "defaultErrnoRet": 38,
+            "architectures": [NATIVE.0],
+            "flags": ["SECCOMP_FILTER_FLAG_SPEC_ALLOW"],
+            "syscalls": [
+                {"names": ["getppid", "getpid"], "action": "SCMP_ACT_ALLOW"},
+                {"names": ["personality"], "action": "SCMP_ACT_ALLOW", "args": [{"index": 0, "op": "SCMP_CMP_EQ", "value": 8, "valueTwo": 0}]},
+                {"names": ["umask"], "action": "SCMP_ACT_ERRNO", "errnoRet": 13},
+            ],
+        })).unwrap().unwrap();
+        assert_eq!(filter.flags, libc::SECCOMP_FILTER_FLAG_SPEC_ALLOW);
+        let nr = |n: libc::c_long| n as u32;
+        let at = |n: libc::c_long, arg0: u64| verdict(&filter.insns, NATIVE.2, nr(n), [arg0, 0, 0, 0, 0, 0]);
+        assert_eq!(at(libc::SYS_getppid, 0), RET_ALLOW);
+        assert_eq!(at(libc::SYS_getpid, 0), RET_ALLOW);
+        assert_eq!(at(libc::SYS_personality, 8), RET_ALLOW);
+        assert_eq!(at(libc::SYS_personality, 9), RET_ERRNO | 38, "the default, with its errno");
+        assert_eq!(at(libc::SYS_umask, 0), RET_ERRNO | 13);
+        assert_eq!(at(libc::SYS_getuid, 0), RET_ERRNO | 38);
+    }
+
     #[test]
     fn argument_conditions_are_enforced() {
         // personality(0xffffffff) only reads; two conditions on one argument

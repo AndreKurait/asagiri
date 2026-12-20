@@ -84,7 +84,7 @@ GitHub snapshot for `AndreKurait/asagiri` on 2026-11-20. See the [implementation
 - [#144](https://github.com/AndreKurait/asagiri/issues/144) Verify Kiri #303: Trust the system certificate store for registries (corporate root CA, UnknownIssuer)
 - [#145](https://github.com/AndreKurait/asagiri/issues/145) Verify Kiri #310: Files changed on the Mac send no inotify events into containers (hot reload doesn't fire)
 - [#146](https://github.com/AndreKurait/asagiri/issues/146) Verify Kiri #311: Linux: immediate docker exec fails with unknown user after starting a container with a fresh named volume
-- [#147](https://github.com/AndreKurait/asagiri/issues/147) Verify Kiri #315: Support macOS 13 (Ventura): 0.2.1 x86_64 app requires macOS 14 even though the binary targets 10.12
+- [#147](https://github.com/AndreKurait/asagiri/issues/147) Verify Kiri #315: Support macOS 13 (Ventura): 0.2.1 x86_64 app requires macOS 14 even though the binary targets 10.12 (bundle minimum macOS 12.3 since "Merge Kiri upstream through 2026-12-18"; not run on macOS 12.3 to 13)
 - [#148](https://github.com/AndreKurait/asagiri/issues/148) Verify Kiri #316: guest stopped before connecting: Some("the agent exited: exit status: 1")
 - [#149](https://github.com/AndreKurait/asagiri/issues/149) Verify Kiri #319: Mac: containers can't reach hosts behind a split-tunnel VPN
 - [#150](https://github.com/AndreKurait/asagiri/issues/150) Verify Kiri #323: Install through homebrew

@@ -4,7 +4,7 @@ What Asagiri supports today, through the `asagiri` Docker context.
 
 ## Platforms
 
-Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, through WSL 2), and Linux (.deb and .rpm, tested on Ubuntu and Fedora). 
+Apple silicon and Intel Macs (macOS 12.3+), Windows 10 and 11 (x86-64 and Arm, through WSL 2), and Linux (.deb and .rpm, tested on Ubuntu and Fedora).
 ## What works
 
 On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` scans a local image using the desktop scanner and its vulnerability database. Use `--json` for a machine-readable report or `--history` to read saved scans for that image without refreshing the database. A completed scan exits successfully even when it finds vulnerabilities. Missing images, invalid arguments, and scanner failures return an error. Progress and errors go to standard error.
@@ -18,7 +18,10 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   `--health-start-interval`, and `ps --filter health=`)
 - **Limits and security**: `--memory`, `--cpus`, `--cpu-shares`,
   `--pids-limit`, `--shm-size`; Docker's default capabilities and a default
-  seccomp filter; `--cap-add`/`--cap-drop`, `--privileged`, `--read-only`,
+  seccomp filter; on Linux hosts with AppArmor enabled and
+  `apparmor_parser` installed, `asagiri-default` AppArmor confinement
+  (`--security-opt apparmor=unconfined|<profile>`);
+  `--cap-add`/`--cap-drop`, `--privileged`, `--read-only`,
   `--security-opt seccomp=unconfined` or `seccomp=<profile.json>`, and
   `no-new-privileges`. An explicit `seccomp=unconfined` request skips the
   default container profile. Privileged containers and containers with a
@@ -28,11 +31,36 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   from the agent's launch environment, such as an enclosing seccomp filter.
   The host kernel's `kernel.io_uring_disabled` setting is a separate
   restriction. Container security options leave these restrictions in place.
+  As on Docker, a container that is not privileged gets Docker's masked paths
+  (`/proc/kcore`, `/proc/keys`, `/proc/timer_list`, `/sys/firmware` and the
+  others Docker lists) and read-only paths (`/proc/bus`, `/proc/fs`,
+  `/proc/irq`, `/proc/sys`, `/proc/sysrq-trigger`); `docker inspect` shows
+  them as `MaskedPaths` and `ReadonlyPaths`. The API's `MaskedPaths` and
+  `ReadonlyPaths` replace these lists, and
+  `--security-opt systempaths=unconfined` removes both, as `--privileged`
+  does (the Kiri-378 report: bubblewrap in a container needs it). Use it only for
+  containers you trust: it leaves `/proc/sys` writable, so root in the
+  container can change kernel settings for the whole VM, and on Linux for
+  the host itself.
 - **Networking**: a default bridge, user networks with DNS by name and
-  alias, `network connect`/`disconnect`, `--network host|none`, `-p`/`-P`
+  alias, `--internal` networks (isolated by nftables and embedded DNS, with
+  `-o com.docker.network.bridge.gateway_mode_ipv4=isolated` or
+  `inhibit_ipv4=true` leaving the host off the network),
+  `-o com.docker.network.bridge.enable_icc=false`,
+  `-o com.docker.network.bridge.host_binding_ipv4=<ip>`,
+  `network connect`/`disconnect` (as with Docker, a container can
+  leave any of its networks, its first one too: another of its networks
+  then gives its default route, and with none left it has no network, as
+  with `--network none`; a running container leaves a first network of the
+  bridge driver in place, and is stopped first to leave one of another
+  driver), `--network host|none`, `-p`/`-P`
   (TCP and UDP) on Linux and Mac interfaces (`-p 127.0.0.1:8080:80`
   keeps a port local; Windows bindings are inside WSL, as described below), `--add-host`, `host.docker.internal`
-  ([Mac loopback services](mac-host-loopback.md)),
+  (on a Mac it reaches the Mac's own 127.0.0.1 and ::1 over TCP, and over UDP
+  too with `ASAGIRI_HOST_UDP=on` in the daemon's environment, see
+  [Mac loopback services](mac-host-loopback.md); for untrusted workloads such
+  as CI jobs, `ASAGIRI_HOST_LOOPBACK=off` in the daemon's environment turns
+  that off, and only Asagiri's build mirror stays reachable there),
   `--network container:<name>` (Compose `network_mode: service:x`; as with
   Docker, if that container restarts, the ones sharing its network keep the
   old, now empty namespace until they are restarted too), IPAM (`--subnet`,
@@ -47,10 +75,17 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   `dev.asagiri.domain=api.myapp` label picks a container's own names; HTTPS too
   (`https://<name>.asagiri.local`), with Asagiri's own certificate authority in
   `~/.asagiri/tls`, whose name constraints allow only `*.asagiri.local` and
-  `*.asagiri.localhost` (Settings → Domains → HTTPS asks macOS to trust it)
+  `*.asagiri.localhost` (Settings → Domains → HTTPS asks macOS to trust it).
+  The routers' ports from the terminal: `asagiri domains` shows them,
+  `asagiri domains set --http 8080 --https 8443` moves them with no restart,
+  `asagiri domains reset` puts back 80 and 443
 - **Storage**: named and anonymous volumes, bind mounts of Mac paths
   (virtiofs), `--tmpfs`, `--mount`, `volume` commands; local volumes that bind
-  a folder (`driver_opts: {type: none, o: bind, device: /path}`). Mac bind sources in
+  a folder (`driver_opts: {type: none, o: bind, device: /path}`);
+  local-driver volumes with `driver_opts` `type=nfs` mount a remote NFS
+  export — NFSv4 (minorversion 4.0 and 4.1) and NFSv3, honouring `addr=`,
+  `nfsvers=`, `hard`/`soft`, `timeo`, `retrans`, `ro`/`rw` and `noatime`;
+  LUKS / `dm-crypt` in the guest kernel (`CONFIG_DM_CRYPT`). Mac bind sources in
   `/Users`, `/Volumes`, `/private`, `/tmp`, `/var/folders`, `/opt` and
   `/usr/local` use the Mac's files. Other paths stay in the Linux VM.
   On Apple Silicon macOS 26.7.3, `chown` on a writable Mac bind mount can
@@ -73,16 +108,80 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
 - **Registry configuration** — `asagiri config` saves validated private-registry
   exceptions, mirrors and per-pull/push transfer limits. See
   [Registry configuration](registry-configuration.md).
+- **Proxy**: Settings → Network and `asagiri proxy` (`status`, `set`, `system`,
+  `off`, `import PATH`, `example`) manage the daemon's `proxy.json`
+  (`~/.asagiri/proxy.json` on macOS or a user-run daemon;
+  `/var/lib/asagiri-daemon/.asagiri/proxy.json` under Linux `asagiri.service` and
+  Windows WSL). Changes apply at once without restarting `asagiri.service`, and
+  startup logs report the `proxy.json` path, active proxy settings (with
+  credentials stripped), and any validation problems.
 - **Builds**: `docker build` / `buildx build` through the
   [built-in Docker driver](buildkit.md), with direct image loading, secrets,
   caching, file exports and cancellation. The existing docker-container
   builder shares the managed BuildKit and cache. BuildKit stops when idle;
   image loading supports one platform per build. On Apple silicon, amd64
   build steps run through Rosetta too
+  - **Forge, an optional build engine** (`asagiri build`): builds the image
+    inside Asagiri's engine, reading the folder in place, with no BuildKit.
+    Forge is a separate build-engine program, `asagiri-forge`, that Asagiri
+    does not bundle and has no download address for: it is **off by default**
+    and does nothing until you turn it on and provide the program yourself (a
+    local copy, found by `ASAGIRI_FORGE_BIN` or the places the engine looks,
+    or a release feed you set in `ASAGIRI_FORGE_UPDATE_URL` together with
+    `ASAGIRI_FORGE_AUTO_INSTALL=1`). A
+    build it can't do yet goes to BuildKit,
+    with a line saying why, and with no Forge program installed every build
+    goes to BuildKit. With it off, `asagiri build` uses BuildKit, as before.
+    Turn it on with `asagiri builder use forge` (or Settings → Builds →
+    "Build with Forge"), which stays on. While it is on,
+    `ASAGIRI_NATIVE_BUILD=1` in a terminal or `asagiri build --builder forge`
+    asks for it (`asagiri` is taken as another name for `forge` in both
+    places); while it is off, the engine refuses such a build with an error
+    and starts no Forge program. The first one given wins: `--builder`, then
+    `ASAGIRI_NATIVE_BUILD`, then the setting, so `--builder buildkit` or
+    `ASAGIRI_NATIVE_BUILD=0` picks BuildKit even when it is on. `asagiri builder` shows which one builds. Plain `docker build`
+    is unchanged: `asagiri build-with docker|asagiri` only chooses which engine's
+    BuildKit `docker build` runs on (another engine's, or Asagiri's), and
+    never turns on Forge. Its limits, each an error that names
+    it: a Dockerfile is read and planned first in a separate process with
+    no network, no file access and at most 1 GiB of memory and 5 minutes;
+    up to 10,000 stages, 100,000 instructions, 512 image lookups, 16 rounds
+    of ONBUILD triggers and 256 MiB of expanded text per build; at most 8
+    stages build at once, and as many builds at once as the engine has
+    CPUs (2 to 8; `ASAGIRI_NATIVE_BUILDS` changes it), the rest waiting in
+    line
 - **Compose**: `up` (including `--build` and `--wait`), `down`, `ps`, `logs`,
   `exec`, `build:`, healthchecks, `depends_on` conditions
   (`service_healthy`, `service_completed_successfully`), `platform:`,
-  multiple networks, events
+  multiple networks, events; a project's **Variables** tab (turned on
+  there, off by default) defines `KEY=VALUE` pairs that Asagiri hands to every
+  `docker compose` run of that project, so `${NAME}` in the file resolves to
+  them. They take precedence over the folder's `.env` and `--env-file`, are
+  kept with the opened-file list in Asagiri's state folder in plain text, and
+  are cleared when the project is removed or forgotten
+- **Swarm (one node)**: `docker swarm init`, `docker service` (`create`,
+  `ls`, `ps`, `inspect`, `scale`, `update`, `rollback`, `logs`, `rm`),
+  `docker stack deploy`/`rm`, `docker secret`, `docker config`, `docker
+  node ls`/`inspect`/`update`, and `--driver overlay` networks. Asagiri is the
+  swarm's only node and its leader. A service's tasks are containers named
+  and labelled as Docker names them, kept as the spec says: replicas or
+  global, restart policy, placement constraints, rolling updates
+  (parallelism, delay, stop-first or start-first, monitor, failure action)
+  and rollbacks. A service's name resolves on its networks to its tasks
+  (`tasks.<name>` too). `--publish` works in host mode
+  (`--publish published=PORT,target=PORT,mode=host`), and in the ingress
+  mode (the default) on a service with one replica, whose one task
+  publishes the port; either is bound on 127.0.0.1 only, since Swarm's port
+  settings have no address. Asagiri opens no listener of its own for a
+  swarm and runs no routing mesh, so an ingress port on a service with more
+  than one replica is refused with an error at create, update and scale.
+  Secrets are mounted at
+  `/run/secrets/<name>`, configs where their target says. Self-hosted
+  platforms that run on Swarm, such as Dokploy, install and deploy on it.
+  Not here: joining another node, autolock, job services, and a virtual IP
+  per service (a name resolves to the tasks' own addresses, as with
+  `--endpoint-mode dnsrr`). Secrets are kept in `swarm.json` in Asagiri's data
+  folder, readable only by you, not encrypted as in Docker's Raft log
 - **USB devices (beta)**: the USB tab hands a device (a serial adapter, a
   Zigbee stick, a development board) to your containers on Mac, Windows and
   Linux, and shows where it is inside Linux with the `--device` line to
@@ -104,10 +203,14 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   container has its own page with details, live logs (find, level filter),
   a command line (and "Open in Terminal" for a full shell) and its files
   (preview, Save to Downloads, Show in Finder); Settings for fonts, text
-  size, the VM's CPUs and memory (`~/.asagiri/vm.json`, used from the VM's
-  next start; `ASAGIRI_CPUS` and `ASAGIRI_MEMORY_MIB` override it) and local names
-- **Guest swap on macOS**. To allocate 512 MiB on the VM’s data disk, add
-  `"swap_mib": 512` to the existing JSON object in `~/.asagiri/vm.json`.
+  size, starting at sign-in, stopping the engine when Asagiri quits, the VM's
+  CPUs, memory, swap and disk image size (`~/.asagiri/vm.json`, used from the VM's
+  next start; `ASAGIRI_CPUS`, `ASAGIRI_MEMORY_MIB`, `ASAGIRI_SWAP_MIB` and `ASAGIRI_DISK_GB`
+  override it; the disk grows online on boot and never shrinks) and local names
+- **Guest swap on macOS**. The VM keeps 1 GiB of swap on its data disk
+  unless told otherwise. To use 512 MiB instead, add `"swap_mib": 512` to the
+  existing JSON object in `~/.asagiri/vm.json` (or set it in Settings →
+  Resources); `ASAGIRI_SWAP_MIB` in the daemon's environment overrides it.
   The setting takes effect on the next VM boot. Set it to `0` to disable swap.
 - **AI clients**: an [MCP server over local stdio](integrations.md), disabled
   until enabled in Settings or the CLI. Read permissions cover bounded
@@ -118,22 +221,46 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   networks, inspect bounded metadata, and read recent logs. Start, stop and
   restart require a separate permission. Access is independent of MCP;
   see [setup and permissions](integrations.md#local-browser).
-- **Menu bar**: Asagiri stays in the menu bar when its window closes, with the
-  VM's state, running containers (click one to open it) and Start/Stop
+- **Menu bar**: Asagiri stays in the menu bar (or the tray on Windows and Linux)
+  when its window closes, with the VM's state, running containers (click one
+  to open it) and Start/Stop (`asagiri engine start | stop | restart | status [--json]`
+  controls and inspects the engine from the terminal without waking a sleeping VM);
+  Settings → Appearance → Closing the window can
+  either keep the window hidden or free its page's memory until opened again
 - **Kubernetes**: `asagiri k8s start` — a single-node k3s cluster in one
   container, ready in ~20 s, as the `asagiri` kubectl context
 - **Linux machines**: `asagiri machine create dev --distro ubuntu` and
-  `asagiri machine shell dev` — your user, sudo, and `/Users` at the same path
+  `asagiri machine shell dev` — your user, sudo, and `/Users` at the same path;
+  with `--image`, an image user that already has your uid and a home of its
+  own outside `/Users` keeps its name and home (a machine brought over from
+  OrbStack); `--home local` puts your home on the machine's own disk instead
+  (`/home/<user>` on a Mac, `/var/home/<user>` on Linux; case-sensitive, so
+  a kernel tree checks out whole), with the homes folder still mounted; on Windows the
+  machine's user is root in `/root` already; `docker container prune` and
+  `docker system prune` leave a stopped machine alone (`asagiri machine delete`
+  removes it, home and all)
 - **The app**: `cargo xtask app` builds `Asagiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `asagiri setup` (docker context,
-  LaunchAgent, build builder) and the window; `asagiri update` installs new
-  releases after checking their SHA-256 and signature
+  LaunchAgent, build builder, and linking Compose and buildx into
+  `~/.docker/cli-plugins` only when no plugin of that name is already
+  installed, leaving other engines' plugins untouched and removing any earlier
+  Asagiri entry from `cliPluginsExtraDirs`; `asagiri setup --uninstall` removes
+  Asagiri's plugin links) and the window; `asagiri update` installs new
+  releases after checking their SHA-256 and signature. When an update feed is
+  configured (`ASAGIRI_UPDATE_URL`; there is none by default, and then nothing
+  is checked or downloaded), after 14 days without the window on screen (macOS
+  and Windows) the automatic check downloads a newer release by itself behind
+  a whole-window "update first" screen and asks before it restarts
+  (Settings › About or `asagiri update --when-away off`)
 - **Linux hosts**: the same `asagiri` with no VM — the agent runs on the host's
   kernel (`cargo xtask linux`, `contrib/linux/asagiri.service`); arm64 and
   x86-64; `tests/linux-host.sh` checks it. Packaged as `.deb` and `.rpm`
   (`packaging/linux`): `asagiri` with the docker CLI, Compose and buildx, or
   `asagiri-lite` for the engine alone. Membership of the `asagiri` group is
-  root-equivalent, exactly like the `docker` group
+  root-equivalent, exactly like the `docker` group. A `--subnet` network whose
+  gateway is on one of the host's own networks is refused (a subnet Asagiri
+  picks moves to a free one instead); `ASAGIRI_NETWORK_COLLISION_AVOIDANCE=0`
+  in the daemon's environment keeps such a `--subnet` network as given
 - **Windows**: the x86-64 Linux build in a WSL2 distro, and `asagiri-win.exe`,
   which serves the API on `npipe:////./pipe/asagiri` (the `asagiri` docker
   context) and carries it into WSL over one `wsl.exe … asagiri bridge`, so it
@@ -142,7 +269,12 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   around `target/asagiri-windows-x86_64`; `asagiri.ps1` in that folder installs
   the same without an MSI). Not TCP:
   WSL's localhost relay drops half-closes, and `docker run` loses its
-  output. Windows stays on WSL 2: a separate libkrun / Windows Hypervisor
+  output. Settings → Resources → WSL integration exposes per-distro engine
+  sockets under `/mnt/wsl/asagiri/sockets/<distro>/docker.sock` (linked from
+  `/var/run/docker.sock` and an `asagiri` Docker context when no `dockerd` is
+  running in that distro) and translates bind mounts from each enabled WSL 2
+  distro's Linux filesystem through `/mnt/wsl/asagiri/roots/<distro>` (off by
+  default; Windows paths like `\\wsl.localhost\<distro>\…` work too). Windows stays on WSL 2: a separate libkrun / Windows Hypervisor
   Platform VM backend is not planned, as upstream Kiri also decided
   ([Kiri #336](https://github.com/libracoder/kiri/issues/336),
   [#155](https://github.com/AndreKurait/asagiri/issues/155))
@@ -208,6 +340,18 @@ CLI, Compose, and Buildx. `cargo xtask app-lite` can build a local smaller app
 that downloads pinned CLI versions on first launch, but this is not a separate
 published Mac release asset.
 
+## Company certificates
+
+Pulls, pushes and `docker login`, the update check, and CLI and grype downloads are verified by the operating system's certificate verifier, with the system's own trust and distrust settings. A registry signed by a company root certificate works when the system trusts that certificate.
+
+- **macOS**: the trust settings of the keychains. Mark the root certificate as trusted, for example: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem`. A root certificate marked "Never Trust" is not trusted.
+- **Linux**: the system CA bundle, for example in `/etc/ssl/certs`.
+- **Windows**: the update check uses the Windows certificate store. Pulls run in the engine in WSL 2, whose Linux distro has its own CA bundle: add the company root certificate there.
+
+`asagiri share` uses the same verifier. To trust a private certificate authority for your share server only, set `ASAGIRI_SHARE_CA` to a PEM file of extra root certificates. Asagiri adds them to the trusted roots for that server only; a file that does not parse is an error, not a silent skip.
+
+The builder's `ADD <url>` downloads, What's new pictures and the native builder's update check trust the system's root certificates merged with the Mozilla set that Asagiri bundles. In the engine in WSL 2 these also include the Windows roots that the Asagiri window copies into the engine when it starts and every minute (and the certificates in the Disallowed store stay distrusted). `SSL_CERT_FILE` and `SSL_CERT_DIR`, when set, replace the system store for them; `ASAGIRI_TLS_ROOTS=webpki` limits them to the bundled set.
+
 ## Known issues
 
 - **Mac: an attached USB device leaves your containers while the Mac
@@ -220,6 +364,20 @@ published Mac release asset.
   "Prevent automatic sleeping when the display is off" in System Settings
   (Battery › Options on a laptop, Energy on a desktop Mac).
 
+- **`--sysctl net.core.rmem_max` and its three neighbours apply to the
+  whole VM.** Linux keeps `net.core.rmem_max`, `net.core.wmem_max`,
+  `net.core.rmem_default` and `net.core.wmem_default` once for every
+  network namespace, so no container can have its own. In the VM (Mac)
+  Asagiri raises the VM's value to the one a container asks for, as Caddy
+  and other QUIC servers need, and never lowers it: every container then
+  gets the highest value any container asked for, until the VM restarts.
+  A container may ask for at most 67108864 (64 MiB); a higher value is
+  refused when the container is created, with an error that names the limit.
+  On Linux, and on Windows where the engine runs in its WSL distro, there
+  is no VM of Asagiri's own: these are the host's (or WSL's) limits, so
+  Asagiri refuses them with an error that says so; set them there with
+  `sysctl -w` instead. As with Docker, they are refused with `--network host`.
+
 - **`host-gateway` requires the built-in Docker driver.** Use
   `asagiri build --add-host name:host-gateway .` after setup, or explicitly
   select the Asagiri context's Docker builder. Buildx still rejects this
@@ -227,8 +385,9 @@ published Mac release asset.
 
 - **Multi-platform image loading is not supported.** Build and load each
   platform separately with `--platform`. Multi-platform file exports require
-  a docker-container builder. An OCI-only archive cannot be read by Asagiri's
-  `docker load`; see [platforms and image loading](buildkit.md#platforms-and-image-loading).
+  a docker-container builder. Asagiri's `docker load` reads OCI image-layout
+  archives (`docker load -i image.tar`); see
+  [platforms and image loading](buildkit.md#platforms-and-image-loading).
 
 - **WASI/Wasm images do not run.** Asagiri runs Linux containers only.
   An image whose OS is `wasi` or whose architecture is `wasm` (for example
@@ -251,3 +410,82 @@ published Mac release asset.
   `docker --context asagiri run --rm --pull=never alpine:3.21 nslookup registry-1.docker.io`.
   A successful DNS lookup alone does not establish registry HTTPS access
   or valid credentials.
+
+- **`type=cifs` (SMB) volumes don't mount yet.** Asagiri's guest kernel has no
+  CIFS client, so a local-driver volume with `driver_opts: {type: cifs}`
+  fails the same way NFS-backed volumes did before NFS support landed.
+  SMB support is a separate change.
+
+- **`asagiri build` from a git address is built by BuildKit, not by
+  Forge.** With Forge turned on, a build whose context is a git address
+  (`asagiri build https://…/project.git`) or whose Dockerfile has
+  `ADD <git address>` goes to BuildKit for now, with a line saying why.
+  Everything else is built by Forge as before.
+
+- **Mac: VPNs and security network extensions, through the host egress
+  relay.** Traffic that leaves the VM through Apple's NAT does not follow
+  routes a VPN or a security network extension adds on the Mac. So Asagiri
+  relays outbound IPv4 TCP for those destinations through the Asagiri
+  process on the Mac (vsock port 1038), where the Mac's own routes and
+  filters apply. By default (`auto`) it relays the prefixes the Mac routes
+  into a tunnel interface (`utun*`, `ipsec*`, `ppp*`, `gpd*`, `feth*`) plus
+  198.18.0.0/15, and it relays every destination when the tunnel takes the
+  default route, when a third-party network extension is active, or when
+  shared NAT is off. Narrower LAN routes inside a VPN prefix stay on NAT.
+  Asagiri follows routing changes while it runs, so a VPN that connects
+  later is picked up without a restart. UDP, ICMP and IPv6 still go through
+  NAT. The relay never dials the Mac's loopback, link-local or multicast
+  addresses, or the VM's own NAT subnet. Set `ASAGIRI_HOST_EGRESS` for the
+  engine to choose: `auto` (default), `always` (relay everything), `off`
+  (relay nothing), or a comma-separated CIDR list, where `!` excludes a
+  prefix (for example `10.0.0.0/8,!10.1.0.0/16`). Not verified on a real
+  split-tunnel or full-tunnel VPN, or with a security network extension
+  (Kiri-319, Kiri-367; [#149](https://github.com/AndreKurait/asagiri/issues/149),
+  [#173](https://github.com/AndreKurait/asagiri/issues/173)).
+
+- **Mac: Apple's shared NAT starts macOS Internet Sharing, which can break
+  other software.** By default the VM's network card uses Apple's shared NAT
+  (`VZNATNetworkDeviceAttachment`), which starts macOS `InternetSharing`.
+  Two problems are reported upstream. Internet Sharing adds
+  `scrub on <primary interface> all no-df` (pf anchor
+  `com.apple.internet-sharing/shared_v4`), which clears the don't-fragment
+  bit on the Mac's own traffic; on networks that drop fragments, large TLS
+  1.3 ClientHellos then fail (Kiri-350). Its DNS proxy (`mDNSResponder` on
+  `*:53`) makes Cloudflare WARP fail with `CF_DNS_PROXY_FAILURE` when WARP
+  starts after the VM; the reported workaround is to connect WARP before
+  Asagiri starts the VM (Kiri-383). To avoid both, turn shared NAT off:
+  `asagiri vm set --shared-nat off`, Settings › Network › Outbound VM
+  traffic › Host relay, `"shared_nat": false` in `~/.asagiri/vm.json`, or
+  `ASAGIRI_SHARED_NAT=0` for the engine (it takes precedence over the
+  file). It applies when the VM restarts. With shared NAT off the VM has no
+  `eth0`: outbound TCP and DNS go through the host egress relay above,
+  published ports reach containers over vsock, and ICMP and UDP other than
+  DNS cannot reach other hosts (see the next entry). `asagiri vm status` and
+  `asagiri diag` show the mode, and `asagiri vm set --shared-nat on`
+  restores the default. Whether this removes the pf rule and WARP's
+  conflict on a real Mac has not been checked
+  ([#164](https://github.com/AndreKurait/asagiri/issues/164),
+  [#184](https://github.com/AndreKurait/asagiri/issues/184)).
+
+- **Mac: ICMP (`ping`) from containers to external hosts can receive no
+  replies.** Asagiri's macOS VM uses Apple's `VZNATNetworkDeviceAttachment`
+  (`vmnet` shared NAT). When shared NAT is turned off, the VM has no `eth0`
+  NIC, so outbound TCP and DNS are relayed through the Mac host over vsock
+  while ICMP has no external relay or NAT path. When a VPN tunnel or network
+  extension is active, Asagiri relays routed TCP destinations and DNS over vsock
+  while ICMP still goes out `eth0` instead of the tunnel. On some macOS 15+
+  configurations, `InternetSharing` also drops guest ICMP echo packets even
+  when TCP and DNS work. Use TCP or HTTP probes for reachability checks inside
+  macOS containers for now (Kiri #1413).
+
+- **Linux: a stale user fontconfig cache (`~/.cache/fontconfig`) can stall
+  WebKit2GTK on first window launch.** On some Ubuntu-based desktops, stale
+  `~/.cache/fontconfig/*.cache-*` files cause WebKit2GTK's `WebKitWebProcess`
+  to spin in user space before first paint. If the local window page has not
+  loaded after 5 seconds while `~/.cache/fontconfig` is populated, `asagiri ui`
+  logs a warning to `~/.asagiri/logs/ui.log`, records a bypass stamp, and
+  restarts the window with an isolated cache in `~/.asagiri/cache/ui` without
+  deleting your files (`asagiri doctor` notes the active bypass). Run
+  `fc-cache -rf` (or move `~/.cache/fontconfig` aside) to rebuild your user
+  fontconfig cache for all desktop apps; Asagiri retires the bypass automatically
+  once the cache changes.

@@ -2,7 +2,7 @@
 # buildx) or `asagiri-lite` (engine only), chosen by packaging/linux/build.sh
 # through asagiri_name and with_cli. The GNU host engine uses host NSS; the
 # guest init remains static. With with_window, `asagiri` also carries the
-# window (asagiri built against GTK 3 and WebKitGTK 4.1), which needs those.
+# window (asagiri built against GTK 3 and WebKitGTK 4.1) and recommends those.
 %global debug_package %{nil}
 %global __strip /bin/true
 %global __brp_mangle_shebangs %{nil}
@@ -20,6 +20,9 @@ Source3:        LICENSE
 Source4:        NOTICE
 Source18:       dev.asagiri.host-access.policy
 Source20:       asagiri-nm.conf
+%if 0%{?with_forge}
+Source21:       asagiri-forge
+%endif
 %if 0%{?with_cli}
 Source5:        docker
 Source6:        docker-compose
@@ -37,8 +40,12 @@ Source15:       asagiri-app-icon-128.png
 Source16:       asagiri-app-icon-256.png
 Source17:       asagiri-app-icon-512.png
 Source19:       dev.asagiri.Asagiri.metainfo.xml
-Requires:       gtk3
-Requires:       webkit2gtk4.1
+# Weak dependencies: dnf installs Recommends automatically on Fedora and
+# openSUSE desktops, while RHEL, Rocky Linux and AlmaLinux (where webkit2gtk4.1
+# lives in EPEL) and headless servers install the engine and Docker CLI
+# cleanly without EPEL.
+Recommends:     gtk3
+Recommends:     webkit2gtk4.1
 # The window's setup checklist asks for the password through pkexec.
 Recommends:     polkit
 %endif
@@ -51,6 +58,11 @@ AutoReq:        no
 Requires:       glibc%{?_isa} >= 2.34
 Requires:       libgcc%{?_isa}
 Requires:       ca-certificates
+# On a host with AppArmor enabled (openSUSE), the engine loads its container
+# profile with apparmor_parser; on SELinux hosts (Fedora, RHEL, Rocky, Alma),
+# container-selinux provides container_t and container_file_t.
+Suggests:       apparmor-parser
+Recommends:     container-selinux
 Requires(pre):  shadow-utils
 %if 0%{?with_cli}
 Requires(post): %{_sbindir}/update-alternatives
@@ -83,6 +95,11 @@ Engine only: point any docker CLI at it with
 %install
 install -D -m 755 %{SOURCE0} %{buildroot}%{_bindir}/asagiri
 install -D -m 755 %{SOURCE1} %{buildroot}%{_bindir}/asagiri-init
+%if 0%{?with_forge}
+install -D -m 755 %{SOURCE21} %{buildroot}%{_bindir}/asagiri-forge
+%else
+ln -sf asagiri %{buildroot}%{_bindir}/asagiri-forge
+%endif
 install -D -m 644 %{SOURCE2} %{buildroot}%{_unitdir}/asagiri.service
 install -D -m 644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 644 %{SOURCE4} %{buildroot}%{_licensedir}/%{name}/NOTICE
@@ -109,19 +126,53 @@ getent group asagiri >/dev/null || groupadd --system asagiri
 exit 0
 
 %post
+# Label asagiri and asagiri-init as container_runtime_exec_t on SELinux hosts with
+# container-selinux so systemd launches asagiri.service in container_runtime_t
+# (matching containerd, crio, runc, and podman and permitting spc_t transitions
+# for privileged pods). Guarded so installroots or hosts without container-selinux
+# never fail.
+if [ -e /sys/fs/selinux/enforce ]; then
+  if command -v semanage >/dev/null 2>&1; then
+    (semanage fcontext -a -t container_runtime_exec_t '/usr/bin/asagiri(-init)?' 2>/dev/null \
+      || semanage fcontext -m -t container_runtime_exec_t '/usr/bin/asagiri(-init)?' 2>/dev/null) || :
+    restorecon -F /usr/bin/asagiri /usr/bin/asagiri-init >/dev/null 2>&1 || :
+  elif command -v chcon >/dev/null 2>&1; then
+    chcon -t container_runtime_exec_t /usr/bin/asagiri /usr/bin/asagiri-init >/dev/null 2>&1 || :
+  fi
+fi
 # NetworkManager reads conf.d when it starts or is told to: without this,
-# asagiri.conf there would wait for the next boot. Nothing to do without it.
-nmcli general reload conf >/dev/null 2>&1 || :
+# asagiri.conf there would wait for the next boot. Guarded so installroots and
+# containers without a live NetworkManager don't block on D-Bus.
+if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+  nmcli general reload conf >/dev/null 2>&1 || :
+fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
   # Not started or enabled: it starts when someone sets Asagiri up (the window's
   # Allow access, or `asagiri host-access`). An upgrade ($1 >= 2) leaves a
   # running engine alone: it keeps the old binary until it restarts, which
-  # stops its containers.
+  # stops its containers. In node mode, check keeper protocols too: with the
+  # same protocol a restart keeps running pods in their keepers; after a
+  # protocol bump, print drain steps instead (design.md K11 / Piece 3p).
   if [ "$1" -ge 2 ] && systemctl is-active -q asagiri.service; then
-    echo "Asagiri is upgraded. The engine keeps running the old version until it restarts:"
-    echo "  sudo systemctl restart asagiri   (running containers stop; those with a restart policy start again)"
-    echo "or open Asagiri and choose Restart engine. The next boot starts the new one either way."
+    if grep -Eq '^[[:space:]]*node[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)' /etc/asagiri/cri.toml 2>/dev/null; then
+      if /usr/bin/asagiri keeper check >/dev/null 2>&1; then
+        rm -f /run/asagiri-keeper/upgrade-pending 2>/dev/null || :
+        echo "Asagiri is upgraded (node mode, compatible keeper protocol). The engine keeps running the old version until it restarts:"
+        echo "  sudo systemctl restart asagiri   (pods stay running in their keepers)"
+      else
+        echo "Asagiri is upgraded, but running pod keepers use a different protocol."
+        echo "Leaving the existing Asagiri running so pods stay up. Drain this node, then restart keepers:"
+        echo "  kubectl drain <node> --ignore-daemonsets"
+        echo "  sudo asagiri keeper restart"
+        mkdir -p /run/asagiri-keeper 2>/dev/null || :
+        printf 'upgrade_pending=1\n' > /run/asagiri-keeper/upgrade-pending 2>/dev/null || :
+      fi
+    else
+      echo "Asagiri is upgraded. The engine keeps running the old version until it restarts:"
+      echo "  sudo systemctl restart asagiri   (running containers stop; those with a restart policy start again)"
+      echo "or open Asagiri and choose Restart engine. The next boot starts the new one either way."
+    fi
   fi
 fi
 # A `asagiri` before /usr/bin on PATH runs instead of this package's.
@@ -156,6 +207,11 @@ exit 0
 
 %preun
 if [ "$1" -eq 0 ]; then
+  # Full package removal only ($1 == 0): stop pod keepers cleanly (with CNI DEL)
+  # before stopping asagiri.service. Upgrades ($1 >= 1) never stop keepers.
+  if [ -x /usr/bin/asagiri ]; then
+    /usr/bin/asagiri keeper stop >/dev/null 2>&1 || :
+  fi
   if [ -d /run/systemd/system ]; then
     systemctl disable --now asagiri.service >/dev/null 2>&1 || :
   fi
@@ -235,9 +291,14 @@ if [ -d /run/systemd/system ]; then
 fi
 # On removal, NetworkManager forgets asagiri.conf now rather than at the next boot.
 if [ "$1" -eq 0 ]; then
-  nmcli general reload conf >/dev/null 2>&1 || :
+  if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+    nmcli general reload conf >/dev/null 2>&1 || :
+  fi
 fi
 if [ "$1" -eq 0 ]; then
+  if [ -e /sys/fs/selinux/enforce ] && command -v semanage >/dev/null 2>&1; then
+    semanage fcontext -d '/usr/bin/asagiri(-init)?' >/dev/null 2>&1 || :
+  fi
   echo "Asagiri is removed; its images, containers and volumes stay in /var/lib/asagiri"
 fi
 exit 0
@@ -247,6 +308,7 @@ exit 0
 %license %{_licensedir}/%{name}/NOTICE
 %{_bindir}/asagiri
 %{_bindir}/asagiri-init
+%{_bindir}/asagiri-forge
 %{_unitdir}/asagiri.service
 %{_datadir}/polkit-1/actions/dev.asagiri.host-access.policy
 %{_prefix}/lib/NetworkManager/conf.d/asagiri.conf

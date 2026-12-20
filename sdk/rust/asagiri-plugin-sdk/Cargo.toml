@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "asagiri-plugin-sdk"
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Rust SDK for building Asagiri WebAssembly plugins"
+homepage = "https://github.com/AndreKurait/asagiri"
+repository = "https://github.com/AndreKurait/asagiri"
+documentation = "https://github.com/AndreKurait/asagiri/blob/main/api/plugins.md"
+# Not published to crates.io.
+publish = false
+readme = "README.md"
+keywords = ["asagiri", "plugin", "wasm", "docker", "containers"]
+categories = ["wasm", "development-tools"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

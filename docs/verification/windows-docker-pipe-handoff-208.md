@@ -52,3 +52,7 @@ cargo test --locked -p asagiri-win
 ```
 
 Record the runner OS, architecture, source revision, and results. A separate isolated Windows integration run remains necessary for Docker Desktop launch timing, client reconnect and active WSL bridge workloads. No active shared pipe or Docker Desktop instance was used for the local checks.
+
+## Later change: the Kiri sync (slice s2a)
+
+The record above describes the base revision's patch. The Kiri sync (slice s2a) also takes the detection half of Kiri PR #430 into `crates/asagiri-win/src/serve.rs`, read in the merged source, not run: the watcher looks every 100 ms (`ENGINE_CHECK`) and inspects only processes started since it last looked, rechecks creation times every 200 ms for PID reuse, and counts only engines installed under Program Files and owned by the user, SYSTEM or Administrators, verifying unreadable PIDs through the service manager and WTS. A per-user engine install outside Program Files no longer makes Asagiri hand `docker_engine` back. Asagiri's handoff itself (`serve_while_free`, the `PipeHandle` abort-all handoff) is unchanged. None of this has been verified on Windows.

@@ -25,11 +25,19 @@ mod usbip;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub mod sysfs;
 
-const USAGE: &str = "usage: asagiri usb [list] | attach DEVICE | detach DEVICE | helper remove\n\
+const USAGE: &str = "usage: asagiri usb [list [--json]] | attach DEVICE | detach DEVICE | helper remove\n\
     DEVICE is a location (0x02114000), vendor:product (1532:00d7) or part of the name";
 
 pub fn run(args: &[String]) -> io::Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
     match (args.first().map(String::as_str), args.get(1)) {
+        // The window's own list: each device's key, name, id, state, paths…
+        (None | Some("list" | "ls" | "--json"), _) if args.iter().any(|a| a == "--json") => list_json(),
         (None | Some("list" | "ls"), _) => list(),
         (Some("attach"), Some(d)) => attach(d),
         (Some("detach"), Some(d)) => detach(d),
@@ -44,6 +52,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
         (Some("fake"), _) => fake::run(&args[1..]),
         _ => Err(io::Error::other(USAGE)),
     }
+}
+
+/// `asagiri usb list --json`: the devices as the window's USB view has them.
+fn list_json() -> io::Result<()> {
+    let v = ui_list();
+    if let Some(e) = v["error"].as_str() {
+        return Err(io::Error::other(e.to_owned()));
+    }
+    println!("{}", v["devices"]);
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -198,7 +216,6 @@ fn detach(_: &str) -> io::Result<()> {
 /// (number, class, subclass, protocol), then its name and vendor.
 /// "mouse", "keyboard", "network", "serial", "radio", "storage", "audio",
 /// "camera" or "" (a USB device).
-#[cfg(any(target_os = "macos", feature = "window", test))]
 pub fn kind_of(device_class: u8, interfaces: &[(u8, u8, u8, u8)], vendor: u16, name: &str) -> &'static str {
     let n = name.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
@@ -342,8 +359,9 @@ pub fn ui_detach(key: &str) -> io::Result<String> {
     Ok("Given back to the Mac".into())
 }
 
-/// Linux: the host's devices, which containers already see.
-#[cfg(all(not(target_os = "macos"), feature = "window"))]
+/// Linux: the host's devices, which containers already see. Also
+/// `asagiri usb list --json` without the window.
+#[cfg(not(target_os = "macos"))]
 pub fn ui_list() -> serde_json::Value {
     let rows: Vec<serde_json::Value> = sysfs_devices(std::path::Path::new("/sys/bus/usb/devices"))
         .into_iter()
@@ -381,17 +399,12 @@ struct SysDevice {
     node: String,
     id: String,
     name: String,
-    #[cfg(any(test, feature = "window"))]
     speed: String,
     tty: Option<String>,
-    #[cfg(feature = "window")]
     kind: &'static str,
-    #[cfg(feature = "window")]
     maker: String,
     serial: String,
-    #[cfg(any(test, feature = "window"))]
     bus: u32,
-    #[cfg(any(test, feature = "window"))]
     dev: u32,
     /// Its name in sysfs (`1-2`).
     busid: String,
@@ -413,7 +426,6 @@ fn sysfs_devices(dir: &std::path::Path) -> Vec<SysDevice> {
         }
         let maker = read("manufacturer");
         let name = [maker.clone(), read("product")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
-        #[cfg(any(test, feature = "window"))]
         let speed = match read("speed").as_str() {
             "1.5" => "low",
             "12" => "full",
@@ -422,7 +434,6 @@ fn sysfs_devices(dir: &std::path::Path) -> Vec<SysDevice> {
             "10000" | "20000" => "super+",
             _ => "",
         };
-        #[cfg(feature = "window")]
         let kind = {
             let hex = |v: String| u8::from_str_radix(&v, 16).unwrap_or(0);
             let mut ifs = Vec::new();
@@ -436,22 +447,17 @@ fn sysfs_devices(dir: &std::path::Path) -> Vec<SysDevice> {
             kind_of(hex(read("bDeviceClass")), &ifs, u16::from_str_radix(&vid, 16).unwrap_or(0), &name)
         };
         out.push(SysDevice {
-            #[cfg(feature = "window")]
             kind,
             node: format!("/dev/bus/usb/{:0>3}/{:0>3}", read("busnum"), read("devnum")),
             id: format!("{vid}:{pid}"),
             name: if name.is_empty() { "USB device".into() } else { name },
-            #[cfg(any(test, feature = "window"))]
             speed: speed.into(),
             tty: tty_of(&p),
             serial: read("serial"),
-            #[cfg(any(test, feature = "window"))]
             bus: read("busnum").parse().unwrap_or(0),
-            #[cfg(any(test, feature = "window"))]
             dev: read("devnum").parse().unwrap_or(0),
             busid: e.file_name().to_string_lossy().into_owned(),
             paths: sysfs::nodes(&p).into_iter().map(|n| serde_json::json!({"path": n.path, "what": n.what})).collect(),
-            #[cfg(feature = "window")]
             maker,
         });
     }

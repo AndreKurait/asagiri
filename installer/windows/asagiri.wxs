@@ -117,6 +117,9 @@
         <File Id="AsagiriWinExe" Source="$(Bundle)\asagiri-win.exe" />
         <File Id="AsagiriEngine" Source="$(Bundle)\asagiri" />
         <File Id="AsagiriInit" Source="$(Bundle)\asagiri-init" />
+        <?ifdef HasForge ?>
+        <File Id="AsagiriForge" Source="$(Bundle)\asagiri-forge" />
+        <?endif?>
         <File Id="AsagiriLinux" Source="$(Bundle)\asagiri-linux.tar.gz" />
         <File Id="InstallSh" Source="$(Bundle)\install.sh" />
         <File Id="AsagiriPs1" Source="$(Bundle)\asagiri.ps1" />

@@ -5,6 +5,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "asagiri"
+
+[[bin]]
+name = "asagiri"
+path = "src/main.rs"
+
+[[bin]]
+name = "asagiri-docker-socket"
+path = "src/bin/asagiri_docker_socket.rs"
 
 [dependencies]
 getrandom = "0.4"
@@ -16,8 +25,13 @@ serde_json = "1"
 # Docker name filters use bounded, non-backtracking regular expressions.
 regex = "1"
 sha2 = "0.11"
-# gzip uploads to PUT /containers/{id}/archive (DDEV sends them).
+# gzip uploads to PUT /containers/{id}/archive (DDEV sends them) and .kpkg plugin bundles.
 flate2 = "1"
+tar = "0.4"
+# zstd uploads to the same endpoints: the decoder the guest unpacks layers with.
+ruzstd = "0.9"
+# HTTP(S) client of the update check, and of the native builder's `ADD <url>`
+# (daemon/buildfetch.rs): one GET, redirects, proxies from the environment.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # HTTPS for container names: the same rustls and ring ureq already brings in.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -35,12 +49,32 @@ argon2 = { version = "0.6", features = ["zeroize"] }
 base64 = "0.23"
 rpassword = "7.5"
 zeroize = "1.9"
+# `asagiri build --ssh id=<key file>`: the keys are served by an agent in the
+# client, as buildx serves them (sshfwd.rs); the same ring rustls brings in.
+ring = "0.17"
+# asagiri-plugin.toml, a plugin's manifest (plugins/manifest.rs): read only.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# WebAssembly sandbox for Asagiri plugins (plugins/wasm.rs).
+wasmtime = { version = "36", default-features = false, features = ["cranelift", "runtime", "std"] }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 libc = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 asagiri-vmm = { path = "../asagiri-vmm" }
+# containerd's gRPC API and the CRI on the daemon's cri.sock
+# (daemon/containerd): tonic's HTTP/2 server on a current-thread tokio
+# runtime of its own. No TLS, no client.
+asagiri-api-proto = { path = "../asagiri-api-proto" }
+tonic = { version = "0.14.9", default-features = false, features = ["server", "router", "codegen"] }
+tokio = { version = "1.54", default-features = false, features = ["rt", "net", "sync", "time"] }
+tokio-stream = { version = "0.1.17", default-features = false }
+prost = { version = "0.14.4", default-features = false, features = ["std"] }
+prost-types = { version = "0.14.4", default-features = false, features = ["std"] }
+# SPDY's header blocks (CRI streaming): inflate with a preset dictionary,
+# which flate2's Rust backend does not offer. Already in the tree through flate2.
+miniz_oxide = "0.9"
+asagiri-zstd = { path = "../asagiri-zstd" }
 # Docker's BuildKit driver uses HTTP/2 over the existing local engine socket.
 h2 = "0.4"
 bytes = "1"
@@ -49,19 +83,22 @@ bytes = "1"
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Compose preflight reads YAML events without expanding aliases.
+saphyr-parser = "0.4.1"
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSAlert", "NSButton", "NSControl", "NSResponder", "NSWindow", "NSView", "NSGraphics", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSEvent"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "CTFontCollection", "CTFontDescriptor", "CTFontTraits"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSNotification", "NSGeometry", "NSObject", "NSAppleScript", "NSDictionary", "NSArray"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessage", "WKScriptMessageHandler", "WKNavigation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSNotification", "NSGeometry", "NSObject", "NSAppleScript", "NSDictionary", "NSArray", "NSURL", "NSURLRequest"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessage", "WKScriptMessageHandler", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKFrameInfo"] }
 
 # The Linux window (`asagiri ui`), only with `--features window`: the engine and
 # CLI stay one static binary with no desktop libraries; the window is a
 # separate build that links the system's GTK 3 and WebKitGTK 4.1.
 [target.'cfg(target_os = "linux")'.dependencies]
+saphyr-parser = { version = "0.4.1", optional = true }
 gtk = { version = "0.18", optional = true }
 webkit2gtk = { version = "2.0", optional = true, features = ["v2_40"] }
 javascriptcore-rs = { version = "1", optional = true }
@@ -73,12 +110,19 @@ javascriptcore-rs = { version = "1", optional = true }
 # ksni PR 48 migrates the tray to zbus 6. Pin until the port is released.
 ksni = { path = "../../vendor/ksni", optional = true, default-features = false, features = ["async-io", "blocking"] }
 
-# The tests read back the tar archives the managed builder writes.
-[dev-dependencies]
+# The tests read back the tar archives the managed builder writes on Windows too.
+[target.'cfg(not(unix))'.dev-dependencies]
 tar = "0.4"
 
 [features]
-window = ["dep:gtk", "dep:webkit2gtk", "dep:javascriptcore-rs", "dep:ksni"]
+window = ["dep:gtk", "dep:webkit2gtk", "dep:javascriptcore-rs", "dep:ksni", "dep:saphyr-parser"]
+# The store's and the step cache's kill points, for the crash tests of a
+# disposable engine. Never on in a release build.
+fault-inject = ["asagiri-image/fault-inject"]
+# The builder's test-only routes (`POST /asagiri/build/steps`, `/asagiri/build/golden`,
+# with ASAGIRI_BUILD_PORTS_TEST=1 on the engine) for tests/golden_run.rs. Never on in
+# a release build.
+build-test-routes = []
 
 [lints]
 workspace = true

@@ -6,15 +6,83 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
+use super::firewall;
 use super::netlink::{self, Netlink};
 use super::sys;
 
 pub const UPLINK: &str = "eth0";
-/// What `host.docker.internal` resolves to inside containers. Connections to
-/// it are redirected to the agent and relayed to the Mac's localhost.
+/// What `host.docker.internal` resolves to inside containers in the VM.
+/// Connections to it are redirected to the agent and relayed to the Mac's localhost.
 pub const HOST_ADDR: [u8; 4] = [198, 19, 248, 254];
+/// What `host.docker.internal`, `host.asagiri.internal`, and `host-gateway`
+/// resolve to on Windows (WSL 2) when `asagiri hostrelay` is active, matching
+/// Docker Desktop.
+pub const WSL_HOST_ADDR: [u8; 4] = [192, 168, 65, 254];
 /// Where the redirect lands: the agent's listener for host-bound connections.
 pub const HOST_RELAY_PORT: u16 = 1026;
+
+/// True when running inside WSL 2.
+pub fn is_wsl() -> bool {
+    sys::is_wsl()
+}
+
+const HOST_RELAY_PID_FILE: &str = "/run/asagiri-hostrelay.pid";
+
+/// Checks whether a Linux `/proc/<pid>/cmdline` (NUL-separated argv) belongs
+/// to `asagiri hostrelay` (empty cmdline also excludes unreaped zombies).
+fn is_hostrelay_cmdline(cmdline: &[u8]) -> bool {
+    let mut args = cmdline.split(|&b| b == 0);
+    let Some(argv0) = args.next() else { return false };
+    let Some(argv1) = args.next() else { return false };
+    !argv0.is_empty() && argv1 == b"hostrelay"
+}
+
+fn read_pid_file(path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+fn pid_is_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 checks process existence without sending a signal.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn pid_file_alive(path: &std::path::Path, verify: impl FnOnce(u32) -> bool) -> bool {
+    read_pid_file(path).is_some_and(|pid| pid_is_alive(pid) && verify(pid))
+}
+
+fn hostrelay_pid_matches(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| is_hostrelay_cmdline(&c))
+}
+
+/// True when running on WSL 2 with a live `asagiri hostrelay` process owning
+/// `192.168.65.254` (verified via `/run/asagiri-hostrelay.pid`, `kill(pid, 0)`,
+/// and `/proc/<pid>/cmdline`, catching unclean exits without `getifaddrs()`).
+pub fn wsl_host_relay_active() -> bool {
+    is_wsl() && pid_file_alive(std::path::Path::new(HOST_RELAY_PID_FILE), hostrelay_pid_matches)
+}
+
+/// Address answered for `host.docker.internal` / `host.asagiri.internal` /
+/// `gateway.docker.internal` in the embedded DNS: `192.168.65.254` on WSL 2
+/// when the Windows host relay is active, else `HOST_ADDR`.
+pub fn effective_host_addr() -> [u8; 4] {
+    effective_host_addr_for(super::transport::is_host_process(), wsl_host_relay_active())
+}
+
+pub fn effective_host_addr_for(host_process: bool, wsl_relay_active: bool) -> [u8; 4] {
+    if host_process && wsl_relay_active { WSL_HOST_ADDR } else { HOST_ADDR }
+}
+/// Where outbound container TCP connections to VPN tunnel prefixes or under
+/// host egress land, to be relayed over vsock to the host dialer.
+pub const EGRESS_RELAY_PORT: u16 = 1038;
 /// Container interfaces stay below this, so any uplink MTU fits.
 const CONTAINER_MTU: u32 = 1500;
 
@@ -68,15 +136,20 @@ impl Ip6 {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Plug {
     pub gw_priority: i64,
-    /// `--internal`: no default route.
+    /// `--internal`: no default route, and isolated at the firewall.
     pub internal: bool,
     /// IPv6-only: no IPv4 address on the container or the bridge.
     pub no_ipv4: bool,
+    /// `gateway_mode_ipv4=isolated` (#1001): no IPv4 address on the bridge,
+    /// so the host isn't on the network; the container keeps its own.
+    pub no_gateway4: bool,
     /// Keep IPv6 available for addresses the container manages itself.
     pub keep_ipv6: bool,
     /// The network's MTU option, when it has one.
     pub mtu: Option<u32>,
-    /// `enable_icc=false`: the network's containers do not reach each other.
+    /// `com.docker.network.bridge.enable_icc=false`: the container's veth
+    /// is an isolated bridge port, so it reaches no other container on the
+    /// network, only the gateway and beyond.
     pub no_icc: bool,
     /// A macvlan network, with the kernel's number for its mode: the
     /// interface is a macvlan link, not a veth on a bridge.
@@ -89,13 +162,15 @@ pub struct Plug {
 impl Plug {
     pub fn from_opts(opts: asagiri_proto::StrList<'_>) -> Plug {
         use asagiri_proto::net_opts as k;
+        let has = |key| k::values(opts, key).next().is_some();
         Plug {
             gw_priority: k::values(opts, k::GW_PRIORITY).next().and_then(|p| p.parse().ok()).unwrap_or_default(),
-            internal: k::values(opts, k::INTERNAL).next().is_some(),
-            no_ipv4: k::values(opts, k::NO_IPV4).next().is_some(),
-            keep_ipv6: k::values(opts, k::KEEP_IPV6).next().is_some(),
+            internal: has(k::INTERNAL),
+            no_ipv4: has(k::NO_IPV4),
+            no_gateway4: has(k::NO_GATEWAY4),
+            keep_ipv6: has(k::KEEP_IPV6),
             mtu: k::values(opts, k::MTU).next().and_then(|m| m.parse().ok()),
-            no_icc: k::values(opts, k::NO_ICC).next().is_some(),
+            no_icc: has(k::NO_ICC),
             macvlan: k::values(opts, k::MACVLAN).next().map(macvlan_mode),
             ipvlan: k::values(opts, k::IPVLAN).next().map(|mode| (ipvlan_mode(mode), ipvlan_flag(k::values(opts, k::IPVLAN_FLAG).next().unwrap_or_default()))),
         }
@@ -106,6 +181,12 @@ impl Plug {
     /// and no default route.
     pub fn own_link(&self) -> bool {
         self.macvlan.is_some() || self.ipvlan.is_some()
+    }
+
+    /// Whether the bridge has an IPv4 address: Asagiri's resolver can listen
+    /// there, and the network offers an IPv4 gateway.
+    pub fn bridge_has_ipv4(self) -> bool {
+        !self.no_ipv4 && !self.no_gateway4
     }
 }
 
@@ -174,42 +255,188 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     parts.next().is_none().then_some(mac)
 }
 
+/// Resolves active default-route interface names across all routing tables and
+/// address families (primary NICs, failover NICs, Tailscale/WireGuard VPNs, etc.).
+fn default_route_ifaces() -> Vec<String> {
+    netlink::default_route_ifindices().unwrap_or_default().into_iter().filter_map(netlink::name_of).collect()
+}
+
+/// Scans `sys_net` (`/sys/class/net`) for non-Asagiri Linux bridges that are not
+/// themselves holding a default route (e.g. Proxmox `vmbr0`), returning a
+/// sorted list of local bridges (`docker0`, `br-*`, `virbr*`, etc.) to isolate.
+fn collect_foreign_bridges(sys_net: &std::path::Path, default_ifaces: &[String]) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(sys_net) else { return Vec::new() };
+    let mut out: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_owned();
+            if name.starts_with("asagiri") || default_ifaces.iter().any(|u| u == &name) {
+                return None;
+            }
+            e.path().join("bridge").is_dir().then_some(name)
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Refreshes `netlink::FOREIGN_BRIDGES`, returning `true` if the set changed.
+fn update_foreign_bridges() -> bool {
+    let default_ifaces = default_route_ifaces();
+    let bridges = collect_foreign_bridges(std::path::Path::new("/sys/class/net"), &default_ifaces);
+    let mut g = netlink::FOREIGN_BRIDGES.lock().unwrap_or_else(|e| e.into_inner());
+    if *g == bridges {
+        false
+    } else {
+        *g = bridges;
+        true
+    }
+}
+
+/// Set once this agent holds Asagiri's claim on the network namespace
+/// (`claim_host_network`): only then is `remove_host_network` its to run.
+static HOST_NETNS_CLAIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Hold this descriptor through host network teardown. Linux scopes abstract
 /// socket addresses to the network namespace, including across WSL distros.
+/// A bound datagram socket that nothing reads: it holds the name and listens
+/// for nothing (upstream's listening stream lock is not taken).
 fn bind_network_claim(name: &[u8]) -> io::Result<std::os::unix::net::UnixDatagram> {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixDatagram};
     UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name)?)
 }
 
+/// Claims Asagiri's bridge and firewall tables in the current Linux network
+/// namespace (Kiri-443). All WSL 2 distributions share one network
+/// namespace; refusing early prevents a second engine from overwriting
+/// `nft table ip asagiri` or deleting `asagiri0` when stopping.
 pub fn claim_host_network(name: &[u8]) -> io::Result<std::os::unix::net::UnixDatagram> {
-    bind_network_claim(name).map_err(|e| match e.kind() {
+    let claim = bind_network_claim(name).map_err(|e| match e.kind() {
         io::ErrorKind::AddrInUse => io::Error::new(e.kind(), "Asagiri's network namespace is already claimed; stop the other engine before starting this one"),
         _ => e,
-    })
+    })?;
+    HOST_NETNS_CLAIMED.store(true, std::sync::atomic::Ordering::Release);
+    Ok(claim)
 }
 
-/// On a Linux host: the interface of the default route, already configured
-/// by the host, gets the masquerade and the host.docker.internal redirect.
+/// On a Linux host: claims the network namespace, enables IPv4 forwarding,
+/// detects foreign local bridges, reads the host's firewall (leaving its
+/// filter table and firewalld to the operator, `firewall`), and installs
+/// Asagiri's nftables table. Does not require a main-table default route at boot
+/// (policy-routed VPNs such as Tailscale or delayed interfaces work as routes
+/// appear).
 pub fn host_uplink() -> io::Result<()> {
-    let routes = std::fs::read_to_string("/proc/net/route")?;
-    // Iface Destination Gateway …: the default route has destination 0.
-    let iface = routes
-        .lines()
-        .skip(1)
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            (f.len() > 2 && f[1] == "00000000").then(|| f[0].to_owned())
-        })
-        .next()
-        .ok_or_else(|| io::Error::other("no default route"))?;
-    let index = netlink::index_of(&iface)?;
     sys::write_file("/proc/sys/net/ipv4/ip_forward", "1")?;
     // No host.docker.internal loopback redirect on a Linux host: it would
     // let containers reach the real machine's 127.0.0.1 services. host.docker
     // .internal maps to the bridge gateway instead (write_etc_files).
-    let _ = HOST_UPLINK_INDEX.set(index);
-    install_nat(Nat { uplink: index, redirect: false, dnat: Vec::new(), gateway: [0; 4] })
+    let _ = HOST_UPLINK_INDEX.set(0);
+    let _ = update_foreign_bridges();
+    through_firewall(firewall::Why::Start);
+    install_nat(Nat { uplink: 0, redirect: false, dnat: Vec::new(), gateway: [0; 4] })
+}
+
+/// Linux host: a socket that hears of every nf_tables change, so Asagiri's
+/// own table is built again at once when a firewall started, reloaded or
+/// flushed after the engine (nftables.service) took it, and an
+/// administrator's chain that drops is told about. None if the kernel
+/// refuses it.
+pub fn firewall_events() -> Option<OwnedFd> {
+    netlink::nftables_events().inspect_err(|e| eprintln!("asagiri-init: not watching the host's firewall: {e}")).ok()
+}
+
+/// Linux host: a socket that hears of link and route changes so dynamic
+/// foreign bridges (`docker0`, `br-*`, `virbr*`) and default-route bridges
+/// stay current in Asagiri's forward filters.
+pub fn link_route_events() -> Option<OwnedFd> {
+    netlink::link_route_events().inspect_err(|e| eprintln!("asagiri-init: not watching host links/routes: {e}")).ok()
+}
+
+/// `firewall_events` heard of a change: reads it and brings Asagiri's own
+/// tables in line with the host's firewall, which it does not change.
+pub fn firewall_changed(events: &OwnedFd) {
+    netlink::drain(events);
+    let foreign_changed = update_foreign_bridges();
+    through_firewall(firewall::Why::Event);
+    if foreign_changed {
+        rebuild_nat_all();
+    }
+}
+
+/// `link_route_events` heard a link or route change: updates foreign-bridge
+/// isolation and rebuilds Asagiri's forward filters when the bridge set changed.
+pub fn link_route_changed(events: &OwnedFd) {
+    netlink::drain(events);
+    if update_foreign_bridges() {
+        rebuild_nat_all();
+    }
+}
+
+fn rebuild_nat_all() {
+    if let Err(e) = refresh_nat() {
+        eprintln!("asagiri-init: NAT: {e}");
+    }
+    let nat6 = NAT6.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if (!nat6.0.is_empty() || !nat6.1.is_empty() || has_internal_bridges())
+        && let Err(e) = refresh_nat6(&nat6.0, &nat6.1)
+    {
+        eprintln!("asagiri-init: IPv6 NAT: {e}");
+    }
+}
+
+/// `firewall::sync`, with Asagiri's own tables built again as last built when
+/// it asks: a flush of the whole ruleset (`nft flush ruleset`, as
+/// nftables.service runs it) took them, and containers had no masquerade,
+/// no published ports and no forward filter keeping the LAN off their
+/// unpublished ports; or the user-space relay fallback for published ports
+/// changed.
+fn through_firewall(why: firewall::Why) {
+    firewall::sync(why, |[v4, v6]| {
+        // Built before (`refresh_nat` takes the lock itself).
+        let built = NAT.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if v4
+            && built
+            && let Err(e) = refresh_nat()
+        {
+            eprintln!("asagiri-init: NAT: {e}");
+        }
+        let nat6 = NAT6.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if v6
+            && (!nat6.0.is_empty() || !nat6.1.is_empty() || has_internal_bridges())
+            && let Err(e) = refresh_nat6(&nat6.0, &nat6.1)
+        {
+            eprintln!("asagiri-init: IPv6 NAT: {e}");
+        }
+    });
+}
+
+/// What Asagiri's IPv6 table was last built from (`install_nat6`), to build it
+/// again after a flush.
+#[allow(clippy::type_complexity)]
+static NAT6: std::sync::Mutex<(Vec<([u8; 16], u8)>, Vec<String>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+
+/// Rebuilds Asagiri's IPv6 table from `subnets`/`bridges`, the bridges kept
+/// apart (`Bridges::keep_apart`), active `--internal` bridges, and, in the
+/// VM, the loopback redirect and input guard for `HOST_RELAY_PORT`.
+fn refresh_nat6(subnets: &[([u8; 16], u8)], bridges: &[String]) -> io::Result<()> {
+    let (redirect, dnat) = NAT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or((false, Vec::new()), |n| (n.redirect, n.dnat.clone()));
+    let internal = internal_bridges_of(&BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner()));
+    let apart = APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !redirect && !subnets.is_empty() && NO_MASQ4.load(std::sync::atomic::Ordering::Relaxed) {
+        return netlink::install_nat6(&[], bridges, &apart, &internal, HOST_RELAY_PORT, redirect, &dnat);
+    }
+    match netlink::install_nat6(subnets, bridges, &apart, &internal, HOST_RELAY_PORT, redirect, &dnat) {
+        Err(e) if !redirect && !subnets.is_empty() && e.raw_os_error() == Some(libc::ENOENT) => {
+            netlink::install_nat6(&[], bridges, &apart, &internal, HOST_RELAY_PORT, redirect, &dnat)
+        }
+        r => r,
+    }
 }
 
 /// What Asagiri's IPv4 table was last built from, so it can be rebuilt when a
@@ -221,38 +448,284 @@ struct Nat {
     gateway: [u8; 4],
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BridgeRecord {
+    name: String,
+    subnet4: Option<([u8; 4], u8)>,
+    gw4: Option<[u8; 4]>,
+    gw6: Option<[u8; 16]>,
+    internal: bool,
+}
+
 static NAT: std::sync::Mutex<Option<Nat>> = std::sync::Mutex::new(None);
+/// Egress IPv4 CIDR rules (`redirect` and narrower `!cidr` `accept` bypasses).
+static EGRESS_ROUTES: std::sync::Mutex<Vec<netlink::EgressRule>> = std::sync::Mutex::new(Vec::new());
+/// Active bridges with their IPv4/IPv6 gateways and `--internal` status.
+static BRIDGE_SUBNETS: std::sync::Mutex<Vec<BridgeRecord>> = std::sync::Mutex::new(Vec::new());
+/// The VM uplink's IPv4 subnet `(network, prefix)`, exempt from egress redirect.
+static UPLINK_SUBNET: std::sync::Mutex<Option<([u8; 4], u8)>> = std::sync::Mutex::new(None);
 /// The kernel has no nft_fib_ipv4 (`fib daddr type local`): ports
 /// published on every address are matched per address of this machine.
 static NO_FIB4: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether `modprobe -q nft_masq` has already been attempted once in `init_net`.
+static MODPROBED_MASQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The kernel has no `nft_masq` (`expr "masq"`): Asagiri's IPv4/IPv6 tables omit
+/// in-table masquerade rules (#1155) and sync `iptables -t nat` when available.
+static NO_MASQ4: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Builds Asagiri's IPv4 table from `nat` and the bridges made so far, and
-/// keeps `nat` for `refresh_nat`.
-fn install_nat(nat: Nat) -> io::Result<()> {
-    use std::sync::atomic::Ordering;
-    let made = MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner());
-    let bridges: Vec<_> = made.iter().map(|b| b.name.clone()).collect();
-    let subnets: Vec<_> = made.iter().filter_map(|b| b.subnet).collect();
-    drop(made);
-    let apart = APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let any_addr = nat.dnat.iter().any(|d| d.host_ip == [0; 4]);
-    let install = |local: Option<&[[u8; 4]]>| netlink::install_nat_from(nat.uplink, HOST_ADDR, HOST_RELAY_PORT, nat.redirect, &nat.dnat, nat.gateway, &bridges, &apart, &subnets, local);
-    let r = if any_addr && NO_FIB4.load(Ordering::Relaxed) {
-        install(Some(&local_addrs()))
-    } else {
-        match install(None) {
-            Err(e) if any_addr && e.raw_os_error() == Some(libc::ENOENT) => {
-                eprintln!("asagiri-init: no nft_fib_ipv4 in this kernel; ports published on every address match this machine's addresses one by one");
-                NO_FIB4.store(true, Ordering::Relaxed);
-                install(Some(&local_addrs()))
+fn in_init_netns() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(me), Ok(init)) = (std::fs::metadata("/proc/self/ns/net"), std::fs::metadata("/proc/1/ns/net")) else {
+        return false;
+    };
+    (me.dev(), me.ino()) == (init.dev(), init.ino())
+}
+
+fn has_internal_bridges() -> bool {
+    BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r.internal)
+}
+
+fn masq4_subnets(records: &[BridgeRecord]) -> Vec<([u8; 4], u8)> {
+    records.iter().filter(|r| !r.internal).filter_map(|r| r.subnet4).collect()
+}
+
+fn internal_bridges_of(records: &[BridgeRecord]) -> Vec<netlink::InternalBridge> {
+    records
+        .iter()
+        .filter(|r| r.internal)
+        .map(|r| netlink::InternalBridge { name: r.name.clone(), gw4: r.gw4, gw6: r.gw6 })
+        .collect()
+}
+
+fn egress_skip_from(uplink: Option<([u8; 4], u8)>, records: &[BridgeRecord]) -> Vec<([u8; 4], u8)> {
+    let mut skip = vec![([127, 0, 0, 0], 8), ([169, 254, 0, 0], 16), ([224, 0, 0, 0], 3)];
+    if let Some(up) = uplink
+        && !skip.contains(&up)
+    {
+        skip.push(up);
+    }
+    for sub in records.iter().filter_map(|r| r.subnet4) {
+        if !skip.contains(&sub) {
+            skip.push(sub);
+        }
+    }
+    skip
+}
+
+pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
+    let (ip, prefix) = s.trim().split_once('/')?;
+    let ip = parse_ip(ip)?;
+    let prefix: u8 = prefix.parse().ok().filter(|&p| p <= 32)?;
+    Some((netlink::mask_ipv4(ip, prefix), prefix))
+}
+
+pub fn parse_egress_routes(list: asagiri_proto::StrList<'_>) -> Vec<netlink::EgressRule> {
+    parse_egress_route_strs(list.iter())
+}
+
+fn parse_egress_route_strs<'a>(list: impl IntoIterator<Item = &'a str>) -> Vec<netlink::EgressRule> {
+    let mut out = Vec::new();
+    for raw in list {
+        let s = raw.trim();
+        let (bypass, cidr) = match s.strip_prefix('!') {
+            Some(rest) => (true, rest),
+            None => (false, s),
+        };
+        if let Some((net, prefix)) = parse_cidr(cidr) {
+            let rule = netlink::EgressRule { net, prefix, bypass };
+            if !out.contains(&rule) {
+                out.push(rule);
             }
-            r => r,
+        }
+    }
+    // Longest prefix first so narrower non-tunnel LAN exemptions (`!10.0.1.0/24`)
+    // match ahead of broader VPN prefixes (`10.0.0.0/12`), while an even narrower
+    // VPN host route (`10.0.1.200/32`) still matches ahead of the `/24` (#1085).
+    out.sort_by(|a, b| b.prefix.cmp(&a.prefix).then_with(|| b.bypass.cmp(&a.bypass)).then_with(|| a.net.cmp(&b.net)));
+    out
+}
+
+pub fn has_active_egress(routes: &[netlink::EgressRule]) -> bool {
+    routes.iter().any(|r| !r.bypass)
+}
+
+/// Whether `routes` includes full host egress (`0.0.0.0/0`, or an OpenVPN /
+/// WireGuard `def1` split default route `0.0.0.0/1` + `128.0.0.0/1`), in which
+/// case guest upstream DNS lookups should go straight through the host DNS relay
+/// instead of waiting `FALLBACK_AFTER` on the unreachable VM gateway (#1137).
+pub fn egress_prefers_dns_relay(routes: &[netlink::EgressRule]) -> bool {
+    routes.iter().any(|r| !r.bypass && r.prefix == 0)
+        || (routes.iter().any(|r| !r.bypass && r.prefix == 1 && r.net == [0, 0, 0, 0])
+            && routes.iter().any(|r| !r.bypass && r.prefix == 1 && r.net == [128, 0, 0, 0]))
+}
+
+/// Updates the IPv4 CIDR rules redirected to (or exempted from) the host
+/// egress dialer and rebuilds Asagiri's IPv4 nftables table. Rolls `EGRESS_ROUTES`
+/// back on failure so a refused batch never blocks subsequent bridge startups (#1158).
+pub fn set_egress_routes(routes: Vec<netlink::EgressRule>) -> io::Result<()> {
+    let prev = std::mem::replace(&mut *EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()), routes);
+    if let Err(e) = refresh_nat() {
+        *EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()) = prev;
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn egress_skip_subnets() -> Vec<([u8; 4], u8)> {
+    let up = *UPLINK_SUBNET.lock().unwrap_or_else(|e| e.into_inner());
+    let subs = BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner());
+    egress_skip_from(up, &subs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_nat_with_fallbacks(
+    redirect: bool,
+    any_addr: bool,
+    bridge_subnets: &[([u8; 4], u8)],
+    no_fib4: &std::sync::atomic::AtomicBool,
+    no_masq4: &std::sync::atomic::AtomicBool,
+    modprobed_masq: &std::sync::atomic::AtomicBool,
+    mut local_addrs_fn: impl FnMut() -> Vec<[u8; 4]>,
+    mut try_modprobe_fn: impl FnMut() -> bool,
+    mut sync_iptables_masq_fn: impl FnMut(&[([u8; 4], u8)]) -> bool,
+    mut install_fn: impl FnMut(Option<&[[u8; 4]]>, &[([u8; 4], u8)]) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::sync::atomic::Ordering;
+    let mut with_fib_fallback = |subnets: &[([u8; 4], u8)]| -> io::Result<()> {
+        if any_addr && no_fib4.load(Ordering::Relaxed) {
+            let addrs = local_addrs_fn();
+            install_fn(Some(&addrs), subnets)
+        } else {
+            match install_fn(None, subnets) {
+                Err(e) if any_addr && e.raw_os_error() == Some(libc::ENOENT) => {
+                    eprintln!("asagiri-init: no nft_fib_ipv4 in this kernel; ports published on every address match this machine's addresses one by one");
+                    no_fib4.store(true, Ordering::Relaxed);
+                    let addrs = local_addrs_fn();
+                    install_fn(Some(&addrs), subnets)
+                }
+                r => r,
+            }
         }
     };
+
+    if !redirect && no_masq4.load(Ordering::Relaxed) {
+        let r = with_fib_fallback(&[]);
+        if r.is_ok() {
+            let _ = sync_iptables_masq_fn(bridge_subnets);
+        }
+        return r;
+    }
+
+    match with_fib_fallback(bridge_subnets) {
+        Err(e) if !redirect && !bridge_subnets.is_empty() && e.raw_os_error() == Some(libc::ENOENT) => {
+            if !modprobed_masq.swap(true, Ordering::Relaxed)
+                && try_modprobe_fn()
+                && with_fib_fallback(bridge_subnets).is_ok()
+            {
+                return Ok(());
+            }
+            let r = with_fib_fallback(&[]);
+            if r.is_ok() {
+                no_masq4.store(true, Ordering::Relaxed);
+                eprintln!("asagiri-init: NAT masquerade unavailable in kernel (nft_masq missing); bridge started without in-table masquerade");
+                let _ = sync_iptables_masq_fn(bridge_subnets);
+            }
+            r
+        }
+        r => r,
+    }
+}
+
+/// Builds Asagiri's IPv4 table from `nat` and the bridges made so far, and
+/// keeps `nat` for `refresh_nat`. In the VM (`nat.redirect`), also installs
+/// the IPv6 `::1` loopback redirect and input guard on a best-effort basis,
+/// and, once, the policy routing UDP for the host address needs.
+fn install_nat(nat: Nat) -> io::Result<()> {
+    let bridges = MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let apart = APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let egress = EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let skip = if !has_active_egress(&egress) { Vec::new() } else { egress_skip_subnets() };
+    let any_addr = nat.dnat.iter().any(|d| d.host_ip == [0; 4]);
+    let wsl_host = (!nat.redirect && is_wsl()).then_some(WSL_HOST_ADDR);
+    let (internal, bridge_subnets) = {
+        let subs = BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner());
+        let internal = internal_bridges_of(&subs);
+        let masq = if nat.redirect { Vec::new() } else { masq4_subnets(&subs) };
+        (internal, masq)
+    };
+    let allow_prerouting_dnat = nat.redirect || !firewall::forwarding_blocked();
+    let attempt = || {
+        install_nat_with_fallbacks(
+            nat.redirect,
+            any_addr,
+            &bridge_subnets,
+            &NO_FIB4,
+            &NO_MASQ4,
+            &MODPROBED_MASQ,
+            local_addrs,
+            || in_init_netns() && firewall::try_modprobe("nft_masq"),
+            firewall::sync_nat_masquerade,
+            |local, subnets| {
+                netlink::install_nat_full(
+                    nat.uplink,
+                    HOST_ADDR,
+                    HOST_RELAY_PORT,
+                    nat.redirect,
+                    &nat.dnat,
+                    nat.gateway,
+                    &bridges,
+                    &apart,
+                    &internal,
+                    local,
+                    EGRESS_RELAY_PORT,
+                    &egress,
+                    &skip,
+                    wsl_host,
+                    subnets,
+                    allow_prerouting_dnat,
+                )
+            },
+        )
+    };
+    let r = match attempt() {
+        // The kernel has no nft_tproxy, and the `tproxy` rule takes the
+        // whole table with it (ENOENT, as a missing nft_fib or nft_masq
+        // does): built again without it.
+        Err(e) if nat.redirect && netlink::host_udp_taken() && e.raw_os_error() == Some(libc::ENOENT) => {
+            eprintln!("asagiri-init: no tproxy in this kernel; UDP to the host's address goes unanswered, as before");
+            netlink::disable_tproxy();
+            attempt()
+        }
+        r => r,
+    };
     if r.is_ok() {
+        let redirect = nat.redirect;
         *NAT.lock().unwrap_or_else(|e| e.into_inner()) = Some(nat);
+        if redirect {
+            install_tproxy_routing();
+        }
+        if redirect || !internal.is_empty() {
+            let nat6 = NAT6.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let _ = refresh_nat6(&nat6.0, &nat6.1);
+        }
     }
     r
+}
+
+/// `netlink::install_tproxy_routing` once per agent: the policy rule and the
+/// local route of the tproxy rule for UDP to the host address. They stay in
+/// place while Asagiri's table is rebuilt. Without them marked datagrams are
+/// forwarded to the uplink instead of delivered to the agent.
+static TPROXY_ROUTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn install_tproxy_routing() {
+    if TPROXY_ROUTING.load(std::sync::atomic::Ordering::Relaxed) || !netlink::host_udp_taken() {
+        return;
+    }
+    match netlink::install_tproxy_routing() {
+        Ok(()) => TPROXY_ROUTING.store(true, std::sync::atomic::Ordering::Relaxed),
+        Err(e) => eprintln!("asagiri-init: no local route for the datagrams the tproxy rule marks; UDP to the host's address goes unanswered: {e}"),
+    }
 }
 
 /// Rebuilds Asagiri's IPv4 table as last built, for the bridges there are now.
@@ -275,14 +748,48 @@ fn refresh_nat() -> io::Result<()> {
 /// DNS forwarder is (10.255.255.254, on `lo`). Containers on a bridge can't
 /// count on such a resolver: under WSL a third of the queries from a
 /// container's namespace go unanswered, while the host's own are fine. Their
-/// queries then go through the agent's resolver, which asks it from the
-/// host's side. Loopback stubs also require this, including addresses not
-/// individually listed by getifaddrs (systemd-resolved and Docker's DNS).
+/// queries then go through the agent's resolver, at the bridge's gateway
+/// (container.rs embedded_address), which asks it from the host's side.
+/// Loopback stubs also require this, including addresses not individually
+/// listed by getifaddrs (systemd-resolved and Docker's DNS).
 pub fn local_resolver(servers: &[[u8; 4]]) -> bool {
-    !servers.is_empty() && {
-        let local = local_addrs();
-        servers.iter().any(|s| s[0] == 127 || local.contains(s))
+    !servers.is_empty() && local_resolver_among(servers, &local_addrs())
+}
+
+/// `local_resolver`, given this machine's addresses. Loopback stubs
+/// (`127.0.0.53`, systemd-resolved) and Tailscale's MagicDNS (`100.100.100.100`)
+/// live in the host's network namespace too, so bridged containers reach them
+/// through the agent at the bridge gateway rather than naming them directly.
+pub fn local_resolver_among(servers: &[[u8; 4]], local: &[[u8; 4]]) -> bool {
+    servers.iter().any(|s| s[0] == 127 || *s == [100, 100, 100, 100] || local.contains(s))
+}
+
+/// The IPv4 address of interface `name`, if it has one: a bridge's gateway.
+pub fn bridge_ipv4(name: &str) -> Option<[u8; 4]> {
+    if name.is_empty() || name.len() >= libc::IFNAMSIZ || name.contains('\0') {
+        return None;
     }
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: all-zero is a valid `ifreq`; `ifr_name` gets an ASCII name shorter than IFNAMSIZ.
+    let mut ifr: libc::ifreq = unsafe { std::mem::zeroed() };
+    for (dst, &src) in ifr.ifr_name.iter_mut().zip(name.as_bytes()) {
+        *dst = src as libc::c_char;
+    }
+    // SAFETY: `SIOCGIFADDR` fills `ifr_ifru.ifru_addr` with an `AF_INET` `sockaddr` for `ifr_name`.
+    let rc = unsafe { libc::ioctl(fd, libc::SIOCGIFADDR as _, &mut ifr) };
+    unsafe { libc::close(fd) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: `SIOCGIFADDR` initialized `ifru_addr`; in `sockaddr_in`, `sa_data[2..6]` is `sin_addr`.
+    let addr = unsafe { ifr.ifr_ifru.ifru_addr };
+    (i32::from(addr.sa_family) == libc::AF_INET).then(|| {
+        let d = addr.sa_data;
+        [d[2] as u8, d[3] as u8, d[4] as u8, d[5] as u8]
+    })
 }
 
 /// This machine's IPv4 addresses but loopback, what `fib daddr type local`
@@ -301,7 +808,9 @@ fn local_addrs() -> Vec<[u8; 4]> {
         if !ifa.ifa_addr.is_null() && i32::from(unsafe { (*ifa.ifa_addr).sa_family }) == libc::AF_INET {
             // SAFETY: an AF_INET address is a sockaddr_in.
             let a = unsafe { (*(ifa.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr }.to_ne_bytes();
-            if a[0] != 127 && !out.contains(&a) {
+            // Exclude loopback and (on WSL 2) the Windows host-gateway address so
+            // published-port DNAT fallback rules never hijack host.docker.internal.
+            if a[0] != 127 && (!is_wsl() || a != WSL_HOST_ADDR) && !out.contains(&a) {
                 out.push(a);
             }
         }
@@ -316,41 +825,159 @@ fn local_addrs() -> Vec<[u8; 4]> {
 static HOST_UPLINK_INDEX: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 
 /// Linux host: makes these, and only these, the published ports the kernel
-/// forwards (see `netlink::Dnat`).
+/// forwards (see `netlink::Dnat`). Returns an error when host firewall
+/// `FORWARD` chains block kernel forwarding so the daemon serves them via
+/// user-space `INPUT` relays instead of blackholing SYNs in `prerouting`.
 pub fn publish(dnat: &[netlink::Dnat]) -> io::Result<()> {
+    let index = *HOST_UPLINK_INDEX.get().ok_or_else(|| io::Error::other("no uplink"))?;
+    if !dnat.is_empty() && firewall::forwarding_blocked() {
+        return Err(io::Error::other("kernel forwarding is blocked by host firewall"));
+    }
+    install_nat(Nat { uplink: index, redirect: false, dnat: dnat.to_vec(), gateway: [0; 4] })
+}
+
+/// Linux host: updates Asagiri's nftables table after unpublishing a container's
+/// ports, even while `firewall::forwarding_blocked()` is true, so exiting
+/// containers never leave stale `output` DNAT rules behind when other
+/// containers remain published.
+pub fn unpublish(dnat: &[netlink::Dnat]) -> io::Result<()> {
     let index = *HOST_UPLINK_INDEX.get().ok_or_else(|| io::Error::other("no uplink"))?;
     install_nat(Nat { uplink: index, redirect: false, dnat: dnat.to_vec(), gateway: [0; 4] })
 }
 
+/// Counts sysfs `rx-*` queues exposed for `iface`.
+pub(crate) fn rx_queue_count(iface: &str) -> usize {
+    let queues_dir = std::path::PathBuf::from(format!("/sys/class/net/{iface}/queues"));
+    let Ok(entries) = std::fs::read_dir(&queues_dir) else { return 0 };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("rx-")))
+        .count()
+}
+
+/// Formats a Linux sysfs `rps_cpus` hex bitmask from actual `online_cpus` IDs.
+/// With >= 4 online CPUs, excludes the first online CPU (dedicated to
+/// `virtio-net` hardirq/NAPI polling) so the remaining CPUs handle `NET_RX`
+/// softirq work; with 2-3 CPUs, includes all online CPUs so steering still fans
+/// out across multiple cores.
+fn format_rps_cpu_mask(online_cpus: &[usize]) -> Option<String> {
+    if online_cpus.len() <= 1 {
+        return None;
+    }
+    let selected = if online_cpus.len() >= 4 { &online_cpus[1..] } else { online_cpus };
+    let max_cpu = *selected.iter().max()?;
+    let words = max_cpu / 32 + 1;
+    let mut chunks = vec![0u32; words];
+    for &cpu in selected {
+        chunks[cpu / 32] |= 1u32 << (cpu % 32);
+    }
+    let mut out = String::new();
+    for &bits in chunks.iter().rev() {
+        if out.is_empty() {
+            out.push_str(&format!("{bits:x}"));
+        } else {
+            out.push_str(&format!(",{bits:08x}"));
+        }
+    }
+    Some(out)
+}
+
+/// Enables Receive Packet Steering (RPS) on the VM's uplink interface so Apple
+/// Virtualization.framework's single-queue `virtio-net` spreads `NET_RX`
+/// softirq work across vCPUs instead of pinning it onto CPU 0. When >= 4 CPUs
+/// isolate CPU 0 from `rps_cpus`, RFS (`rps_flow_cnt`) is intentionally left
+/// disabled so Linux's RFS lookup cannot steer packets back onto CPU 0.
+/// Only a single-queue uplink is steered: a multiqueue card already spreads
+/// receive work by queue, and its per-queue IRQs are left alone as well.
+/// Best-effort: silently skipped if the kernel omits `CONFIG_RPS`.
+fn configure_uplink_rps(iface: &str) {
+    const RFS_FLOW_ENTRIES: u64 = 32_768;
+    let cpus = super::online_cpu_ids();
+    let Some(mask) = format_rps_cpu_mask(&cpus) else { return };
+    let queues_dir = std::path::PathBuf::from(format!("/sys/class/net/{iface}/queues"));
+    let Ok(entries) = std::fs::read_dir(&queues_dir) else { return };
+    let rx_queues: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rx-")))
+        .collect();
+    if rx_queues.len() != 1 {
+        return;
+    }
+    let enable_rfs = cpus.len() < 4;
+    if enable_rfs {
+        sys::raise_sysctl_min(std::path::Path::new("/proc/sys/net/core/rps_sock_flow_entries"), RFS_FLOW_ENTRIES);
+    }
+    let per_queue = (RFS_FLOW_ENTRIES / rx_queues.len() as u64).max(1).to_string();
+    for q in rx_queues {
+        let _ = std::fs::write(q.join("rps_cpus"), &mask);
+        if enable_rfs {
+            let _ = std::fs::write(q.join("rps_flow_cnt"), &per_queue);
+        }
+    }
+}
+
 /// Brings the uplink up and returns a DHCP client for it, or None if the VM
-/// has no network card.
+/// has no network card (shared NAT disabled: installs the VM nftables table
+/// and a fallback default route on `lo` so host-network and bridged containers
+/// route outbound TCP through the host egress relay over vsock).
 pub fn uplink() -> io::Result<Option<Dhcp>> {
-    let Ok(index) = netlink::index_of(UPLINK) else { return Ok(None) };
-    let mut nl = Netlink::open(libc::NETLINK_ROUTE)?;
-    netlink::set_up(&mut nl, index)?;
-    // A host-network container routes before the output NAT hook runs.
-    // The Mac relay uses vsock, so it must remain reachable without DHCP
-    // or a default route. This /32 stays inside the VM's loopback.
-    netlink::add_loopback_route(&mut nl, HOST_ADDR)?;
     sys::write_file("/proc/sys/net/ipv4/ip_forward", "1")?;
     // The tunnel drivers are built in, and each would add its idle fallback
     // device (tunl0, gre0, sit0, ip6tnl0...) to every container's network:
     // they stay in the VM's own, as on a machine that loads them as modules.
     let _ = sys::write_file("/proc/sys/net/core/fb_tunnels_only_for_init_net", "1");
-    install_nat(Nat { uplink: index, redirect: true, dnat: Vec::new(), gateway: [0; 4] })?;
-    let _ = VM_UPLINK_INDEX.set(index);
-    Ok(Some(Dhcp::start(index)?))
+    // In the VM root netns, bypass L2 bridge-netfilter hooks and conntrack for
+    // same-bridge container-to-container packets (such as Kong -> PostgREST on
+    // a user network), and raise `nf_conntrack_max` for sustained load (#509).
+    let _ = sys::write_file("/proc/sys/net/bridge/bridge-nf-call-iptables", "0");
+    let _ = sys::write_file("/proc/sys/net/bridge/bridge-nf-call-ip6tables", "0");
+    sys::raise_sysctl_min(std::path::Path::new("/proc/sys/net/netfilter/nf_conntrack_max"), 262_144);
+    match netlink::index_of(UPLINK) {
+        Ok(index) => {
+            let mut nl = Netlink::open(libc::NETLINK_ROUTE)?;
+            netlink::set_up(&mut nl, index)?;
+            // A host-network container routes before the output NAT hook runs.
+            // The Mac relay uses vsock, so it must remain reachable without DHCP
+            // or a default route. This /32 stays inside the VM's loopback.
+            netlink::add_loopback_route(&mut nl, HOST_ADDR)?;
+            configure_uplink_rps(UPLINK);
+            install_nat(Nat { uplink: index, redirect: true, dnat: Vec::new(), gateway: [0; 4] })?;
+            let _ = VM_UPLINK_INDEX.set(index);
+            Ok(Some(Dhcp::start(index)?))
+        }
+        Err(_) => {
+            // Without an `eth0` NIC, locally originated connects in the VM root
+            // netns (`--network host` containers) perform IPv4 route lookup
+            // before NF_INET_LOCAL_OUT nftables redirect rules run. Add a
+            // fallback default route on `lo` so `connect()` reaches the output
+            // egress/host-relay redirect rules instead of failing ENETUNREACH.
+            if let Ok(lo) = netlink::index_of("lo")
+                && let Ok(mut nl) = Netlink::open(libc::NETLINK_ROUTE)
+                && let Err(e) = netlink::add_device_default_route(&mut nl, lo, Some(netlink::LOOPBACK))
+            {
+                eprintln!("asagiri-init: fallback default route on lo: {e}");
+            }
+            install_nat(Nat { uplink: 0, redirect: true, dnat: Vec::new(), gateway: [0; 4] })?;
+            let _ = VM_UPLINK_INDEX.set(0);
+            Ok(None)
+        }
+    }
 }
 
-/// The VM's uplink (eth0), once `uplink` brought it up.
+/// The VM's uplink (eth0), or 0 when booted without a NIC (shared NAT off).
 static VM_UPLINK_INDEX: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 
 /// In the VM: makes these the published ports the kernel forwards from the
 /// uplink, for connections the Mac makes from `gateway` (its address on the
-/// NAT network). The table is rebuilt whole, so the host.docker.internal
-/// redirect stays.
+/// NAT network), and loopback redirects for `--network host` containers.
+/// The table is rebuilt whole, so the host.docker.internal and egress
+/// redirects stay.
 pub fn publish_vm(dnat: &[netlink::Dnat], gateway: [u8; 4]) -> io::Result<()> {
     let index = *VM_UPLINK_INDEX.get().ok_or_else(|| io::Error::other("no uplink"))?;
+    if index == 0 && dnat.iter().any(|d| d.host_ip != netlink::LOOPBACK && d.host_ip != [0; 4]) {
+        return Err(io::Error::other("no uplink"));
+    }
     install_nat(Nat { uplink: index, redirect: true, dnat: dnat.to_vec(), gateway })
 }
 
@@ -467,6 +1094,10 @@ impl Dhcp {
                 }
                 return Err(route);
             }
+            // As for a DHCP lease: the VM's own subnet stays off the egress
+            // routes (`egress_skip`).
+            *UPLINK_SUBNET.lock().unwrap_or_else(|e| e.into_inner()) = Some((netlink::mask_ipv4(lease.ip, lease.prefix), lease.prefix));
+            let _ = refresh_nat();
             Ok(())
         })
     }
@@ -529,6 +1160,8 @@ impl Dhcp {
                     let mut nl = Netlink::open(libc::NETLINK_ROUTE)?;
                     netlink::add_address(&mut nl, self.index, lease.ip, lease.prefix)?;
                     netlink::add_default_route(&mut nl, self.index, lease.gateway)?;
+                    *UPLINK_SUBNET.lock().unwrap_or_else(|e| e.into_inner()) = Some((netlink::mask_ipv4(lease.ip, lease.prefix), lease.prefix));
+                    let _ = refresh_nat();
                     self.state = DhcpState::Bound;
                     self.lease = Some(lease);
                     return Ok(true);
@@ -594,58 +1227,156 @@ fn mac_of(name: &str) -> io::Result<[u8; 6]> {
 type Bridge6 = Option<([u8; 16], u8)>;
 
 /// Bridges that exist so far: name → (index, gateway (none when
-/// IPv6-only), prefix, IPv6).
+/// IPv6-only or isolated), prefix, IPv6, internal), plus a persistent host
+/// `NETLINK_ROUTE` socket.
 #[derive(Default)]
 pub struct Bridges {
-    made: HashMap<String, (i32, Option<[u8; 4]>, u8, Bridge6)>,
+    #[allow(clippy::type_complexity)]
+    made: HashMap<String, (i32, Option<[u8; 4]>, u8, Bridge6, bool)>,
+    route: Option<Netlink>,
+}
+
+/// What `Bridges::ensure` needs to do for a bridge given its cached state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BridgePlan {
+    /// Already up with everything asked for.
+    Reuse(i32),
+    /// Already up with the same IPv4 gateway/prefix; add IPv6 in place so
+    /// existing sockets and containers on the bridge are not disrupted.
+    AddV6(i32),
+    /// A different subnet or internal flag took the bridge name: tear down and recreate.
+    Recreate,
+    /// Not created yet.
+    Create,
+}
+
+#[allow(clippy::type_complexity)]
+fn nat6_inputs(made: &HashMap<String, (i32, Option<[u8; 4]>, u8, Bridge6, bool)>) -> (Vec<([u8; 16], u8)>, Vec<String>) {
+    let mut subnets: Vec<([u8; 16], u8)> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for (name, &(.., b6, internal)) in made {
+        if let Some((g, p)) = b6 {
+            if !internal {
+                subnets.push((Ip6 { ip: g, prefix: p, gateway: g }.subnet(), p));
+            }
+            names.push(name.clone());
+        }
+    }
+    names.sort();
+    (subnets, names)
 }
 
 impl Bridges {
+    fn route_nl(&mut self) -> io::Result<&mut Netlink> {
+        if self.route.is_none() {
+            self.route = Some(Netlink::open(libc::NETLINK_ROUTE)?);
+        }
+        Ok(self.route.as_mut().expect("opened above"))
+    }
+
+    /// Whether `name` currently exists with an IPv6 subnet configured.
+    pub fn has_ipv6(&self, name: &str) -> bool {
+        matches!(self.made.get(name), Some((_, _, _, Some(_), _)))
+    }
+
+    fn plan(&self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, want6: Bridge6, internal: bool) -> BridgePlan {
+        match self.made.get(name) {
+            Some(&(i, g, p, b6, int)) if (g, p, int) == (gateway, prefix, internal) => match (b6, want6) {
+                (None, None) => BridgePlan::Reuse(i),
+                (None, Some(_)) => BridgePlan::AddV6(i),
+                // Already has IPv6 (e.g. a later container with IPv6 disabled,
+                // or a host-network caller that only needs IPv4): keep it.
+                (Some(_), None) => BridgePlan::Reuse(i),
+                (Some(a), Some(b)) if a == b => BridgePlan::Reuse(i),
+                (Some(_), Some(_)) => BridgePlan::Recreate,
+            },
+            Some(_) => BridgePlan::Recreate,
+            None => BridgePlan::Create,
+        }
+    }
+
+    pub fn ensure(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>) -> io::Result<i32> {
+        self.ensure_with(name, gateway, prefix, v6, false)
+    }
+
     /// Creates the bridge (once) with its gateway address (and IPv6 one)
     /// and brings it up, with its rules in Asagiri's tables. All or nothing: on
     /// an error the bridge is gone again and not recorded, so the next
     /// container tries afresh rather than starting with half the rules.
-    pub fn ensure(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>) -> io::Result<i32> {
+    pub fn ensure_with(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>, internal: bool) -> io::Result<i32> {
         let want6 = v6.map(|v| (v.gateway, v.prefix));
-        match self.made.get(name) {
-            Some(&(i, g, p, b6)) if (g, p, b6) == (gateway, prefix, want6) => return Ok(i),
+        match self.plan(name, gateway, prefix, want6, internal) {
+            BridgePlan::Reuse(i) => return Ok(i),
+            BridgePlan::AddV6(i) => return self.add_v6(name, i, gateway, prefix, v6.expect("AddV6 requires v6"), internal),
             // The network was removed and its bridge name reused for one
-            // with another subnet: start the bridge afresh.
-            Some(_) => {
-                self.remove(name);
-            }
-            None => {}
+            // with another subnet or internal setting: start the bridge afresh.
+            BridgePlan::Recreate => self.remove(name),
+            BridgePlan::Create => {}
         }
         let mut created = false;
-        let r = self.bring_up(name, gateway, prefix, v6, &mut created);
+        let r = self.bring_up(name, gateway, prefix, v6, internal, &mut created);
         if r.is_err() {
             if created && let Ok(mut nl) = Netlink::open(libc::NETLINK_ROUTE) {
                 let _ = netlink::delete_link(&mut nl, name);
             }
-            MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m.name != name);
+            MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m != name);
             APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m != name);
-            let had6 = matches!(self.made.remove(name), Some((.., Some(_))));
+            BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.name != name);
+            let had6 = matches!(self.made.remove(name), Some((_, _, _, Some(_), _)));
             let _ = refresh_nat();
-            if had6 {
+            if had6 || internal {
                 let _ = self.update_v6(None);
             }
         }
         r
     }
 
-    fn bring_up(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>, created: &mut bool) -> io::Result<i32> {
+    fn add_v6(&mut self, name: &str, index: i32, gateway: Option<[u8; 4]>, prefix: u8, v: Ip6, internal: bool) -> io::Result<i32> {
+        let _ = sys::write_file(&format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6"), "0");
+        let mut nl = Netlink::open(libc::NETLINK_ROUTE)?;
+        netlink::add_address6(&mut nl, index, v.gateway, v.prefix)?;
+        {
+            let mut subs = BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(rec) = subs.iter_mut().find(|r| r.name == name) {
+                rec.gw6 = Some(v.gateway);
+            }
+        }
+        self.made.insert(name.to_owned(), (index, gateway, prefix, Some((v.gateway, v.prefix)), internal));
+        if let Err(e) = self.update_v6((!internal).then_some(v)) {
+            self.made.insert(name.to_owned(), (index, gateway, prefix, None, internal));
+            return Err(e);
+        }
+        Ok(index)
+    }
+
+    fn bring_up(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>, internal: bool, created: &mut bool) -> io::Result<i32> {
         let mut nl = Netlink::open(libc::NETLINK_ROUTE)?;
         *created = netlink::create_bridge(&mut nl, name)?;
         let mut made = MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner());
-        if !made.iter().any(|m| m.name == name) {
-            let subnet = gateway.map(|addr| {
-                let mask = u32::MAX.checked_shl(32 - u32::from(prefix.min(32))).unwrap_or(0);
-                ((u32::from_be_bytes(addr) & mask).to_be_bytes(), prefix)
-            });
-            made.push(MadeBridge { name: name.to_owned(), subnet });
+        if !made.iter().any(|m| m == name) {
+            made.push(name.to_owned());
         }
         drop(made);
+        {
+            let mut subs = BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner());
+            subs.retain(|r| r.name != name);
+            subs.push(BridgeRecord {
+                name: name.to_owned(),
+                subnet4: gateway.map(|g| (netlink::mask_ipv4(g, prefix), prefix)),
+                gw4: gateway,
+                gw6: v6.map(|v| v.gateway),
+                internal,
+            });
+        }
         let index = netlink::index_of(name)?;
+        // On IPv4-only internal bridges, disable IPv6 on the bridge interface
+        // before bringing it up so host link-local `fe80::` is never generated
+        // or reachable from the internal network.
+        if internal && v6.is_none() {
+            let _ = sys::write_file(&format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6"), "1");
+        } else if v6.is_some() && !*created {
+            let _ = sys::write_file(&format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6"), "0");
+        }
         if let Some(g) = gateway {
             netlink::add_address(&mut nl, index, g, prefix)?;
         }
@@ -658,12 +1389,19 @@ impl Bridges {
             // DNATed from 127.0.0.1, so the bridge needs no `route_localnet`;
             // an older engine set it on bridges that may still exist.
             let _ = sys::write_file(&format!("/proc/sys/net/ipv4/conf/{name}/route_localnet"), "0");
+            let _ = update_foreign_bridges();
+            // The host's firewall as it is now, also when the nf_tables
+            // event socket could not be opened.
+            through_firewall(firewall::Why::Bridge);
         }
         // The forward filter's rule for this bridge.
         refresh_nat()?;
-        self.made.insert(name.to_owned(), (index, gateway, prefix, v6.map(|v| (v.gateway, v.prefix))));
-        if let Some(v) = v6 {
-            self.update_v6(Some(v))?;
+        self.made.insert(name.to_owned(), (index, gateway, prefix, v6.map(|v| (v.gateway, v.prefix)), internal));
+        if (v6.is_some() || internal)
+            && let Err(e) = self.update_v6(v6.filter(|_| !internal))
+            && v6.is_some()
+        {
+            return Err(e);
         }
         Ok(index)
     }
@@ -674,16 +1412,18 @@ impl Bridges {
         if let Ok(mut nl) = Netlink::open(libc::NETLINK_ROUTE) {
             let _ = netlink::delete_link(&mut nl, name);
         }
-        MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m.name != name);
+        MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m != name);
         APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m != name);
         MADE_PARENTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m != name);
+        BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.name != name);
+        let removed = self.made.remove(name);
         if let Err(e) = refresh_nat() {
             eprintln!("asagiri-init: NAT: {e}");
         }
-        if let Some((.., Some(_))) = self.made.remove(name) {
-            if let Err(e) = self.update_v6(None) {
-                eprintln!("asagiri-init: IPv6 NAT: {e}");
-            }
+        if matches!(removed, Some((_, _, _, Some(_), _)) | Some((.., true)))
+            && let Err(e) = self.update_v6(None)
+        {
+            eprintln!("asagiri-init: IPv6 NAT: {e}");
         }
     }
 
@@ -703,7 +1443,7 @@ impl Bridges {
             list.retain(|m| m != name);
         }
         drop(list);
-        let has6 = matches!(self.made.get(name), Some((.., Some(_))));
+        let has6 = matches!(self.made.get(name), Some((_, _, _, Some(_), _)));
         let r = refresh_nat().and_then(|()| if has6 { self.update_v6(None) } else { Ok(()) });
         if r.is_err() {
             *APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()) = before;
@@ -712,23 +1452,18 @@ impl Bridges {
         r
     }
 
-    /// Brings the IPv6 table in line with the IPv6 bridges: forwarding on
-    /// with the first, the table rebuilt for each, and both undone with
-    /// the last, so an engine without IPv6 networks has none of it.
+    /// Brings the IPv6 table in line with the IPv6 and `--internal` bridges:
+    /// forwarding on with the first non-internal IPv6 bridge, the table rebuilt
+    /// for each, and forwarding undone once no non-internal IPv6 bridges remain.
     fn update_v6(&mut self, added: Option<Ip6>) -> io::Result<()> {
-        let mut subnets: Vec<([u8; 16], u8)> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
-        for (name, (.., b6)) in &self.made {
-            if let Some((g, p)) = *b6 {
-                subnets.push((Ip6 { ip: g, prefix: p, gateway: g }.subnet(), p));
-                names.push(name.clone());
-            }
-        }
+        let (subnets, names) = nat6_inputs(&self.made);
         if added.is_some() {
             ipv6_forwarding(true)?;
         }
-        let apart = APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let r = netlink::install_nat6(&subnets, &names, &apart);
+        let r = refresh_nat6(&subnets, &names);
+        if r.is_ok() {
+            *NAT6.lock().unwrap_or_else(|e| e.into_inner()) = (subnets.clone(), names.clone());
+        }
         if subnets.is_empty() {
             let _ = ipv6_forwarding(false);
         }
@@ -780,13 +1515,9 @@ fn ipv6_forwarding(on: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Every bridge this agent brought up, for `remove_bridges`.
-struct MadeBridge {
-    name: String,
-    subnet: Option<([u8; 4], u8)>,
-}
-
-static MADE_BRIDGES: std::sync::Mutex<Vec<MadeBridge>> = std::sync::Mutex::new(Vec::new());
+/// Every bridge this agent brought up, for `remove_bridges`. Their subnets
+/// are in `BRIDGE_SUBNETS`.
+static MADE_BRIDGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// Those of them whose network has `enable_icc` off, for the forward
 /// filter (see `Bridges::keep_apart`).
 static APART_BRIDGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -822,10 +1553,18 @@ fn macvlan_parent(nl: &mut Netlink, name: &str) -> io::Result<i32> {
 /// Linux host, stopping: removes the bridges this agent brought up (only
 /// those: another engine's may share the network namespace) and Asagiri's
 /// nftables table, so nothing of the engine is left in the host's network.
-pub fn remove_host_network() {
-    let mut names: Vec<_> = std::mem::take(&mut *MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner())).into_iter().map(|b| b.name).collect();
+/// When `preserve_ipv6_forwarding` is true (node mode, Piece 3f-2 / p9),
+/// `net.ipv6.conf.all.forwarding` is left untouched because CNI plugins and
+/// running pods rely on it across agent restarts.
+pub fn remove_host_network(preserve_ipv6_forwarding: bool) {
+    if !HOST_NETNS_CLAIMED.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let mut names = std::mem::take(&mut *MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()));
     names.append(&mut MADE_PARENTS.lock().unwrap_or_else(|e| e.into_inner()));
     APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if let Ok(mut nl) = Netlink::open(libc::NETLINK_ROUTE) {
         for name in names {
             let _ = netlink::delete_link(&mut nl, &name);
@@ -834,8 +1573,14 @@ pub fn remove_host_network() {
     if let Err(e) = netlink::remove_nat() {
         eprintln!("asagiri-init: removing the nftables table: {e}");
     }
-    let _ = netlink::install_nat6(&[], &[], &[]);
-    let _ = ipv6_forwarding(false);
+    let _ = netlink::install_nat6(&[], &[], &[], &[], HOST_RELAY_PORT, false, &[]);
+    if NO_MASQ4.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = firewall::sync_nat_masquerade(&[]);
+    }
+    if !preserve_ipv6_forwarding {
+        let _ = ipv6_forwarding(false);
+    }
+    through_firewall(firewall::Why::Stop);
 }
 
 /// Gives a freshly cloned container its network: a veth pair whose peer
@@ -847,6 +1592,7 @@ pub fn attach_container(
     bridge: &str,
     host_ifname: &str,
     pid: libc::pid_t,
+    netns: Option<&std::fs::File>,
     ip: [u8; 4],
     prefix: u8,
     gateway: [u8; 4],
@@ -854,7 +1600,7 @@ pub fn attach_container(
     v6: Option<Ip6>,
     plug: Plug,
 ) -> io::Result<Option<Macvlan>> {
-    attach(bridges, bridge, host_ifname, pid, 0, ip, prefix, gateway, mac, v6, plug)
+    attach_with_ns(bridges, bridge, host_ifname, pid, netns, 0, ip, prefix, gateway, mac, v6, plug)
 }
 
 /// Plugs the container into `bridge` as `eth{n}`. The first network with a
@@ -875,25 +1621,61 @@ pub fn attach_container(
 /// returned, for the caller to keep with the container.
 #[allow(clippy::too_many_arguments)]
 pub fn attach(bridges: &mut Bridges, bridge: &str, host_ifname: &str, pid: libc::pid_t, n: u32, ip: [u8; 4], prefix: u8, gateway: [u8; 4], mac: Option<[u8; 6]>, v6: Option<Ip6>, plug: Plug) -> io::Result<Option<Macvlan>> {
+    attach_with_ns(bridges, bridge, host_ifname, pid, None, n, ip, prefix, gateway, mac, v6, plug)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_with_ns(
+    bridges: &mut Bridges,
+    bridge: &str,
+    host_ifname: &str,
+    pid: libc::pid_t,
+    netns_fd: Option<&std::fs::File>,
+    n: u32,
+    ip: [u8; 4],
+    prefix: u8,
+    gateway: [u8; 4],
+    mac: Option<[u8; 6]>,
+    v6: Option<Ip6>,
+    plug: Plug,
+) -> io::Result<Option<Macvlan>> {
     let Plug { internal, no_ipv4, mtu, no_icc, macvlan, ipvlan, .. } = plug;
     let internal = internal || plug.own_link();
     let mac = Some(mac.unwrap_or_else(|| mac_for(ip)));
-    let mut host = Netlink::open(libc::NETLINK_ROUTE)?;
     let parent = if plug.own_link() {
-        macvlan_parent(&mut host, bridge)?
+        macvlan_parent(bridges.route_nl()?, bridge)?
     } else {
-        let index = bridges.ensure(bridge, (!no_ipv4).then_some(gateway), prefix, v6)?;
+        let index = bridges.ensure_with(bridge, plug.bridge_has_ipv4().then_some(gateway), prefix, v6, internal)?;
         bridges.keep_apart(bridge, no_icc)?;
         index
     };
-    let netns = std::sync::Arc::new(std::fs::File::open(format!("/proc/{pid}/ns/net"))?);
+    // The caller's descriptor of the namespace when it has one.
+    let netns = std::sync::Arc::new(match netns_fd {
+        Some(f) => f.try_clone()?,
+        None => std::fs::File::open(format!("/proc/{pid}/ns/net"))?,
+    });
+    let host = bridges.route_nl()?;
     // A stopped container's link may still hold this address and MAC.
-    delete_retired(&mut host);
+    delete_retired(host);
     let ifname = format!("eth{n}");
-    match (macvlan, ipvlan) {
-        (Some(mode), _) => netlink::create_macvlan(&mut host, parent, &netns, CONTAINER_MTU, host_ifname, mac, mode)?,
-        (None, Some((mode, flags))) => netlink::create_ipvlan(&mut host, parent, &netns, CONTAINER_MTU, host_ifname, mode, flags)?,
-        (None, None) => netlink::create_veth(&mut host, host_ifname, parent, &netns, mtu.unwrap_or(CONTAINER_MTU), &ifname, mac)?,
+    // Traffic between two ports of a bridge is switched and never reaches
+    // the forward filter, so the bridge itself keeps them apart: isolated
+    // ports exchange nothing with each other, and still reach the bridge's
+    // own address (the gateway, DNS, the way out). In the request that makes
+    // the veth, so nothing passes first. What a container has routed through
+    // the gateway instead is the forward filter's to drop (`keep_apart` above).
+    let isolated = no_icc && !plug.own_link();
+    let made = match (macvlan, ipvlan) {
+        (Some(mode), _) => netlink::create_macvlan(host, parent, &netns, CONTAINER_MTU, host_ifname, mac, mode),
+        (None, Some((mode, flags))) => netlink::create_ipvlan(host, parent, &netns, CONTAINER_MTU, host_ifname, mode, flags),
+        (None, None) => netlink::create_veth(host, host_ifname, parent, &netns, mtu.unwrap_or(CONTAINER_MTU), &ifname, mac, isolated),
+    };
+    if let Err(e) = made {
+        if isolated {
+            // Not left behind on the bridge as an ordinary port.
+            let _ = netlink::delete_link(host, host_ifname);
+        }
+        return Err(e);
     }
     if plug.own_link() {
         // The kernel checks the new link's name in the parent's namespace
@@ -909,49 +1691,54 @@ pub fn attach(bridges: &mut Bridges, bridge: &str, host_ifname: &str, pid: libc:
             return Err(e);
         }
     }
-    if no_icc && !plug.own_link() {
-        // Traffic between two ports of a bridge is switched and never
-        // reaches the forward filter, so the bridge itself keeps them apart:
-        // isolated ports exchange nothing with each other, and still reach
-        // the bridge's own address (the gateway, DNS, the way out). Before
-        // the interface inside is up, so nothing passes first. What a
-        // container has routed through the gateway instead is the forward
-        // filter's to drop (`keep_apart` above).
-        if let Err(e) = sys::write_file(&format!("/sys/class/net/{host_ifname}/brport/isolated"), "1") {
-            // Not left behind on the bridge as an ordinary port.
-            let _ = netlink::delete_link(&mut host, host_ifname);
-            return Err(e);
-        }
-    }
     if let Some(mtu) = mtu.filter(|_| !plug.own_link()) {
         // The bridge sends too (the gateway, forwarded replies), and left
         // alone it only ever shrinks to its smallest port. After the veth:
         // an older kernel refuses a bridge an MTU above its ports'.
-        if let Err(e) = netlink::set_mtu(&mut host, parent, mtu) {
+        if let Err(e) = netlink::set_mtu(host, parent, mtu) {
             // The link is not left plugged into a bridge with another MTU.
-            let _ = netlink::delete_link(&mut host, host_ifname);
+            let _ = netlink::delete_link(host, host_ifname);
             return Err(e);
         }
     }
     let link = plug.own_link().then(|| Macvlan { netns: netns.clone(), ifname: ifname.clone() });
     let set = (|| -> io::Result<()> {
-        // By name: a new namespace may have tunl0, gre0 … before it.
-        let index = netlink::index_in(&netns, &ifname)?;
-        if v6.is_none() && !plug.keep_ipv6 {
-            // Before it is up, so it never gets a link-local address. A kernel
-            // without IPv6 has no such file, and nothing to turn off.
-            let _ = netlink::in_netns(&netns, || sys::write_file(&format!("/proc/sys/net/ipv6/conf/{ifname}/disable_ipv6"), "1"));
+        // Enter the container's network namespace once to resolve the peer
+        // index, disable IPv6 link-local when IPv6 is off, and open the inner
+        // route socket.
+        let (index, mut inner) = netlink::in_netns(&netns, || {
+            // By name: a new namespace may have tunl0, gre0 … before it.
+            let idx = netlink::index_of(&ifname)?;
+            if v6.is_none() && !plug.keep_ipv6 {
+                // Before it is up, so it never gets a link-local address. A kernel
+                // without IPv6 has no such file, and nothing to turn off.
+                let _ = sys::write_file(&format!("/proc/sys/net/ipv6/conf/{ifname}/disable_ipv6"), "1");
+            }
+            let nl = Netlink::open(libc::NETLINK_ROUTE)?;
+            Ok((idx, nl))
+        })?;
+        if n == 0 {
+            let mut batch = Vec::with_capacity(4);
+            batch.push(netlink::set_up_msg(1)); // lo
+            if !no_ipv4 {
+                batch.push(netlink::add_address_msg(index, ip, prefix));
+            }
+            if let Some(v) = v6 {
+                batch.push(netlink::add_address6_msg(index, v.ip, v.prefix));
+            }
+            batch.push(netlink::set_up_msg(index));
+            inner.request(&mut batch)?;
+        } else {
+            netlink::set_up(&mut inner, 1)?; // lo
+            if !no_ipv4 {
+                netlink::add_address(&mut inner, index, ip, prefix)?;
+            }
+            if let Some(v) = v6 {
+                netlink::add_address6(&mut inner, index, v.ip, v.prefix)?;
+            }
+            netlink::set_up(&mut inner, index)?;
         }
-        let mut inner = Netlink::open_in(&netns)?;
-        netlink::set_up(&mut inner, 1)?; // lo
-        if !no_ipv4 {
-            netlink::add_address(&mut inner, index, ip, prefix)?;
-        }
-        if let Some(v) = v6 {
-            netlink::add_address6(&mut inner, index, v.ip, v.prefix)?;
-        }
-        netlink::set_up(&mut inner, index)?;
-        if !internal && !no_ipv4 {
+        if !internal && plug.bridge_has_ipv4() {
             if n == 0 {
                 netlink::add_default_route(&mut inner, index, gateway)?;
             } else if gateway != [0; 4] {
@@ -979,6 +1766,7 @@ pub fn attach(bridges: &mut Bridges, bridge: &str, host_ifname: &str, pid: libc:
 
 /// Host-side veths of stopped containers, deleted by the next `attach`.
 static RETIRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static HAS_RETIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Notes a stopped container's host-side veths for the next `attach` to
 /// delete. Deleting one waits out RCU, 15-40 ms that every request after
@@ -989,12 +1777,19 @@ static RETIRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// to the old namespace, and that answered with resets (a download that
 /// broke mid-TLS or stalled).
 pub fn retire(veths: &[String]) {
+    if veths.is_empty() {
+        return;
+    }
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(veths);
+    HAS_RETIRED.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Deletes the veths `retire` noted. Gone already (the kernel took them
 /// with their namespace) is fine.
 fn delete_retired(nl: &mut Netlink) {
+    if !HAS_RETIRED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
     for v in std::mem::take(&mut *RETIRED.lock().unwrap_or_else(|e| e.into_inner())) {
         let _ = netlink::delete_link(nl, &v);
     }
@@ -1029,7 +1824,7 @@ pub struct WayOut {
 impl WayOut {
     /// None for a network that gives no default route (see `attach`).
     pub fn of(ifname: &str, gateway: [u8; 4], v6: Option<Ip6>, plug: Plug) -> Option<WayOut> {
-        let gateway = (!plug.no_ipv4 && gateway != [0; 4]).then_some(gateway);
+        let gateway = (plug.bridge_has_ipv4() && gateway != [0; 4]).then_some(gateway);
         let gateway6 = v6.map(|v| v.gateway);
         (!plug.internal && !plug.own_link() && (gateway.is_some() || gateway6.is_some())).then(|| WayOut { priority: plug.gw_priority, ifname: ifname.to_owned(), gateway, gateway6 })
     }
@@ -1124,7 +1919,7 @@ mod tests {
 
     #[test]
     fn network_claim_excludes_other_holders_until_teardown() {
-        let name = format!("asagiri-netns-test-{}", std::process::id());
+        let name = format!("asagiri-netns-claim-test-{}", std::process::id());
         let claim = claim_host_network(name.as_bytes()).unwrap();
         assert_eq!(claim_host_network(name.as_bytes()).unwrap_err().kind(), io::ErrorKind::AddrInUse);
         drop(claim);
@@ -1232,7 +2027,7 @@ mod tests {
         let mut buf = Vec::new();
         asagiri_proto::encode_net_attach(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &["web"], &["internal=1", "mtu=1400"]);
         let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
-        assert_eq!(Plug::from_opts(net.opts), Plug { gw_priority: 0, internal: true, no_ipv4: false, keep_ipv6: false, mtu: Some(1400), no_icc: false, macvlan: None, ipvlan: None });
+        assert_eq!(Plug::from_opts(net.opts), Plug { gw_priority: 0, internal: true, no_ipv4: false, no_gateway4: false, keep_ipv6: false, mtu: Some(1400), no_icc: false, macvlan: None, ipvlan: None });
         let mut buf = Vec::new();
         asagiri_proto::encode_net_attach::<&str>(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &[], &[]);
         let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
@@ -1244,7 +2039,7 @@ mod tests {
         let mut buf = Vec::new();
         asagiri_proto::encode_net_attach(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &["web"], &["internal=1", "noicc=1"]);
         let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
-        assert_eq!(Plug::from_opts(net.opts), Plug { gw_priority: 0, internal: true, no_ipv4: false, keep_ipv6: false, mtu: None, no_icc: true, macvlan: None, ipvlan: None });
+        assert_eq!(Plug::from_opts(net.opts), Plug { gw_priority: 0, internal: true, no_ipv4: false, no_gateway4: false, keep_ipv6: false, mtu: None, no_icc: true, macvlan: None, ipvlan: None });
         let mut buf = Vec::new();
         asagiri_proto::encode_net_attach::<&str>(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &[], &[]);
         let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
@@ -1338,6 +2133,109 @@ mod tests {
         assert!(dhcp.apply_static(ip, 24, gateway, gateway).unwrap());
         assert_eq!(dhcp.lease.unwrap().gateway, gateway);
     }
+
+    #[test]
+    fn collect_foreign_bridges_skips_asagiri_non_bridges_and_default_route_bridges() {
+        let dir = std::env::temp_dir().join(format!("asagiri-net-foreign-bridges-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for dev in ["asagiri0", "asagiri1", "docker0", "br-1234", "virbr0", "vmbr0"] {
+            std::fs::create_dir_all(dir.join(dev).join("bridge")).unwrap();
+        }
+        for dev in ["eth0", "tailscale0", "wg0", "lo"] {
+            std::fs::create_dir_all(dir.join(dev)).unwrap();
+        }
+        let defaults = vec!["eth0".to_owned(), "tailscale0".to_owned(), "vmbr0".to_owned()];
+        assert_eq!(collect_foreign_bridges(&dir, &defaults), vec!["br-1234", "docker0", "virbr0"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An isolated network's bridge has no IPv4 address (#1001): no gateway
+    /// to route by or serve DNS on, though the container keeps its own.
+    #[test]
+    fn an_isolated_bridge_has_no_ipv4_gateway() {
+        let iso = Plug { internal: true, no_gateway4: true, ..Plug::default() };
+        assert!(!iso.bridge_has_ipv4());
+        assert!(!Plug { no_ipv4: true, ..Plug::default() }.bridge_has_ipv4());
+        assert!(Plug { internal: true, ..Plug::default() }.bridge_has_ipv4(), "a plain internal network keeps its gateway");
+        assert_eq!(WayOut::of("eth0", [10, 0, 0, 1], None, iso), None);
+        let w = WayOut::of("eth1", [10, 0, 0, 1], None, Plug { no_gateway4: true, ..Plug::default() });
+        assert_eq!(w.and_then(|w| w.gateway), None, "never an IPv4 default route by a gateway that isn't there");
+    }
+
+    #[test]
+    fn plug_reads_internal_no_ipv4_no_gateway4_and_no_icc_options() {
+        let mut buf = Vec::new();
+        asagiri_proto::encode_net_attach(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &[], &["internal=1", "nogw4=1", "noicc=1"]);
+        let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
+        assert_eq!(Plug::from_opts(net.opts), Plug { internal: true, no_ipv4: false, no_gateway4: true, no_icc: true, ..Plug::default() });
+    }
+
+    #[test]
+    fn internal_bridges_are_recorded_and_excluded_from_ipv4_and_ipv6_masquerade() {
+        let gw6_ext = [0xfd, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let gw6_int = [0xfd, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let records = vec![
+            BridgeRecord { name: "asagiri0".into(), subnet4: Some(([172, 17, 0, 0], 16)), gw4: Some([172, 17, 0, 1]), gw6: Some(gw6_ext), internal: false },
+            BridgeRecord { name: "asagiri1".into(), subnet4: Some(([172, 18, 0, 0], 16)), gw4: Some([172, 18, 0, 1]), gw6: None, internal: true },
+            BridgeRecord { name: "asagiri2".into(), subnet4: None, gw4: None, gw6: None, internal: true },
+            BridgeRecord { name: "asagiri3".into(), subnet4: None, gw4: None, gw6: Some(gw6_int), internal: true },
+        ];
+        assert_eq!(masq4_subnets(&records), vec![([172, 17, 0, 0], 16)], "internal subnets are never masqueraded in IPv4");
+        assert_eq!(
+            internal_bridges_of(&records),
+            vec![
+                netlink::InternalBridge { name: "asagiri1".into(), gw4: Some([172, 18, 0, 1]), gw6: None },
+                netlink::InternalBridge { name: "asagiri2".into(), gw4: None, gw6: None },
+                netlink::InternalBridge { name: "asagiri3".into(), gw4: None, gw6: Some(gw6_int) },
+            ]
+        );
+        let skip = egress_skip_from(Some(([192, 168, 64, 0], 24)), &records);
+        assert!(skip.contains(&([172, 17, 0, 0], 16)) && skip.contains(&([172, 18, 0, 0], 16)));
+
+        let mut made = HashMap::new();
+        made.insert("asagiri0".into(), (10, Some([172, 17, 0, 1]), 16, Some((gw6_ext, 64)), false));
+        made.insert("asagiri3".into(), (13, None, 64, Some((gw6_int, 64)), true));
+        let (subnets6, names6) = nat6_inputs(&made);
+        assert_eq!(subnets6.len(), 1, "internal IPv6 subnets are never masqueraded");
+        assert_eq!((subnets6[0].0[2], subnets6[0].1), (1, 64));
+        assert_eq!(names6, vec!["asagiri0".to_owned(), "asagiri3".to_owned()]);
+    }
+
+    #[test]
+    fn bridge_ipv4_reads_an_interfaces_address() {
+        assert_eq!(bridge_ipv4("lo"), Some([127, 0, 0, 1]));
+        assert_eq!(bridge_ipv4("asagiri-no-such-if"), None);
+    }
+
+    #[test]
+    fn bridges_ensure_is_idempotent_and_adds_ipv6_in_place() {
+        let gw4 = [172, 17, 0, 1];
+        let gw6 = [0xfd, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1];
+        let other6 = [0xfd, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1];
+        let v6 = Ip6 { ip: gw6, prefix: 64, gateway: gw6 };
+
+        let mut bridges = Bridges::default();
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 16, None, false), BridgePlan::Create);
+
+        // Once asagiri0 is brought up IPv4-only (e.g. by host-network DNS on a fresh VM),
+        // a repeat ensure reuses it without touching netlink, and a later IPv6 attach
+        // upgrades it in place rather than tearing it down.
+        bridges.made.insert("asagiri0".into(), (42, Some(gw4), 16, None, false));
+        assert_eq!(bridges.ensure("asagiri0", Some(gw4), 16, None).unwrap(), 42);
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 16, Some((gw6, 64)), false), BridgePlan::AddV6(42));
+        assert_eq!(bridges.plan("asagiri0", Some([172, 18, 0, 1]), 16, None, false), BridgePlan::Recreate);
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 24, None, false), BridgePlan::Recreate);
+        assert_eq!(bridges.plan("asagiri0", None, 16, Some((gw6, 64)), false), BridgePlan::Recreate);
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 16, None, true), BridgePlan::Recreate, "switching internal flag recreates bridge");
+
+        // Once IPv6 is configured on asagiri0, both matching IPv6 callers and IPv4-only
+        // callers reuse the existing bridge; a different IPv6 subnet recreates it.
+        bridges.made.insert("asagiri0".into(), (42, Some(gw4), 16, Some((gw6, 64)), false));
+        assert_eq!(bridges.ensure("asagiri0", Some(gw4), 16, Some(v6)).unwrap(), 42);
+        assert_eq!(bridges.ensure("asagiri0", Some(gw4), 16, None).unwrap(), 42);
+        assert_eq!(bridges.plan("asagiri0", Some(gw4), 16, Some((other6, 64)), false), BridgePlan::Recreate);
+    }
+
     fn test_dhcp() -> Dhcp {
         let (r, _w) = sys::pipe().unwrap();
         Dhcp { sock: r, index: 2, mac: [2, 0, 0, 0, 0, 1], xid: 1, state: DhcpState::Discovering, next_send: Instant::now() + Duration::from_secs(1), attempt: 1, lease: None }
@@ -1369,5 +2267,271 @@ mod tests {
         // No-op when a lease (from DHCP or SetUplink) is already active.
         assert!(!dhcp.apply_static_with([192, 168, 64, 9], 24, [192, 168, 64, 1], [0; 4], |_| panic!("must not reconfigure")).unwrap());
         assert_eq!(dhcp.lease.as_ref().unwrap().ip, [192, 168, 64, 2]);
+    }
+
+    #[test]
+    fn effective_host_addr_uses_wsl_host_addr_only_when_wsl_relay_active() {
+        assert_eq!(effective_host_addr_for(false, false), HOST_ADDR);
+        assert_eq!(effective_host_addr_for(false, true), HOST_ADDR);
+        assert_eq!(effective_host_addr_for(true, false), HOST_ADDR);
+        assert_eq!(effective_host_addr_for(true, true), WSL_HOST_ADDR);
+        assert!(is_hostrelay_cmdline(b"/usr/local/bin/asagiri\0hostrelay\0"));
+        assert!(!is_hostrelay_cmdline(b"/usr/local/bin/asagiri\0daemon\0"));
+        assert!(!is_hostrelay_cmdline(b""));
+        let pid_path = std::env::temp_dir().join(format!("asagiri-net-hostrelay-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pid_path);
+        assert!(!pid_file_alive(&pid_path, |_| true));
+        std::fs::write(&pid_path, format!("{}\n", std::process::id())).unwrap();
+        assert!(pid_file_alive(&pid_path, |_| true));
+        assert!(!pid_file_alive(&pid_path, |_| false));
+        let _ = std::fs::remove_file(&pid_path);
+    }
+
+    #[test]
+    fn parse_egress_routes_orders_longest_prefix_first_and_supports_bypass_prefixes() {
+        let rules = parse_egress_route_strs(["10.0.0.0/12", "!10.0.1.0/24", "10.0.1.200/32", "198.18.0.0/15", "!10.0.1.0/24"]);
+        assert_eq!(
+            rules,
+            vec![
+                netlink::EgressRule { net: [10, 0, 1, 200], prefix: 32, bypass: false },
+                netlink::EgressRule { net: [10, 0, 1, 0], prefix: 24, bypass: true },
+                netlink::EgressRule { net: [198, 18, 0, 0], prefix: 15, bypass: false },
+                netlink::EgressRule { net: [10, 0, 0, 0], prefix: 12, bypass: false },
+            ]
+        );
+        assert!(has_active_egress(&rules));
+        assert!(!egress_prefers_dns_relay(&rules));
+
+        let bypass_only = parse_egress_route_strs(["!0.0.0.0/0"]);
+        assert!(!has_active_egress(&bypass_only));
+        assert!(!egress_prefers_dns_relay(&bypass_only));
+
+        let full = parse_egress_route_strs(["0.0.0.0/0", "!10.0.1.0/24"]);
+        assert!(has_active_egress(&full));
+        assert!(egress_prefers_dns_relay(&full));
+
+        // OpenVPN / WireGuard `def1` full-tunnel splits the default route into 0/1 + 128.0/1 (#1137).
+        let def1 = parse_egress_route_strs(["0.0.0.0/1", "128.0.0.0/1", "!192.168.64.0/24"]);
+        assert!(has_active_egress(&def1));
+        assert!(egress_prefers_dns_relay(&def1));
+
+        let half_only = parse_egress_route_strs(["0.0.0.0/1"]);
+        assert!(!egress_prefers_dns_relay(&half_only));
+        let half_bypassed = parse_egress_route_strs(["0.0.0.0/1", "!128.0.0.0/1"]);
+        assert!(!egress_prefers_dns_relay(&half_bypassed));
+    }
+
+    #[test]
+    fn set_egress_routes_rolls_back_on_failed_refresh() {
+        if unsafe { libc::geteuid() } != 0 {
+            let good = vec![netlink::EgressRule { net: [10, 44, 0, 0], prefix: 16, bypass: false }];
+            *EGRESS_ROUTES.lock().unwrap() = good.clone();
+            *NAT.lock().unwrap() = Some(Nat { uplink: 0, redirect: false, dnat: Vec::new(), gateway: [0; 4] });
+            let attempted = vec![netlink::EgressRule { net: [198, 18, 0, 0], prefix: 15, bypass: false }];
+            assert!(set_egress_routes(attempted).is_err(), "unprivileged refresh_nat must fail");
+            assert_eq!(&*EGRESS_ROUTES.lock().unwrap(), &good, "failed set_egress_routes must roll EGRESS_ROUTES back");
+            assert!(NAT.lock().unwrap().is_some(), "failed refresh_nat must preserve NAT");
+            *EGRESS_ROUTES.lock().unwrap() = Vec::new();
+            *NAT.lock().unwrap() = None;
+            return;
+        }
+
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            unsafe {
+                if libc::unshare(libc::CLONE_NEWNET) != 0 {
+                    libc::_exit(2);
+                }
+            }
+            let good = vec![netlink::EgressRule { net: [10, 44, 0, 0], prefix: 16, bypass: false }];
+            *EGRESS_ROUTES.lock().unwrap() = good.clone();
+            *NAT.lock().unwrap() = Some(Nat { uplink: 0, redirect: false, dnat: Vec::new(), gateway: [0; 4] });
+            #[repr(C)]
+            struct CapHeader {
+                version: u32,
+                pid: i32,
+            }
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct CapData {
+                effective: u32,
+                permitted: u32,
+                inheritable: u32,
+            }
+            let hdr = CapHeader { version: 0x2008_0522, pid: 0 };
+            let data = [CapData { effective: 0, permitted: 0, inheritable: 0 }; 2];
+            assert_eq!(unsafe { libc::syscall(libc::SYS_capset, &hdr as *const CapHeader, data.as_ptr()) }, 0);
+            let attempted = vec![netlink::EgressRule { net: [198, 18, 0, 0], prefix: 15, bypass: false }];
+            assert!(set_egress_routes(attempted).is_err(), "refresh_nat without CAP_NET_ADMIN must fail");
+            assert_eq!(&*EGRESS_ROUTES.lock().unwrap(), &good, "failed set_egress_routes must roll EGRESS_ROUTES back");
+            assert!(NAT.lock().unwrap().is_some(), "failed refresh_nat must preserve NAT");
+            unsafe { libc::_exit(0) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "rollback child failed: {status:#x}");
+    }
+
+    #[test]
+    fn nft_masq_missing_falls_back_without_tearing_down_bridge() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // 1. #1155: when `nft_masq` is missing (`ENOENT`) and `modprobe` succeeds, retries native masq once.
+        let no_fib = AtomicBool::new(false);
+        let no_masq = AtomicBool::new(false);
+        let modprobed = AtomicBool::new(false);
+        let mut modprobe_calls = 0usize;
+        let mut sync_calls = 0usize;
+        let mut install_calls: Vec<usize> = Vec::new();
+        install_nat_with_fallbacks(
+            false,
+            false,
+            &[([172, 17, 0, 0], 16)],
+            &no_fib,
+            &no_masq,
+            &modprobed,
+            Vec::new,
+            || {
+                modprobe_calls += 1;
+                true
+            },
+            |_| {
+                sync_calls += 1;
+                true
+            },
+            |_, subnets| {
+                install_calls.push(subnets.len());
+                if install_calls.len() == 1 {
+                    Err(io::Error::from_raw_os_error(libc::ENOENT))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect("succeeds after modprobe nft_masq");
+        assert_eq!(modprobe_calls, 1);
+        assert_eq!(sync_calls, 0);
+        assert_eq!(install_calls, vec![1, 1]);
+        assert!(!no_masq.load(Ordering::Relaxed));
+
+        // 2. #1155: in a managed sandbox where `modprobe` fails and `nft_masq` stays unavailable,
+        // falls back to `subnets = &[]` (`no_masq`), latches `no_masq`, and syncs iptables masquerade.
+        let no_fib = AtomicBool::new(false);
+        let no_masq = AtomicBool::new(false);
+        let modprobed = AtomicBool::new(false);
+        let mut modprobe_calls = 0usize;
+        let mut synced: Vec<Vec<([u8; 4], u8)>> = Vec::new();
+        let mut install_calls: Vec<usize> = Vec::new();
+        let subnets = [([172, 17, 0, 0], 16)];
+        install_nat_with_fallbacks(
+            false,
+            false,
+            &subnets,
+            &no_fib,
+            &no_masq,
+            &modprobed,
+            Vec::new,
+            || {
+                modprobe_calls += 1;
+                false
+            },
+            |s| {
+                synced.push(s.to_vec());
+                true
+            },
+            |_, s| {
+                install_calls.push(s.len());
+                if !s.is_empty() {
+                    Err(io::Error::from_raw_os_error(libc::ENOENT))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect("bridge startup succeeds without in-table masq");
+        assert_eq!(modprobe_calls, 1);
+        assert!(no_masq.load(Ordering::Relaxed));
+        assert_eq!(install_calls, vec![1, 0]);
+        assert_eq!(synced, vec![subnets.to_vec()]);
+
+        // Subsequent rebuilds go directly to `no_masq` (`subnets = &[]`) without re-probing `masq`.
+        let subnets2 = [([172, 17, 0, 0], 16), ([172, 18, 0, 0], 16)];
+        install_nat_with_fallbacks(
+            false,
+            false,
+            &subnets2,
+            &no_fib,
+            &no_masq,
+            &modprobed,
+            Vec::new,
+            || panic!("must not modprobe again"),
+            |s| {
+                synced.push(s.to_vec());
+                true
+            },
+            |_, s| {
+                install_calls.push(s.len());
+                assert!(s.is_empty());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(install_calls, vec![1, 0, 0]);
+        assert_eq!(synced.last().unwrap(), &subnets2);
+
+        // 3. VM (`redirect = true`) never masks `ENOENT` via `no_masq`.
+        let vm_err = install_nat_with_fallbacks(
+            true,
+            false,
+            &subnets,
+            &AtomicBool::new(false),
+            &AtomicBool::new(false),
+            &AtomicBool::new(false),
+            Vec::new,
+            || true,
+            |_| true,
+            |_, _| Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        )
+        .unwrap_err();
+        assert_eq!(vm_err.raw_os_error(), Some(libc::ENOENT));
+
+        // 4. Root kernel verification: real `Bridges::ensure` startup in isolated netns under `NO_MASQ4 = true`.
+        if unsafe { libc::geteuid() } == 0 {
+            let child = unsafe { libc::fork() };
+            assert!(child >= 0);
+            if child == 0 {
+                unsafe {
+                    if libc::unshare(libc::CLONE_NEWNET) != 0 {
+                        libc::_exit(2);
+                    }
+                }
+                NO_MASQ4.store(true, Ordering::Relaxed);
+                *NAT.lock().unwrap() = Some(Nat { uplink: 0, redirect: false, dnat: Vec::new(), gateway: [0; 4] });
+                let mut bridges = Bridges::default();
+                let idx = bridges.ensure("asagiri0", Some([172, 17, 0, 1]), 16, None).expect("asagiri0 comes up under NO_MASQ4");
+                assert!(idx > 0);
+                assert_eq!(bridge_ipv4("asagiri0"), Some([172, 17, 0, 1]));
+                unsafe { libc::_exit(0) };
+            }
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+            assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "netns child failed: {status:#x}");
+        }
+    }
+
+    #[test]
+    fn rps_cpu_mask_formats_single_and_multi_word_cpumasks() {
+        let seq = |n: usize| (0..n).collect::<Vec<_>>();
+        assert_eq!(format_rps_cpu_mask(&[]), None);
+        assert_eq!(format_rps_cpu_mask(&[0]), None);
+        assert_eq!(format_rps_cpu_mask(&seq(2)).as_deref(), Some("3"));
+        assert_eq!(format_rps_cpu_mask(&seq(3)).as_deref(), Some("7"));
+        assert_eq!(format_rps_cpu_mask(&seq(4)).as_deref(), Some("e"));
+        assert_eq!(format_rps_cpu_mask(&seq(8)).as_deref(), Some("fe"));
+        assert_eq!(format_rps_cpu_mask(&[0, 2, 4, 6]).as_deref(), Some("54"));
+        assert_eq!(format_rps_cpu_mask(&seq(32)).as_deref(), Some("fffffffe"));
+        assert_eq!(format_rps_cpu_mask(&seq(33)).as_deref(), Some("1,fffffffe"));
+        assert_eq!(format_rps_cpu_mask(&seq(64)).as_deref(), Some("ffffffff,fffffffe"));
     }
 }

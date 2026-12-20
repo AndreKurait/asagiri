@@ -5,6 +5,7 @@
 set -euo pipefail
 bench_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 label=$1; S=${SOCK:?}; OUT=${OUT:-$(dirname "$0")/results}; RUNS=${RUNS:-30}
+mkdir -p "$OUT"
 c() { curl -fsS --unix-socket "$S" "$@"; }
 API_BENCH_DIR=$(mktemp -d) || exit 1
 export API_BENCH_DIR

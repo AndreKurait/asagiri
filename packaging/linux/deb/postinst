@@ -56,10 +56,24 @@ case "$1" in
     ;;
   configure)
     getent group asagiri >/dev/null || groupadd --system asagiri
-    # NetworkManager reads conf.d when it starts or is told to: without
-    # this, asagiri.conf there would wait for the next boot. Nothing to do
-    # without it.
-    nmcli general reload conf >/dev/null 2>&1 || true
+    # On SELinux hosts with container-selinux, label asagiri and asagiri-init as
+    # container_runtime_exec_t so systemd starts asagiri.service in
+    # container_runtime_t (matching containerd/crio/runc/podman).
+    if [ -e /sys/fs/selinux/enforce ]; then
+      if command -v semanage >/dev/null 2>&1; then
+        (semanage fcontext -a -t container_runtime_exec_t '/usr/bin/asagiri(-init)?' 2>/dev/null \
+          || semanage fcontext -m -t container_runtime_exec_t '/usr/bin/asagiri(-init)?' 2>/dev/null) || true
+        restorecon -F /usr/bin/asagiri /usr/bin/asagiri-init >/dev/null 2>&1 || true
+      elif command -v chcon >/dev/null 2>&1; then
+        chcon -t container_runtime_exec_t /usr/bin/asagiri /usr/bin/asagiri-init >/dev/null 2>&1 || true
+      fi
+    fi
+    # NetworkManager reads conf.d when it starts or is told to: without this,
+    # asagiri.conf there would wait for the next boot. Guarded so chroots and
+    # containers without a live NetworkManager don't block on D-Bus.
+    if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+      nmcli general reload conf >/dev/null 2>&1 || true
+    fi
     # The engine isn't started or enabled here: it starts when someone sets
     # Asagiri up (the window's Allow access, or `asagiri host-access`, which runs
     # `systemctl enable --now asagiri`). Installing alone runs nothing.
@@ -68,10 +82,28 @@ case "$1" in
       # An upgrade ($2 is the version it replaced) leaves a running engine
       # alone, so it keeps running the old binary until it restarts.
       # Restarting stops its containers, so that's the user's call.
+      # In Kubernetes node mode, check keeper protocols too (design.md K11/3p):
+      # - same protocol: a restart keeps running pods in their keepers
+      # - protocol bump: don't restart; print drain steps instead
       if [ -n "${2:-}" ] && systemctl is-active -q asagiri.service; then
-        echo "Asagiri is upgraded from $2. The engine keeps running $2 until it restarts:"
-        echo "  sudo systemctl restart asagiri   (running containers stop; those with a restart policy start again)"
-        echo "or open Asagiri and choose Restart engine. The next boot starts the new one either way."
+        if grep -Eq '^[[:space:]]*node[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)' /etc/asagiri/cri.toml 2>/dev/null; then
+          if /usr/bin/asagiri keeper check >/dev/null 2>&1; then
+            rm -f /run/asagiri-keeper/upgrade-pending 2>/dev/null || true
+            echo "Asagiri is upgraded from $2 (node mode, compatible keeper protocol). The engine keeps running $2 until it restarts:"
+            echo "  sudo systemctl restart asagiri   (pods stay running in their keepers)"
+          else
+            echo "Asagiri is upgraded from $2, but running pod keepers use a different protocol."
+            echo "Leaving the existing Asagiri running so pods stay up. Drain this node, then restart keepers:"
+            echo "  kubectl drain <node> --ignore-daemonsets"
+            echo "  sudo asagiri keeper restart"
+            mkdir -p /run/asagiri-keeper 2>/dev/null || true
+            printf 'upgraded_from=%s\n' "$2" > /run/asagiri-keeper/upgrade-pending 2>/dev/null || true
+          fi
+        else
+          echo "Asagiri is upgraded from $2. The engine keeps running $2 until it restarts:"
+          echo "  sudo systemctl restart asagiri   (running containers stop; those with a restart policy start again)"
+          echo "or open Asagiri and choose Restart engine. The next boot starts the new one either way."
+        fi
       fi
     fi
     stale_asagiri

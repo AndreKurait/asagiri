@@ -61,8 +61,10 @@ case "$(uname -s)" in
     case "$arch" in arm64|x86_64) ;; *) fail "Unsupported Mac architecture: $arch" ;; esac
     # A terminal running under Rosetta still needs the native Apple Silicon app.
     if [ "$arch" = x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then arch=arm64; fi
-    major=$(sw_vers -productVersion | cut -d . -f 1)
-    [ "$major" -ge 14 ] || fail "macOS 14 or newer is required"
+    macos=$(sw_vers -productVersion)
+    major=${macos%%.*} minor=${macos#"$major"}; minor=${minor#.}; minor=${minor%%.*}
+    case "$major.$minor" in .*|*[!0-9.]*) fail "Unrecognized macOS version: $macos" ;; esac
+    [ "$major" -gt 12 ] || { [ "$major" -eq 12 ] && [ "${minor:-0}" -ge 3 ]; } || fail "macOS 12.3 or newer is required"
     fetch "$site/downloads/$channel/macos-$arch.txt" "$tmp/metadata" ||
       fail "This channel has no published download yet. See $site/install/"
     version='' url='' expected=''

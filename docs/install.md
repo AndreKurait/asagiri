@@ -7,7 +7,7 @@ tested prerelease. Downloads are available after the first release publishes.
 
 ## macOS
 
-Requires macOS 14 or newer, on Apple Silicon or Intel.
+Requires macOS 12.3 or newer, on Apple Silicon or Intel.
 
 Open the installation page, choose your Mac, open the DMG, and drag Asagiri
 to Applications. Open Asagiri to complete its setup.

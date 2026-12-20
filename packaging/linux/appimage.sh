@@ -11,6 +11,7 @@ bindir=$1 window=$2 outdir=$3 cache=${4:-${XDG_CACHE_HOME:-$HOME/.cache}/asagiri
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1 | tr -d '\r')
+[ -n "$version" ] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
 for b in "$bindir/asagiri" "$bindir/asagiri-init" "$window"; do
   [ -x "$b" ] || { echo "no $b" >&2; exit 1; }
 done
@@ -70,7 +71,7 @@ sed -e 's|^Exec=.*|Exec=asagiri|' -e 's|^Icon=.*|Icon=asagiri|' "$root/contrib/l
 install -D -m 644 "$app/asagiri.desktop" "$app/usr/share/applications/asagiri.desktop"
 # The AppImage format expects a 256x256 PNG at .DirIcon; hicolor carries every size.
 install -m 644 "$root/brand/icon/png/asagiri-app-icon-256.png" "$app/asagiri.png"
-ln -s asagiri.png "$app/.DirIcon"
+ln -sf asagiri.png "$app/.DirIcon"
 for size in 16 32 64 128 256 512; do
   install -D -m 644 "$root/brand/icon/png/asagiri-app-icon-$size.png" "$app/usr/share/icons/hicolor/${size}x$size/apps/asagiri.png"
 done

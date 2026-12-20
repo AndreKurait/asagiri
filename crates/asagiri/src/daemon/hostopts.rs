@@ -1,6 +1,6 @@
 //! HostConfig settings the guest applies when a container starts:
-//! `--ulimit`, `--sysctl`, `--device`, `--device-cgroup-rule` and
-//! `--group-add` and `--pid`. They are kept as the API gave them (for inspect), checked
+//! `--ulimit`, `--sysctl`, `--device`, `--device-cgroup-rule`,
+//! `--group-add`, `--pid`, `--cgroupns`, `MaskedPaths` and `ReadonlyPaths`. They are kept as the API gave them (for inspect), checked
 //! at create with Docker's errors, and handed to the guest at every start as
 //! the `opts` lines of `Run` and `Exec` (see [`asagiri_proto::RunSpec::opts`]).
 //! `Tmpfs` is also retained for inspect; the mount records apply its options.
@@ -8,13 +8,53 @@
 use serde_json::{Value, json};
 
 /// The HostConfig keys kept with a container.
-const KEYS: [&str; 9] = ["Ulimits", "Sysctls", "Devices", "DeviceCgroupRules", "GroupAdd", "CgroupParent", "PidMode", "Tmpfs", "VolumesFrom"];
+const KEYS: [&str; 20] = ["Ulimits", "Sysctls", "Devices", "DeviceCgroupRules", "GroupAdd", "CgroupParent", "PidMode", "Tmpfs", "VolumesFrom", "MaskedPaths", "ReadonlyPaths", "CgroupnsMode", "IpcMode", "UTSMode", "CriLog", "OomScoreAdj", "CgroupUnified", "SupplementalGroupsPolicy", "UsernsMap", "UsernsJoin"];
+
+/// Keys only the containerd/CRI surface sets (CRI log files, pod user
+/// namespaces, cgroup v2 unified settings, the supplemental groups policy).
+/// That surface is behind `ASAGIRI_CONTAINERD_API`; a Docker API create must
+/// not reach the guest with them ([`strip_cri_only`]).
+pub const CRI_ONLY_KEYS: [&str; 5] = ["CriLog", "UsernsMap", "UsernsJoin", "CgroupUnified", "SupplementalGroupsPolicy"];
+
+/// Removes [`CRI_ONLY_KEYS`] from what a Docker API create keeps
+/// ([`from_host`]), so they reach the guest only through containerd/CRI.
+pub fn strip_cri_only(opts: &mut Value) {
+    if let Some(m) = opts.as_object_mut() {
+        for k in CRI_ONLY_KEYS {
+            m.remove(k);
+        }
+    }
+}
+
+/// Docker's default `MaskedPaths` and `ReadonlyPaths`, as inspect shows them.
+const MASKED: [&str; 12] = [
+    "/proc/acpi",
+    "/proc/asound",
+    "/proc/interrupts",
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/latency_stats",
+    "/proc/sched_debug",
+    "/proc/scsi",
+    "/proc/timer_list",
+    "/proc/timer_stats",
+    "/sys/devices/virtual/powercap",
+    "/sys/firmware",
+];
+const READONLY: [&str; 5] = ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"];
 
 /// `nofile` when the run sets none: what containers get on Docker Desktop
 /// and on Docker Engine under containerd's `LimitNOFILE=infinity`. Without
 /// it a container inherits the guest init's kernel default (1024:4096), and
 /// Elasticsearch, OpenSearch and Cassandra refuse to start.
 pub const DEFAULT_NOFILE: u64 = 1_048_576;
+
+/// Soft `nofile` limit for `RUN` build steps when no `--ulimit nofile=...` is
+/// passed: matches BuildKit / OCI `runc` (`1024` soft, `1048576` hard) so
+/// tools that close `[3..sysconf(_SC_OPEN_MAX))` on fork (`dpkg`, `autoconf`,
+/// `shtool`, `tar`, `rpm`, `fakeroot`) do 1,024 syscalls instead of 1,048,576,
+/// while Go/Rust/JVM compilers can still raise `rlim_cur` up to `DEFAULT_NOFILE`.
+pub const STEP_DEFAULT_NOFILE_SOFT: u64 = 1024;
 
 /// Linux's RLIMIT_* numbers by Docker's ulimit names.
 const RLIMITS: [(&str, u32); 16] = [
@@ -47,6 +87,21 @@ pub fn from_host(host: &Value) -> Value {
             m.insert(k.to_owned(), host[k].clone());
         }
     }
+    let mut unconfined = host["Privileged"].as_bool().unwrap_or(false);
+    for opt in strings(&host["SecurityOpt"]) {
+        if let Some(v) = opt.strip_prefix("systempaths=").or_else(|| opt.strip_prefix("systempaths:")) {
+            if v == "unconfined" {
+                unconfined = true;
+            } else {
+                m.entry("SecurityOpt".to_owned()).or_insert_with(|| Value::String(opt));
+            }
+        }
+    }
+    if unconfined {
+        for k in ["MaskedPaths", "ReadonlyPaths"] {
+            m.insert(k.to_owned(), json!([]));
+        }
+    }
     Value::Object(m)
 }
 
@@ -54,8 +109,38 @@ pub fn from_host(host: &Value) -> Value {
 pub fn inspect(opts: &Value, key: &str) -> Value {
     match (&opts[key], key) {
         (Value::Null, "Ulimits" | "Devices") => json!([]),
+        (Value::Null, "CgroupnsMode" | "IpcMode") => json!("private"),
+        (Value::String(s), "CgroupnsMode" | "IpcMode") if s.is_empty() => json!("private"),
+        (Value::Null, "UTSMode") => json!(""),
         (Value::Null, _) => Value::Null,
         (v, _) => v.clone(),
+    }
+}
+
+/// `MaskedPaths` or `ReadonlyPaths` for a containerd or CRI container:
+/// Docker's defaults with `given` added, never fewer (a client's list adds
+/// to them; only a privileged container goes without).
+pub fn with_floor(key: &str, given: &[String]) -> Vec<String> {
+    let floor: &[&str] = if key == "MaskedPaths" { &MASKED } else { &READONLY };
+    let mut out: Vec<String> = floor.iter().map(|p| (*p).to_owned()).collect();
+    for p in given {
+        let clean = p.trim_end_matches('/');
+        if !clean.is_empty() && !out.iter().any(|o| o == clean) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// `MaskedPaths` or `ReadonlyPaths` for inspect: empty for a privileged
+/// container, else as given or Docker's defaults.
+pub fn system_paths(opts: &Value, key: &str, privileged: bool) -> Value {
+    if privileged {
+        return json!([]);
+    }
+    match &opts[key] {
+        Value::Null => json!(if key == "MaskedPaths" { &MASKED[..] } else { &READONLY[..] }),
+        v => v.clone(),
     }
 }
 
@@ -73,15 +158,15 @@ pub fn check_device_requests(host: &Value) -> Result<(), String> {
 
 /// Refuse options whose requested behavior the guest cannot provide. Empty
 /// client defaults and the modes already used by Asagiri remain accepted.
-/// UsernsMode and CgroupParent have their own validation in the API.
+/// UsernsMode and CgroupParent have their own validation in the API; IpcMode
+/// and UTSMode values are checked by [`guest_lines`] with Docker's errors,
+/// once they are known to be strings.
 pub fn check_unsupported(host: &Value) -> Result<Vec<String>, String> {
     if !host.is_null() && !host.is_object() {
         return Err("HostConfig must be an object".into());
     }
-    const MODES: [(&str, &str, &[&str]); 6] = [
+    const MODES: [(&str, &str, &[&str]); 4] = [
         ("PidMode", "--pid", &["host"]),
-        ("IpcMode", "--ipc", &["private", "shareable"]),
-        ("UTSMode", "--uts", &[]),
         ("CgroupnsMode", "--cgroupns", &["private"]),
         ("Runtime", "--runtime", &["asagiri", "runc"]),
         ("Isolation", "--isolation", &["default"]),
@@ -97,6 +182,13 @@ pub fn check_unsupported(host: &Value) -> Result<Vec<String>, String> {
         }
         if !value.is_empty() && !same.contains(&value.as_str()) {
             return Err(format!("Asagiri does not support {flag}={value}"));
+        }
+    }
+    // Refused by name, as Asagiri always did (tests/run-options.py), before
+    // guest_lines reads the value as a mode.
+    for key in ["IpcMode", "UTSMode"] {
+        if !host[key].is_null() && !host[key].is_string() {
+            return Err(format!("{key} must be a string"));
         }
     }
     match &host["VolumesFrom"] {
@@ -118,13 +210,18 @@ pub fn check_unsupported(host: &Value) -> Result<Vec<String>, String> {
     Ok(warnings)
 }
 
+/// The warning for an OomScoreAdj that is not applied. A create applies it
+/// (`from_host` sends the guest its `oom_score_adj` line), so only an update
+/// still gets this warning (see `api::validate_limits`).
+pub const OOM_SCORE_ADJ_IGNORED: &str = "Asagiri does not support --oom-score-adj; it was ignored";
+
 /// Controls the engine currently cannot apply. Memory/swap limits, memory
 /// reservations, CPU sets and the Buildx cgroup parent are implemented and
 /// deliberately absent. OomKillDisable keeps the API's existing warning.
 pub fn resource_warnings(host: &Value) -> Result<Vec<&'static str>, String> {
     const FIELDS: [(&str, bool, &str); 10] = [
         ("MemorySwappiness", false, "Asagiri does not support --memory-swappiness; it was ignored"),
-        ("OomScoreAdj", false, "Asagiri does not support --oom-score-adj; it was ignored"),
+        ("OomScoreAdj", false, OOM_SCORE_ADJ_IGNORED),
         ("CpuRealtimePeriod", false, "Asagiri does not support --cpu-rt-period; it was ignored"),
         ("CpuRealtimeRuntime", false, "Asagiri does not support --cpu-rt-runtime; it was ignored"),
         ("BlkioWeight", false, "Asagiri does not support --blkio-weight; it was ignored"),
@@ -161,6 +258,42 @@ pub(super) fn pid_donor(mode: &str) -> Option<&str> {
     mode.strip_prefix("container:").filter(|name| super::engine::valid_container_name(name))
 }
 
+enum RlimitError {
+    Name,
+    Order,
+}
+
+/// The guest's `rlimit` line for one ulimit (RLIM_INFINITY as u64::MAX),
+/// with its RLIMIT_* number.
+fn rlimit_line(name: &str, soft: u64, hard: u64) -> Result<(u32, String), RlimitError> {
+    let res = RLIMITS.iter().find(|(n, _)| *n == name).map(|(_, r)| *r).ok_or(RlimitError::Name)?;
+    if soft > hard {
+        return Err(RlimitError::Order);
+    }
+    Ok((res, format!("rlimit\t{res}\t{soft}\t{hard}")))
+}
+
+/// A build step's lines for its `--ulimit` values (-1 unlimited), plus
+/// Docker's default `nofile` when the step does not set one (matching
+/// [`guest_lines`] without raising `LimitNOFILE` on the unit or agent).
+pub fn step_rlimit_lines(ulimits: &[crate::forge_rpc::Ulimit]) -> Result<Vec<String>, String> {
+    let n = |v: i64| if v < 0 { UNLIMITED } else { v as u64 };
+    let mut out = Vec::with_capacity(ulimits.len() + 1);
+    let mut nofile = false;
+    for u in ulimits {
+        let (res, line) = rlimit_line(&u.name, n(u.soft), n(u.hard)).map_err(|e| match e {
+            RlimitError::Name => format!("invalid ulimit type: {}", u.name),
+            RlimitError::Order => format!("ulimit soft limit must be less than or equal to hard limit: {} > {}", u.soft, u.hard),
+        })?;
+        nofile |= res == 7;
+        out.push(line);
+    }
+    if !nofile {
+        out.push(format!("rlimit\t7\t{STEP_DEFAULT_NOFILE_SOFT}\t{DEFAULT_NOFILE}"));
+    }
+    Ok(out)
+}
+
 /// The guest's lines for `opts` (from [`from_host`]), or Docker's error for
 /// the first bad setting. `net_host`: the container shares the host's (the
 /// VM's) network namespace, so `net.*` sysctls are not its own.
@@ -175,22 +308,19 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
         Value::String(mode) => return Err(format!("Asagiri does not support --pid={mode}")),
         _ => return Err("PidMode must be a string".into()),
     }
-    match &opts["CgroupParent"] {
-        Value::Null => {}
-        Value::String(parent) if parent.is_empty() => {}
-        Value::String(parent) if parent == "/docker/buildx" => out.push("cgroup-parent\t/docker/buildx".into()),
-        _ => return Err("Asagiri supports only the /docker/buildx builder cgroup parent".into()),
-    }
     let mut nofile = false;
     for u in opts["Ulimits"].as_array().into_iter().flatten() {
         let name = u["Name"].as_str().unwrap_or("");
         let res = RLIMITS.iter().find(|(n, _)| *n == name).map(|(_, r)| *r).ok_or_else(|| format!("invalid ulimit type: {name}"))?;
-        let value = |k: &str| match u[k].as_i64() {
-            Some(v) if v < 0 => UNLIMITED,
-            Some(v) => v as u64,
-            None => u[k].as_u64().unwrap_or(0),
+        // Docker decodes Soft and Hard as int64: a missing one is 0, and a
+        // string or fraction is refused rather than read as 0.
+        let value = |k: &str| match (&u[k], u[k].as_i64()) {
+            (_, Some(v)) if v < 0 => Ok(UNLIMITED),
+            (_, Some(v)) => Ok(v as u64),
+            (Value::Null, None) => Ok(0),
+            (v, None) => v.as_u64().ok_or_else(|| format!("invalid ulimit {name} {k}: {v} is not an integer")),
         };
-        let (soft, hard) = (value("Soft"), value("Hard"));
+        let (soft, hard) = (value("Soft")?, value("Hard")?);
         if soft > hard {
             return Err(format!("ulimit soft limit must be less than or equal to hard limit: {} > {}", u["Soft"], u["Hard"]));
         }
@@ -200,12 +330,40 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
     if !nofile {
         out.push(format!("rlimit\t7\t{DEFAULT_NOFILE}\t{DEFAULT_NOFILE}"));
     }
+    let mut ipc_line = None;
+    let mut ipc_host = false;
+    match &opts["IpcMode"] {
+        Value::Null => {}
+        Value::String(m) if m.is_empty() || m == "private" => {}
+        Value::String(m) if m == "shareable" => ipc_line = Some("ipc\tshareable".to_owned()),
+        Value::String(m) if m == "none" => ipc_line = Some("ipc\tnone".to_owned()),
+        Value::String(m) if m == "host" => {
+            ipc_host = true;
+            ipc_line = Some("ipc\thost".to_owned());
+        }
+        Value::String(m) if m.strip_prefix("container:").is_some_and(|t| !t.is_empty() && !t.contains(['\t', '\n', '\r', '\0'])) => {
+            ipc_line = Some(format!("ipc\tcontainer\t{}", &m["container:".len()..]));
+        }
+        Value::String(m) => return Err(format!("invalid IPC mode: {m}")),
+        other => return Err(format!("invalid IPC mode: {other}")),
+    }
+    let mut uts_host = false;
+    match &opts["UTSMode"] {
+        Value::Null => {}
+        Value::String(m) if m.is_empty() => {}
+        Value::String(m) if m == "host" => uts_host = true,
+        Value::String(m) => return Err(format!("invalid UTS mode: {m}")),
+        other => return Err(format!("invalid UTS mode: {other}")),
+    }
     if let Some(map) = opts["Sysctls"].as_object() {
         for (key, value) in map {
             let value = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
-            let (ns, path) = sysctl(key, net_host)?;
-            if value.contains(['\t', '\n']) {
+            let (ns, path) = sysctl_for(key, net_host, ipc_host, uts_host)?;
+            if value.contains(['\t', '\n']) || (ns == "vm" && !value.trim().parse::<i32>().is_ok_and(|v| v >= 0)) {
                 return Err(format!("invalid value for sysctl {key:?}"));
+            }
+            if ns == "vm" && value.trim().parse::<i64>().is_ok_and(|v| v > VM_WIDE_MAX) {
+                return Err(vm_wide_too_large(key));
             }
             out.push(format!("sysctl\t{ns}\t{path}\t{value}"));
         }
@@ -237,7 +395,254 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
         }
         out.push(format!("group\t{g}"));
     }
+    if let Some(opt) = opts["SecurityOpt"].as_str() {
+        return Err(format!("invalid --security-opt: {opt:?}"));
+    }
+    // `--security-opt systempaths=unconfined` and `--privileged` arrive as both set to [].
+    for (key, kind) in [("MaskedPaths", "masked"), ("ReadonlyPaths", "readonly")] {
+        let paths = match &opts[key] {
+            Value::Null => continue,
+            Value::Array(a) => a
+                .iter()
+                .map(|p| {
+                    p.as_str().filter(|p| {
+                        p.starts_with('/') && !p.contains(['\t', '\n', '\r', '\0']) && !p.split('/').any(|c| c == "..")
+                    })
+                })
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        let paths = paths.ok_or_else(|| format!("invalid {key}: each entry must be an absolute path"))?;
+        if paths.len() > 256 {
+            return Err(format!("{key}: at most 256 paths"));
+        }
+        out.push(std::iter::once(kind).chain(paths).collect::<Vec<_>>().join("\t"));
+    }
+    match &opts["CgroupnsMode"] {
+        Value::Null => {}
+        Value::String(m) if m.is_empty() || m == "private" => {}
+        // Start isolation: a container always gets its own cgroup namespace
+        // (create refuses `--cgroupns=host` too; this keeps a stored one closed).
+        Value::String(m) if m == "host" => return Err("Asagiri does not support --cgroupns=host".into()),
+        Value::String(m) => return Err(format!("invalid cgroup namespace mode: {m}")),
+        other => return Err(format!("invalid cgroup namespace mode: {other}")),
+    }
+    if let Some(line) = ipc_line {
+        out.push(line);
+    }
+    if uts_host {
+        out.push("uts\thost".to_owned());
+    }
+    match &opts["CgroupParent"] {
+        Value::Null => {}
+        Value::String(s) if s.is_empty() => {}
+        // The Docker API accepts only the Buildx parent (create refuses others);
+        // containerd and CRI containers bring their own validated parents.
+        Value::String(s) if s == "/docker/buildx" => out.push("cgroup-parent\t/docker/buildx".into()),
+        Value::String(s) => {
+            let norm = normalize_cgroup_parent(s)?;
+            out.push(format!("cgroup_parent\t{norm}"));
+        }
+        other => return Err(format!("invalid CgroupParent: {other}")),
+    }
+    match &opts["CriLog"] {
+        Value::Null => {}
+        Value::Object(m) => {
+            let root = m.get("root").and_then(Value::as_str).unwrap_or("");
+            let rel = m.get("rel").and_then(Value::as_str).unwrap_or("");
+            let dev = m.get("dev").and_then(Value::as_u64);
+            let ino = m.get("ino").and_then(Value::as_u64);
+            let (Some(dev), Some(ino)) = (dev, ino) else {
+                return Err("invalid CriLog: missing dev/ino".into());
+            };
+            if !root.starts_with('/')
+                || root.contains(['\t', '\n', '\0'])
+                || rel.is_empty()
+                || rel.starts_with('/')
+                || rel.contains(['\t', '\n', '\0'])
+                || rel.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+            {
+                return Err("invalid CriLog path".into());
+            }
+            out.push(format!("cri_log\t{root}\t{dev}\t{ino}\t{rel}"));
+        }
+        other => return Err(format!("invalid CriLog: {other}")),
+    }
+    match &opts["OomScoreAdj"] {
+        Value::Null => {}
+        Value::Number(n) => {
+            let Some(adj) = n.as_i64() else {
+                return Err(format!("invalid OomScoreAdj: {n}"));
+            };
+            if !(-1000..=1000).contains(&adj) {
+                return Err(format!("OomScoreAdj {adj}: must be in [-1000, 1000]"));
+            }
+            out.push(format!("oom_score_adj\t{adj}"));
+        }
+        other => return Err(format!("invalid OomScoreAdj: {other}")),
+    }
+    match &opts["SupplementalGroupsPolicy"] {
+        Value::Null => {}
+        Value::String(p) if p == "merge" || p == "strict" => {
+            // Only Linux host nodes run the matching asagiri-init directly;
+            // desktop VMs may boot an older prebuilt initrd.
+            #[cfg(target_os = "linux")]
+            out.push(format!("groups_policy\t{p}"));
+        }
+        other => return Err(format!("invalid SupplementalGroupsPolicy: {other}")),
+    }
+    match &opts["UsernsJoin"] {
+        Value::Null | Value::Bool(false) => {}
+        Value::Bool(true) => {
+            #[cfg(target_os = "linux")]
+            out.push("userns_join\t1".to_owned());
+        }
+        other => return Err(format!("invalid UsernsJoin: {other}")),
+    }
+    match &opts["UsernsMap"] {
+        Value::Null => {}
+        Value::Object(map) => {
+            for (field, tag) in [("uids", "userns_uid"), ("gids", "userns_gid")] {
+                let Some(arr) = map.get(field).and_then(Value::as_array) else {
+                    return Err(format!("invalid UsernsMap.{field}: expected array"));
+                };
+                if arr.is_empty() || arr.len() > 340 {
+                    return Err(format!("invalid UsernsMap.{field}: length out of range"));
+                }
+                for entry in arr {
+                    let Some(triple) = entry.as_array().filter(|t| t.len() == 3) else {
+                        return Err(format!("invalid UsernsMap.{field} entry: {entry}"));
+                    };
+                    let (Some(c), Some(h), Some(l)) = (
+                        triple[0].as_u64().and_then(|v| u32::try_from(v).ok()),
+                        triple[1].as_u64().and_then(|v| u32::try_from(v).ok()),
+                        triple[2].as_u64().and_then(|v| u32::try_from(v).ok()),
+                    ) else {
+                        return Err(format!("invalid UsernsMap.{field} entry: {entry}"));
+                    };
+                    if l == 0 || c.checked_add(l).is_none() || h.checked_add(l).is_none() {
+                        return Err(format!("invalid UsernsMap.{field} range: {entry}"));
+                    }
+                    #[cfg(target_os = "linux")]
+                    out.push(format!("{tag}\t{c}\t{h}\t{l}"));
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = tag;
+                }
+            }
+        }
+        other => return Err(format!("invalid UsernsMap: {other}")),
+    }
+    match &opts["CgroupUnified"] {
+        Value::Null => {}
+        Value::Object(map) => {
+            for (k, v) in map {
+                let Some(val) = v.as_str() else {
+                    return Err(format!("invalid CgroupUnified.{k}: expected string"));
+                };
+                if !is_allowed_unified(k, val) {
+                    return Err(format!("invalid CgroupUnified.{k}: {val:?}"));
+                }
+                // Only Linux host nodes run the matching asagiri-init directly;
+                // desktop VMs may boot an older prebuilt initrd.
+                #[cfg(target_os = "linux")]
+                out.push(format!("cgroup_unified\t{k}\t{val}"));
+            }
+        }
+        other => return Err(format!("invalid CgroupUnified: {other}")),
+    }
     Ok(out)
+}
+
+/// Validates a Linux cgroup v2 `cpuset.cpus` or `cpuset.mems` list such as
+/// `"0"`, `"0-3"`, or `"0,2-3"`.
+pub fn valid_cpuset(val: &str) -> bool {
+    if val.is_empty() || val.len() > 256 {
+        return false;
+    }
+    for part in val.split(',') {
+        if part.is_empty() {
+            return false;
+        }
+        if let Some((a, b)) = part.split_once('-') {
+            if a.is_empty()
+                || b.is_empty()
+                || !a.bytes().all(|c| c.is_ascii_digit())
+                || !b.bytes().all(|c| c.is_ascii_digit())
+            {
+                return false;
+            }
+            let (Ok(start), Ok(end)) = (a.parse::<u32>(), b.parse::<u32>()) else {
+                return false;
+            };
+            if start > end {
+                return false;
+            }
+        } else if !part.bytes().all(|c| c.is_ascii_digit()) || part.parse::<u32>().is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates a cgroup v2 hugetlb page size token such as `"64KB"`, `"2MB"`, or `"1GB"`.
+pub fn valid_hugetlb_page_size(size: &str) -> bool {
+    if size.is_empty() || size.len() > 16 {
+        return false;
+    }
+    let Some(digits) = size
+        .strip_suffix("KB")
+        .or_else(|| size.strip_suffix("MB"))
+        .or_else(|| size.strip_suffix("GB"))
+    else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u32>().is_ok_and(|n| n > 0)
+}
+
+/// Validates a cgroup v2 `hugetlb.<page_size>.max` key.
+pub fn valid_hugetlb_key(key: &str) -> bool {
+    key.strip_prefix("hugetlb.")
+        .and_then(|rest| rest.strip_suffix(".max"))
+        .is_some_and(valid_hugetlb_page_size)
+}
+
+pub fn is_allowed_unified(key: &str, val: &str) -> bool {
+    match key {
+        "memory.oom.group" => matches!(val, "0" | "1"),
+        "memory.min" | "memory.low" | "memory.high" | "memory.swap.max" => val == "max" || val.parse::<u64>().is_ok(),
+        "cpu.weight" => val.parse::<u64>().is_ok_and(|w| (1..=10_000).contains(&w)),
+        "cpuset.cpus" | "cpuset.mems" => valid_cpuset(val),
+        k if valid_hugetlb_key(k) => val == "max" || val.parse::<u64>().is_ok(),
+        _ => false,
+    }
+}
+
+/// Validates and normalizes an absolute cgroupfs parent path (Piece 3f-1b):
+/// must start with `/`, stay strictly beneath `/sys/fs/cgroup` (no `.`, `..`,
+/// control characters, or bare root `/`), and fit within 512 bytes.
+pub fn normalize_cgroup_parent(raw: &str) -> Result<String, String> {
+    if !raw.starts_with('/') {
+        return Err(format!("cgroup_parent {raw:?}: must be an absolute path"));
+    }
+    if raw.len() > 512 || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(format!("cgroup_parent {raw:?}: invalid characters or too long"));
+    }
+    let mut segs = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            return Err(format!("cgroup_parent {raw:?}: relative segment not allowed"));
+        }
+        segs.push(seg);
+    }
+    if segs.is_empty() {
+        return Err(format!("cgroup_parent {raw:?}: root cgroup '/' is not allowed"));
+    }
+    Ok(format!("/{}", segs.join("/")))
 }
 
 /// A list of strings, or one string, as the API sends either.
@@ -284,10 +689,28 @@ pub fn ipv6_disabled(opts: &Value, ifname: &str) -> Option<bool> {
     state
 }
 
-/// Which namespace a sysctl belongs to (`net`, `ipc` or `uts`) and its path
-/// under /proc/sys, or runc's error for one that is not namespaced: those
-/// would change the whole VM (or, on Linux, the host).
-fn sysctl(key: &str, net_host: bool) -> Result<(&'static str, String), String> {
+/// The socket buffer sizes the kernel keeps once for every network namespace,
+/// so a container cannot write them in its own (Kiri-1288). The guest raises
+/// them for the whole VM instead, never lowering them, and refuses them on a
+/// Linux host, where they are the host's own.
+const VM_WIDE: [&str; 4] = ["net.core.rmem_default", "net.core.rmem_max", "net.core.wmem_default", "net.core.wmem_max"];
+
+/// The highest value a container may raise a [`VM_WIDE`] key to: 64 MiB.
+/// The raise is the whole VM's and is never undone while the VM runs, so one
+/// container must not be able to set every other socket's buffer limit to
+/// whatever it likes. The guest checks the same bound (`VM_WIDE_MAX` in
+/// asagiri-init's hostopts.rs).
+const VM_WIDE_MAX: i64 = 67_108_864;
+
+/// The error for a [`VM_WIDE`] value above [`VM_WIDE_MAX`], naming the bound.
+fn vm_wide_too_large(key: &str) -> String {
+    format!("sysctl {key:?} is above Asagiri's limit of {VM_WIDE_MAX} (64 MiB): it is raised for the whole VM, so a container may ask for at most that")
+}
+
+/// Which namespace a sysctl belongs to (`net`, `ipc` or `uts`, or `vm` for
+/// [`VM_WIDE`]) and its path under /proc/sys, or runc's error for one that is
+/// not namespaced: those would change the whole VM (or, on Linux, the host).
+fn sysctl_for(key: &str, net_host: bool, ipc_host: bool, uts_host: bool) -> Result<(&'static str, String), String> {
     let name = key.replace('/', ".");
     let path = if key.contains('/') { key.to_owned() } else { key.replace('.', "/") };
     if name.is_empty() || path.split('/').any(|c| c.is_empty() || c == "." || c == "..") || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:@+".contains(&b)) {
@@ -295,9 +718,15 @@ fn sysctl(key: &str, net_host: bool) -> Result<(&'static str, String), String> {
     }
     const IPC: [&str; 8] = ["kernel.msgmax", "kernel.msgmnb", "kernel.msgmni", "kernel.sem", "kernel.shmall", "kernel.shmmax", "kernel.shmmni", "kernel.shm_rmid_forced"];
     if IPC.contains(&name.as_str()) || name.starts_with("fs.mqueue.") {
+        if ipc_host {
+            return Err(format!("sysctl {name:?} not allowed in host ipc namespace"));
+        }
         return Ok(("ipc", path));
     }
     if name == "kernel.domainname" {
+        if uts_host {
+            return Err(format!("sysctl {name:?} not allowed in host uts namespace"));
+        }
         return Ok(("uts", path));
     }
     if name == "kernel.hostname" {
@@ -306,6 +735,9 @@ fn sysctl(key: &str, net_host: bool) -> Result<(&'static str, String), String> {
     if name.starts_with("net.") {
         if net_host {
             return Err(format!("sysctl {name:?} not allowed in host network namespace"));
+        }
+        if VM_WIDE.contains(&name.as_str()) {
+            return Ok(("vm", name.replace('.', "/")));
         }
         return Ok(("net", path));
     }
@@ -350,13 +782,12 @@ mod tests {
         for host in [Value::Null, json!({}), json!({"PidMode": "", "IpcMode": "", "UTSMode": "", "CgroupnsMode": "",
             "Runtime": "", "Isolation": "", "VolumesFrom": [], "StorageOpt": {}}),
             json!({"IpcMode": "private", "CgroupnsMode": "private", "Runtime": "asagiri", "Isolation": "default"}),
-            json!({"IpcMode": "shareable", "Runtime": "runc"})] {
+            json!({"IpcMode": "shareable", "Runtime": "runc"}),
+            json!({"IpcMode": "container:db"}), json!({"IpcMode": "host"}), json!({"IpcMode": "none"}), json!({"UTSMode": "host"})] {
             assert!(check_unsupported(&host).unwrap().is_empty(), "{host}");
         }
         for (host, reason) in [
             (json!({"PidMode": "container:"}), "--pid=container:"),
-            (json!({"IpcMode": "container:db"}), "--ipc=container:db"),
-            (json!({"UTSMode": "host"}), "--uts=host"),
             (json!({"CgroupnsMode": "host"}), "--cgroupns=host"),
             (json!({"Runtime": "nvidia"}), "--runtime=nvidia"),
             // gVisor is not planned (#191): the guest runs asagiri-init only.
@@ -366,11 +797,47 @@ mod tests {
             (json!({"StorageOpt": {"size": "1G"}}), "--storage-opt"),
             (json!({"PidMode": false}), "PidMode must be a string"),
             (json!({"IpcMode": []}), "IpcMode must be a string"),
+            (json!({"IpcMode": 123}), "IpcMode must be a string"),
+            (json!({"UTSMode": true}), "UTSMode must be a string"),
             (json!({"VolumesFrom": ""}), "VolumesFrom must be an array"),
             (json!({"StorageOpt": []}), "StorageOpt must be an object"),
             (json!(false), "HostConfig must be an object"),
         ] {
             assert!(check_unsupported(&host).unwrap_err().contains(reason), "{host}");
+        }
+    }
+
+    /// What only containerd/CRI may set never survives a Docker create's
+    /// strip; everything Docker itself sends does.
+    #[test]
+    fn a_docker_creates_oom_score_adj_reaches_the_guest() {
+        let mut opts = from_host(&json!({"OomScoreAdj": -500}));
+        strip_cri_only(&mut opts);
+        assert!(guest_lines(&opts, false).unwrap().contains(&"oom_score_adj\t-500".to_owned()));
+        assert!(!guest_lines(&from_host(&json!({})), false).unwrap().iter().any(|l| l.starts_with("oom_score_adj")));
+        assert!(guest_lines(&from_host(&json!({"OomScoreAdj": 1001})), false).is_err());
+        assert!(resource_warnings(&json!({"OomScoreAdj": -500})).unwrap() == [OOM_SCORE_ADJ_IGNORED], "the warning exists for an update; a create drops it (api.rs validate_limits)");
+    }
+
+    #[test]
+    fn docker_create_strips_cri_only_keys() {
+        let host = json!({
+            "CriLog": {"root": "/var/log/pods", "dev": 1, "ino": 2, "rel": "a/0.log"},
+            "UsernsMap": {"uids": [], "gids": []}, "UsernsJoin": true, "CgroupUnified": {"memory.high": "1"},
+            "SupplementalGroupsPolicy": "strict", "OomScoreAdj": -1, "Sysctls": {"net.ipv4.ip_forward": "1"},
+        });
+        let mut opts = from_host(&host);
+        for k in CRI_ONLY_KEYS {
+            assert!(!opts[k].is_null(), "{k} is kept by from_host for the CRI's own callers");
+        }
+        strip_cri_only(&mut opts);
+        for k in CRI_ONLY_KEYS {
+            assert!(opts[k].is_null(), "{k} must not reach the guest from a Docker create");
+        }
+        assert_eq!(opts["OomScoreAdj"], json!(-1));
+        assert_eq!(opts["Sysctls"], host["Sysctls"]);
+        for k in CRI_ONLY_KEYS {
+            assert!(KEYS.contains(&k), "{k}");
         }
     }
 
@@ -407,9 +874,23 @@ mod tests {
         let opts = from_host(&json!({"CgroupParent": "/docker/buildx"}));
         assert_eq!(inspect(&opts, "CgroupParent"), "/docker/buildx");
         assert!(guest_lines(&opts, false).unwrap().contains(&"cgroup-parent\t/docker/buildx".to_owned()));
-        for parent in [json!("/tenant"), json!("/docker/../buildx"), json!(false)] {
+        // Other parents are refused by the Docker API at create (api.rs); here a
+        // containerd or CRI parent is encoded as its own validated line.
+        let tenant = guest_lines(&json!({"CgroupParent": "/tenant"}), false).unwrap();
+        assert!(tenant.contains(&"cgroup_parent\t/tenant".to_owned()) && !tenant.iter().any(|l| l.starts_with("cgroup-parent\t")));
+        for parent in [json!("/docker/../buildx"), json!(false)] {
             assert!(guest_lines(&json!({"CgroupParent": parent}), false).is_err());
         }
+    }
+
+    #[test]
+    fn a_build_steps_ulimits_and_the_nofile_default() {
+        let u = |name: &str, soft, hard| crate::forge_rpc::Ulimit { name: name.into(), soft, hard };
+        assert_eq!(step_rlimit_lines(&[]).unwrap(), ["rlimit\t7\t1024\t1048576"]);
+        assert_eq!(step_rlimit_lines(&[u("nproc", 10, 20)]).unwrap(), ["rlimit\t6\t10\t20", "rlimit\t7\t1024\t1048576"]);
+        assert_eq!(step_rlimit_lines(&[u("nofile", 1062, 1062), u("memlock", -1, -1)]).unwrap(), ["rlimit\t7\t1062\t1062", &format!("rlimit\t8\t{UNLIMITED}\t{UNLIMITED}")]);
+        assert_eq!(step_rlimit_lines(&[u("bogus", 1, 1)]).unwrap_err(), "invalid ulimit type: bogus");
+        assert!(step_rlimit_lines(&[u("nproc", 5, 4)]).is_err());
     }
 
     #[test]
@@ -470,6 +951,35 @@ mod tests {
     }
 
     #[test]
+    fn socket_buffer_sizes_go_to_the_whole_vm() {
+        // Kiri-1288: the kernel has one of each for every network namespace.
+        let line = |k: &str, v: serde_json::Value, net_host| guest_lines(&json!({"Sysctls": {k: v}}), net_host).map(|l| l[1].clone());
+        assert_eq!(line("net.core.rmem_max", json!("7500000"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_max\t7500000");
+        assert_eq!(line("net.core.wmem_max", json!(7500000), false).unwrap(), "sysctl\tvm\tnet/core/wmem_max\t7500000");
+        assert_eq!(line("net/core/rmem_default", json!("262144"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_default\t262144");
+        assert_eq!(line("net.core.wmem_default", json!("262144"), false).unwrap(), "sysctl\tvm\tnet/core/wmem_default\t262144");
+        assert_eq!(line("net/core.rmem_max", json!("1"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_max\t1");
+        assert_eq!(line("net.core.rmem_max", json!("7500000"), true).unwrap_err(), "sysctl \"net.core.rmem_max\" not allowed in host network namespace");
+        for bad in ["", "big", "-1", "1.5", "2147483648"] {
+            assert_eq!(line("net.core.rmem_max", json!(bad), false).unwrap_err(), "invalid value for sysctl \"net.core.rmem_max\"", "{bad}");
+        }
+        // Capped at 64 MiB: the raise is the whole VM's. The bound itself is taken.
+        assert_eq!(line("net.core.rmem_max", json!("67108864"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_max\t67108864");
+        for key in ["net.core.rmem_max", "net.core.wmem_max", "net.core.rmem_default", "net/core/wmem_default"] {
+            for too_big in [json!("67108865"), json!(134217728), json!(" 2147483647 ")] {
+                assert_eq!(
+                    line(key, too_big.clone(), false).unwrap_err(),
+                    format!("sysctl {key:?} is above Asagiri's limit of 67108864 (64 MiB): it is raised for the whole VM, so a container may ask for at most that"),
+                    "{key} {too_big}"
+                );
+            }
+        }
+        // Their neighbours are the container's own, as before.
+        assert_eq!(line("net.core.somaxconn", json!("1024"), false).unwrap(), "sysctl\tnet\tnet/core/somaxconn\t1024");
+        assert_eq!(line("net.core.rmem_max_extra", json!("1"), false).unwrap(), "sysctl\tnet\tnet/core/rmem_max_extra\t1");
+    }
+
+    #[test]
     fn devices_rules_and_groups() {
         let opts = json!({
             "Devices": [
@@ -511,6 +1021,18 @@ mod tests {
     }
 
     #[test]
+    fn masked_and_readonly_paths_add_to_the_floor() {
+        let masked = with_floor("MaskedPaths", &["/bin/ls".to_owned(), "/proc/kcore".to_owned()]);
+        assert_eq!(masked[..MASKED.len()], MASKED.map(str::to_owned));
+        assert_eq!(masked[MASKED.len()..], ["/bin/ls"]);
+        let readonly = with_floor("ReadonlyPaths", &["/tmp/".to_owned(), "/proc/sys".to_owned()]);
+        assert_eq!(readonly[READONLY.len()..], ["/tmp/"]);
+        for bad in ["relative", "/a/../etc", "/a\tb"] {
+            assert!(guest_lines(&json!({"MaskedPaths": [bad]}), false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn kept_for_inspect() {
         let host = json!({"Ulimits": [{"Name": "nofile", "Soft": 1, "Hard": 2}], "Memory": 5});
         let kept = from_host(&host);
@@ -518,5 +1040,180 @@ mod tests {
         assert_eq!(inspect(&kept, "Devices"), json!([]));
         assert_eq!(inspect(&kept, "GroupAdd"), Value::Null);
         assert_eq!(inspect(&Value::Null, "Ulimits"), json!([]));
+    }
+
+    #[test]
+    fn masked_and_readonly_paths() {
+        // Not set: no line, so the guest keeps its defaults.
+        assert_eq!(guest_lines(&json!({}), false).unwrap().len(), 1);
+        let kept = from_host(&json!({"MaskedPaths": [], "ReadonlyPaths": []}));
+        assert_eq!(guest_lines(&kept, false).unwrap()[1..], ["masked", "readonly"]);
+        for opt in ["systempaths=unconfined", "systempaths:unconfined"] {
+            let kept = from_host(&json!({"SecurityOpt": [opt], "MaskedPaths": ["/proc/kcore"], "ReadonlyPaths": ["/proc/sys"]}));
+            assert_eq!(kept, json!({"MaskedPaths": [], "ReadonlyPaths": []}));
+            assert_eq!(guest_lines(&kept, false).unwrap()[1..], ["masked", "readonly"]);
+        }
+        let priv_kept = from_host(&json!({"Privileged": true, "MaskedPaths": ["/proc/kcore"], "ReadonlyPaths": ["/proc/sys"]}));
+        assert_eq!(priv_kept, json!({"MaskedPaths": [], "ReadonlyPaths": []}));
+        assert_eq!(guest_lines(&priv_kept, false).unwrap()[1..], ["masked", "readonly"]);
+        let kept = from_host(&json!({"MaskedPaths": ["/proc/kcore", "/etc/secret"]}));
+        assert_eq!(guest_lines(&kept, false).unwrap()[1..], ["masked\t/proc/kcore\t/etc/secret"]);
+        for bad in [json!(["proc/kcore"]), json!(["/../etc"]), json!(["/proc/../etc"]), json!(["/a\tb"]), json!(["/a\rb"]), json!([1]), json!("/proc/kcore")] {
+            assert!(guest_lines(&json!({"MaskedPaths": bad}), false).is_err(), "{bad}");
+        }
+        assert_eq!(
+            guest_lines(&from_host(&json!({"SecurityOpt": ["systempaths=bogus"]})), false).unwrap_err(),
+            "invalid --security-opt: \"systempaths=bogus\""
+        );
+        assert_eq!(system_paths(&json!({}), "ReadonlyPaths", false), json!(READONLY));
+        assert_eq!(system_paths(&json!({}), "MaskedPaths", true), json!([]));
+        assert_eq!(system_paths(&kept, "MaskedPaths", true), json!([]));
+    }
+
+    #[test]
+    fn cgroupns_mode() {
+        assert_eq!(inspect(&json!({}), "CgroupnsMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"CgroupnsMode": Value::Null})), "CgroupnsMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"CgroupnsMode": ""})), "CgroupnsMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"CgroupnsMode": "private"})), "CgroupnsMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"CgroupnsMode": "host"})), "CgroupnsMode"), json!("host"));
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupnsMode": Value::Null})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupnsMode": ""})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupnsMode": "private"})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        // Asagiri keeps every container in its own cgroup namespace.
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupnsMode": "host"})), false).unwrap_err(), "Asagiri does not support --cgroupns=host");
+        assert_eq!(check_unsupported(&json!({"CgroupnsMode": "host"})).unwrap_err(), "Asagiri does not support --cgroupns=host");
+        for bad in ["bogus", "container:abc", "none"] {
+            assert_eq!(
+                guest_lines(&from_host(&json!({"CgroupnsMode": bad})), false).unwrap_err(),
+                format!("invalid cgroup namespace mode: {bad}")
+            );
+        }
+        assert!(guest_lines(&from_host(&json!({"CgroupnsMode": 123})), false).is_err());
+        assert!(guest_lines(&from_host(&json!({"CgroupnsMode": true})), false).is_err());
+    }
+
+    #[test]
+    fn ipc_and_uts_modes() {
+        assert_eq!(inspect(&json!({}), "IpcMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"IpcMode": Value::Null})), "IpcMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"IpcMode": ""})), "IpcMode"), json!("private"));
+        for m in ["private", "shareable", "host", "none", "container:0123456789ab"] {
+            assert_eq!(inspect(&from_host(&json!({"IpcMode": m})), "IpcMode"), json!(m));
+        }
+        assert_eq!(guest_lines(&from_host(&json!({"IpcMode": Value::Null})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"IpcMode": ""})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"IpcMode": "private"})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"IpcMode": "shareable"})), false).unwrap()[1..], ["ipc\tshareable"]);
+        assert_eq!(guest_lines(&from_host(&json!({"IpcMode": "none"})), false).unwrap()[1..], ["ipc\tnone"]);
+        assert_eq!(guest_lines(&from_host(&json!({"IpcMode": "host"})), false).unwrap()[1..], ["ipc\thost"]);
+        assert_eq!(guest_lines(&from_host(&json!({"IpcMode": "container:0123456789ab"})), false).unwrap()[1..], ["ipc\tcontainer\t0123456789ab"]);
+        for bad in ["bogus", "container", "container:", "container:a\tb"] {
+            assert_eq!(guest_lines(&from_host(&json!({"IpcMode": bad})), false).unwrap_err(), format!("invalid IPC mode: {bad}"));
+        }
+        assert_eq!(guest_lines(&from_host(&json!({"IpcMode": 123})), false).unwrap_err(), "invalid IPC mode: 123");
+        assert_eq!(
+            guest_lines(&from_host(&json!({"IpcMode": "host", "Sysctls": {"kernel.shmmax": "1024"}})), false).unwrap_err(),
+            "sysctl \"kernel.shmmax\" not allowed in host ipc namespace"
+        );
+
+        assert_eq!(inspect(&json!({}), "UTSMode"), json!(""));
+        assert_eq!(inspect(&from_host(&json!({"UTSMode": Value::Null})), "UTSMode"), json!(""));
+        assert_eq!(inspect(&from_host(&json!({"UTSMode": ""})), "UTSMode"), json!(""));
+        assert_eq!(inspect(&from_host(&json!({"UTSMode": "host"})), "UTSMode"), json!("host"));
+        assert_eq!(guest_lines(&from_host(&json!({"UTSMode": ""})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"UTSMode": "host"})), false).unwrap()[1..], ["uts\thost"]);
+        for bad in ["private", "bogus", "container:abc"] {
+            assert_eq!(guest_lines(&from_host(&json!({"UTSMode": bad})), false).unwrap_err(), format!("invalid UTS mode: {bad}"));
+        }
+        assert_eq!(
+            guest_lines(&from_host(&json!({"UTSMode": "host", "Sysctls": {"kernel.domainname": "lan"}})), false).unwrap_err(),
+            "sysctl \"kernel.domainname\" not allowed in host uts namespace"
+        );
+    }
+
+    #[test]
+    fn a_ulimit_that_is_not_an_integer_is_refused() {
+        let opts = json!({"Ulimits": [{"Name": "nofile", "Soft": "65536", "Hard": "65536"}]});
+        assert_eq!(guest_lines(&opts, false).unwrap_err(), "invalid ulimit nofile Soft: \"65536\" is not an integer");
+        let opts = json!({"Ulimits": [{"Name": "nproc", "Soft": 10, "Hard": 65536.5}]});
+        assert_eq!(guest_lines(&opts, false).unwrap_err(), "invalid ulimit nproc Hard: 65536.5 is not an integer");
+        // A missing value is Docker's zero, as before.
+        let opts = json!({"Ulimits": [{"Name": "core", "Hard": 0}]});
+        assert_eq!(guest_lines(&opts, false).unwrap(), ["rlimit\t4\t0\t0", "rlimit\t7\t1048576\t1048576"]);
+    }
+
+    #[test]
+    fn cgroup_parent_validation_and_guest_line() {
+        assert_eq!(normalize_cgroup_parent("/asagiri-pods").unwrap(), "/asagiri-pods");
+        assert_eq!(normalize_cgroup_parent("/kubepods//burstable/pod1/").unwrap(), "/kubepods/burstable/pod1");
+        for bad in ["", "/", "///", "kubepods/p1", "/kubepods/../etc", "/kubepods/./p1", "/a\tb", "/a\nb"] {
+            assert!(normalize_cgroup_parent(bad).is_err(), "{bad:?}");
+        }
+        let long = format!("/{}", "a".repeat(520));
+        assert!(normalize_cgroup_parent(&long).is_err());
+
+        let kept = from_host(&json!({"CgroupParent": "/kubepods/pod1/"}));
+        assert_eq!(guest_lines(&kept, false).unwrap()[1..], ["cgroup_parent\t/kubepods/pod1"]);
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupParent": ""})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert!(guest_lines(&from_host(&json!({"CgroupParent": "../escape"})), false).is_err());
+        assert!(guest_lines(&from_host(&json!({"CgroupParent": 42})), false).is_err());
+    }
+
+    #[test]
+    fn supplemental_groups_policy_cpuset_and_hugetlb() {
+        for ok in ["0", "0-3", "0,2-3,7"] {
+            assert!(valid_cpuset(ok), "{ok:?}");
+        }
+        for bad in ["", "3-1", "0,", ",0", "0-1-2", "abc", "0 1"] {
+            assert!(!valid_cpuset(bad), "{bad:?}");
+        }
+        for ok in ["hugetlb.64KB.max", "hugetlb.2MB.max", "hugetlb.1GB.max"] {
+            assert!(valid_hugetlb_key(ok), "{ok:?}");
+        }
+        for bad in ["hugetlb.2MB.current", "hugetlb.0MB.max", "hugetlb.2Mi.max", "hugetlb..max"] {
+            assert!(!valid_hugetlb_key(bad), "{bad:?}");
+        }
+        assert!(is_allowed_unified("cpuset.cpus", "0-1"));
+        assert!(is_allowed_unified("cpuset.mems", "0"));
+        assert!(is_allowed_unified("hugetlb.2MB.max", "2097152"));
+        assert!(is_allowed_unified("hugetlb.1GB.max", "max"));
+        assert!(!is_allowed_unified("cpuset.cpus", "2-1"));
+        assert!(!is_allowed_unified("hugetlb.2MB.max", "-1"));
+
+        let strict = from_host(&json!({
+            "SupplementalGroupsPolicy": "strict",
+            "CgroupUnified": {"cpuset.cpus": "0-1", "hugetlb.2MB.max": "0"}
+        }));
+        let lines = guest_lines(&strict, false).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            assert!(lines.contains(&"groups_policy\tstrict".to_owned()), "{lines:?}");
+            assert!(lines.contains(&"cgroup_unified\tcpuset.cpus\t0-1".to_owned()), "{lines:?}");
+            assert!(lines.contains(&"cgroup_unified\thugetlb.2MB.max\t0".to_owned()), "{lines:?}");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = lines;
+        assert!(guest_lines(&from_host(&json!({"SupplementalGroupsPolicy": "bogus"})), false).is_err());
+
+        // UsernsMap and UsernsJoin validation and Linux guest lines.
+        let un_opts = from_host(&json!({
+            "UsernsMap": {
+                "uids": [[0, 65536, 65536]],
+                "gids": [[0, 65536, 65536]]
+            },
+            "UsernsJoin": true
+        }));
+        let lines = guest_lines(&un_opts, false).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            assert!(lines.contains(&"userns_uid\t0\t65536\t65536".to_owned()), "{lines:?}");
+            assert!(lines.contains(&"userns_gid\t0\t65536\t65536".to_owned()), "{lines:?}");
+            assert!(lines.contains(&"userns_join\t1".to_owned()), "{lines:?}");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = lines;
+        assert!(guest_lines(&from_host(&json!({"UsernsMap": {"uids": [], "gids": []}})), false).is_err());
+        assert!(guest_lines(&from_host(&json!({"UsernsJoin": "yes"})), false).is_err());
     }
 }

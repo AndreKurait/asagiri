@@ -111,6 +111,7 @@ jobs:
           python3 tests/ci-macos-package.py
           python3 tests/ci-performance.py
           python3 tests/ci-pages.py
+          python3 -m unittest discover -s scripts/ci -p 'test_page_scan.py'
           python3 tests/ci-change-scope.py
           python3 tests/ci-windows-defender.py
       - name: Audit workflows with zizmor

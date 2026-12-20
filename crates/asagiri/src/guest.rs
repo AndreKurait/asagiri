@@ -9,8 +9,101 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use asagiri_proto::{HEADER, Hello, LayerBegin, Msg, Stream};
+use asagiri_proto::{HEADER, LayerBegin, Msg, Stream};
 use asagiri_vmm::{Config, Event, Vm};
+
+pub mod disk;
+
+/// The virtiofs tag the guest mounts the Mac's folders under: `/mnt/mac`.
+pub const MAC_TAG: &str = "asagiri-mac";
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static BOOT_SHARES_RECORDED: AtomicBool = AtomicBool::new(false);
+static BOOT_SHARED_OPT: AtomicBool = AtomicBool::new(false);
+static BOOT_SHARED_USR: AtomicBool = AtomicBool::new(false);
+
+/// The Mac's folders the guest is given: the ones a bind mount may name.
+///
+/// `/tmp` and `/var/folders` are not listed because they are links into
+/// `/private`, which the daemon resolves a bind source to before the guest
+/// sees it; `/` is not listed because sharing it would put the whole disk
+/// behind `/mnt/mac`, where any container that reaches the share — a bind of
+/// `/mnt/mac`, or `--cap-add SYS_ADMIN` and `mount -t virtiofs asagiri-mac` —
+/// would have it.
+///
+/// Asagiri's bind sources also include `/opt` (workspaces, Homebrew on Apple
+/// silicon), `/usr/local` and the system time zone database
+/// `/usr/share/zoneinfo.default` (`MAC_SHARES` in daemon/api.rs). A share name
+/// is one path component and the guest finds a source at `/mnt/mac` plus its
+/// Mac path, so `/opt` and `/usr` are shared when the Mac has them; macOS
+/// keeps `/usr` read-only apart from `/usr/local`. A folder the Mac lacks is
+/// left out: the VM configuration refuses a share of a missing folder.
+pub fn mac_share_dirs() -> Vec<asagiri_vmm::ShareDir> {
+    let dirs = mac_share_dirs_for(|p| p.is_dir());
+    BOOT_SHARED_OPT.store(dirs.iter().any(|d| d.name == "opt"), Ordering::Relaxed);
+    BOOT_SHARED_USR.store(dirs.iter().any(|d| d.name == "usr"), Ordering::Relaxed);
+    BOOT_SHARES_RECORDED.store(true, Ordering::Relaxed);
+    dirs
+}
+
+/// Returns the optional Mac share root (`/opt` or `/usr`) if the VM has
+/// already booted without it (for example, the folder was created after Asagiri
+/// started) so callers can ask the user to restart Asagiri.
+pub fn mac_optional_share_missing_at_boot(host_real: &str) -> Option<&'static str> {
+    mac_optional_share_missing(
+        host_real,
+        BOOT_SHARES_RECORDED.load(Ordering::Relaxed),
+        BOOT_SHARED_OPT.load(Ordering::Relaxed),
+        BOOT_SHARED_USR.load(Ordering::Relaxed),
+    )
+}
+
+fn mac_optional_share_missing(host_real: &str, recorded: bool, opt: bool, usr: bool) -> Option<&'static str> {
+    if !recorded {
+        return None;
+    }
+    if !opt && (host_real == "/opt" || host_real.starts_with("/opt/")) {
+        return Some("/opt");
+    }
+    if !usr && (host_real == "/usr" || host_real.starts_with("/usr/")) {
+        return Some("/usr");
+    }
+    None
+}
+
+fn mac_share_dirs_for(exists: impl Fn(&std::path::Path) -> bool) -> Vec<asagiri_vmm::ShareDir> {
+    MAC_SHARE_FOLDERS
+        .iter()
+        .filter(|name| !MAC_SHARE_IF_PRESENT.contains(name) || exists(&PathBuf::from("/").join(name)))
+        .map(|name| asagiri_vmm::ShareDir { name: (*name).to_owned(), dir: PathBuf::from("/").join(name) })
+        .collect()
+}
+
+/// Translates a resolved Mac host path (already under `MAC_SHARES`) into the
+/// path the guest sees under `/mnt/mac`: each share is named after its folder
+/// under `/`, so the guest path is `/mnt/mac` plus the Mac path.
+pub fn mac_guest_path(host_real: &str) -> String {
+    format!("/mnt/mac{host_real}")
+}
+
+/// Translates a guest `/mnt/mac/...` bind source back to the Mac's host path
+/// (the inverse of [`mac_guest_path`]).
+pub fn mac_host_path(guest_path: &str) -> Option<String> {
+    let rest = guest_path.strip_prefix("/mnt/mac").filter(|p| p.starts_with('/'))?;
+    Some(rest.to_owned())
+}
+
+/// Every folder [`mac_share_dirs`] may share, by its name under `/`.
+pub const MAC_SHARE_FOLDERS: [&str; 5] = ["Users", "Volumes", "private", "opt", "usr"];
+
+/// The ones of [`MAC_SHARE_FOLDERS`] shared only when the Mac has them.
+const MAC_SHARE_IF_PRESENT: [&str; 2] = ["opt", "usr"];
+
+/// The share the guest is given: the Mac's folders under [`MAC_TAG`].
+pub fn mac_share() -> asagiri_vmm::Share {
+    asagiri_vmm::Share { tag: MAC_TAG.to_owned(), dirs: mac_share_dirs() }
+}
 
 /// How long each boot stage took, measured from the host.
 #[derive(Debug, Clone, Copy)]
@@ -43,10 +136,21 @@ pub struct BootOptions {
     /// The VM's memory ceiling; 1 GiB if not set. The daemon sets a larger
     /// one and keeps the guest inside it with the balloon.
     pub memory_mib: Option<u64>,
-    /// Swap space requested on the persistent guest disk, in MiB.
-    pub swap_mib: u64,
     /// The VM's CPUs; 2 if not set.
     pub cpus: Option<usize>,
+    /// The VM's persistent data disk size in GiB (`vm.json`'s `disk_gb`);
+    /// `ASAGIRI_DISK_GB` overrides this when set.
+    pub disk_gb: Option<u64>,
+    /// Whether to attach `VZNATNetworkDeviceAttachment` (`InternetSharing`) on
+    /// macOS (`None` reads `ASAGIRI_SHARED_NAT` / `vm.json`'s `shared_nat`).
+    pub shared_nat: Option<bool>,
+    /// The swap file the guest keeps on the data disk, in MiB; 0 removes
+    /// it, and `None` leaves it as it is.
+    pub swap_mib: Option<u64>,
+    /// Enable nested virtualization (`/dev/kvm` in the guest) on Apple Silicon
+    /// M3+ / macOS 15+ (`None` defaults to `false`; callers resolve
+    /// `ASAGIRI_NESTED_VIRTUALIZATION` / `vm.json` before constructing `BootOptions`).
+    pub nested_virtualization: Option<bool>,
 }
 
 fn console_output(opts: &BootOptions) -> io::Result<Option<OwnedFd>> {
@@ -104,8 +208,17 @@ pub struct RunResult {
     pub guest_run: Duration,
 }
 
-#[cfg(target_os = "macos")]
-mod disk;
+/// Owned snapshot of the guest agent's startup `Hello` frame.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GuestHello {
+    pub protocol: u16,
+    pub init_start_ns: u64,
+    pub ready_ns: u64,
+    pub mem_total_kib: u64,
+    pub mem_available_kib: u64,
+    pub bundled_criu_present: bool,
+    pub store_id: String,
+}
 
 #[derive(Debug)]
 pub struct Guest {
@@ -116,7 +229,7 @@ pub struct Guest {
     out: Vec<u8>,
     rtts: Vec<Duration>,
     seq: u64,
-    pub hello: Hello,
+    pub hello: GuestHello,
     pub timings: BootTimings,
 }
 
@@ -141,7 +254,9 @@ impl Guest {
             memory_mib: 0,
             kernel: PathBuf::new(),
             initrd: agent_binary(),
-            cmdline: String::new(),
+            initrd_fd: pinned_agent_fd().ok(),
+            // On a node, asagiri-init's only view of node mode (design D, N5).
+            cmdline: if crate::node::node_mode() { "--node".into() } else { String::new() },
             console: console_output(opts)?,
             agent_port: asagiri_proto::HOST_PORT,
             disk: if opts.data_disk { linux_agent_data()? } else { None },
@@ -149,10 +264,49 @@ impl Guest {
             emulator: None,
             rosetta_tag: None,
             nat_mac: None,
+            nested_virtualization: false,
         };
         #[cfg(target_os = "macos")]
         let cfg = Self::vm_config(opts)?;
         Self::start(cfg)
+    }
+
+    /// The guest kernel's command line.
+    #[cfg(target_os = "macos")]
+    fn kernel_cmdline(opts: &BootOptions) -> String {
+        Self::kernel_cmdline_for(opts, cfg!(target_arch = "x86_64"), crate::daemon::containerd_api_enabled())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn kernel_cmdline_for(opts: &BootOptions, x86_64: bool, containerd_api: bool) -> String {
+        // swiotlb=noforce: the VM's virtio devices address all of memory, so
+        // the kernel's 64 MB bounce buffer would sit there unused.
+        let mut cmdline = String::from("console=hvc0 rdinit=/init panic=-1 rcupdate.rcu_expedited=1 swiotlb=noforce");
+        // tsc=reliable: Linux skips its clocksource watchdog for the TSC
+        // under hypervisors it knows (VMware, Hyper-V), but not under Apple's.
+        // On a busy Intel Mac a stalled vCPU then looks like TSC drift, and the
+        // guest switches to the emulated HPET and stays there, with a VM exit on
+        // every clock read. The Mac's TSC is invariant (constant_tsc, nonstop_tsc).
+        if x86_64 {
+            cmdline.push_str(" tsc=reliable");
+        }
+        if !opts.console && opts.console_log.is_none() {
+            cmdline.push_str(" quiet loglevel=0");
+        } else if !opts.console {
+            // Keep warnings and oopses even in release builds.
+            cmdline.push_str(" quiet loglevel=4");
+        }
+        // How much swap the agent keeps on the data disk (#326).
+        if let Some(mib) = opts.swap_mib.filter(|_| opts.data_disk) {
+            cmdline.push_str(&format!(" asagiri.swap={mib}"));
+        }
+        // containerd's API socket inside the VM, for containers that mount
+        // it: only while the host serves that API (`ASAGIRI_CONTAINERD_API=1`,
+        // off by default). Without the word the guest opens no such socket.
+        if containerd_api {
+            cmdline.push_str(" asagiri.containerd_api=1");
+        }
+        cmdline
     }
 
     /// The VM: kernel, initramfs, data disk, NAT, the Mac's files, Rosetta.
@@ -166,18 +320,9 @@ impl Guest {
             Some(lock)
         } else { None };
         let dir = guest_dir();
-        // swiotlb=noforce: the VM's virtio devices address all of memory, so
-        // the kernel's 64 MB bounce buffer would sit there unused.
-        let mut cmdline = String::from("console=hvc0 rdinit=/init panic=-1 rcupdate.rcu_expedited=1 swiotlb=noforce");
-        if opts.data_disk && opts.swap_mib > 0 {
-            cmdline.push_str(&format!(" asagiri.swap_mib={}", opts.swap_mib));
-        }
-        if !opts.console && opts.console_log.is_none() {
-            cmdline.push_str(" quiet loglevel=0");
-        } else if !opts.console {
-            // Keep warnings and oopses even in release builds.
-            cmdline.push_str(" quiet loglevel=4");
-        }
+        let cmdline = Self::kernel_cmdline(opts);
+        let shared_nat = opts.shared_nat.unwrap_or_else(crate::daemon::engine::shared_nat);
+        let nested_virtualization = opts.nested_virtualization.unwrap_or(false);
         let cfg = Config {
             cpus: opts.cpus.unwrap_or(2),
             memory_mib: opts.memory_mib.unwrap_or(1024),
@@ -187,13 +332,14 @@ impl Guest {
             console: console_output(opts)?,
             agent_port: asagiri_proto::HOST_PORT,
             disk_lock,
-            disk: if opts.data_disk { Some(data_disk(&dir)?) } else { None },
-            nat_mac: if opts.data_disk { Some(mac_address()?) } else { None },
-            // The Mac's filesystem, for bind mounts: /mnt/mac in the guest.
-            share: opts.data_disk.then(|| (PathBuf::from("/"), "asagiri-mac".to_owned())),
+            disk: if opts.data_disk { Some(data_disk(&dir, opts.disk_gb)?) } else { None },
+            nat_mac: if opts.data_disk && shared_nat { Some(mac_address()?) } else { None },
+            // The Mac's folders a bind mount may name: /mnt/mac in the guest.
+            share: opts.data_disk.then(mac_share),
             // arm64 images on an Intel Mac: qemu-user, shared in as Rosetta is.
             emulator: emulator_dir().map(|d| (d, EMULATOR_TAG.to_owned())),
             rosetta_tag: opts.data_disk.then(|| "rosetta".to_owned()),
+            nested_virtualization,
         };
         if !cfg.kernel.is_file() {
             return Err(missing_kernel(&cfg.kernel, std::env::current_exe().ok().as_deref()));
@@ -219,7 +365,7 @@ impl Guest {
             out: Vec::with_capacity(64),
             rtts: Vec::new(),
             seq: 0,
-            hello: Hello { protocol: 0, init_start_ns: 0, ready_ns: 0, mem_total_kib: 0, mem_available_kib: 0, bundled_criu_present: false },
+            hello: GuestHello::default(),
             timings: BootTimings {
                 vm_started,
                 agent_ready: Duration::ZERO,
@@ -228,18 +374,21 @@ impl Guest {
             },
         };
         guest.hello = match guest.read()? {
-            Msg::Hello(h) => h,
+            Msg::Hello(h) => GuestHello {
+                protocol: h.protocol,
+                init_start_ns: h.init_start_ns,
+                ready_ns: h.ready_ns,
+                mem_total_kib: h.mem_total_kib,
+                mem_available_kib: h.mem_available_kib,
+                bundled_criu_present: h.bundled_criu_present,
+                store_id: h.store_id.to_owned(),
+            },
             other => return Err(io::Error::other(format!("expected Hello, got {other:?}"))),
         };
         // The agent comes from the same install, so another version means the
         // files changed under a running Asagiri: stop rather than misread it.
-        if guest.hello.protocol != asagiri_proto::PROTOCOL {
-            return Err(io::Error::other(format!(
-                "the VM agent speaks protocol {}, this Asagiri speaks {}: quit Asagiri and open it again",
-                guest.hello.protocol,
-                asagiri_proto::PROTOCOL
-            )));
-        }
+        asagiri_proto::check_protocol(guest.hello.protocol).map_err(|e| io::Error::other(e.to_string()))?;
+        guest.hello.store_id = validate_store_id(&guest.hello.store_id)?;
         guest.timings.agent_ready = t0.elapsed();
         // The guest has no real-time clock source of its own.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -272,20 +421,22 @@ impl Guest {
         })
     }
 
-    pub fn has_layer(&mut self, digest: &str) -> io::Result<bool> {
+    pub fn has_layer(&mut self, digest: &str, expected_diff_id: &str) -> io::Result<bool> {
         self.send(Msg::LayerQuery(digest))?;
         match self.read()? {
-            Msg::LayerStatus(have) => Ok(have),
+            Msg::LayerStatus { present, diff_id } => {
+                Ok(present && !diff_id.is_empty() && (expected_diff_id.is_empty() || diff_id == expected_diff_id))
+            }
             other => Err(unexpected("LayerStatus", &other)),
         }
     }
 
-    /// Streams a compressed layer blob to the guest, which unpacks it.
-    /// Returns the unpacked size.
-    pub fn send_layer(&mut self, digest: &str, media_type: &str, blob: &std::path::Path) -> io::Result<u64> {
+    /// Streams a compressed layer blob to the guest, which unpacks it and
+    /// verifies its unpacked `diff_id`. Returns the unpacked size.
+    pub fn send_layer(&mut self, digest: &str, expected_diff_id: &str, blob: &std::path::Path) -> io::Result<u64> {
         let mut file = File::open(blob)?;
         let size = file.metadata()?.len();
-        self.send(Msg::LayerBegin(LayerBegin { digest, media_type, size }))?;
+        self.send(Msg::LayerBegin(LayerBegin { digest, size }))?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut left = size;
         while left > 0 {
@@ -298,7 +449,15 @@ impl Guest {
             left -= n as u64;
         }
         match self.read()? {
-            Msg::LayerStored(s) => Ok(s.unpacked_bytes),
+            Msg::LayerStored(s) => {
+                if !expected_diff_id.is_empty() && s.diff_id != expected_diff_id {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("layer {digest} unpacked to {} in guest, expected {expected_diff_id}", s.diff_id),
+                    ));
+                }
+                Ok(s.unpacked_bytes)
+            }
             Msg::Error(e) => Err(io::Error::other(e.to_owned())),
             other => Err(unexpected("LayerStored", &other)),
         }
@@ -322,7 +481,14 @@ impl Guest {
                 Msg::CleanupDone(_) => {
                     if let Some(result) = completed.take() { return Ok(result); }
                 }
-                Msg::Started { .. } => {}
+                Msg::Started { starting: false, .. } => {}
+                // Its root is still being made (a new volume filled): ask
+                // again until it is, as the daemon's link does. A start that
+                // fails meanwhile answers with an error, and sends no exit.
+                Msg::Started { starting: true, .. } => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    self.send(Msg::AwaitStart { id: req.id })?;
+                }
                 Msg::Output { stream, data, .. } => on_output(stream, data),
                 Msg::Exited(e) => {
                     let result = RunResult {
@@ -360,10 +526,10 @@ impl Guest {
         }
     }
 
-    /// Hands over the VM and the agent connection, for callers that drive the
-    /// connection from several threads (the daemon).
-    pub fn into_parts(self) -> (Vm, File) {
-        (self.vm, self.conn)
+    /// Hands over the VM, the agent connection, and the validated `Hello`
+    /// metadata, for callers that drive the connection from several threads.
+    pub fn into_parts(self) -> (Vm, File, GuestHello) {
+        (self.vm, self.conn, self.hello)
     }
 
     fn send(&mut self, msg: Msg<'_>) -> io::Result<()> {
@@ -387,6 +553,14 @@ fn unexpected(wanted: &str, got: &Msg<'_>) -> io::Error {
     io::Error::other(format!("expected {wanted}, got {got:?}"))
 }
 
+/// Validates a 32-hex `store_id` from `Hello.store_id` and normalises it to lowercase.
+pub(crate) fn validate_store_id(store_id: &str) -> io::Result<String> {
+    if store_id.len() != 32 || !store_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("invalid guest store_id {store_id:?}")));
+    }
+    Ok(store_id.to_ascii_lowercase())
+}
+
 /// The agent's data folder on a Linux host when Settings → Storage moved it
 /// off the default location: `<root>/agent`, which `asagiri-init` bind-mounts
 /// onto `/var/lib/asagiri`. None when using the default folder or `ASAGIRI_DATA_DIR`.
@@ -400,20 +574,132 @@ fn linux_agent_data() -> io::Result<Option<PathBuf>> {
     Ok((root != default).then(|| root.join("agent")))
 }
 
-/// The agent on a Linux host: `ASAGIRI_AGENT`, else `asagiri-init` beside `asagiri`.
-#[cfg(target_os = "linux")]
-fn agent_binary() -> PathBuf {
-    if let Some(p) = std::env::var_os("ASAGIRI_AGENT") {
+/// Resolves the Linux guest agent (`asagiri-init`): `ASAGIRI_AGENT` override first,
+/// then `asagiri-init` beside the canonicalized `asagiri` executable (e.g. inside
+/// `/nix/store/.../bin`), then beside the raw executable path, then NixOS and
+/// standard FHS system locations.
+#[cfg(any(target_os = "linux", test))]
+fn resolve_agent_binary(
+    asagiri_agent: Option<&std::ffi::OsStr>,
+    current_exe: Option<&std::path::Path>,
+    system_candidates: &[&std::path::Path],
+) -> PathBuf {
+    if let Some(p) = asagiri_agent.filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("asagiri-init"))).unwrap_or_else(|| PathBuf::from("asagiri-init"))
+    let canon = current_exe.and_then(|e| e.canonicalize().ok());
+    let mut exe_candidates = Vec::new();
+    for exe in [canon.as_deref(), current_exe].into_iter().flatten() {
+        if let Some(dir) = exe.parent() {
+            exe_candidates.push(dir.join("asagiri-init"));
+            exe_candidates.push(dir.join("../libexec/asagiri/asagiri-init"));
+        }
+    }
+    for cand in &exe_candidates {
+        if cand.is_file() {
+            return cand.clone();
+        }
+    }
+    for sys in system_candidates {
+        if sys.is_file() {
+            return (*sys).to_path_buf();
+        }
+    }
+    exe_candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("asagiri-init"))
+}
+
+/// The agent on a Linux host: `ASAGIRI_AGENT`, else `asagiri-init` beside `asagiri`.
+#[cfg(target_os = "linux")]
+pub(crate) fn agent_binary() -> PathBuf {
+    resolve_agent_binary(
+        std::env::var_os("ASAGIRI_AGENT").as_deref(),
+        std::env::current_exe().ok().as_deref(),
+        &[
+            std::path::Path::new("/run/current-system/sw/bin/asagiri-init"),
+            std::path::Path::new("/usr/local/bin/asagiri-init"),
+            std::path::Path::new("/usr/bin/asagiri-init"),
+        ],
+    )
+}
+
+/// Opens `path` with `O_PATH | O_CLOEXEC` and verifies via `fstat` that it is
+/// a regular file owned by our effective uid (root in production) and not
+/// writable by group or others (design.md K1, Piece 3k-4).
+#[cfg(target_os = "linux")]
+pub fn open_checked_agent_fd(path: &std::path::Path) -> io::Result<OwnedFd> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let cpath = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "agent path contains NUL"))?;
+    // SAFETY: `cpath` is a valid NUL-terminated path.
+    let raw = unsafe { libc::open(cpath.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a fresh open descriptor owned by us.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: zeroed `stat` is valid for `fstat`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstat` works on `O_PATH` descriptors on Linux 3.6+.
+    if unsafe { libc::fstat(raw, &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a regular file", path.display())));
+    }
+    // SAFETY: geteuid has no preconditions.
+    let want_uid = unsafe { libc::geteuid() };
+    if st.st_uid != want_uid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{}: owned by uid {}, expected {want_uid}", path.display(), st.st_uid),
+        ));
+    }
+    if st.st_mode & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{}: mode {:o} is writable by group or others", path.display(), st.st_mode & 0o777),
+        ));
+    }
+    Ok(fd)
+}
+
+#[cfg(target_os = "linux")]
+static PINNED_AGENT: std::sync::OnceLock<OwnedFd> = std::sync::OnceLock::new();
+
+/// Pins the `asagiri-init` binary by `O_PATH` once at daemon start so subsequent
+/// agent restarts keep launching the daemon's own inode even after an upgrade
+/// replaces the binary on disk.
+#[cfg(target_os = "linux")]
+pub fn pin_agent_binary() -> io::Result<()> {
+    if PINNED_AGENT.get().is_some() {
+        return Ok(());
+    }
+    let fd = open_checked_agent_fd(&agent_binary())?;
+    let _ = PINNED_AGENT.set(fd);
+    Ok(())
+}
+
+/// Returns a cloned `O_PATH` descriptor to the pinned `asagiri-init` binary.
+#[cfg(target_os = "linux")]
+pub fn pinned_agent_fd() -> io::Result<OwnedFd> {
+    pin_agent_binary()?;
+    PINNED_AGENT
+        .get()
+        .ok_or_else(|| io::Error::other("pinned asagiri-init descriptor unavailable"))?
+        .try_clone()
 }
 
 #[cfg(target_os = "macos")]
 /// The guest's data disk, copied from the empty template on first use. On
 /// APFS the copy is a clone: instant, and it takes no space until written.
-fn data_disk(guest_dir: &std::path::Path) -> io::Result<PathBuf> {
-    let requested = disk::requested_size()?;
+fn data_disk(guest_dir: &std::path::Path, configured_gb: Option<u64>) -> io::Result<PathBuf> {
+    let requested = disk::requested_size(configured_gb)?;
     let vm = asagiri_image::Store::default_root()?.join("vm");
     std::fs::create_dir_all(&vm)?;
     let disk = vm.join("data.img");
@@ -441,7 +727,7 @@ fn data_disk(guest_dir: &std::path::Path) -> io::Result<PathBuf> {
         }
         std::fs::rename(tmp, &disk)?;
     }
-    disk::grow(&disk, requested)?;
+    disk::wait_unlocked_and_grow(&disk, requested, disk::DEFAULT_LOCK_TIMEOUT)?;
     Ok(disk)
 }
 
@@ -586,5 +872,214 @@ mod guest_path_tests {
             Some(std::path::Path::new("/nonexistent-asagiri-fixture/Contents/MacOS/asagiri"))).to_string();
         assert!(error.contains("deleted or moved"));
         assert!(!error.contains("reinstall"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only an Intel guest gets tsc=reliable: an arm64 kernel does not know
+    /// the word and would hand it to init.
+    #[test]
+    fn an_intel_guest_trusts_the_tsc() {
+        let intel = Guest::kernel_cmdline_for(&BootOptions::default(), true, false);
+        assert!(intel.split(' ').any(|word| word == "tsc=reliable"), "{intel}");
+        assert!(intel.starts_with("console=hvc0 rdinit=/init "), "{intel}");
+
+        let arm64 = Guest::kernel_cmdline_for(&BootOptions::default(), false, false);
+        assert!(!arm64.split(' ').any(|word| word == "tsc=reliable"), "{arm64}");
+        assert!(arm64.starts_with("console=hvc0 rdinit=/init "), "{arm64}");
+
+        #[cfg(target_os = "macos")]
+        {
+            let host = Guest::kernel_cmdline(&BootOptions::default());
+            assert_eq!(host.split(' ').any(|word| word == "tsc=reliable"), cfg!(target_arch = "x86_64"), "{host}");
+        }
+    }
+
+    /// The guest opens containerd's socket only when the host asks for it:
+    /// by default (the containerd API off) the word is absent.
+    #[test]
+    fn the_containerd_api_word_follows_the_host_setting() {
+        for x86_64 in [false, true] {
+            let off = Guest::kernel_cmdline_for(&BootOptions::default(), x86_64, false);
+            assert!(!off.split(' ').any(|word| word.starts_with("asagiri.containerd_api")), "{off}");
+            let on = Guest::kernel_cmdline_for(&BootOptions::default(), x86_64, true);
+            assert!(on.split(' ').any(|word| word == "asagiri.containerd_api=1"), "{on}");
+        }
+    }
+
+    /// The one gate, read from the daemon's real environment in a child test
+    /// process (so this process's environment is never changed): unset, or
+    /// anything but exactly `1`, and nothing of containerd/CRI opens (no
+    /// cri.sock: `containerd::start` and the manifest refetch are not called,
+    /// the vsock 1044 listener is not registered, and the VM gets no
+    /// `asagiri.containerd_api=1`); `1` opens each piece.
+    #[test]
+    fn asagiri_containerd_api_opens_containerd_only_when_exactly_1() {
+        const CHILD: &str = "ASAGIRI_CONTAINERD_GATE_TEST_CHILD";
+        const NAME: &str = "guest::tests::asagiri_containerd_api_opens_containerd_only_when_exactly_1";
+        if let Some(want) = std::env::var_os(CHILD) {
+            let on = want == "on";
+            assert_eq!(crate::daemon::containerd_api_enabled(), on, "ASAGIRI_CONTAINERD_API={:?}", std::env::var_os("ASAGIRI_CONTAINERD_API"));
+            #[cfg(target_os = "macos")]
+            {
+                let cmdline = Guest::kernel_cmdline(&BootOptions::default());
+                assert_eq!(cmdline.split(' ').any(|word| word == "asagiri.containerd_api=1"), on, "{cmdline}");
+                assert_eq!(cmdline.split(' ').filter(|word| word.starts_with("asagiri.containerd_api")).count(), usize::from(on), "{cmdline}");
+            }
+            // Nothing in a test process ran containerd::start, so the socket's
+            // other users (binds.rs, the vsock engine clients) see it closed.
+            assert!(!crate::daemon::containerd::listening());
+            return;
+        }
+        for (value, on) in [(None, false), (Some(""), false), (Some("0"), false), (Some("true"), false), (Some("yes"), false), (Some(" 1"), false), (Some("1"), true)] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", NAME, "--test-threads=1"]).env(CHILD, if on { "on" } else { "off" }).env_remove("ASAGIRI_CONTAINERD_API");
+            if let Some(v) = value {
+                cmd.env("ASAGIRI_CONTAINERD_API", v);
+            }
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "ASAGIRI_CONTAINERD_API={value:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "the child ran the test: {}", String::from_utf8_lossy(&out.stdout));
+        }
+    }
+
+    /// What the guest is given is the Mac's folders, never the disk they sit
+    /// on: a container that reaches the share gets only these.
+    #[test]
+    fn the_share_is_the_macs_folders_not_the_disk() {
+        let dirs = mac_share_dirs();
+        let names: Vec<&str> = dirs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names[..3], ["Users", "Volumes", "private"]);
+        // Asagiri's /opt, /usr/local and time zone binds, where the Mac has them.
+        let extra: Vec<&str> = ["opt", "usr"].into_iter().filter(|n| PathBuf::from("/").join(n).is_dir()).collect();
+        assert_eq!(names[3..], extra[..]);
+
+        let base_only = mac_share_dirs_for(|_| false);
+        let base_names: Vec<&str> = base_only.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(base_names, ["Users", "Volumes", "private"]);
+
+        let all = mac_share_dirs_for(|_| true);
+        let all_names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(all_names, ["Users", "Volumes", "private", "opt", "usr"]);
+        assert_eq!(all[3].dir, PathBuf::from("/opt"));
+        assert_eq!(all[4].dir, PathBuf::from("/usr"));
+
+        for d in dirs.iter().chain(&all) {
+            assert_eq!(d.dir, PathBuf::from("/").join(&d.name));
+            assert_ne!(d.dir, PathBuf::from("/"), "the disk itself is never shared");
+            assert!(!d.name.contains('/'), "a share name is one path component");
+            assert!(d.name != "." && d.name != "..");
+        }
+        assert_eq!(MAC_TAG, "asagiri-mac");
+        let share = mac_share();
+        assert_eq!(share.tag, MAC_TAG);
+        assert_eq!(share.dirs.len(), dirs.len());
+
+        // Round-trip translation for standard paths, /opt, and /usr/local: the
+        // guest path is /mnt/mac plus the Mac path.
+        assert_eq!(mac_guest_path("/Users/me/src"), "/mnt/mac/Users/me/src");
+        assert_eq!(mac_guest_path("/opt/my-code"), "/mnt/mac/opt/my-code");
+        assert_eq!(mac_guest_path("/usr/local"), "/mnt/mac/usr/local");
+        assert_eq!(mac_guest_path("/usr/local/share/app"), "/mnt/mac/usr/local/share/app");
+        assert_eq!(mac_host_path("/mnt/mac/Users/me/src").as_deref(), Some("/Users/me/src"));
+        assert_eq!(mac_host_path("/mnt/mac/opt/my-code").as_deref(), Some("/opt/my-code"));
+        assert_eq!(mac_host_path("/mnt/mac/usr/local").as_deref(), Some("/usr/local"));
+        assert_eq!(mac_host_path("/mnt/mac/usr/local/share/app").as_deref(), Some("/usr/local/share/app"));
+        assert_eq!(mac_host_path("/var/lib/asagiri/volumes/v/_data"), None);
+
+        // Poison / prefix-confusion inputs map one to one, never onto another folder.
+        assert_eq!(mac_guest_path("/usr/local_evil/x"), "/mnt/mac/usr/local_evil/x");
+        assert_eq!(mac_guest_path("/usr/local2/x"), "/mnt/mac/usr/local2/x");
+        assert_eq!(mac_host_path("/mnt/mac/usr-local/x").as_deref(), Some("/usr-local/x"));
+        assert_eq!(mac_host_path("/mnt/mac"), None);
+        assert_eq!(mac_host_path("/mnt/mac_other/opt"), None);
+        assert_eq!(mac_host_path(""), None);
+
+        // Post-boot optional share detection.
+        assert_eq!(mac_optional_share_missing("/opt/app", false, false, false), None);
+        assert_eq!(mac_optional_share_missing("/opt/app", true, false, true), Some("/opt"));
+        assert_eq!(mac_optional_share_missing("/opt/app", true, true, false), None);
+        assert_eq!(mac_optional_share_missing("/opt2/app", true, false, true), None);
+        assert_eq!(mac_optional_share_missing("/usr/local/share", true, true, false), Some("/usr"));
+        assert_eq!(mac_optional_share_missing("/usr/local/share", true, false, true), None);
+        assert_eq!(mac_optional_share_missing("/Users/me", true, false, false), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_binary_prefers_canonical_sibling_asagiri_init_before_nixos_and_fhs_paths() {
+        let root = std::env::temp_dir().join(format!("asagiri-agent-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store_bin = root.join("nix/store/abc-asagiri-0.3.0/bin");
+        let profile_bin = root.join("profile/bin");
+        let nixos_sw = root.join("run/current-system/sw/bin/asagiri-init");
+        let usr_bin = root.join("usr/bin/asagiri-init");
+        std::fs::create_dir_all(&store_bin).unwrap();
+        std::fs::create_dir_all(&profile_bin).unwrap();
+        std::fs::create_dir_all(nixos_sw.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(usr_bin.parent().unwrap()).unwrap();
+
+        let store_asagiri = store_bin.join("asagiri");
+        let store_init = store_bin.join("asagiri-init");
+        std::fs::write(&store_asagiri, "#!/bin/sh\n").unwrap();
+        std::fs::write(&store_init, "#!/bin/sh\n").unwrap();
+        std::fs::write(&nixos_sw, "#!/bin/sh\n").unwrap();
+        std::fs::write(&usr_bin, "#!/bin/sh\n").unwrap();
+        let linked_asagiri = profile_bin.join("asagiri");
+        std::os::unix::fs::symlink(&store_asagiri, &linked_asagiri).unwrap();
+
+        // 1. Canonicalized sibling (`.../nix/store/.../bin/asagiri-init`) wins over `/run/current-system` and `/usr/bin`.
+        let got = super::resolve_agent_binary(None, Some(&linked_asagiri), &[&nixos_sw, &usr_bin]);
+        assert_eq!(got, store_init.canonicalize().unwrap());
+
+        // 2. Explicit `ASAGIRI_AGENT` wins over everything.
+        assert_eq!(
+            super::resolve_agent_binary(Some(std::ffi::OsStr::new("/custom/asagiri-init")), Some(&linked_asagiri), &[&nixos_sw, &usr_bin]),
+            PathBuf::from("/custom/asagiri-init"),
+        );
+
+        // 3. When no sibling exists, `/run/current-system/sw/bin/asagiri-init` wins before `/usr/bin/asagiri-init`.
+        std::fs::remove_file(&store_init).unwrap();
+        assert_eq!(super::resolve_agent_binary(None, Some(&linked_asagiri), &[&nixos_sw, &usr_bin]), nixos_sw);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_checked_agent_fd_pins_inode_across_replace_and_refuses_writable() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!("asagiri-opath-agent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let bin = root.join("asagiri-init");
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let orig_ino = std::fs::metadata(&bin).unwrap().ino();
+
+        // Pin via O_PATH, then replace the on-disk path by atomic rename (`mv`).
+        let fd = super::open_checked_agent_fd(&bin).unwrap();
+        let next = root.join("asagiri-init.new");
+        std::fs::write(&next, b"#!/bin/sh\n# upgraded\n").unwrap();
+        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&next, &bin).unwrap();
+        let new_ino = std::fs::metadata(&bin).unwrap().ino();
+        assert_ne!(orig_ino, new_ino);
+
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::fstat(fd.as_raw_fd(), &mut st) }, 0);
+        assert_eq!(st.st_ino, orig_ino, "pinned O_PATH fd must keep referring to the old inode");
+
+        // Group-writable binary must be refused.
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert_eq!(super::open_checked_agent_fd(&bin).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

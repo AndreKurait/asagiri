@@ -84,6 +84,9 @@ static WSL_SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Applies the current WSL integration settings to all enabled distros and updates
 /// the daemon's per-distro sockets in `/mnt/wsl/asagiri/sockets/<NAME>/docker.sock`.
 fn apply_wsl_integration(background: bool) -> io::Result<()> {
+    if background && crate::serve::is_stopped() {
+        return Ok(());
+    }
     let _guard = WSL_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (enabled, pending) = integration_settings()?;
     reconcile_integration(&enabled, &pending, background)
@@ -166,7 +169,7 @@ fn reconcile_integration(enabled: &[String], pending: &[String], background: boo
 /// Re-applies enabled WSL distros in the background when Asagiri starts or
 /// reconnects to the engine (handling `wsl --shutdown`).
 pub fn sync_wsl_integration_soon() {
-    std::thread::spawn(|| {
+    crate::win::spawn_logged("asagiri-wsl-sync", || {
         if let Err(e) = apply_wsl_integration(true) {
             crate::serve::log(&format!("wsl integration sync: {e}"));
         }
@@ -273,7 +276,7 @@ fn physical_mib() -> u64 {
 /// (MemTotal; see `as_set`). None while Asagiri's engine isn't running, so
 /// that Settings never starts WSL.
 fn running() -> Option<(u64, u64)> {
-    if !crate::client::alive() {
+    if crate::serve::is_stopped() || !crate::client::alive() {
         return None;
     }
     let mut cmd = crate::win::tool("wsl.exe");
@@ -347,7 +350,7 @@ fn save(body: &Value) -> io::Result<()> {
 
 /// Reads (or saves, then reads) the CPUs, memory and WSL integration for Settings.
 pub fn resources(body: Option<Value>) {
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("asagiri-wsl-resources", move || {
         if let Some(b) = &body
             && let Some(distro) = b["wsl_distro"].as_str()
         {
@@ -360,9 +363,10 @@ pub fn resources(body: Option<Value>) {
         }
         let saved = body.map(|b| save(&b));
         let ev = event();
+        let running = ev["awake"] == true || !crate::serve::is_stopped();
         match saved {
-            // While Asagiri's engine runs, the toast offers to restart WSL now.
-            Some(Ok(())) => emit(json!({"type": "notice", "kind": "ok", "text": tr("Saved in .wslconfig. WSL uses these from its next start"), "act": if ev["awake"] == true { "restartvm" } else { "" }}).to_string()),
+            // While Asagiri's engine is on, the toast offers to restart WSL now.
+            Some(Ok(())) => emit(json!({"type": "notice", "kind": "ok", "text": tr("Saved in .wslconfig. WSL uses these from its next start"), "act": if running { "restartvm" } else { "" }}).to_string()),
             Some(Err(e)) => emit(notice("error", &trf("Could not save .wslconfig: {error}", &[("error", &e)]))),
             None => {}
         }
@@ -372,18 +376,24 @@ pub fn resources(body: Option<Value>) {
 
 /// Restart to apply: WSL stops and Asagiri's engine starts again.
 pub fn restart() {
-    std::thread::spawn(|| {
+    crate::win::spawn_logged("asagiri-wsl-restart", || {
+        emit(json!({"type": "state", "state": "stopping"}).to_string());
         let mut cmd = crate::win::tool("wsl.exe");
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-        let r = cmd.arg("--shutdown").status().and_then(|s| if s.success() { Ok(()) } else { Err(io::Error::other("wsl --shutdown failed")) }).and_then(|()| crate::engine::ensure_daemon());
+        let r = cmd.arg("--shutdown").status().and_then(|s| if s.success() { Ok(()) } else { Err(io::Error::other("wsl --shutdown failed")) }).and_then(|()| {
+            emit(json!({"type": "state", "state": "booting"}).to_string());
+            crate::engine::ensure_daemon()
+        });
         if r.is_ok() {
             let _ = apply_wsl_integration(true);
         }
+        emit(json!({"type": "vmrestarted", "ok": r.is_ok()}).to_string());
         emit(match r {
             Ok(()) => notice("ok", &tr("WSL restarted with the new resources")),
             Err(e) => notice("error", &trf("Could not restart WSL: {error}", &[("error", &e)])),
         });
         emit(event().to_string());
+        crate::engine::send(crate::engine::Cmd::Refresh);
     });
 }
 

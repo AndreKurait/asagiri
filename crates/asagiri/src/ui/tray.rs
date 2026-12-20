@@ -1,6 +1,7 @@
 //! The Linux tray (issue #405): a StatusNotifierItem over D-Bus, through
 //! ksni, the same shape as the Windows tray and the Mac menu bar item: the
-//! engine's state, the running containers, Start/Stop, Quit. Windows and
+//! engine's state, the running containers and Compose projects, Start/Stop,
+//! Quit. Windows and
 //! macOS already have a tray, so this is Linux-only; the `window` feature
 //! owns it, and the engine and CLI stay tray-free.
 //!
@@ -22,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use ksni::blocking::{Handle, TrayMethods};
-use ksni::menu::{MenuItem, StandardItem};
+use ksni::menu::{MenuItem, StandardItem, SubMenu};
 use ksni::{Category, Icon, Status, Tray};
 
 // `PixbufLoaderExt` (write/close/pixbuf): gtk.rs gets it from
@@ -30,7 +31,7 @@ use ksni::{Category, Icon, Status, Tray};
 // below (scale, rows) are inherent, not trait methods.
 use gtk::gdk_pixbuf::prelude::PixbufLoaderExt;
 
-use super::{Cmd, emit, json_str, menu_state, prefs, trf};
+use super::{Cmd, MenuProject, emit, json_str, menu_state, prefs, trf};
 use crate::diag;
 
 /// The tray service, while it runs; and whether it is showing, which the
@@ -111,6 +112,54 @@ fn item(label: String, enabled: bool, act: impl Fn(&mut AsagiriTray) + Send + 's
     MenuItem::Standard(StandardItem { label, enabled, activate: Box::new(act), ..Default::default() })
 }
 
+/// Shows the window on a container's page, as the Windows tray does.
+fn open_container(id: &str) {
+    show_window();
+    let mut ev = String::from(r#"{"type":"detail","id":"#);
+    json_str(&mut ev, id);
+    ev.push('}');
+    emit(ev);
+}
+
+/// A Compose project as a submenu, as on the Mac and Windows (Kiri PR 1157):
+/// Start all, Stop all and Restart all for the whole project, then its
+/// services (up to 12), running ones first and stopped ones as disabled rows.
+/// A project with nothing running is titled "<project> · Stopped".
+fn project_menu(project: &MenuProject, tr: &dyn Fn(&str) -> String) -> MenuItem<AsagiriTray> {
+    let label = if project.running == 0 { format!("{} · {}", project.name, tr("Stopped")) } else { project.name.clone() };
+    let action = |label: String, enabled: bool, what: &'static str| {
+        let name = project.name.clone();
+        item(label, enabled, move |t| {
+            let _ = t.tx.send(Cmd::Compose { action: what.to_owned(), name: name.clone() });
+        })
+    };
+    let mut submenu = vec![
+        action(tr("Start all"), project.running < project.services.len(), "start"),
+        action(tr("Stop all"), project.running > 0, "stop"),
+        action(tr("Restart all"), project.running > 0, "restart"),
+    ];
+    if !project.services.is_empty() {
+        submenu.push(MenuItem::Separator);
+    }
+    for svc in project.services.iter().take(12) {
+        let title = match &svc.url {
+            Some(u) => format!("{}  ·  {}", svc.name, u.trim_start_matches("http://")),
+            None if svc.running => svc.name.clone(),
+            None => format!("{} · {}", svc.name, tr("Stopped")),
+        };
+        if svc.running {
+            let id = svc.id.clone();
+            submenu.push(item(title, true, move |_| open_container(&id)));
+        } else {
+            submenu.push(item(title, false, |_| {}));
+        }
+    }
+    if project.services.len() > 12 {
+        submenu.push(item(trf("and {n} more…", &[("n", &(project.services.len() - 12).to_string())]), true, |_| show_window()));
+    }
+    MenuItem::SubMenu(SubMenu { label, submenu, ..Default::default() })
+}
+
 struct AsagiriTray {
     tx: Sender<Cmd>,
     icon: Vec<Icon>,
@@ -155,7 +204,8 @@ impl Tray for AsagiriTray {
     }
 
     /// Built fresh on each open, as the Mac's menu is: the engine's state,
-    /// the running containers (up to 12, as there), Start/Stop, Quit.
+    /// Compose projects as submenus and the running containers outside a
+    /// project (up to 12 of each, as there), Start/Stop, Quit.
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let state = menu_state();
         let lang = super::lang::resolve(prefs()["lang"].as_str());
@@ -166,8 +216,16 @@ impl Tray for AsagiriTray {
             |_| {},
         )];
         items.push(MenuItem::Separator);
-        if state.running.is_empty() {
+        // `running` holds only containers outside a Compose project: with
+        // only Compose running, the projects are listed, not "No containers".
+        if state.running.is_empty() && state.projects.is_empty() {
             items.push(item(tr("No containers running"), false, |_| {}));
+        }
+        for project in state.projects.iter().take(12) {
+            items.push(project_menu(project, &tr));
+        }
+        if state.projects.len() > 12 {
+            items.push(item(trf("and {n} more…", &[("n", &(state.projects.len() - 12).to_string())]), true, |_| show_window()));
         }
         for (id, name, url) in state.running.iter().take(12) {
             let title = match url {
@@ -176,13 +234,7 @@ impl Tray for AsagiriTray {
             };
             let id = id.clone();
             // As the Windows tray does: show the window on the container's page.
-            items.push(item(title, true, move |_| {
-                show_window();
-                let mut ev = String::from(r#"{"type":"detail","id":"#);
-                json_str(&mut ev, &id);
-                ev.push('}');
-                emit(ev);
-            }));
+            items.push(item(title, true, move |_| open_container(&id)));
         }
         if state.running.len() > 12 {
             items.push(item(trf("and {n} more…", &[("n", &(state.running.len() - 12).to_string())]), true, |_| show_window()));
@@ -200,5 +252,66 @@ impl Tray for AsagiriTray {
             super::window::quit_now(&t.tx);
         }));
         items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AsagiriTray, MenuItem, project_menu};
+    use crate::ui::{Cmd, MenuProject, MenuService};
+
+    fn svc(id: &str, name: &str, running: bool, url: Option<&str>) -> MenuService {
+        MenuService { id: id.into(), name: name.into(), url: url.map(Into::into), running }
+    }
+
+    /// Kiri PR 1157 on Asagiri's ksni tray: a Compose project is a submenu
+    /// whose Start all / Stop all / Restart all send `Cmd::Compose` for that
+    /// project, with its services listed inside and stopped ones disabled.
+    #[test]
+    fn a_compose_project_is_a_submenu_with_its_actions_and_services() {
+        let tr = |en: &str| en.to_owned();
+        let shop = MenuProject {
+            name: "shop".into(),
+            running: 1,
+            services: vec![svc("s1", "shop-web-1", true, Some("http://web.shop.asagiri.local")), svc("s2", "shop-db-1", false, None)],
+        };
+        let MenuItem::SubMenu(sub) = project_menu(&shop, &tr) else { panic!("not a submenu") };
+        assert_eq!(sub.label, "shop");
+        let rows: Vec<(String, bool)> = sub
+            .submenu
+            .iter()
+            .map(|i| match i {
+                MenuItem::Standard(s) => (s.label.clone(), s.enabled),
+                MenuItem::Separator => ("-".into(), false),
+                _ => panic!("unexpected item"),
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Start all".to_owned(), true),
+                ("Stop all".to_owned(), true),
+                ("Restart all".to_owned(), true),
+                ("-".to_owned(), false),
+                ("shop-web-1  ·  web.shop.asagiri.local".to_owned(), true),
+                ("shop-db-1 · Stopped".to_owned(), false),
+            ]
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut tray = AsagiriTray { tx, icon: Vec::new() };
+        for (i, want) in [(0, "start"), (1, "stop"), (2, "restart")] {
+            let MenuItem::Standard(s) = &sub.submenu[i] else { panic!("not an item") };
+            (s.activate)(&mut tray);
+            match rx.try_recv() {
+                Ok(Cmd::Compose { action, name }) => assert_eq!((action.as_str(), name.as_str()), (want, "shop")),
+                _ => panic!("{want}: no Cmd::Compose sent"),
+            }
+        }
+
+        let idle = MenuProject { name: "zoo".into(), running: 0, services: vec![svc("z1", "zoo-web-1", false, None)] };
+        let MenuItem::SubMenu(sub) = project_menu(&idle, &tr) else { panic!("not a submenu") };
+        assert_eq!(sub.label, "zoo · Stopped");
+        let enabled: Vec<bool> = sub.submenu[..3].iter().map(|i| matches!(i, MenuItem::Standard(s) if s.enabled)).collect();
+        assert_eq!(enabled, [true, false, false], "only Start all for a stopped project");
     }
 }

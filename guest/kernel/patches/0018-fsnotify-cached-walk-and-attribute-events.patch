@@ -1,0 +1,169 @@
+# Ported from libracoder/kiri 1a164d4e3b57ebb7fe0dfb9739d3174956004d04, Kiri-399 (upstream 0006 as revised there).
+# Header: /proc/asagiri-fsnotify without a watcher. A delete, attribute
+# change or create on the Mac no longer costs a lookup when nobody in the VM
+# watches: the name is walked in the guest dcache only (no request to the
+# Mac) and a cached file or negative dentry is dropped, so the next lookup
+# asks the Mac. Attribute changes and creates now also expire a cached name
+# before their event (creates only a negative one), as deletes and
+# modifications already did. A modification still looks the file up even
+# without a watcher, so a held descriptor reads the new bytes (0014); 0019
+# moves it to the dcache walk once a modified name is expired in place
+# instead of dropped. As in 0006, the expired dentry stays referenced until
+# the event is raised (upstream 0018 needs no file).
+--- a/fs/notify/asagiri_inject.c
++++ b/fs/notify/asagiri_inject.c
+@@ -15,13 +15,17 @@
+  *   A  PATH's attributes changed (IN_ATTRIB)
+  *   D  PATH was deleted          (IN_DELETE on its directory, IN_DELETE_SELF)
+  *
+- * Nothing is written. Deleted or modified cached file names are dropped
+- * so a lookup asks the Mac again rather than opening a deleted or
+- * replaced node until Apple's timeout. Directories and mount points stay.
+- * PATH is looked up beneath /mnt/mac only, crossing no symlink and no mount, and
+- * /mnt/mac must be the FUSE (virtiofs) share: a name can't lead anywhere
+- * else in the VM. Only the VM's own agent may write: root, in the VM's
+- * first mount namespace, so a container can't, even as root.
++ * Nothing is written. Cached non-directory, non-mountpoint dentries are
++ * dropped before lookups and events so the guest sees host deletes,
++ * replacements, and attribute changes before Apple's cache timeout; when
++ * nobody is watching, only already-cached dentries are walked (no requests
++ * to the Mac), except that a modification still looks the file up so a
++ * held descriptor reads the new bytes. Directories and mount points are
++ * left alone. PATH is looked up beneath /mnt/mac only, crossing no symlink
++ * and no mount, and /mnt/mac must be the FUSE (virtiofs) share: a name
++ * can't lead anywhere else in the VM. Only the VM's own agent may write:
++ * root, in the VM's first mount namespace, so a container can't, even as
++ * root.
+  */
+ #include <linux/dcache.h>
+ #include <linux/err.h>
+@@ -42,31 +46,62 @@
+ #define ASAGIRI_SHARE "/mnt/mac"
+ #define ASAGIRI_SCOPED (LOOKUP_BENEATH | LOOKUP_NO_SYMLINKS | LOOKUP_NO_XDEV | LOOKUP_NO_MAGICLINKS)
+ 
+-/* Expire a cached file name without unlinking or asking the Mac. Keep the
+- * returned reference through the fresh lookup so an in-place change
+- * preserves the watched inode. Leave directories and mount points alone. */
+-static struct dentry *asagiri_expire(struct path *parent, struct qstr *name)
++/* Drop a cached file or negative dentry so the next lookup asks the Mac.
++ * Directories and mount points stay reachable. */
++static void asagiri_drop_dentry(struct dentry *dentry, bool negative_only)
+ {
+-	struct dentry *child = try_lookup_noperm(name, parent->dentry);
++	spin_lock(&dentry->d_lock);
++	if (!d_is_dir(dentry) && !d_mountpoint(dentry) &&
++	    (!negative_only || d_really_is_negative(dentry)))
++		__d_drop(dentry);
++	spin_unlock(&dentry->d_lock);
++}
++
++/* Walk `rel` below `root` in the guest dcache only (no filesystem lookups or
++ * revalidations to the Mac) and drop the final dentry if cached. */
++static void asagiri_drop_cached(struct dentry *root, const char *rel,
++			     bool negative_only)
++{
++	struct dentry *cur = dget(root);
++	const char *p = rel;
++
++	while (*p) {
++		const char *slash = strchr(p, '/');
++		size_t len = slash ? (size_t)(slash - p) : strlen(p);
++		struct qstr name = QSTR_INIT(p, len);
++		struct dentry *next;
+ 
+-	if (IS_ERR_OR_NULL(child))
+-		return child;
+-	spin_lock(&child->d_lock);
+-	if (d_really_is_positive(child) && !d_is_dir(child) && !d_mountpoint(child))
+-		__d_drop(child);
+-	spin_unlock(&child->d_lock);
+-	return child;
++		next = try_lookup_noperm(&name, cur);
++		dput(cur);
++		if (IS_ERR_OR_NULL(next))
++			return;
++		if (slash) {
++			if (!d_is_dir(next) || d_mountpoint(next)) {
++				dput(next);
++				return;
++			}
++			cur = next;
++			p = slash + 1;
++		} else {
++			asagiri_drop_dentry(next, negative_only);
++			dput(next);
++			return;
++		}
++	}
++	dput(cur);
+ }
+ 
+-/* The file was deleted outside: expire its cached name and notify its
+- * directory and any watcher that still holds its inode. */
++/* The file was deleted outside: drop its cached name, tell its directory,
++ * and tell the file's own watchers if the VM still has its inode. */
+ static int asagiri_deleted(struct path *parent, struct qstr *name)
+ {
+ 	struct inode *dir = d_inode(parent->dentry);
+-	struct dentry *child = asagiri_expire(parent, name);
++	struct dentry *child = try_lookup_noperm(name, parent->dentry);
+ 
+ 	if (IS_ERR(child))
+ 		return PTR_ERR(child);
++	if (child)
++		asagiri_drop_dentry(child, false);
+ 	if (child && d_really_is_positive(child)) {
+ 		struct inode *inode = d_inode(child);
+ 		__u32 mask = FS_DELETE;
+@@ -112,14 +147,16 @@
+ 		err = asagiri_deleted(&parent, &name);
+ 		goto out;
+ 	}
+-	if (op == 'M') {
+-		/* Host atomic saves arrive as modifications. Refresh the name
+-		 * before notifying watchers so their first reads see the new file. */
+-		cached = asagiri_expire(&parent, &name);
+-		if (IS_ERR(cached)) {
+-			err = PTR_ERR(cached);
++	if (op == 'M' || op == 'A' || op == 'C') {
++		cached = try_lookup_noperm(&name, parent.dentry);
++		if (IS_ERR_OR_NULL(cached)) {
+ 			cached = NULL;
+-			goto out;
++		} else {
++			/* Expire before looking up so a replacement or in-place
++			 * change refreshes attributes and inode before watchers
++			 * read. Keep the reference through the fresh lookup so
++			 * an in-place change preserves the watched inode. */
++			asagiri_drop_dentry(cached, op == 'C');
+ 		}
+ 	}
+ 	err = vfs_path_lookup(share->dentry, share->mnt, rel, ASAGIRI_SCOPED, &target);
+@@ -199,10 +236,24 @@
+ 			err = -EINVAL;
+ 			continue;
+ 		}
+-		/* Deletes and modifications expire names without watchers.
+-		 * Other events still cost no lookups without a watcher. */
+-		if (line[0] != 'D' && line[0] != 'M' && !fsnotify_sb_has_watchers(share.dentry->d_sb))
++		/* Without a watcher there is no one to tell: walk cached
++		 * dentries only so a batch costs no requests to the Mac.
++		 * A modification still looks the file up, to refresh the
++		 * pages a held descriptor reads. */
++		if (line[0] != 'M' && !fsnotify_sb_has_watchers(share.dentry->d_sb)) {
++			switch (line[0]) {
++			case 'D':
++			case 'A':
++				asagiri_drop_cached(share.dentry, rel, false);
++				break;
++			case 'C':
++				asagiri_drop_cached(share.dentry, rel, true);
++				break;
++			default:
++				err = -EINVAL;
++			}
+ 			continue;
++		}
+ 		err = asagiri_event(&share, line[0], rel);
+ 	}
+ 	kfree(buf);

@@ -122,6 +122,15 @@ def check(path, image):
         finally:
             attached.close()
 
+    def start(cid, removing):
+        # A start answers 204, and the signal reaches the process once it
+        # runs, as on Docker. A forced removal can get there first (on Asagiri,
+        # one that finds the start still unfinished after 2 s): the start
+        # then answers 409 "marked for removal", as Docker's does, or 404.
+        status, body = request("POST", "/containers/" + cid + "/start", (204, 404, 409) if removing else (204,))
+        if status == 409:
+            assert "marked for removal" in body["message"], ("start", status, body)
+
     def rounds(signal):
         for _ in range(ROUNDS):
             failures = []
@@ -134,7 +143,7 @@ def check(path, image):
 
             threads = []
             for cid in [create() for _ in range(AT_ONCE)]:
-                threads.append(threading.Thread(target=run, args=(request, "POST", "/containers/" + cid + "/start", (204,))))
+                threads.append(threading.Thread(target=run, args=(start, cid, signal is remove)))
                 threads.append(threading.Thread(target=run, args=(signal, cid)))
             for thread in threads:
                 thread.start()

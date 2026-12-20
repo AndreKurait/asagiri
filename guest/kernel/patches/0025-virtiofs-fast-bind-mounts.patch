@@ -1,0 +1,353 @@
+# Ported from libracoder/kiri 7d24d1596180c99258693d189074738cb1325353, Kiri-1449 (upstream 0020).
+# Header: fewer FUSE requests on macOS bind mounts (Kiri-1043), and longer
+# metadata caching while the Mac is watching the bound folders. On
+# caller_owner (Mac share) mounts: skip FUSE_GETXATTR for security.capability
+# and system.posix_acl_* and set SB_NOSEC, keeping S_NOSEC across attribute
+# refreshes for files that are not setuid/setgid, so a write no longer asks
+# the Mac for security.capability; set no_flush when no_lock and no
+# writeback cache (close still writes dirty pages back and checks errors on
+# write opens); set no_statx so statx reuses the attributes READDIRPLUS,
+# LOOKUP and CREATE brought; and in fuse_dir_changed invalidate only the
+# parent's mtime, ctime, size and nlink, so its mode stays cached across
+# creates, unlinks and renames. /proc/asagiri-fsnotify takes two new lines:
+# "L\t/mnt/mac" renews a 15 s lease on dentries and attributes while the
+# daemon's FSEvents stream is watching every bound folder, and "E\t/mnt/mac"
+# ends it, bumps the connection epoch and advances an attribute-version
+# watermark so replies that started before E cannot stamp a stale lease.
+# Every host-event invalidation also bumps the inode's attr_version and
+# clears its lease. Symlinks and negative dentries keep Apple's 1 s timeout;
+# an O_CREAT lookup still revalidates (0019). The daemon (watch.rs) and
+# asagiri-init (fsnotify.rs) send L and E.
+--- a/fs/fuse/dir.c
++++ b/fs/fuse/dir.c
+@@ -112,8 +112,17 @@
+  */
+ void fuse_change_entry_timeout(struct dentry *entry, struct fuse_entry_out *o)
+ {
+-	fuse_dentry_settime(entry,
+-		fuse_time_to_jiffies(o->entry_valid, o->entry_valid_nsec));
++	struct fuse_conn *fc = get_fuse_conn_super(entry->d_sb);
++	u64 timeout = fuse_time_to_jiffies(o->entry_valid, o->entry_valid_nsec);
++
++	if (timeout && d_really_is_positive(entry) && !d_is_symlink(entry) &&
++	    fuse_fsevents_lease_active(fc)) {
++		u64 lease = get_jiffies_64() +
++			    msecs_to_jiffies(ASAGIRI_FSEVENTS_LEASE_SECS * 1000);
++		if (time_after64(lease, timeout))
++			timeout = lease;
++	}
++	fuse_dentry_settime(entry, timeout);
+ }
+ 
+ void fuse_invalidate_attr_mask(struct inode *inode, u32 mask)
+@@ -132,7 +141,11 @@
+ 
+ static void fuse_dir_changed(struct inode *dir)
+ {
+-	fuse_invalidate_attr(dir);
++	if (get_fuse_conn(dir)->caller_owner)
++		fuse_invalidate_attr_mask(dir, STATX_MTIME | STATX_CTIME |
++					       STATX_SIZE | STATX_NLINK);
++	else
++		fuse_invalidate_attr(dir);
+ 	fuse_invalidate_dir_cache(dir);
+ 	inode_maybe_inc_iversion(dir, false);
+ }
+@@ -230,16 +243,18 @@
+ 	struct fuse_mount *fm;
+ 	struct fuse_conn *fc;
+ 	struct fuse_inode *fi;
+-	int ret;
++	int ret, epoch;
+ 
+ 	fc = get_fuse_conn_super(dir->i_sb);
+-	if (entry->d_time < atomic_read(&fc->epoch))
++	epoch = atomic_read(&fc->epoch);
++	inode = d_inode_rcu(entry);
++	if (READ_ONCE(entry->d_time) < epoch && (!fc->caller_owner || !inode))
+ 		goto invalid;
+ 
+-	inode = d_inode_rcu(entry);
+ 	if (inode && fuse_is_bad(inode))
+ 		goto invalid;
+-	else if (time_before64(fuse_dentry_time(entry), get_jiffies_64()) ||
++	else if (READ_ONCE(entry->d_time) < epoch ||
++		 time_before64(fuse_dentry_time(entry), get_jiffies_64()) ||
+ 		 (flags & (LOOKUP_EXCL | LOOKUP_REVAL | LOOKUP_RENAME_TARGET)) ||
+ 		 (fc->caller_owner && (flags & LOOKUP_CREATE))) {
+ 		struct fuse_entry_out outarg;
+@@ -300,6 +315,7 @@
+ 		fuse_change_attributes(inode, &outarg.attr, NULL,
+ 				       ATTR_TIMEOUT(&outarg),
+ 				       attr_version);
++		WRITE_ONCE(entry->d_time, epoch);
+ 		fuse_change_entry_timeout(entry, &outarg);
+ 	} else if (inode) {
+ 		fi = get_fuse_inode(inode);
+@@ -1481,7 +1497,7 @@
+ 	else if (request_mask & inval_mask & ~cache_mask)
+ 		sync = true;
+ 	else
+-		sync = time_before64(fi->i_time, get_jiffies_64());
++		sync = !fuse_attr_time_valid(fc, fi);
+ 
+ 	if (sync) {
+ 		forget_all_cached_acls(inode);
+@@ -1778,7 +1794,7 @@
+ 			(STATX_MODE | STATX_UID | STATX_GID);
+ 
+ 		if (perm_mask & READ_ONCE(fi->inval_mask) ||
+-		    time_before64(fi->i_time, get_jiffies_64())) {
++		    !fuse_attr_time_valid(fc, fi)) {
+ 			refreshed = true;
+ 
+ 			err = fuse_perm_getattr(inode, mask);
+@@ -1934,9 +1950,16 @@
+ 			 * directory's mtime, which says whether the host has
+ 			 * changed it, and fails if the host removed it.
+ 			 */
+-			if (READ_ONCE(fi->rdc.snap) &&
+-			    fuse_do_getattr(&nop_mnt_idmap, inode, NULL, NULL))
+-				fuse_invalidate_dir_cache(inode);
++			if (READ_ONCE(fi->rdc.snap)) {
++				bool attr_fresh = fuse_fsevents_lease_active(fc) &&
++					!(READ_ONCE(fi->inval_mask) &
++					  (STATX_SIZE | STATX_MTIME | STATX_CTIME)) &&
++					fuse_attr_time_valid(fc, fi);
++
++				if (!attr_fresh &&
++				    fuse_do_getattr(&nop_mnt_idmap, inode, NULL, NULL))
++					fuse_invalidate_dir_cache(inode);
++			}
+ 		}
+ 	}
+ 
+--- a/fs/fuse/file.c
++++ b/fs/fuse/file.c
+@@ -306,7 +306,13 @@
+ 			 !(ff->open_flags & FOPEN_DIRECT_IO) &&
+ 			 (inode->i_mapping->nrpages > 0 ||
+ 			  i_size_read(inode) == 0)) {
+-			if (fuse_do_getattr(file_mnt_idmap(file), inode, NULL,
++			bool attr_fresh = fuse_fsevents_lease_active(fc) &&
++				!(READ_ONCE(fi->inval_mask) &
++				  (STATX_SIZE | STATX_MTIME | STATX_CTIME)) &&
++				fuse_attr_time_valid(fc, fi);
++
++			if (!attr_fresh &&
++			    fuse_do_getattr(file_mnt_idmap(file), inode, NULL,
+ 					    file))
+ 				invalidate_inode_pages2(inode->i_mapping);
+ 		}
+--- a/fs/fuse/fuse_i.h
++++ b/fs/fuse/fuse_i.h
+@@ -29,6 +29,7 @@
+ #include <linux/workqueue.h>
+ #include <linux/kref.h>
+ #include <linux/xattr.h>
++#include <linux/jiffies.h>
+ #include <linux/pid_namespace.h>
+ #include <linux/refcount.h>
+ #include <linux/user_namespace.h>
+@@ -147,6 +148,10 @@
+ 	/** Version of last attribute change */
+ 	u64 attr_version;
+ 
++	/** Extended attribute lease deadline and epoch on caller_owner mounts */
++	u64 i_lease_time;
++	int i_lease_epoch;
++
+ 	union {
+ 		/* read/write io cache (regular file only) */
+ 		struct {
+@@ -626,6 +631,10 @@
+ 	/** Current epoch for up-to-date dentries */
+ 	atomic_t epoch;
+ 
++	/** jiffies64 deadline and attr_version watermark for FSEvents lease */
++	atomic64_t fsevents_lease_until;
++	atomic64_t fsevents_epoch_attr_ver;
++
+ 	struct rcu_head rcu;
+ 
+ 	/** The user id for this mount */
+@@ -1290,6 +1299,43 @@
+ 
+ void fuse_change_entry_timeout(struct dentry *entry, struct fuse_entry_out *o);
+ 
++#define ASAGIRI_FSEVENTS_LEASE_SECS 15
++
++static inline bool fuse_fsevents_lease_active(struct fuse_conn *fc)
++{
++	u64 until;
++
++	if (!fc->caller_owner)
++		return false;
++	until = (u64)atomic64_read(&fc->fsevents_lease_until);
++	return until && time_after64(until, get_jiffies_64());
++}
++
++static inline bool fuse_attr_time_valid(struct fuse_conn *fc,
++					struct fuse_inode *fi)
++{
++	u64 now = get_jiffies_64();
++
++	if (!time_before64(fi->i_time, now))
++		return true;
++	return fuse_fsevents_lease_active(fc) &&
++	       fi->i_lease_epoch == atomic_read(&fc->epoch) &&
++	       !time_before64(fi->i_lease_time, now);
++}
++
++/* Advance attr_version and clear any active lease so an in-flight GETATTR or
++ * LOOKUP reply that began before a host FSEvent cannot apply stale attrs. */
++static inline void fuse_bump_attr_version(struct inode *inode)
++{
++	struct fuse_conn *fc = get_fuse_conn(inode);
++	struct fuse_inode *fi = get_fuse_inode(inode);
++
++	spin_lock(&fi->lock);
++	fi->attr_version = atomic64_inc_return(&fc->attr_version);
++	fi->i_lease_time = 0;
++	spin_unlock(&fi->lock);
++}
++
+ /**
+  * Acquire reference to fuse_conn
+  */
+--- a/fs/fuse/inode.c
++++ b/fs/fuse/inode.c
+@@ -548,6 +548,16 @@
+ 	fi->attr_version = atomic64_inc_return(&fc->attr_version);
+ 	fi->i_time = attr_valid;
+ 
++	if (fc->caller_owner && !S_ISLNK(attr->mode) && attr_valid &&
++	    fuse_fsevents_lease_active(fc)) {
++		u64 lease = get_jiffies_64() +
++			    msecs_to_jiffies(ASAGIRI_FSEVENTS_LEASE_SECS * 1000);
++		fi->i_lease_time = time_after64(lease, attr_valid) ? lease : attr_valid;
++		fi->i_lease_epoch = atomic_read(&fc->epoch);
++	} else {
++		fi->i_lease_time = 0;
++	}
++
+ 	inode->i_ino     = fuse_squash_ino(attr->ino);
+ 	inode->i_mode    = (inode->i_mode & S_IFMT) | (attr->mode & 07777);
+ 	set_nlink(inode, attr->nlink);
+@@ -618,7 +628,10 @@
+ 	 * know if security.capability has been set or not. So clear it
+ 	 * anyway. Its less efficient but should be safe.
+ 	 */
+-	inode->i_flags &= ~S_NOSEC;
++	if (fc->caller_owner && !(inode->i_mode & (S_ISUID | S_ISGID)))
++		inode->i_flags |= S_NOSEC;
++	else
++		inode->i_flags &= ~S_NOSEC;
+ }
+ 
+ u32 fuse_get_cache_mask(struct inode *inode)
+@@ -669,6 +682,9 @@
+ 	old_mtime = inode_get_mtime(inode);
+ 	fuse_change_attributes_common(inode, attr, sx, attr_valid, cache_mask,
+ 				      evict_ctr);
++	if (attr_version != 0 &&
++	    attr_version < (u64)atomic64_read(&fc->fsevents_epoch_attr_ver))
++		fi->i_lease_time = 0;
+ 
+ 	oldsize = inode->i_size;
+ 	/*
+@@ -1695,6 +1711,11 @@
+ 				fc->async_dio = 1;
+ 			if (flags & FUSE_WRITEBACK_CACHE)
+ 				fc->writeback_cache = 1;
++			if (fc->caller_owner) {
++				fc->no_statx = 1;
++				if (fc->no_lock && !fc->writeback_cache)
++					fc->no_flush = 1;
++			}
+ 			if (flags & FUSE_PARALLEL_DIROPS)
+ 				fc->parallel_dirops = 1;
+ 			if (flags & FUSE_HANDLE_KILLPRIV)
+@@ -2211,6 +2232,8 @@
+ 	fc->default_permissions = ctx->default_permissions;
+ 	fc->allow_other = ctx->allow_other;
+ 	fc->caller_owner = ctx->caller_owner;
++	if (fc->caller_owner)
++		sb->s_flags |= SB_NOSEC;
+ 	fc->user_id = ctx->user_id;
+ 	fc->group_id = ctx->group_id;
+ 	fc->legacy_opts_show = ctx->legacy_opts_show;
+--- a/fs/fuse/xattr.c
++++ b/fs/fuse/xattr.c
+@@ -60,6 +60,12 @@
+ 	if (fm->fc->no_getxattr)
+ 		return -EOPNOTSUPP;
+ 
++	if (fm->fc->caller_owner &&
++	    (!strcmp(name, "security.capability") ||
++	     !strcmp(name, "system.posix_acl_access") ||
++	     !strcmp(name, "system.posix_acl_default")))
++		return -EOPNOTSUPP;
++
+ 	memset(&inarg, 0, sizeof(inarg));
+ 	inarg.size = size;
+ 	args.opcode = FUSE_GETXATTR;
+--- a/fs/notify/asagiri_inject.c
++++ b/fs/notify/asagiri_inject.c
+@@ -82,6 +82,7 @@
+ 		if (!dropped) {
+ 			fuse_invalidate_entry_cache(dentry);
+ 			fuse_invalidate_attr(inode);
++			fuse_bump_attr_version(inode);
+ 			if (S_ISDIR(inode->i_mode))
+ 				fuse_invalidate_dir_cache(inode);
+ 			/* Clean pages only: pending guest writes stay. */
+@@ -112,6 +113,7 @@
+ 			if (pdir && S_ISDIR(pdir->i_mode)) {
+ 				fuse_invalidate_dir_cache(pdir);
+ 				fuse_invalidate_attr(pdir);
++				fuse_bump_attr_version(pdir);
+ 			}
+ 		}
+ 
+@@ -147,6 +149,7 @@
+ 		return PTR_ERR(child);
+ 	fuse_invalidate_dir_cache(dir);
+ 	fuse_invalidate_attr(dir);
++	fuse_bump_attr_version(dir);
+ 	if (child)
+ 		asagiri_drop_dentry(child, true, false);
+ 	if (child && d_really_is_positive(child)) {
+@@ -205,6 +208,7 @@
+ 
+ 		fuse_invalidate_dir_cache(pdir);
+ 		fuse_invalidate_attr(pdir);
++		fuse_bump_attr_version(pdir);
+ 	}
+ 	if (op == 'M' || op == 'A' || op == 'C') {
+ 		cached = try_lookup_noperm(&name, parent.dentry);
+@@ -292,6 +296,24 @@
+ 			*next++ = '\0';
+ 		if (!line[0])
+ 			continue;
++		if (line[1] == '\t' && !strcmp(line + 2, ASAGIRI_SHARE)) {
++			struct fuse_conn *fc = get_fuse_conn_super(share.dentry->d_sb);
++
++			if (line[0] == 'L') {
++				atomic64_set(&fc->fsevents_lease_until,
++					     (s64)(get_jiffies_64() +
++						   msecs_to_jiffies(ASAGIRI_FSEVENTS_LEASE_SECS * 1000)));
++				continue;
++			}
++			if (line[0] == 'E') {
++				atomic64_set(&fc->fsevents_epoch_attr_ver,
++					     atomic64_inc_return(&fc->attr_version));
++				smp_wmb();
++				atomic64_set(&fc->fsevents_lease_until, 0);
++				atomic_inc(&fc->epoch);
++				continue;
++			}
++		}
+ 		if (line[1] != '\t' || !(rel = asagiri_relative(line + 2))) {
+ 			err = -EINVAL;
+ 			continue;

@@ -1,4 +1,28 @@
-//! Classify engine API connections by the listener that accepted them.
+//! Where an API request comes from: this machine's own programs (the CLI,
+//! the window, tools run by the person), a container that was given the
+//! engine's socket (`-v /var/run/docker.sock:/var/run/docker.sock`), or
+//! another WSL 2 distro on its integration socket.
+//!
+//! What this stops: a container changing Asagiri's settings through the
+//! engine's API. Docker's API has nothing that changes the engine's own
+//! settings, and Asagiri's own endpoints that change something (its settings,
+//! Stop, Sleep, ports, USB, the builder's limits) refuse a container's
+//! connection (api.rs, `CONTAINER_MAY`).
+//!
+//! What it doesn't, as with Docker:
+//! - A container you give writable host folders (`-v $HOME:/m`) can change
+//!   your files there, Asagiri's settings among them.
+//! - A container that may create containers with `--privileged`,
+//!   `--pid=host`, `SYS_ADMIN`, `--device` or a mount of the host's root
+//!   is as good as root on this machine.
+//!
+//! Which one a connection is comes from where it arrived, never from
+//! anything the other end says or is:
+//! - On a Mac, a container reaches the daemon only through the VM's relay
+//!   (ports::serve_engine_api).
+//! - On Linux and in WSL, a container that mounts the engine's socket is
+//!   given a socket of its own beside it (`container_socket`, binds.rs),
+//!   served by the same API.
 
 #[cfg(any(target_os = "linux", test))]
 use std::path::{Path, PathBuf};
@@ -10,7 +34,7 @@ pub enum Caller {
     Host,
     /// A container, through the VM's relay or its own socket.
     Container,
-    /// A client connected through the named distribution's integration socket.
+    /// Another WSL 2 distro, on `/mnt/wsl/asagiri/sockets/<distro>/docker.sock`.
     Wsl(String),
 }
 
