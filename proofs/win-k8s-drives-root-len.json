@@ -23,7 +23,10 @@
     {"name": "colon-allowed", "before": " || c[index] == b':'", "after": ""},
     {"name": "backslash-allowed", "before": "c[index] == b'\\\\' || ", "after": ""},
     {"name": "scan-skips-bytes", "before": "        index += 1;", "after": "        index += 2;"},
-    {"name": "root-keeps-its-slash", "before": "    Some(root)\n", "after": "    Some(end - 1)\n"}
+    {"name": "root-keeps-its-slash", "before": "    Some(root)\n", "after": "    Some(end - 1)\n"},
+    {"name": "review-slash-checked-one-early", "before": "c[end - 2] != b'/'", "after": "c[end - 3] != b'/'"},
+    {"name": "review-refuse-dot-in-root", "before": " || c[index] == b':'", "after": " || c[index] == b':' || c[index] == b'.'"},
+    {"name": "review-refuse-shortest-root", "before": "end < 4", "after": "end <= 4"}
   ],
   "retired_tests": []
 }
