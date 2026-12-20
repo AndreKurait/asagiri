@@ -26,6 +26,8 @@ mod is_blocked_v6;
 use is_blocked_v6::is_blocked_v6;
 mod request_refusal;
 use request_refusal::{HTTP_MAX_BYTES, Refusal, request_refusal};
+mod share_network_allowed_for;
+use share_network_allowed_for::share_network_allowed_for;
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -160,7 +162,7 @@ pub fn spawn_container(manifest: &Manifest, dir: &Path) -> io::Result<(Child, St
 /// `host.asagiri.internal` to reach resolved container ports. Every other container
 /// plugin stays strictly isolated with `--network=none`.
 pub(crate) fn share_network_allowed(manifest: &Manifest) -> bool {
-    !manifest.adds.share.is_empty() && matches!(manifest.needs.containers.as_deref(), Some("connect" | "manage"))
+    share_network_allowed_for(!manifest.adds.share.is_empty(), manifest.needs.containers.as_deref())
 }
 
 pub(crate) fn image_scan_allowed(manifest: &Manifest) -> bool {
