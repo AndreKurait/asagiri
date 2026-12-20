@@ -81,6 +81,18 @@
       "source": "crates/asagiri/src/update/process/serves_engine.rs",
       "before": "    false\n}",
       "after": "    true\n}"
+    },
+    {
+      "name": "names-matched-by-length",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs",
+      "before": "if names[index] == name {",
+      "after": "if names[index].len() == name.len() {"
+    },
+    {
+      "name": "start-check-wrong-value",
+      "source": "crates/asagiri/src/update/process/serves_engine.rs",
+      "before": "started == 0",
+      "after": "started == 1"
     }
   ],
   "retired_tests": []

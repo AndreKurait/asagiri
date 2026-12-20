@@ -40,6 +40,16 @@
       "name": "one-slash-enough",
       "before": "url[5] == b':' && url[6] == b'/' && url[7] == b'/' {\n        return FeedAddress::Accepted;\n    }\n    if debug",
       "after": "url[5] == b':' && url[6] == b'/' {\n        return FeedAddress::Accepted;\n    }\n    if debug"
+    },
+    {
+      "name": "one-byte-is-disabled",
+      "before": "if len == 0 {",
+      "after": "if len <= 1 {"
+    },
+    {
+      "name": "refusal-reads-as-disabled",
+      "before": "    FeedAddress::NotHttps\n}",
+      "after": "    FeedAddress::Disabled\n}"
     }
   ],
   "retired_tests": []

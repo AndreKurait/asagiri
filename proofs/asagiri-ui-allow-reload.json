@@ -59,6 +59,16 @@
       "name": "overflowed-age-counts",
       "before": "None => false,",
       "after": "None => true,"
+    },
+    {
+      "name": "newest-time-dropped",
+      "before": "        if live {\n",
+      "after": "        if live && index + 1 < recent.len() {\n"
+    },
+    {
+      "name": "refusal-clears-record",
+      "before": "        return false;\n",
+      "after": "        recent.clear();\n        return false;\n"
     }
   ],
   "retired_tests": []

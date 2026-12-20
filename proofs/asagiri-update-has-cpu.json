@@ -60,6 +60,16 @@
       "name": "entry-past-the-end-reads",
       "before": "if at + 4 <= len && ",
       "after": "if at + 4 <= len + 1 && "
+    },
+    {
+      "name": "slice-limit-is-a-floor",
+      "before": "std::cmp::min(",
+      "after": "std::cmp::max("
+    },
+    {
+      "name": "entry-low-byte-misread",
+      "before": "(head[at + 3] as u32)) == want",
+      "after": "(head[at + 2] as u32)) == want"
     }
   ],
   "retired_tests": []

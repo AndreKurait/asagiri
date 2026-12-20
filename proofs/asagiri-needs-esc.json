@@ -78,6 +78,16 @@
       "name": "kept-byte-dropped",
       "before": "            out.push(b);\n",
       "after": "            let _ = b;\n"
+    },
+    {
+      "name": "low-digit-repeats-high",
+      "before": "out.push(if low < 10 { b'0' + low } else { b'A' + low - 10 });",
+      "after": "out.push(if high < 10 { b'0' + high } else { b'A' + high - 10 });"
+    },
+    {
+      "name": "capital-a-escaped",
+      "before": "b'A'..=b'Z'",
+      "after": "b'B'..=b'Z'"
     }
   ],
   "retired_tests": []
