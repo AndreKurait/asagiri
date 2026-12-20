@@ -1,0 +1,14 @@
+{
+  "summary": "A descriptor size is refused exactly when it is negative or mathematically above the limit (MAX_BLOB in production), for every i64 size and u64 limit: no negative size is read as a large unsigned one.",
+  "source": "crates/asagiri-image/src/oci/size_out_of_range.rs",
+  "signature": "pub(super) fn size_out_of_range(size: i64, max: u64) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "sign-test-dropped", "before": "size < 0 ||", "after": "false ||"},
+    {"name": "limit-itself-refused", "before": "size as u64 > max", "after": "size as u64 >= max"},
+    {"name": "zero-refused", "before": "size < 0 ||", "after": "size <= 0 ||"},
+    {"name": "limit-ignored", "before": "size as u64 > max", "after": "size as u64 > u64::MAX - 1"}
+  ],
+  "retired_tests": []
+}

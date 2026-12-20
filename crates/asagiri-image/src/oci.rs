@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{Image, Layer, RunConfig, Store, digest_hex};
 
+// Proved by proofs/image-oci-size-out-of-range.json.
+mod size_out_of_range;
+use size_out_of_range::size_out_of_range;
+
 pub const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
 pub const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 pub const OCI_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
@@ -131,7 +135,7 @@ impl Manifest {
 /// A descriptor's digest and size are what the store can hold.
 pub fn check(d: &Descriptor) -> io::Result<()> {
     digest_hex(&d.digest)?;
-    if d.size < 0 || d.size as u64 > MAX_BLOB {
+    if size_out_of_range(d.size, MAX_BLOB) {
         return Err(bad(format!("{}: size {} out of range", d.digest, d.size)));
     }
     Ok(())
