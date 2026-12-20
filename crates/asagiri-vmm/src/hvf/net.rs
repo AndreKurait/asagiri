@@ -60,6 +60,11 @@ pub fn parse_mac(s: &str) -> io::Result<[u8; 6]> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC address: {s}")));
     }
     for (i, p) in parts.iter().enumerate() {
+        // One or two hex digits, as daemon/vmnet.rs reads the same vm/mac
+        // file: from_str_radix alone would also take a sign (`+2`).
+        if p.is_empty() || p.len() > 2 || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC octet: {p}")));
+        }
         mac[i] = u8::from_str_radix(p, 16)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC octet: {p}")))?;
     }
@@ -1359,6 +1364,9 @@ mod tests {
         let mac = parse_mac("aa:bb:cc:dd:ee:ff").unwrap();
         assert_eq!(mac, [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
         assert!(parse_mac("bad").is_err());
+        assert!(parse_mac("+2:42:ac:11:00:02").is_err(), "a sign is refused");
+        assert!(parse_mac("002:42:ac:11:00:02").is_err(), "three digits are refused");
+        assert!(parse_mac("02::ac:11:00:02").is_err(), "an empty octet is refused");
 
         let mut st = NetState {
             guest_mac: mac,
