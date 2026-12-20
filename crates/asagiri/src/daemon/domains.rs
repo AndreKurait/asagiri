@@ -6,6 +6,7 @@
 //! the wildcard address, so serving needs no root. Only connections from
 //! this Mac are served.
 
+mod listened_port;
 mod start_ports;
 
 use std::io::{self, Read, Write};
@@ -16,6 +17,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::engine::Engine;
+use listened_port::listened_port;
 use start_ports::start_ports;
 
 /// Largest request head read before routing.
@@ -717,15 +719,10 @@ fn candidates(t: &Target) -> (Vec<u16>, bool) {
 /// Of the candidates, the first the container listens on; with none
 /// declared, the best port it listens on; else the first, or 80.
 fn choose(cands: &[u16], listening: Option<&[u16]>) -> u16 {
-    let Some(on) = listening.filter(|l| !l.is_empty()) else { return cands.first().copied().unwrap_or(80) };
-    if let Some(p) = cands.iter().find(|p| on.contains(p)) {
-        return *p;
-    }
-    if cands.is_empty() {
+    listened_port(cands, listening, |on| {
         let (best, _) = candidates(&Target { ip: [0; 4], id: String::new(), label: None, published: Vec::new(), exposed: on.to_vec() });
-        return best[0];
-    }
-    cands[0]
+        best[0]
+    })
 }
 
 /// The web port for a request: certain ones at once; otherwise asks the
