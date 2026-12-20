@@ -35,14 +35,18 @@ use std::sync::Arc;
 use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 
+mod rsa_hash;
+
+use rsa_hash::{RsaHash, rsa_hash};
+#[cfg(test)]
+use rsa_hash::{RSA_SHA2_256, RSA_SHA2_512};
+
 /// Requests and answers (draft-miller-ssh-agent).
 const FAILURE: u8 = 5;
 const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
 const SIGN_REQUEST: u8 = 13;
 const SIGN_RESPONSE: u8 = 14;
-const RSA_SHA2_256: u32 = 2;
-const RSA_SHA2_512: u32 = 4;
 /// A request larger than this is not an agent request (OpenSSH's own
 /// agent takes at most 256 KiB).
 const MAX_MESSAGE: usize = 256 << 10;
@@ -241,12 +245,10 @@ impl Key {
             }
             Key::Rsa(k) => {
                 // SHA-256 when both are asked for, as OpenSSH's agent picks.
-                let (name, alg): (&[u8], &'static dyn signature::RsaEncoding) = if flags & RSA_SHA2_256 != 0 {
-                    (b"rsa-sha2-256", &signature::RSA_PKCS1_SHA256)
-                } else if flags & RSA_SHA2_512 != 0 {
-                    (b"rsa-sha2-512", &signature::RSA_PKCS1_SHA512)
-                } else {
-                    return None;
+                let (name, alg): (&[u8], &'static dyn signature::RsaEncoding) = match rsa_hash(flags) {
+                    Some(RsaHash::Sha256) => (b"rsa-sha2-256", &signature::RSA_PKCS1_SHA256),
+                    Some(RsaHash::Sha512) => (b"rsa-sha2-512", &signature::RSA_PKCS1_SHA512),
+                    None => return None,
                 };
                 let mut sig = vec![0; k.public().modulus_len()];
                 k.sign(alg, &rng, data, &mut sig).ok()?;
