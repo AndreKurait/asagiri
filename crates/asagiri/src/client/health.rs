@@ -8,6 +8,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[path = "health/valid_probe_path.rs"]
+mod valid_probe_path;
+use valid_probe_path::valid_probe_path;
+
 fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "engine health probe timed out")
 }
@@ -129,7 +133,7 @@ impl Write for Connection {
 }
 
 pub(super) fn request_at(socket: &Path, path: &str, limit: Duration) -> io::Result<super::Response> {
-    if !path.starts_with('/') || !path.bytes().all(|byte| byte.is_ascii_graphic()) {
+    if !valid_probe_path(path.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid health probe path"));
     }
     let deadline = Instant::now().checked_add(limit).ok_or_else(timed_out)?;

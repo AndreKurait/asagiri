@@ -1,0 +1,8 @@
+    while index < path.len()
+        invariant
+            0 <= index <= path@.len(),
+            path@.len() > 0,
+            path@[0] == b'/',
+            forall|i: int| 0 <= i < index ==> graphic(#[trigger] path@[i]),
+        decreases path@.len() - index,
+    {
