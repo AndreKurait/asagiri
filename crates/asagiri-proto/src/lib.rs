@@ -1924,13 +1924,14 @@ pub fn encode_run<S: AsRef<str>>(
     });
 }
 
+mod finish_frame;
+use finish_frame::finish_frame;
+
 fn frame(out: &mut Vec<u8>, kind: u16, body: impl FnOnce(&mut Vec<u8>)) {
     let start = out.len();
     out.extend_from_slice(&[0; HEADER]);
     body(out);
-    let len = (out.len() - start - 4) as u32;
-    out[start..start + 4].copy_from_slice(&len.to_le_bytes());
-    out[start + 4..start + HEADER].copy_from_slice(&kind.to_le_bytes());
+    finish_frame(out, start, kind);
 }
 
 impl Msg<'_> {

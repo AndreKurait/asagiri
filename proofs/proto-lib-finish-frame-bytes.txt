@@ -1,0 +1,6 @@
+    out[start + 4] = kind as u8;
+    proof {
+        le32_of_shifts(len);
+        le16_of_shifts(kind);
+        truncate32((out@.len() - start - 4) as usize);
+    }
