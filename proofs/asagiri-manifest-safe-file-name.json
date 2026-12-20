@@ -1,0 +1,62 @@
+{
+  "summary": "A plugin file name is accepted exactly when its UTF-8 bytes number 1 to 64, the first is not a dot, and each is an ASCII letter, digit, dot, underscore or hyphen, so an accepted name is one path component: never empty, ., .. or hidden, and without a slash, backslash, NUL, space, colon or non-ASCII byte.",
+  "source": "crates/asagiri/src/plugins/manifest/safe_file_name.rs",
+  "signature": "pub fn safe_file_name(s: &str) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-manifest-safe-file-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-65-bytes",
+      "before": "bytes.len() > 64",
+      "after": "bytes.len() > 65"
+    },
+    {
+      "name": "accept-leading-dot",
+      "before": "|| bytes[0] == b'.'",
+      "after": "|| false"
+    },
+    {
+      "name": "accept-empty",
+      "before": "bytes.is_empty() ||",
+      "after": "false ||"
+    },
+    {
+      "name": "accept-slash",
+      "before": "| b'.' | b'_' | b'-' =>",
+      "after": "| b'.' | b'_' | b'-' | b'/' =>"
+    },
+    {
+      "name": "accept-anything",
+      "before": "_ => return false,",
+      "after": "_ => return true,"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "=> index += 1,",
+      "after": "=> index += 2,"
+    },
+    {
+      "name": "upper-range-to-lower-z",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'z'"
+    },
+    {
+      "name": "digit-range-takes-colon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    }
+  ],
+  "retired_tests": []
+}

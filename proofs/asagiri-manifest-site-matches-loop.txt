@@ -1,0 +1,13 @@
+    while index < suffix_len
+        invariant
+            pat@ == utf8(pattern),
+            name@ == utf8(host),
+            wildcard(pat@),
+            suffix_len == pat@.len() - 2,
+            name@.len() > suffix_len + 1,
+            start == name@.len() - suffix_len,
+            name@[start - 1] == b'.',
+            0 <= index <= suffix_len,
+            forall|i: int| 0 <= i < index ==> name@[start + i] == #[trigger] pat@[2 + i],
+        decreases suffix_len - index,
+    {

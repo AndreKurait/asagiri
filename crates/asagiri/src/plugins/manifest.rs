@@ -5,6 +5,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod safe_file_name;
+mod site_matches;
+pub use safe_file_name::safe_file_name;
+pub use site_matches::site_matches;
+
 pub const FILE: &str = "asagiri-plugin.toml";
 pub const API: &str = "1";
 /// `asagiri plugin`'s own verbs: a plugin can't take one as its name.
@@ -471,14 +476,15 @@ fn valid_key(s: &str) -> bool {
 }
 
 /// A host name `http.fetch` may reach: a name with a dot, never an address
-/// or this machine.
+/// or this machine. A last label `0x…` of hex digits makes a numeric IPv4
+/// form (`169.254.169.0xfe`) that the resolver reads as an address.
 pub fn valid_site(s: &str) -> bool {
     let target = s.strip_prefix("*.").unwrap_or(s);
     let labels: Vec<&str> = target.split('.').collect();
     target.len() <= 253
         && labels.len() >= 2
         && labels.iter().all(|l| (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !l.starts_with('-') && !l.ends_with('-'))
-        && labels.last().is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_lowercase()))
+        && labels.last().is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_lowercase()) && tld.strip_prefix("0x").is_none_or(|digits| !digits.bytes().all(|b| b.is_ascii_hexdigit())))
         && !matches!(*labels.last().unwrap_or(&""), "localhost" | "local" | "internal")
 }
 
@@ -513,15 +519,6 @@ pub fn public_host(s: &str) -> bool {
         && !matches!(tld, "localdomain" | "localhost" | "local" | "internal" | "lan" | "home" | "corp")
         && s != "home.arpa"
         && !s.ends_with(".home.arpa")
-}
-
-/// Checks if `host` matches an allowlisted site entry (exact match or `*.domain.tld`).
-pub fn site_matches(pattern: &str, host: &str) -> bool {
-    if let Some(suffix) = pattern.strip_prefix("*.") {
-        host.len() > suffix.len() + 1 && host.ends_with(suffix) && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
-    } else {
-        pattern == host
-    }
 }
 
 /// `256MB`, `1GB`: bytes.
@@ -1023,11 +1020,6 @@ pub fn parse(text: &str, icon: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Manif
     Ok(Manifest { id: raw.name, title, version: raw.version, publisher: raw.publisher, description: raw.description, homepage: raw.homepage, screenshots: raw.screenshots, mark, run, adds: raw.adds, window: raw.window, needs: raw.needs, account: raw.account, groups: raw.groups, settings: raw.settings })
 }
 
-/// A plain file name: no folders, no `..`.
-pub fn safe_file_name(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
 /// The host of an `https://` address, in lower case, when it is one.
 pub fn url_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
@@ -1129,12 +1121,15 @@ impl Manifest {
     }
 
     /// Resolve static `sites` plus any dynamic `$setting_key` URL setting hosts.
+    /// A dynamic host is one exact host: one with a `*` is left out, since
+    /// `site_matches` would read it as a wildcard pattern.
     pub fn allowed_sites(&self, settings: &serde_json::Map<String, Value>) -> Vec<String> {
         let mut out = Vec::new();
         for s in &self.needs.sites {
             if let Some(key) = s.strip_prefix('$') {
                 if let Some(url) = settings.get(key).and_then(Value::as_str)
                     && let Some(host) = url_host(url)
+                    && !host.contains('*')
                     && !out.contains(&host)
                 {
                     out.push(host);
@@ -1377,6 +1372,38 @@ description = "Demo plugin"
         assert!(matches!(m.gate_with_settings("container.http", &json!({}), &empty), Gate::Refused(_)));
         assert!(matches!(m.gate_with_settings("containers.act", &json!({}), &empty), Gate::Refused(_)));
         assert_eq!(m.gate_with_settings("unknown.op", &json!({}), &empty), Gate::Unknown);
+    }
+
+    /// A `$server` URL the user typed with a `*` in its host is one host, never a
+    /// wildcard: `*.example.com` and `*.` must not open sub-domains or every host.
+    #[test]
+    fn dynamic_site_with_a_star_is_not_a_wildcard() {
+        let m = parse_toml(&format!(
+            "{BASE}\n[needs]\nsites = [\"api.example.com\", \"$server\"]\n[[settings]]\nkey = \"server\"\nlabel = \"Server\"\ntype = \"url\"\n"
+        ))
+        .unwrap();
+        for typed in ["https://*.example.com/", "https://*./"] {
+            let mut settings = Map::new();
+            settings.insert("server".into(), json!(typed));
+            assert_eq!(m.allowed_sites(&settings), vec!["api.example.com".to_owned()], "{typed}");
+            for url in ["https://evil.example.com/", "https://evil.test./"] {
+                assert!(matches!(m.gate_with_settings("http.fetch", &json!({ "url": url }), &settings), Gate::Refused(_)), "{typed} {url}");
+            }
+        }
+    }
+
+    /// A last label `0x` plus hex digits is a numeric IPv4 form the resolver reads
+    /// as an address (169.254.169.254, 127.0.0.1), so it is never a site.
+    #[test]
+    fn valid_site_refuses_hex_ipv4_forms() {
+        for address in ["169.254.169.0xfe", "0177.0.0.0x1", "0x7f.0x1", "*.0x7f.0x1", "1.2.3.0x"] {
+            assert!(!valid_site(address), "{address}");
+        }
+        for name in ["api.example.com", "0xfe.example.com", "example.0xg", "example.xn--p1ai"] {
+            assert!(valid_site(name), "{name}");
+        }
+        let src = format!("{BASE}\n[needs]\nsites = [\"169.254.169.0xfe\"]\n");
+        assert!(parse_toml(&src).is_err(), "a hex IPv4 form must not be a site");
     }
 
     #[test]
