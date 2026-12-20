@@ -71,12 +71,13 @@ fn is_word(b: u8) -> bool {
 }
 
 /// A key whose value is secret: `token`, `access_token`, `PASSWORD`,
-/// `client_secret`, `API-KEY`, `PGPASS`, docker's `auth`, `identitytoken`…
+/// `client_secret`, `API-KEY`, `PGPASS`, docker's `auth`, `identitytoken`,
+/// `privateKey`…
 fn sensitive(key: &str) -> bool {
     let k = key.trim_start_matches('-').to_ascii_lowercase().replace(['-', '.'], "_");
     matches!(k.as_str(), "auth" | "authorization" | "pass" | "pgpass")
         || k.ends_with("_pass")
-        || ["token", "password", "passwd", "passphrase", "secret", "apikey", "api_key", "access_key", "private_key", "credential", "crashreporterkey", "cookie", "session"].iter().any(|w| k.contains(w))
+        || ["token", "password", "passwd", "passphrase", "secret", "apikey", "api_key", "accesskey", "access_key", "privatekey", "private_key", "credential", "crashreporterkey", "cookie", "session"].iter().any(|w| k.contains(w))
 }
 
 /// The home folder as logs may write it. A Windows one (`C:\Users\Ada`) is
@@ -663,6 +664,12 @@ mod tests {
         for text in ["bypass=1", "compass=north", "passed=3", "MONKEY=1"] {
             assert_eq!(patterns(text), text);
         }
+    }
+
+    #[test]
+    fn camel_case_secret_keys() {
+        assert_eq!(patterns(r#"{"privateKey":"abc123"}"#), r#"{"privateKey":"[redacted]"}"#);
+        assert_eq!(patterns("accessKey=abc123"), "accessKey=[redacted]");
     }
 
     #[test]
