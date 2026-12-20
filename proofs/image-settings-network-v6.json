@@ -13,7 +13,9 @@
     {"name": "zero-prefix-keeps-the-address", "before": "if bits == 0 { 0 }", "after": "if bits == 0 { u128::MAX }"},
     {"name": "one-host-bit-short", "before": "(128 - u32::from(bits))", "after": "(127 - u32::from(bits))"},
     {"name": "v4-width", "before": "(128 - u32::from(bits))", "after": "(32 - u32::from(bits))"},
-    {"name": "mask-the-wrong-end", "before": "u128::MAX << (128", "after": "u128::MAX >> (128"}
+    {"name": "mask-the-wrong-end", "before": "u128::MAX << (128", "after": "u128::MAX >> (128"},
+    {"name": "review-refuse-prefix-64", "before": "if bits > 128 {", "after": "if bits > 128 || bits == 64 {"},
+    {"name": "review-prefix-1-masks-all", "before": "if bits == 0 { 0 }", "after": "if bits <= 1 { 0 }"}
   ],
   "retired_tests": []
 }

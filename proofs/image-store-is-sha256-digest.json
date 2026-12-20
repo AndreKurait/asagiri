@@ -14,7 +14,9 @@
     {"name": "letter-past-f", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
     {"name": "first-digit-unchecked", "before": "let mut index = 7;", "after": "let mut index = 8;"},
     {"name": "upper-case-refused", "before": " | b'A'..=b'F'", "after": ""},
-    {"name": "slash-is-a-digit", "before": "b'0'..=b'9'", "after": "b'/'..=b'9'"}
+    {"name": "slash-is-a-digit", "before": "b'0'..=b'9'", "after": "b'/'..=b'9'"},
+    {"name": "review-only-slash-refused", "before": "_ => return false,", "after": "b'/' => return false,\n            _ => index += 1,"},
+    {"name": "review-every-other-digit", "before": "index += 1,", "after": "index += 2,"}
   ],
   "retired_tests": []
 }

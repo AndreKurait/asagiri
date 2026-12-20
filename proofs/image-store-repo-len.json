@@ -15,7 +15,9 @@
     {"name": "tag-kept", "before": "        if name[end] == b':' {", "after": "        if name[end] == b':' && false {"},
     {"name": "first-colon", "before": "    let mut end = name.len();", "after": "    let mut end = name.len() / 2;"},
     {"name": "at-ignored", "before": "        if name[index] == b'@' {", "after": "        if name[index] == b'@' && false {"},
-    {"name": "colon-kept", "before": "            return end;", "after": "            return end + 1;"}
+    {"name": "colon-kept", "before": "            return end;", "after": "            return end + 1;"},
+    {"name": "review-dot-for-slash", "before": "        if name[end] == b'/' {", "after": "        if name[end] == b'.' {"},
+    {"name": "review-no-tag-means-empty", "before": "    name.len()\n}", "after": "    0\n}"}
   ],
   "retired_tests": [
     {"test": "asagiri_image::store::tests::repo_strips_a_tag_but_not_a_port", "covered_by": "alpine:latest and localhost:5000/app:1: the !has_at && result < len clause (the last colon, no colon or slash after it) with the !has_at && result == len clause ruling out the whole name; localhost:5000/app: the !has_at && result == len clause, as the only colon has a slash after it and the other clause would need a colon with none; kindest/node@sha256:..: the has_at clause with the no-@-before-result clause (the first @); the witnesses in main repeat the first three strings. Image::repo slices name[..repo_len], and that slice stays covered by finds_a_pull_by_index_digest_by_either_digest (kindest/node@sha256:...)"}
