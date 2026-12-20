@@ -2689,10 +2689,8 @@ pub const VM_UPLINK_PREFIX: u8 = 24;
 /// uplink), via `set_vm_subnet`.
 static VM_SUBNETS: Mutex<Vec<([u8; 4], u8)>> = Mutex::new(Vec::new());
 
-pub fn ipv4_mask(prefix: u8) -> u32 {
-    let p = prefix.min(32);
-    if p == 0 { 0 } else { u32::MAX << (32 - p) }
-}
+mod ipv4_mask;
+pub use ipv4_mask::ipv4_mask;
 
 pub fn mask_ipv4(ip: [u8; 4], prefix: u8) -> [u8; 4] {
     (u32::from_be_bytes(ip) & ipv4_mask(prefix)).to_be_bytes()
