@@ -1,0 +1,31 @@
+{
+  "summary": "A plain-HTTP update URL counts as loopback exactly when it is http:// and its authority (up to the first /) is 127.0.0.1 or [::1], alone or with :digits; user info such as 127.0.0.1:1@host is refused.",
+  "source": "crates/asagiri/src/forge_mgr/is_loopback_http.rs",
+  "signature": "pub(super) fn is_loopback_http(url: &str) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while end < b.len() && b[end] != b'/' {", "file": "proofs/asagiri-forge-mgr-is-loopback-http-end.txt"},
+    {"anchor": "    // The host: 127.0.0.1 or [::1].", "file": "proofs/asagiri-forge-mgr-is-loopback-http-host.txt"},
+    {"anchor": "    while index < end {", "file": "proofs/asagiri-forge-mgr-is-loopback-http-port.txt"}
+  ],
+  "mutants": [
+    {"name": "old-port-prefix-accepts-userinfo", "before": "            return false;\n        }\n        index += 1;", "after": "            return true;\n        }\n        index += 1;"},
+    {"name": "v6-closing-bracket", "before": "b[11] == b']'", "after": "b[11] >= b']'"},
+    {"name": "empty-port", "before": " || host_end + 1 == end", "after": ""},
+    {"name": "https-scheme-letter", "before": "b[4] != b':'", "after": "b[4] != b':' && b[4] != b's'"},
+    {"name": "v4-last-octet", "before": "b[15] == b'1'", "after": "b[15] >= b'1'"},
+    {"name": "no-colon-check", "before": "b[host_end] != b':' || ", "after": ""},
+    {"name": "skip-first-port-digit", "before": "let mut index = host_end + 1;", "after": "let mut index = host_end + 2;"},
+    {"name": "userinfo-after-bare-host", "before": "if host_end == end {", "after": "if host_end == end || b[host_end] == b'@' {"},
+    {"name": "scheme-second-slash-unchecked", "before": "\n        || b[6] != b'/'", "after": ""}
+  ],
+  "retired_tests": []
+}

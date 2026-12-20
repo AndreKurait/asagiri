@@ -1,0 +1,8 @@
+    while end < b.len() && b[end] != b'/'
+        invariant
+            b@ == encode_utf8(url@),
+            http_scheme(b@),
+            7 <= end <= b@.len(),
+            forall|k: int| 7 <= k < end ==> !ends_authority(#[trigger] b@[k]),
+        decreases b@.len() - end,
+    {

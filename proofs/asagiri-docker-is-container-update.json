@@ -1,0 +1,36 @@
+{
+  "summary": "asagiri update is Docker's (a container update) exactly when no argument is --when-away or starts with --when-away= and some argument is not one of --check, --forge, -y, --yes, -h, --help.",
+  "source": "crates/asagiri/src/docker/is_container_update.rs",
+  "signature": "pub fn is_container_update(args: &[String]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < args.len() {",
+      "file": "proofs/asagiri-docker-is-container-update-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "when-away-not-asagiris", "before": "a == \"--when-away\" || when_away_value", "after": "when_away_value"},
+    {"name": "when-away-prefix-without-equals", "before": "b.len() >= 12", "after": "b.len() >= 11"},
+    {"name": "help-is-a-container", "before": " || a == \"--help\";", "after": ";"},
+    {"name": "check-only-first-word", "before": "        index += 1;", "after": "        index += 1;\n        if index == 1 { break; }"},
+    {"name": "start-container", "before": "let mut container = false;", "after": "let mut container = true;"},
+    {"name": "equals-not-checked", "before": "b[11] == b'='", "after": "b[11] != b'x'"},
+    {"name": "short-yes-is-a-container", "before": "a == \"-y\" ||", "after": "a == \"-Y\" ||"},
+    {"name": "when-away-only-stops-scan", "before": "            return false;\n        }\n        let own", "after": "            break;\n        }\n        let own"}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::docker::update_tests::update_alone_is_asagiris_and_with_a_container_is_dockers",
+      "covered_by": "ensures result == (!any_when_away(args@) && any_other_word(args@)): [] and [--check], [--help] are own words only (false); --memory 256m web, web, --restart always web hold a word that is not own (true); --when-away (alone, with off or on) and --when-away=off are when_away (false)"
+    }
+  ]
+}

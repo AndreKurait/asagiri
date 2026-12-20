@@ -1,0 +1,6 @@
+    while index < args.len()
+        invariant
+            0 <= index <= args@.len(),
+            forall|j: int| 0 <= j < index ==> !help_flag(#[trigger] args@[j]@),
+        decreases args@.len() - index,
+    {

@@ -1,0 +1,16 @@
+    while index < end
+        invariant
+            b@ == encode_utf8(url@),
+            http_scheme(b@),
+            authority_end(b@, end as int),
+            forall|f: int| authority_end(b@, f) ==> f == end as int,
+            host_end == 16 || host_end == 12,
+            host_end == 16 ==> v4_at(b@, 7),
+            host_end == 12 ==> v6_at(b@, 7),
+            host_end < end,
+            b@[host_end as int] == 0x3au8,
+            host_end + 1 <= index <= end,
+            end <= b@.len(),
+            forall|k: int| host_end + 1 <= k < index ==> 0x30u8 <= #[trigger] b@[k] <= 0x39u8,
+        decreases end - index,
+    {

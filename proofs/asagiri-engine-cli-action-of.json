@@ -1,0 +1,32 @@
+{
+  "summary": "asagiri engine's arguments are Help when any is -h or --help or the first is help, otherwise exactly start, stop, restart, status or status --json; every other list is a usage error.",
+  "source": "crates/asagiri/src/engine_cli/action_of.rs",
+  "signature": "pub(super) fn action_of(args: &[String]) -> Option<Action> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < args.len() {",
+      "file": "proofs/asagiri-engine-cli-action-of-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "help-flag-only-first", "before": "        index += 1;", "after": "        index += 1;\n        if index == 1 { break; }"},
+    {"name": "drop-short-help", "before": "a == \"-h\" || ", "after": ""},
+    {"name": "help-word-anywhere", "before": "if first == \"help\" {", "after": "if first == \"help\" || (args.len() == 2 && args[1].as_str() == \"help\") {"},
+    {"name": "json-with-extra-words", "before": "args.len() == 2 && first", "after": "args.len() >= 2 && first"},
+    {"name": "ignore-extra-words", "before": "if args.len() != 1 {", "after": "if args.len() > 2 {"},
+    {"name": "json-flag-lost", "before": "Some(Action::Status { json: true })", "after": "Some(Action::Status { json: false })"},
+    {"name": "stop-is-restart", "before": "Some(Action::Stop)", "after": "Some(Action::Restart)"},
+    {"name": "empty-is-help", "before": "if args.is_empty() {\n        return None;", "after": "if args.is_empty() {\n        return Some(Action::Help);"},
+    {"name": "json-any-second-word", "before": "args[1].as_str() == \"--json\"", "after": "args[1].as_str() != \"--bogus\""}
+  ],
+  "retired_tests": []
+}
