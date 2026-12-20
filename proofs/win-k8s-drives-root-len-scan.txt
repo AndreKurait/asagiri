@@ -1,0 +1,12 @@
+    while index < root
+        invariant
+            end as int == trim_end(c@, c@.len() as int),
+            4 <= end <= c@.len(),
+            root == end - 2,
+            0 <= index <= root,
+            c@[end - 1] == 0x63u8 || c@[end - 1] == 0x43u8,
+            c@[end - 2] == 0x2fu8,
+            c@[0] == 0x2fu8,
+            no_bad(c@, index as int),
+        decreases root - index,
+    {

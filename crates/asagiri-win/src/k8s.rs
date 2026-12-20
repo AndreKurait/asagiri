@@ -36,6 +36,9 @@ mod kubeconfig;
 mod first_available;
 use first_available::first_available;
 
+mod drives_root;
+use drives_root::drives_root_len;
+
 const IMAGE: (&str, &str) = ("rancher/k3s", "v1.37.1-k3s1");
 const DEFAULT_IMAGE: &str = "rancher/k3s:v1.37.1-k3s1";
 const PINNED_IMAGE: &str = "rancher/k3s@sha256:ca7f37d993d82ef0dcdcfecb2e0e2618ea541dbaffc620c8cedebe01a82acd0d";
@@ -269,10 +272,10 @@ fn drives() -> Option<String> {
 
 /// The drives' folder from `wslpath -a C:/` (`/mnt/c/` → `/mnt`); none
 /// when drives sit at the top (`/c/`), which isn't a folder to bind.
+/// Proved for every text in k8s/drives_root.rs.
 fn drives_root(c: &str) -> Option<String> {
-    let c = c.trim().trim_end_matches('/');
-    let (root, letter) = c.rsplit_once('/')?;
-    (letter.eq_ignore_ascii_case("c") && root.starts_with('/') && root.len() > 1 && !root.contains(['\\', ':'])).then(|| root.to_owned())
+    let c = c.trim();
+    drives_root_len(c.as_bytes()).and_then(|end| c.get(..end)).map(str::to_owned)
 }
 
 /// The node's binds: its state, then the drives' folder.
