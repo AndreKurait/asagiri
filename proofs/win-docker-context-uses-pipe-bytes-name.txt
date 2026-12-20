@@ -1,0 +1,17 @@
+    let ghost from_host = i as int;
+    let ghost from_pipe = j as int;
+    proof {
+        assert(skip(pipe@, j as int) == j as int);
+    }
+    while i < host.len()
+        invariant
+            8 <= from_host <= i <= host@.len(),
+            has_scheme(host@),
+            from_host == skip(host@, 8),
+            from_pipe == skip(pipe@, 0),
+            0 <= from_pipe <= j <= pipe@.len(),
+            i - from_host == j - from_pipe,
+            host@.len() - from_host == pipe@.len() - from_pipe,
+            forall|k: int| 0 <= k < i - from_host ==> fold(#[trigger] host@[from_host + k]) == fold(pipe@[from_pipe + k]),
+        decreases host@.len() - i,
+    {

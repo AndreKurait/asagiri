@@ -1,0 +1,69 @@
+{
+  "summary": "A Docker host address names the configured pipe exactly when it is npipe:// in any ASCII case, then any slashes, then the pipe's name without its leading slashes, comparing with ASCII case ignored and backslash read as slash.",
+  "source": "crates/asagiri-win/src/docker_context/uses_pipe_bytes.rs",
+  "signature": "pub(super) fn uses_pipe_bytes(host: &[u8], pipe: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < SCHEME.len() {",
+      "file": "proofs/win-docker-context-uses-pipe-bytes-scheme.txt"
+    },
+    {
+      "anchor": "    while i < host.len() && (host[i] == b'/' || host[i] == b'\\\\') {",
+      "file": "proofs/win-docker-context-uses-pipe-bytes-host.txt"
+    },
+    {
+      "anchor": "    while j < pipe.len() && (pipe[j] == b'/' || pipe[j] == b'\\\\') {",
+      "file": "proofs/win-docker-context-uses-pipe-bytes-pipe.txt"
+    },
+    {
+      "anchor": "    while i < host.len() {",
+      "file": "proofs/win-docker-context-uses-pipe-bytes-name.txt"
+    },
+    {
+      "anchor": "            return false;\n        }\n        i += 1;\n        j += 1;",
+      "file": "proofs/win-docker-context-uses-pipe-bytes-differ.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "another-scheme",
+      "before": "b'n', b'p', b'i', b'p', b'e'",
+      "after": "b'n', b'p', b'i', b'p', b'f'"
+    },
+    {
+      "name": "case-kept-in-scheme",
+      "before": "let c = if c == b'\\\\' { b'/' } else if matches!(c, b'A'..=b'Z') { c + 32 } else { c };",
+      "after": "let c = if c == b'\\\\' { b'/' } else { c };"
+    },
+    {
+      "name": "prefix-of-a-longer-name",
+      "before": "    if host.len() - i != pipe.len() - j {\n        return false;\n    }\n",
+      "after": "    if host.len() - i < pipe.len() - j {\n        return false;\n    }\n"
+    },
+    {
+      "name": "pipe-case-kept",
+      "before": "let y = if y == b'\\\\' { b'/' } else if matches!(y, b'A'..=b'Z') { y + 32 } else { y };",
+      "after": "let y = if y == b'\\\\' { b'/' } else { y };"
+    },
+    {
+      "name": "last-byte-unchecked",
+      "before": "        if x != y {",
+      "after": "        if x != y && i + 1 < host.len() {"
+    },
+    {
+      "name": "short-host-accepted",
+      "before": "    if host.len() < SCHEME.len() {\n        return false;",
+      "after": "    if host.len() < SCHEME.len() {\n        return host.len() == 7;"
+    }
+  ],
+  "retired_tests": []
+}

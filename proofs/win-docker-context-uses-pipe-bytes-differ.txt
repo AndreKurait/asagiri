@@ -1,0 +1,8 @@
+            proof {
+                let k = i - from_host;
+                assert(x == fold(host@[from_host + k]) && y == fold(pipe@[from_pipe + k]));
+            }
+            return false;
+        }
+        i += 1;
+        j += 1;
