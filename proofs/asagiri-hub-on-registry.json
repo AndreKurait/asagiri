@@ -61,6 +61,16 @@
       "name": "wrong-letter",
       "before": "b'h', b'o', b's', b't'",
       "after": "b'h', b'o', b's', b's'"
+    },
+    {
+      "name": "forget-earlier-mismatch",
+      "before": "localhost = localhost && index < LOCALHOST.len()",
+      "after": "localhost = index < LOCALHOST.len()"
+    },
+    {
+      "name": "start-marked",
+      "before": "let mut host_mark = false;",
+      "after": "let mut host_mark = true;"
     }
   ],
   "retired_tests": [

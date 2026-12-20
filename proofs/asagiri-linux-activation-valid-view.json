@@ -76,6 +76,16 @@
       "name": "bad-byte-accepts",
       "before": "_ => return false,",
       "after": "_ => return true,"
+    },
+    {
+      "name": "dash-checked-last",
+      "before": "bytes[0] == b'-'",
+      "after": "bytes[bytes.len() - 1] == b'-'"
+    },
+    {
+      "name": "refuse-z",
+      "before": "b'a'..=b'z'",
+      "after": "b'a'..=b'y'"
     }
   ],
   "retired_tests": [

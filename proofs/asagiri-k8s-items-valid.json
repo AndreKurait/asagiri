@@ -71,6 +71,16 @@
       "name": "accept-underscore",
       "before": "| b'-' | b'.' =>",
       "after": "| b'-' | b'.' | b'_' =>"
+    },
+    {
+      "name": "refuse-z-inside",
+      "before": "b'a'..=b'z' | b'0'..=b'9' | b'-'",
+      "after": "b'a'..=b'y' | b'0'..=b'9' | b'-'"
+    },
+    {
+      "name": "refuse-zero-inside",
+      "before": "b'0'..=b'9' | b'-'",
+      "after": "b'1'..=b'9' | b'-'"
     }
   ],
   "retired_tests": [
