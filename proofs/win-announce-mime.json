@@ -1,0 +1,88 @@
+{
+  "summary": "An announcement picture's kind is image/png, image/jpeg or image/webp exactly by its signature (WebP needs more than 12 bytes), and otherwise image/svg+xml exactly when the first 1024 bytes, after any byte-order marks and then Unicode white space, start with <svg, or with <?xml and hold <svg later; everything else has no kind.",
+  "source": "crates/asagiri-win/src/announce/mime.rs",
+  "signature": "pub(super) fn mime(bytes: &[u8]) -> Option<&'static str> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i + 3 <= end && bytes[i] == 0xef && bytes[i + 1] == 0xbb && bytes[i + 2] == 0xbf {",
+      "file": "proofs/win-announce-mime-marks.txt"
+    },
+    {
+      "anchor": "    loop {",
+      "file": "proofs/win-announce-mime-white.txt"
+    },
+    {
+      "anchor": "        if width == 0 {",
+      "file": "proofs/win-announce-mime-width.txt"
+    },
+    {
+      "anchor": "    while j + 4 <= end {",
+      "file": "proofs/win-announce-mime-search.txt"
+    },
+    {
+      "anchor": "            return Some(\"image/svg+xml\");",
+      "file": "proofs/win-announce-mime-found.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "webp-of-twelve-bytes",
+      "before": "bytes.len() > 12",
+      "after": "bytes.len() >= 12"
+    },
+    {
+      "name": "jpeg-third-byte",
+      "before": "bytes[2] == 0xff",
+      "after": "bytes[2] == 0xfe"
+    },
+    {
+      "name": "longer-head",
+      "before": "std::cmp::min(bytes.len(), 1024)",
+      "after": "std::cmp::min(bytes.len(), 1025)"
+    },
+    {
+      "name": "mark-not-skipped",
+      "before": "        i += 3;",
+      "after": "        i += 2;"
+    },
+    {
+      "name": "no-break-space-kept",
+      "before": "matches!(bytes[i + 1], 0x85 | 0xa0)",
+      "after": "matches!(bytes[i + 1], 0x85)"
+    },
+    {
+      "name": "zero-width-space-skipped",
+      "before": "0x80..=0x8a | 0xa8",
+      "after": "0x80..=0x8b | 0xa8"
+    },
+    {
+      "name": "ideographic-space-kept",
+      "before": "bytes[i] == 0xe3 && bytes[i + 1] == 0x80 && bytes[i + 2] == 0x80",
+      "after": "bytes[i] == 0xe3 && bytes[i + 1] == 0x80 && bytes[i + 2] == 0x81"
+    },
+    {
+      "name": "search-starts-too-late",
+      "before": "let mut j = i;",
+      "after": "let mut j = i + 6;"
+    },
+    {
+      "name": "any-tag-after-xml",
+      "before": "if bytes[j] == b'<' && bytes[j + 1] == b's'",
+      "after": "if bytes[j] == b'<' && bytes[j + 1] != b'?'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::announce::tests::kinds_are_told_from_the_bytes",
+      "covered_by": "png(bytes@) ==> result == Some(\"image/png\") for the PNG constant; !png && jpeg ==> image/jpeg for FF D8 FF E0 (4 bytes, too short for PNG); !png && !jpeg && webp ==> image/webp for RIFF....WEBPVP8 (16 bytes); the svg_text clause for the <?xml ...?>\\n<svg .../> text (text_start 0, xml_at 0, svg_at after it) and the None clause for <html><svg/></html> (neither svg_at nor xml_at at text_start 0)"
+    }
+  ]
+}

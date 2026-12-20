@@ -1,0 +1,12 @@
+    while j + 4 <= end
+        invariant
+            end as int == head_end(bytes@),
+            end <= bytes@.len(),
+            end <= 1024,
+            i as int == text_start(bytes@),
+            xml_at(bytes@, end as int, i as int),
+            !svg_at(bytes@, end as int, i as int),
+            i <= j <= end,
+            forall|k: int| i <= k < j ==> !#[trigger] svg_at(bytes@, end as int, k),
+        decreases end - j,
+    {

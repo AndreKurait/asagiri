@@ -16,8 +16,10 @@ use sha2::{Digest, Sha256};
 use crate::update::Release;
 
 mod b64;
+mod mime;
 
 use b64::b64_bytes;
+use mime::mime;
 
 /// The biggest picture accepted.
 const MAX_IMAGE: u64 = 1 << 20;
@@ -49,22 +51,6 @@ fn src_ok(src: &str, feed: Option<&str>) -> bool {
     let path_ok = |rest: &str| !rest.is_empty() && !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b));
     let under = |base: Option<String>| base.is_some_and(|base| src.strip_prefix(base.as_str()).is_some_and(path_ok));
     under(feed_base(feed)) || under(loopback_base(feed))
-}
-
-/// What kind of picture the bytes are, from how they start.
-fn mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if bytes.starts_with(b"\xff\xd8\xff") {
-        return Some("image/jpeg");
-    }
-    if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
-    let head = head.trim_start_matches('\u{feff}').trim_start();
-    (head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg"))).then_some("image/svg+xml")
 }
 
 /// The picture as a `data:` address, when it is the one the feed promised.
@@ -231,14 +217,5 @@ mod tests {
     #[test]
     fn base64_text_is_the_proved_digits() {
         assert_eq!(b64(b"foob"), "Zm9vYg==");
-    }
-
-    #[test]
-    fn kinds_are_told_from_the_bytes() {
-        assert_eq!(mime(PNG), Some("image/png"));
-        assert_eq!(mime(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
-        assert_eq!(mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
-        assert_eq!(mime(b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some("image/svg+xml"));
-        assert_eq!(mime(b"<html><svg/></html>"), None);
     }
 }

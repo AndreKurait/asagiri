@@ -1,0 +1,5 @@
+        proof {
+            assert(width == 0 ==> !white_at(bytes@, end as int, i as int));
+            assert(width != 0 ==> white_at(bytes@, end as int, i as int) && char_width(bytes@, end as int, i as int) == width as int);
+        }
+        if width == 0 {
