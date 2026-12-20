@@ -41,7 +41,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::meta::{self, Error, Nanos};
 
+mod hex_digits;
 mod sweep_verdict;
+use hex_digits::hex_digits;
 use sweep_verdict::{SweepVerdict, sweep_verdict};
 
 pub const MAX_PER_NAMESPACE: usize = 64;
@@ -101,7 +103,7 @@ pub struct Ingests {
 }
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    hex_digits(b).into_iter().map(char::from).collect()
 }
 
 fn key(ns: &str, r: &str) -> String {
