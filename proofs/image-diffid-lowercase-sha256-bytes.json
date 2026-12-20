@@ -13,7 +13,9 @@
     {"name": "letter-past-f", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
     {"name": "algorithm-unchecked", "before": "s[5] != b'6' || ", "after": ""},
     {"name": "every-other-digit", "before": "index += 1;", "after": "index += 2;"},
-    {"name": "first-digit-unchecked", "before": "let mut index = 7;", "after": "let mut index = 8;"}
+    {"name": "first-digit-unchecked", "before": "let mut index = 7;", "after": "let mut index = 8;"},
+    {"name": "review-separator-misread", "before": "s[6] != b':'", "after": "s[6] != b';'"},
+    {"name": "review-bad-prefix-accepted", "before": "        return false;\n    }\n    let mut index = 7;", "after": "        return true;\n    }\n    let mut index = 7;"}
   ],
   "retired_tests": []
 }

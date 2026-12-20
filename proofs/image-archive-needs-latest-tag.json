@@ -13,7 +13,9 @@
     {"name": "slash-check-dropped", "before": "name[index] == b'/'", "after": "false"},
     {"name": "colon-check-dropped", "before": "name[index] == b':'", "after": "false"},
     {"name": "slash-misread", "before": "name[index] == b'/'", "after": "name[index] == b'.'"},
-    {"name": "empty-is-tagged", "before": "    }\n    true\n}", "after": "    }\n    false\n}"}
+    {"name": "empty-is-tagged", "before": "    }\n    true\n}", "after": "    }\n    false\n}"},
+    {"name": "review-first-byte-unread", "before": "        index -= 1;\n", "after": "        index -= 1;\n        if index == 0 {\n            return true;\n        }\n"},
+    {"name": "review-scan-from-middle", "before": "let mut index = name.len();", "after": "let mut index = name.len() - name.len() / 2;"}
   ],
   "retired_tests": []
 }

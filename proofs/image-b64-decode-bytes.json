@@ -20,7 +20,9 @@
     {"name": "extra-byte", "before": "if end - start > 2 {", "after": "if end - start > 1 {"},
     {"name": "first-byte-shifted", "before": "(n >> 16) as u8", "after": "(n >> 17) as u8"},
     {"name": "second-byte-shifted", "before": "(n >> 8) as u8", "after": "(n >> 9) as u8"},
-    {"name": "tab-kept", "before": " | b'\\t'", "after": ""}
+    {"name": "tab-kept", "before": " | b'\\t'", "after": ""},
+    {"name": "review-vertical-tab-for-form-feed", "before": "b'\\x0c'", "after": "b'\\x0b'"},
+    {"name": "review-invalid-digit-as-zero", "before": "_ => return None,", "after": "_ => 0,"}
   ],
   "retired_tests": [
     {"test": "asagiri_image::b64::tests::reads_url_safe_and_unpadded", "covered_by": "result.is_some() == (kept length % 4 != 1 && all_valid(kept)), v@.len() == kept length * 3 / 4 and v@[j] == decoded_byte(kept, j): \"Zm8\" gives [102, 111], \"-_8=\" gives [0xfb, 0xff], \"Z\" (one digit) and \"Zm9v!\" (five digits) give None; decode passes text.as_bytes() unchanged and stays exercised by round_trips"}

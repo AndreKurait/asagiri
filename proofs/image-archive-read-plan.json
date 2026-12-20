@@ -9,7 +9,9 @@
     {"name": "no-probe-at-limit", "before": "if remaining == 0 {", "after": "if remaining == 0 && read > limit {"},
     {"name": "one-byte-past-limit", "before": ".min(remaining)", "after": ".min(remaining + 1)"},
     {"name": "buffer-ignored", "before": "(buf_len as u64).min(remaining)", "after": "remaining"},
-    {"name": "limit-ignored", "before": "(buf_len as u64).min(remaining)", "after": "(buf_len as u64)"}
+    {"name": "limit-ignored", "before": "(buf_len as u64).min(remaining)", "after": "(buf_len as u64)"},
+    {"name": "review-empty-buffer-probes", "before": "return ReadPlan::Nothing;", "after": "return ReadPlan::Probe;"},
+    {"name": "review-half-remaining", "before": "limit.saturating_sub(read);", "after": "limit.saturating_sub(read) / 2;"}
   ],
   "retired_tests": []
 }
