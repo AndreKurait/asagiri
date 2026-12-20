@@ -67,6 +67,16 @@
       "name": "leading-tab-refused",
       "before": "while start < h.len() && (h[start] == b' ' || h[start] == b'\\t')",
       "after": "while start < h.len() && h[start] == b' '"
+    },
+    {
+      "name": "review-scheme-check-wrong-index",
+      "before": "matches!(h[start + 4], b'C' | b'c')",
+      "after": "matches!(h[start + 3], b'C' | b'c')"
+    },
+    {
+      "name": "review-separator-or-length",
+      "before": "if split == end ||",
+      "after": "if split == end &&"
     }
   ],
   "retired_tests": []

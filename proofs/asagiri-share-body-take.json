@@ -12,7 +12,9 @@
     {"name": "whole-slice-forwarded", "before": "rem.min(len as u64) as usize", "after": "len"},
     {"name": "remainder-not-reduced", "before": "(take, rem - take as u64)", "after": "(take, rem)"},
     {"name": "one-byte-too-many", "before": "rem.min(len as u64) as usize", "after": "rem.min(len as u64 + 1) as usize"},
-    {"name": "remainder-forwarded", "before": "rem.min(len as u64) as usize", "after": "rem.max(len as u64) as usize"}
+    {"name": "remainder-forwarded", "before": "rem.min(len as u64) as usize", "after": "rem.max(len as u64) as usize"},
+    {"name": "review-take-truncated-to-u32", "before": "rem.min(len as u64) as usize", "after": "rem.min(len as u64) as u32 as usize"},
+    {"name": "review-remainder-halved", "before": "(take, rem - take as u64)", "after": "(take, (rem - take as u64) / 2)"}
   ],
   "retired_tests": []
 }

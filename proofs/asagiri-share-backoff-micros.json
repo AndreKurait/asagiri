@@ -16,7 +16,9 @@
     {"name": "cap-raised", "before": "500u64 << doublings, 30_000)", "after": "500u64 << doublings, 32_000)"},
     {"name": "jitter-up-to-double", "before": "hash % 1000", "after": "hash % 1500"},
     {"name": "no-lower-half", "before": "(500 + hash % 1000)", "after": "(1000 + hash % 1000)"},
-    {"name": "base-one-second", "before": "500u64 << doublings", "after": "1000u64 << doublings"}
+    {"name": "base-one-second", "before": "500u64 << doublings", "after": "1000u64 << doublings"},
+    {"name": "review-jitter-from-high-digits", "before": "hash % 1000", "after": "(hash / 1000) % 1000"},
+    {"name": "review-cap-becomes-floor", "before": "std::cmp::min(500u64 << doublings", "after": "std::cmp::max(500u64 << doublings"}
   ],
   "retired_tests": []
 }

@@ -58,6 +58,16 @@
       "name": "z-escaped",
       "before": "b'A'..=b'Z' | b'a'..=b'z'",
       "after": "b'A'..=b'Y' | b'a'..=b'z'"
+    },
+    {
+      "name": "review-unreserved-lowercased",
+      "before": "out.push(b);",
+      "after": "out.push(b | 0x20);"
+    },
+    {
+      "name": "review-low-nibble-three-bits",
+      "before": "(b >> 4, b & 0x0f)",
+      "after": "(b >> 4, b & 0x07)"
     }
   ],
   "retired_tests": []

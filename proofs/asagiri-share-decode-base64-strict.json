@@ -31,7 +31,9 @@
     {"name": "third-byte-high-bits", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "out.push((c << 6) | d);", "after": "out.push((c << 5) | d);"},
     {"name": "slash-is-plus", "source": "crates/asagiri/src/share/base64_value.rs", "before": "b'/' => Some(63),", "after": "b'/' => Some(62),"},
     {"name": "digits-shifted", "source": "crates/asagiri/src/share/base64_value.rs", "before": "Some(b - b'0' + 52)", "after": "Some(b - b'0' + 51)"},
-    {"name": "padding-any-third", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "|| bytes[i + 3] != b'=' ||", "after": "|| bytes[i + 3] == 0 ||"}
+    {"name": "padding-any-third", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "|| bytes[i + 3] != b'=' ||", "after": "|| bytes[i + 3] == 0 ||"},
+    {"name": "review-padding-in-second-last-group", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "let last = i + 4 == bytes.len();", "after": "let last = i + 8 >= bytes.len();"},
+    {"name": "review-url-safe-minus", "source": "crates/asagiri/src/share/base64_value.rs", "before": "b'+' => Some(62),", "after": "b'-' => Some(62),"}
   ],
   "retired_tests": []
 }
