@@ -615,9 +615,9 @@ code exec-exit 3 $D exec web sh -c 'exit 3'
 code exec-tty-closed-stdio-exit 7 $D exec -t web sh -c 'exec 0<&- 1>&- 2>&-; sleep 1; exit 7'
 t exec-env "e-val" $D exec -e E=e-val web sh -c 'echo $E'
 t exec-user "nginx" $D exec -u nginx web id -un
-# An exec whose user names no entry is refused when it is made, as Docker
-# refuses it; a command not found is the exec's own, on its stream, and
-# exits 127 (#1121).
+# An exec whose user names no entry is made, then refused when it starts,
+# as Docker 28 does: the message on its stream, exit 126. A command not
+# found is the exec's own, on its stream, and exits 127 (Kiri-1121).
 t exec-user-unknown "unable to find user nosuchuser: no matching entries in passwd file" $D exec -u nosuchuser web true
 code exec-user-unknown-exit 126 $D exec -u nosuchuser web true
 t exec-user-unknown-said-once "said 1" bash -c "echo said \$($D exec -u nosuchuser web true 2>&1 | grep -c nosuchuser)"
