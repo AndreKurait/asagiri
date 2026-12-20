@@ -4,9 +4,10 @@ verus! {
 
 /* EXECUTABLE_ITEMS */
 
-// Bytes that would end the request line or split the path.
+// Bytes that would end the request line or split the path: every control
+// byte (CR, LF, tab, NUL, ...), space and DEL.
 spec fn breaks_path(b: u8) -> bool {
-    b == b'\r' || b == b'\n' || b == b' '
+    b <= b' ' || b == 0x7f
 }
 
 spec fn path_ok(p: Seq<u8>) -> bool {
@@ -79,6 +80,22 @@ fn main() {
     assert(breaks_path(lf@[1]));
     let r = request_refusal(&lf, &get, Some(usize::MAX));
     assert(r == Some(Refusal::Path));
+    let tab: [u8; 4] = [b'/', b'a', b'\t', b'b'];
+    assert(breaks_path(tab@[2]));
+    let r = request_refusal(&tab, &get, None);
+    assert(r == Some(Refusal::Path));
+    let nul: [u8; 4] = [b'/', b'a', 0u8, b'b'];
+    assert(breaks_path(nul@[2]));
+    let r = request_refusal(&nul, &get, None);
+    assert(r == Some(Refusal::Path));
+    let del: [u8; 2] = [b'/', 0x7fu8];
+    assert(breaks_path(del@[1]));
+    let r = request_refusal(&del, &get, None);
+    assert(r == Some(Refusal::Path));
+    let printable: [u8; 3] = [b'/', b'!', b'~'];
+    assert(path_ok(printable@));
+    let r = request_refusal(&printable, &get, None);
+    assert(r == None::<Refusal>);
     let trace: [u8; 5] = [b'T', b'R', b'A', b'C', b'E'];
     assert(!method_ok(trace@));
     let r = request_refusal(&root, &trace, Some(usize::MAX));
