@@ -33,7 +33,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod is_group_member;
+mod peer_holds_gid;
 use is_group_member::is_group_member;
+use peer_holds_gid::peer_holds_gid;
 
 /// How often the people still connected are checked again.
 const RECHECK: Duration = Duration::from_secs(2);
@@ -298,7 +300,7 @@ impl PinnedPeer {
     }
 
     fn holds_gid(&self, want_gid: u32) -> bool {
-        self.gid == want_gid || self.groups.contains(&want_gid)
+        peer_holds_gid(self.gid, &self.groups, want_gid)
     }
 }
 
