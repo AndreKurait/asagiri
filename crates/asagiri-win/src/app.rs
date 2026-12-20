@@ -1696,7 +1696,9 @@ mod tests {
         assert_eq!(completed(&wv, 15, || load(&wv, azerbaijani)), Some(true));
         assert_eq!(eval(&wv, "document.documentElement.lang === 'az'"), "true");
         assert_eq!(eval(&wv, "document.querySelector('[data-view=images] .lbl').textContent === 'İmiclər'"), "true");
-        assert_eq!(eval(&wv, "document.querySelector('[data-view=settings] .lbl').textContent === 'Tənzimləmələr'"), "true");
+        // Settings is a button on the strip now; its name is its label.
+        assert_eq!(eval(&wv, "document.querySelector('#strip-settings').getAttribute('aria-label') === 'Tənzimləmələr'"), "true");
+        assert_eq!(eval(&wv, "document.querySelector('#strip-settings').title === 'Tənzimləmələr'"), "true");
         let narrow = crate::assemble::page(PAGE, Some("de"));
         assert_eq!(completed(&wv, 15, || load(&wv, narrow)), Some(true));
         let viewport: usize = eval(&wv, "innerWidth").parse().unwrap();
