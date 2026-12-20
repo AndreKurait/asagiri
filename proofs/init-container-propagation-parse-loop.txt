@@ -1,0 +1,13 @@
+    while index < flags.len()
+        invariant
+            0 <= index <= flags@.len(),
+            agree(flags@, index as int),
+            found == None::<usize> ==> forall|j: int| 0 <= j < index ==> !names(flags@, j),
+            match found {
+                Some(k) => k < 6
+                    && (forall|j: int| 0 <= j < index && names(flags@, j) ==> word_kind(#[trigger] flags@[j]) == k)
+                    && (exists|j: int| 0 <= j < index && names(flags@, j) && word_kind(#[trigger] flags@[j]) == k),
+                None => true,
+            },
+        decreases flags@.len() - index,
+    {

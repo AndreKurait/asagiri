@@ -1,0 +1,7 @@
+    while index < props.len()
+        invariant
+            0 <= index <= props@.len(),
+            forall|j: int| 0 <= j < index ==> !shared_bind(#[trigger] props@[j]),
+            slave == (exists|j: int| 0 <= j < index && slave_bind(#[trigger] props@[j])),
+        decreases props@.len() - index,
+    {

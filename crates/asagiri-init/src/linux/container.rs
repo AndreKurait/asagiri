@@ -2609,34 +2609,29 @@ struct ImageVolume {
     sub: PathBuf,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Propagation {
-    RPrivate,
-    Private,
-    RSlave,
-    Slave,
-    RShared,
-    Shared,
-}
+mod propagation_word;
+mod rootfs_propagation_of;
+use propagation_word::propagation_word;
+use rootfs_propagation_of::{Propagation, rootfs_propagation_of};
 
 impl Propagation {
     fn parse(flags: &[&str]) -> io::Result<Option<Self>> {
-        let mut found = None;
-        for &f in flags {
-            let p = match f {
-                "rprivate" => Self::RPrivate,
-                "private" => Self::Private,
-                "rslave" => Self::RSlave,
-                "slave" => Self::Slave,
-                "rshared" => Self::RShared,
-                "shared" => Self::Shared,
-                _ => continue,
-            };
-            if found.replace(p).is_some_and(|prev| prev != p) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("conflicting mount propagation flag {f:?}")));
+        // At the indices `propagation_word` gives each word.
+        const BY_WORD: [Propagation; 6] = [
+            Propagation::RPrivate,
+            Propagation::Private,
+            Propagation::RSlave,
+            Propagation::Slave,
+            Propagation::RShared,
+            Propagation::Shared,
+        ];
+        match propagation_word(flags) {
+            Ok(found) => Ok(found.map(|word| BY_WORD[word])),
+            Err(index) => {
+                let f = flags[index];
+                Err(io::Error::new(io::ErrorKind::InvalidInput, format!("conflicting mount propagation flag {f:?}")))
             }
         }
-        Ok(found)
     }
 
     fn mount_flags(self) -> libc::c_ulong {
@@ -2670,13 +2665,8 @@ impl Propagation {
 /// Rootfs propagation needed by `mounts`: `RShared` if any bind is shared,
 /// `RSlave` if any bind is slave, or `None` to keep today's recursive private `/`.
 fn rootfs_propagation(mounts: &[Mount]) -> Option<Propagation> {
-    if mounts.iter().filter_map(|m| m.propagation).any(Propagation::is_shared) {
-        Some(Propagation::RShared)
-    } else if mounts.iter().filter_map(|m| m.propagation).any(Propagation::is_propagating) {
-        Some(Propagation::RSlave)
-    } else {
-        None
-    }
+    let props: Vec<Option<Propagation>> = mounts.iter().map(|m| m.propagation).collect();
+    rootfs_propagation_of(&props)
 }
 
 /// Deepest active mountpoint in `mountinfo` containing `rootfs`'s parent directory.
@@ -8348,6 +8338,27 @@ mod tests {
         for unexpected in [libc::EINVAL, libc::EBUSY, libc::EXDEV, libc::ENOENT, libc::ENOMEM] {
             assert!(!super::mount_descriptor_fallback_expected(unexpected), "errno {unexpected} should be logged");
         }
+    }
+
+    /// Each propagation word parses to its own variant: the table beside the
+    /// proved `propagation_word`, and the word named in a conflict.
+    #[test]
+    fn each_propagation_word_parses_to_its_variant() {
+        use super::Propagation as P;
+        for (word, expected) in [
+            ("rprivate", P::RPrivate),
+            ("private", P::Private),
+            ("rslave", P::RSlave),
+            ("slave", P::Slave),
+            ("rshared", P::RShared),
+            ("shared", P::Shared),
+        ] {
+            assert_eq!(P::parse(&["ro", word, word]).unwrap(), Some(expected), "{word}");
+        }
+        assert_eq!(P::parse(&["ro", "bind"]).unwrap(), None);
+        let e = P::parse(&["rslave", "ro", "rshared"]).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("\"rshared\""), "{e}");
     }
 
     #[test]

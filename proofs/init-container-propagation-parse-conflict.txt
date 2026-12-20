@@ -1,0 +1,16 @@
+        proof {
+            assert(kind as int == word_kind(flags@[index as int]));
+            match found {
+                Some(k) => {
+                    if kind < 6 && k != kind {
+                        let j = choose|j: int| 0 <= j < index && names(flags@, j) && word_kind(#[trigger] flags@[j]) == k;
+                        assert(names(flags@, index as int));
+                        assert(word_kind(flags@[j]) != word_kind(flags@[index as int]));
+                        assert(!agree(flags@, index + 1));
+                        assert(!agree(flags@, flags@.len() as int));
+                    }
+                }
+                None => {}
+            }
+        }
+        if kind < 6 {
