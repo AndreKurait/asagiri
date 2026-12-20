@@ -745,6 +745,8 @@ pub fn parse_selinux_type(config_text: &str) -> String {
             let val = v.trim().trim_matches('"').trim_matches('\'').trim();
             if !val.is_empty()
                 && val.len() <= 64
+                && val != "."
+                && val != ".."
                 && val.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
             {
                 return val.to_owned();
@@ -895,6 +897,15 @@ mod tests {
         assert!(parse_lxc_contexts("process = \"system_u:system_r:container_t:s0\"\n").is_err());
         assert!(parse_lxc_contexts("file = \"system_u:object_r:container_file_t:s0\"\n").is_err());
         assert!(parse_lxc_contexts("process = \"bad\"\nfile = \"system_u:object_r:container_file_t:s0\"\n").is_err());
+    }
+
+    #[test]
+    fn selinux_type_of_only_dots_falls_back_to_targeted() {
+        // `etc/selinux/<type>/contexts` must stay below `etc/selinux`.
+        assert_eq!(parse_selinux_type("SELINUXTYPE=..\n"), "targeted");
+        assert_eq!(parse_selinux_type("SELINUXTYPE=\".\"\n"), "targeted");
+        assert_eq!(parse_selinux_type("SELINUXTYPE=..\nSELINUXTYPE=mls\n"), "mls");
+        assert_eq!(parse_selinux_type("SELINUXTYPE=.mls\n"), ".mls");
     }
 
     #[test]
