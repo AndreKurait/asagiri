@@ -61,6 +61,16 @@
       "name": "allow-empty",
       "before": "name.is_empty() || ",
       "after": ""
+    },
+    {
+      "name": "refuse-underscore",
+      "before": "b'-' | b'_')",
+      "after": "b'-')"
+    },
+    {
+      "name": "first-part-counts-one-extra",
+      "before": "let mut part = 0usize;",
+      "after": "let mut part = 1usize;"
     }
   ],
   "retired_tests": [

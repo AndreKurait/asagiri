@@ -51,6 +51,16 @@
       "name": "pre-includes-dash",
       "before": "let pre = dash + 1;",
       "after": "let pre = dash;"
+    },
+    {
+      "name": "refuse-digit-zero",
+      "before": "b'.' | b'0'..=b'9'",
+      "after": "b'.' | b'1'..=b'9'"
+    },
+    {
+      "name": "rc-check-one-byte-short",
+      "before": "len >= 2 &&",
+      "after": "len >= 1 &&"
     }
   ],
   "retired_tests": []
