@@ -1,0 +1,56 @@
+{
+  "summary": "auth_split, the core of ShareAuth::parse, refuses every --auth value that is empty, contains CR, LF or NUL, or whose first ':' is its last byte, and otherwise returns a passcode when there is no ':' and a user and password split at the first ':' (later colons in the password), for every byte string.",
+  "source": "crates/asagiri/src/share/auth_split.rs",
+  "signature": "pub(super) fn auth_split(raw: &[u8]) -> AuthSplit {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < raw.len() {",
+      "file": "proofs/asagiri-share-auth-split-control.txt"
+    },
+    {
+      "anchor": "    while colon < raw.len() {",
+      "file": "proofs/asagiri-share-auth-split-colon.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-is-passcode",
+      "before": "        return AuthSplit::Empty;",
+      "after": "        return AuthSplit::Passcode;"
+    },
+    {
+      "name": "nul-allowed",
+      "before": "|| raw[i] == 0 {",
+      "after": "|| raw[i] == 1 {"
+    },
+    {
+      "name": "carriage-return-allowed",
+      "before": "raw[i] == b'\\r' || ",
+      "after": ""
+    },
+    {
+      "name": "empty-password-allowed",
+      "before": "if colon + 1 == raw.len() {",
+      "after": "if colon + 1 > raw.len() {"
+    },
+    {
+      "name": "split-after-colon",
+      "before": "return AuthSplit::UserPass(colon);",
+      "after": "return AuthSplit::UserPass(colon + 1);"
+    },
+    {
+      "name": "every-other-byte-checked-for-control",
+      "before": "        i += 1;",
+      "after": "        i += 2;"
+    }
+  ],
+  "retired_tests": []
+}

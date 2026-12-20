@@ -1252,6 +1252,11 @@ pub use parse_status_line::parse_status_line;
 
 // ---------------------------------------------------------------- tunnels
 
+// How a --auth value splits. A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/auth_split.rs"]
+mod auth_split;
+use auth_split::{AuthSplit, auth_split};
+
 /// Basic Auth credentials enforced by the local share proxy before dialing
 /// `target`.
 ///
@@ -1275,19 +1280,13 @@ impl ShareAuth {
     /// Parses `USER:PASS` or `PASSCODE`. Rejects empty passcodes, empty
     /// passwords after `:`, and control characters (`\r`, `\n`, `\0`).
     pub fn parse(raw: &str) -> io::Result<Self> {
-        if raw.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot be empty"));
-        }
-        if raw.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot contain control characters"));
-        }
-        if let Some((user, pass)) = raw.split_once(':') {
-            if pass.is_empty() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "auth password after ':' cannot be empty"));
-            }
-            Ok(Self { user: Some(user.to_owned()), pass: pass.to_owned() })
-        } else {
-            Ok(Self { user: None, pass: raw.to_owned() })
+        match auth_split(raw.as_bytes()) {
+            AuthSplit::Empty => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot be empty")),
+            AuthSplit::Control => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot contain control characters")),
+            AuthSplit::EmptyPassword => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth password after ':' cannot be empty")),
+            // `colon` is the index of an ASCII ':', so both slices are on char boundaries.
+            AuthSplit::UserPass(colon) => Ok(Self { user: Some(raw[..colon].to_owned()), pass: raw[colon + 1..].to_owned() }),
+            AuthSplit::Passcode => Ok(Self { user: None, pass: raw.to_owned() }),
         }
     }
 
