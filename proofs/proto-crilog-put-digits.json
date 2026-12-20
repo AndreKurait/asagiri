@@ -41,7 +41,9 @@
       "name": "shifted-field",
       "before": "buf[pos + i] = b'0' + (val % 10) as u8;",
       "after": "buf[pos + i + 1] = b'0' + (val % 10) as u8;"
-    }
+    },
+    {"name": "nine-becomes-zero", "before": "b'0' + (val % 10) as u8;", "after": "b'0' + (val % 10) as u8 % 9;"},
+    {"name": "saturate-large-values", "before": "buf[pos + i] = b'0' + (val % 10) as u8;", "after": "buf[pos + i] = if val > 999_999_999 { b'9' } else { b'0' + (val % 10) as u8 };"}
   ],
   "retired_tests": []
 }

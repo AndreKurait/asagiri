@@ -49,7 +49,9 @@
       "name": "digits-of-base-plus-one",
       "before": "        size = base + size_digits;",
       "after": "        size = base + size_digits + 1;"
-    }
+    },
+    {"name": "recount-size-plus-one", "before": "    let mut rest = size;", "after": "    let mut rest = size + 1;"},
+    {"name": "no-second-step-for-large-bases", "before": "    if size_digits + base != size {", "after": "    if size_digits + base != size && base < 1_000_000 {"}
   ],
   "retired_tests": []
 }

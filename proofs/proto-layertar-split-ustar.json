@@ -66,7 +66,9 @@
       "name": "suffix-99",
       "before": "nlen > 100 || nlen == 0",
       "after": "nlen >= 100 || nlen == 0"
-    }
+    },
+    {"name": "prefix-limit-154", "before": "plen > 155", "after": "plen > 154"},
+    {"name": "ascii-skips-last-byte", "before": "if name[index] >= 0x80 {", "after": "if name[index] >= 0x80 && index + 1 < name.len() {"}
   ],
   "retired_tests": []
 }

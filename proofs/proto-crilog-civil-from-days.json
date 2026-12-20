@@ -53,7 +53,9 @@
       "name": "month-lengths-shifted",
       "before": "let mp = (5 * doy + 2) / 153;",
       "after": "let mp = (5 * doy + 3) / 153;"
-    }
+    },
+    {"name": "clamp-year-to-9999", "before": "(year, m as u32, d as u32)", "after": "(if year > 9999 { 9999 } else { year }, m as u32, d as u32)"},
+    {"name": "wrong-day-at-era-start", "before": "(year, m as u32, d as u32)", "after": "(year, m as u32, if z == 0 { 2 } else { d as u32 })"}
   ],
   "retired_tests": []
 }
