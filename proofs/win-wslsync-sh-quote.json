@@ -1,0 +1,61 @@
+{
+  "summary": "sh_quote returns any text in single quotes with each single quote written as '\\'' and every other character unchanged, and a sh reader of that word gives back exactly the text.",
+  "source": "crates/asagiri-win/src/wslsync/sh_quote.rs",
+  "signature": "pub(crate) fn sh_quote(s: &str) -> String {",
+  "minimum_verified": 13,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    for c in s.chars() {",
+      "file": "proofs/win-wslsync-sh-quote-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "quote-left-bare",
+      "before": "out.push_str(\"'\\\\''\");",
+      "after": "out.push(c);"
+    },
+    {
+      "name": "backslash-escape-only",
+      "before": "out.push_str(\"'\\\\''\");",
+      "after": "out.push_str(\"\\\\'\");"
+    },
+    {
+      "name": "no-closing-quote",
+      "before": "    out.push('\\'');\n    out\n",
+      "after": "    out\n"
+    },
+    {
+      "name": "double-quotes",
+      "before": "    out.push('\\'');\n    for",
+      "after": "    out.push('\"');\n    for"
+    },
+    {
+      "name": "backslash-also-escaped",
+      "before": "c == '\\''",
+      "after": "(c == '\\'' || c == '\\\\')"
+    },
+    {
+      "name": "drop-plain-chars",
+      "before": "            out.push(c);\n",
+      "after": ""
+    },
+    {
+      "name": "trailing-space",
+      "before": "    out.push('\\'');\n    out\n",
+      "after": "    out.push('\\'');\n    out.push(' ');\n    out\n"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::wslsync::tests::quotes_one_word",
+      "covered_by": "ensures result@ == seq!['\\''] + body(s@) + seq!['\\''] for sh_quote, which wslsync re-exports unchanged; the test's input C:/Users/O'Neil/x is a witness in main asserting the output 'C:/Users/O'\\''Neil/x'"
+    }
+  ]
+}
