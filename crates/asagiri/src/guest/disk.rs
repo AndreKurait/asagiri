@@ -220,6 +220,11 @@ mod tests {
                 "expected InvalidInput for {value:?}"
             );
         }
+        // A sign is refused, though `str::parse::<u64>` would take a `+`.
+        assert_eq!(
+            parse_size_gb("+64").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]
@@ -247,7 +252,8 @@ mod tests {
         }
         for bytes in inputs {
             let text = std::str::from_utf8(&bytes).unwrap();
-            assert_eq!(parse_u64(&bytes), text.parse::<u64>().ok(), "{text:?}");
+            let expected = if text.starts_with('+') { None } else { text.parse::<u64>().ok() };
+            assert_eq!(parse_u64(&bytes), expected, "{text:?}");
         }
     }
 

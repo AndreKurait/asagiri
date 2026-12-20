@@ -1,15 +1,13 @@
-//! Read `ASAGIRI_DISK_GB` as a whole number exactly as `str::parse::<u64>`
-//! does: an optional leading `+`, then one or more ASCII digits whose value
-//! fits `u64` (leading zeroes allowed). The Verus contract covers this body.
+//! Read `ASAGIRI_DISK_GB` as a whole number: one or more ASCII digits whose
+//! value fits `u64` (leading zeroes allowed). A sign is refused, though
+//! `str::parse::<u64>` would take a leading `+`. The Verus contract covers
+//! this body.
 
 pub(super) fn parse_u64(bytes: &[u8]) -> Option<u64> {
-    let mut index = 0usize;
-    if !bytes.is_empty() && bytes[0] == b'+' {
-        index = 1;
-    }
-    if index == bytes.len() {
+    if bytes.is_empty() {
         return None;
     }
+    let mut index = 0usize;
     let mut value = 0u64;
     while index < bytes.len() {
         let byte = bytes[index];
