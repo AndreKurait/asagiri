@@ -28,6 +28,7 @@ mod exec_caps_within;
 mod free_ifnum;
 mod hex_lower;
 mod in_k8s_ranges;
+mod is_missing_unpacked_layer_error;
 mod port_forward_target_for;
 mod pressure_is_shortage;
 mod restart_next_count;
@@ -45,6 +46,7 @@ use exec_caps_within::exec_caps_within;
 use free_ifnum::free_ifnum;
 use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
+use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
 use restart_next_count::restart_next_count;
@@ -17328,16 +17330,6 @@ mod exit_forwards_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn detects_guest_missing_unpacked_layer_error() {
-        assert!(super::is_missing_unpacked_layer_error(
-            "run f0991bd92f25: layer sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7 is not unpacked"
-        ));
-        assert!(super::is_missing_unpacked_layer_error("layer sha256:0123 is not unpacked"));
-        assert!(!super::is_missing_unpacked_layer_error("run c1: mount /payload: No space left on device"));
-        assert!(!super::is_missing_unpacked_layer_error("the VM stopped"));
-    }
-
     /// Regression test for #989: `asagiri-k8s` (`dev.asagiri.k8s`) bind-mounts `/Users`
     /// and `/Volumes` on macOS (and `/mnt` on Linux/WSL) for pod `hostPath`
     /// access, which must NOT cause `mac_bind_sources` or `wsl_bind_sources` to
@@ -17685,10 +17677,6 @@ fn resolve_owned_selinux_labels(
         super::selinux::labels_for_in(&effective_opts, unconfined_by_mode, host, &mut pool)?
     };
     Ok((proc_lbl.unwrap_or_default(), mnt_lbl.unwrap_or_default()))
-}
-
-fn is_missing_unpacked_layer_error(msg: &str) -> bool {
-    msg.contains("layer sha256:") && msg.ends_with(" is not unpacked")
 }
 
 #[cfg(test)]

@@ -1,0 +1,12 @@
+        proof {
+            assert(bytes@.subrange(start as int, start + 13)[matched as int] != LAYER@[matched as int]);
+        }
+        start += 1;
+    }
+    proof {
+        assert forall|k: int| !occurs_at(bytes@, LAYER@, k) by {
+            if k >= start {
+                assert(!(k + 13 <= bytes@.len()));
+            }
+        }
+    }

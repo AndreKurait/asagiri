@@ -1,0 +1,9 @@
+    while index < NOT_UNPACKED.len()
+        invariant
+            bytes@ == utf8(msg),
+            bytes@.len() >= 16,
+            tail == bytes@.len() - 16,
+            0 <= index <= 16,
+            forall|m: int| 0 <= m < index ==> bytes@[tail + m] == NOT_UNPACKED@[m],
+        decreases 16 - index,
+    {

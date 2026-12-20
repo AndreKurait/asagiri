@@ -1,0 +1,9 @@
+    while start <= bytes.len() - LAYER.len()
+        invariant
+            bytes@ == utf8(msg),
+            ends_with(bytes@, NOT_UNPACKED@),
+            bytes@.len() >= 16,
+            start <= bytes@.len() - 12,
+            forall|k: int| 0 <= k < start ==> !occurs_at(bytes@, LAYER@, k),
+        decreases bytes@.len() - start,
+    {
