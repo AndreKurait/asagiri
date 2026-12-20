@@ -1,0 +1,32 @@
+{
+  "summary": "A container name or alias is a DNS name exactly when it has at most 253 bytes, only ASCII letters, digits, '-', '_' and dots, and every dot-separated label is 1 to 63 bytes long (so no empty, leading, trailing or doubled dot).",
+  "source": "crates/asagiri-init/src/linux/dns/dns_name.rs",
+  "signature": "pub(super) fn dns_name_bytes(n: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while index < n.len() {", "file": "proofs/init-dns-dns-name-loop.txt"},
+    {"anchor": "                // A label is at most 63 bytes.", "file": "proofs/init-dns-dns-name-long.txt"}
+  ],
+  "mutants": [
+    {"name": "longer-name", "before": "if n.len() > 253 {", "after": "if n.len() > 254 {"},
+    {"name": "shorter-name", "before": "if n.len() > 253 {", "after": "if n.len() > 252 {"},
+    {"name": "empty-label-accepted", "before": "            if label == 0 {\n                return false;", "after": "            if label == 0 && index == 0 {\n                return false;"},
+    {"name": "longer-label", "before": "if label == 63 {", "after": "if label == 64 {"},
+    {"name": "shorter-label", "before": "if label == 63 {", "after": "if label == 62 {"},
+    {"name": "dot-not-counted-as-a-break", "before": "            label = 0;\n", "after": "            label += 1;\n"},
+    {"name": "colon-accepted", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
+    {"name": "underscore-refused", "before": " | b'-' | b'_')", "after": " | b'-')"},
+    {"name": "trailing-dot-accepted", "before": "    label != 0\n}", "after": "    label != 0 || index > 0\n}"},
+    {"name": "review-uppercase-refused", "before": "b'A'..=b'Z' | ", "after": ""},
+    {"name": "review-comma-separates", "before": "if b == b'.' {", "after": "if b == b',' {"}
+  ],
+  "retired_tests": []
+}

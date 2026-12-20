@@ -32,17 +32,31 @@ use std::time::{Duration, Instant};
 
 use super::sys;
 
+mod dns_name;
+mod framed_reply;
+mod nodata;
+mod response_matches;
+mod servfail;
+mod wait_ms;
+
+use dns_name::dns_name_bytes;
+use framed_reply::framed_reply;
+use nodata::nodata;
+use response_matches::response_matches_question;
+use servfail::servfail;
+use wait_ms::wait_ms_nanos;
+
 const TTL: u32 = 600;
-/// Names every container's /etc/hosts has for the host. They're answered here
-/// too, as Docker Desktop's DNS does, for what reads DNS rather than
-/// /etc/hosts: a kind or k3s node's CoreDNS forwards its pods' lookups here.
 /// Whether `n` can be a name in the network's DNS: non-empty, at most 253
 /// bytes, labels of 1 to 63 of letters, digits, `-` and `_` joined by dots
 /// (no leading, trailing or doubled dot, so never the root).
 fn dns_name(n: &str) -> bool {
-    n.len() <= 253 && n.split('.').all(|l| (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    dns_name_bytes(n.as_bytes())
 }
 
+/// Names every container's /etc/hosts has for the host. They're answered here
+/// too, as Docker Desktop's DNS does, for what reads DNS rather than
+/// /etc/hosts: a kind or k3s node's CoreDNS forwards its pods' lookups here.
 const HOST_NAMES: &[&str] = &["host.docker.internal", "host.asagiri.internal", "gateway.docker.internal"];
 /// Forwarded queries not answered within this are dropped.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1418,7 +1432,7 @@ impl Dns {
 /// A wait in whole milliseconds, rounded up: a wake-up a fraction of a
 /// millisecond early would find nothing due and poll again at once.
 fn wait_ms(due: Duration) -> i32 {
-    due.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32
+    wait_ms_nanos(due.as_nanos())
 }
 
 /// An error a connected UDP socket reports when the way to the server is
@@ -1436,29 +1450,6 @@ fn id_of(q: &[u8]) -> u16 {
 /// Whether query `q` asked for recursion (RD), which a reply copies.
 fn rd(q: &[u8]) -> bool {
     q.get(2).is_some_and(|f| f & 0x01 != 0)
-}
-
-/// A NOERROR reply with zero answers (NODATA) for a query with this `id`, RD
-/// flag and `question` section.
-fn nodata(id: u16, rd: bool, question: &[u8]) -> Vec<u8> {
-    let mut r = Vec::with_capacity(12 + question.len());
-    r.extend_from_slice(&id.to_be_bytes());
-    r.extend_from_slice(&[0x80 | u8::from(rd), 0x80]); // response, RD as asked, recursion available, NOERROR
-    r.extend_from_slice(&1u16.to_be_bytes());
-    r.extend_from_slice(&[0; 6]);
-    r.extend_from_slice(question);
-    r
-}
-
-/// A SERVFAIL for a query with this `id`, RD flag and `question` section.
-fn servfail(id: u16, rd: bool, question: &[u8]) -> Vec<u8> {
-    let mut r = Vec::with_capacity(12 + question.len());
-    r.extend_from_slice(&id.to_be_bytes());
-    r.extend_from_slice(&[0x80 | u8::from(rd), 0x82]); // response, RD as asked, recursion available, SERVFAIL
-    r.extend_from_slice(&1u16.to_be_bytes());
-    r.extend_from_slice(&[0; 6]);
-    r.extend_from_slice(question);
-    r
 }
 
 /// REFUSED for query `q`, whose question ends at `end`.
@@ -1520,12 +1511,6 @@ fn ask_tcp(dest: [u8; 4], msg: &[u8]) -> Option<(OwnedFd, Vec<u8>)> {
         }
     }
     Some((sock, frame))
-}
-
-/// The reply in `u16 len | reply`, once all of it is there.
-fn framed_reply(got: &[u8]) -> Option<&[u8]> {
-    let len = u16::from_be_bytes([*got.first()?, *got.get(1)?]) as usize;
-    got.get(2..2 + len)
 }
 
 /// The embedded DNS's sockets (UDP and TCP) in a container's network
@@ -1648,7 +1633,7 @@ fn tcp_bound(ip: [u8; 4], port: u16) -> io::Result<OwnedFd> {
 }
 
 fn response_matches(msg: &[u8], pending: &Pending) -> bool {
-    msg.get(2).is_some_and(|flags| flags & 0x80 != 0) && msg.get(12..12 + pending.question.len()).is_some_and(|question| question == pending.question)
+    response_matches_question(msg, &pending.question)
 }
 
 /// Whether a DNS reply carries an A record in `198.18.0.0/15` (RFC 2544
@@ -2865,12 +2850,12 @@ mod tests {
         }
     }
 
+    /// The rule itself is proved for every byte string (proofs/init-dns-dns-name.rs);
+    /// this checks that a name is judged by its bytes.
     #[test]
     fn dns_names_are_labels_of_letters_digits_dashes_and_underscores() {
-        for ok in ["web", "a.b", "my_db-1", "a".repeat(63).as_str()] {
-            assert!(super::dns_name(ok), "{ok}");
-        }
-        for bad in ["", ".", "a.", ".a", "a..b", "a b", "a/b", &"a".repeat(64), &format!("{}.{}.{}.{}.{}", "a".repeat(60), "a".repeat(60), "a".repeat(60), "a".repeat(60), "a".repeat(60))] {
+        assert!(super::dns_name("my_db-1.web"));
+        for bad in ["", "a..b", "a b"] {
             assert!(!super::dns_name(bad), "{bad}");
         }
     }
@@ -3163,16 +3148,6 @@ mod tests {
         assert!(until > Instant::now());
         assert!(dns.relay_stream(b"query").is_none());
         assert_eq!(dns.relay_down_until, Some(until), "not tried again while backing off");
-    }
-
-    #[test]
-    fn a_relayed_reply_is_whole_only_once_its_length_is_there() {
-        use super::framed_reply;
-        assert_eq!(framed_reply(&[]), None);
-        assert_eq!(framed_reply(&[0]), None);
-        assert_eq!(framed_reply(&[0, 3, 1, 2]), None);
-        assert_eq!(framed_reply(&[0, 3, 1, 2, 3]), Some(&[1u8, 2, 3][..]));
-        assert_eq!(framed_reply(&[0, 0]), Some(&[][..]));
     }
 
     #[test]

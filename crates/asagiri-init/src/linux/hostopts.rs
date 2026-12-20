@@ -19,6 +19,10 @@ use asagiri_proto::StrList;
 use super::devices::{self, Rule};
 use super::sys;
 
+mod userns_entry_ok;
+
+use userns_entry_ok::userns_entry_ok;
+
 /// Which namespace a sysctl is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ns {
@@ -341,15 +345,11 @@ pub fn parse(list: StrList<'_>) -> io::Result<HostOpts> {
                 let (Some(cid), Some(hid), Some(len)) = (parse_strict_id(c), parse_strict_id(h), parse_strict_id(l)) else {
                     return Err(bad(line));
                 };
-                if len == 0 || cid.checked_add(len).is_none() || hid.checked_add(len).is_none() {
-                    return Err(bad(line));
-                }
-                let entry = IdMap { container_id: cid, host_id: hid, length: len };
                 let list = if is_uid { &mut o.userns_uids } else { &mut o.userns_gids };
-                if list.len() >= 340 {
+                if !userns_entry_ok(cid, hid, len, list.len()) {
                     return Err(bad(line));
                 }
-                list.push(entry);
+                list.push(IdMap { container_id: cid, host_id: hid, length: len });
             }
             ["cgroup_unified", key, val] => {
                 let ok = is_allowed_unified(key, val);

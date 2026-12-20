@@ -1,0 +1,21 @@
+{
+  "summary": "A user-namespace id-map line is accepted exactly when its length is nonzero, both its container and host ranges end within u32 (no wrap), and fewer than 340 lines are already in that map.",
+  "source": "crates/asagiri-init/src/linux/hostopts/userns_entry_ok.rs",
+  "signature": "pub(super) fn userns_entry_ok(cid: u32, hid: u32, len: u32, existing: usize) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "empty-extent", "before": "len != 0 && ", "after": ""},
+    {"name": "container-range-wraps", "before": "cid.checked_add(len).is_some() && ", "after": ""},
+    {"name": "host-range-wraps", "before": "hid.checked_add(len).is_some()", "after": "hid.checked_add(len - len).is_some()"},
+    {"name": "one-line-more", "before": "existing < MAX_ID_MAP_LINES", "after": "existing <= MAX_ID_MAP_LINES"},
+    {"name": "raise-limit", "before": "MAX_ID_MAP_LINES: usize = 340", "after": "MAX_ID_MAP_LINES: usize = 341"},
+    {"name": "review-either-range-fits", "before": "is_some() && hid.checked_add", "after": "is_some() || hid.checked_add"},
+    {"name": "review-length-one-refused", "before": "len != 0 && ", "after": "len > 1 && "}
+  ],
+  "retired_tests": []
+}

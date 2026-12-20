@@ -1,0 +1,29 @@
+{
+  "summary": "The embedded DNS's SERVFAIL and NODATA replies are, for every id, RD flag and question, exactly the 12-byte header (ID big-endian, QR and RA set, RD as asked, RCODE 2 or 0, one question, no records) followed by the question verbatim.",
+  "sources": [
+    {"source": "crates/asagiri-init/src/linux/dns/servfail.rs", "signature": "pub(super) fn servfail(id: u16, rd: bool, question: &[u8]) -> Vec<u8> {", "marker": "servfail"},
+    {"source": "crates/asagiri-init/src/linux/dns/nodata.rs", "signature": "pub(super) fn nodata(id: u16, rd: bool, question: &[u8]) -> Vec<u8> {", "marker": "nodata"}
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "    r.extend_from_slice(question);", "file": "proofs/init-dns-servfail-servfail-end.txt", "source": "crates/asagiri-init/src/linux/dns/servfail.rs"},
+    {"anchor": "    r.extend_from_slice(question);", "file": "proofs/init-dns-servfail-nodata-end.txt", "source": "crates/asagiri-init/src/linux/dns/nodata.rs"}
+  ],
+  "mutants": [
+    {"name": "servfail-rd-dropped", "source": "crates/asagiri-init/src/linux/dns/servfail.rs", "before": "0x80 | rd as u8", "after": "0x80 | 0"},
+    {"name": "servfail-rcode-refused", "source": "crates/asagiri-init/src/linux/dns/servfail.rs", "before": "0x82]", "after": "0x85]"},
+    {"name": "servfail-id-little-endian", "source": "crates/asagiri-init/src/linux/dns/servfail.rs", "before": "&[(id >> 8) as u8, id as u8]", "after": "&[id as u8, (id >> 8) as u8]"},
+    {"name": "servfail-no-question-count", "source": "crates/asagiri-init/src/linux/dns/servfail.rs", "before": "&[0, 1]", "after": "&[0, 0]"},
+    {"name": "nodata-rcode-servfail", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "0x80]", "after": "0x82]"},
+    {"name": "nodata-not-a-response", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "0x80 | rd as u8", "after": "rd as u8"},
+    {"name": "nodata-answer-count", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "&[0; 6]", "after": "&[0, 1, 0, 0, 0, 0]"},
+    {"name": "review-nodata-qdcount-little-endian", "source": "crates/asagiri-init/src/linux/dns/nodata.rs", "before": "&[0, 1]", "after": "&[1, 0]"},
+    {"name": "review-servfail-short-header", "source": "crates/asagiri-init/src/linux/dns/servfail.rs", "before": "&[0; 6]", "after": "&[0; 5]"}
+  ],
+  "retired_tests": []
+}

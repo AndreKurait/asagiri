@@ -1,0 +1,20 @@
+{
+  "summary": "The file browser hides exactly the filesystems whose statfs f_type is the kernel's magic number for proc, sysfs, cgroup, cgroup2, debugfs, tracefs, securityfs, bpf, pstore, configfs, binfmt_misc, fusectl, devpts or mqueue, and shows every other filesystem.",
+  "source": "crates/asagiri-init/src/linux/fsview/kernel_magic.rs",
+  "signature": "pub(super) fn kernel_magic(f_type: u64) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "old-securityfs-typo", "before": "0x7363_6673 // securityfs", "after": "0x7365_6673 // securityfs"},
+    {"name": "proc-missing", "before": "0x9fa0 // proc", "after": "0x9fa1 // proc"},
+    {"name": "cgroup2-missing", "before": "| 0x6367_7270 // cgroup2", "after": "| 0x6367_7271 // cgroup2"},
+    {"name": "mqueue-missing", "before": "| 0x1980_0202 // mqueue", "after": "| 0x1980_0203 // mqueue"},
+    {"name": "ext4-hidden", "before": "| 0x1cd1 // devpts", "after": "| 0x1cd1 | 0xef53 // devpts"},
+    {"name": "review-configfs-dropped", "before": "| 0x6265_6570 // configfs", "after": "// configfs"},
+    {"name": "review-binfmt-range", "before": "0x4249_4e4d // binfmt_misc", "after": "0x4249_4e4d..=0x4249_4e4e // binfmt_misc"}
+  ],
+  "retired_tests": []
+}

@@ -20,6 +20,10 @@ use asagiri_proto::FsEntry;
 
 use super::sys;
 
+mod kernel_magic;
+
+use kernel_magic::kernel_magic;
+
 /// Entries per listing at most: keeps a reply well inside one frame.
 pub const MAX_ENTRIES: usize = 5000;
 /// Bytes per read at most.
@@ -95,14 +99,10 @@ fn stat_fd(fd: RawFd) -> io::Result<libc::stat> {
 /// what is mounted under them (cgroup, debugfs, tracefs, securityfs, bpf,
 /// pstore, configfs, binfmt_misc, fusectl), devpts and mqueue.
 fn kernel_fs(fd: RawFd) -> bool {
-    const MAGIC: [u64; 14] = [
-        0x9fa0, 0x6265_6572, 0x0027_e0eb, 0x6367_7270, 0x6462_6720, 0x7472_6163, 0x7365_6673,
-        0xcafe_4a11, 0x6165_676c, 0x6265_6570, 0x4249_4e4d, 0x6573_5543, 0x1cd1, 0x1980_0202,
-    ];
     // SAFETY: fstatfs into a zeroed statfs.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     let ok = unsafe { libc::fstatfs(fd, &mut st) } == 0;
-    ok && MAGIC.contains(&(st.f_type as u64))
+    ok && kernel_magic(st.f_type as u64)
 }
 
 /// `open_in`, for what the browser shows: the kernel's filesystems are not
