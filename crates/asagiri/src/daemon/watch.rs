@@ -27,6 +27,8 @@ use super::engine::Engine;
 
 mod since_for;
 use since_for::{SINCE_NOW, since_for};
+mod ops;
+use ops::{Meta, ops};
 mod valid_path_bytes;
 use valid_path_bytes::valid_path_bytes;
 
@@ -647,19 +649,6 @@ fn trimmed(dir: &str) -> &str {
     if t.is_empty() { "/" } else { t }
 }
 
-/// What a path was when last looked at: enough to tell what changed.
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct Meta {
-    dir: bool,
-    dev: u64,
-    ino: u64,
-    size: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
-    mode: u32,
-    owner: (u32, u32),
-}
-
 impl Meta {
     /// The path's Meta, and whether it was made since `since`.
     fn of(path: &str, since: std::time::SystemTime) -> Option<(Meta, bool)> {
@@ -667,55 +656,6 @@ impl Meta {
         let m = std::fs::symlink_metadata(path).ok()?;
         let new = m.created().is_ok_and(|t| t >= since);
         Some((Meta { dir: m.is_dir(), dev: m.dev(), ino: m.ino(), size: m.size(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), mode: m.mode(), owner: (m.uid(), m.gid()) }, new))
-    }
-}
-
-/// What changed, from what the path was and is. FSEvents' flags only say
-/// which paths to look at: they keep a path's earlier changes (a chmod
-/// after a write still says "modified"), and can be lost in a storm.
-/// `new`: the path was made since watching began, so unknown means created.
-/// `flags`: FSEvents' flags for the path, used only for a path not known
-/// before, where there is nothing to compare with: a created or renamed
-/// path that is there is created, a removed or renamed one that is gone is
-/// deleted. A rescan (`flags` says changes were lost, with no item flag)
-/// only records a path it hasn't seen.
-fn ops(was: Option<Meta>, now: Option<Meta>, new: bool, flags: u32) -> Vec<char> {
-    let quiet = flags & flag::LOST != 0 && flags & flag::ITEM == 0;
-    match (was, now) {
-        (None, None) => if flags & (flag::REMOVED | flag::RENAMED) != 0 { vec!['D'] } else { Vec::new() },
-        (Some(_), None) => vec!['D'],
-        // A file made with content: created, then written, as in the VM.
-        (None, Some(n)) if new => if n.dir { vec!['C'] } else { vec!['C', 'M'] },
-        // Here before watching began and not seen since: the flags say what
-        // happened (a folder gets nothing but its creation: children say more).
-        (None, Some(n)) if flags & (flag::CREATED | flag::RENAMED) != 0 => if n.dir { vec!['C'] } else { vec!['C', 'M'] },
-        (None, Some(_)) if quiet => Vec::new(),
-        (None, Some(n)) => if n.dir { Vec::new() } else { vec!['M'] },
-        // Folders: a child's change moves a folder's times, which Linux
-        // doesn't report on the folder; only its own mode or owner count,
-        // and another folder taking its name (rm -rf and mkdir, or mv onto
-        // it), which the guest must look up again.
-        (Some(w), Some(n)) if n.dir => {
-            if !w.dir || (w.dev, w.ino) != (n.dev, n.ino) {
-                vec!['D', 'C']
-            } else if (w.mode, w.owner) != (n.mode, n.owner) {
-                vec!['A']
-            } else {
-                Vec::new()
-            }
-        }
-        (Some(w), Some(n)) => {
-            if w.dir {
-                vec!['D', 'C', 'M']
-            } else if (w.dev, w.ino) != (n.dev, n.ino) || w.size != n.size || w.mtime != n.mtime {
-                // Written, or replaced by a rename onto it (how editors save).
-                vec!['M']
-            } else if w.ctime != n.ctime || (w.mode, w.owner) != (n.mode, n.owner) {
-                vec!['A']
-            } else {
-                Vec::new()
-            }
-        }
     }
 }
 
@@ -845,20 +785,12 @@ impl Known {
 }
 
 mod flag {
-    pub const MUST_SCAN_SUB_DIRS: u32 = 0x1;
-    pub const USER_DROPPED: u32 = 0x2;
-    pub const KERNEL_DROPPED: u32 = 0x4;
-    /// Changes under the path were lost.
-    pub const LOST: u32 = MUST_SCAN_SUB_DIRS | USER_DROPPED | KERNEL_DROPPED;
-    pub const CREATED: u32 = 0x100;
-    pub const REMOVED: u32 = 0x200;
-    pub const RENAMED: u32 = 0x800;
+    // The lost-changes and item flags `ops` reads live beside it.
+    pub(super) use super::ops::*;
     pub const HISTORY_DONE: u32 = 0x10;
     pub const ROOT_CHANGED: u32 = 0x20;
     pub const MOUNT: u32 = 0x40;
     pub const UNMOUNT: u32 = 0x80;
-    /// Every flag that says what happened to an item.
-    pub const ITEM: u32 = 0xff00;
 }
 
 // FSEvents (CoreServices), CoreFoundation and libdispatch, as much as this uses.
@@ -1059,7 +991,7 @@ impl Drop for Stream {
 
 #[cfg(test)]
 mod tests {
-    use super::{Known, Meta, Root, flag, ops, stale, trimmed, under, SINCE_NOW};
+    use super::{Known, Root, flag, stale, trimmed, under, SINCE_NOW};
 
     fn root(path: &str, sensitive: bool, start_id: u64) -> Root {
         Root { path: path.to_owned(), sensitive, start_id, local: true }
@@ -1075,34 +1007,6 @@ mod tests {
         assert!(!stale("/new/file", 31, 0, &roots));
         assert!(stale("/existing/file", 49, 0, &roots));
         assert!(!stale("/existing/file", 51, 0, &roots));
-    }
-
-    fn file(size: u64, mtime: i64, ctime: i64, mode: u32) -> Option<Meta> {
-        Some(Meta { dir: false, dev: 1, ino: 1, size, mtime: (mtime, 0), ctime: (ctime, 0), mode, owner: (501, 20) })
-    }
-
-    #[test]
-    fn what_each_change_means() {
-        // Made since watching began: created and written; a folder created.
-        assert_eq!(ops(None, file(1, 1, 1, 0o644), true, 0), ['C', 'M']);
-        assert_eq!(ops(None, Some(Meta { dir: true, ..file(0, 1, 1, 0o755).unwrap() }), true, 0), ['C']);
-        // Written, or replaced by a rename (a new inode).
-        assert_eq!(ops(file(1, 1, 1, 0o644), file(2, 2, 2, 0o644), false, 0), ['M']);
-        assert_eq!(ops(file(1, 1, 1, 0o644), Some(Meta { ino: 2, ..file(1, 1, 1, 0o644).unwrap() }), false, 0), ['M']);
-        // chmod after a write: only the attributes, whatever FSEvents' flags say.
-        assert_eq!(ops(file(2, 2, 2, 0o644), file(2, 2, 3, 0o600), false, 0), ['A']);
-        // Nothing changed (a stale event): nothing.
-        assert!(ops(file(1, 1, 1, 0o644), file(1, 1, 1, 0o644), false, 0).is_empty());
-        // Gone.
-        assert_eq!(ops(file(1, 1, 1, 0o644), None, false, 0), ['D']);
-        assert!(ops(None, None, false, 0).is_empty());
-        // A folder's times move with its children: not reported.
-        let d = Meta { dir: true, ..file(0, 1, 1, 0o755).unwrap() };
-        assert!(ops(Some(d), Some(Meta { mtime: (9, 0), ctime: (9, 0), ..d }), false, 0).is_empty());
-        // Another folder under its name: the old one deleted, a new one created.
-        assert_eq!(ops(Some(d), Some(Meta { ino: 2, ..d }), false, 0), ['D', 'C']);
-        // Here before watching began, first seen now.
-        assert_eq!(ops(None, file(1, 1, 1, 0o644), false, 0), ['M']);
     }
 
     #[test]
@@ -1129,23 +1033,6 @@ mod tests {
         assert_eq!(trimmed("///"), "/");
         assert_eq!(trimmed("/a/b//"), "/a/b");
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn unknown_paths_by_flags() {
-        let was_here = file(1, 1, 1, 0o644);
-        let d = Some(Meta { dir: true, ..file(0, 1, 1, 0o755).unwrap() });
-        // Gone and never looked at: removed or renamed says deleted.
-        assert_eq!(ops(None, None, false, flag::REMOVED), ['D']);
-        assert_eq!(ops(None, None, false, flag::RENAMED), ['D']);
-        assert!(ops(None, None, false, flag::CREATED).is_empty());
-        assert!(ops(None, None, false, 0).is_empty());
-        // There and never looked at: created or renamed (the new name of a
-        // rename, whose birth is old) is created; a plain write is modified.
-        assert_eq!(ops(None, was_here, false, flag::RENAMED), ['C', 'M']);
-        assert_eq!(ops(None, was_here, false, flag::CREATED), ['C', 'M']);
-        assert_eq!(ops(None, d, false, flag::RENAMED), ['C']);
-        assert_eq!(ops(None, was_here, false, 0x1000), ['M']);
     }
 
     #[test]
