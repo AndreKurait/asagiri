@@ -4988,7 +4988,7 @@ fn demux_logs(body: &[u8], tty: bool) -> String {
     let mut rest = body;
     while rest.len() >= 8 {
         let len = u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-        let end = (8 + len).min(rest.len());
+        let end = len.saturating_add(8).min(rest.len());
         text.extend_from_slice(&rest[8..end]);
         rest = &rest[end..];
     }
