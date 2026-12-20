@@ -7,7 +7,9 @@
   "mutants": [
     {"name": "one-cap-short", "before": "u64::MAX << 41", "after": "u64::MAX << 40"},
     {"name": "privileged-own-set", "before": "if privileged { ALL_CAPS } else { caps }", "after": "if privileged { caps } else { caps }"},
-    {"name": "unprivileged-all", "before": "if privileged { ALL_CAPS } else { caps }", "after": "if privileged { ALL_CAPS } else { ALL_CAPS }"}
+    {"name": "unprivileged-all", "before": "if privileged { ALL_CAPS } else { caps }", "after": "if privileged { ALL_CAPS } else { ALL_CAPS }"},
+    {"name": "review-all-caps-with-none-bit", "before": "!(u64::MAX << 41)", "after": "!(u64::MAX << 41) | (1u64 << 63)"},
+    {"name": "review-privileged-adds-own", "before": "{ ALL_CAPS } else", "after": "{ ALL_CAPS | caps } else"}
   ],
   "retired_tests": []
 }

@@ -66,7 +66,9 @@
       "name": "layer-prefix-is-enough",
       "before": "if matched == LAYER.len() {",
       "after": "if matched + 1 >= LAYER.len() {"
-    }
+    },
+    {"name": "review-suffix-alone-is-enough", "before": "    false\n}", "after": "    true\n}"},
+    {"name": "review-layer-first-byte-skipped", "before": "let mut matched = 0;", "after": "let mut matched = 1;"}
   ],
   "retired_tests": [
     {

@@ -45,7 +45,9 @@
       "name": "start-at-two",
       "before": "let mut n = 1u32;",
       "after": "let mut n = 2u32;"
-    }
+    },
+    {"name": "review-first-entry-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "review-skip-entries", "before": "index += 1;", "after": "index += 2;"}
   ],
   "retired_tests": [
     {

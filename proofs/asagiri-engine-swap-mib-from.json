@@ -72,7 +72,9 @@
       "name": "cap-raised",
       "before": "16 << 10",
       "after": "32 << 10"
-    }
+    },
+    {"name": "review-minus-sign-accepted", "before": "text[0] == b'+'", "after": "(text[0] == b'+' || text[0] == b'-')"},
+    {"name": "review-first-digit-skipped", "before": "let mut index = start;", "after": "let mut index = start + 1;"}
   ],
   "retired_tests": []
 }

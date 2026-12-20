@@ -9,7 +9,9 @@
     {"name": "nano-scale-off", "before": "(nano_cpus / 10_000) as u64", "after": "(nano_cpus / 1_000) as u64"},
     {"name": "nano-period-kept", "before": "as u64, 100_000)", "after": "as u64, cpu_period)"},
     {"name": "one-nanocpu-ignored", "before": "} else if nano_cpus > 0 {", "after": "} else if nano_cpus > 1 {"},
-    {"name": "unlimited-is-one", "before": "(0, cpu_period)", "after": "(1, cpu_period)"}
+    {"name": "unlimited-is-one", "before": "(0, cpu_period)", "after": "(1, cpu_period)"},
+    {"name": "review-quota-loses-period", "before": "(cpu_quota as u64, cpu_period)", "after": "(cpu_quota as u64, 100_000)"},
+    {"name": "review-nano-rounds-up", "before": "(nano_cpus / 10_000) as u64", "after": "((nano_cpus + 9_999) / 10_000) as u64"}
   ],
   "retired_tests": []
 }

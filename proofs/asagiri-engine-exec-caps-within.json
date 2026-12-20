@@ -39,7 +39,9 @@
       "name": "bit-63-kept",
       "before": "            match c & base & !(1u64 << 63) {",
       "after": "            match c & base & !(1u64 << 62) {"
-    }
+    },
+    {"name": "review-default-added-to-container", "before": "} else { container }", "after": "} else { container | default }"},
+    {"name": "review-chown-always-added", "before": "k => k,", "after": "k => k | 1,"}
   ],
   "retired_tests": []
 }

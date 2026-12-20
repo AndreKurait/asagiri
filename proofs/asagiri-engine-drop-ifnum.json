@@ -49,7 +49,9 @@
       "name": "skip-after-remove",
       "before": "            taken.remove(index);\n",
       "after": "            taken.remove(index);\n            index += 1;\n"
-    }
+    },
+    {"name": "review-first-entry-kept", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "review-higher-numbers-dropped", "before": "taken[index].1 == n", "after": "taken[index].1 >= n"}
   ],
   "retired_tests": []
 }

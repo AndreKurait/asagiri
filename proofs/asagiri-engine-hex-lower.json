@@ -20,7 +20,9 @@
     {"name": "digits-swapped", "before": "let high = b[index] >> 4;", "after": "let high = b[index] & 15;"},
     {"name": "nine-is-a-letter", "before": "if low < 10 { b'0' + low }", "after": "if low < 9 { b'0' + low }"},
     {"name": "low-digit-dropped", "before": "        out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 });\n", "after": ""},
-    {"name": "letters-off-by-one", "before": "{ b'a' + low - 10 }", "after": "{ b'a' + low - 9 }"}
+    {"name": "letters-off-by-one", "before": "{ b'a' + low - 10 }", "after": "{ b'a' + low - 9 }"},
+    {"name": "review-ten-is-a-digit", "before": "if high < 10", "after": "if high <= 10"},
+    {"name": "review-low-digit-first", "before": "        out.push(if high < 10 { b'0' + high } else { b'a' + high - 10 });\n        out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 });", "after": "        out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 });\n        out.push(if high < 10 { b'0' + high } else { b'a' + high - 10 });"}
   ],
   "retired_tests": []
 }

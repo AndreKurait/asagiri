@@ -15,7 +15,9 @@
     {"name": "engine-stop-restarts", "before": "wants && !auto_remove && !engine_stop", "after": "wants && !auto_remove"},
     {"name": "count-wraps", "before": "restart_count.saturating_add(1)", "after": "restart_count.wrapping_add(1)"},
     {"name": "count-kept", "before": "restart_count.saturating_add(1)", "after": "restart_count"},
-    {"name": "unknown-policy-restarts", "before": "    } else {\n        false\n", "after": "    } else {\n        !stopped_by_user\n"}
+    {"name": "unknown-policy-restarts", "before": "    } else {\n        false\n", "after": "    } else {\n        !stopped_by_user\n"},
+    {"name": "review-negative-exit-no-restart", "before": "code != 0", "after": "code > 0"},
+    {"name": "review-no-is-on-failure", "before": "} else if policy == \"on-failure\" {", "after": "} else if policy == \"on-failure\" || policy == \"no\" {"}
   ],
   "retired_tests": []
 }
