@@ -26,6 +26,9 @@ use super::engine::{Engine, Error, Status};
 use super::http::{self, Request};
 use super::time;
 
+mod id_digits;
+use id_digits::id_digits;
+
 /// What every Swarm endpoint answers before `docker swarm init` (moby's
 /// `errNoSwarm`), with 503.
 pub const NOT_MANAGER: &str = "This node is not a swarm manager. Use \"docker swarm init\" or \"docker swarm join\" to connect this node to swarm and try again.";
@@ -83,15 +86,8 @@ fn stamp(ns: u64) -> String {
 /// A swarmkit-style object ID: 25 characters of lowercase base 36.
 fn new_id() -> String {
     let hex = super::engine::random_hex(16);
-    let mut n = u128::from_str_radix(&hex, 16).unwrap_or_else(|_| now_ns() as u128);
-    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    (0..25)
-        .map(|_| {
-            let d = digits[(n % 36) as usize] as char;
-            n /= 36;
-            d
-        })
-        .collect()
+    let n = u128::from_str_radix(&hex, 16).unwrap_or_else(|_| now_ns() as u128);
+    id_digits(n).iter().map(|&d| char::from(d)).collect()
 }
 
 fn b64_encode(b: &[u8]) -> String {
