@@ -21,6 +21,7 @@ use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
+mod cpu_wire;
 mod in_k8s_ranges;
 mod port_forward_target_for;
 mod pressure_is_shortage;
@@ -31,6 +32,7 @@ mod unpack_matches;
 mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
+use cpu_wire::cpu_wire;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
@@ -786,16 +788,7 @@ impl Limits {
     }
 
     pub fn wire(&self) -> asagiri_proto::Limits<'_> {
-        // `--cpus 1.5` is 150 ms of CPU time every 100 ms; an explicit quota
-        // replaces it, as in the runtime spec dockerd builds. The guest
-        // represents unlimited CPU time (`--cpu-quota=-1`) as zero.
-        let (cpu_quota, cpu_period) = if self.cpu_quota > 0 {
-            (self.cpu_quota as u64, self.cpu_period)
-        } else if self.nano_cpus > 0 {
-            ((self.nano_cpus / 10_000) as u64, 100_000)
-        } else {
-            (0, self.cpu_period)
-        };
+        let (cpu_quota, cpu_period) = cpu_wire(self.cpu_quota, self.cpu_period, self.nano_cpus);
         asagiri_proto::Limits {
             memory_max: self.memory_max,
             cpu_quota,
