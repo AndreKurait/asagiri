@@ -1110,8 +1110,9 @@ fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
             "Size": first.size,
             "SharedSize": -1,
             "VirtualSize": first.size,
-            // `{}` for none here, where inspect shows `null`, as Docker does.
-            "Labels": if labels.is_null() { json!({}) } else { labels },
+            // `null` for none, as inspect shows and as Docker 28 lists it
+            // (tests/image-label-inheritance.py runs against Docker first).
+            "Labels": labels,
             "Containers": -1,
             // Not Docker's: when this image arrived here, for the window.
             "Pulled": pulled,
@@ -12559,11 +12560,12 @@ mod network_option_tests {
         assert!(plain["Config"].as_object().unwrap().contains_key("Labels"));
         assert!(plain["Config"]["Labels"].is_null());
 
-        // The list shows `{}` for an image without labels, where inspect
-        // shows `null`, as Docker does.
+        // The list shows `null` for an image without labels, as inspect
+        // does and as Docker 28.0.4 lists it (the reference run of
+        // tests/image-label-inheritance.py).
         let all = super::images(&Request::internal("GET", "/images/json", &[], Vec::new()), &engine).unwrap();
         let row = |name: &str| all.as_array().unwrap().iter().find(|r| r["RepoTags"][0] == name).unwrap()["Labels"].clone();
-        assert_eq!(row("demo:plain"), json!({}));
+        assert_eq!(row("demo:plain"), Value::Null);
         assert_eq!(row("demo:labeled")["keep"], "image");
 
         let filtered = super::images(
