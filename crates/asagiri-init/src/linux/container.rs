@@ -4980,6 +4980,8 @@ fn ids_by_status() -> io::Result<Ids> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
+    // Checked before anything owns it: a standard stream must not be closed.
+    let fd = status_descriptor(fd)?;
     // SAFETY: `fd` was just opened and is owned here alone.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut text = Vec::with_capacity(4096);
@@ -5000,6 +5002,22 @@ fn ids_by_status() -> io::Result<Ids> {
         text.extend_from_slice(&chunk[..n as usize]);
     }
     ids_from_status(&String::from_utf8_lossy(&text))
+}
+
+/// The descriptor the open of /proc/self/status returned, if it can be
+/// that file. stdin, stdout and stderr are open in the container, so a
+/// real open never returns 0, 1 or 2; a profile that answers open/openat
+/// with errno 0 makes the call return 0 without opening anything, and
+/// reading that would take the container's stdin as the ids. Such a
+/// descriptor (or a negative one) is an error, and the switch fails.
+fn status_descriptor(fd: libc::c_int) -> io::Result<RawFd> {
+    if fd <= 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the open returned descriptor {fd}, a standard stream: a seccomp profile answered it without opening the file"),
+        ));
+    }
+    Ok(fd)
 }
 
 /// The `Uid:`, `Gid:` (real, effective, saved, filesystem) and `Groups:`
@@ -8742,6 +8760,24 @@ mod tests {
         assert_eq!(under(getters), 0, "the ids were not read from /proc/self/status");
         let all = r#"{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["getresuid","getresgid","getgroups","open","openat","openat2"],"action":"SCMP_ACT_ERRNO","errnoRet":13}]}"#;
         assert_eq!(under(all), 1, "a switch nobody could check was taken as done");
+        // The open answered with errno 0 "returns" descriptor 0, stdin: not read as the status file.
+        let faked_open = r#"{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["getresuid","getresgid","getgroups"],"action":"SCMP_ACT_ERRNO","errnoRet":13},{"names":["open","openat","openat2"],"action":"SCMP_ACT_ERRNO","errnoRet":0}]}"#;
+        assert_eq!(under(faked_open), 1, "a faked open's descriptor was read as /proc/self/status");
+    }
+
+    /// stdin, stdout and stderr are open in the container when the ids are
+    /// checked, so an open that returns one of them (a profile answering
+    /// it with errno 0 returns 0) opened nothing: the check fails.
+    #[test]
+    fn a_standard_stream_is_not_taken_for_the_status_file() {
+        for fd in [-1, 0, 1, 2] {
+            let e = super::status_descriptor(fd).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{fd}");
+            assert!(e.to_string().contains(&format!("descriptor {fd}")), "{e}");
+        }
+        for fd in [3, 4, 1024] {
+            assert_eq!(super::status_descriptor(fd).unwrap(), fd);
+        }
     }
 
     #[test]
