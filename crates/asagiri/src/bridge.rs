@@ -964,6 +964,9 @@ fn start_engine(until: Instant) -> Result<StartOutcome, String> {
     Err(said.lines().map(str::trim).rfind(|l| !l.is_empty()).map_or_else(|| format!("{what} failed ({status})"), str::to_owned))
 }
 
+mod take_step;
+use take_step::{TakeStep, take_step};
+
 /// The credit one way on one connection: bytes sent and not yet acknowledged.
 #[derive(Default)]
 struct Window {
@@ -976,14 +979,16 @@ impl Window {
     /// false once the connection has closed.
     fn take(&self, n: usize) -> bool {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while s.0 >= WINDOW && !s.1 {
-            s = self.cv.wait(s).unwrap_or_else(|e| e.into_inner());
+        loop {
+            match take_step(s.0, s.1, n, WINDOW) {
+                TakeStep::Wait => s = self.cv.wait(s).unwrap_or_else(|e| e.into_inner()),
+                TakeStep::Closed => return false,
+                TakeStep::Granted(used) => {
+                    s.0 = used;
+                    return true;
+                }
+            }
         }
-        if s.1 {
-            return false;
-        }
-        s.0 += n;
-        true
     }
 
     fn ack(&self, n: usize) {
