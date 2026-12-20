@@ -19,8 +19,10 @@ use asagiri_proto::StrList;
 use super::devices::{self, Rule};
 use super::sys;
 
+mod parse_strict_id;
 mod userns_entry_ok;
 
+pub(super) use parse_strict_id::parse_strict_id;
 use userns_entry_ok::userns_entry_ok;
 
 /// Which namespace a sysctl is written in.
@@ -491,15 +493,6 @@ fn unified_number(val: &str) -> Option<u64> {
         return None;
     }
     val.parse().ok()
-}
-
-/// Strict Linux UID/GID parser for `/etc/passwd` and `/etc/group` columns:
-/// ASCII digits only, strictly `< u32::MAX` (rejects `+0`, `-1`, `u32::MAX`).
-pub(super) fn parse_strict_id(s: &str) -> Option<u32> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse::<u32>().ok().filter(|&v| v < u32::MAX)
 }
 
 /// The nodes `--device` asks for and the rules that let the container use
@@ -1222,12 +1215,8 @@ mod tests {
 
     #[test]
     fn security_audit_hostopts_regressions() {
-        // M5: strict numeric ID parsing rejects signed/overflow/non-digit inputs.
-        assert_eq!(parse_strict_id("0"), Some(0));
-        assert_eq!(parse_strict_id("1000"), Some(1000));
-        for bad in ["", "+0", "-1", "4294967296", "100abc", " 0"] {
-            assert_eq!(parse_strict_id(bad), None, "{bad:?} must be rejected");
-        }
+        // M5 (strict numeric ID parsing) is proved for every input:
+        // proofs/init-hostopts-parse-strict-id.rs.
 
         // C1: unprivileged resolve_devices rejects non-/dev paths, /dev/ directory,
         // traversal, and invalid permissions.
