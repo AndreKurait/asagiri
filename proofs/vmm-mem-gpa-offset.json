@@ -11,7 +11,9 @@
     {"name": "wrapping-end", "before": "off.checked_add(len)?", "after": "Some(off.wrapping_add(len))?"},
     {"name": "ignore-length", "before": "off.checked_add(len)?", "after": "off.checked_add(0)?"},
     {"name": "end-as-offset", "before": "    Some(off)\n}", "after": "    Some(end)\n}"},
-    {"name": "ram-one-page-higher", "before": "RAM_BASE: u64 = 0x8000_0000", "after": "RAM_BASE: u64 = 0x8000_4000"}
+    {"name": "ram-one-page-higher", "before": "RAM_BASE: u64 = 0x8000_0000", "after": "RAM_BASE: u64 = 0x8000_4000"},
+    {"name": "review-empty-range-anywhere", "before": "if end > size {", "after": "if end > size && len != 0 {"},
+    {"name": "review-offset-page-rounded", "before": "Some(off)\n}", "after": "Some(off & !0xFFF)\n}"}
   ],
   "retired_tests": []
 }

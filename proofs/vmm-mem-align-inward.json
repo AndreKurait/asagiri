@@ -49,6 +49,16 @@
       "name": "four-kib-pages",
       "before": "HOST_PAGE_SIZE: usize = 16384",
       "after": "HOST_PAGE_SIZE: usize = 4096"
+    },
+    {
+      "name": "review-end-rounded-up",
+      "before": "let end = end & !(HOST_PAGE_SIZE - 1);",
+      "after": "let end = (end + HOST_PAGE_SIZE - 1) & !(HOST_PAGE_SIZE - 1);"
+    },
+    {
+      "name": "review-needs-two-pages",
+      "before": "if end > start {",
+      "after": "if end > start + HOST_PAGE_SIZE {"
     }
   ],
   "retired_tests": [

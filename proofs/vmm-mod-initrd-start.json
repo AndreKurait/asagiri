@@ -13,7 +13,9 @@
     {"name": "wrapping-round", "before": "floor.checked_add(INITRD_ALIGN - 1)?", "after": "floor.wrapping_add(INITRD_ALIGN - 1)"},
     {"name": "no-gap", "before": ".checked_add(INITRD_ALIGN)?;", "after": ".checked_add(0)?;"},
     {"name": "rounded-down", "before": "floor.checked_add(INITRD_ALIGN - 1)?", "after": "floor.checked_add(0)?"},
-    {"name": "one-mib-alignment", "before": "INITRD_ALIGN: u64 = 2 << 20", "after": "INITRD_ALIGN: u64 = 1 << 20"}
+    {"name": "one-mib-alignment", "before": "INITRD_ALIGN: u64 = 2 << 20", "after": "INITRD_ALIGN: u64 = 1 << 20"},
+    {"name": "review-one-mib-mask", "before": "& !(INITRD_ALIGN - 1))", "after": "& !(INITRD_ALIGN / 2 - 1))"},
+    {"name": "review-kernel-gpa-ignored", "before": "kernel_gpa.checked_add(image_size)?", "after": "image_size.checked_add(0)?"}
   ],
   "retired_tests": []
 }
