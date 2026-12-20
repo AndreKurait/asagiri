@@ -1,0 +1,17 @@
+                // An option begins here with one of the four words.
+                proof {
+                    assert(rest@ =~= opts@.subrange(index as int, opts@.len() as int));
+                    if rest@.len() >= 8 {
+                        assert(rest@.subrange(0, 8) =~= opts@.subrange(index as int, index + 8));
+                    }
+                    if rest@.len() >= 10 {
+                        assert(rest@.subrange(0, 10) =~= opts@.subrange(index as int, index + 10));
+                    }
+                    if rest@.len() >= 11 {
+                        assert(rest@.subrange(0, 11) =~= opts@.subrange(index as int, index + 11));
+                    }
+                    if rest@.len() >= 12 {
+                        assert(rest@.subrange(0, 12) =~= opts@.subrange(index as int, index + 12));
+                    }
+                    assert(option_start(opts@, index as int) && context_at(opts@, index as int));
+                }
