@@ -4,6 +4,7 @@
 //! both must start with `npipe://` and agree after the slashes that follow.
 
 #[allow(clippy::manual_is_ascii_check)]
+#[allow(clippy::byte_char_slices)]
 pub(super) fn same_pipe_bytes(host: &[u8], endpoint: &[u8]) -> bool {
     let scheme = [b'n', b'p', b'i', b'p', b'e', b':', b'/', b'/'];
     if host.len() < 8 || endpoint.len() < 8 {

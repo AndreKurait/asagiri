@@ -86,7 +86,9 @@ pub fn engine_opt(want: &Want, privileged: bool, host: &Host, loaded: impl Fn(&s
     };
     let kind = match host {
         Host::Absent => HostKind::Absent,
-        Host::NoPermission(_) => HostKind::NoPermission,
+        // No parser confines nothing, as no permission does; `cannot_apply`
+        // words the two apart from `host` itself.
+        Host::NoPermission(_) | Host::NoParser => HostKind::NoPermission,
         Host::Loaded => HostKind::Loaded,
         Host::Failed(_) => HostKind::Failed,
     };

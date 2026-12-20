@@ -1,6 +1,6 @@
-//! A query value with every byte outside the unreserved set (A-Z a-z 0-9 and
-//! - _ . ~) written as % and two uppercase hex digits, so the value cannot end
-//! early or add a parameter. proofs/asagiri-share-percent-encode.rs verifies
+//! A query value with every byte outside the unreserved set (A-Z, a-z, 0-9,
+//! `-`, `_`, `.` and `~`) written as % and two uppercase hex digits, so the
+//! value cannot end early or add a parameter. proofs/asagiri-share-percent-encode.rs verifies
 //! this exact function with Verus.
 
 pub(super) fn percent_encode(s: &[u8]) -> Vec<u8> {

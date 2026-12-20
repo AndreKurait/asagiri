@@ -49,7 +49,7 @@ impl Reference {
             // in Docker, but it must still be a valid one.
             let name = match name.rfind(':') {
                 Some(i) if !name[i..].contains('/') => {
-                    if !valid_tag(name[i + 1..].as_bytes()) {
+                    if !valid_tag(&name.as_bytes()[i + 1..]) {
                         return Err(bad());
                     }
                     &name[..i]

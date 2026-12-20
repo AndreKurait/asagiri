@@ -3,6 +3,7 @@
 //! proofs/win-serve-is-docker-signer-bytes.rs.
 
 /// `Docker Inc` in ASCII lowercase.
+#[allow(clippy::byte_char_slices)]
 const DOCKER_INC: [u8; 10] = [b'd', b'o', b'c', b'k', b'e', b'r', b' ', b'i', b'n', b'c'];
 
 /// `name.trim_end_matches('.')` equal to `Docker Inc` ignoring ASCII case,

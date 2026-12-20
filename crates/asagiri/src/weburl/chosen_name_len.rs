@@ -2,11 +2,13 @@
 //! all of it, or all but a typed `.asagiri.localhost` or `.asagiri.local`.
 
 /// The suffix of a container's local address on the Mac and Linux.
+#[allow(clippy::byte_char_slices)]
 const LOCALHOST: [u8; 18] = [
     b'.', b'a', b's', b'a', b'g', b'i', b'r', b'i', b'.', b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't',
 ];
 
 /// The suffix of its address on the local network.
+#[allow(clippy::byte_char_slices)]
 const LOCAL: [u8; 14] = [b'.', b'a', b's', b'a', b'g', b'i', b'r', b'i', b'.', b'l', b'o', b'c', b'a', b'l'];
 
 pub(super) fn chosen_name_len(d: &[u8]) -> usize {

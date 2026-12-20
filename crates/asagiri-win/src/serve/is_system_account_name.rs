@@ -3,15 +3,19 @@
 //! proofs/win-serve-is-system-account-name.rs.
 
 /// `LocalSystem` in ASCII lowercase.
+#[allow(clippy::byte_char_slices)]
 const LOCAL_SYSTEM: [u8; 11] = [b'l', b'o', b'c', b'a', b'l', b's', b'y', b's', b't', b'e', b'm'];
 
 /// `.\LocalSystem` in ASCII lowercase.
+#[allow(clippy::byte_char_slices)]
 const DOT_LOCAL_SYSTEM: [u8; 13] = [b'.', b'\\', b'l', b'o', b'c', b'a', b'l', b's', b'y', b's', b't', b'e', b'm'];
 
 /// `NT AUTHORITY\SYSTEM` in ASCII lowercase.
+#[allow(clippy::byte_char_slices)]
 const NT_SYSTEM: [u8; 19] = [b'n', b't', b' ', b'a', b'u', b't', b'h', b'o', b'r', b'i', b't', b'y', b'\\', b's', b'y', b's', b't', b'e', b'm'];
 
 /// `NT AUTHORITY\LocalSystem` in ASCII lowercase.
+#[allow(clippy::byte_char_slices)]
 const NT_LOCAL_SYSTEM: [u8; 24] = [b'n', b't', b' ', b'a', b'u', b't', b'h', b'o', b'r', b'i', b't', b'y', b'\\', b'l', b'o', b'c', b'a', b'l', b's', b'y', b's', b't', b'e', b'm'];
 
 /// Equal to one of the four spellings ignoring ASCII case, as
