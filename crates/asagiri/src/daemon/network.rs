@@ -709,7 +709,8 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     let mut mac = [0u8; 6];
     let mut parts = s.split(':');
     for b in &mut mac {
-        let p = parts.next().filter(|p| p.len() == 2)?;
+        // from_str_radix alone would also take a sign (`+2`).
+        let p = parts.next().filter(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()))?;
         *b = u8::from_str_radix(p, 16).ok()?;
     }
     parts.next().is_none().then_some(mac)
@@ -1665,6 +1666,14 @@ mod tests {
             }
         }
         n
+    }
+
+    #[test]
+    fn a_mac_address_is_six_pairs_of_hex_digits() {
+        assert_eq!(parse_mac("02:42:AC:11:00:0f"), Some([0x02, 0x42, 0xac, 0x11, 0x00, 0x0f]));
+        for bad in ["02:42:ac:11:00:+2", "+f:+f:+f:+f:+f:+f", "02:42:ac:11:00", "02:42:ac:11:00:02:", "02:42:ac:11:00:2", "02:42:ac:11:00:0g"] {
+            assert_eq!(parse_mac(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
