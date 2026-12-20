@@ -5,8 +5,7 @@
 //! kept. Proved for every byte string by proofs/init-copy-clean-bytes.rs.
 
 pub(super) fn clean_bytes(path: &[u8]) -> Vec<u8> {
-    let mut cleaned = Vec::new();
-    cleaned.push(b'/');
+    let mut cleaned = vec![b'/'];
     // Where each kept name starts in `cleaned`, with the `/` before it.
     let mut starts: Vec<usize> = Vec::new();
     let mut index = 0;
