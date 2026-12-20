@@ -27,7 +27,13 @@ use std::time::Duration;
 use super::engine::{Engine, Status};
 use super::vmlink::FileInfo;
 
+mod decode_fh;
+mod encode_fh;
+mod handle_slot;
 mod read_opaque;
+use decode_fh::decode_fh;
+use encode_fh::encode_fh;
+use handle_slot::{Slot, handle_slot};
 use read_opaque::read_opaque;
 
 /// Handles kept before the table starts over.
@@ -307,32 +313,18 @@ impl Handles {
     }
 
     fn node(&self, fh: &[u8]) -> Result<Node, u32> {
-        let (generation, i) = decode_fh(fh).ok_or(BADHANDLE)?;
-        if generation == u64::MAX && i == 0 {
-            return Ok(Node::Root);
+        match handle_slot(self.generation, self.nodes.len(), decode_fh(fh)) {
+            Slot::Root => Ok(Node::Root),
+            Slot::Node(index) => self.nodes.get(index).cloned().ok_or(STALE),
+            Slot::Stale => Err(STALE),
+            Slot::Bad => Err(BADHANDLE),
         }
-        if generation != self.generation {
-            return Err(STALE);
-        }
-        self.nodes.get((i as usize).wrapping_sub(1)).cloned().ok_or(STALE)
     }
 
     /// A stable file id: the handle's index, unique across the export.
     fn fileid(fh: &[u8; 16]) -> u64 {
         decode_fh(fh).map_or(1, |(_, i)| i + 1)
     }
-}
-
-fn encode_fh(generation: u64, i: u64) -> [u8; 16] {
-    let mut fh = [0u8; 16];
-    fh[..8].copy_from_slice(&generation.to_be_bytes());
-    fh[8..].copy_from_slice(&i.to_be_bytes());
-    fh
-}
-
-fn decode_fh(fh: &[u8]) -> Option<(u64, u64)> {
-    let fh: &[u8; 16] = fh.try_into().ok()?;
-    Some((u64::from_be_bytes(fh[..8].try_into().ok()?), u64::from_be_bytes(fh[8..].try_into().ok()?)))
 }
 
 /// XDR decoding over one call's bytes.

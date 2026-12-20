@@ -26,6 +26,11 @@ use super::buildports::{Network, Platform, Ports, extra_platforms};
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
 
+mod resolve_index;
+mod valid_build_id;
+use resolve_index::resolve_index;
+pub use valid_build_id::valid_build_id;
+
 /// Named `--build-context` validated before dispatching to `asagiri-forge worker`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NamedContext {
@@ -755,14 +760,7 @@ fn get_path_in(req: &Request, engine: &Engine, bdir: &Path, w: &mut UnixStream) 
 }
 
 fn resolve_id(asked: &str, ids: &[&str], by_name: Option<&str>) -> Option<String> {
-    let hex = asked.strip_prefix("sha256:").unwrap_or(asked);
-    if !hex.is_empty() && hex.len() <= 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let found: Vec<&&str> = ids.iter().filter(|i| i.strip_prefix("sha256:").is_some_and(|h| h.starts_with(hex))).collect();
-        if let [one] = found.as_slice() {
-            return Some((**one).to_owned());
-        }
-    }
-    by_name.filter(|id| ids.contains(id)).map(str::to_owned)
+    resolve_index(asked, ids, by_name).map(|i| ids[i].to_owned())
 }
 
 pub fn post_path(req: &Request) -> Result<Value, Error> {
@@ -1402,10 +1400,6 @@ fn find_build(build_dir: &Path, id: &str) -> Result<Option<ForgeBuild>, Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::Io(e)),
     }
-}
-
-pub fn valid_build_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 pub fn list_builds() -> Result<Value, Error> {

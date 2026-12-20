@@ -1,0 +1,5 @@
+    let ghost start: int = index as int;
+    proof {
+        lemma_first_space(line@, 2);
+    }
+    let mut value = 0u64;

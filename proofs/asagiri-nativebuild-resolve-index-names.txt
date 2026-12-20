@@ -1,0 +1,8 @@
+        while position < ids.len()
+            invariant
+                position <= ids@.len(),
+                !unique(ids@, utf8(asked)),
+                by_name == Some(name),
+                forall|j: int| 0 <= j < position ==> (#[trigger] ids@[j])@ != name@,
+            decreases ids@.len() - position,
+        {

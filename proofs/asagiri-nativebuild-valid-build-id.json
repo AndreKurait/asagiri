@@ -1,0 +1,63 @@
+{
+  "summary": "A build id is accepted exactly when it has 1 to 64 bytes, each an ASCII letter or digit, so an accepted id never holds a separator, dot, underscore, NUL or non-ASCII byte and is a safe file stem.",
+  "source": "crates/asagiri/src/daemon/nativebuild/valid_build_id.rs",
+  "signature": "pub fn valid_build_id(id: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-nativebuild-valid-build-id-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "bytes.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "accept-65-bytes",
+      "before": "bytes.len() > 64",
+      "after": "bytes.len() > 65"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "skip-every-other-byte",
+      "before": "index += 1,",
+      "after": "index += 2,"
+    },
+    {
+      "name": "accept-underscore",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'_'"
+    },
+    {
+      "name": "accept-anything",
+      "before": "_ => return false,",
+      "after": "_ => return true,"
+    },
+    {
+      "name": "reviewer-length-guard-accepts",
+      "before": "        return false;",
+      "after": "        return true;"
+    },
+    {
+      "name": "reviewer-refuse-zero",
+      "before": "b'0'..=b'9'",
+      "after": "b'1'..=b'9'"
+    }
+  ],
+  "retired_tests": []
+}

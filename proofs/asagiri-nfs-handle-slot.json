@@ -1,0 +1,54 @@
+{
+  "summary": "A decoded file handle names the root exactly for generation u64::MAX index 0, nodes[i - 1] exactly for index 1 to len of the current generation, STALE for every other handle and BADHANDLE when it was not 16 bytes, never a slot outside the table.",
+  "source": "crates/asagiri/src/daemon/nfs/handle_slot.rs",
+  "signature": "pub(super) fn handle_slot(generation: u64, len: usize, decoded: Option<(u64, u64)>) -> Slot {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "index-zero-is-first-node",
+      "before": " || i == 0 || ",
+      "after": " || "
+    },
+    {
+      "name": "one-past-the-table",
+      "before": "i > len as u64",
+      "after": "i > len as u64 + 1"
+    },
+    {
+      "name": "old-generation-accepted",
+      "before": "handle_generation != generation || ",
+      "after": ""
+    },
+    {
+      "name": "no-off-by-one",
+      "before": "Slot::Node((i - 1) as usize)",
+      "after": "Slot::Node(i as usize)"
+    },
+    {
+      "name": "root-of-any-generation",
+      "before": "handle_generation == u64::MAX && i == 0",
+      "after": "i == 0"
+    },
+    {
+      "name": "short-handle-stale",
+      "before": "None => return Slot::Bad,",
+      "after": "None => return Slot::Stale,"
+    },
+    {
+      "name": "reviewer-root-is-first-node",
+      "before": "return Slot::Root;",
+      "after": "return Slot::Node(0);"
+    },
+    {
+      "name": "reviewer-stale-is-bad",
+      "before": "return Slot::Stale;",
+      "after": "return Slot::Bad;"
+    }
+  ],
+  "retired_tests": []
+}

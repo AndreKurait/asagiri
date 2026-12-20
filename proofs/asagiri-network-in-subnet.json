@@ -1,0 +1,61 @@
+{
+  "summary": "An IPv4 address is in a subnet exactly when the subnet's address is a multiple of its size 2^(32 - min(prefix, 32)) and the address is one of the size addresses from it, for every prefix byte: /0 is only 0.0.0.0/0, /32 and past it the address itself, and no shift panics.",
+  "source": "crates/asagiri/src/daemon/network/in_subnet.rs",
+  "signature": "pub fn in_subnet(ip: [u8; 4], subnet: [u8; 4], prefix: u8) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    address & mask == network",
+      "file": "proofs/asagiri-network-in-subnet-bits.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "clamp-at-31",
+      "before": "prefix.min(32)",
+      "after": "prefix.min(31)"
+    },
+    {
+      "name": "slash-zero-one-bit",
+      "before": "{ 0 } else",
+      "after": "{ 1 } else"
+    },
+    {
+      "name": "prefix-one-bit-long",
+      "before": "(32 - prefix.min(32) as u32)",
+      "after": "(31 - prefix.min(31) as u32)"
+    },
+    {
+      "name": "third-byte-ignored",
+      "before": "((ip[2] as u32) << 8)",
+      "after": "((ip[2] as u32) << 7)"
+    },
+    {
+      "name": "subnet-bytes-swapped",
+      "before": "((subnet[0] as u32) << 24) | ((subnet[1] as u32) << 16)",
+      "after": "((subnet[1] as u32) << 24) | ((subnet[0] as u32) << 16)"
+    },
+    {
+      "name": "host-bits-of-subnet-ignored",
+      "before": "address & mask == network",
+      "after": "address & mask == network & mask"
+    },
+    {
+      "name": "reviewer-last-byte-and",
+      "before": "| (ip[3] as u32)",
+      "after": "& (ip[3] as u32)"
+    },
+    {
+      "name": "reviewer-mask-low-bit",
+      "before": "u32::MAX << ",
+      "after": "(u32::MAX - 1) << "
+    }
+  ],
+  "retired_tests": []
+}

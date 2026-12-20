@@ -1,0 +1,50 @@
+{
+  "summary": "A file handle is the generation in bytes 0..8 and the index in bytes 8..16, each big-endian, for every pair of u64s, so decode_fh reads back exactly the pair it was made from.",
+  "source": "crates/asagiri/src/daemon/nfs/encode_fh.rs",
+  "signature": "pub(super) fn encode_fh(generation: u64, i: u64) -> [u8; 16] {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    [\n",
+      "file": "proofs/asagiri-nfs-encode-fh-split.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "generation-byte-shifted-wrong",
+      "before": "(generation >> 40) as u8",
+      "after": "(generation >> 41) as u8"
+    },
+    {
+      "name": "index-bytes-swapped",
+      "before": "        (i >> 8) as u8,\n        i as u8,",
+      "after": "        i as u8,\n        (i >> 8) as u8,"
+    },
+    {
+      "name": "index-high-byte-from-generation",
+      "before": "(i >> 56) as u8",
+      "after": "(generation >> 56) as u8"
+    },
+    {
+      "name": "low-generation-byte-dropped",
+      "before": "        generation as u8,",
+      "after": "        0,"
+    },
+    {
+      "name": "reviewer-generation-low-bit-set",
+      "before": "(generation >> 16) as u8",
+      "after": "(generation >> 16) as u8 | 1"
+    },
+    {
+      "name": "reviewer-index-byte-halved",
+      "before": "(i >> 32) as u8",
+      "after": "(i >> 32) as u8 / 2"
+    }
+  ],
+  "retired_tests": []
+}

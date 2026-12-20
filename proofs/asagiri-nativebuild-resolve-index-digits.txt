@@ -1,0 +1,9 @@
+    while hex_ok && digit < hex.len()
+        invariant
+            bytes@ == utf8(asked),
+            hex@ == hex_of(utf8(asked)),
+            digit <= hex@.len(),
+            hex_ok ==> 1 <= hex@.len() <= 64 && forall|i: int| 0 <= i < digit ==> hex_digit(#[trigger] hex@[i]),
+            !hex_ok ==> !short_id(hex@),
+        decreases hex@.len() - digit + (if hex_ok { 1int } else { 0int }),
+    {

@@ -24,6 +24,9 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+mod in_subnet;
+pub use in_subnet::in_subnet;
+
 /// Merge ordered host parts without copying the occupied tree or scanning
 /// entries before an IP range. Duplicates are fine for `first_gap`.
 fn merged_hosts<T: Copy + Ord>(a: impl Iterator<Item = T>, b: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
@@ -688,13 +691,6 @@ pub struct Ipam {
     pub aux: BTreeMap<String, [u8; 4]>,
 }
 
-pub fn in_subnet(ip: [u8; 4], subnet: [u8; 4], prefix: u8) -> bool {
-    // `min(32)` because `networks.json` holds plain bytes; a prefix past /32
-    // must not panic the shift (the request path already refuses one).
-    let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix.min(32) as u32) };
-    u32::from_be_bytes(ip) & mask == u32::from_be_bytes(subnet)
-}
-
 /// Whether two subnets share any address.
 pub fn overlaps(a: ([u8; 4], u8), b: ([u8; 4], u8)) -> bool {
     in_subnet(a.0, b.0, b.1) || in_subnet(b.0, a.0, a.1)
@@ -1322,8 +1318,9 @@ impl PartialEq for HostNet {
     }
 }
 
+/// The netmask of a prefix length: the proved `ports::ipv4_mask`.
 fn mask4(prefix: u8) -> u32 {
-    if prefix == 0 { 0 } else { u32::MAX << (32 - prefix.min(32) as u32) }
+    super::ports::ipv4_mask(prefix)
 }
 
 impl HostNet {
