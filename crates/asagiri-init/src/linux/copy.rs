@@ -662,30 +662,15 @@ fn archived(path: &str) -> String {
     if fs::symlink_metadata(&cleaned).is_ok() { cleaned } else { path.to_owned() }
 }
 
+mod clean_bytes;
+use clean_bytes::clean_bytes;
+
 /// `path` from the root, with "." and ".." resolved by name. A final "." (a
 /// directory's contents) and a trailing "/" (a link's directory) are kept.
+/// The bytes are `clean_bytes` (proved: proofs/init-copy-clean-bytes.rs).
 fn clean(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            name => parts.push(name),
-        }
-    }
-    let mut cleaned = format!("/{}", parts.join("/"));
-    if base(path) == "." {
-        if !cleaned.ends_with('/') {
-            cleaned.push('/');
-        }
-        cleaned.push('.');
-    }
-    if path.ends_with('/') && !cleaned.ends_with('/') {
-        cleaned.push('/');
-    }
-    cleaned
+    // Whole names of a str joined by `/` are UTF-8: nothing is replaced.
+    String::from_utf8_lossy(&clean_bytes(path.as_bytes())).into_owned()
 }
 
 /// Like `append_dir_all`, but sockets (which tar cannot hold) are skipped,
@@ -1531,7 +1516,7 @@ fn pack_layer_dir(root: &Path, mut out: impl Write) -> io::Result<()> {
         let pax_mtime = format_pax_mtime(meta.mtime(), meta.mtime_nsec());
         let mut records: Vec<(&str, &[u8])> = Vec::with_capacity(xattrs.len() + usize::from(pax_mtime.is_some()));
         if let Some(ref mt) = pax_mtime {
-            records.push(("mtime", mt.as_bytes()));
+            records.push(("mtime", mt.as_slice()));
         }
         for (k, v) in &xattrs {
             records.push((k.as_str(), v.as_slice()));
@@ -1603,31 +1588,10 @@ fn push_sorted_children(dir: &Path, rel: &[u8], stack: &mut Vec<(PathBuf, Vec<u8
     Ok(())
 }
 
-fn whiteout_rel(rel: &[u8]) -> Vec<u8> {
-    match rel.iter().rposition(|b| *b == b'/') {
-        Some(i) => [&rel[..=i], b".wh.", &rel[i + 1..]].concat(),
-        None => [b".wh.", rel].concat(),
-    }
-}
-
-fn format_pax_mtime(sec: i64, nsec: i64) -> Option<String> {
-    let nsec = nsec.clamp(0, 999_999_999);
-    if nsec == 0 {
-        return None;
-    }
-    let total = i128::from(sec) * 1_000_000_000 + i128::from(nsec);
-    let neg = total < 0;
-    let abs = total.unsigned_abs();
-    let whole = abs / 1_000_000_000;
-    let frac = (abs % 1_000_000_000) as u32;
-    let frac_full = format!("{frac:09}");
-    let frac_trimmed = frac_full.trim_end_matches('0');
-    if neg {
-        Some(format!("-{whole}.{frac_trimmed}"))
-    } else {
-        Some(format!("{whole}.{frac_trimmed}"))
-    }
-}
+mod format_pax_mtime;
+mod whiteout_rel;
+use format_pax_mtime::format_pax_mtime;
+use whiteout_rel::whiteout_rel;
 
 fn collect_layer_xattrs(path: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
     let c = sys::cstr(path)?;
@@ -2436,21 +2400,6 @@ mod tests {
         t.join().unwrap();
         assert_eq!(sizes, vec![PACED_CHUNK, 1234]);
         assert_eq!(received, expected);
-    }
-
-    #[test]
-    fn pack_layer_helpers_format_pax_mtime_and_whiteouts() {
-        assert_eq!(whiteout_rel(b"gone"), b".wh.gone");
-        assert_eq!(whiteout_rel(b"etc/gone"), b"etc/.wh.gone");
-        assert_eq!(whiteout_rel(b"a/b/c"), b"a/b/.wh.c");
-
-        assert_eq!(format_pax_mtime(0, 0), None);
-        assert_eq!(format_pax_mtime(1_700_000_000, 0), None);
-        assert_eq!(format_pax_mtime(-5, 0), None);
-        assert_eq!(format_pax_mtime(0, 1), Some("0.000000001".to_owned()));
-        assert_eq!(format_pax_mtime(1_700_000_000, 123_456_000), Some("1700000000.123456".to_owned()));
-        assert_eq!(format_pax_mtime(-1, 750_000_000), Some("-0.25".to_owned()));
-        assert_eq!(format_pax_mtime(-2, 250_000_000), Some("-1.75".to_owned()));
     }
 
     #[test]

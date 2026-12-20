@@ -1,0 +1,2 @@
+    let mut starts: Vec<usize> = Vec::new();
+    let ghost mut kept: Seq<Seq<u8>> = Seq::empty();

@@ -1,0 +1,10 @@
+    while end > 0 && fraction[end - 1] == b'0'
+        invariant
+            end <= 9,
+            fraction@.len() == 9,
+            trim(fraction@) == trim(fraction@.subrange(0, end as int)),
+        decreases end,
+    {
+        proof {
+            assert(fraction@.subrange(0, end as int).drop_last() =~= fraction@.subrange(0, end - 1));
+        }

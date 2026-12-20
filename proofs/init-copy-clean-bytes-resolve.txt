@@ -1,0 +1,16 @@
+        // The name `path[start..index]` is resolved.
+        let ghost name = path@.subrange(start as int, index as int);
+        proof {
+            lemma_name_end(path@, start as int, index as int);
+            lemma_render_push(kept, name);
+            lemma_marks_push(kept, name);
+            if kept.len() > 0 {
+                lemma_render_push(kept.drop_last(), kept.last());
+                assert(kept.drop_last().push(kept.last()) =~= kept);
+                assert(kept.subrange(0, kept.len() - 1) =~= kept.drop_last());
+                assert forall|k: int| 0 <= k < kept.len() - 1 implies #[trigger] kept.drop_last().subrange(0, k) == kept.subrange(0, k) by {
+                    assert(kept.drop_last().subrange(0, k) =~= kept.subrange(0, k));
+                }
+            }
+            assert(kept.push(name).subrange(0, kept.len() as int) =~= kept);
+        }

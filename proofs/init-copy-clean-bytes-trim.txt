@@ -1,0 +1,7 @@
+    while end > 0 && path[end - 1] == b'/'
+        invariant
+            end <= path@.len(),
+            trimmed(path@, path@.len() as int) == trimmed(path@, end as int),
+            cleaned@ == render(resolved(path@)),
+        decreases end,
+    {

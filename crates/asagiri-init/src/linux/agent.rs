@@ -17,8 +17,10 @@ use super::roots::Roots;
 use super::{fsnotify, layers, meminfo_full, sys};
 
 mod clock_adjustment;
+mod containerd_api_requested;
 
 use clock_adjustment::{ClockAdjust, clock_adjustment};
+use containerd_api_requested::containerd_api_requested;
 
 /// Input held for a process that is not reading yet. The host sends at most
 /// `INPUT_WINDOW` bytes beyond what `InputConsumed` acknowledged, so a
@@ -96,13 +98,6 @@ pub fn serve(conn: File, paths: &Paths, node_daemon: Option<super::keeper::Daemo
     super::rmtree::stop_trash_reaper();
     super::layers::stop_measuring();
     served
-}
-
-/// Whether the host asked for containerd's API socket inside the VM
-/// (`asagiri.containerd_api=1` on the kernel command line). Off unless the
-/// host's containerd API setting is on: no socket is opened otherwise.
-fn containerd_api_requested(cmdline: &str) -> bool {
-    cmdline.split_ascii_whitespace().filter_map(|a| a.strip_prefix("asagiri.containerd_api=")).next_back() == Some("1")
 }
 
 fn serve_loop(mut conn: File, paths: &Paths, node_daemon: Option<super::keeper::DaemonExe>) -> io::Result<()> {
@@ -1646,16 +1641,6 @@ mod cleanup_tests {
         }
         drop(conn);
         assert_eq!(reader.join().unwrap(), ("stalled-exit".to_owned(), 7));
-    }
-
-    #[test]
-    fn containerd_api_socket_is_off_unless_the_host_asks_for_it() {
-        assert!(!super::containerd_api_requested(""), "an older host or the default: no socket");
-        assert!(!super::containerd_api_requested("console=hvc0 asagiri.swap=1024"));
-        assert!(!super::containerd_api_requested("asagiri.containerd_api=0"));
-        assert!(!super::containerd_api_requested("asagiri.containerd_api=yes"), "only 1 turns it on");
-        assert!(super::containerd_api_requested("console=hvc0 asagiri.containerd_api=1 quiet"));
-        assert!(!super::containerd_api_requested("asagiri.containerd_api=1 asagiri.containerd_api=0"), "the last word wins");
     }
 
     #[test]

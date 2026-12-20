@@ -10,8 +10,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+mod event_value;
 mod fallback_errno;
 
+use event_value::{EventError, event_value};
 use fallback_errno::fallback_errno;
 
 const WAIT: Duration = Duration::from_secs(3);
@@ -107,21 +109,14 @@ impl Group {
     }
 }
 
+/// The value of `key` in a `cgroup.events` text (proved:
+/// proofs/init-cgroup-kill-event-value.rs), every refusal `InvalidData`.
 fn event(text: &str, key: &str) -> io::Result<bool> {
-    let mut found = None;
-    for line in text.lines() {
-        let mut fields = line.split_whitespace();
-        if fields.next() != Some(key) { continue; }
-        let value = match fields.next() {
-            Some("0") => false,
-            Some("1") => true,
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid cgroup event")),
-        };
-        if found.replace(value).is_some() || fields.next().is_some() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "ambiguous cgroup event"));
-        }
-    }
-    found.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("missing cgroup event {key}")))
+    event_value(text.as_bytes(), key.as_bytes()).map_err(|error| match error {
+        EventError::Invalid => io::Error::new(io::ErrorKind::InvalidData, "invalid cgroup event"),
+        EventError::Ambiguous => io::Error::new(io::ErrorKind::InvalidData, "ambiguous cgroup event"),
+        EventError::Missing => io::Error::new(io::ErrorKind::InvalidData, format!("missing cgroup event {key}")),
+    })
 }
 
 fn before(deadline: Instant) -> io::Result<()> {

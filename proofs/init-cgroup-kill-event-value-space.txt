@@ -1,0 +1,11 @@
+            if width > 0 {
+                proof {
+                    assert(width == space_len(text@, at as int));
+                    lemma_skip_space(text@, line as int, at as int);
+                    if width >= 2 {
+                        assert(text@[at + 1] != b'\n');
+                    }
+                    if width == 3 {
+                        assert(text@[at + 2] != b'\n');
+                    }
+                }

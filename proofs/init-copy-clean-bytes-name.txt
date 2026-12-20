@@ -1,0 +1,7 @@
+        while index < path.len() && path[index] != b'/'
+            invariant
+                0 <= start <= index <= path@.len(),
+                start < path@.len(),
+                forall|k: int| start <= k < index ==> #[trigger] path@[k] != b'/',
+            decreases path@.len() - index,
+        {

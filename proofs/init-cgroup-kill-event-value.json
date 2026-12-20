@@ -1,0 +1,99 @@
+{
+  "summary": "For every cgroup.events text and key, the event is read exactly as the lines (split at newlines) are decided in order: a line whose first word (words split at Unicode whitespace) is the key must have a second word 0 or 1 (otherwise invalid) and no third word nor an earlier line of the key (otherwise ambiguous), other lines are ignored, and the result is that line's value, or missing when no line has the key.",
+  "source": "crates/asagiri-init/src/linux/cgroup_kill/event_value.rs",
+  "signature": "pub(super) fn event_value(text: &[u8], key: &[u8]) -> Result<bool, EventError> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while line < text.len() {",
+      "file": "proofs/init-cgroup-kill-event-value-lines.txt"
+    },
+    {
+      "anchor": "        while end < text.len() && text[end] != b'\\n' {",
+      "file": "proofs/init-cgroup-kill-event-value-end.txt"
+    },
+    {
+      "anchor": "        while at < end {",
+      "file": "proofs/init-cgroup-kill-event-value-words.txt"
+    },
+    {
+      "anchor": "            if width > 0 {",
+      "file": "proofs/init-cgroup-kill-event-value-space.txt"
+    },
+    {
+      "anchor": "            } else {\n                if !in_word {",
+      "file": "proofs/init-cgroup-kill-event-value-word.txt"
+    },
+    {
+      "anchor": "        // The line is decided.",
+      "file": "proofs/init-cgroup-kill-event-value-decided.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "value-two-accepted",
+      "before": "(value != b'0' && value != b'1')",
+      "after": "(value != b'0' && value != b'1' && value != b'2')"
+    },
+    {
+      "name": "extra-word-accepted",
+      "before": "found.is_some() || words > 2",
+      "after": "found.is_some() || words > 3"
+    },
+    {
+      "name": "repeat-accepted",
+      "before": "found.is_some() || words > 2",
+      "after": "false || words > 2"
+    },
+    {
+      "name": "key-prefix-accepted",
+      "before": "keyed && first_len == key.len()",
+      "after": "keyed && first_len >= 1"
+    },
+    {
+      "name": "vertical-tab-in-word",
+      "before": "b'\\t' | 0x0b | 0x0c",
+      "after": "b'\\t' | 0x0c"
+    },
+    {
+      "name": "nbsp-in-word",
+      "before": "matches!(text[at + 1], 0x85 | 0xa0)",
+      "after": "matches!(text[at + 1], 0x85)"
+    },
+    {
+      "name": "long-value-accepted",
+      "before": "value_len != 1",
+      "after": "value_len < 1"
+    },
+    {
+      "name": "missing-is-false",
+      "before": "None => Err(EventError::Missing)",
+      "after": "None => Ok(false)"
+    },
+    {
+      "name": "zero-is-true",
+      "before": "found = Some(value == b'1');",
+      "after": "found = Some(value != b'2');"
+    },
+    {
+      "name": "ideographic-space-in-word",
+      "before": "byte == 0xe3",
+      "after": "byte == 0xe4"
+    },
+    {
+      "name": "valueless-key-line-ignored",
+      "before": "if words > 0 && keyed",
+      "after": "if words > 1 && keyed"
+    }
+  ],
+  "retired_tests": []
+}
