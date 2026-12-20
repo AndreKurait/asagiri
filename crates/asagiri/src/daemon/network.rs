@@ -1436,10 +1436,91 @@ fn collision_avoidance_enabled() -> bool {
 /// shares its routing table and interfaces with Asagiri.
 #[cfg(target_os = "linux")]
 fn host_networks() -> Vec<HostNet> {
-    let mut out = on_link_routes(&std::fs::read_to_string("/proc/net/route").unwrap_or_default());
-    out.extend(host_addrs());
+    let mut out = kernel_networks();
     out.extend(docker_saved());
     out
+}
+
+/// The kernel's part of [`host_networks`], its on-link routes and interface
+/// addresses, read again only once rtnetlink has said an IPv4 address or
+/// route changed since the last read ([`NetWatch`]). Without the watch
+/// (no netlink socket), every call reads them.
+#[cfg(target_os = "linux")]
+fn kernel_networks() -> Vec<HostNet> {
+    static LAST: std::sync::Mutex<Option<(NetWatch, Vec<HostNet>)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((watch, nets)) = last.as_ref()
+        && !watch.changed()
+    {
+        return nets.clone();
+    }
+    // Watching starts (or the queue was just drained) before the read, so a
+    // change made after it is waiting on the socket for the next call.
+    let watch = match last.take() {
+        Some((watch, _)) => Some(watch),
+        None => NetWatch::open(),
+    };
+    let nets = read_kernel_networks();
+    *last = watch.map(|w| (w, nets.clone()));
+    nets
+}
+
+#[cfg(target_os = "linux")]
+fn read_kernel_networks() -> Vec<HostNet> {
+    let mut out = on_link_routes(&std::fs::read_to_string("/proc/net/route").unwrap_or_default());
+    out.extend(host_addrs());
+    out
+}
+
+/// A netlink socket in rtnetlink's IPv4 address and route groups: the
+/// kernel queues a message on it for every change to either.
+#[cfg(target_os = "linux")]
+struct NetWatch(std::os::fd::OwnedFd);
+
+#[cfg(target_os = "linux")]
+impl NetWatch {
+    fn open() -> Option<NetWatch> {
+        use std::os::fd::FromRawFd;
+        // SAFETY: plain socket and bind calls; the fd is owned at once.
+        unsafe {
+            let fd = libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_ROUTE);
+            if fd < 0 {
+                return None;
+            }
+            let fd = std::os::fd::OwnedFd::from_raw_fd(fd);
+            let mut sa: libc::sockaddr_nl = std::mem::zeroed();
+            sa.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+            sa.nl_groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV4_ROUTE) as u32;
+            let len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+            if libc::bind(std::os::fd::AsRawFd::as_raw_fd(&fd), (&raw const sa).cast(), len) != 0 {
+                return None;
+            }
+            Some(NetWatch(fd))
+        }
+    }
+
+    /// Whether anything was queued since the last call, emptying the queue.
+    /// An overflowed queue (ENOBUFS) or any other error counts as a change.
+    fn changed(&self) -> bool {
+        let mut buf = [0u8; 8192];
+        let mut changed = false;
+        loop {
+            // SAFETY: a receive into a local buffer of its own length.
+            let n = unsafe { libc::recv(std::os::fd::AsRawFd::as_raw_fd(&self.0), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+            if n > 0 {
+                changed = true;
+                continue;
+            }
+            if n == 0 {
+                return true;
+            }
+            match std::io::Error::last_os_error().raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::EAGAIN) => return changed,
+                _ => return true,
+            }
+        }
+    }
 }
 
 /// The bridges Docker Engine on this host will bring back when it starts
@@ -1629,6 +1710,25 @@ fn on_link_routes(text: &str) -> Vec<HostNet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kernel's networks are read again only after a change was queued
+    /// on the watch, and once the queue is read, not again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_queued_change_reads_the_networks_again() {
+        let (watched, kernel) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let watch = NetWatch(watched.into());
+        assert!(!watch.changed(), "nothing queued");
+        kernel.send(b"route").unwrap();
+        kernel.send(b"address").unwrap();
+        assert!(watch.changed(), "a queued message is a change");
+        assert!(!watch.changed(), "the queue was emptied");
+        // The real watch opens without privileges, and the cached answer is
+        // the one a fresh read gives.
+        assert!(NetWatch::open().is_some());
+        assert_eq!(kernel_networks(), read_kernel_networks());
+        assert_eq!(kernel_networks(), read_kernel_networks());
+    }
 
     #[test]
     fn only_on_link_routes_reserve_subnets() {
