@@ -10,11 +10,11 @@ pub(super) fn forbidden_header_bytes(name: &[u8]) -> bool {
         if byte == b'\r' || byte == b'\n' {
             return true;
         }
-        if matches!(byte, b'A'..=b'Z') {
-            low.push(byte + 32);
-        } else {
-            low.push(byte);
-        }
+        let lowered = match byte {
+            b'A'..=b'Z' => byte + 32,
+            _ => byte,
+        };
+        low.push(lowered);
         index += 1;
     }
     matches!(

@@ -9,11 +9,13 @@
   ],
   "mutants": [
     {"name": "cr-allowed", "before": "byte == b'\\r' || byte == b'\\n'", "after": "byte == b'\\n'"},
-    {"name": "case-sensitive", "before": "low.push(byte + 32);", "after": "low.push(byte);"},
+    {"name": "case-sensitive", "before": "b'A'..=b'Z' => byte + 32,", "after": "b'A'..=b'Z' => byte,"},
     {"name": "lowercase-off-by-one", "before": "b'A'..=b'Z'", "after": "b'A'..=b'Y'"},
     {"name": "te-dropped", "before": "            | [b't', b'e']\n", "after": ""},
     {"name": "proxy-without-dash", "before": "        && low[5] == b'-')", "after": "        && true)"},
-    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"}
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-trailers-plural", "before": "| [b't', b'r', b'a', b'i', b'l', b'e', b'r']", "after": "| [b't', b'r', b'a', b'i', b'l', b'e', b'r', b's']"},
+    {"name": "review-line-break-allowed", "before": "            return true;", "after": "            return false;"}
   ],
   "retired_tests": []
 }
