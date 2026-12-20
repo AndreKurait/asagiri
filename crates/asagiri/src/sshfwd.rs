@@ -35,9 +35,13 @@ use std::sync::Arc;
 use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 
+mod frame_len;
 mod request_kind;
 mod rsa_hash;
 
+use frame_len::frame_len;
+#[cfg(test)]
+use frame_len::MAX_MESSAGE;
 use request_kind::{Kind, request_kind};
 #[cfg(test)]
 use request_kind::{REQUEST_IDENTITIES, SIGN_REQUEST};
@@ -49,9 +53,6 @@ use rsa_hash::{RSA_SHA2_256, RSA_SHA2_512};
 const FAILURE: u8 = 5;
 const IDENTITIES_ANSWER: u8 = 12;
 const SIGN_RESPONSE: u8 = 14;
-/// A request larger than this is not an agent request (OpenSSH's own
-/// agent takes at most 256 KiB).
-const MAX_MESSAGE: usize = 256 << 10;
 
 /// A private key the agent signs with.
 pub enum Key {
@@ -313,7 +314,8 @@ fn converse(keys: &[Key], mut c: UnixStream) -> io::Result<()> {
 }
 
 /// One agent message, whole: None when the stream ends before one starts;
-/// an error for one that is empty, over [`MAX_MESSAGE`] or cut short.
+/// an error for one that is empty, over [`frame_len::MAX_MESSAGE`] or cut
+/// short.
 fn read_frame(c: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
     let mut len = [0; 4];
     let mut got = 0;
@@ -326,10 +328,9 @@ fn read_frame(c: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
             Err(e) => return Err(e),
         }
     }
-    let len = u32::from_be_bytes(len) as usize;
-    if len == 0 || len > MAX_MESSAGE {
+    let Some(len) = frame_len(len) else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not an agent message"));
-    }
+    };
     let mut m = vec![0; len];
     c.read_exact(&mut m)?;
     Ok(Some(m))
