@@ -1,0 +1,53 @@
+{
+  "summary": "A port-forward error stream may wait exactly when its request id is at most 64 bytes and the id is already waiting or fewer than 256 are, for every length, flag and count.",
+  "source": "crates/asagiri/src/daemon/cri/stream/pending_error_fits.rs",
+  "signature": "pub(super) fn pending_error_fits(rid_len: usize, known: bool, pending: usize) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "id-limit-off-by-one",
+      "before": "rid_len <= MAX_REQUEST_ID",
+      "after": "rid_len < MAX_REQUEST_ID"
+    },
+    {
+      "name": "id-limit-raised",
+      "before": "MAX_REQUEST_ID: usize = 64",
+      "after": "MAX_REQUEST_ID: usize = 65"
+    },
+    {
+      "name": "capacity-off-by-one",
+      "before": "pending < MAX_PENDING_ERRORS",
+      "after": "pending <= MAX_PENDING_ERRORS"
+    },
+    {
+      "name": "capacity-raised",
+      "before": "MAX_PENDING_ERRORS: usize = 256",
+      "after": "MAX_PENDING_ERRORS: usize = 257"
+    },
+    {
+      "name": "known-id-refused-at-capacity",
+      "before": "(known || pending < MAX_PENDING_ERRORS)",
+      "after": "(pending < MAX_PENDING_ERRORS)"
+    },
+    {
+      "name": "long-known-id-kept",
+      "before": "rid_len <= MAX_REQUEST_ID && (known || pending < MAX_PENDING_ERRORS)",
+      "after": "known || (rid_len <= MAX_REQUEST_ID && pending < MAX_PENDING_ERRORS)"
+    },
+    {
+      "name": "known-inverted",
+      "before": "(known || pending < MAX_PENDING_ERRORS)",
+      "after": "(!known || pending < MAX_PENDING_ERRORS)"
+    },
+    {
+      "name": "id-limit-uses-capacity",
+      "before": "rid_len <= MAX_REQUEST_ID",
+      "after": "rid_len <= MAX_PENDING_ERRORS"
+    }
+  ],
+  "retired_tests": []
+}

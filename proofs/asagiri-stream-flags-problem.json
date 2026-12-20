@@ -1,0 +1,48 @@
+{
+  "summary": "Exec and attach stream flags are refused as having no stream exactly when stdin, stdout and stderr are all false, otherwise as tty with stderr exactly when both are set, and accepted in every other case of the sixteen.",
+  "source": "crates/asagiri/src/daemon/cri/stream/flags_problem.rs",
+  "signature": "pub(super) fn flags_problem(stdin: bool, stdout: bool, stderr: bool, tty: bool) -> Option<FlagProblem> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "stdin-not-counted",
+      "before": "if !(stdin || stdout || stderr) {",
+      "after": "if !(stdout || stderr) {"
+    },
+    {
+      "name": "stderr-not-counted",
+      "before": "if !(stdin || stdout || stderr) {",
+      "after": "if !(stdin || stdout) {"
+    },
+    {
+      "name": "tty-check-dropped",
+      "before": "if tty && stderr {",
+      "after": "if false {"
+    },
+    {
+      "name": "tty-alone-refused",
+      "before": "if tty && stderr {",
+      "after": "if tty {"
+    },
+    {
+      "name": "checks-swapped-precedence",
+      "before": "        return Some(FlagProblem::NoStream);\n    }\n    if tty && stderr {\n        return Some(FlagProblem::TtyAndStderr);",
+      "after": "        return Some(FlagProblem::TtyAndStderr);\n    }\n    if tty && stderr {\n        return Some(FlagProblem::NoStream);"
+    },
+    {
+      "name": "tty-counted-as-stream",
+      "before": "if !(stdin || stdout || stderr) {",
+      "after": "if !(stdin || stdout || stderr || tty) {"
+    },
+    {
+      "name": "valid-flags-refused",
+      "before": "    None\n}",
+      "after": "    Some(FlagProblem::NoStream)\n}"
+    }
+  ],
+  "retired_tests": []
+}
