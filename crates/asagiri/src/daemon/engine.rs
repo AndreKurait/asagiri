@@ -21,11 +21,13 @@ use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
+mod port_forward_target_for;
 mod stop_wait_secs;
 mod unpack_matches;
 mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
+use port_forward_target_for::port_forward_target_for;
 use stop_wait_secs::stop_wait_secs;
 use unpack_matches::unpack_matches;
 use vm_end::{VmEnd, vm_end};
@@ -1575,33 +1577,6 @@ fn bridge_host_binding(net: Option<&super::network::Network>, ports: &[super::po
     match net {
         Some(n) if n.driver == "bridge" => n.host_binding_ip(),
         _ => Ok(None),
-    }
-}
-
-/// The guest IPv4 address that host-side port forwards for a running container
-/// target, or `None` when the container's network mode publishes no host forwards.
-///
-/// On macOS (`!host_shares_netns`), a `--network host` container runs inside the
-/// Linux VM's network namespace rather than macOS's own kernel, so Mac-side `-p`
-/// listeners still bind on the Mac and forward to `127.0.0.1` in the guest (#732).
-/// On Linux (`host_shares_netns`), `--network host` is the daemon's own network
-/// namespace, so published `PortBindings` are discarded at runtime as Docker does
-/// and the container binds its ports directly without `EADDRINUSE` (#764).
-/// Endpoints on `--internal` networks (`internal == true`) never publish host ports.
-#[cfg(test)]
-fn port_forward_target(network_mode: &str, ip: Option<[u8; 4]>, host_shares_netns: bool) -> Option<[u8; 4]> {
-    port_forward_target_for(network_mode, ip, false, host_shares_netns)
-}
-
-fn port_forward_target_for(network_mode: &str, ip: Option<[u8; 4]>, internal: bool, host_shares_netns: bool) -> Option<[u8; 4]> {
-    if network_mode == "none" || network_mode.starts_with("container:") {
-        None
-    } else if network_mode == "host" {
-        (!host_shares_netns).then_some([127, 0, 0, 1])
-    } else if internal {
-        None
-    } else {
-        ip.filter(|&a| a != [0; 4])
     }
 }
 
@@ -15310,27 +15285,9 @@ mod leave_first_network_tests {
         assert_eq!(super::bridge_host_binding(Some(&net), &[b("")]), Ok(None));
     }
 
-    #[test]
-    fn port_forward_target_skips_host_network_only_on_linux() {
-        // On Linux (host_shares_netns = true), --network host shares the daemon's
-        // own network namespace, so published PortBindings are not bound by the
-        // host relay (#764); on macOS (host_shares_netns = false), --network host
-        // runs inside the Linux VM's netns so the Mac relay forwards to 127.0.0.1 (#732).
-        assert_eq!(super::port_forward_target("host", None, true), None);
-        assert_eq!(super::port_forward_target("host", Some([0; 4]), true), None);
-        assert_eq!(super::port_forward_target("host", None, false), Some([127, 0, 0, 1]));
-        assert_eq!(super::port_forward_target("host", Some([0; 4]), false), Some([127, 0, 0, 1]));
-
-        // Bridge and user networks forward to their assigned IPv4 on both platforms.
-        for linux in [false, true] {
-            assert_eq!(super::port_forward_target("bridge", Some([172, 17, 0, 2]), linux), Some([172, 17, 0, 2]));
-            assert_eq!(super::port_forward_target("app-net", Some([10, 88, 0, 3]), linux), Some([10, 88, 0, 3]));
-            assert_eq!(super::port_forward_target("bridge", None, linux), None);
-            assert_eq!(super::port_forward_target("bridge", Some([0; 4]), linux), None);
-            assert_eq!(super::port_forward_target("none", Some([172, 17, 0, 2]), linux), None);
-            assert_eq!(super::port_forward_target("container:abc", Some([172, 17, 0, 2]), linux), None);
-        }
-    }
+    // Which address host port forwards target, by network mode, platform,
+    // internal network and address: proved for every input by
+    // proofs/asagiri-engine-port-forward-target-for.rs.
 
     /// Records saved before a container could leave all its networks load,
     /// as on a network.
@@ -15464,7 +15421,7 @@ mod internal_port_isolation_tests {
                 assert_eq!(ft.ip, [10, 97, 0, 2]);
                 assert_eq!(ft.net.as_ref().map(|n| n.name.as_str()), Some("open-only"));
             }
-            // host mode behaves identically to port_forward_target.
+            // host mode behaves identically to port_forward_target_for.
             c.spec.network_mode = "host".into();
             assert_eq!(resolve_forwarding_target(c, &nets, false).map(|t| t.ip), Some([127, 0, 0, 1]));
             assert!(resolve_forwarding_target(c, &nets, true).is_none());
