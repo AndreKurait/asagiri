@@ -380,16 +380,13 @@ impl core::fmt::Display for ProtocolMismatch {
 
 mod layer_unpack_cap;
 pub use layer_unpack_cap::{LAYER_UNPACK_MAX, LayerFormat, layer_unpack_cap};
+mod layer_format_sniff;
+use layer_format_sniff::sniff_layer_format;
 
 impl LayerFormat {
     /// Sniffs the format from `head` (the blob's first 4 bytes, or fewer if shorter).
     pub fn sniff(head: &[u8]) -> LayerFormat {
-        match head {
-            [0x1f, 0x8b, ..] => LayerFormat::Gzip,
-            // Standard zstd data frame or skippable frame (`0x184D2A50..=0x184D2A5F`).
-            [0x28, 0xb5, 0x2f, 0xfd, ..] | [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..] => LayerFormat::Zstd,
-            _ => LayerFormat::Tar,
-        }
+        sniff_layer_format(head)
     }
 
     pub fn name(self) -> &'static str {
@@ -3144,14 +3141,9 @@ mod tests {
 
     #[test]
     fn layer_format_and_unpack_caps() {
-        use LayerFormat::{Gzip, Tar, Zstd};
         const { assert!(PROTOCOL >= 19) };
-        assert_eq!(LayerFormat::sniff(&[0x1f, 0x8b, 8, 0]), Gzip);
-        assert_eq!(LayerFormat::sniff(&[0x28, 0xb5, 0x2f, 0xfd]), Zstd);
-        assert_eq!(LayerFormat::sniff(&[0x50, 0x2a, 0x4d, 0x18]), Zstd);
-        assert_eq!(LayerFormat::sniff(&[0x5f, 0x2a, 0x4d, 0x18]), Zstd);
-        assert_eq!(LayerFormat::sniff(&[0x60, 0x2a, 0x4d, 0x18]), Tar);
-        assert_eq!(LayerFormat::sniff(b"etc/"), Tar);
+        // The magic-byte decision itself is proved (proto-lib-layer-format-sniff).
+        assert_eq!(LayerFormat::sniff(&[0x1f, 0x8b, 8, 0]), LayerFormat::Gzip);
 
         fn double(read: u64) -> u64 {
             read * 2
