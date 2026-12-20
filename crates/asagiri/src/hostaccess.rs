@@ -22,6 +22,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+// Which AppImage engine binaries the installer may copy (proved for every input).
+mod trusted_engine_input;
+
+use trusted_engine_input::trusted_engine_input;
+
 const GROUP: &str = "asagiri";
 const SOCKET: &str = crate::client::SERVICE_SOCKET;
 /// The exit status that says: done, but sign in again before it applies.
@@ -212,9 +217,8 @@ fn install_appimage_files(appdir: &Path, bin: &Path, unit: &Path) -> io::Result<
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(appdir.join("usr/bin").join(name))?;
         let metadata = source.metadata()?;
         // SAFETY: geteuid has no preconditions.
-        if !metadata.is_file() || metadata.mode() & 0o022 != 0
-            || metadata.mode() & 0o100 == 0
-            || (!readonly_fuse && metadata.uid() != unsafe { libc::geteuid() }) {
+        let euid = unsafe { libc::geteuid() };
+        if !trusted_engine_input(metadata.is_file(), metadata.mode(), metadata.uid(), euid, readonly_fuse) {
             return Err(io::Error::other("AppImage engine input is not an owned, regular executable"));
         }
         let mut bytes = Vec::new();
