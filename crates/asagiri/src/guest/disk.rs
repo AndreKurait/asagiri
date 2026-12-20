@@ -7,9 +7,11 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod effective_size_gb;
 mod gib_bytes;
 mod parse_u64;
 
+use effective_size_gb::effective_size_gb;
 use gib_bytes::{GIB, gib_bytes};
 use parse_u64::parse_u64;
 
@@ -69,12 +71,8 @@ pub fn requested_size(configured_gb: Option<u64>) -> io::Result<Option<u64>> {
 /// `ASAGIRI_DISK_GB` (if valid), else `vm.json`'s `disk_gb` (if valid), else
 /// `DEFAULT_GB`, and never smaller than the existing `data.img` (`current_gb`).
 pub fn effective_gb(env_val: Option<&str>, configured_gb: Option<u64>, current_gb: u64) -> u64 {
-    let min_gb = current_gb.max(DEFAULT_GB);
-    let wanted = env_val
-        .and_then(|v| parse_size_gb(v).ok())
-        .or_else(|| configured_gb.filter(|&gb| size_bytes(gb).is_ok()))
-        .unwrap_or(DEFAULT_GB);
-    wanted.max(min_gb)
+    let env_gb = env_val.and_then(|v| parse_u64(v.as_bytes()));
+    effective_size_gb(env_gb, configured_gb, current_gb, DEFAULT_GB)
 }
 
 /// The path to the VM's data disk backing file (`<data_dir>/vm/data.img`).
