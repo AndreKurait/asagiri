@@ -1490,15 +1490,9 @@ fn stop_others() {
     }
 }
 
-fn regex_escape(s: &str) -> String {
-    s.chars().fold(String::new(), |mut out, c| {
-        if "\\.^$|?*+()[]{}".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-        out
-    })
-}
+// The pgrep pattern's literal text.
+mod regex_escape;
+use regex_escape::regex_escape;
 
 /// The marked lines Asagiri adds to shell profiles, and removes on uninstall.
 const PROFILE_MARK: &str = "# Added by Asagiri: its docker and asagiri commands (asagiri setup --uninstall removes this)";

@@ -1,0 +1,19 @@
+    proof {
+        assert(s@.subrange(0, s@.len() as int) =~= s@);
+        lemma_literal(s@);
+        lemma_esc_len(s@);
+    }
+    for c in walk: s.chars()
+        invariant
+            walk.iter.obeys_prophetic_iter_laws(),
+            walk.seq() == s@,
+            s@.subrange(0, s@.len() as int) == s@,
+            literal(esc(s@)) == Some(s@),
+            esc(s@).len() >= s@.len(),
+            out@ == esc(walk.seq().subrange(0, walk.index() as int)),
+    {
+        proof {
+            let i = walk.index() as int;
+            assert(walk.seq().subrange(0, i + 1).drop_last() =~= walk.seq().subrange(0, i));
+            assert(walk.seq().subrange(0, i + 1).last() == c);
+        }

@@ -1,0 +1,24 @@
+{
+  "summary": "regex_escape returns, for every string, the input with a backslash before each of \\ . ^ $ | ? * + ( ) [ ] { } and every other character kept, so the result is a POSIX extended regular expression made only of literal atoms that reads back as exactly the input.",
+  "source": "crates/asagiri/src/setup/regex_escape.rs",
+  "signature": "pub(super) fn regex_escape(s: &str) -> String {",
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {"anchor": "    for c in s.chars() {", "file": "proofs/asagiri-setup-regex-escape-loop.txt"},
+    {"anchor": "    }\n    out", "file": "proofs/asagiri-setup-regex-escape-end.txt"}
+  ],
+  "mutants": [
+    {"name": "backslash-not-escaped", "before": "matches!(c, '\\\\' | '.'", "after": "matches!(c, '.'"},
+    {"name": "dot-not-escaped", "before": "'\\\\' | '.' | '^'", "after": "'\\\\' | '^'"},
+    {"name": "brace-not-escaped", "before": "| '{' | '}')", "after": "| '{')"},
+    {"name": "wrong-escape-character", "before": "out.push('\\\\');", "after": "out.push('/');"},
+    {"name": "character-dropped-after-escape", "before": "        }\n        out.push(c);", "after": "        } else {\n        out.push(c);\n        }"}
+  ],
+  "retired_tests": []
+}
