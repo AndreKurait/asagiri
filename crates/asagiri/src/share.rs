@@ -1310,6 +1310,16 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(ct_diff(a, b)) == 0
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/base64_value.rs"]
+mod base64_value;
+use base64_value::base64_value;
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/decode_base64_strict.rs"]
+mod decode_base64_strict;
+use decode_base64_strict::decode_base64_strict;
+
 fn decode_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     let trimmed = header_val.trim_matches(|c: char| c == ' ' || c == '\t');
     let split = trimmed.find([' ', '\t'])?;
@@ -1318,56 +1328,9 @@ fn decode_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {
         return None;
     }
     let b64 = rest.trim_matches(|c: char| c == ' ' || c == '\t');
-    let decoded = decode_base64_strict(b64)?;
+    let decoded = decode_base64_strict(b64.as_bytes(), base64_value)?;
     let colon = decoded.iter().position(|&b| b == b':')?;
     Some((decoded[..colon].to_vec(), decoded[colon + 1..].to_vec()))
-}
-
-fn decode_base64_strict(s: &str) -> Option<Vec<u8>> {
-    let bytes = s.as_bytes();
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let val = |b: u8| -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    let chunks = bytes.len() / 4;
-    for (ci, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-        let last = ci + 1 == chunks;
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        if chunk[2] == b'=' {
-            if !last || chunk[3] != b'=' || (b & 0x0f) != 0 {
-                return None;
-            }
-            out.push((a << 2) | (b >> 4));
-        } else if chunk[3] == b'=' {
-            if !last {
-                return None;
-            }
-            let c = val(chunk[2])?;
-            if (c & 0x03) != 0 {
-                return None;
-            }
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-        } else {
-            let c = val(chunk[2])?;
-            let d = val(chunk[3])?;
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-            out.push((c << 6) | d);
-        }
-    }
-    Some(out)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -4383,9 +4346,9 @@ mod tests {
         assert!(!auth.matches_header("Basic cGFzcw")); // unpadded "pass"
         assert!(!auth.matches_header("Basic c==c"));
         assert!(!auth.matches_header("Basic cGFz!"));
-        assert!(decode_base64_strict("YWI=").is_some());
+        assert!(decode_base64_strict(b"YWI=", base64_value).is_some());
         // Non-canonical trailing bits in 2-byte padded group: 'a','b' with bottom 2 bits non-zero
-        assert!(decode_base64_strict("YWL=").is_none());
+        assert!(decode_base64_strict(b"YWL=", base64_value).is_none());
     }
 
     #[test]

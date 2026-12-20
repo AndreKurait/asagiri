@@ -1,0 +1,37 @@
+{
+  "summary": "decode_base64_strict, with base64_value as its digit table, returns a byte string exactly when the input is the canonical padded standard base64 encoding of a nonempty string, and then that string, for every input: unpadded, overlong, mid-string '=', a symbol outside the alphabet or nonzero unused bits before the padding are refused.",
+  "sources": [
+    {"source": "crates/asagiri/src/share/base64_value.rs", "signature": "pub(super) fn base64_value(b: u8) -> Option<u8> {", "marker": "value"},
+    {"source": "crates/asagiri/src/share/decode_base64_strict.rs", "signature": "pub(super) fn decode_base64_strict(bytes: &[u8], value: impl Fn(u8) -> Option<u8>) -> Option<Vec<u8>> {", "marker": "decode"}
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    if bytes.is_empty() ||", "file": "proofs/asagiri-share-decode-base64-strict-start.txt", "source": "crates/asagiri/src/share/decode_base64_strict.rs"},
+    {"anchor": "    while i < bytes.len() {", "file": "proofs/asagiri-share-decode-base64-strict-loop.txt", "source": "crates/asagiri/src/share/decode_base64_strict.rs"},
+    {"anchor": "        if bytes[i + 2] == b'=' {", "file": "proofs/asagiri-share-decode-base64-strict-ab.txt", "source": "crates/asagiri/src/share/decode_base64_strict.rs"},
+    {"anchor": "            let c = value(bytes[i + 2])?;\n            if (c", "file": "proofs/asagiri-share-decode-base64-strict-two.txt", "source": "crates/asagiri/src/share/decode_base64_strict.rs"},
+    {"anchor": "            let d = value(bytes[i + 3])?;", "file": "proofs/asagiri-share-decode-base64-strict-three.txt", "source": "crates/asagiri/src/share/decode_base64_strict.rs"},
+    {"anchor": "        i += 4;", "file": "proofs/asagiri-share-decode-base64-strict-step.txt", "source": "crates/asagiri/src/share/decode_base64_strict.rs"},
+    {"anchor": "    Some(out)", "file": "proofs/asagiri-share-decode-base64-strict-end.txt", "source": "crates/asagiri/src/share/decode_base64_strict.rs"}
+  ],
+  "mutants": [
+    {"name": "unpadded-length-accepted", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "|| !bytes.len().is_multiple_of(4)", "after": "|| bytes.len() < 4"},
+    {"name": "padding-mid-string", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "if !last || bytes[i + 3] != b'=' ||", "after": "if bytes[i + 3] != b'=' ||"},
+    {"name": "noncanonical-one-byte", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "(b & 0x0f) != 0", "after": "(b & 0x07) != 0"},
+    {"name": "noncanonical-two-bytes", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "(c & 0x03) != 0", "after": "(c & 0x01) != 0"},
+    {"name": "third-byte-high-bits", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "out.push((c << 6) | d);", "after": "out.push((c << 5) | d);"},
+    {"name": "slash-is-plus", "source": "crates/asagiri/src/share/base64_value.rs", "before": "b'/' => Some(63),", "after": "b'/' => Some(62),"},
+    {"name": "digits-shifted", "source": "crates/asagiri/src/share/base64_value.rs", "before": "Some(b - b'0' + 52)", "after": "Some(b - b'0' + 51)"},
+    {"name": "padding-any-third", "source": "crates/asagiri/src/share/decode_base64_strict.rs", "before": "|| bytes[i + 3] != b'=' ||", "after": "|| bytes[i + 3] == 0 ||"}
+  ],
+  "retired_tests": []
+}

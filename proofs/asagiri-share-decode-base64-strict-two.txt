@@ -1,0 +1,5 @@
+            let c = value(bytes[i + 2])?;
+            proof {
+                lemma_bits(a, b, c, 0);
+            }
+            if (c
