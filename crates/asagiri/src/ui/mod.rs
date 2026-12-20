@@ -85,6 +85,14 @@ use link_number::link_number;
 // every queue by proofs/asagiri-ui-queue-or-pass.rs.
 mod queue_or_pass;
 use queue_or_pass::queue_or_pass;
+// A name escaped for the engine's API paths (path_escape), proved for every
+// input by proofs/asagiri-ui-path-escape.rs.
+mod path_escape_bytes;
+use path_escape_bytes::path_escape_bytes;
+// Whether the WebView may reload once more (ReloadGuard), proved for every
+// record by proofs/asagiri-ui-allow-reload.rs.
+mod allow_reload;
+use allow_reload::allow_reload;
 
 use crate::client;
 use crate::diag;
@@ -847,8 +855,9 @@ fn act(what: &str, result: io::Result<()>) {
     }
 }
 
+/// Every byte of the result is ASCII (proved), so each one is its own char.
 fn path_escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~:/@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    path_escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// Opens a URL, file or folder the way the system would on a double-click.
@@ -1317,7 +1326,19 @@ fn page_gone() {
 pub(super) struct ReloadGuard {
     max_reloads: usize,
     window: Duration,
-    recent: std::collections::VecDeque<std::time::SystemTime>,
+    /// The reloads allowed before, in nanoseconds from the Unix epoch
+    /// ([`epoch_nanos`]), oldest first.
+    recent: Vec<i128>,
+}
+
+/// Nanoseconds from the Unix epoch, negative before it. Exact for every
+/// `SystemTime`: a `Duration` holds below 2^94 nanoseconds, far inside i128,
+/// so the saturation never happens.
+fn epoch_nanos(at: std::time::SystemTime) -> i128 {
+    match at.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i128::try_from(after.as_nanos()).unwrap_or(i128::MAX),
+        Err(before) => i128::try_from(before.duration().as_nanos()).map_or(i128::MIN, |nanos| -nanos),
+    }
 }
 
 impl ReloadGuard {
@@ -1329,7 +1350,7 @@ impl ReloadGuard {
     }
 
     pub(super) const fn with_limits(max_reloads: usize, window: Duration) -> Self {
-        Self { max_reloads, window, recent: std::collections::VecDeque::new() }
+        Self { max_reloads, window, recent: Vec::new() }
     }
 
     pub(super) fn allow(&mut self) -> bool {
@@ -1337,14 +1358,11 @@ impl ReloadGuard {
     }
 
     pub(super) fn allow_at(&mut self, now: std::time::SystemTime) -> bool {
-        // Drop timestamps outside the sliding window, or ahead of `now` if
-        // the system clock moved backwards so reloads cannot wedge.
-        self.recent.retain(|&at| now.duration_since(at).is_ok_and(|elapsed| elapsed < self.window));
-        if self.recent.len() >= self.max_reloads {
-            return false;
-        }
-        self.recent.push_back(now);
-        true
+        // Drops the times outside the sliding window, or ahead of `now` if
+        // the system clock moved backwards so reloads cannot wedge
+        // (allow_reload, proved by proofs/asagiri-ui-allow-reload.rs).
+        let window = i128::try_from(self.window.as_nanos()).unwrap_or(i128::MAX);
+        allow_reload(&mut self.recent, epoch_nanos(now), window, self.max_reloads)
     }
 
     pub(super) fn reset(&mut self) {

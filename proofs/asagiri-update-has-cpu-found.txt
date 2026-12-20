@@ -1,0 +1,5 @@
+            proof {
+                assert(slice_is(head@, want, step as int, index as int));
+                lemma_some_slice_grows(head@, want, step as int, index as int + 1, count as int);
+            }
+            return true;

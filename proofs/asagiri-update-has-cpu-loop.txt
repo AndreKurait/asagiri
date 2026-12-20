@@ -1,0 +1,15 @@
+    while index < count
+        invariant
+            len == head@.len(),
+            len >= 4,
+            step == 20 || step == 32,
+            be32(head@, 0) == 0xcafe_babeu32 ==> step == 20,
+            be32(head@, 0) == 0xcafe_babfu32 ==> step == 32,
+            be32(head@, 0) == 0xcafe_babeu32 || be32(head@, 0) == 0xcafe_babfu32,
+            count as int == slice_count(head@),
+            count <= 64,
+            index <= count,
+            at as int == 8 + index as int * step as int,
+            !some_slice(head@, want, step as int, index as int),
+        decreases count - index,
+    {

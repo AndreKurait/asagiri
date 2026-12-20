@@ -1,0 +1,5 @@
+        index += 1;
+        proof {
+            assert(recent@.subrange(0, index as int).drop_last() =~= recent@.subrange(0, index - 1));
+            assert(recent@.subrange(0, index as int).last() == at);
+        }
