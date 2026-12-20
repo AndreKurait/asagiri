@@ -1,0 +1,66 @@
+{
+  "summary": "A non-negative big-endian number is appended after what out held as an SSH mpint: the four-byte big-endian length, then its bytes without leading zeros and with one zero byte first exactly when the first kept byte has its high bit set, so zero is the empty string, the result never reads as negative and never has a redundant leading zero.",
+  "source": "crates/asagiri/src/sshfwd/put_mpint.rs",
+  "signature": "pub(super) fn put_mpint(out: &mut Vec<u8>, v: &[u8]) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut start = 0;",
+      "file": "proofs/asagiri-sshfwd-put-mpint-start.txt"
+    },
+    {
+      "anchor": "0 {\n        start += 1;",
+      "file": "proofs/asagiri-sshfwd-put-mpint-loop.txt"
+    },
+    {
+      "anchor": "    let v = &v[start..];",
+      "file": "proofs/asagiri-sshfwd-put-mpint-trimmed.txt"
+    },
+    {
+      "anchor": "    out.push((n >> 24) as u8);",
+      "file": "proofs/asagiri-sshfwd-put-mpint-be.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "pad-below-high-bit",
+      "before": "v[0] >= 0x80",
+      "after": "v[0] >= 0x40"
+    },
+    {
+      "name": "no-pad",
+      "before": "    if pad {\n        out.push(0);\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "length-without-pad",
+      "before": "if pad { v.len() + 1 } else { v.len() }",
+      "after": "if pad { v.len() } else { v.len() }"
+    },
+    {
+      "name": "low-bit-bytes-trimmed",
+      "before": "v[start] == 0",
+      "after": "v[start] & 0xfe == 0"
+    },
+    {
+      "name": "last-zero-kept",
+      "before": "start < v.len() &&",
+      "after": "start + 1 < v.len() &&"
+    },
+    {
+      "name": "zero-is-one-zero-byte",
+      "before": "let pad = !v.is_empty() && v[0] >= 0x80;",
+      "after": "let pad = v.is_empty() || v[0] >= 0x80;"
+    }
+  ],
+  "retired_tests": []
+}

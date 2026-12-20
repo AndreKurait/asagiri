@@ -1,0 +1,5 @@
+    proof {
+        assert(trimmed(v@.subrange(start as int, v@.len() as int)) == v@.subrange(start as int, v@.len() as int));
+        trimmed_shape(v@);
+    }
+    let v = &v[start..];

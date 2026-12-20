@@ -36,14 +36,19 @@ use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 
 mod frame_len;
+mod put_mpint;
+mod put_string;
 mod read_u32;
 mod request_kind;
 mod rsa_hash;
 mod split_string;
+mod trim_zeros;
 
 use frame_len::frame_len;
 #[cfg(test)]
 use frame_len::MAX_MESSAGE;
+use put_mpint::put_mpint;
+use put_string::put_string;
 use read_u32::read_u32;
 use request_kind::{Kind, request_kind};
 #[cfg(test)]
@@ -52,6 +57,7 @@ use rsa_hash::{RsaHash, rsa_hash};
 #[cfg(test)]
 use rsa_hash::{RSA_SHA2_256, RSA_SHA2_512};
 use split_string::split_string;
+use trim_zeros::trim_zeros;
 
 /// Requests and answers (draft-miller-ssh-agent).
 const FAILURE: u8 = 5;
@@ -573,11 +579,6 @@ fn fixed(v: &[u8], n: usize) -> Option<Vec<u8>> {
     })
 }
 
-fn trim_zeros(v: &[u8]) -> &[u8] {
-    let i = v.iter().position(|b| *b != 0).unwrap_or(v.len());
-    &v[i..]
-}
-
 /// `v - 1` for a big-endian `v > 0`.
 fn minus_one(v: &[u8]) -> Vec<u8> {
     let mut out = v.to_vec();
@@ -643,23 +644,6 @@ impl<'a> Reader<'a> {
         let (h, t) = split_string(n, self.0)?;
         self.0 = t;
         Some(h)
-    }
-}
-
-fn put_string(out: &mut Vec<u8>, s: &[u8]) {
-    out.extend_from_slice(&(s.len() as u32).to_be_bytes());
-    out.extend_from_slice(s);
-}
-
-/// A non-negative big-endian number as an SSH mpint.
-fn put_mpint(out: &mut Vec<u8>, v: &[u8]) {
-    let v = trim_zeros(v);
-    if v.first().is_some_and(|b| b & 0x80 != 0) {
-        let mut x = vec![0];
-        x.extend_from_slice(v);
-        put_string(out, &x);
-    } else {
-        put_string(out, v);
     }
 }
 

@@ -1,0 +1,17 @@
+{
+  "summary": "An SSH string is appended after what out held: the low 32 bits of its length as four big-endian bytes, then its bytes; for every slice up to u32::MAX bytes those four bytes read back as its exact length.",
+  "source": "crates/asagiri/src/sshfwd/put_string.rs",
+  "signature": "pub(super) fn put_string(out: &mut Vec<u8>, s: &[u8]) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "precondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "annotations": [
+    {"anchor": "    out.push((n >> 24) as u8);", "file": "proofs/asagiri-sshfwd-put-string-be.txt"}
+  ],
+  "mutants": [
+    {"name": "little-endian-pair", "before": "    out.push((n >> 8) as u8);\n    out.push(n as u8);", "after": "    out.push(n as u8);\n    out.push((n >> 8) as u8);"},
+    {"name": "wrong-shift", "before": "(n >> 16) as u8", "after": "(n >> 15) as u8"},
+    {"name": "body-dropped", "before": "    out.extend_from_slice(s);", "after": "    out.extend_from_slice(&s[..0]);"},
+    {"name": "length-off-by-one", "before": "let n = s.len() as u32;", "after": "let n = (s.len() as u32).wrapping_add(1);"}
+  ],
+  "retired_tests": []
+}

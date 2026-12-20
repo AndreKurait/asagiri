@@ -1,0 +1,48 @@
+{
+  "summary": "A big-endian number loses exactly its leading zero bytes: the result is the suffix of the input after the longest run of zero bytes at its start, empty when every byte is zero, so its first byte (if any) is nonzero and no input indexes out of bounds.",
+  "source": "crates/asagiri/src/sshfwd/trim_zeros.rs",
+  "signature": "pub(super) fn trim_zeros(v: &[u8]) -> &[u8] {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut i = 0;",
+      "file": "proofs/asagiri-sshfwd-trim-zeros-start.txt"
+    },
+    {
+      "anchor": "0 {\n        i += 1;",
+      "file": "proofs/asagiri-sshfwd-trim-zeros-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "drops-one-nonzero",
+      "before": "&v[i..]",
+      "after": "&v[if i < v.len() { i + 1 } else { i }..]"
+    },
+    {
+      "name": "keeps-the-zeros",
+      "before": "&v[i..]",
+      "after": "&v[0..]"
+    },
+    {
+      "name": "trims-low-bit-bytes",
+      "before": "v[i] == 0",
+      "after": "v[i] & 0xfe == 0"
+    },
+    {
+      "name": "keeps-the-last-zero",
+      "before": "i < v.len() &&",
+      "after": "i + 1 < v.len() &&"
+    }
+  ],
+  "retired_tests": []
+}
