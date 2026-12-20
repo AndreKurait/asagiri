@@ -1,8 +1,17 @@
 [alias]
 xtask = "run -q --package xtask --"
 
+# Linux musl builds pack their relative relocations (DT_RELR): an x86_64
+# static-pie otherwise carries 24 bytes of .rela.dyn per pointer, which its
+# own startup (musl's rcrt1, DT_RELR-aware since musl 1.2.4) reads in full at
+# every start, and which stays resident. Given as `-z` and its keyword, so
+# both a cc driver (build-linux.sh) and rust-lld pass it to the linker.
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+rustflags = ["-C", "link-arg=-z", "-C", "link-arg=pack-relative-relocs"]
+
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-C", "link-arg=-z", "-C", "link-arg=pack-relative-relocs"]
 
 # asagiri-win.exe (and xtask on Windows): link the CRT statically so there is no
 # VCRUNTIME140.dll dependency to plant, and resolve the remaining static DLL

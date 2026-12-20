@@ -134,6 +134,8 @@ struct Inner {
 pub struct Plugins {
     root: PathBuf,
     inner: Mutex<Inner>,
+    /// Started with the first plugin process ([`Plugins::reap_in_background`]).
+    reaper: std::sync::Once,
 }
 
 fn now_ms() -> u64 {
@@ -246,7 +248,7 @@ impl Plugins {
             );
         }
 
-        let arc = Arc::new(Self {
+        Arc::new(Self {
             root,
             inner: Mutex::new(Inner {
                 installed,
@@ -260,20 +262,27 @@ impl Plugins {
                 spawner: None,
                 bridge: None,
             }),
-        });
-        let weak = Arc::downgrade(&arc);
-        std::thread::spawn(move || {
-            while let Some(pl) = weak.upgrade() {
-                drop(pl);
-                std::thread::sleep(Duration::from_secs(30));
-                if let Some(pl) = weak.upgrade() {
-                    pl.reap_idle();
-                } else {
-                    break;
+            reaper: std::sync::Once::new(),
+        })
+    }
+
+    /// Stops idle plugin processes every 30 seconds, from the first one
+    /// started on: with none running there is nothing to reap, and no thread.
+    fn reap_in_background(self: &Arc<Self>) {
+        self.reaper.call_once(|| {
+            let weak = Arc::downgrade(self);
+            std::thread::spawn(move || {
+                while let Some(pl) = weak.upgrade() {
+                    drop(pl);
+                    std::thread::sleep(Duration::from_secs(30));
+                    if let Some(pl) = weak.upgrade() {
+                        pl.reap_idle();
+                    } else {
+                        break;
+                    }
                 }
-            }
+            });
         });
-        arc
     }
 
     pub fn set_bridge(&self, bridge: Arc<dyn EngineBridge>) {
@@ -1110,6 +1119,9 @@ impl Plugins {
                     inst.error.clear();
                     g.procs.insert(id.to_owned(), Arc::clone(&proc));
                     broadcast_plugins_locked(&mut g);
+                }
+                if still_on {
+                    self.reap_in_background();
                 }
                 if !still_on {
                     proc.stop();
@@ -1975,6 +1987,15 @@ mod tests {
         fn list_images(&self) -> Vec<Value> {
             vec![json!({"kind":"image","id":"sha256:123","ref":"nginx:alpine","size":1024})]
         }
+    }
+
+    /// No plugin process, no reaper thread: it starts with the first one.
+    #[test]
+    fn the_idle_reaper_waits_for_a_plugin_process() {
+        let plugins = Plugins::load(temp_dir("reaper").join("state"));
+        assert!(!plugins.reaper.is_completed(), "loading starts no reaper");
+        plugins.reap_in_background();
+        assert!(plugins.reaper.is_completed());
     }
 
     #[test]
