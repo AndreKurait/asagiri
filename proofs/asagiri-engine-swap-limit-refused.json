@@ -1,0 +1,15 @@
+{
+  "summary": "A swap limit is refused exactly when it is positive and either no memory limit is set or it is below the memory limit; 0 and every negative value (-1 is unlimited) are accepted, and a limit equal to the memory limit is accepted.",
+  "source": "crates/asagiri/src/daemon/engine/swap_limit_refused.rs",
+  "signature": "pub(super) fn swap_limit_refused(memory_max: u64, memory_swap: i64) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "equal-refused", "before": "(memory_swap as u64) < memory_max", "after": "(memory_swap as u64) <= memory_max"},
+    {"name": "zero-refused", "before": "memory_swap > 0", "after": "memory_swap >= 0"},
+    {"name": "no-memory-accepted", "before": "memory_max == 0 || ", "after": ""},
+    {"name": "unlimited-refused", "before": "memory_swap > 0", "after": "memory_swap != 0"},
+    {"name": "below-accepted", "before": "(memory_swap as u64) < memory_max", "after": "false"}
+  ],
+  "retired_tests": []
+}

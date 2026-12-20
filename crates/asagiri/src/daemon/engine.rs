@@ -35,6 +35,7 @@ mod pressure_is_shortage;
 mod restart_backoff_ms;
 mod restart_next_count;
 mod stop_wait_secs;
+mod swap_limit_refused;
 mod swap_mib_from;
 mod unpack_matches;
 mod valid_container_name;
@@ -55,6 +56,7 @@ use pressure_is_shortage::pressure_is_shortage;
 use restart_backoff_ms::restart_backoff_ms;
 use restart_next_count::restart_next_count;
 use stop_wait_secs::stop_wait_secs;
+use swap_limit_refused::swap_limit_refused;
 pub use swap_mib_from::MAX_SWAP_MIB;
 use swap_mib_from::swap_mib_from;
 use unpack_matches::unpack_matches;
@@ -793,7 +795,7 @@ impl Limits {
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        if self.memory_swap > 0 && (self.memory_max == 0 || (self.memory_swap as u64) < self.memory_max) {
+        if swap_limit_refused(self.memory_max, self.memory_swap) {
             return Err(Error::BadRequest("MemorySwap requires Memory and must be at least Memory".into()));
         }
         Ok(())
