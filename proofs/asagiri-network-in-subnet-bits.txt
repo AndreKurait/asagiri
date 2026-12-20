@@ -1,0 +1,9 @@
+    proof {
+        lemma_be(ip[0] as u32, ip[1] as u32, ip[2] as u32, ip[3] as u32, address);
+        lemma_be(subnet[0] as u32, subnet[1] as u32, subnet[2] as u32, subnet[3] as u32, network);
+        lemma_same(ip[0] as u32, ip[1] as u32, ip[2] as u32, ip[3] as u32,
+            subnet[0] as u32, subnet[1] as u32, subnet[2] as u32, subnet[3] as u32, address, network);
+        lemma_mask_range(address, network, mask, prefix);
+        lemma_sizes();
+    }
+    address & mask == network
