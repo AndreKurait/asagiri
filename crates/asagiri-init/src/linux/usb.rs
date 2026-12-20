@@ -103,8 +103,13 @@ fn attached(status: &str) -> Vec<(u32, String)> {
         .skip(1)
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            let (port, busid) = (f.get(1)?.parse().ok()?, *f.get(6)?);
-            (busid != "0-0" && busid.bytes().all(|c| c.is_ascii_digit() || c == b'-' || c == b'.')).then(|| (port, busid.to_owned()))
+            // Digits only: u32::parse alone would also take a sign (`+1`).
+            let port = f.get(1).filter(|p| p.bytes().all(|c| c.is_ascii_digit()))?.parse().ok()?;
+            let busid = *f.get(6)?;
+            // A sysfs device name starts with its bus number, so `.` and `..`
+            // never reach the join onto /sys/bus/usb/devices.
+            let named = busid.as_bytes().first().is_some_and(u8::is_ascii_digit);
+            (named && busid != "0-0" && busid.bytes().all(|c| c.is_ascii_digit() || c == b'-' || c == b'.')).then(|| (port, busid.to_owned()))
         })
         .collect()
 }
@@ -136,5 +141,12 @@ mod tests {
     #[test]
     fn lists_the_attached_devices() {
         assert_eq!(attached(STATUS), [(0, "1-1".to_owned())]);
+        let odd = format!(
+            "{STATUS}\
+            hs  0002 006 002 00010003 000006 ..\n\
+            hs  0003 006 002 00010004 000007 .\n\
+            hs  +4 006 002 00010005 000008 1-2\n"
+        );
+        assert_eq!(attached(&odd), [(0, "1-1".to_owned())], "'..', '.' and a signed port are skipped");
     }
 }
