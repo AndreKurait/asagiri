@@ -11,8 +11,13 @@ use super::ffi::{
     hv_err, hv_vm_allocate, hv_vm_deallocate, hv_vm_map, hv_vm_unmap,
 };
 
-pub const RAM_BASE: u64 = 0x8000_0000;
-pub const HOST_PAGE_SIZE: usize = 16384;
+mod align_inward;
+mod gpa_offset;
+
+pub use align_inward::HOST_PAGE_SIZE;
+use align_inward::align_inward;
+pub use gpa_offset::RAM_BASE;
+use gpa_offset::gpa_offset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AllocKind {
@@ -117,13 +122,9 @@ impl GuestMemory {
 
     #[inline]
     pub fn gpa_to_ptr(&self, gpa: u64, len: usize) -> Option<*mut u8> {
-        let off = gpa.checked_sub(RAM_BASE)?;
-        let off = usize::try_from(off).ok()?;
-        let end = off.checked_add(len)?;
-        if end > self.size {
-            return None;
-        }
-        // SAFETY: `off..end` is strictly within `self.size`.
+        let off = gpa_offset(gpa, len, self.size)?;
+        // SAFETY: `gpa_offset` keeps `off..off + len` within `self.size`
+        // (proofs/vmm-mem-gpa-offset.rs).
         Some(unsafe { self.base_ptr.add(off) })
     }
 
@@ -178,17 +179,11 @@ impl GuestMemory {
         if self.reclaim_mode == ReclaimMode::None || len < HOST_PAGE_SIZE {
             return;
         }
-        let Some(off) = gpa.checked_sub(RAM_BASE).and_then(|o| usize::try_from(o).ok()) else {
+        let Some(off) = gpa_offset(gpa, len, self.size) else {
             return;
         };
-        let Some(end) = off.checked_add(len) else {
-            return;
-        };
-        if end > self.size {
-            return;
-        }
         // Align inward to 16 KiB host page boundaries.
-        let Some((aligned_start, aligned_len)) = align_inward(off, len, HOST_PAGE_SIZE) else {
+        let Some((aligned_start, aligned_len)) = align_inward(off, len) else {
             return;
         };
         // SAFETY: `aligned_start..aligned_end` is inside `self.size` and 16 KiB aligned.
@@ -268,27 +263,16 @@ impl Drop for GuestMemory {
     }
 }
 
-/// Trims `[off, off + len)` inward to multiples of `page_size` so host page
-/// reclaim never touches adjacent live guest pages.
-fn align_inward(off: usize, len: usize, page_size: usize) -> Option<(usize, usize)> {
-    let end = off.checked_add(len)?;
-    let start = (off.checked_add(page_size - 1)?) & !(page_size - 1);
-    let end = end & !(page_size - 1);
-    (end > start).then_some((start, end - start))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn align_inward_never_expands_past_guest_range() {
-        // Exact 2 MiB block aligned to 16 KiB
-        assert_eq!(align_inward(0x20_0000, 0x20_0000, HOST_PAGE_SIZE), Some((0x20_0000, 0x20_0000)));
-        // Unaligned 4 KiB-offset 32 KiB range -> trims to the single enclosed 16 KiB page
-        assert_eq!(align_inward(4096, 32768, HOST_PAGE_SIZE), Some((16384, 16384)));
-        // Range smaller than one full enclosed 16 KiB host page -> None
-        assert_eq!(align_inward(4096, 16384, HOST_PAGE_SIZE), None);
-        assert_eq!(align_inward(0, 12288, HOST_PAGE_SIZE), None);
+    fn host_page_size_matches_the_macos_page_size() {
+        // The reclaim proof (proofs/vmm-mem-align-inward.rs) is stated for this
+        // constant; it must be the page size the host really uses.
+        // SAFETY: `sysconf` only reads a system constant.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        assert_eq!(usize::try_from(page).ok(), Some(HOST_PAGE_SIZE));
     }
 }

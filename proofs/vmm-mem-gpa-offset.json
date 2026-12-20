@@ -1,0 +1,19 @@
+{
+  "summary": "A guest memory access gets an offset into the guest RAM allocation exactly when every byte of the guest range lies inside guest RAM, for every u64 address and usize length and size.",
+  "source": "crates/asagiri-vmm/src/hvf/mem/gpa_offset.rs",
+  "signature": "pub(super) fn gpa_offset(gpa: u64, len: usize, size: usize) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "one-byte-past-end", "before": "if end > size {", "after": "if end > size + 1 {"},
+    {"name": "refuse-last-byte", "before": "if end > size {", "after": "if end >= size {"},
+    {"name": "wrapping-below-base", "before": "gpa.checked_sub(RAM_BASE)?", "after": "Some(gpa.wrapping_sub(RAM_BASE))?"},
+    {"name": "wrapping-end", "before": "off.checked_add(len)?", "after": "Some(off.wrapping_add(len))?"},
+    {"name": "ignore-length", "before": "off.checked_add(len)?", "after": "off.checked_add(0)?"},
+    {"name": "end-as-offset", "before": "    Some(off)\n}", "after": "    Some(end)\n}"},
+    {"name": "ram-one-page-higher", "before": "RAM_BASE: u64 = 0x8000_0000", "after": "RAM_BASE: u64 = 0x8000_4000"},
+    {"name": "review-empty-range-anywhere", "before": "if end > size {", "after": "if end > size && len != 0 {"},
+    {"name": "review-offset-page-rounded", "before": "Some(off)\n}", "after": "Some(off & !0xFFF)\n}"}
+  ],
+  "retired_tests": []
+}

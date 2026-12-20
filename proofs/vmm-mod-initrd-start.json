@@ -1,0 +1,21 @@
+{
+  "summary": "The initrd starts at the first 2 MiB boundary at least 2 MiB past the kernel image, and a kernel image size whose placement does not fit in a u64 is refused instead of wrapping onto the kernel.",
+  "source": "crates/asagiri-vmm/src/hvf/initrd_start.rs",
+  "signature": "pub(super) fn initrd_start(kernel_gpa: u64, image_size: u64) -> Option<u64> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "annotations": [
+    {"anchor": "    let floor = ", "file": "proofs/vmm-mod-initrd-start-mask.txt"}
+  ],
+  "mutants": [
+    {"name": "old-wrapping-image-end", "before": "kernel_gpa.checked_add(image_size)?", "after": "Some(kernel_gpa.wrapping_add(image_size))?"},
+    {"name": "wrapping-gap", "before": ".checked_add(INITRD_ALIGN)?;", "after": ".wrapping_add(INITRD_ALIGN);"},
+    {"name": "wrapping-round", "before": "floor.checked_add(INITRD_ALIGN - 1)?", "after": "floor.wrapping_add(INITRD_ALIGN - 1)"},
+    {"name": "no-gap", "before": ".checked_add(INITRD_ALIGN)?;", "after": ".checked_add(0)?;"},
+    {"name": "rounded-down", "before": "floor.checked_add(INITRD_ALIGN - 1)?", "after": "floor.checked_add(0)?"},
+    {"name": "one-mib-alignment", "before": "INITRD_ALIGN: u64 = 2 << 20", "after": "INITRD_ALIGN: u64 = 1 << 20"},
+    {"name": "review-one-mib-mask", "before": "& !(INITRD_ALIGN - 1))", "after": "& !(INITRD_ALIGN / 2 - 1))"},
+    {"name": "review-kernel-gpa-ignored", "before": "kernel_gpa.checked_add(image_size)?", "after": "image_size.checked_add(0)?"}
+  ],
+  "retired_tests": []
+}
