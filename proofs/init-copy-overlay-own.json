@@ -51,7 +51,9 @@
       "name": "other-mark-kept",
       "before": "[b'o', b'p', b'a', b'q', b'u', b'e']",
       "after": "[b'o', b'p', b'a', b'q', b'u', b'x']"
-    }
+    },
+    {"name": "short-opaque-like-name-kept", "before": "if name.len() != OVERLAY_PREFIX.len() + OPAQUE.len() {", "after": "if name.len() > OVERLAY_PREFIX.len() + OPAQUE.len() {"},
+    {"name": "bare-prefix-kept", "before": "if name.len() < OVERLAY_PREFIX.len() {", "after": "if name.len() <= OVERLAY_PREFIX.len() {"}
   ],
   "retired_tests": [
     {

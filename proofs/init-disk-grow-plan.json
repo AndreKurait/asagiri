@@ -17,7 +17,9 @@
     {"name": "beyond-by-one", "before": "current > blocks {", "after": "current > blocks + 1 {"},
     {"name": "sparse-super2-online", "before": "if sparse_super2 {", "after": "if !sparse_super2 {"},
     {"name": "resize-one-block-too-far", "before": "GrowPlan::Resize(blocks)\n", "after": "GrowPlan::Resize(blocks + 1)\n"},
-    {"name": "full-disk-resized", "before": "if blocks == current {", "after": "if blocks == current && sparse_super2 {"}
+    {"name": "full-disk-resized", "before": "if blocks == current {", "after": "if blocks == current && sparse_super2 {"},
+    {"name": "zero-block-size-unchanged", "before": "if block_size == 0 {\n        return GrowPlan::InvalidBlockCount;", "after": "if block_size == 0 {\n        return GrowPlan::Unchanged;"},
+    {"name": "offline-becomes-no-op-resize", "before": "return GrowPlan::NeedsOffline;", "after": "return GrowPlan::Resize(current);"}
   ],
   "retired_tests": []
 }

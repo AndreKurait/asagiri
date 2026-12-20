@@ -4,6 +4,8 @@
 //! proofs/init-devsync-is-loop-block-name.rs.
 
 /// Matches `^loop[0-9]+(p[0-9]+)?$` (bounded to 32 bytes, no slashes or NULs).
+// The pinned Verus has no is_ascii_digit, so the digit range is a pattern.
+#[allow(clippy::manual_is_ascii_check)]
 pub(super) fn is_loop_block_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     if bytes.len() <= 4 || bytes.len() > 32 || bytes[0] != b'l' || bytes[1] != b'o' || bytes[2] != b'o' || bytes[3] != b'p' {

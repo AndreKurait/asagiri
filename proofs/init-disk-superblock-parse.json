@@ -20,7 +20,9 @@
     {"name": "high-word-shift-31", "before": "blocks += high * 0x1_0000_0000;", "after": "blocks += high * 0x8000_0000;"},
     {"name": "shift-low-byte-only", "before": "let log_block_size = sb[0x18] as u32 + sb[0x19] as u32 * 0x100 + sb[0x1a] as u32 * 0x1_0000 + sb[0x1b] as u32 * 0x100_0000;", "after": "let log_block_size = sb[0x18] as u32;"},
     {"name": "state-from-wrong-offset", "before": "let state = sb[0x3a] as u16", "after": "let state = sb[0x38] as u16"},
-    {"name": "magic-unchecked", "before": "if magic != EXT4_SUPER_MAGIC {", "after": "if magic == 0 && magic != EXT4_SUPER_MAGIC {"}
+    {"name": "magic-unchecked", "before": "if magic != EXT4_SUPER_MAGIC {", "after": "if magic == 0 && magic != EXT4_SUPER_MAGIC {"},
+    {"name": "low-word-dropped-on-64bit", "before": "blocks += high * 0x1_0000_0000;", "after": "blocks = high * 0x1_0000_0000;"},
+    {"name": "magic-error-without-value", "before": "return Err(Invalid::Magic(magic));", "after": "return Err(Invalid::Magic(0));"}
   ],
   "retired_tests": []
 }
