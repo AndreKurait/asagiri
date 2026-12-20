@@ -47,6 +47,7 @@ mod notes_url_bytes_ok;
 mod path_escape_bytes;
 mod public_plugin_host_bytes;
 mod roots_need_sending;
+mod status_is_done;
 mod unanswered_state;
 mod valid_plugin_id_bytes;
 
@@ -54,6 +55,7 @@ use notes_url_bytes_ok::notes_url_bytes_ok;
 use path_escape_bytes::path_escape_bytes;
 use public_plugin_host_bytes::public_plugin_host_bytes;
 use roots_need_sending::roots_need_sending;
+use status_is_done::status_is_done;
 use unanswered_state::unanswered_state;
 use valid_plugin_id_bytes::valid_plugin_id_bytes;
 
@@ -858,7 +860,8 @@ pub fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
 /// exited and vanished before the click arrived (#590).
 pub(crate) fn expect_done(action: &str, r: io::Result<client::Response>) -> io::Result<()> {
     let r = r?;
-    if r.ok() || r.status == 304 || (r.status == 404 && matches!(action, "stop" | "remove")) {
+    // Which statuses are done: proved in status_is_done.rs.
+    if status_is_done(r.status, action) {
         Ok(())
     } else {
         Err(io::Error::other(r.error()))
