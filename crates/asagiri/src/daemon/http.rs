@@ -10,9 +10,11 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
+mod escapes_are_valid;
 mod is_ctl;
 mod is_token;
 mod mux_header;
+use escapes_are_valid::escapes_are_valid;
 use is_ctl::is_ctl;
 use is_token::is_token;
 use mux_header::mux_header;
@@ -641,12 +643,6 @@ fn strip_version(path: &str) -> &str {
                 return &rest[i..];
             }
     path
-}
-
-/// Whether every `%` in a path starts a two-digit hex escape.
-fn escapes_are_valid(path: &str) -> bool {
-    let b = path.as_bytes();
-    (0..b.len()).all(|i| b[i] != b'%' || (i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit()))
 }
 
 /// Orders two versions the way Docker does: number by number between the

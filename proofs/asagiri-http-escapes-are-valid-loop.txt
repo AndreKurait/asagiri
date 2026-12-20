@@ -1,0 +1,7 @@
+    while i < b.len()
+        invariant
+            0 <= i <= b@.len(),
+            b@ == vstd::utf8::encode_utf8(path@),
+            forall|k: int| 0 <= k < i && #[trigger] b@[k] == b'%' ==> escape_at(b@, k),
+        decreases b@.len() - i,
+    {
