@@ -1,0 +1,5 @@
+    proof {
+        lemma_split(generation);
+        lemma_split(i);
+    }
+    [
