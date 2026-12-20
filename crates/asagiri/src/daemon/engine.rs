@@ -20,6 +20,10 @@ use asagiri_proto::{Stream, run_flags};
 use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
+mod asks_no_new_privileges;
+
+use asks_no_new_privileges::asks_no_new_privileges;
+
 /// `MemAvailable` headroom under which a guest PSI stall counts as a
 /// shortage (Kiri-1319): `H(C) = (C / 4).clamp(512 MiB, 2 GiB)`. The target
 /// itself comes from `super::balloon`.
@@ -911,7 +915,7 @@ impl Spec {
         if seccomp_option(&self.security_opt) == Some("unconfined") {
             f |= run_flags::NO_SECCOMP;
         }
-        if self.security_opt.iter().any(|o| o == "no-new-privileges" || o == "no-new-privileges:true" || o == "no-new-privileges=true") {
+        if self.security_opt.iter().any(|o| asks_no_new_privileges(o)) {
             f |= run_flags::NO_NEW_PRIVS;
         }
         if self.readonly_rootfs {
@@ -1058,6 +1062,21 @@ mod seccomp_options_tests {
         assert!(sent(&spec).is_empty());
         spec.security_opt = vec!["seccomp=null".into()];
         assert_eq!(sent(&spec), ["seccomp\t{}"]);
+    }
+
+    /// Docker reads `no-new-privileges=<v>` with Go's `strconv.ParseBool`,
+    /// so `=1` asks for it as `=true` does; the guest must get the flag.
+    #[test]
+    fn no_new_privileges_takes_each_of_gos_true_spellings() {
+        let mut spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "", "image_id": "", "entrypoint": [], "cmd": [], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "", "labels": {}, "security_opt": ["no-new-privileges=1"],
+        })).unwrap();
+        assert_ne!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
+        spec.security_opt = vec!["label=disable".into(), "no-new-privileges:True".into()];
+        assert_ne!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
+        spec.security_opt = vec!["no-new-privileges=false".into()];
+        assert_eq!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
     }
 }
 
