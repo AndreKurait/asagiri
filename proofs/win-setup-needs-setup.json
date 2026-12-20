@@ -1,0 +1,59 @@
+{
+  "summary": "The window opens on setup exactly when setup never finished, has no distro, or WSL answered with a list that does not name its distro exactly; a WSL that does not answer is not a missing distro, and WSL is asked only for a finished setup with a distro.",
+  "source": "crates/asagiri-win/src/setup/needs_setup.rs",
+  "signature": "pub(super) fn needs_setup(done: bool, distro: Option<&str>, listed: impl FnOnce() -> Option<Vec<String>>) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < names.len() {",
+      "file": "proofs/win-setup-needs-setup-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "unfinished-is-done",
+      "before": "    if !done {\n        return true;",
+      "after": "    if !done {\n        return false;"
+    },
+    {
+      "name": "silent-wsl-is-missing",
+      "before": "        return false;\n    };",
+      "after": "        return true;\n    };"
+    },
+    {
+      "name": "listed-means-setup",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
+    },
+    {
+      "name": "skip-a-name",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "empty-list-is-fine",
+      "before": "    }\n    true\n}",
+      "after": "    }\n    false\n}"
+    },
+    {
+      "name": "match-inverted",
+      "before": "names[index].as_str() == name",
+      "after": "names[index].as_str() != name"
+    },
+    {
+      "name": "first-name-skipped",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    }
+  ],
+  "retired_tests": []
+}

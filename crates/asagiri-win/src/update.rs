@@ -53,15 +53,21 @@ use crate::engine::{emit, notice, trf};
 #[path = "../../asagiri/src/update_feed.rs"]
 pub(crate) mod feed;
 mod feed_url;
+// The proved hex decoder (proofs/asagiri-forge-mgr-hex-bytes), shared with forge_mgr.rs.
+#[path = "../../asagiri/src/forge_mgr/hex_bytes.rs"]
+mod hex_bytes;
 mod msi_name;
 mod msi_url;
 mod platform_part;
+mod sha256_hex;
 mod wsl;
 
 use feed_url::{FeedUrl, check_feed_url};
+use hex_bytes::hex_bytes;
 use msi_name::valid_msi_name;
 use msi_url::{MsiUrl, msi_url_name};
 use platform_part::platform_part_matches;
+use sha256_hex::sha256_hex_digits;
 
 /// Where an unsigned build that cannot verify an update sends the user.
 #[cfg(windows)]
@@ -122,8 +128,7 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 fn valid_sha256_hex(s: &str) -> bool {
-    let s = s.trim();
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    sha256_hex_digits(s.trim().as_bytes())
 }
 
 fn valid_msi_filename(name: &str) -> bool {
@@ -179,21 +184,13 @@ fn canonical_update_message(version: &str, url: &str, sha256: &str) -> String {
     format!("asagiri-update-v1\n{}\n{}\n{}", version.trim(), url.trim(), sha256.trim().to_ascii_lowercase())
 }
 
+/// The bytes of a nonempty, trimmed run of hex digit pairs (either case).
 fn decode_hex(s: &str) -> Option<Vec<u8>> {
     let s = s.trim();
-    if s.is_empty() || !s.len().is_multiple_of(2) {
+    if s.is_empty() {
         return None;
     }
-    let mut out = Vec::with_capacity(s.len() / 2);
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let hi = (b[i] as char).to_digit(16)?;
-        let lo = (b[i + 1] as char).to_digit(16)?;
-        out.push(((hi << 4) | lo) as u8);
-        i += 2;
-    }
-    Some(out)
+    hex_bytes(s.as_bytes())
 }
 
 fn decode_base64_64(s: &str) -> Option<Vec<u8>> {
