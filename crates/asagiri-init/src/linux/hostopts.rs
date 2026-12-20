@@ -22,11 +22,13 @@ use super::sys;
 mod parse_strict_id;
 mod root_host;
 mod userns_entry_ok;
+mod valid_profile;
 
 pub(super) use parse_strict_id::parse_strict_id;
 pub use root_host::IdMap;
 use root_host::root_host;
 use userns_entry_ok::userns_entry_ok;
+use valid_profile::valid_profile;
 
 /// Which namespace a sysctl is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,12 +378,6 @@ pub fn validate_cgroup_parent(raw: &str) -> Option<String> {
         return None;
     }
     Some(format!("/{}", segs.join("/")))
-}
-
-/// A profile name the kernel can be asked for: printable, no spaces (the
-/// request is `exec <name>`), not empty.
-fn valid_profile(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 255 && name.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// Docker's error for a device it cannot add.
