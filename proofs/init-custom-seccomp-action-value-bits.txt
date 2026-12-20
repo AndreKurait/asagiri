@@ -1,0 +1,4 @@
+    // The kernel has no errno above 4095, and Docker takes none from there on.
+    proof {
+        data_in_low_bits(data as u32);
+    }

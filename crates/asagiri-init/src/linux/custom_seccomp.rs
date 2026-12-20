@@ -15,8 +15,11 @@ use serde_json::Value;
 
 use super::syscall_table;
 
+mod action_value;
 mod call;
 mod tree;
+
+use action_value::{Act, ActionError, MAX_ERRNO, RET_ALLOW, RET_ERRNO, RET_KILL, RET_LOG, RET_TRACE, action_value};
 
 const LD_W_ABS: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
 const AND_K: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
@@ -25,12 +28,6 @@ const JEQ_K: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
 const JGT_K: u16 = (libc::BPF_JMP | libc::BPF_JGT | libc::BPF_K) as u16;
 const JGE_K: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
 const RET_K: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
-
-const RET_KILL: u32 = libc::SECCOMP_RET_KILL_THREAD;
-const RET_ERRNO: u32 = libc::SECCOMP_RET_ERRNO;
-const RET_TRACE: u32 = libc::SECCOMP_RET_TRACE;
-const RET_LOG: u32 = libc::SECCOMP_RET_LOG;
-const RET_ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
 
 /// seccomp_data offsets: the syscall number, its architecture, and the
 /// first argument. Each argument is 64 bits wide.
@@ -43,9 +40,6 @@ const OFF_ARGS: u32 = 16;
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
 const MAX_INSNS: usize = libc::BPF_MAXINSNS as usize;
-
-/// From here on the kernel has no errno to return.
-const MAX_ERRNO: u64 = 4095;
 
 #[cfg(target_arch = "aarch64")]
 const NATIVE: (&str, &str, u32) = ("SCMP_ARCH_AARCH64", "arm64", 0xC000_00B7);
@@ -163,28 +157,25 @@ fn running_kernel(release: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-/// The kernel's value for an action. An errno defaults to EPERM, as in runc.
+/// The kernel's value for an action. An errno defaults to EPERM, as in runc
+/// (the value and every refusal: [`action_value`]).
 fn action(name: &str, errno: Option<u64>) -> io::Result<u32> {
-    let data = errno.unwrap_or(libc::EPERM as u64);
-    if data > 0xffff {
-        return Err(bad(format!("errnoRet {data} does not fit a seccomp return value")));
-    }
-    // The kernel has no errno above 4095, and Docker takes none from there on.
-    if name == "SCMP_ACT_ERRNO" && data >= MAX_ERRNO {
-        return Err(bad(format!("errnoRet {data} is not an errno; the highest is {}", MAX_ERRNO - 1)));
-    }
-    Ok(match name {
-        "SCMP_ACT_KILL" | "SCMP_ACT_KILL_THREAD" => RET_KILL,
-        "SCMP_ACT_KILL_PROCESS" => libc::SECCOMP_RET_KILL_PROCESS,
-        "SCMP_ACT_TRAP" => libc::SECCOMP_RET_TRAP,
-        "SCMP_ACT_ERRNO" => RET_ERRNO | data as u32,
-        "SCMP_ACT_TRACE" => RET_TRACE | data as u32,
-        "SCMP_ACT_LOG" => RET_LOG,
-        "SCMP_ACT_ALLOW" => RET_ALLOW,
-        // It hands the syscall to a listener process, which the agent has
-        // no way to connect: refused rather than left to hang or to pass.
-        "SCMP_ACT_NOTIFY" => return Err(bad("SCMP_ACT_NOTIFY needs a notification listener, which is not supported")),
-        _ => return Err(bad(format!("string {name} is not a valid action for seccomp"))),
+    let act = match name {
+        "SCMP_ACT_KILL" | "SCMP_ACT_KILL_THREAD" => Some(Act::KillThread),
+        "SCMP_ACT_KILL_PROCESS" => Some(Act::KillProcess),
+        "SCMP_ACT_TRAP" => Some(Act::Trap),
+        "SCMP_ACT_ERRNO" => Some(Act::Errno),
+        "SCMP_ACT_TRACE" => Some(Act::Trace),
+        "SCMP_ACT_LOG" => Some(Act::Log),
+        "SCMP_ACT_ALLOW" => Some(Act::Allow),
+        "SCMP_ACT_NOTIFY" => Some(Act::Notify),
+        _ => None,
+    };
+    action_value(act, errno).map_err(|error| match error {
+        ActionError::TooWide(data) => bad(format!("errnoRet {data} does not fit a seccomp return value")),
+        ActionError::NotAnErrno(data) => bad(format!("errnoRet {data} is not an errno; the highest is {}", MAX_ERRNO - 1)),
+        ActionError::NeedsListener => bad("SCMP_ACT_NOTIFY needs a notification listener, which is not supported"),
+        ActionError::Unknown => bad(format!("string {name} is not a valid action for seccomp")),
     })
 }
 
@@ -803,6 +794,30 @@ mod tests {
         // Rules without a default action are a mistake, not an empty profile.
         assert!(compiled(json!({"syscalls": [{"names": ["getppid"], "action": "SCMP_ACT_ERRNO"}]})).is_err());
         assert!(compiled(json!({"defaultAction": "SCMP_ACT_ALLOW"})).unwrap().is_some());
+    }
+
+    /// The proved action values are the kernel's.
+    #[test]
+    fn action_values_are_the_kernels() {
+        assert_eq!(RET_KILL, libc::SECCOMP_RET_KILL_THREAD);
+        assert_eq!(super::action_value::RET_KILL_PROCESS, libc::SECCOMP_RET_KILL_PROCESS);
+        assert_eq!(super::action_value::RET_TRAP, libc::SECCOMP_RET_TRAP);
+        assert_eq!(RET_ERRNO, libc::SECCOMP_RET_ERRNO);
+        assert_eq!(RET_TRACE, libc::SECCOMP_RET_TRACE);
+        assert_eq!(RET_LOG, libc::SECCOMP_RET_LOG);
+        assert_eq!(RET_ALLOW, libc::SECCOMP_RET_ALLOW);
+        assert_eq!(super::action_value::EPERM, libc::EPERM as u64);
+        // The wrapper's names, and the default errno it passes on.
+        assert_eq!(action("SCMP_ACT_KILL", None).unwrap(), libc::SECCOMP_RET_KILL_THREAD);
+        assert_eq!(action("SCMP_ACT_KILL_THREAD", None).unwrap(), libc::SECCOMP_RET_KILL_THREAD);
+        assert_eq!(action("SCMP_ACT_KILL_PROCESS", None).unwrap(), libc::SECCOMP_RET_KILL_PROCESS);
+        assert_eq!(action("SCMP_ACT_TRAP", None).unwrap(), libc::SECCOMP_RET_TRAP);
+        assert_eq!(action("SCMP_ACT_ERRNO", None).unwrap(), libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
+        assert_eq!(action("SCMP_ACT_TRACE", Some(9)).unwrap(), libc::SECCOMP_RET_TRACE | 9);
+        assert_eq!(action("SCMP_ACT_LOG", None).unwrap(), libc::SECCOMP_RET_LOG);
+        assert_eq!(action("SCMP_ACT_ALLOW", None).unwrap(), libc::SECCOMP_RET_ALLOW);
+        assert!(action("SCMP_ACT_NOTIFY", None).is_err());
+        assert!(action("scmp_act_allow", None).is_err());
     }
 
     #[test]
