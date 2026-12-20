@@ -24,6 +24,9 @@ use rustls::sign::CertifiedKey;
 pub const CA_NAME: &str = "Asagiri Local Certificate Authority";
 const SUFFIXES: [&str; 2] = ["asagiri.local", "asagiri.localhost"];
 
+mod ours_bytes;
+use ours_bytes::ours_bytes;
+
 pub fn dir() -> Option<PathBuf> {
     super::state_dir().ok().map(|d| d.join("tls"))
 }
@@ -155,21 +158,10 @@ fn civil(days: i64) -> (i32, u8, u8) {
     ((yoe + era * 400 + i64::from(m <= 2)) as i32, m, d)
 }
 
-/// Whether `host` is a name this authority may vouch for.
+/// Whether `host` is a name this authority may vouch for (proved for every
+/// input: proofs/asagiri-tls-ours-bytes.json).
 pub fn ours(host: &str) -> bool {
-    let h = host.strip_suffix('.').unwrap_or(host);
-    if h.is_empty() || h.len() > 253 {
-        return false;
-    }
-    let h = h.to_ascii_lowercase();
-    SUFFIXES.iter().any(|s| h.ends_with(&format!(".{s}")))
-        && h.split('.').all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+    ours_bytes(host.as_bytes())
 }
 
 /// Certificates for container names, made on first use and kept while the
@@ -479,23 +471,14 @@ mod tests {
         assert_eq!(super::civil(11_016), (2000, 2, 29));
     }
 
+    /// The signing gate and the authority's name constraints name the same
+    /// suffixes; the gate's rules for every name are proved.
     #[test]
-    fn only_asagiri_names() {
-        assert!(super::ours("myapp.asagiri.local"));
-        assert!(super::ours("myapp.asagiri.local."));
-        assert!(super::ours("web.shop.asagiri.localhost"));
-        assert!(!super::ours("asagiri.local"));
-        assert!(!super::ours("example.com"));
-        assert!(!super::ours("evil.asagiri.local.example.com"));
-        for bad in [
-            "*.asagiri.local",
-            "-bad.asagiri.local",
-            "bad-.asagiri.local",
-            "foo/bar.asagiri.local",
-            "myapp.asagiri.local..",
-            &format!("{}.{}.{}.{}.asagiri.localhost", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(47)),
-        ] {
-            assert!(!super::ours(bad), "{bad}");
+    fn the_signing_gate_follows_the_authoritys_suffixes() {
+        for s in super::SUFFIXES {
+            assert!(super::ours(&format!("myapp.{s}")), "{s}");
+            assert!(super::ours(&format!("MyApp.{}.", s.to_ascii_uppercase())), "{s}");
+            assert!(!super::ours(s), "{s}");
         }
     }
 

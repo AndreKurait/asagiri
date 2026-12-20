@@ -1,0 +1,12 @@
+    while local && k < LOCAL.len()
+        invariant
+            LOCAL@ =~= local_suffix(),
+            n == name_len(host@),
+            1 <= n <= 253,
+            n <= host@.len(),
+            0 <= k <= 14,
+            local ==> 14 <= n,
+            local ==> forall|t: int| 0 <= t < k ==> lower(host@[n - 14 + t]) == #[trigger] local_suffix()[t],
+            !local ==> !ends_ci(host@, n as int, local_suffix()),
+        decreases 14 - k,
+    {
