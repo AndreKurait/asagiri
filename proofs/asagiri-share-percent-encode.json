@@ -1,0 +1,64 @@
+{
+  "summary": "percent_encode copies every unreserved byte (A-Z a-z 0-9 - _ . ~) and writes every other byte as % and two uppercase hex digits, for every input: the result is pure ASCII made of unreserved bytes and %, two bytes longer per escape, and percent-decodes back to the input.",
+  "source": "crates/asagiri/src/share/percent_encode.rs",
+  "signature": "pub(super) fn percent_encode(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < s.len() {",
+      "file": "proofs/asagiri-share-percent-encode-loop.txt"
+    },
+    {
+      "anchor": "            out.push(b'%');",
+      "file": "proofs/asagiri-share-percent-encode-nibbles.txt"
+    },
+    {
+      "anchor": "        i += 1;",
+      "file": "proofs/asagiri-share-percent-encode-step.txt"
+    },
+    {
+      "anchor": "\n    out",
+      "file": "proofs/asagiri-share-percent-encode-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "plus-not-escaped",
+      "before": "b'-' | b'_' | b'.' | b'~'",
+      "after": "b'-' | b'_' | b'.' | b'~' | b'+'"
+    },
+    {
+      "name": "tilde-escaped",
+      "before": "b'-' | b'_' | b'.' | b'~'",
+      "after": "b'-' | b'_' | b'.'"
+    },
+    {
+      "name": "lowercase-hex",
+      "before": "out.push(if hi < 10 { b'0' + hi } else { b'A' + hi - 10 });",
+      "after": "out.push(if hi < 10 { b'0' + hi } else { b'a' + hi - 10 });"
+    },
+    {
+      "name": "hex-off-by-one",
+      "before": "if lo < 10 { b'0' + lo }",
+      "after": "if lo < 9 { b'0' + lo }"
+    },
+    {
+      "name": "nibbles-swapped",
+      "before": "let (hi, lo) = (b >> 4, b & 0x0f);",
+      "after": "let (lo, hi) = (b >> 4, b & 0x0f);"
+    },
+    {
+      "name": "z-escaped",
+      "before": "b'A'..=b'Z' | b'a'..=b'z'",
+      "after": "b'A'..=b'Y' | b'a'..=b'z'"
+    }
+  ],
+  "retired_tests": []
+}

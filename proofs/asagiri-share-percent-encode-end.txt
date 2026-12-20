@@ -1,0 +1,7 @@
+
+    proof {
+        assert(s@.subrange(0, s@.len() as int) =~= s@);
+        lemma_enc_shape(s@);
+        lemma_round_trip(s@);
+    }
+    out

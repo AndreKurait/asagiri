@@ -827,16 +827,14 @@ fn parse_discovery(v: &Value) -> Discovery {
     Discovery { sso: v["sso"].as_bool() == Some(true) && team.is_some(), provider: plain_text(&v["provider"], 40).filter(|_| team.is_some()), team }
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/percent_encode.rs"]
+mod percent_encode;
+use percent_encode::percent_encode;
+
 fn encode_query_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    // percent_encode returns ASCII only, so each byte is the char it stands for.
+    percent_encode(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// The discover request for `email`: the server is the one this person
