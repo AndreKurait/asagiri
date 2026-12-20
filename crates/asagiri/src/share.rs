@@ -1290,13 +1290,13 @@ impl ShareAuth {
     }
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/ct_diff.rs"]
+mod ct_diff;
+use ct_diff::ct_diff;
+
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = usize::from(a.len() != b.len());
-    for (i, &x) in a.iter().enumerate() {
-        let y = b.get(i).copied().unwrap_or(x);
-        diff |= usize::from(x ^ y);
-    }
-    std::hint::black_box(diff) == 0
+    std::hint::black_box(ct_diff(a, b)) == 0
 }
 
 fn decode_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {

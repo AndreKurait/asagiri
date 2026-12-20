@@ -1,0 +1,6 @@
+    while i < a.len()
+        invariant
+            0 <= i <= a@.len(),
+            (diff == 0) == (a@.len() == b@.len() && forall|j: int| 0 <= j < i ==> a@[j] == b@[j]),
+        decreases a@.len() - i,
+    {
