@@ -1,0 +1,69 @@
+{
+  "summary": "For every kernel command line, containerd's API socket is requested exactly when, of the ASCII-whitespace-separated words that start with asagiri.containerd_api=, the last one is asagiri.containerd_api=1.",
+  "source": "crates/asagiri-init/src/linux/agent/containerd_api_requested.rs",
+  "signature": "pub(super) fn containerd_api_requested(cmdline: &str) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut requested = false;",
+      "file": "proofs/init-agent-containerd-api-requested-key.txt"
+    },
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/init-agent-containerd-api-requested-loop.txt"
+    },
+    {
+      "anchor": "        if matches!(bytes[index], b' ' | b'\\t' | b'\\n' | b'\\x0c' | b'\\r') {",
+      "file": "proofs/init-agent-containerd-api-requested-skip.txt"
+    },
+    {
+      "anchor": "            while index < bytes.len() && !matches!(bytes[index], b' ' | b'\\t' | b'\\n' | b'\\x0c' | b'\\r') {",
+      "file": "proofs/init-agent-containerd-api-requested-word.txt"
+    },
+    {
+      "anchor": "            // A later word with the key overrides an earlier one.",
+      "file": "proofs/init-agent-containerd-api-requested-decide.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "first-one-sticks",
+      "before": "if keyed && length >= KEY.len() {",
+      "after": "if keyed && length >= KEY.len() && !requested {"
+    },
+    {
+      "name": "value-may-continue",
+      "before": "length == KEY.len() + 1",
+      "after": "length > KEY.len()"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "if index - start < KEY.len() && bytes[index]",
+      "after": "if index - start < KEY.len() && index > start && bytes[index]"
+    },
+    {
+      "name": "zero-turns-on",
+      "before": "== b'1'",
+      "after": "== b'0'"
+    },
+    {
+      "name": "key-misspelled",
+      "before": "b'a', b'p', b'i', b'='",
+      "after": "b'a', b'p', b'i', b':'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::agent::cleanup_tests::containerd_api_socket_is_off_unless_the_host_asks_for_it",
+      "covered_by": "result == asked(encode_utf8(cmdline@)): the empty line and 'console=hvc0 asagiri.swap=1024' have no word starting with the key, so false; '=0' and '=yes' are the last keyed word and are not exactly asagiri.containerd_api=1, so false; in 'console=hvc0 asagiri.containerd_api=1 quiet' the only keyed word is =1, so true; in '=1 =0' the last keyed word is =0, so false"
+    }
+  ]
+}

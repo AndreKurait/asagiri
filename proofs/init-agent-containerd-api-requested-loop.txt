@@ -1,0 +1,9 @@
+    while index < bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(cmdline@),
+            KEY@ == key(),
+            0 <= index <= bytes@.len(),
+            index < bytes@.len() && !ws(bytes@[index as int]) ==> index == 0 || ws(bytes@[index - 1]),
+            requested == asked_upto(bytes@, index as int),
+        decreases bytes@.len() - index,
+    {
