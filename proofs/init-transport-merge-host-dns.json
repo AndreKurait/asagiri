@@ -76,6 +76,16 @@
       "name": "first-server-never-compared",
       "before": "let mut k = 0usize;",
       "after": "let mut k = 1usize;"
+    },
+    {
+      "name": "first-upstream-skipped",
+      "before": "let mut j = 0usize;",
+      "after": "let mut j = 1usize;"
+    },
+    {
+      "name": "empty-resolv-gets-no-fallback",
+      "before": "let mut all_loopback = true;",
+      "after": "let mut all_loopback = !out.is_empty();"
     }
   ],
   "retired_tests": []

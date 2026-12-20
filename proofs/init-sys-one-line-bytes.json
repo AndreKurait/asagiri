@@ -20,7 +20,9 @@
     {"name": "pair-reads-past-end", "before": "i + 1 < s.len() && s[i + 1]", "after": "i < s.len() && s[i + 1]"},
     {"name": "pair-eats-next-byte", "before": "i += 2;", "after": "i += 3;"},
     {"name": "lf-cr-is-a-pair", "before": "s[i] == b'\\r' && i + 1 < s.len() && s[i + 1] == b'\\n'", "after": "(s[i] == b'\\r' || s[i] == b'\\n') && i + 1 < s.len() && (s[i + 1] == b'\\n' || s[i + 1] == b'\\r')"},
-    {"name": "byte-dropped", "before": "            out.push(s[i]);\n", "after": ""}
+    {"name": "byte-dropped", "before": "            out.push(s[i]);\n", "after": ""},
+    {"name": "high-bit-cleared", "before": "out.push(s[i]);", "after": "out.push(s[i] & 0x7f);"},
+    {"name": "tab-lf-is-the-pair", "before": "if s[i] == b'\\r' && i + 1", "after": "if s[i] == b'\\t' && i + 1"}
   ],
   "retired_tests": []
 }

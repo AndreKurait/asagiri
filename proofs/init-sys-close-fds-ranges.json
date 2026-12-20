@@ -15,7 +15,9 @@
     {"name": "keep-closed-above", "before": "(keep as u32 + 1, u32::MAX)", "after": "(keep as u32, u32::MAX)"},
     {"name": "old-wrapping-above", "before": "(keep as u32 + 1, u32::MAX)", "after": "(keep.wrapping_add(1) as u32, u32::MAX)"},
     {"name": "negative-start-skips-zero", "before": "if min_fd < 0 { 0 }", "after": "if min_fd < 0 { 1 }"},
-    {"name": "top-stops-short", "before": "(first as u32, u32::MAX)", "after": "(first as u32, u32::MAX - 1)"}
+    {"name": "top-stops-short", "before": "(first as u32, u32::MAX)", "after": "(first as u32, u32::MAX - 1)"},
+    {"name": "below-starts-at-zero", "before": "Some((first as u32,", "after": "Some((0u32,"},
+    {"name": "largest-keep-closed", "before": "if keep >= first {", "after": "if keep >= first && keep < i32::MAX {"}
   ],
   "retired_tests": []
 }
