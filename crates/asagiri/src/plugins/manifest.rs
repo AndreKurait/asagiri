@@ -5,10 +5,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+// Proved by Verus (proofs/asagiri-manifest-public-host.json).
+mod public_host_bytes;
 mod safe_file_name;
 mod site_matches;
 // Proved by Verus (proofs/asagiri-manifest-valid-id.json).
 mod valid_id_bytes;
+use public_host_bytes::public_host_bytes;
 pub use safe_file_name::safe_file_name;
 pub use site_matches::site_matches;
 use valid_id_bytes::valid_id_bytes;
@@ -497,31 +500,7 @@ pub fn valid_site(s: &str) -> bool {
 /// and not `.localdomain`, `.localhost`, `.local`, `.internal`, `.lan`,
 /// `.home`, `.corp`, `home.arpa` or `.home.arpa`.
 pub fn public_host(s: &str) -> bool {
-    let labels: Vec<&str> = s.split('.').collect();
-    if s.len() > 253 || labels.len() < 2 {
-        return false;
-    }
-    let valid_label = |l: &&str| {
-        (1..=63).contains(&l.len())
-            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && !matches!(*l, "localhost" | "localhost4" | "localhost6")
-    };
-    if !labels.iter().all(valid_label) {
-        return false;
-    }
-    let Some(&tld) = labels.last() else {
-        return false;
-    };
-    let valid_tld = (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase()))
-        || tld
-            .strip_prefix("xn--")
-            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
-    valid_tld
-        && !matches!(tld, "localdomain" | "localhost" | "local" | "internal" | "lan" | "home" | "corp")
-        && s != "home.arpa"
-        && !s.ends_with(".home.arpa")
+    public_host_bytes(s.as_bytes())
 }
 
 /// `256MB`, `1GB`: bytes.
