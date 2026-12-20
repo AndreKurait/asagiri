@@ -24,7 +24,9 @@ use rustls::sign::CertifiedKey;
 pub const CA_NAME: &str = "Asagiri Local Certificate Authority";
 const SUFFIXES: [&str; 2] = ["asagiri.local", "asagiri.localhost"];
 
+mod civil;
 mod ours_bytes;
+use civil::civil;
 use ours_bytes::ours_bytes;
 
 pub fn dir() -> Option<PathBuf> {
@@ -143,19 +145,6 @@ fn authority_in(dir: &std::path::Path) -> io::Result<(Issuer<'static, KeyPair>, 
 fn pem_to_der(pem: &str) -> Option<CertificateDer<'static>> {
     let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
     asagiri_image::b64::decode(&body).map(CertificateDer::from)
-}
-
-/// Days since 1970 as a (year, month, day), for certificate dates.
-fn civil(days: i64) -> (i32, u8, u8) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
-    ((yoe + era * 400 + i64::from(m <= 2)) as i32, m, d)
 }
 
 /// Whether `host` is a name this authority may vouch for (proved for every
@@ -462,13 +451,6 @@ mod tests {
     fn trust_rejects_garbage_without_asking() {
         assert_eq!(super::trust_for_websites(b"not a certificate"), -1);
         assert_eq!(super::sec::with_cert(b"", |_| 0), -1);
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(super::civil(0), (1970, 1, 1));
-        assert_eq!(super::civil(20_750), (2026, 10, 24));
-        assert_eq!(super::civil(11_016), (2000, 2, 29));
     }
 
     /// The signing gate and the authority's name constraints name the same
