@@ -1,0 +1,20 @@
+        && path[7] == b'c';
+    proof {
+        let s9 = seq![47u8, 109u8, 110u8, 116u8, 47u8, 109u8, 97u8, 99u8, 47u8];
+        let s8 = seq![47u8, 109u8, 110u8, 116u8, 47u8, 109u8, 97u8, 99u8];
+        if mac && path@.len() > 9 && path@[8] == 47 {
+            assert(path@.subrange(0, 9) =~= s9);
+        }
+        if under_mac(path@) {
+            assert(forall|k: int| 0 <= k < 9 ==> path@.subrange(0, 9)[k] == path@[k]);
+            assert(path@[0] == s9[0] && path@[1] == s9[1] && path@[2] == s9[2] && path@[3] == s9[3]);
+            assert(path@[4] == s9[4] && path@[5] == s9[5] && path@[6] == s9[6] && path@[7] == s9[7] && path@[8] == s9[8]);
+        }
+        if mac && path@.len() == 8 {
+            assert(path@ =~= s8);
+        }
+        if mac_root(path@) {
+            assert(path@[0] == s8[0] && path@[1] == s8[1] && path@[2] == s8[2] && path@[3] == s8[3]);
+            assert(path@[4] == s8[4] && path@[5] == s8[5] && path@[6] == s8[6] && path@[7] == s8[7]);
+        }
+    }
