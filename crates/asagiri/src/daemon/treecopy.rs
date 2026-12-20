@@ -18,6 +18,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+mod bytes_free;
+use bytes_free::bytes_free;
+
 /// How much is read at a time.
 const CHUNK: usize = 1 << 20;
 /// Zeros are skipped in runs of this size, at this alignment: what is left
@@ -441,7 +444,9 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(s.f_bavail as u64 * s.f_frsize as u64)
+    // Saturating: a filesystem reporting more than u64 holds must not wrap
+    // to a small number and be refused as full.
+    Ok(bytes_free(s.f_bavail as u64, s.f_frsize as u64))
 }
 
 /// The device a path is on.
