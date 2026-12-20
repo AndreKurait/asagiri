@@ -1311,6 +1311,11 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 // A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/basic_auth_payload.rs"]
+mod basic_auth_payload;
+use basic_auth_payload::basic_auth_payload;
+
+// A #[path] module: asagiri-win mounts this file by path.
 #[path = "share/base64_value.rs"]
 mod base64_value;
 use base64_value::base64_value;
@@ -1321,14 +1326,9 @@ mod decode_base64_strict;
 use decode_base64_strict::decode_base64_strict;
 
 fn decode_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {
-    let trimmed = header_val.trim_matches(|c: char| c == ' ' || c == '\t');
-    let split = trimmed.find([' ', '\t'])?;
-    let (scheme, rest) = trimmed.split_at(split);
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return None;
-    }
-    let b64 = rest.trim_matches(|c: char| c == ' ' || c == '\t');
-    let decoded = decode_base64_strict(b64.as_bytes(), base64_value)?;
+    let header = header_val.as_bytes();
+    let (start, end) = basic_auth_payload(header)?;
+    let decoded = decode_base64_strict(&header[start..end], base64_value)?;
     let colon = decoded.iter().position(|&b| b == b':')?;
     Some((decoded[..colon].to_vec(), decoded[colon + 1..].to_vec()))
 }

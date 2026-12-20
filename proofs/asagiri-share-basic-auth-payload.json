@@ -1,0 +1,73 @@
+{
+  "summary": "basic_auth_payload finds the credentials of an Authorization value exactly when it is spaces or tabs, basic in any ASCII case, at least one space or tab, a payload that starts and ends with neither, then only spaces or tabs, and returns that payload's unique start and end; every other value, empty or with another scheme, gives none.",
+  "source": "crates/asagiri/src/share/basic_auth_payload.rs",
+  "signature": "pub(super) fn basic_auth_payload(h: &[u8]) -> Option<(usize, usize)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": " {\n        start += 1;",
+      "file": "proofs/asagiri-share-basic-auth-payload-start.txt"
+    },
+    {
+      "anchor": " {\n        end -= 1;",
+      "file": "proofs/asagiri-share-basic-auth-payload-end.txt"
+    },
+    {
+      "anchor": "    while split < end && h[split] != b' ' && h[split] != b'\\t' {",
+      "file": "proofs/asagiri-share-basic-auth-payload-split.txt"
+    },
+    {
+      "anchor": "    if split",
+      "file": "proofs/asagiri-share-basic-auth-payload-shape.txt"
+    },
+    {
+      "anchor": "    while from < end && (h[from] == b' ' || h[from] == b'\\t') {",
+      "file": "proofs/asagiri-share-basic-auth-payload-from.txt"
+    },
+    {
+      "anchor": "    Some((",
+      "file": "proofs/asagiri-share-basic-auth-payload-done.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "longer-scheme-accepted",
+      "before": "split - start != 5",
+      "after": "split - start < 5"
+    },
+    {
+      "name": "no-separator-needed",
+      "before": "if split == end ||",
+      "after": "if split > end ||"
+    },
+    {
+      "name": "basix-accepted",
+      "before": "b'C' | b'c'",
+      "after": "b'C' | b'c' | b'x'"
+    },
+    {
+      "name": "tab-not-trimmed",
+      "before": "while end > start && (h[end - 1] == b' ' || h[end - 1] == b'\\t')",
+      "after": "while end > start && (h[end - 1] == b' ')"
+    },
+    {
+      "name": "payload-keeps-spaces",
+      "before": "Some((from, end))",
+      "after": "Some((split, end))"
+    },
+    {
+      "name": "leading-tab-refused",
+      "before": "while start < h.len() && (h[start] == b' ' || h[start] == b'\\t')",
+      "after": "while start < h.len() && h[start] == b' '"
+    }
+  ],
+  "retired_tests": []
+}
