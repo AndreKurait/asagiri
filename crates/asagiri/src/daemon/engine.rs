@@ -22,10 +22,12 @@ use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
 mod stop_wait_secs;
+mod unpack_matches;
 mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
 use stop_wait_secs::stop_wait_secs;
+use unpack_matches::unpack_matches;
 use vm_end::{VmEnd, vm_end};
 
 /// `MemAvailable` headroom under which a guest PSI stall counts as a
@@ -2138,18 +2140,6 @@ impl asagiri_image::registry::LayerTee for GuestUnpack<'_> {
         for (digest, _, _) in &updates {
             self.engine.store.evict_unpacked_blob(digest);
         }
-    }
-}
-
-/// Whether the guest's answer to a layer unpack matches the diff_id the
-/// image's config names. `present` (the guest had the layer already, and
-/// unpacked nothing now) matches only when this store has itself seen the
-/// blob unpack to that diff_id: the guest's word that it has the blob
-/// says nothing about what the config claims.
-fn unpack_matches(line: &str, diff_id: &str, known: Option<&str>) -> bool {
-    match line {
-        "present" => known == Some(diff_id),
-        computed => computed == diff_id,
     }
 }
 
@@ -17817,18 +17807,10 @@ mod unpack_answer_tests {
 
     use asagiri_image::registry::LayerSink;
 
-    /// A layer the guest computed is kept only with the config's diff_id;
-    /// one it reports `present` only when this store saw the blob unpack
-    /// to that diff_id itself.
-    #[test]
-    fn present_is_not_a_match_by_itself() {
-        let (d, other) = ("sha256:aa", "sha256:bb");
-        assert!(super::unpack_matches(d, d, None));
-        assert!(!super::unpack_matches(other, d, Some(d)));
-        assert!(!super::unpack_matches("present", d, None), "unknown: not kept as a match");
-        assert!(!super::unpack_matches("present", d, Some(other)), "seen to unpack to another");
-        assert!(super::unpack_matches("present", d, Some(d)));
-    }
+    // A layer the guest computed is kept only with the config's diff_id;
+    // one it reports `present` only when this store saw the blob unpack
+    // to that diff_id itself: proved for every answer by
+    // proofs/asagiri-engine-unpack-matches.rs.
 
     /// Writing 16 MiB into an `UnpackSink` whose peer never reads must never
     /// block the caller: the bounded queue fills, aborts the tee cleanly, and
