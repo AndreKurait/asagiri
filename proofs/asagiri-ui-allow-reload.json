@@ -1,0 +1,65 @@
+{
+  "summary": "A WebView reload is allowed exactly when fewer than max earlier reload times are at or before now and less than window old; those times (in order) are all that is kept, now is added only when allowed, so the record never grows past max and max 0 always refuses.",
+  "source": "crates/asagiri/src/ui/allow_reload.rs",
+  "signature": "pub(super) fn allow_reload(recent: &mut Vec<i128>, now: i128, window: i128, max: usize) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < recent.len() {",
+      "file": "proofs/asagiri-ui-allow-reload-loop.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-ui-allow-reload-step.txt"
+    },
+    {
+      "anchor": "    *recent = kept;",
+      "file": "proofs/asagiri-ui-allow-reload-done.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "expired-at-window-still-counts",
+      "before": "age < window",
+      "after": "age <= window"
+    },
+    {
+      "name": "times-ahead-of-now-kept",
+      "before": "age >= 0 && ",
+      "after": ""
+    },
+    {
+      "name": "one-reload-too-many",
+      "before": "if recent.len() >= max {",
+      "after": "if recent.len() > max {"
+    },
+    {
+      "name": "refusal-records-now",
+      "before": "    if recent.len() >= max {\n        return false;",
+      "after": "    if recent.len() >= max {\n        recent.push(now);\n        return false;"
+    },
+    {
+      "name": "allowed-reload-not-recorded",
+      "before": "    recent.push(now);\n    true",
+      "after": "    true"
+    },
+    {
+      "name": "kept-time-replaced-by-now",
+      "before": "kept.push(at);",
+      "after": "kept.push(now);"
+    },
+    {
+      "name": "overflowed-age-counts",
+      "before": "None => false,",
+      "after": "None => true,"
+    }
+  ],
+  "retired_tests": []
+}

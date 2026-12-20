@@ -1,0 +1,7 @@
+    while index < recent.len()
+        invariant
+            recent@ == old(recent)@,
+            0 <= index <= recent@.len(),
+            kept@ == counted(recent@.subrange(0, index as int), now, window),
+        decreases recent@.len() - index,
+    {
