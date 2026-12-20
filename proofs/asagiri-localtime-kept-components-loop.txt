@@ -1,0 +1,18 @@
+    while index < steps.len()
+        invariant
+            0 <= index <= steps@.len(),
+            walk(steps@.take(index as int)) == Some(stack@),
+            forall|i: int| 0 <= i < stack@.len() ==>
+                #[trigger] stack@[i] < index && steps@[stack@[i] as int] == Step::Name,
+            forall|i: int, j: int| 0 <= i < j < stack@.len() ==> #[trigger] stack@[i] < #[trigger] stack@[j],
+        decreases steps@.len() - index,
+    {
+        proof {
+            assert(steps@.take(index as int + 1).drop_last() =~= steps@.take(index as int));
+            assert(steps@.take(index as int + 1).last() == steps@[index as int]);
+            if walk(steps@.take(index as int + 1)) is None {
+                lemma_failure_stays(steps@, index as int + 1);
+                lemma_walk_depth(steps@, steps@.len() as int);
+                assert(steps@.take(steps@.len() as int) =~= steps@);
+            }
+        }

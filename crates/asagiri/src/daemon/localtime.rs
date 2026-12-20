@@ -14,7 +14,9 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod kept_components;
 mod valid_tz_name;
+use kept_components::{Step, kept_components};
 pub use valid_tz_name::valid_tz_name;
 
 /// Canonical RFC 8536 `TZif2` binary for UTC (`UTC0`), 114 bytes:
@@ -75,19 +77,19 @@ pub fn is_valid_timezone_file_at(root: &Path, path: &Path) -> bool {
 /// escape above `root`.
 fn join_confined(root: &Path, rel: &Path) -> Option<PathBuf> {
     use std::path::Component;
-    let mut stack: Vec<std::ffi::OsString> = Vec::new();
-    for c in rel.components() {
-        match c {
-            Component::Normal(p) => stack.push(p.to_owned()),
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-            Component::ParentDir => {
-                stack.pop()?;
-            }
-        }
-    }
+    let components: Vec<Component<'_>> = rel.components().collect();
+    let steps: Vec<Step> = components
+        .iter()
+        .map(|c| match c {
+            Component::Normal(_) => Step::Name,
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => Step::Skip,
+            Component::ParentDir => Step::Parent,
+        })
+        .collect();
     let mut out = root.to_path_buf();
-    for s in stack {
-        out.push(s);
+    // Every kept position is a `Normal` component of `components`.
+    for index in kept_components(&steps)? {
+        out.push(components[index]);
     }
     Some(out)
 }
