@@ -3419,19 +3419,26 @@ impl Engine {
                 engine.on_event(link, ev);
             }
         })?);
+        // The guest's relays to the host, below, are dialed only from a VM
+        // ([`super::ports::guest_dials_host_relays`]).
+        let relays = super::ports::guest_dials_host_relays();
         // host.docker.internal: the guest dials back for each connection.
-        vm.listen(super::ports::HOST_BOUND_PORT, Box::new(super::ports::serve_host_bound))?;
+        if relays {
+            vm.listen(super::ports::HOST_BOUND_PORT, Box::new(super::ports::serve_host_bound))?;
+        }
         // And for each client address sending UDP there, only with
         // ASAGIRI_HOST_UDP=on: no listener otherwise, and the guest's dial is
         // refused, so such datagrams go unanswered as before.
-        if super::ports::host_udp_relay() {
+        if relays && super::ports::host_udp_relay() {
             vm.listen(super::ports::HOST_UDP_PORT, Box::new(super::ports::serve_host_udp))?;
         }
         if !super::ports::host_loopback() {
             crate::diag::info!("containers don't reach this Mac's loopback through host.docker.internal (ASAGIRI_HOST_LOOPBACK=off)");
         }
         // Outbound container TCP to VPN tunnel routes or under host egress.
-        vm.listen(asagiri_proto::EGRESS_TCP_PORT, Box::new(super::ports::serve_egress))?;
+        if relays {
+            vm.listen(asagiri_proto::EGRESS_TCP_PORT, Box::new(super::ports::serve_egress))?;
+        }
         // SSH agent forwarding, for containers that mount /run/host-services/ssh-auth.sock.
         vm.listen(super::ports::SSH_AGENT_PORT, Box::new(super::ports::serve_ssh_agent))?;
         // A build step's `RUN --mount=type=ssh`: relayed to the agent the

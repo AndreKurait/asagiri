@@ -2427,6 +2427,15 @@ pub fn host_udp_relay() -> bool {
     *ON.get_or_init(|| host_udp_relay_from(std::env::var("ASAGIRI_HOST_UDP").ok().as_deref()))
 }
 
+/// Whether the guest dials the host's relays (`HOST_BOUND_PORT`,
+/// `HOST_UDP_PORT`, `EGRESS_TCP_PORT`): only asagiri-init in a VM does
+/// (its `start_vm_relays`). The agent on a Linux host maps
+/// host.docker.internal to the bridge gateway and redirects nothing to the
+/// host, so the daemon there keeps no listener (and no accept loop) for them.
+pub(super) const fn guest_dials_host_relays() -> bool {
+    !cfg!(target_os = "linux")
+}
+
 /// `ASAGIRI_HOST_UDP`'s value: only an explicit on turns it on.
 fn host_udp_relay_from(v: Option<&str>) -> bool {
     v.map(str::trim).is_some_and(|v| ["on", "1", "true", "yes"].iter().any(|o| v.eq_ignore_ascii_case(o)))
@@ -5205,6 +5214,12 @@ mod tests {
         for off in [None, Some(""), Some("off"), Some("0"), Some("no"), Some("onn")] {
             assert!(!super::host_udp_relay_from(off), "{off:?}");
         }
+    }
+
+    #[test]
+    fn only_a_vm_guest_gets_host_relay_listeners() {
+        // asagiri-init starts the relays that dial them in a VM only.
+        assert_eq!(super::guest_dials_host_relays(), !cfg!(target_os = "linux"));
     }
 
     /// A published port's socket and wake pipe are close-on-exec, so a child
