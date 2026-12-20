@@ -24,6 +24,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(test)]
+thread_local! {
+    /// How many image configs this test thread has read.
+    pub(crate) static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The most an image config may be: real ones are a few KB.
 pub const MAX_CONFIG: u64 = 16 << 20;
 
@@ -563,6 +569,8 @@ impl Store {
     /// registry could serve a huge blob under that name, so anything over
     /// `MAX_CONFIG` is refused rather than loaded into memory.
     pub fn read_config(&self, digest: &str) -> std::io::Result<Vec<u8>> {
+        #[cfg(test)]
+        CONFIG_READS.with(|n| n.set(n.get() + 1));
         let _pin = self.pin(digest);
         let path = self.blob_path(digest)?;
         let len = std::fs::metadata(&path)?.len();

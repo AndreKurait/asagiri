@@ -995,6 +995,11 @@ impl Store {
     /// Uses the `(blob_len, mtime_sec, mtime_nsec)` sidecar cache so unchanged blobs
     /// verify without re-decompression while tampered or missing blobs fail.
     pub fn check_image(&self, image: &Image) -> io::Result<()> {
+        self.checked_config(image).map(drop)
+    }
+
+    /// [`Store::check_image`], handing back the config it read and checked.
+    fn checked_config(&self, image: &Image) -> io::Result<serde_json::Value> {
         let _pins = self.hold_image(image);
         let config_bytes = self.read_config(&image.config_digest)?;
         let config: serde_json::Value = serde_json::from_slice(&config_bytes).map_err(|e| {
@@ -1004,16 +1009,14 @@ impl Store {
             )
         })?;
         self.check_diff_ids(&config, &image.layers)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", image.name)))
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", image.name)))?;
+        Ok(config)
     }
 
-    /// Verifies `image` via [`Store::check_image`] and returns its ordered `diff_ids`.
+    /// Verifies `image` via [`Store::check_image`] and returns its ordered
+    /// `diff_ids`, from the config that check read rather than a second read.
     pub fn checked_diff_ids(&self, image: &Image) -> io::Result<Vec<String>> {
-        self.check_image(image)?;
-        let config: serde_json::Value =
-            serde_json::from_slice(&self.read_config(&image.config_digest)?).map_err(|e| {
-                io::Error::new(io::ErrorKind::InvalidData, format!("image config: {e}"))
-            })?;
+        let config = self.checked_config(image)?;
         let ids = parse_config_diff_ids(&config)
             .map_err(|m| io::Error::new(io::ErrorKind::InvalidData, m))?;
         Ok(ids.into_iter().map(str::to_owned).collect())
@@ -1437,7 +1440,9 @@ mod tests {
 
         assert_eq!(store.known_diff_id(&l.digest).as_deref(), Some(diff_id.as_str()));
         assert_eq!(store.known_unpacked_len(&l.digest), Some(tar.len() as u64));
+        let reads = crate::store::CONFIG_READS.with(std::cell::Cell::get);
         assert_eq!(store.checked_diff_ids(&valid_img).unwrap(), vec![diff_id.clone()]);
+        assert_eq!(crate::store::CONFIG_READS.with(std::cell::Cell::get) - reads, 1, "the checked config is read once");
         let (resolved, _pin) = store
             .resolve_layer_by_diff_id(&diff_id)
             .unwrap()

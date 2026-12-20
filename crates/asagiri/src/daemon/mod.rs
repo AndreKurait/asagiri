@@ -469,13 +469,16 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     asagiri_image::set_proxy_source(proxy::for_registry);
     // The system's root certificates are read once, here while nothing
     // waits for them, and not by the first pull: asking the macOS keychain
-    // about each of its certificates takes a moment (#303).
-    let _ = std::thread::Builder::new().name("asagiri-tls-roots".into()).spawn(|| {
-        // In WSL, the Windows roots asagiri-win sent last time (#303).
-        #[cfg(target_os = "linux")]
-        hostroots::load();
-        let _ = asagiri_image::roots::trusted();
-    });
+    // about each of its certificates takes a moment (#303). A Linux host
+    // reads them from a file, quickly, on first use (`warm_roots_at_start`).
+    if warm_roots_at_start() {
+        let _ = std::thread::Builder::new().name("asagiri-tls-roots".into()).spawn(|| {
+            // In WSL, the Windows roots asagiri-win sent last time (#303).
+            #[cfg(target_os = "linux")]
+            hostroots::load();
+            let _ = asagiri_image::roots::trusted();
+        });
+    }
     // containerd's API and the CRI, on a socket beside docker.sock, only
     // when switched on ([`containerd_api_enabled`]). The Docker API does not
     // depend on it: if it cannot start, say so and go on.
@@ -628,6 +631,20 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     // Cancellation must not let the main thread exit before guest shutdown.
     let _ = signals.join();
     Ok(())
+}
+
+/// Whether the daemon reads the trusted roots as it starts. On a Mac,
+/// asking the keychain about each certificate takes a moment; in WSL, the
+/// Windows roots kept from last time must be in place before any client
+/// uses them. A Linux host's roots are a file read, and only the clients
+/// built on Asagiri's list (not the registry's, on the platform verifier)
+/// use them: read on first use, they stay out of the daemon's memory
+/// (about 2 MiB parsed) until one does.
+fn warm_roots_at_start() -> bool {
+    #[cfg(target_os = "linux")]
+    return hostroots::in_wsl();
+    #[cfg(not(target_os = "linux"))]
+    true
 }
 
 #[cfg(target_os = "linux")]
@@ -1833,5 +1850,13 @@ mod containerd_api_tests {
             assert!(!containerd_api_setting(Some(std::ffi::OsStr::new(value))), "{value:?}");
         }
         assert!(containerd_api_setting(Some(std::ffi::OsStr::new("1"))));
+    }
+
+    #[test]
+    fn only_a_mac_or_wsl_reads_the_trusted_roots_at_start() {
+        #[cfg(target_os = "macos")]
+        assert!(super::warm_roots_at_start());
+        #[cfg(target_os = "linux")]
+        assert_eq!(super::warm_roots_at_start(), super::hostroots::in_wsl(), "a Linux host reads its roots on first use");
     }
 }
