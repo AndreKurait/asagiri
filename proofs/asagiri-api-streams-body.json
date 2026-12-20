@@ -1,0 +1,66 @@
+{
+  "summary": "A request's body may be any size exactly for PUT of a path that begins /containers/ and ends /archive, POST of one that begins /asagiri/containers/ and ends /upper, and POST /images/load, /images/create and /build.",
+  "source": "crates/asagiri/src/daemon/api/streams_body.rs",
+  "signature": "pub(super) fn streams_body(method: &str, path: &str) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let p = path.as_bytes();",
+      "file": "proofs/asagiri-api-streams-body-split.txt"
+    },
+    {
+      "anchor": "    while index < prefix.len() {",
+      "file": "proofs/asagiri-api-streams-body-prefix.txt"
+    },
+    {
+      "anchor": "    while at < suffix.len() {",
+      "file": "proofs/asagiri-api-streams-body-suffix.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "put-and-post-swapped",
+      "before": "if method == \"PUT\" {",
+      "after": "if method == \"POST\" {"
+    },
+    {
+      "name": "build-dropped",
+      "before": " || path == \"/build\"",
+      "after": ""
+    },
+    {
+      "name": "suffix-unchecked",
+      "before": "if p[start + at] != suffix[at] {",
+      "after": "if false {"
+    },
+    {
+      "name": "prefix-first-byte-unchecked",
+      "before": "if p[index] != prefix[index] {",
+      "after": "if index > 0 && p[index] != prefix[index] {"
+    },
+    {
+      "name": "suffix-read-one-early",
+      "before": "let start = p.len() - suffix.len();",
+      "after": "let start = p.len() - suffix.len() - 1;"
+    },
+    {
+      "name": "other-methods-stream",
+      "before": "    } else {\n        return false;\n    };",
+      "after": "    } else {\n        return true;\n    };"
+    },
+    {
+      "name": "upper-as-uppers",
+      "before": "const UPPER: [u8; 6] = [b'/', b'u', b'p', b'p', b'e', b'r'];",
+      "after": "const UPPER: [u8; 6] = [b'u', b'p', b'p', b'e', b'r', b's'];"
+    }
+  ],
+  "retired_tests": []
+}

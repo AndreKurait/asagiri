@@ -1,0 +1,4 @@
+    let p = path.as_bytes();
+    proof {
+        words();
+    }

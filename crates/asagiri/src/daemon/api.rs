@@ -28,6 +28,7 @@ mod image_reserved_label;
 mod label_word;
 mod parse_link_bounds;
 mod path_within;
+mod streams_body;
 mod unpack_cap_want;
 mod upload_compression;
 mod valid_hostname_bytes;
@@ -45,6 +46,7 @@ use image_reserved_label::image_reserved_label;
 use label_word::label_word;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
+use streams_body::streams_body;
 use unpack_cap_want::unpack_cap_want;
 use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
@@ -131,15 +133,6 @@ pub fn serve_as(stream: UnixStream, engine: Arc<Engine>, caller: Caller) -> io::
         // Re-arm the idle timeout for the next request on this connection.
         let _ = r.get_ref().set_read_timeout(Some(HEADER_TIMEOUT));
     }
-}
-
-/// Requests whose bodies can be any size: archives and image tarballs
-/// (`/images/create` is `docker import`'s; a pull's, when a client sends
-/// one, is read out after it, by `http::finish_body`).
-fn streams_body(method: &str, path: &str) -> bool {
-    matches!((method, path), ("PUT", p) if p.starts_with("/containers/") && p.ends_with("/archive"))
-        || matches!((method, path), ("POST", p) if p.starts_with("/asagiri/containers/") && p.ends_with("/upper"))
-        || (method == "POST" && matches!(path, "/images/load" | "/images/create" | "/build"))
 }
 
 pub(super) enum Next {
