@@ -17,6 +17,8 @@ use super::sys;
 // (proofs/init-relay-*.json).
 mod egress_dst_allowed;
 use egress_dst_allowed::egress_dst_allowed;
+mod frame_room;
+use frame_room::frame_room;
 mod loopback_port_of;
 use loopback_port_of::loopback_port_of;
 mod redirected_from;
@@ -210,12 +212,14 @@ fn read_into(fd: RawFd, buf: &mut Vec<u8>, max: usize) -> io::Result<usize> {
 /// empty frame that ends the stream.
 fn read_frame_into(fd: RawFd, buf: &mut Vec<u8>, max: usize) -> io::Result<usize> {
     let start = buf.len();
-    if max <= start + 4 {
+    let room = frame_room(start, max);
+    if room == 0 {
         return Ok(1); // not EOF; just full
     }
     buf.resize(max, 0);
-    // SAFETY: reading into the spare part of a buffer we own, after the frame's length.
-    let n = unsafe { libc::read(fd, buf[start + 4..].as_mut_ptr().cast(), max - start - 4) };
+    // SAFETY: reading into the spare part of a buffer we own, after the
+    // frame's length: `room` is exactly `max - start - 4`.
+    let n = unsafe { libc::read(fd, buf[start + 4..].as_mut_ptr().cast(), room) };
     if n < 0 {
         buf.truncate(start);
         return Err(io::Error::last_os_error());

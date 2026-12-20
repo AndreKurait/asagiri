@@ -1,0 +1,34 @@
+{
+  "summary": "A framed read takes exactly the bytes left after the frame's 4-byte length, max - start - 4, and none when max <= start + 4 (with no overflow for any start and max); whatever it takes ends exactly at max.",
+  "source": "crates/asagiri-init/src/linux/relay/frame_room.rs",
+  "signature": "pub(super) fn frame_room(start: usize, max: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "last-byte-refused",
+      "before": "max - start <= 4",
+      "after": "max - start <= 5"
+    },
+    {
+      "name": "header-forgotten",
+      "before": "max - start - 4\n}",
+      "after": "max - start\n}"
+    },
+    {
+      "name": "full-reads-one",
+      "before": "return 0;",
+      "after": "return 1;"
+    },
+    {
+      "name": "old-sum",
+      "before": "max <= start || max - start <= 4",
+      "after": "max <= start + 4"
+    }
+  ],
+  "retired_tests": []
+}
