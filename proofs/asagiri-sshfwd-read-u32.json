@@ -9,7 +9,9 @@
     {"name": "five-bytes-needed", "before": "b.len() < 4", "after": "b.len() < 5"},
     {"name": "byte-order-swapped", "before": "b[2] as u32 * 0x100 + b[3] as u32", "after": "b[3] as u32 * 0x100 + b[2] as u32"},
     {"name": "rest-overlaps", "before": "&b[4..]", "after": "&b[3..]"},
-    {"name": "high-byte-weight", "before": "b[0] as u32 * 0x100_0000", "after": "b[0] as u32 * 0x10_0000"}
+    {"name": "high-byte-weight", "before": "b[0] as u32 * 0x100_0000", "after": "b[0] as u32 * 0x10_0000"},
+    {"name": "review-short-input-reads-zero", "before": "        return None;", "after": "        return Some((0, b));"},
+    {"name": "review-low-bit-lost", "before": "b[3] as u32;", "after": "(b[3] & 0xfe) as u32;"}
   ],
   "retired_tests": []
 }

@@ -61,7 +61,9 @@
       "name": "skips-from",
       "before": "let mut i = from;",
       "after": "let mut i = from + 1;"
-    }
+    },
+    {"name": "review-answers-from", "before": "return Some(i);", "after": "return Some(from);"},
+    {"name": "review-space-not-a-delimiter", "before": "b' ' | b'/'", "after": "b'/'"}
   ],
   "retired_tests": []
 }

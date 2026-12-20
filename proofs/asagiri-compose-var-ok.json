@@ -15,7 +15,9 @@
     {"name": "leading-digit-allowed", "before": "matches!(b[0], b'A'..=b'Z' | b'a'..=b'z')", "after": "matches!(b[0], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9')"},
     {"name": "dash-allowed", "before": "|| c == b'_')", "after": "|| c == b'_' || c == b'-')"},
     {"name": "empty-allowed", "before": "b.is_empty() || ", "after": ""},
-    {"name": "only-eleven-bytes-kept", "before": "if i < 12 {", "after": "if i < 11 {"}
+    {"name": "only-eleven-bytes-kept", "before": "if i < 12 {", "after": "if i < 11 {"},
+    {"name": "review-home-allowed", "before": "b'H', b'O', b'M', b'E'", "after": "b'H', b'O', b'M', b'X'"},
+    {"name": "review-underscore-start-refused", "before": "b[0] == b'_'", "after": "b[0] == b'-'"}
   ],
   "retired_tests": []
 }

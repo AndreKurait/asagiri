@@ -60,7 +60,9 @@
       "name": "zero-is-one-zero-byte",
       "before": "let pad = !v.is_empty() && v[0] >= 0x80;",
       "after": "let pad = v.is_empty() || v[0] >= 0x80;"
-    }
+    },
+    {"name": "review-half-the-body", "before": "out.extend_from_slice(v);", "after": "out.extend_from_slice(&v[..v.len() / 2]);"},
+    {"name": "review-pad-byte-high", "before": "out.push(0);", "after": "out.push(0x80);"}
   ],
   "retired_tests": []
 }

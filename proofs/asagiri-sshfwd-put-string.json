@@ -11,7 +11,9 @@
     {"name": "little-endian-pair", "before": "    out.push((n >> 8) as u8);\n    out.push(n as u8);", "after": "    out.push(n as u8);\n    out.push((n >> 8) as u8);"},
     {"name": "wrong-shift", "before": "(n >> 16) as u8", "after": "(n >> 15) as u8"},
     {"name": "body-dropped", "before": "    out.extend_from_slice(s);", "after": "    out.extend_from_slice(&s[..0]);"},
-    {"name": "length-off-by-one", "before": "let n = s.len() as u32;", "after": "let n = (s.len() as u32).wrapping_add(1);"}
+    {"name": "length-off-by-one", "before": "let n = s.len() as u32;", "after": "let n = (s.len() as u32).wrapping_add(1);"},
+    {"name": "review-low-length-bit-set", "before": "out.push(n as u8);", "after": "out.push(n as u8 | 1);"},
+    {"name": "review-third-byte-masked", "before": "(n >> 8) as u8", "after": "(n >> 8) as u8 & 0x7f"}
   ],
   "retired_tests": []
 }

@@ -76,7 +76,9 @@
       "name": "vertical-tab-not-white",
       "before": "b'\\n' | 0x0b | 0x0c",
       "after": "b'\\n' | 0x0c"
-    }
+    },
+    {"name": "review-jpeg-third-byte", "before": "bytes[2] == 0xff", "after": "bytes[2] == 0xfe"},
+    {"name": "review-webp-called-png", "before": "Some(\"image/webp\")", "after": "Some(\"image/png\")"}
   ],
   "retired_tests": [
     {

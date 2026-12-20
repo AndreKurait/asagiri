@@ -9,7 +9,9 @@
     {"name": "one-over-the-limit", "before": "len > MAX_MESSAGE", "after": "len > MAX_MESSAGE + 1"},
     {"name": "limit-refused", "before": "len > MAX_MESSAGE", "after": "len >= MAX_MESSAGE"},
     {"name": "little-endian", "before": "header[0] as usize * 0x100_0000 + header[1] as usize * 0x1_0000 + header[2] as usize * 0x100 + header[3] as usize", "after": "header[3] as usize * 0x100_0000 + header[2] as usize * 0x1_0000 + header[1] as usize * 0x100 + header[0] as usize"},
-    {"name": "raised-limit", "before": "256 << 10", "after": "256 << 11"}
+    {"name": "raised-limit", "before": "256 << 10", "after": "256 << 11"},
+    {"name": "review-refusal-is-zero-length", "before": "        return None;", "after": "        return Some(0);"},
+    {"name": "review-length-one-short", "before": "    Some(len)", "after": "    Some(len - 1)"}
   ],
   "retired_tests": []
 }

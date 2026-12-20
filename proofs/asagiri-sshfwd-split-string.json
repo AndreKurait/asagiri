@@ -8,7 +8,9 @@
     {"name": "exact-fit-refused", "before": "n > b.len()", "after": "n >= b.len()"},
     {"name": "length-unchecked", "before": "n > b.len()", "after": "false"},
     {"name": "body-one-short", "before": "&b[..n]", "after": "&b[..n / 2]"},
-    {"name": "rest-includes-body", "before": "&b[n..]", "after": "&b[0..]"}
+    {"name": "rest-includes-body", "before": "&b[n..]", "after": "&b[0..]"},
+    {"name": "review-short-input-split-anyway", "before": "        return None;", "after": "        return Some((b, b));"},
+    {"name": "review-body-and-rest-swapped", "before": "Some((&b[..n], &b[n..]))", "after": "Some((&b[n..], &b[..n]))"}
   ],
   "retired_tests": []
 }

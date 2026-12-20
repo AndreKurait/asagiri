@@ -42,7 +42,9 @@
       "name": "keeps-the-last-zero",
       "before": "i < v.len() &&",
       "after": "i + 1 < v.len() &&"
-    }
+    },
+    {"name": "review-number-dropped", "before": "&v[i..]", "after": "&v[i..i]"},
+    {"name": "review-only-first-zero", "before": "i < v.len() &&", "after": "i < 1 && i < v.len() &&"}
   ],
   "retired_tests": []
 }
