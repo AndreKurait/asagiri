@@ -1,0 +1,34 @@
+{
+  "summary": "An outbox holding buf_len bytes of a budget has room for exactly budget - buf_len - overhead payload bytes, and 0 whenever buf_len + overhead reaches the budget, for every usize triple without overflow; so it has room exactly when buf_len + overhead < budget.",
+  "source": "crates/asagiri-init/src/linux/outbox/output_room.rs",
+  "signature": "pub(super) fn output_room(buf_len: usize, budget: usize, overhead: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "overhead-ignored",
+      "before": ".saturating_sub(buf_len).saturating_sub(overhead)",
+      "after": ".saturating_sub(buf_len)"
+    },
+    {
+      "name": "queued-bytes-ignored",
+      "before": "budget.saturating_sub(buf_len).saturating_sub(overhead)",
+      "after": "budget.saturating_sub(overhead)"
+    },
+    {
+      "name": "wrapping-room",
+      "before": "budget.saturating_sub(buf_len).saturating_sub(overhead)",
+      "after": "budget.wrapping_sub(buf_len).saturating_sub(overhead)"
+    },
+    {
+      "name": "one-byte-over",
+      "before": "budget.saturating_sub(buf_len).saturating_sub(overhead)",
+      "after": "budget.saturating_sub(buf_len).saturating_sub(overhead).saturating_add(1)"
+    }
+  ],
+  "retired_tests": []
+}

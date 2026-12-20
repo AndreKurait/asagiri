@@ -12,6 +12,12 @@ use std::io;
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
 
+mod fits_budget;
+mod output_room;
+
+use fits_budget::fits_budget;
+use output_room::output_room;
+
 /// Default outbox budget for the daemon / controller link (256 KiB).
 pub const CONTROLLER_BUDGET: usize = 256 * 1024;
 
@@ -60,7 +66,7 @@ impl Outbox {
     /// Maximum payload bytes of a `Msg::Output` frame with `overhead` header
     /// bytes that can be queued right now without exceeding the budget.
     pub fn output_room(&self, overhead: usize) -> usize {
-        self.budget.saturating_sub(self.buf.len()).saturating_sub(overhead)
+        output_room(self.buf.len(), self.budget, overhead)
     }
 
     /// Whether at least one byte of container output with `overhead` header
@@ -72,7 +78,7 @@ impl Outbox {
     /// Queues a whole output frame if it fits within the budget. Returns
     /// `false` without mutating the queue when full.
     pub fn push_output(&mut self, frame: &[u8]) -> bool {
-        if self.buf.len().saturating_add(frame.len()) > self.budget {
+        if !fits_budget(self.buf.len(), frame.len(), self.budget) {
             self.note_full();
             return false;
         }

@@ -1,0 +1,29 @@
+{
+  "summary": "An output frame of frame_len bytes may join an outbox holding buf_len bytes exactly when buf_len + frame_len <= budget (the sum saturates, so for every budget below usize::MAX an overflowing sum is refused instead of wrapping), so an accepted push never leaves the outbox above a budget below usize::MAX.",
+  "source": "crates/asagiri-init/src/linux/outbox/fits_budget.rs",
+  "signature": "pub(super) fn fits_budget(buf_len: usize, frame_len: usize, budget: usize) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "full-budget-refused",
+      "before": "<= budget",
+      "after": "< budget"
+    },
+    {
+      "name": "wrapping-sum",
+      "before": "buf_len.saturating_add(frame_len)",
+      "after": "buf_len.wrapping_add(frame_len)"
+    },
+    {
+      "name": "frame-ignored",
+      "before": "buf_len.saturating_add(frame_len) <= budget",
+      "after": "buf_len <= budget"
+    }
+  ],
+  "retired_tests": []
+}
