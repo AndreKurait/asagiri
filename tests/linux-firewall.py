@@ -74,6 +74,101 @@ finally:
 """
 
 
+def own_table_changes(before, after, other_bridges):
+    """What changed in Asagiri's `nft -j list table ip asagiri` from `before`
+    to `after`, other than what its foreign-bridge isolation adds: a list of
+    problems, empty when there are none. Handles (a rebuilt table gets new
+    ones) and nft's metainfo are ignored. Every object but the rules must be
+    unchanged, every rule of `before` must still be in its chain in the same
+    relative order, and every added rule must drop, name one of
+    `other_bridges` (bridges in this namespace that are not Asagiri's) and
+    carry no other verdict. The engine adds such a rule to its own forward
+    chain for each foreign bridge (netlink.rs forward_filter_in) and no
+    chain or set for it."""
+    def without_handles(value):
+        if isinstance(value, list):
+            return [without_handles(item) for item in value]
+        if isinstance(value, dict):
+            return {key: without_handles(item) for key, item in value.items() if key != "handle"}
+        return value
+
+    def split(listing):
+        items = [without_handles(item) for item in listing["nftables"] if "metainfo" not in item]
+        return [item for item in items if "rule" not in item], [item["rule"] for item in items if "rule" in item]
+
+    def verdicts(value):
+        if isinstance(value, list):
+            return {verdict for item in value for verdict in verdicts(item)}
+        if isinstance(value, dict):
+            found = {key for key in value if key in ("accept", "drop", "reject", "jump", "goto", "return", "queue", "continue")}
+            return found | {verdict for item in value.values() for verdict in verdicts(item)}
+        return set()
+
+    problems = []
+    objects_before, rules_before = split(before)
+    objects_after, rules_after = split(after)
+    if objects_after != objects_before:
+        problems.append("tables, chains or sets changed: " + json.dumps(
+            [item for item in objects_after if item not in objects_before]
+            + [{"removed": item} for item in objects_before if item not in objects_after]))
+    chains = list(dict.fromkeys(rule["chain"] for rule in rules_before + rules_after))
+    for chain in chains:
+        old = [rule for rule in rules_before if rule["chain"] == chain]
+        kept = 0
+        for rule in (rule for rule in rules_after if rule["chain"] == chain):
+            if kept < len(old) and rule == old[kept]:
+                kept += 1
+                continue
+            text = json.dumps(rule.get("expr", []))
+            names = [name for name in other_bridges if json.dumps(name) in text]
+            if verdicts(rule.get("expr", [])) != {"drop"} or not names:
+                problems.append(f"unexpected rule in {chain}: " + json.dumps(rule))
+        if kept < len(old):
+            problems.append(f"rule removed or moved in {chain}: " + json.dumps(old[kept]))
+    return problems
+
+
+def self_test():
+    """Checks own_table_changes on synthetic listings: python3 tests/linux-firewall.py --self-test"""
+    def listing(rules, base=0):
+        items = [{"metainfo": {"version": "1.1.1", "json_schema_version": 1}},
+                 {"table": {"family": "ip", "name": "asagiri", "handle": base + 1}},
+                 {"chain": {"family": "ip", "table": "asagiri", "name": "forward", "handle": base + 2,
+                            "type": "filter", "hook": "forward", "prio": 0, "policy": "accept"}}]
+        for index, expr in enumerate(rules):
+            items.append({"rule": {"family": "ip", "table": "asagiri", "chain": "forward",
+                                   "handle": base + 10 + index, "expr": expr}})
+        return {"nftables": items}
+
+    def ifname(key, name, op="=="):
+        return {"match": {"op": op, "left": {"meta": {"key": key}}, "right": name}}
+    imds = [ifname("iifname", "asagiri*"),
+            {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}},
+                       "right": {"prefix": {"addr": "169.254.0.0", "len": 16}}}}, {"drop": None}]
+    out = [ifname("oifname", "asagiri*", "!="), {"accept": None}]
+    last = [{"drop": None}]
+    docker0 = [ifname("iifname", "asagiri*"), ifname("oifname", "docker0"),
+               {"match": {"op": "!", "left": {"ct": {"key": "state"}}, "right": ["established", "related"]}},
+               {"match": {"op": "!", "left": {"ct": {"key": "status"}}, "right": "dnat"}}, {"drop": None}]
+    before = listing([imds, out, last])
+    cases = [
+        ("same rules, new handles", listing([imds, out, last], base=40), [], True),
+        ("a docker0 isolation drop added", listing([imds, docker0, out, last], base=40), ["docker0"], True),
+        ("a drop for a bridge that is not there", listing([imds, docker0, out, last]), ["br-1234"], False),
+        ("an accept added", listing([imds, [ifname("oifname", "docker0"), {"accept": None}], out, last]), ["docker0"], False),
+        ("a drop that also jumps", listing([imds, docker0[:-1] + [{"jump": {"target": "x"}}], out, last]), ["docker0"], False),
+        ("an original rule removed", listing([imds, docker0, last]), ["docker0"], False),
+        ("original rules reordered", listing([out, imds, last]), [], False),
+        ("a chain added", {"nftables": listing([imds, out, last])["nftables"]
+                           + [{"chain": {"family": "ip", "table": "asagiri", "name": "extra"}}]}, [], False),
+    ]
+    for name, after, bridges, accepted in cases:
+        problems = own_table_changes(before, after, bridges)
+        assert (not problems) == accepted, (name, problems)
+        print(("accepted " if accepted else "refused  ") + name + ("" if accepted else ": " + problems[0][:90]))
+    print("own_table_changes self-test passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bin", type=Path)
@@ -448,8 +543,18 @@ def main():
         exchange("removing DOCKER-USER rules restores Asagiri blocking", peer_ip, True, False, host_ip)
         assert iptables("-S", "DOCKER-USER").stdout == docker_user_before
         assert iptables("-S", "FORWARD").stdout.startswith("-P FORWARD DROP\n")
-        assert json.loads(engine("nft", "-j", "list", "table", "ip", "asagiri").stdout) == json.loads(own_rules)
-        result("Docker and Asagiri firewall ownership remains intact")
+        # The second engine's bridges are foreign to Asagiri, which isolates
+        # its own bridges from them in its own forward chain; nothing else
+        # in its table may change.
+        other_bridges = sorted(link["ifname"] for link in json.loads(engine("ip", "-j", "link", "show", "type", "bridge").stdout)
+                               if not link["ifname"].startswith("asagiri"))
+        assert other_bridges, "the reference Docker daemon made no bridge"
+        final_rules = engine("nft", "-j", "list", "table", "ip", "asagiri").stdout
+        (output / "asagiri-rules-final.json").write_text(final_rules)
+        problems = own_table_changes(json.loads(own_rules), json.loads(final_rules), other_bridges)
+        assert not problems, "Asagiri's table changed beyond isolating " + ", ".join(other_bridges) + ":\n" + "\n".join(problems)
+        record["foreign_bridges"] = other_bridges
+        result("Docker and Asagiri firewall ownership remains intact", foreign_bridges=other_bridges)
         reference("rm", "-f", "firewall-reference")
         dock("rm", "-f", "firewall-client")
         if args.user_network:
@@ -489,4 +594,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+    else:
+        main()

@@ -914,10 +914,6 @@ impl VmLink {
         }
         #[cfg(target_os = "linux")]
         let agent_dir = vm.agent_dir().to_owned();
-        #[cfg(target_os = "linux")]
-        if let Some(port) = super::mirror::port() {
-            let _ = std::fs::write(agent_dir.join("mirror-port"), format!("{port}\n"));
-        }
         let stop_reason = vm.stop_reason_handle();
         Ok(VmLink {
             id,
@@ -1441,18 +1437,6 @@ impl VmLink {
             return text.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
         }
         Vec::new()
-    }
-
-    /// Publishes the build image mirror's TCP port into the Linux host agent's
-    /// folder so `asagiri-init`'s `INPUT` firewall sync allows containers on
-    /// `asagiri+` to reach the mirror even when `INPUT` drops incoming traffic.
-    pub fn write_mirror_port(&self, port: u16) {
-        #[cfg(target_os = "linux")]
-        {
-            let _ = std::fs::write(self.agent_dir.join("mirror-port"), format!("{port}\n"));
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = port;
     }
 
     /// Asks the guest to power off. The VM itself is released when the link drops.

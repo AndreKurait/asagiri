@@ -441,8 +441,8 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     // Before any container starts (the boot restarts some): on a Linux host
     // with AppArmor, Asagiri's profile is loaded now, once; with SELinux, its
     // policy is detected once. The build image mirror's loopback port is
-    // reserved here, so a Linux host's firewall allows it from the very first
-    // sync; it is the listener `builder::watch` opened a moment later anyway.
+    // reserved here; it is the listener `builder::watch` opened a moment
+    // later anyway.
     #[cfg(target_os = "linux")]
     apparmor::init(&state_dir()?);
     #[cfg(target_os = "linux")]
