@@ -1,0 +1,5 @@
+        {
+            proof {
+                assert(dot_segment_at(bytes@, index as int));
+            }
+            return false;

@@ -19,11 +19,13 @@ use asagiri_proto::StrList;
 use super::devices::{self, Rule};
 use super::sys;
 
+mod cgroup_parent_ok;
 mod parse_strict_id;
 mod root_host;
 mod userns_entry_ok;
 mod valid_profile;
 
+use cgroup_parent_ok::cgroup_parent_ok;
 pub(super) use parse_strict_id::parse_strict_id;
 pub use root_host::IdMap;
 use root_host::root_host;
@@ -360,23 +362,13 @@ pub fn parse(list: StrList<'_>) -> io::Result<HostOpts> {
 }
 
 /// Validates and normalizes an absolute cgroup parent path beneath `/sys/fs/cgroup`.
+/// `cgroup_parent_ok` decides (proved for every input); this joins the
+/// non-empty segments with single slashes.
 pub fn validate_cgroup_parent(raw: &str) -> Option<String> {
-    if !raw.starts_with('/') || raw.len() > 512 || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if !cgroup_parent_ok(raw) {
         return None;
     }
-    let mut segs = Vec::new();
-    for seg in raw.split('/') {
-        if seg.is_empty() {
-            continue;
-        }
-        if seg == "." || seg == ".." {
-            return None;
-        }
-        segs.push(seg);
-    }
-    if segs.is_empty() {
-        return None;
-    }
+    let segs: Vec<&str> = raw.split('/').filter(|seg| !seg.is_empty()).collect();
     Some(format!("/{}", segs.join("/")))
 }
 

@@ -1,0 +1,71 @@
+{
+  "summary": "A cgroup parent path is accepted exactly when its UTF-8 bytes are 1 to 512, start with a slash, hold no control byte (below 0x20, or 0x7f), no '.' or '..' segment between slashes and at least one non-slash byte; validate_cgroup_parent, which joins the non-empty segments, is not itself proved.",
+  "source": "crates/asagiri-init/src/linux/hostopts/cgroup_parent_ok.rs",
+  "signature": "pub(super) fn cgroup_parent_ok(raw: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 0;\n    while index < bytes.len() {",
+      "file": "proofs/init-hostopts-cgroup-parent-ok-loop.txt"
+    },
+    {
+      "anchor": "        {\n            return false;",
+      "file": "proofs/init-hostopts-cgroup-parent-ok-dot.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/init-hostopts-cgroup-parent-ok-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "relative-accepted",
+      "before": "bytes.is_empty() || bytes[0] != b'/' || ",
+      "after": "bytes.is_empty() || "
+    },
+    {
+      "name": "length-off-by-one",
+      "before": "bytes.len() > 512",
+      "after": "bytes.len() > 513"
+    },
+    {
+      "name": "delete-accepted",
+      "before": "b < 0x20 || b == 0x7f",
+      "after": "b < 0x20"
+    },
+    {
+      "name": "unit-separator-accepted",
+      "before": "b < 0x20 ||",
+      "after": "b < 0x1f ||"
+    },
+    {
+      "name": "dot-segment-accepted",
+      "before": "                || bytes[index + 1] == b'/'\n",
+      "after": ""
+    },
+    {
+      "name": "trailing-dotdot-accepted",
+      "before": "(index + 2 == bytes.len() || bytes[index + 2] == b'/')",
+      "after": "bytes[index + 2] == b'/'"
+    },
+    {
+      "name": "dotdot-inside-a-name",
+      "before": "            && (index == 0 || bytes[index - 1] == b'/')\n",
+      "after": ""
+    },
+    {
+      "name": "slashes-only-accepted",
+      "before": "    has_segment\n}",
+      "after": "    true\n}"
+    }
+  ],
+  "retired_tests": []
+}
