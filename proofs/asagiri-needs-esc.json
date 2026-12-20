@@ -1,0 +1,84 @@
+{
+  "summary": "An image name or container path is escaped for the engine's API byte by byte: ASCII letters, digits and /-._:@ stay, every other byte (~, %, ?, &, #, space, bytes from 0x80) becomes % and two uppercase hex digits, so only those bytes and % appear in the result.",
+  "source": "crates/asagiri/src/ui/needs/esc_bytes.rs",
+  "signature": "pub(super) fn esc_bytes(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/asagiri-needs-esc-loop.txt"
+    },
+    {
+      "anchor": "            let low = b & 15;",
+      "file": "proofs/asagiri-needs-esc-digits.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-needs-esc-step.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/asagiri-needs-esc-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "keep-ampersand",
+      "before": "b':' | b'@'",
+      "after": "b':' | b'@' | b'&'"
+    },
+    {
+      "name": "keep-tilde",
+      "before": "b':' | b'@'",
+      "after": "b':' | b'@' | b'~'"
+    },
+    {
+      "name": "drop-slash",
+      "before": " | b'/'",
+      "after": ""
+    },
+    {
+      "name": "drop-colon",
+      "before": " | b':'",
+      "after": ""
+    },
+    {
+      "name": "lowercase-hex",
+      "before": "{ b'A' + low - 10 }",
+      "after": "{ b'a' + low - 10 }"
+    },
+    {
+      "name": "digits-swapped",
+      "before": "let high = b >> 4;",
+      "after": "let high = b & 15;"
+    },
+    {
+      "name": "hex-off-by-one",
+      "before": "if high < 10 { b'0' + high }",
+      "after": "if high < 9 { b'0' + high }"
+    },
+    {
+      "name": "wrong-escape-mark",
+      "before": "out.push(b'%');",
+      "after": "out.push(b'#');"
+    },
+    {
+      "name": "digit-range-keeps-semicolon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b';'"
+    },
+    {
+      "name": "kept-byte-dropped",
+      "before": "            out.push(b);\n",
+      "after": "            let _ = b;\n"
+    }
+  ],
+  "retired_tests": []
+}
