@@ -182,12 +182,13 @@ pub(crate) fn config() -> Config {
     config_path().ok().map(|p| load_config_from(&p)).unwrap_or_default()
 }
 
-/// An extra certificate name: an IP address or a DNS name (`*.` allowed).
+/// An extra certificate name: an IP address or a DNS name (one leading `*.`
+/// allowed: a wildcard is only ever the whole left-most label).
 fn valid_san(name: &str) -> bool {
     name.parse::<std::net::IpAddr>().is_ok()
         || (!name.is_empty()
             && name.len() <= 253
-            && name.trim_start_matches("*.").split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
+            && name.strip_prefix("*.").unwrap_or(name).split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
 }
 
 /// An extra argument for `k3s server`: non-empty, bounded length, and free of
@@ -1270,6 +1271,14 @@ mod tests {
             assert!(super::valid_san(ok), "{ok}");
         }
         for bad in ["", "a b", "-x.com", "a..b", "x/y", "--flag"] {
+            assert!(!super::valid_san(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_certificate_wildcard_is_only_the_left_most_label() {
+        assert!(super::valid_san("*.example.com"));
+        for bad in ["*.*.example.com", "*.*.*.k8s", "a.*.example.com", "*"] {
             assert!(!super::valid_san(bad), "{bad}");
         }
     }
