@@ -30,9 +30,11 @@ use std::sync::OnceLock;
 
 mod inspect_shown;
 mod option_kind;
+mod profile_kind;
 
 use inspect_shown::{Shown, inspect_shown};
 use option_kind::{OptionKind, option_kind};
+use profile_kind::{Asked, Profile, profile_kind};
 
 /// The profile containers get by default.
 pub const DEFAULT_PROFILE: &str = "asagiri-default";
@@ -106,21 +108,24 @@ fn read_option(security_opt: &[String]) -> (&str, OptionKind) {
 /// or `None` to leave them as before. `loaded` says whether the kernel has a
 /// profile of that name.
 pub fn profile_for(security_opt: &[String], privileged: bool, host: &Host, loaded: impl Fn(&str) -> bool) -> Result<Option<String>, String> {
-    if !host.confines() {
-        return Ok(None);
-    }
-    let default = || match host {
-        Host::Failed(why) => Err(format!("{why}; to start this container without an AppArmor profile, run it with --security-opt apparmor=unconfined")),
-        _ => Ok(Some(DEFAULT_PROFILE.to_owned())),
+    let chosen = choice(security_opt);
+    let (asked, name) = match &chosen {
+        Ok(Choice::Default) => (Asked::Default, ""),
+        Ok(Choice::Unconfined) => (Asked::Unconfined, ""),
+        Ok(Choice::Named(DEFAULT_PROFILE)) => (Asked::NamedDefault, DEFAULT_PROFILE),
+        Ok(Choice::Named(name)) => (Asked::Named, *name),
+        Err(_) => (Asked::Invalid, ""),
     };
-    match choice(security_opt)? {
-        Choice::Unconfined => Ok(None),
-        // `--privileged` runs unconfined unless a profile is named, as with Docker.
-        Choice::Default if privileged => Ok(None),
-        Choice::Default => default(),
-        Choice::Named(DEFAULT_PROFILE) => default(),
-        Choice::Named(name) if loaded(name) => Ok(Some(name.to_owned())),
-        Choice::Named(name) => Err(format!("AppArmor profile {name:?} is not loaded on this host (load it with apparmor_parser first)")),
+    match profile_kind(asked, privileged, host.confines()) {
+        Profile::Leave => Ok(None),
+        Profile::Default => match host {
+            Host::Failed(why) => Err(format!("{why}; to start this container without an AppArmor profile, run it with --security-opt apparmor=unconfined")),
+            _ => Ok(Some(DEFAULT_PROFILE.to_owned())),
+        },
+        Profile::NamedIfLoaded if loaded(name) => Ok(Some(name.to_owned())),
+        Profile::NamedIfLoaded => Err(format!("AppArmor profile {name:?} is not loaded on this host (load it with apparmor_parser first)")),
+        // Only an invalid name gets here: `chosen` holds its refusal.
+        Profile::Invalid => chosen.map(|_| None),
     }
 }
 
