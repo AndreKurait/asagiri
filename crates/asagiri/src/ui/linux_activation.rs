@@ -11,6 +11,12 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
+// The view names a launch may carry, proved for every name
+// (proofs/asagiri-linux-activation-valid-view.rs).
+mod valid_view;
+
+use valid_view::valid_view;
+
 const OBJECT_PATH: &str = "/dev/asagiri/Window";
 const IFACE: &str = "dev.asagiri.Window";
 const XML: &str = r#"<node><interface name="dev.asagiri.Window"><method name="Launch"><arg type="b" name="autostart" direction="in"/><arg type="s" name="view" direction="in"/><arg type="a{sv}" name="platform_data" direction="in"/></method></interface></node>"#;
@@ -22,7 +28,6 @@ const CALL_TIMEOUT_MS: i32 = 5000;
 /// Tries when the owner quits between our `RequestName` and our `Launch`.
 const CLAIM_TRIES: u32 = 5;
 const RETRY_DELAY: Duration = Duration::from_millis(100);
-const MAX_VIEW_LEN: usize = 64;
 const MAX_STARTUP_ID_LEN: usize = 512;
 
 /// What a launch asked for: `asagiri ui --start --view NAME`, plus any desktop
@@ -79,11 +84,6 @@ impl Launch {
             .filter(|s| valid_startup_id(s));
         Some(Self { autostart, view, startup_id })
     }
-}
-
-/// The section names `--view` takes: short, plain words.
-fn valid_view(v: &str) -> bool {
-    v.len() <= MAX_VIEW_LEN && !v.starts_with('-') && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The session's name for Asagiri's window; dev builds get their own.
@@ -331,14 +331,5 @@ mod tests {
         assert!(matches!(got, Ok(Claim::Unanswered(_))), "must not claim a second window");
         assert!(started.elapsed() < Duration::from_secs(2), "no retries against a live owner");
         assert_eq!(request_name(&bus.connect(), &name).unwrap(), 3, "the first process still holds the name");
-    }
-
-    #[test]
-    fn views_are_plain_names() {
-        assert!(valid_view("images"));
-        assert!(valid_view("compose_1"));
-        assert!(!valid_view("--start"));
-        assert!(!valid_view("a b"));
-        assert!(!valid_view(&"a".repeat(MAX_VIEW_LEN + 1)));
     }
 }
