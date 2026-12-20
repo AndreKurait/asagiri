@@ -17,6 +17,9 @@ use super::engine::{Engine, Error, Status};
 use super::http::{self, Request};
 use super::time;
 
+mod usage_line;
+use usage_line::{Kind as UsageKind, usage_line};
+
 /// USER_HZ: /proc/stat counts in hundredths of a second.
 const TICK_NS: u64 = 10_000_000;
 
@@ -569,15 +572,14 @@ impl DiskUsage {
     fn parse(lines: &[String]) -> DiskUsage {
         let mut du = DiskUsage::default();
         for l in lines {
-            let mut f = l.split(' ');
-            let (Some(kind), Some(name), Some(Ok(bytes)), None) = (f.next(), f.next(), f.next().map(str::parse::<u64>), f.next()) else { continue };
+            let Some((kind, end, bytes)) = usage_line(l.as_bytes()) else { continue };
             let map = match kind {
-                "l" => &mut du.layers,
-                "c" => &mut du.containers,
-                "v" => &mut du.volumes,
-                _ => continue,
+                UsageKind::Layer => &mut du.layers,
+                UsageKind::Container => &mut du.containers,
+                UsageKind::Volume => &mut du.volumes,
             };
-            map.insert(name.to_owned(), bytes);
+            // Bytes 1 and `end` are spaces, so both ends are char boundaries.
+            map.insert(l[2..end].to_owned(), bytes);
         }
         du
     }
