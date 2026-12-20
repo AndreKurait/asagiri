@@ -1,0 +1,57 @@
+{
+  "summary": "The PAX record length for every base below usize::MAX - 20 is the smallest size equal to the base plus its own decimal digit count, as Go's two-step formatPAXRecord computes it.",
+  "source": "crates/asagiri-proto/src/layertar/pax_record_len.rs",
+  "signature": "pub(super) fn pax_record_len(base: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut rest = base;",
+      "file": "proofs/proto-layertar-pax-record-len-start.txt"
+    },
+    {
+      "anchor": "    while rest >= 10 {\n        rest /= 10;\n        base_digits += 1;",
+      "file": "proofs/proto-layertar-pax-record-len-base.txt"
+    },
+    {
+      "anchor": "    while rest >= 10 {\n        rest /= 10;\n        size_digits += 1;",
+      "file": "proofs/proto-layertar-pax-record-len-size.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-second-step",
+      "before": "        size = base + size_digits;",
+      "after": "        size = base + base_digits;"
+    },
+    {
+      "name": "reversed-condition",
+      "before": "    if size_digits + base != size {",
+      "after": "    if size_digits + base == size {"
+    },
+    {
+      "name": "digits-from-zero",
+      "before": "    let mut base_digits = 1;",
+      "after": "    let mut base_digits = 0;"
+    },
+    {
+      "name": "size-digits-from-two",
+      "before": "    let mut size_digits = 1;",
+      "after": "    let mut size_digits = 2;"
+    },
+    {
+      "name": "digits-of-base-plus-one",
+      "before": "        size = base + size_digits;",
+      "after": "        size = base + size_digits + 1;"
+    },
+    {"name": "recount-size-plus-one", "before": "    let mut rest = size;", "after": "    let mut rest = size + 1;"},
+    {"name": "no-second-step-for-large-bases", "before": "    if size_digits + base != size {", "after": "    if size_digits + base != size && base < 1_000_000 {"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,8 @@
+    while index < name.len()
+        invariant
+            len == name.len(),
+            len > 100,
+            0 <= index <= name.len(),
+            forall|k: int| 0 <= k < index ==> name@[k] < 0x80,
+        decreases name.len() - index,
+    {

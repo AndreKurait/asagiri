@@ -1,0 +1,74 @@
+{
+  "summary": "Go's splitUSTARPath for every byte string: a name over 100 ASCII bytes splits at the last '/' among its first 156 bytes (ignoring a trailing '/') exactly when the prefix is 1 to 155 bytes and the rest 1 to 100, and the two parts rejoin to the name.",
+  "source": "crates/asagiri-proto/src/layertar/split_ustar.rs",
+  "signature": "pub(super) fn split_ustar(name: &[u8]) -> Option<(&[u8], &[u8])> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/proto-layertar-split-ustar-ascii.txt"
+    },
+    {
+      "anchor": "    while slash > 0 && name[slash - 1] != b'/' {",
+      "file": "proofs/proto-layertar-split-ustar-loop.txt"
+    },
+    {
+      "anchor": "    // name[i] is the '/' between the two parts.",
+      "file": "proofs/proto-layertar-split-ustar-split.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "allow-short-names",
+      "before": "if len <= 100 {",
+      "after": "if len <= 99 {"
+    },
+    {
+      "name": "accept-byte-0x80",
+      "before": "if name[index] >= 0x80 {",
+      "after": "if name[index] > 0x80 {"
+    },
+    {
+      "name": "search-157-bytes",
+      "before": "if len > 156 {\n        len = 156;",
+      "after": "if len > 157 {\n        len = 157;"
+    },
+    {
+      "name": "keep-trailing-slash",
+      "before": "} else if name[len - 1] == b'/' {",
+      "after": "} else if false {"
+    },
+    {
+      "name": "empty-prefix",
+      "before": "if i == 0 || nlen > 100",
+      "after": "if nlen > 100"
+    },
+    {
+      "name": "suffix-101",
+      "before": "nlen > 100 || nlen == 0",
+      "after": "nlen > 101 || nlen == 0"
+    },
+    {
+      "name": "split-after-the-slash",
+      "before": "let i = slash - 1;",
+      "after": "let i = slash;"
+    },
+    {
+      "name": "suffix-99",
+      "before": "nlen > 100 || nlen == 0",
+      "after": "nlen >= 100 || nlen == 0"
+    },
+    {"name": "prefix-limit-154", "before": "plen > 155", "after": "plen > 154"},
+    {"name": "ascii-skips-last-byte", "before": "if name[index] >= 0x80 {", "after": "if name[index] >= 0x80 && index + 1 < name.len() {"}
+  ],
+  "retired_tests": []
+}

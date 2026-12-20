@@ -1,0 +1,10 @@
+    while i > 0
+        invariant
+            0 <= i <= width,
+            pos + width <= buf@.len() <= usize::MAX,
+            buf@.len() == old(buf)@.len(),
+            val as nat == drop_digits(original as nat, (width - i) as nat),
+            forall|k: int| 0 <= k < buf@.len() && !(pos <= k < pos + width) ==> #[trigger] buf@[k] == old(buf)@[k],
+            forall|k: int| pos + i <= k < pos + width ==> #[trigger] buf@[k] == 48 + digit(original as nat, (pos + width - 1 - k) as nat),
+        decreases i,
+    {

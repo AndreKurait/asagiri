@@ -7,6 +7,11 @@
 
 use crate::Stream;
 
+mod civil_from_days;
+mod put_digits;
+use civil_from_days::civil_from_days;
+use put_digits::put_digits;
+
 /// Maximum payload bytes per CRI log line before splitting (`P` then `F`).
 pub const MAX_LINE: usize = 16 * 1024;
 
@@ -44,32 +49,6 @@ pub fn format_rfc3339_utc(secs: i64, nsec: u32, buf: &mut [u8; RFC3339_UTC_LEN])
     put_digits(buf, 20, ns, 9);
     buf[29] = b'Z';
     buf
-}
-
-#[inline]
-fn put_digits(buf: &mut [u8], pos: usize, mut val: u32, width: usize) {
-    let mut i = width;
-    while i > 0 {
-        i -= 1;
-        buf[pos + i] = b'0' + (val % 10) as u8;
-        val /= 10;
-    }
-}
-
-/// Howard Hinnant's civil-from-days algorithm (days since 1970-01-01).
-#[inline]
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32)
 }
 
 /// Fixed-capacity partial-line buffer for one container stream (stdout or

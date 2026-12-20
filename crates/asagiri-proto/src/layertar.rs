@@ -29,7 +29,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub const BLOCK: usize = 512;
+mod padding;
+mod pax_record_len;
+mod split_ustar;
+pub use padding::{BLOCK, padding};
+use pax_record_len::pax_record_len;
+use split_ustar::split_ustar;
 
 /// What Go's `Writer.Close` writes after the last entry.
 pub const END: [u8; 2 * BLOCK] = [0; 2 * BLOCK];
@@ -88,11 +93,6 @@ impl Entry<'_> {
     }
 }
 
-/// Bytes of zeros after a body of `size` bytes, up to the next block.
-pub fn padding(size: u64) -> usize {
-    ((BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64) as usize
-}
-
 fn fits_octal(width: usize, x: i128) -> bool {
     x >= 0 && x < (1i128 << ((width - 1) * 3))
 }
@@ -136,24 +136,6 @@ fn ascii(s: &[u8]) -> bool {
     s.iter().all(|b| *b < 0x80)
 }
 
-/// Go's `splitUSTARPath`.
-fn split_ustar(name: &[u8]) -> Option<(&[u8], &[u8])> {
-    let mut len = name.len();
-    if len <= 100 || !ascii(name) {
-        return None;
-    } else if len > 156 {
-        len = 156;
-    } else if name[len - 1] == b'/' {
-        len -= 1;
-    }
-    let i = name[..len].iter().rposition(|b| *b == b'/')?;
-    let (nlen, plen) = (name.len() - i - 1, i);
-    if i == 0 || nlen > 100 || nlen == 0 || plen > 155 {
-        return None;
-    }
-    Some((&name[..i], &name[i + 1..]))
-}
-
 /// Magic, version and checksum, as Go's `setFormat` for USTAR and PAX.
 fn seal(b: &mut [u8; BLOCK]) {
     b[257..263].copy_from_slice(b"ustar\0");
@@ -186,21 +168,13 @@ fn template(e: &Entry<'_>, name: &[u8], to_ascii: bool) -> [u8; BLOCK] {
 
 /// Go's `formatPAXRecord`: `<len> <key>=<value>\n`, the length counting itself.
 fn pax_record(out: &mut Vec<u8>, key: &str, value: &[u8]) {
-    let base = key.len() + value.len() + 3;
-    let mut size = base + decimal_len(base);
-    if decimal_len(size) + base != size {
-        size = base + decimal_len(size);
-    }
+    let size = pax_record_len(key.len() + value.len() + 3);
     out.extend_from_slice(itoa(size as i128).as_bytes());
     out.push(b' ');
     out.extend_from_slice(key.as_bytes());
     out.push(b'=');
     out.extend_from_slice(value);
     out.push(b'\n');
-}
-
-fn decimal_len(n: usize) -> usize {
-    itoa(n as i128).len()
 }
 
 fn itoa(n: i128) -> String {
@@ -430,12 +404,5 @@ mod tests {
     fn directory_pax_header_names_drop_the_slash() {
         assert_eq!(pax_name(b"a/b/"), b"a/b/PaxHeaders.0");
         assert_eq!(pax_name(b"top"), b"PaxHeaders.0/top");
-    }
-
-    #[test]
-    fn padding_reaches_the_next_block() {
-        assert_eq!(padding(0), 0);
-        assert_eq!(padding(1), 511);
-        assert_eq!(padding(512), 0);
     }
 }
