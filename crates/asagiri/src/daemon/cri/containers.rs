@@ -20,11 +20,13 @@ use crate::daemon::engine::{self, PodJoin};
 use crate::daemon::meta::{self, AnyRec, ContainerRec};
 use crate::daemon::peer::Peer;
 
+mod device_permissions_ok;
 mod plain_container_path;
 mod process_args;
 mod seccomp_choice;
 mod signal_number;
 mod user_token;
+use device_permissions_ok::device_permissions_ok;
 use plain_container_path::plain_container_path;
 use process_args::process_args;
 use seccomp_choice::{seccomp_choice, SeccompChoice, SeccompType};
@@ -933,14 +935,8 @@ fn check_device_permissions(raw: &str) -> Result<String, Status> {
     if raw.is_empty() {
         return Ok("rwm".to_owned());
     }
-    let (mut r, mut w, mut m) = (false, false, false);
-    for ch in raw.chars() {
-        match ch {
-            'r' if !r => r = true,
-            'w' if !w => w = true,
-            'm' if !m => m = true,
-            _ => return Err(invalid(format!("device permissions {raw:?}: must be a non-empty subset of rwm"))),
-        }
+    if !device_permissions_ok(raw.as_bytes()) {
+        return Err(invalid(format!("device permissions {raw:?}: must be a non-empty subset of rwm")));
     }
     Ok(raw.to_owned())
 }
