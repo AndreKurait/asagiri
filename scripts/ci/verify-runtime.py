@@ -663,9 +663,11 @@ def judge(tools, contract, prepared, outcomes):
     else:
         rc, verified = production
         result["production"] = verified
-        if rc or not verified["success"] or verified["errors"] or not verified["is-verifying-entire-crate"]:
+        # A reply that leaves a key out (Verus stopped before the proof) is a failure, not a crash.
+        if (rc or not verified.get("success", False) or verified.get("errors", 1)
+                or not verified.get("is-verifying-entire-crate", False)):
             result["error"] = "Production runtime proof failed: " + contract["name"]
-        elif verified["verified"] < contract["minimum_verified"]:
+        elif verified.get("verified", 0) < contract["minimum_verified"]:
             result["error"] = "Expected the complete contract and its non-vacuity witnesses to be verified"
     for label, _ in prepared["mutants"]:
         outcome = outcomes[label]

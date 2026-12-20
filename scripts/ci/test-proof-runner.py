@@ -142,6 +142,11 @@ class ProofRunnerTests(unittest.TestCase):
         self.assertFalse(TOOLS.rejected_by_proof(0, valid, expected))
         for key, value in (("success", True), ("errors", 0), ("encountered-vir-error", True)):
             self.assertFalse(TOOLS.rejected_by_proof(1, dict(valid, **{key: value}), expected))
+        # A reply without one of the keys is not a rejection either.
+        for key in ("success", "errors", "encountered-vir-error"):
+            with self.subTest(missing=key):
+                partial = {k: v for k, v in valid.items() if k != key}
+                self.assertFalse(TOOLS.rejected_by_proof(1, partial, expected))
 
     def test_library_and_solver_overrides_cannot_escape_archive_pin(self):
         overrides = {name: "/another/installation" for name in (
@@ -382,6 +387,14 @@ class ContractTests(unittest.TestCase):
         self.assertNotIn("error", RUNNER.judge(TOOLS, item, prepared, outcomes))
         outcomes["production"] = (0, dict(proved, verified=1))
         self.assertIn("non-vacuity", RUNNER.judge(TOOLS, item, prepared, outcomes)["error"])
+        for key in proved:
+            with self.subTest(missing=key):
+                outcomes["production"] = (0, {k: v for k, v in proved.items() if k != key})
+                self.assertIn("error", RUNNER.judge(TOOLS, item, prepared, outcomes))
+        outcomes["production"] = (0, proved)
+        outcomes["rejected"] = (1, {"error_diagnostics": ["postcondition not satisfied"]})
+        self.assertEqual(RUNNER.judge(TOOLS, item, prepared, outcomes)["error"],
+                         "Broken production variant was not rejected by the prover: rejected")
 
     def test_index_counts_properties_mutants_and_retired_tests(self):
         with tempfile.TemporaryDirectory() as folder:
