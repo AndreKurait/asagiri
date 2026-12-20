@@ -1,10 +1,10 @@
 //! Whether a plain-HTTP Forge update URL stays on this machine. Proved for
 //! every URL by proofs/asagiri-forge-mgr-is-loopback-http.rs.
 
-/// `http://` followed by an authority (up to the first `/`, `?` or `#`) that
+/// `http://` followed by an authority (everything up to the first `/`) that
 /// is exactly `127.0.0.1` or `[::1]`, optionally with `:` and a decimal port.
-/// Anything else in the authority (user info such as
-/// `127.0.0.1:1@example.com`, whose host is example.com) is refused.
+/// Anything else there (user info such as `127.0.0.1:1@example.com`, whose
+/// host is example.com, or a `?` or `#`) is refused.
 // Verus has no is_ascii_digit; it proves the range match clippy would replace.
 #[allow(clippy::manual_is_ascii_check)]
 pub(super) fn is_loopback_http(url: &str) -> bool {
@@ -21,10 +21,7 @@ pub(super) fn is_loopback_http(url: &str) -> bool {
         return false;
     }
     let mut end = 7usize;
-    while end < b.len() {
-        if b[end] == b'/' || b[end] == b'?' || b[end] == b'#' {
-            break;
-        }
+    while end < b.len() && b[end] != b'/' {
         end += 1;
     }
     // The host: 127.0.0.1 or [::1].

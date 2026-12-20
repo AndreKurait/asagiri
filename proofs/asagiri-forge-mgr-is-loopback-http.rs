@@ -11,9 +11,9 @@ spec fn http_scheme(b: Seq<u8>) -> bool {
         && b[5] == 0x2fu8 && b[6] == 0x2fu8
 }
 
-/// `/`, `?` and `#` end the authority.
+/// `/` ends the authority.
 spec fn ends_authority(c: u8) -> bool {
-    c == 0x2fu8 || c == 0x3fu8 || c == 0x23u8
+    c == 0x2fu8
 }
 
 /// The authority after `http://` is `b[7..e]`: no ending byte inside, and an
@@ -91,6 +91,8 @@ fn main() {
         is_ascii_chars_encode_utf8("http://127.0.0.1:1@evil.example/forge.tgz"@);
         reveal_strlit("http://[::1]:x@evil.example/");
         is_ascii_chars_encode_utf8("http://[::1]:x@evil.example/"@);
+        reveal_strlit("http://127.0.0.1?@evil.example/");
+        is_ascii_chars_encode_utf8("http://127.0.0.1?@evil.example/"@);
         reveal_strlit("http://127.0.0.1:/");
         is_ascii_chars_encode_utf8("http://127.0.0.1:/"@);
         reveal_strlit("http://127.0.0.10/");
@@ -130,6 +132,16 @@ fn main() {
         }
     }
     assert(!userinfo6);
+    let query = is_loopback_http("http://127.0.0.1?@evil.example/");
+    proof {
+        let b = encode_utf8("http://127.0.0.1?@evil.example/"@);
+        assert(authority_end(b, 30));
+        assert(b[16] == 0x3fu8);
+        assert forall|f: int| authority_end(b, f) implies !loopback_authority(b, 7, f) by {
+            authority_end_unique(b, 30, f);
+        }
+    }
+    assert(!query);
     let empty_port = is_loopback_http("http://127.0.0.1:/");
     proof {
         let b = encode_utf8("http://127.0.0.1:/"@);
