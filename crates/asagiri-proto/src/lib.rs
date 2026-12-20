@@ -3146,8 +3146,10 @@ mod tests {
     #[test]
     fn layer_format_and_unpack_caps() {
         const { assert!(PROTOCOL >= 19) };
-        // The magic-byte decision itself is proved (proto-lib-layer-format-sniff).
+        // The magic-byte decision itself is proved (proto-lib-layer-format-sniff);
+        // these two check that the wrapper passes the bytes through.
         assert_eq!(LayerFormat::sniff(&[0x1f, 0x8b, 8, 0]), LayerFormat::Gzip);
+        assert_eq!(LayerFormat::sniff(b"etc/"), LayerFormat::Tar);
 
         fn double(read: u64) -> u64 {
             read * 2

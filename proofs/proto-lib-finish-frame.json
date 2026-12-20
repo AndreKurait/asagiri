@@ -19,7 +19,9 @@
     {"name": "big-endian-length", "before": "out[start] = len as u8;", "after": "out[start] = (len >> 24) as u8;"},
     {"name": "kind-high-byte-dropped", "before": "out[start + 5] = (kind >> 8) as u8;", "after": "out[start + 5] = 0;"},
     {"name": "kind-over-body", "before": "out[start + 5] = (kind >> 8) as u8;", "after": "out[start + 6] = (kind >> 8) as u8;"},
-    {"name": "third-length-byte-shift", "before": "(len >> 16) as u8", "after": "(len >> 15) as u8"}
+    {"name": "third-length-byte-shift", "before": "(len >> 16) as u8", "after": "(len >> 15) as u8"},
+    {"name": "review-fourth-length-byte", "before": "out[start + 3] = (len >> 24) as u8;", "after": "out[start + 3] = (len >> 16) as u8;"},
+    {"name": "review-stray-write-before-header", "before": "    out[start] = len as u8;\n", "after": "    out[start] = len as u8;\n    if start > 0 { out[start - 1] = 0; }\n"}
   ],
   "retired_tests": []
 }

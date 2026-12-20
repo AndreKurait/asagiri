@@ -73,6 +73,18 @@
       "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
       "before": "return crate::LayerFormat::Zstd;",
       "after": "return crate::LayerFormat::Gzip;"
+    },
+    {
+      "name": "review-zstd-needs-five-bytes",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "head.len() >= 4",
+      "after": "head.len() >= 5"
+    },
+    {
+      "name": "review-zstd-alternatives-anded",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "\n            || (matches!",
+      "after": "\n            && (matches!"
     }
   ],
   "retired_tests": []

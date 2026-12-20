@@ -14,7 +14,9 @@
     {"name": "over-needs-both", "before": "over || out > cap", "after": "over && out > cap"},
     {"name": "wrapping-total", "before": "out.saturating_add(n as u64)", "after": "out.wrapping_add(n as u64)"},
     {"name": "total-not-advanced", "before": "    (out, over", "after": "    (out - n as u64, over"},
-    {"name": "checks-old-total", "before": "    let out = out.saturating_add(n as u64);\n    (out, over || out > cap)", "after": "    let total = out.saturating_add(n as u64);\n    (total, over || out > cap)"}
+    {"name": "checks-old-total", "before": "    let out = out.saturating_add(n as u64);\n    (out, over || out > cap)", "after": "    let total = out.saturating_add(n as u64);\n    (total, over || out > cap)"},
+    {"name": "review-cap-compared-to-n", "before": "out > cap", "after": "(n as u64) > cap"},
+    {"name": "review-empty-step-trips", "before": "(out, over || out > cap)", "after": "(out, over || out > cap || n == 0)"}
   ],
   "retired_tests": []
 }

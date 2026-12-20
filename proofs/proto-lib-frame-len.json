@@ -50,6 +50,16 @@
       "name": "raise-max-frame",
       "before": "MAX_FRAME: usize = 1 << 20",
       "after": "MAX_FRAME: usize = 1 << 21"
+    },
+    {
+      "name": "review-second-byte-shift",
+      "before": "((header[1] as u32) << 8)",
+      "after": "((header[1] as u32) << 9)"
+    },
+    {
+      "name": "review-refusal-as-ok",
+      "before": "return Err(DecodeError::TooLarge(len));",
+      "after": "return Ok(len);"
     }
   ],
   "retired_tests": []
