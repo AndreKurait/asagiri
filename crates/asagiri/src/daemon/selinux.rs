@@ -28,6 +28,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+mod validate_ident;
+pub(crate) use validate_ident::validate_ident;
+
 /// `statfs.f_type` of `selinuxfs` (`<linux/magic.h>`).
 const SELINUX_MAGIC: i64 = 0xf97c_ff8c;
 
@@ -145,19 +148,6 @@ pub fn guest_mount_line(label: &str) -> String {
 /// Guest `hostopts` line for the shared file label (`:z`, volumes, `/etc` files).
 pub fn guest_shared_line(label: &str) -> String {
     format!("selinux-shared\t{label}")
-}
-
-/// Validates a single SELinux identifier (`user`, `role`, `type`, `filetype`):
-/// non-empty, `<= 128` bytes, ASCII `[A-Za-z0-9._-]` only (never colons,
-/// commas, quotes, slashes, whitespace, or control characters).
-pub fn validate_ident(what: &str, val: &str) -> Result<(), String> {
-    if val.is_empty()
-        || val.len() > 128
-        || !val.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(format!("invalid SELinux {what} {val:?}"));
-    }
-    Ok(())
 }
 
 fn valid_mcs_cat(tok: &str) -> bool {
