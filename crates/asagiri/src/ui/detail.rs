@@ -181,13 +181,29 @@ pub fn stop_stats() {
 }
 
 /// Drains valid UTF-8 from `buf`, leaving any incomplete trailing multi-byte
-/// sequence (1–3 bytes) in `buf` for the next streamed chunk.
+/// sequence (1–3 bytes) in `buf` for the next streamed chunk. Invalid bytes
+/// before it become U+FFFD. A trailing CR is held back too, so a CRLF split
+/// across chunks still becomes one newline.
 fn drain_utf8_chunk(buf: &mut Vec<u8>) -> String {
-    let valid = match std::str::from_utf8(buf) {
-        Ok(_) => buf.len(),
-        Err(e) if e.error_len().is_none() => e.valid_up_to(),
-        Err(_) => buf.len(),
-    };
+    let mut valid = 0;
+    loop {
+        match std::str::from_utf8(&buf[valid..]) {
+            Ok(_) => {
+                valid = buf.len();
+                break;
+            }
+            Err(e) => match e.error_len() {
+                Some(n) => valid += e.valid_up_to() + n,
+                None => {
+                    valid += e.valid_up_to();
+                    break;
+                }
+            },
+        }
+    }
+    if valid > 0 && buf[valid - 1] == b'\r' {
+        valid -= 1;
+    }
     let text = String::from_utf8_lossy(&buf[..valid]).replace("\r\n", "\n");
     buf.drain(..valid);
     text
@@ -505,6 +521,23 @@ mod tests {
         assert_eq!(buf, b"\xe2\x94");
         buf.extend_from_slice(b"\x80world\r\n");
         assert_eq!(super::drain_utf8_chunk(&mut buf), "─world\n");
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn drain_utf8_chunk_keeps_a_cut_character_after_an_invalid_byte() {
+        let mut buf = b"a\xffb\xe2\x94".to_vec();
+        assert_eq!(super::drain_utf8_chunk(&mut buf), "a\u{FFFD}b");
+        assert_eq!(buf, b"\xe2\x94");
+    }
+
+    #[test]
+    fn drain_utf8_chunk_joins_a_crlf_split_across_chunks() {
+        let mut buf = b"x\r".to_vec();
+        assert_eq!(super::drain_utf8_chunk(&mut buf), "x");
+        assert_eq!(buf, b"\r");
+        buf.extend_from_slice(b"\ny");
+        assert_eq!(super::drain_utf8_chunk(&mut buf), "\ny");
         assert!(buf.is_empty());
     }
 }
