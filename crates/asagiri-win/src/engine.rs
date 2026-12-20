@@ -47,11 +47,13 @@ mod notes_url_bytes_ok;
 mod public_plugin_host_bytes;
 mod roots_need_sending;
 mod unanswered_state;
+mod valid_plugin_id_bytes;
 
 use notes_url_bytes_ok::notes_url_bytes_ok;
 use public_plugin_host_bytes::public_plugin_host_bytes;
 use roots_need_sending::roots_need_sending;
 use unanswered_state::unanswered_state;
+use valid_plugin_id_bytes::valid_plugin_id_bytes;
 
 /// How often the VM panel's figures refresh. The lists refresh on events.
 const TICK: Duration = Duration::from_secs(2);
@@ -580,12 +582,10 @@ fn watch_plugins() {
     });
 }
 
+/// 2 to 32 small letters, digits and `-`, from a letter, not ending in `-`
+/// (proved in valid_plugin_id_bytes.rs).
 fn valid_plugin_id(id: &str) -> bool {
-    let b = id.as_bytes();
-    (2..=32).contains(&b.len())
-        && b[0].is_ascii_lowercase()
-        && b[b.len() - 1] != b'-'
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+    valid_plugin_id_bytes(id.as_bytes())
 }
 
 fn safe_plugin_url_host(url: &str) -> Option<String> {

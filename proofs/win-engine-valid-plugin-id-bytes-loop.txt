@@ -1,0 +1,7 @@
+    while i < b.len()
+        invariant
+            0 <= i <= b@.len(),
+            2 <= b@.len() <= 32,
+            forall|k: int| 0 <= k < i ==> id_byte(#[trigger] b@[k]),
+        decreases b@.len() - i,
+    {
