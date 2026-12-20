@@ -29,6 +29,8 @@ use crate::flavor::Name;
 
 mod sh_quote;
 use sh_quote::sh_quote;
+mod valid_location;
+use valid_location::valid_location;
 
 /// The LaunchDaemon's label, and the name of everything it installs.
 pub const LABEL: Name = Name("dev.asagiri.usb", "dev.asagiri.usb.dev");
@@ -262,8 +264,9 @@ fn request(conn: &UnixStream, uid: libc::uid_t, exe: &Path, sessions: &Arc<Atomi
     let line = String::from_utf8_lossy(&line).into_owned();
     let Some(location) = line.trim_end().strip_prefix("attach ") else { return Err(io::Error::other("unknown request")) };
     let Some(fd) = fd else { return Err(io::Error::other("no connection came with the request")) };
-    let valid = location.strip_prefix("0x").is_some_and(|h| !h.is_empty() && h.len() <= 8 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    if !valid {
+    // `0x` and 1 to 8 hex digits, proved for every input:
+    // proofs/asagiri-helper-valid-location.rs.
+    if !valid_location(location.as_bytes()) {
         return Err(io::Error::other(format!("bad location {location:?}")));
     }
     // The connection must be a socket: the server speaks USB/IP over it.

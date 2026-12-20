@@ -1,0 +1,9 @@
+    while index < location.len()
+        invariant
+            2 <= index <= location@.len(),
+            3 <= location@.len() <= 10,
+            location@[0] == b'0',
+            location@[1] == b'x',
+            forall|i: int| 2 <= i < index ==> hex_digit(#[trigger] location@[i]),
+        decreases location@.len() - index,
+    {

@@ -1,0 +1,52 @@
+{
+  "summary": "The root USB helper passes a request's device location to its child exactly when it is '0x' followed by 1 to 8 ASCII hex digits (either case); anything else, including a space, a dash, an uppercase 'X' or a ninth digit, is refused.",
+  "source": "crates/asagiri/src/usb/helper/valid_location.rs",
+  "signature": "pub(super) fn valid_location(location: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < location.len() {",
+      "file": "proofs/asagiri-helper-valid-location-loop.txt"
+    },
+    {
+      "anchor": "            return false;\n        }\n        index += 1;\n",
+      "file": "proofs/asagiri-helper-valid-location-digit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "allow-nine-digits",
+      "before": "location.len() > 10",
+      "after": "location.len() > 11"
+    },
+    {
+      "name": "allow-empty-hex",
+      "before": "location.len() < 3",
+      "after": "location.len() < 2"
+    },
+    {
+      "name": "skip-first-digit",
+      "before": "let mut index = 2usize;",
+      "after": "let mut index = 3usize;"
+    },
+    {
+      "name": "allow-g",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "x-unchecked",
+      "before": " || location[1] != b'x'",
+      "after": ""
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,6 @@
+            proof {
+                assert(!hex_digit(location@[index as int]));
+            }
+            return false;
+        }
+        index += 1;
