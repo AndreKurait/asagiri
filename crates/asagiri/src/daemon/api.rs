@@ -20,6 +20,7 @@ use super::http::{self, Request};
 use super::time;
 
 mod binfmt_runs_amd64_bytes;
+mod command_words;
 mod container_may;
 mod host_only_control_label;
 mod image_reserved_label;
@@ -34,6 +35,7 @@ mod wire_separator;
 mod wsl_may;
 
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
+use command_words::command_words;
 use container_may::container_may;
 use host_only_control_label::host_only_control_label;
 use image_reserved_label::image_reserved_label;
@@ -4348,35 +4350,10 @@ fn console_size(v: &Value) -> Option<(u16, u16)> {
     (h > 0 && w > 0).then_some((h, w))
 }
 
-/// Entrypoint and Cmd of a new container, by Docker's rules (moby's
-/// `daemon/create.go`, `merge`): an empty Cmd counts as none, so `"Cmd": []`
-/// takes the image's Cmd like a missing one does (Testcontainers sends `[]`
-/// for its Ryuk container). Only a non-empty Entrypoint drops the image's
-/// Cmd; a missing one keeps the image's Entrypoint, an empty one clears it.
-/// `--entrypoint=` and `--entrypoint ""` reach here as `[""]`: Docker counts
-/// that as given, so the image's Cmd is dropped, then clears it, so only the
-/// request's Cmd runs, and with none there is nothing to run. Kept as `[""]`,
-/// the empty name was looked up on PATH and came back as the first PATH
-/// directory. An image built with `ENTRYPOINT [""]` holds `[""]` too: Docker
-/// clears it after taking the image's, so the Cmd runs alone.
+/// Entrypoint and Cmd of a new container, by Docker's merge
+/// (command_words.rs); a container with nothing to run is refused.
 fn command(entrypoint: Option<Vec<String>>, cmd: Option<Vec<String>>, image_entrypoint: &[String], image_cmd: &[String]) -> Result<(Vec<String>, Vec<String>), Error> {
-    let mut cmd = cmd.unwrap_or_default();
-    let entrypoint = match entrypoint {
-        Some(e) if !e.is_empty() => e,
-        e => {
-            if cmd.is_empty() {
-                cmd = image_cmd.to_vec();
-            }
-            e.unwrap_or_else(|| image_entrypoint.to_vec())
-        }
-    };
-    if entrypoint != [""] {
-        return Ok((entrypoint, cmd));
-    }
-    if cmd.is_empty() {
-        return Err(Error::BadRequest("No command specified".into()));
-    }
-    Ok((vec![], cmd))
+    command_words(entrypoint, cmd, image_entrypoint, image_cmd, |words: &[String]| words.to_vec()).ok_or_else(|| Error::BadRequest("No command specified".into()))
 }
 
 /// The primary network when NetworkMode is empty, `default` or `bridge`: the first
@@ -9057,42 +9034,6 @@ mod tests {
         assert_eq!(version()["KernelVersion"], GUEST_KERNEL);
     }
 
-    fn v(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    /// Testcontainers creates Ryuk with `"Cmd": []` and no Entrypoint; Docker
-    /// runs the image's Cmd then, so must Asagiri.
-    #[test]
-    fn an_empty_cmd_takes_the_images_cmd() {
-        let (entrypoint, cmd) = command(None, Some(Vec::new()), &[], &v(&["/bin/ryuk"])).unwrap();
-        assert_eq!((entrypoint, cmd), (Vec::new(), v(&["/bin/ryuk"])));
-    }
-
-    #[test]
-    fn a_missing_cmd_takes_the_images_cmd_and_entrypoint() {
-        let (entrypoint, cmd) = command(None, None, &v(&["docker-entrypoint.sh"]), &v(&["postgres"])).unwrap();
-        assert_eq!((entrypoint, cmd), (v(&["docker-entrypoint.sh"]), v(&["postgres"])));
-    }
-
-    #[test]
-    fn a_given_cmd_replaces_the_images_cmd_and_keeps_its_entrypoint() {
-        let (entrypoint, cmd) = command(None, Some(v(&["postgres", "-c", "fsync=off"])), &v(&["docker-entrypoint.sh"]), &v(&["postgres"])).unwrap();
-        assert_eq!((entrypoint, cmd), (v(&["docker-entrypoint.sh"]), v(&["postgres", "-c", "fsync=off"])));
-    }
-
-    #[test]
-    fn a_given_entrypoint_drops_the_images_cmd() {
-        let (entrypoint, cmd) = command(Some(v(&["/bin/sh"])), None, &v(&["docker-entrypoint.sh"]), &v(&["postgres"])).unwrap();
-        assert_eq!((entrypoint, cmd), (v(&["/bin/sh"]), Vec::new()));
-    }
-
-    #[test]
-    fn an_empty_entrypoint_clears_the_images_entrypoint_but_keeps_its_cmd() {
-        let (entrypoint, cmd) = command(Some(Vec::new()), None, &v(&["docker-entrypoint.sh"]), &v(&["postgres"])).unwrap();
-        assert_eq!((entrypoint, cmd), (Vec::new(), v(&["postgres"])));
-    }
-
     #[test]
     fn an_empty_entrypoint_string_resets_without_inheriting_cmd() {
         let s = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -9127,35 +9068,18 @@ mod tests {
         assert_eq!(crate::client::engine_version(&json!({"Version": "0.2.0"})), Some("0.2.0"));
     }
 
-    /// Docker's merge of a create's Entrypoint and Cmd with the image's.
+    /// The merge itself is proved for every request (command_words.rs);
+    /// `command` copies the image's lists into it and names a container with
+    /// nothing to run as Docker does.
     #[test]
-    fn create_command_follows_docker() {
+    fn create_command_copies_the_images_lists_and_refuses_nothing_to_run() {
         let s = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let (ie, ic) = (s(&["/entry"]), s(&["/bin/ryuk"]));
-        // Testcontainers (Java, .NET): "Cmd": [] means the image's Cmd.
-        assert_eq!(command(None, Some(vec![]), &ie, &ic).ok(), Some((ie.clone(), ic.clone())));
         assert_eq!(command(None, None, &ie, &ic).ok(), Some((ie.clone(), ic.clone())));
-        assert_eq!(command(None, Some(s(&["x"])), &ie, &ic).ok(), Some((ie.clone(), s(&["x"]))));
-        // A non-empty Entrypoint drops the image's Cmd.
-        assert_eq!(command(Some(s(&["sh"])), None, &ie, &ic).ok(), Some((s(&["sh"]), vec![])));
-        assert_eq!(command(Some(s(&["sh"])), Some(vec![]), &ie, &ic).ok(), Some((s(&["sh"]), vec![])));
-        assert_eq!(command(Some(s(&["sh"])), Some(s(&["-c", "x"])), &ie, &ic).ok(), Some((s(&["sh"]), s(&["-c", "x"]))));
-        // "Entrypoint": [] clears the image's and keeps its Cmd.
-        assert_eq!(command(Some(vec![]), None, &ie, &ic).ok(), Some((vec![], ic.clone())));
-        // `--entrypoint=` sends [""]: no entrypoint, and the image's Cmd is dropped too.
-        assert_eq!(command(Some(s(&[""])), Some(s(&["/bin/sh", "-c", "echo ok"])), &ie, &ic).ok(), Some((vec![], s(&["/bin/sh", "-c", "echo ok"]))));
         assert!(matches!(command(Some(s(&[""])), None, &ie, &ic), Err(Error::BadRequest(m)) if m == "No command specified"));
         assert!(matches!(command(Some(s(&[""])), Some(vec![]), &ie, &ic), Err(Error::BadRequest(_))));
-        // An image built or committed with ENTRYPOINT [""] has no entrypoint either (#1091):
-        // its Cmd, or the request's, runs alone, and --entrypoint overrides it cleanly.
+        // An image built or committed with ENTRYPOINT [""] and no Cmd anywhere (#1091).
         let empty = s(&[""]);
-        assert_eq!(command(None, None, &empty, &ic).ok(), Some((vec![], ic.clone())));
-        assert_eq!(command(None, Some(vec![]), &empty, &ic).ok(), Some((vec![], ic.clone())));
-        assert_eq!(command(None, Some(s(&["x", "y"])), &empty, &ic).ok(), Some((vec![], s(&["x", "y"]))));
-        assert_eq!(command(Some(vec![]), None, &empty, &ic).ok(), Some((vec![], ic.clone())));
-        assert_eq!(command(Some(s(&["/bin/echo"])), None, &empty, &ic).ok(), Some((s(&["/bin/echo"]), vec![])));
-        assert_eq!(command(Some(s(&["/bin/echo"])), Some(s(&["hi"])), &empty, &ic).ok(), Some((s(&["/bin/echo"]), s(&["hi"]))));
-        // Asagiri's words for it, as everywhere else in this file.
         assert!(matches!(command(None, None, &empty, &[]), Err(Error::BadRequest(m)) if m == "No command specified"));
         assert!(matches!(command(None, Some(vec![]), &empty, &[]), Err(Error::BadRequest(m)) if m == "No command specified"));
     }
