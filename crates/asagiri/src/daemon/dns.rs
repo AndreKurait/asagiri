@@ -9,8 +9,10 @@
 //! asked of the Mac's own resolvers.
 
 mod question_end;
+mod standard_query;
 
 use question_end::question_end;
+use standard_query::standard_query;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::os::fd::AsRawFd;
@@ -167,12 +169,7 @@ fn should_warn_gateway_dns(shared_nat_active: bool, said: &AtomicBool) -> bool {
 /// only thing the agent sends, and so all that's passed to the Mac's
 /// resolvers (some of which listen on the Mac's loopback).
 fn is_query(q: &[u8]) -> bool {
-    q.len() >= 12
-        && q[2] & 0x80 == 0 // QR: a query
-        && (q[2] >> 3) & 0x0f == 0 // OPCODE: QUERY
-        && u16::from_be_bytes([q[4], q[5]]) == 1
-        && q[6..8] == [0, 0] // no answers
-        && question_end(q).is_some()
+    standard_query(q, question_end)
 }
 
 fn set_timeouts(fd: std::os::fd::RawFd, t: Duration) -> io::Result<()> {
