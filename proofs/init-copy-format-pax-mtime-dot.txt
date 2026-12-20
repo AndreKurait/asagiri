@@ -1,0 +1,4 @@
+    out.push(b'.');
+    proof {
+        assert(digits@.subrange(start as int, 20) == dec((abs / 1_000_000_000) as nat));
+    }

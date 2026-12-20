@@ -1,0 +1,84 @@
+{
+  "summary": "For every i64 pair of seconds and nanoseconds (nanoseconds clamped to 0..=999999999), there is no PAX mtime record exactly when the nanoseconds are zero, and otherwise the record is the exact instant in decimal: a minus sign before the epoch, the whole seconds of its magnitude without leading zeros, a dot, and its nine fraction digits without trailing zeros.",
+  "source": "crates/asagiri-init/src/linux/copy/format_pax_mtime.rs",
+  "signature": "pub(super) fn format_pax_mtime(sec: i64, nsec: i64) -> Option<Vec<u8>> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut digits = [0u8; 20];",
+      "file": "proofs/init-copy-format-pax-mtime-start.txt"
+    },
+    {
+      "anchor": "    while start == digits.len() || whole > 0 {",
+      "file": "proofs/init-copy-format-pax-mtime-whole.txt"
+    },
+    {
+      "anchor": "    out.push(b'.');",
+      "file": "proofs/init-copy-format-pax-mtime-dot.txt"
+    },
+    {
+      "anchor": "    while index > 0 {",
+      "file": "proofs/init-copy-format-pax-mtime-fraction.txt"
+    },
+    {
+      "anchor": "    let mut end = fraction.len();",
+      "file": "proofs/init-copy-format-pax-mtime-end.txt"
+    },
+    {
+      "anchor": "    while end > 0 && fraction[end - 1] == b'0' {",
+      "file": "proofs/init-copy-format-pax-mtime-trim.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "clamp-short",
+      "before": "nsec.clamp(0, 999_999_999)",
+      "after": "nsec.clamp(0, 999_999_998)"
+    },
+    {
+      "name": "sign-dropped",
+      "before": "out.push(b'-');",
+      "after": "out.push(b'+');"
+    },
+    {
+      "name": "zeros-kept",
+      "before": "out.extend_from_slice(&fraction[..end]);",
+      "after": "out.extend_from_slice(&fraction[..]);"
+    },
+    {
+      "name": "magnitude-off-by-one",
+      "before": "(-total) as u128",
+      "after": "(-total - 1) as u128"
+    },
+    {
+      "name": "truncated-negative",
+      "before": "let total = sec as i128 * 1_000_000_000 + nsec as i128;",
+      "after": "let total = sec as i128 * 1_000_000_000 + if sec < 0 { -(nsec as i128) } else { nsec as i128 };"
+    },
+    {
+      "name": "digit-skipped",
+      "before": "        whole /= 10;\n",
+      "after": "        whole /= 100;\n"
+    },
+    {
+      "name": "fraction-digit-wrong",
+      "before": "fraction[index] = b'0' + (frac % 10) as u8;",
+      "after": "fraction[index] = b'0' + (frac % 9) as u8;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::copy::tests::pack_layer_helpers_format_pax_mtime_and_whiteouts",
+      "covered_by": "format_pax_mtime: result.is_none() == (clamped(nsec) == 0) gives None for (0, 0), (1_700_000_000, 0), (-5, 0); result matches Some(r) ==> r@ == record(instant(sec, nsec)) gives 0.000000001, 1700000000.123456, -0.25 and -1.75 (each evaluated as a witness in main). whiteout_rel (proofs/init-copy-whiteout-rel.rs): result@ == rel@.subrange(0, split) + wh() + rel@.subrange(split, len) with split just after the last slash gives .wh.gone, etc/.wh.gone and a/b/.wh.c"
+    }
+  ]
+}

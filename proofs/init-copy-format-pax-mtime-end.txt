@@ -1,0 +1,4 @@
+    let mut end = fraction.len();
+    proof {
+        assert(fraction@.subrange(0, 9) =~= fraction@);
+    }
