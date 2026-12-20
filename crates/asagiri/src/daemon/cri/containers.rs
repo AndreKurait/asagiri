@@ -22,9 +22,11 @@ use crate::daemon::peer::Peer;
 
 mod plain_container_path;
 mod process_args;
+mod seccomp_choice;
 mod signal_number;
 use plain_container_path::plain_container_path;
 use process_args::process_args;
+use seccomp_choice::{seccomp_choice, SeccompChoice, SeccompType};
 use signal_number::signal_number;
 
 /// containerd's default capabilities (Docker's 14).
@@ -177,27 +179,27 @@ fn user(sc: Option<&pb::LinuxContainerSecurityContext>, image_user: &str) -> Res
 /// - **privileged**: no profile is read or applied, as in containerd; the
 ///   host boundary stays.
 fn seccomp(p: Option<&pb::SecurityProfile>, path: &str, privileged: bool) -> Result<Value, Status> {
-    if privileged {
-        return Ok(Value::Null);
-    }
-    let unconfined = json!({"defaultAction": "SCMP_ACT_ALLOW"});
-    let localhost = |r: &str| -> Result<Value, Status> { Err(localhost_refused(r)) };
-    match p {
-        Some(p) if !p.localhost_ref.is_empty() && p.profile_type != pb::security_profile::ProfileType::Localhost as i32 => {
-            Err(invalid(format!("seccomp: localhost_ref {:?} is set, but the profile type is not Localhost (it is only for Localhost profiles)", p.localhost_ref)))
-        }
-        Some(p) => match pb::security_profile::ProfileType::try_from(p.profile_type) {
-            Ok(pb::security_profile::ProfileType::RuntimeDefault) => Ok(Value::Null),
-            Ok(pb::security_profile::ProfileType::Unconfined) => Ok(unconfined),
-            Ok(pb::security_profile::ProfileType::Localhost) => localhost(&p.localhost_ref),
-            Err(_) => Err(invalid("seccomp: unknown profile type")),
-        },
-        None => match path {
-            "" | "runtime/default" | "docker/default" => Ok(Value::Null),
-            "unconfined" => Ok(unconfined),
-            p if p.starts_with("localhost/") => localhost(&p["localhost/".len()..]),
-            p => Err(invalid(format!("seccomp profile {p:?}: unknown"))),
-        },
+    use pb::security_profile::ProfileType as T;
+    let profile = p.map(|p| {
+        let kind = match T::try_from(p.profile_type) {
+            Ok(T::RuntimeDefault) => SeccompType::RuntimeDefault,
+            Ok(T::Unconfined) => SeccompType::Unconfined,
+            Ok(T::Localhost) => SeccompType::Localhost,
+            Err(_) => SeccompType::Unknown,
+        };
+        (kind, p.localhost_ref.as_str())
+    });
+    match seccomp_choice(profile.map(|(kind, r)| (kind, r.as_bytes())), path.as_bytes(), privileged) {
+        SeccompChoice::Default => Ok(Value::Null),
+        SeccompChoice::Unconfined => Ok(json!({"defaultAction": "SCMP_ACT_ALLOW"})),
+        // The offset is 0, or follows one ASCII `localhost/`: a char boundary.
+        SeccompChoice::RefuseLocalhost(at) => Err(localhost_refused(&profile.map_or(path, |(_, r)| r)[at..])),
+        SeccompChoice::RefuseRefMismatch => Err(invalid(format!(
+            "seccomp: localhost_ref {:?} is set, but the profile type is not Localhost (it is only for Localhost profiles)",
+            profile.map_or("", |(_, r)| r)
+        ))),
+        SeccompChoice::RefuseUnknownType => Err(invalid("seccomp: unknown profile type")),
+        SeccompChoice::RefuseUnknownPath => Err(invalid(format!("seccomp profile {path:?}: unknown"))),
     }
 }
 
