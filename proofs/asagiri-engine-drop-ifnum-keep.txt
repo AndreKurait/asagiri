@@ -1,0 +1,9 @@
+        } else {
+            index += 1;
+            proof {
+                let k = old(taken)@.len() - (taken@.len() - (index - 1));
+                assert(taken@.subrange(0, index as int).drop_last() =~= taken@.subrange(0, index - 1));
+                assert(taken@.subrange(0, index as int).last() == taken@[index - 1]);
+                assert(taken@.subrange(index as int, taken@.len() as int) =~= taken@.subrange(index - 1, taken@.len() as int).drop_first());
+                assert(old(taken)@.subrange(k + 1, old(taken)@.len() as int) =~= old(taken)@.subrange(k, old(taken)@.len() as int).drop_first());
+            }

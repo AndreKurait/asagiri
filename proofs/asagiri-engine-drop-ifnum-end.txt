@@ -1,0 +1,7 @@
+        }
+    }
+    proof {
+        assert(taken@.subrange(0, index as int) =~= taken@);
+        assert(old(taken)@.subrange(0, old(taken)@.len() as int) =~= old(taken)@);
+        lemma_kept_none_match(old(taken)@, network@, n);
+    }

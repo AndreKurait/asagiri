@@ -23,6 +23,7 @@ use super::vmlink::{Event, LinkId, VmLink};
 mod asks_no_new_privileges;
 mod container_exec_caps;
 mod cpu_wire;
+mod drop_ifnum;
 mod exec_caps_within;
 mod free_ifnum;
 mod in_k8s_ranges;
@@ -37,6 +38,7 @@ mod vm_end;
 use asks_no_new_privileges::asks_no_new_privileges;
 use container_exec_caps::container_exec_caps;
 use cpu_wire::cpu_wire;
+use drop_ifnum::drop_ifnum;
 use exec_caps_within::exec_caps_within;
 use free_ifnum::free_ifnum;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
@@ -10546,12 +10548,6 @@ fn take_ifnum(taken: &mut Vec<(String, u32)>, network: &str) -> u32 {
     let n = free_ifnum(taken);
     taken.push((network.to_owned(), n));
     n
-}
-
-/// Gives back the number `network` took. By number as well as by name: the
-/// network may have joined again, under another number, since.
-fn drop_ifnum(taken: &mut Vec<(String, u32)>, network: &str, n: u32) {
-    taken.retain(|(x, t)| !(x == network && *t == n));
 }
 
 /// Keep explicit host mappings and links in order. A mapped host name must
