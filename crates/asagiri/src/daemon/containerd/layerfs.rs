@@ -10,13 +10,10 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+mod expansion_cap;
 mod oversized_user_db;
+use expansion_cap::expansion_cap;
 pub use oversized_user_db::{EtcLayer, MAX_USER_DB, oversized_user_db};
-
-/// The most a layer may expand to while it is read (as the agent's cap).
-fn expansion_cap(compressed: u64) -> u64 {
-    compressed.saturating_mul(256).clamp(1 << 30, 64 << 30)
-}
 
 /// The largest /etc/passwd or /etc/group a view takes.
 const MAX_ETC_FILE: u64 = 1 << 20;

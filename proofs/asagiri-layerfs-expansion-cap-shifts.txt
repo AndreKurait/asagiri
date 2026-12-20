@@ -1,0 +1,5 @@
+    // A small layer still gets 1 GiB; no layer gets more than 64 GiB.
+    proof {
+        assert((1u64 << 30u64) == 1073741824u64) by (bit_vector);
+        assert((64u64 << 30u64) == 68719476736u64) by (bit_vector);
+    }
