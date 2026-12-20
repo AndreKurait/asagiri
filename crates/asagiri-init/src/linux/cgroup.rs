@@ -10,29 +10,38 @@ use asagiri_proto::{ContainerStats, Limits};
 
 use super::sys;
 
+mod limit_values;
 mod memory_numbers;
 
+use limit_values::{Limit, LimitValues, limit_values};
 use memory_numbers::memory_numbers;
 
 /// Writes the limits into the cgroup. Zero fields mean "no limit".
 pub fn apply_limits(dir: &Path, l: &Limits) -> io::Result<()> {
-    validate_limits(l)?;
-    write_limits(dir, l)
+    let values = validate_limits(l)?;
+    write_limits(dir, l, &values)
 }
 
 pub fn update_limits(dir: &Path, l: &Limits) -> io::Result<()> {
-    validate_limits(l)?;
-    transactional_limits(dir, l)
+    let values = validate_limits(l)?;
+    transactional_limits(dir, l, &values)
 }
 
-fn validate_limits(l: &Limits) -> io::Result<()> {
-    if l.memory_swap > 0 && (l.memory_max == 0 || (l.memory_swap as u64) < l.memory_max) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "MemorySwap must be at least Memory"));
+/// The values to write (proved: proofs/init-cgroup-limit-values.rs), or the
+/// refusal of a swap request below the memory limit.
+fn validate_limits(l: &Limits) -> io::Result<LimitValues> {
+    limit_values(l.memory_max, l.memory_swap, l.cpu_quota, l.cpu_period, l.cpu_weight, l.pids_max)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "MemorySwap must be at least Memory"))
+}
+
+fn limit_text(limit: Limit) -> String {
+    match limit {
+        Limit::Max => "max".into(),
+        Limit::Value(value) => value.to_string(),
     }
-    Ok(())
 }
 
-fn transactional_limits(dir: &Path, l: &Limits) -> io::Result<()> {
+fn transactional_limits(dir: &Path, l: &Limits, values: &LimitValues) -> io::Result<()> {
     // Roll back the kernel state if a controller rejects any part of an update.
     let mut files = vec!["memory.max", "memory.low", "cpu.max", "cpu.weight", "pids.max"];
     if dir.join("memory.swap.max").exists() { files.push("memory.swap.max"); }
@@ -40,7 +49,7 @@ fn transactional_limits(dir: &Path, l: &Limits) -> io::Result<()> {
     if !l.cpuset_cpus.is_empty() { files.push("cpuset.cpus"); }
     // A failed snapshot must not turn an error into an untracked partial update.
     let old: Vec<_> = files.into_iter().map(|file| fs::read_to_string(dir.join(file)).map(|value| (file, value))).collect::<io::Result<_>>()?;
-    if let Err(error) = write_limits(dir, l) {
+    if let Err(error) = write_limits(dir, l, values) {
         let mut failed = Vec::new();
         for (file, value) in old.into_iter().rev() {
             if let Err(rollback) = fs::write(dir.join(file), value) { failed.push(format!("{file}: {rollback}")); }
@@ -53,23 +62,19 @@ fn transactional_limits(dir: &Path, l: &Limits) -> io::Result<()> {
     Ok(())
 }
 
-fn write_limits(dir: &Path, l: &Limits) -> io::Result<()> {
+fn write_limits(dir: &Path, l: &Limits, values: &LimitValues) -> io::Result<()> {
     let write = |file: &str, value: String| fs::write(dir.join(file), value).map_err(|e| io::Error::new(e.kind(), format!("{file}: {e}")));
-    write("memory.max", if l.memory_max == 0 { "max".into() } else { l.memory_max.to_string() })?;
-    let swap = if l.memory_swap < 0 || (l.memory_swap == 0 && l.memory_max == 0) { "max".into() }
-        else if l.memory_swap == 0 { l.memory_max.to_string() }
-        else { (l.memory_swap as u64 - l.memory_max).to_string() };
+    write("memory.max", limit_text(values.memory_max))?;
     // A kernel without swap accounting has no such file: the memory limit
     // then stands alone, as it does under Docker.
-    if dir.join("memory.swap.max").exists() { write("memory.swap.max", swap)?; }
+    if dir.join("memory.swap.max").exists() { write("memory.swap.max", limit_text(values.memory_swap_max))?; }
     write("memory.low", l.memory_reservation.to_string())?;
     for (file, value) in [("cpuset.mems", l.cpuset_mems), ("cpuset.cpus", l.cpuset_cpus)] {
         if !value.is_empty() { write(file, value.to_owned())?; }
     }
-    let period = if l.cpu_period == 0 { 100_000 } else { l.cpu_period };
-    write("cpu.max", if l.cpu_quota == 0 { format!("max {period}") } else { format!("{} {period}", l.cpu_quota) })?;
-    write("cpu.weight", if l.cpu_weight == 0 { "100".into() } else { l.cpu_weight.clamp(1, 10_000).to_string() })?;
-    write("pids.max", if l.pids_max == 0 { "max".into() } else { l.pids_max.to_string() })?;
+    write("cpu.max", format!("{} {}", limit_text(values.cpu_quota), values.cpu_period))?;
+    write("cpu.weight", values.cpu_weight.to_string())?;
+    write("pids.max", limit_text(values.pids_max))?;
     Ok(())
 }
 
