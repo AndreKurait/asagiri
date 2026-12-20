@@ -1,0 +1,6 @@
+    while index < second.len()
+        invariant
+            0 <= index <= second@.len(),
+            out@ =~= first@ + second@.subrange(0, index as int),
+        decreases second@.len() - index,
+    {

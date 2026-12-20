@@ -1,0 +1,6 @@
+    while index < first.len()
+        invariant
+            0 <= index <= first@.len(),
+            out@ =~= first@.subrange(0, index as int),
+        decreases first@.len() - index,
+    {
