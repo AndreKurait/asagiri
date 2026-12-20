@@ -1,0 +1,5 @@
+    let want = path.as_bytes();
+    proof {
+        reveal_strlit("--file=");
+        is_ascii_chars_encode_utf8("--file="@);
+    }

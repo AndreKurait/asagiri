@@ -268,10 +268,8 @@ fn parse_with(args: &[String], mut held: Option<&mut Vec<HeldSecret>>) -> Parsed
     Parsed::Native(Value::Object(body), flags)
 }
 
-/// The flags the native builder reads that take a value.
-pub(crate) fn takes_value(name: &str) -> bool {
-    matches!(name, "-t" | "--tag" | "-f" | "--file" | "--build-arg" | "--target" | "--label" | "--platform" | "--progress" | "--iidfile" | "--secret" | "--ssh" | "--build-context" | "-o" | "--output" | "--network" | "--allow" | "--shm-size" | "--ulimit" | "--no-cache-filter")
-}
+mod takes_value;
+pub(crate) use takes_value::takes_value;
 
 /// Takes `--builder forge|asagiri|buildkit` (either form) and `--no-native` (the
 /// same as `--builder buildkit`) out of the arguments; the last one given
@@ -563,31 +561,17 @@ fn dockerfile_arg(rest: &[String]) -> Option<String> {
     found
 }
 
+#[cfg(unix)]
+mod dockerfile_on_stdin;
+#[cfg(unix)]
+use dockerfile_on_stdin::dockerfile_on_stdin;
+
 /// docker's arguments for a build whose Dockerfile was read here from a
 /// path that cannot be read twice: that `-f` becomes `-f -`, and the text
 /// goes on docker's stdin. Everything else as given.
 #[cfg(unix)]
 fn with_dockerfile_on_stdin(rest: &[String], path: &str) -> Vec<String> {
-    let mut out = Vec::with_capacity(rest.len());
-    let mut i = 0;
-    while i < rest.len() {
-        let a = &rest[i];
-        i += 1;
-        if a.strip_prefix("--file=") == Some(path) {
-            out.push("--file=-".to_owned());
-        } else if (a == "-f" || a == "--file") && rest.get(i).map(String::as_str) == Some(path) {
-            out.push(a.clone());
-            out.push("-".to_owned());
-            i += 1;
-        } else {
-            out.push(a.clone());
-            if takes_value(a) && i < rest.len() {
-                out.push(rest[i].clone());
-                i += 1;
-            }
-        }
-    }
-    out
+    dockerfile_on_stdin(rest, path, takes_value)
 }
 
 /// `docker build` with these arguments (`iidfile` added first if given),
@@ -1256,11 +1240,11 @@ mod tests {
     }
 
     /// A `-f` read here (a fifo, `<(...)`) is given to docker as `-f -`
-    /// with its text on stdin; nothing else changes.
+    /// with its text on stdin; nothing else changes. (Every argument list
+    /// is proved by proofs/asagiri-asagiribuild-dockerfile-on-stdin.rs;
+    /// this checks the wrapper hands it `takes_value`.)
     #[test]
     fn a_dockerfile_read_here_goes_to_docker_on_stdin() {
-        assert_eq!(with_dockerfile_on_stdin(&sv(&["-t", "a", "-f", "/dev/fd/63", "."]), "/dev/fd/63"), sv(&["-t", "a", "-f", "-", "."]));
-        assert_eq!(with_dockerfile_on_stdin(&sv(&["--file=/p", "."]), "/p"), sv(&["--file=-", "."]));
         assert_eq!(with_dockerfile_on_stdin(&sv(&["-t", "/p", "--file", "/p", "."]), "/p"), sv(&["-t", "/p", "--file", "-", "."]), "a tag spelled like the path stays");
         assert_eq!(dockerfile_arg(&sv(&["-t", "-f", "--file", "rel/df", "."])).as_deref(), Some("rel/df"));
         assert_eq!(dockerfile_arg(&sv(&["--file=x", "."])).as_deref(), Some("x"));

@@ -1,0 +1,12 @@
+        while same && k < bytes.len()
+            invariant
+                flag@ == file_flag(),
+                flag@.len() == 7,
+                want@ == encode_utf8(path@),
+                bytes@ == encode_utf8(a@),
+                0 <= k <= bytes@.len(),
+                same ==> bytes@.len() == 7 + want@.len(),
+                same ==> forall|t: int| 0 <= t < k ==> bytes@[t] == #[trigger] (flag@ + want@)[t],
+                !same ==> !file_is(a@, path@),
+            decreases bytes@.len() - k,
+        {

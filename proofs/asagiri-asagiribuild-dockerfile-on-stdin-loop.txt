@@ -1,0 +1,11 @@
+    while i < rest.len()
+        invariant
+            flag@ == file_flag(),
+            flag@.len() == 7,
+            want@ == encode_utf8(path@),
+            0 <= i <= rest@.len(),
+            views(out@) + rewritten(rest@, path@, i as int) == rewritten(rest@, path@, 0),
+            forall|s: &str| takes_value.requires((s,)),
+            forall|s: &str, r: bool| takes_value.ensures((s,), r) ==> r == value_flag(s@),
+        decreases rest@.len() - i,
+    {
