@@ -17,9 +17,13 @@ use crate::update::Release;
 
 mod b64;
 mod mime;
+mod origin_len;
+mod under_origin;
 
 use b64::b64_bytes;
 use mime::mime;
+use origin_len::origin_len;
+use under_origin::under_origin;
 
 /// The biggest picture accepted.
 const MAX_IMAGE: u64 = 1 << 20;
@@ -27,30 +31,17 @@ const MAX_IMAGE: u64 = 1 << 20;
 /// finds the same release again and need not fetch it again.
 static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
 
-/// `http://127.0.0.1:<port>/` when the feed is a test feed on this machine
-/// (`ASAGIRI_UPDATE_URL`): its pictures may come from the same place.
-fn loopback_base(feed: Option<&str>) -> Option<String> {
-    let feed = feed?.trim();
-    let rest = feed.strip_prefix("http://127.0.0.1:").or_else(|| feed.strip_prefix("http://localhost:"))?;
-    let port = rest.split('/').next()?;
-    (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{}{port}/", &feed[..feed.len() - rest.len()]))
-}
-
-/// `https://<host>[:port]/` of the configured feed (`ASAGIRI_UPDATE_URL`):
-/// an announcement's pictures come from the feed's own origin only. None
-/// without a feed, so nothing is fetched.
-fn feed_base(feed: Option<&str>) -> Option<String> {
-    let rest = feed?.trim().strip_prefix("https://")?;
-    let host = rest.split('/').next()?;
-    (!host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:".contains(&b))).then(|| format!("https://{host}/"))
-}
-
 /// Whether a picture may be fetched from `src`: a plain path on the
-/// configured feed's origin, or under a local test feed.
+/// configured feed's (`ASAGIRI_UPDATE_URL`) own origin, `https://<host>[:port]`,
+/// or under a local test feed on this machine, `http://127.0.0.1:<port>` or
+/// `http://localhost:<port>`. None without a feed, so nothing is fetched.
+/// The origin and the path are proved over bytes in origin_len.rs and
+/// under_origin.rs.
 fn src_ok(src: &str, feed: Option<&str>) -> bool {
-    let path_ok = |rest: &str| !rest.is_empty() && !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b));
-    let under = |base: Option<String>| base.is_some_and(|base| src.strip_prefix(base.as_str()).is_some_and(path_ok));
-    under(feed_base(feed)) || under(loopback_base(feed))
+    feed.is_some_and(|feed| {
+        let feed = feed.trim().as_bytes();
+        under_origin(src.as_bytes(), feed, origin_len(feed))
+    })
 }
 
 /// The picture as a `data:` address, when it is the one the feed promised.
