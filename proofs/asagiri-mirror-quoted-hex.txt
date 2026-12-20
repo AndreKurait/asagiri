@@ -1,0 +1,7 @@
+                let code = c as u32;
+                proof {
+                    assert(code < 0x80);
+                    assert(code >> 4 == code / 16) by (bit_vector);
+                    assert(code & 0x0f == code % 16) by (bit_vector);
+                    assert(UPPER_HEX@ =~= seq!['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']);
+                }

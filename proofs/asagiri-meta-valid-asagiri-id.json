@@ -1,0 +1,58 @@
+{
+  "summary": "An Asagiri snapshot id is accepted exactly when it is 64 bytes, each an ASCII digit or a lower-case a to f, so it is never empty, never '.' or '..', and holds no '/', NUL or upper-case letter.",
+  "source": "crates/asagiri/src/daemon/meta/valid_asagiri_id.rs",
+  "signature": "pub fn valid_asagiri_id(id: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-meta-valid-asagiri-id-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-63-bytes",
+      "before": "bytes.len() != 64",
+      "after": "bytes.len() != 63"
+    },
+    {
+      "name": "accept-g",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "accept-upper-case",
+      "before": "b'0'..=b'9' | b'a'",
+      "after": "b'0'..=b'9' | b'A'..=b'F' | b'a'"
+    },
+    {
+      "name": "skip-every-other-byte",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "refuse-nine",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'8'"
+    },
+    {
+      "name": "reviewer-skip-first-byte",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "reviewer-accept-at-first-bad-byte",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
+    }
+  ],
+  "retired_tests": []
+}
