@@ -473,6 +473,9 @@ fn sha256_file_hex(path: &Path) -> io::Result<String> {
     Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
+mod is_team_id;
+use is_team_id::is_team_id;
+
 fn parse_codesign_team_id(stderr: &str) -> Option<String> {
     let team = stderr
         .lines()
@@ -481,8 +484,7 @@ fn parse_codesign_team_id(stderr: &str) -> Option<String> {
     if team.is_empty() || team == "not set" {
         return None;
     }
-    (team.len() == 10 && team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
-        .then(|| team.to_owned())
+    is_team_id(team.as_bytes()).then(|| team.to_owned())
 }
 
 fn exe_team_identifier(exe: &Path) -> Option<String> {
@@ -499,7 +501,7 @@ fn helper_codesign_requirement(team_id: Option<&str>) -> io::Result<Option<Strin
     let Some(team) = team_id else {
         return Ok(None);
     };
-    if team.len() != 10 || !team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+    if !is_team_id(team.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid Apple TeamIdentifier"));
     }
     Ok(Some(format!(

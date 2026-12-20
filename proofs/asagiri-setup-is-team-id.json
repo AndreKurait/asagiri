@@ -1,0 +1,47 @@
+{
+  "summary": "For every byte string, a codesign TeamIdentifier is accepted exactly when it is ten bytes, each A-Z or 0-9, so no quote, backslash, space or control byte can reach the codesign -R requirement.",
+  "source": "crates/asagiri/src/setup/is_team_id.rs",
+  "signature": "pub(super) fn is_team_id(team: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < team.len() {",
+      "file": "proofs/asagiri-setup-is-team-id-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-nine",
+      "before": "team.len() != 10",
+      "after": "team.len() != 9"
+    },
+    {
+      "name": "no-length-check",
+      "before": "team.len() != 10",
+      "after": "team.len() == 0"
+    },
+    {
+      "name": "lowercase-accepted",
+      "before": "b'A'..=b'Z' | b'0'..=b'9'",
+      "after": "b'A'..=b'z' | b'0'..=b'9'"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "colon-accepted",
+      "before": "b'0'..=b'9')",
+      "after": "b'0'..=b':')"
+    }
+  ],
+  "retired_tests": []
+}
