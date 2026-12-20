@@ -1,0 +1,18 @@
+            let n = index - start;
+            proof {
+                if n == 0 {
+                    if start == 0 {
+                        assert(bytes@[0] == b'/');
+                    } else if index == bytes.len() {
+                        assert(bytes@[bytes@.len() - 1] == b'/');
+                    } else {
+                        assert(bytes@[start - 1] == b'/' && bytes@[start - 1 + 1] == b'/');
+                    }
+                }
+                if n == 1 && bytes@[start as int] == b'.' {
+                    assert(dot1(bytes@, start as int));
+                }
+                if n == 2 && bytes@[start as int] == b'.' && bytes@[index - 1] == b'.' {
+                    assert(dot2(bytes@, start as int));
+                }
+            }
