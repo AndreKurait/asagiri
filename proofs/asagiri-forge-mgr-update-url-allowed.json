@@ -1,0 +1,98 @@
+{
+  "summary": "A Forge feed or download URL is fetched exactly when it starts with https://, or it is loopback HTTP (as is_loopback_http proves) behind a feed override that is loopback HTTP too and a public key or the explicit loopback opt-in.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/forge_mgr/is_loopback_http.rs",
+      "signature": "pub(super) fn is_loopback_http(url: &str) -> bool {",
+      "marker": "loopback"
+    },
+    {
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "signature": "pub(super) fn update_url_allowed(url: &str, feed_override: Option<&str>, key_or_opt_in: bool, is_loopback_http: impl Fn(&str) -> bool) -> bool {",
+      "marker": "allowed"
+    }
+  ],
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while end < b.len() && b[end] != b'/' {",
+      "file": "proofs/asagiri-forge-mgr-is-loopback-http-end.txt",
+      "source": "crates/asagiri/src/forge_mgr/is_loopback_http.rs"
+    },
+    {
+      "anchor": "    // The host: 127.0.0.1 or [::1].",
+      "file": "proofs/asagiri-forge-mgr-is-loopback-http-host.txt",
+      "source": "crates/asagiri/src/forge_mgr/is_loopback_http.rs"
+    },
+    {
+      "anchor": "    while index < end {",
+      "file": "proofs/asagiri-forge-mgr-is-loopback-http-port.txt",
+      "source": "crates/asagiri/src/forge_mgr/is_loopback_http.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-key-or-opt-in-needed",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": "Some(feed) => key_or_opt_in && ",
+      "after": "Some(feed) => "
+    },
+    {
+      "name": "remote-override-trusted",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": "key_or_opt_in && is_loopback_http(feed) && ",
+      "after": "key_or_opt_in && "
+    },
+    {
+      "name": "remote-url-behind-loopback-override",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": " && is_loopback_http(url),",
+      "after": ","
+    },
+    {
+      "name": "no-override-needed",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": "None => false,",
+      "after": "None => key_or_opt_in && is_loopback_http(url),"
+    },
+    {
+      "name": "scheme-letter-unchecked",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": "        && b[4] == b's'\n",
+      "after": "\n"
+    },
+    {
+      "name": "scheme-slash-unchecked",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": "        && b[7] == b'/'\n",
+      "after": "\n"
+    },
+    {
+      "name": "loopback-check-accepts-userinfo",
+      "source": "crates/asagiri/src/forge_mgr/is_loopback_http.rs",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
+    },
+    {
+      "name": "review-url-checked-as-feed",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": " && is_loopback_http(url),",
+      "after": " && is_loopback_http(feed),"
+    },
+    {
+      "name": "review-backslash-scheme",
+      "source": "crates/asagiri/src/forge_mgr/update_url_allowed.rs",
+      "before": "&& b[6] == b'/'",
+      "after": "&& b[6] == b'\\\\'"
+    }
+  ],
+  "retired_tests": []
+}
