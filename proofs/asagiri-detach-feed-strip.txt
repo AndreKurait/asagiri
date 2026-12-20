@@ -1,0 +1,12 @@
+            while !sequence.starts_with(pending)
+                invariant
+                    sequence@.len() > 0,
+                    1 <= index <= input@.len(),
+                    output@ + pending@ == old(pending)@ + input@.subrange(0, index as int),
+                    pending@.len() <= index + old(pending)@.len(),
+                    tail(old(pending)@ + input@.subrange(0, index as int), pending@.len() as int) =~= pending@,
+                    forall|k: int| pending@.len() < k <= index + old(pending)@.len() ==> !is_prefix(#[trigger] tail(old(pending)@ + input@.subrange(0, index as int), k), sequence@),
+                    clean(old(pending)@, input@, sequence@, index - 1),
+                    !ends_in(old(pending)@ + input@.subrange(0, index as int), sequence@) ==> clean(old(pending)@, input@, sequence@, index as int),
+                decreases pending@.len(),
+            {
