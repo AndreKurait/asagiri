@@ -1975,21 +1975,14 @@ fn header_has_token(val: &[u8], token: &str) -> bool {
     s.split(',').any(|part| part.trim_matches(|c: char| c == ' ' || c == '\t').eq_ignore_ascii_case(token))
 }
 
+// The lines of a head. A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/crlf_line_spans.rs"]
+mod crlf_line_spans;
+use crlf_line_spans::crlf_line_spans;
+
 fn split_crlf_lines(head: &[u8]) -> Option<Vec<&[u8]>> {
-    let mut out = Vec::new();
-    let mut parts = head.split(|&b| b == b'\n').peekable();
-    while let Some(raw) = parts.next() {
-        let line = if parts.peek().is_some() {
-            raw.strip_suffix(b"\r")?
-        } else {
-            raw
-        };
-        if line.is_empty() || line.contains(&b'\r') {
-            return None;
-        }
-        out.push(line);
-    }
-    (!out.is_empty()).then_some(out)
+    let spans = crlf_line_spans(head)?;
+    Some(spans.into_iter().map(|(start, end)| &head[start..end]).collect())
 }
 
 fn inspect_authed_request(head: &[u8], auth: &ShareAuth) -> RequestAuthVerdict {
