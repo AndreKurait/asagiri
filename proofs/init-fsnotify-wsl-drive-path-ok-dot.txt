@@ -1,0 +1,5 @@
+        {
+            proof {
+                assert(dot_component_at(bytes@, n as int + 2, k as int));
+            }
+            return false;

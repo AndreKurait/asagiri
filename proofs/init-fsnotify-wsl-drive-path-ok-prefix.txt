@@ -1,0 +1,12 @@
+    while at < n
+        invariant
+            bytes@ == utf8(path),
+            root@ == utf8(automount_root),
+            root_ok(root@),
+            n == root@.len(),
+            bytes@.len() >= n + 3,
+            forall|i: int| 0 <= i < bytes@.len() ==> !control(#[trigger] bytes@[i]),
+            0 <= at <= n,
+            bytes@.subrange(0, at as int) =~= root@.subrange(0, at as int),
+        decreases n - at,
+    {

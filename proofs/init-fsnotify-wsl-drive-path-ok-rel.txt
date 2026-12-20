@@ -1,0 +1,18 @@
+    let mut k = n + 2;
+    proof {
+        assert(root@.subrange(0, n as int) =~= root@);
+        assert(on_drive(bytes@, root@));
+    }
+    while k < bytes.len()
+        invariant
+            bytes@ == utf8(path),
+            root@ == utf8(automount_root),
+            root_ok(root@),
+            n == root@.len(),
+            forall|i: int| 0 <= i < bytes@.len() ==> !control(#[trigger] bytes@[i]),
+            on_drive(bytes@, root@),
+            n + 2 <= k <= bytes@.len(),
+            forall|i: int| i < k ==> !#[trigger] dot_component_at(bytes@, n as int + 2, i),
+            has_component == exists|i: int| n + 2 <= i < k && #[trigger] bytes@[i] != 0x2fu8,
+        decreases bytes@.len() - k,
+    {
