@@ -1,0 +1,39 @@
+{
+  "summary": "An HPACK integer (RFC 7541 5.1) is decoded for every input and prefix of 1 to 8 bits to its exact value and length (at most four continuation bytes, never overflowing), and a string literal is the integer-length run of bytes after its 7-bit-prefix length, refused when it does not fit, with bit 7 of its first byte as the Huffman flag.",
+  "sources": [
+    {"source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "signature": "pub(super) fn decode_int(buf: &[u8], prefix_bits: u8) -> Option<(usize, usize)> {", "marker": "decode_int"},
+    {"source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "signature": "pub(super) fn parse_hpack_str(buf: &[u8], decode_int: impl Fn(&[u8], u8) -> Option<(usize, usize)>) -> Option<(bool, &[u8], usize)> {", "marker": "parse_hpack_str"}
+  ],
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    let first = *buf.first()?;", "file": "proofs/asagiri-h2auth-parse-hpack-str-mask.txt", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs"},
+    {"anchor": "    // A prefix below all ones holds the whole value.", "file": "proofs/asagiri-h2auth-parse-hpack-str-prefix.txt", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs"},
+    {"anchor": "    loop {", "file": "proofs/asagiri-h2auth-parse-hpack-str-loop.txt", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs"},
+    {"anchor": "        // Each continuation byte carries 7 more bits, least significant first.", "file": "proofs/asagiri-h2auth-parse-hpack-str-shift.txt", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs"}
+  ],
+  "mutants": [
+    {"name": "all-ones-prefix-complete", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "before": "if val < mask as usize {", "after": "if val <= mask as usize {"},
+    {"name": "eighth-prefix-bit-dropped", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "before": "let mut val = (first & mask) as usize;", "after": "let mut val = (first & mask & 0x7f) as usize;"},
+    {"name": "five-continuation-bytes", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "before": "if shift >= 28 {", "after": "if shift >= 35 {"},
+    {"name": "continuation-weight-8", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "before": "        shift += 7;\n", "after": "        shift += 8;\n"},
+    {"name": "stop-bit-ignored", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "before": "if b & 0x80 == 0 {", "after": "if b & 0x40 == 0 {"},
+    {"name": "consumed-count-short", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "before": "return Some((val, idx));", "after": "return Some((val, idx - 1));"},
+    {"name": "string-length-prefix-6", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "decode_int(buf, 7)?", "after": "decode_int(buf, 6)?"},
+    {"name": "string-may-overrun", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "if end > buf.len() {", "after": "if end > buf.len() + 1 {"},
+    {"name": "huffman-flag-bit-6", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "(first & 0x80) != 0", "after": "(first & 0x40) != 0"},
+    {"name": "string-includes-length", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "&buf[header_len..end]", "after": "&buf[header_len - 1..end]"},
+    {"name": "review-missing-byte-terminates", "source": "crates/asagiri/src/daemon/containerd/h2auth/decode_int.rs", "before": "let b = *buf.get(idx)?;", "after": "let b = if idx < buf.len() { buf[idx] } else { 0 };"},
+    {"name": "review-consumed-excludes-length", "source": "crates/asagiri/src/daemon/containerd/h2auth/parse_hpack_str.rs", "before": "Some((h, &buf[header_len..end], end))", "after": "Some((h, &buf[header_len..end], len))"}
+  ],
+  "retired_tests": []
+}

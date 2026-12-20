@@ -1,0 +1,9 @@
+        while end < cgroup.len() && cgroup[end] != b'\n'
+            invariant
+                line <= end <= cgroup@.len(),
+                cgroup@.len() <= isize::MAX,
+                line < cgroup@.len(),
+                line_end(cgroup@, end as int) == line_end(cgroup@, line as int),
+                forall|j: int| line <= j < end ==> cgroup@[j] != 0x0a,
+            decreases cgroup@.len() - end,
+        {

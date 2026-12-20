@@ -1,0 +1,7 @@
+    while line < cgroup.len()
+        invariant
+            line <= cgroup@.len() + 1,
+            cgroup@.len() <= isize::MAX,
+            first_unified(cgroup@, line as int) == first_unified(cgroup@, 0),
+        decreases cgroup@.len() + 1 - line,
+    {

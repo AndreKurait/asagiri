@@ -1,0 +1,7 @@
+    // The frame is its 9-byte header plus exactly the declared payload.
+    proof {
+        let ghost b0 = frame@[0];
+        let ghost b1 = frame@[1];
+        let ghost b2 = frame@[2];
+        assert(((b0 as usize) << 16usize) | ((b1 as usize) << 8usize) | (b2 as usize) == (b0 as usize) * 65536usize + (b1 as usize) * 256usize + (b2 as usize)) by (bit_vector);
+    }

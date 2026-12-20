@@ -1,0 +1,32 @@
+{
+  "summary": "The replacement for an invalid :authority has exactly the input's length, keeps ASCII digits and letters (lowercased), keeps an interior '.' unless the byte before became '.', turns every other interior byte into '-' and every other first or last byte into 'x', so it holds only a-z, 0-9, '.', '-', never '..', and starts and ends with a letter, digit or 'x'.",
+  "source": "crates/asagiri/src/daemon/containerd/h2auth/sanitize_authority_bytes.rs",
+  "signature": "pub(super) fn sanitize_authority_bytes(raw: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < n {",
+      "file": "proofs/asagiri-h2auth-sanitize-authority-bytes-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "last-byte-not-an-edge", "before": "i + 1 == n;", "after": "i + 2 == n;"},
+    {"name": "uppercase-kept", "before": "            b + 32\n", "after": "            b\n"},
+    {"name": "double-dot-allowed", "before": "&& out[i - 1] != b'.'", "after": "&& out[i - 1] != b'-'"},
+    {"name": "dot-at-the-edge", "before": "} else if !edge && b == b'.'", "after": "} else if b == b'.' && (i == 0 || out[i - 1] != b'.')"},
+    {"name": "interior-x", "before": "            b'-'\n", "after": "            b'x'\n"},
+    {"name": "z-dropped", "before": "b'a'..=b'z' | b'0'..=b'9'", "after": "b'a'..=b'y' | b'0'..=b'9'"},
+    {"name": "byte-skipped", "before": "        out.push(c);\n        i += 1;\n", "after": "        out.push(c);\n        i += 1;\n        if i + 1 < n { out.push(b'x'); i += 1; }\n"},
+    {"name": "review-dot-compared-with-input", "before": "&& out[i - 1] != b'.'", "after": "&& raw[i - 1] != b'.'"},
+    {"name": "review-latin1-uppercase-lowered", "before": "matches!(b, b'A'..=b'Z')", "after": "matches!(b, b'A'..=b'Z' | 0xc0..=0xda)"}
+  ],
+  "retired_tests": []
+}

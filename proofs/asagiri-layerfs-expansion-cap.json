@@ -1,0 +1,27 @@
+{
+  "summary": "A layer read on the host may expand to 256 times its compressed size, saturating instead of wrapping, clamped to [1 GiB, 64 GiB] (1 GiB up to 4 MiB compressed, 64 GiB from 256 MiB), monotone in the compressed size.",
+  "source": "crates/asagiri/src/daemon/containerd/layerfs/expansion_cap.rs",
+  "signature": "pub(super) fn expansion_cap(compressed: u64) -> u64 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // A small layer still gets 1 GiB; no layer gets more than 64 GiB.",
+      "file": "proofs/asagiri-layerfs-expansion-cap-shifts.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "ratio-128", "before": "compressed.saturating_mul(256)", "after": "compressed.saturating_mul(128)"},
+    {"name": "wrapping-multiply", "before": "compressed.saturating_mul(256)", "after": "compressed.wrapping_mul(256)"},
+    {"name": "floor-half-gib", "before": "        1 << 30\n", "after": "        1 << 29\n"},
+    {"name": "ceiling-128-gib", "before": "        64 << 30\n", "after": "        128 << 30\n"},
+    {"name": "ceiling-check-dropped", "before": "expanded > 64 << 30", "after": "false"},
+    {"name": "review-adds-instead-of-multiplies", "before": "compressed.saturating_mul(256)", "after": "compressed.saturating_add(256)"},
+    {"name": "review-middle-one-less", "before": "        expanded\n", "after": "        expanded - 1\n"}
+  ],
+  "retired_tests": []
+}
