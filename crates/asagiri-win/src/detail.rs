@@ -382,7 +382,10 @@ pub(crate) fn safe_filename(leaf: &str) -> String {
     // No leading/trailing dots or spaces (Windows strips them, which could
     // re-expose an extension or an empty name).
     s = s.trim_matches(|c| c == '.' || c == ' ').to_owned();
-    s.truncate(200);
+    // At most 200 bytes, cut on a character (truncate panics inside one),
+    // and the cut must not leave a dot or space at the end either.
+    s.truncate(s.floor_char_boundary(200));
+    s.truncate(s.trim_end_matches(['.', ' ']).len());
     if s.is_empty() {
         s = "file".into();
     }
@@ -551,5 +554,14 @@ mod tests {
         assert_eq!(safe_filename("com1.txt"), "_com1.txt");
         // Ordinary names pass through.
         assert_eq!(safe_filename("report.pdf"), "report.pdf");
+    }
+
+    #[test]
+    fn long_names_are_cut_on_a_character_and_trimmed_after() {
+        // 67 three-byte characters: byte 200 falls inside the last one, where
+        // String::truncate panicked.
+        assert_eq!(safe_filename(&"\u{540d}".repeat(67)), "\u{540d}".repeat(66));
+        // A cut that leaves a dot at the end drops it too.
+        assert_eq!(safe_filename(&format!("{}.b", "a".repeat(199))), "a".repeat(199));
     }
 }

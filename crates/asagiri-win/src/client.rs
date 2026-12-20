@@ -236,9 +236,16 @@ fn chunk(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     if n == 0 {
         return Ok(None);
     }
-    let mut buf = vec![0; n + 2];
-    r.read_exact(&mut buf)?;
-    buf.truncate(n);
+    // Read what arrives, up to n, instead of allocating n (+ 2) first: a size
+    // the peer does not send (a squatted pipe) is an error, not an overflow
+    // or an allocation that aborts the window.
+    let mut buf = Vec::new();
+    r.by_ref().take(n as u64).read_to_end(&mut buf)?;
+    if buf.len() < n {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short chunk"));
+    }
+    let mut crlf = [0; 2];
+    r.read_exact(&mut crlf)?;
     Ok(Some(buf))
 }
 
@@ -305,8 +312,11 @@ fn answer(s: impl Read) -> io::Result<Response> {
             body.extend_from_slice(&c);
         }
     } else if let Some(n) = len {
-        body.resize(n, 0);
-        r.read_exact(&mut body)?;
+        // As in chunk: the body grows with what arrives, never to an unsent size.
+        r.take(n as u64).read_to_end(&mut body)?;
+        if body.len() < n {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short body"));
+        }
     } else {
         r.read_to_end(&mut body)?;
     }
@@ -775,6 +785,26 @@ mod tests {
 
         let _ = hold_tx.send(());
         let _ = srv.join();
+    }
+
+    #[test]
+    fn sizes_the_peer_does_not_send_are_errors_not_allocations() {
+        // A chunk size of usize::MAX overflowed `n + 2`; a large chunk size or
+        // Content-Length was allocated in full before a byte arrived.
+        for reply in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nab\r\n0\r\n\r\n"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000000000\r\nab\r\n0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n{}",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab",
+        ] {
+            let err = answer(std::io::Cursor::new(reply.to_vec())).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "{}", String::from_utf8_lossy(reply));
+        }
+        // Honest framing still reads exactly, chunked or by length.
+        let chunked = answer(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1;x=y\r\nc\r\n0\r\n\r\n".to_vec())).unwrap();
+        assert_eq!(chunked.body, b"abc");
+        let sized = answer(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}extra".to_vec())).unwrap();
+        assert_eq!(sized.body, b"{}");
     }
 
     #[test]
