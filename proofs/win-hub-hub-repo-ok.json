@@ -56,6 +56,16 @@
       "name": "bad-byte-accepts",
       "before": "            return false;\n        }\n        if b == b'.'",
       "after": "            return true;\n        }\n        if b == b'.'"
+    },
+    {
+      "name": "dash-checked-at-the-end",
+      "before": "repo[0] == b'-'",
+      "after": "repo[repo.len() - 1] == b'-'"
+    },
+    {
+      "name": "accept-high-bytes",
+      "before": "b'a'..=b'z' | b'_'",
+      "after": "b'a'..=b'\\xff' | b'_'"
     }
   ],
   "retired_tests": []

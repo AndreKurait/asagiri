@@ -69,6 +69,16 @@
       "name": "bad-host-byte-accepts",
       "before": "            return false;\n        }\n        slash += 1;",
       "after": "            return true;\n        }\n        slash += 1;"
+    },
+    {
+      "name": "refuse-leading-dot-repository",
+      "before": "matches!(name[slash + 1], b'-' | b'/')",
+      "after": "matches!(name[slash + 1], b'-' | b'/' | b'.')"
+    },
+    {
+      "name": "refuse-uppercase-host",
+      "before": "b'A'..=b'Z' | ",
+      "after": ""
     }
   ],
   "retired_tests": []

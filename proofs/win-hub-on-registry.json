@@ -51,6 +51,16 @@
       "name": "mark-forgotten",
       "before": "            marked = true;",
       "after": "            marked = false;"
+    },
+    {
+      "name": "empty-host-is-registry",
+      "before": "index == 9\n",
+      "after": "index == 0 || index == 9\n"
+    },
+    {
+      "name": "localhost-any-case",
+      "before": "name[0] == b'l'",
+      "after": "(name[0] | 0x20) == b'l'"
     }
   ],
   "retired_tests": [
