@@ -1976,6 +1976,11 @@ enum BodyMode {
     Upgrade { initial_len: u64 },
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/body_take.rs"]
+mod body_take;
+use body_take::body_take;
+
 enum RequestAuthVerdict {
     Authorized {
         method: String,
@@ -2951,11 +2956,11 @@ impl Session {
             }
             match &mut body_mode {
                 BodyMode::Fixed(rem) => {
-                    let take = (*rem).min(slice.len() as u64) as usize;
+                    let (take, left) = body_take(*rem, slice.len());
                     if !write_or_reset(sock, &slice[..take]) {
                         return false;
                     }
-                    *rem -= take as u64;
+                    *rem = left;
                     if *rem == 0 {
                         done_writing = true;
                         if take < slice.len() {
@@ -2982,11 +2987,11 @@ impl Session {
                     }
                 },
                 BodyMode::Upgrade { initial_len } => {
-                    let take = (*initial_len).min(slice.len() as u64) as usize;
+                    let (take, left) = body_take(*initial_len, slice.len());
                     if !write_or_reset(sock, &slice[..take]) {
                         return false;
                     }
-                    *initial_len -= take as u64;
+                    *initial_len = left;
                     if *initial_len == 0 {
                         match stream.wait_upgrade() {
                             UpgradeState::Confirmed => {
