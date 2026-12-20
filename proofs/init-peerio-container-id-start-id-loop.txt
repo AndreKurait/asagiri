@@ -1,0 +1,11 @@
+    while end < path.len() && path[end] != b'/'
+        invariant
+            len as int == base(prefix@),
+            start == len + 1,
+            len <= prefix@.len(),
+            start <= end <= path@.len(),
+            path@.subrange(0, len as int) == prefix@.subrange(0, len as int),
+            path@[len as int] == b'/',
+            forall|k: int| start <= k < end ==> is_hex(#[trigger] path@[k]) && path@[k] != b'/',
+        decreases path@.len() - end,
+    {

@@ -19,8 +19,10 @@ use std::path::Path;
 
 use asagiri_proto::{peer_open, CopySpec, Msg};
 
+mod container_id_start;
 mod same_or_below;
 
+use container_id_start::container_id_start;
 use same_or_below::same_or_below;
 
 /// Opens what `spec` names and relays it over `conn` until either side ends.
@@ -147,9 +149,9 @@ fn containers_cgroup() -> &'static str {
 /// subtree) is not one.
 pub fn container_of<'a>(cgroup: &'a str, prefix: &str) -> Option<&'a str> {
     cgroup.lines().filter_map(|l| l.strip_prefix("0::")).find_map(|p| {
-        let rest = p.trim_end().strip_prefix(prefix.trim_end_matches('/'))?.strip_prefix('/')?;
-        let id = rest.split('/').next()?;
-        (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+        let p = p.trim_end();
+        let start = container_id_start(p.as_bytes(), prefix.as_bytes())?;
+        p.get(start..start + 64)
     })
 }
 

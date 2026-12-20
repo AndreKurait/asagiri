@@ -1,0 +1,83 @@
+{
+  "summary": "A cgroup path names an Asagiri container, for every path and prefix byte string, exactly when it is the prefix without its trailing slashes, '/', then 64 hex digits ending the path or followed by '/'; the result is then the id's start, else none.",
+  "source": "crates/asagiri-init/src/linux/peerio/container_id_start.rs",
+  "signature": "pub(super) fn container_id_start(path: &[u8], prefix: &[u8]) -> Option<usize> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": " {\n        len -= 1;",
+      "file": "proofs/init-peerio-container-id-start-trim-loop.txt"
+    },
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/init-peerio-container-id-start-prefix-loop.txt"
+    },
+    {
+      "anchor": "            return None;\n        }\n        index += 1;",
+      "file": "proofs/init-peerio-container-id-start-mismatch.txt"
+    },
+    {
+      "anchor": "    let start = len + 1;",
+      "file": "proofs/init-peerio-container-id-start-start.txt"
+    },
+    {
+      "anchor": "    while end < path.len() && path[end] != b'/' {",
+      "file": "proofs/init-peerio-container-id-start-id-loop.txt"
+    },
+    {
+      "anchor": "            return None;\n        }\n        end += 1;\n    }",
+      "file": "proofs/init-peerio-container-id-start-id-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "prefix-slash-kept",
+      "before": "while len > 0 && prefix[len - 1] == b'/'",
+      "after": "while len > 0 && prefix[len - 1] == b'?'"
+    },
+    {
+      "name": "sibling-name-accepted",
+      "before": "path.len() <= len || path[len] != b'/'",
+      "after": "path.len() <= len"
+    },
+    {
+      "name": "prefix-not-compared",
+      "before": "if path[index] != prefix[index] {",
+      "after": "if path[index] != path[index] {"
+    },
+    {
+      "name": "first-byte-skipped",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "id-63-digits",
+      "before": "end - start == 64",
+      "after": "end - start == 63"
+    },
+    {
+      "name": "uppercase-refused",
+      "before": " | b'A'..=b'F')",
+      "after": ")"
+    },
+    {
+      "name": "any-letter-accepted",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'z'"
+    },
+    {
+      "name": "start-at-slash",
+      "before": "Some(start) } else",
+      "after": "Some(len) } else"
+    }
+  ],
+  "retired_tests": []
+}
