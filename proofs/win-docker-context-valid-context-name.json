@@ -1,0 +1,68 @@
+{
+  "summary": "A Docker context name is accepted exactly when it is nonempty, does not start with '-', is not . or .., and every byte is an ASCII letter, digit or one of _ . + -.",
+  "source": "crates/asagiri-win/src/docker_context/valid_context_name.rs",
+  "signature": "pub(super) fn valid_context_name(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/win-docker-context-valid-context-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "name.is_empty() || name[0] == b'-'",
+      "after": "name.len() > 1 && name[0] == b'-'"
+    },
+    {
+      "name": "accept-leading-dash",
+      "before": " || name[0] == b'-'",
+      "after": " || name[0] == b'+'"
+    },
+    {
+      "name": "accept-dot-dot",
+      "before": "(name.len() == 2 && name[1] == b'.')",
+      "after": "(name.len() == 3 && name[1] == b'.')"
+    },
+    {
+      "name": "accept-dot",
+      "before": "(name.len() == 1 || ",
+      "after": "(name.len() == 0 || "
+    },
+    {
+      "name": "refuse-three-dots",
+      "before": "(name.len() == 2 && name[1] == b'.')",
+      "after": "(name.len() >= 2 && name[1] == b'.')"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'_' | b'.' | b'+'",
+      "after": "b'_' | b'.' | b'/'"
+    },
+    {
+      "name": "accept-colon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "skip-the-first-byte",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
+    }
+  ],
+  "retired_tests": []
+}
