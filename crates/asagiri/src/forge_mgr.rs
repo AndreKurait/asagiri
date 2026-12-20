@@ -734,14 +734,9 @@ fn http_agent_for(url: &str) -> ureq::Agent {
     asagiri_image::agent_from_config(cfg.build())
 }
 
-fn is_loopback_http(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else { return false };
-    let authority = rest.split('/').next().unwrap_or(rest);
-    authority == "127.0.0.1"
-        || authority.starts_with("127.0.0.1:")
-        || authority == "[::1]"
-        || authority.starts_with("[::1]:")
-}
+// Plain HTTP only to 127.0.0.1 or [::1], never with user info before the host.
+mod is_loopback_http;
+use is_loopback_http::is_loopback_http;
 
 fn configured_public_key_raw() -> Option<String> {
     env_nonempty("ASAGIRI_FORGE_PUBLIC_KEY")

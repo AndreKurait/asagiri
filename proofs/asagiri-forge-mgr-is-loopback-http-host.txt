@@ -1,0 +1,7 @@
+    // The host: 127.0.0.1 or [::1].
+    proof {
+        assert(authority_end(b@, end as int));
+        assert forall|f: int| authority_end(b@, f) implies f == end as int by {
+            authority_end_unique(b@, end as int, f);
+        }
+    }
