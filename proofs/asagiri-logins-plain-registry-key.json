@@ -61,6 +61,16 @@
       "name": "bad-byte-accepts",
       "before": "_ => return false,",
       "after": "_ => return true,"
+    },
+    {
+      "name": "review-hub-length-only",
+      "before": "if key == hub {",
+      "after": "if key.len() == hub.len() {"
+    },
+    {
+      "name": "review-first-byte-unchecked",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
     }
   ],
   "retired_tests": []

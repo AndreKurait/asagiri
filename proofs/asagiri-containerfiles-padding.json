@@ -23,6 +23,16 @@
       "name": "block-of-511",
       "before": "size % 512) % 512)",
       "after": "size % 511) % 512)"
+    },
+    {
+      "name": "review-adds-remainder",
+      "before": "(512 - size % 512)",
+      "after": "(512 + size % 512)"
+    },
+    {
+      "name": "review-outer-block-1024",
+      "before": "% 512) as usize",
+      "after": "% 1024) as usize"
     }
   ],
   "retired_tests": []

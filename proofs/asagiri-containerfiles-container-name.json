@@ -61,6 +61,16 @@
       "name": "bad-byte-accepts",
       "before": "_ => return false,",
       "after": "_ => return true,"
+    },
+    {
+      "name": "review-first-byte-unchecked",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "review-lowercase-range-past-z",
+      "before": "b'a'..=b'z'",
+      "after": "b'a'..=b'{'"
     }
   ],
   "retired_tests": []
