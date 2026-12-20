@@ -38,6 +38,12 @@ pub use feed::configured;
 mod archive;
 #[cfg(target_os = "macos")]
 mod process;
+// Whether a Mach-O header has code for a CPU type (runs_here), proved for
+// every input by proofs/asagiri-update-has-cpu.rs.
+#[cfg(any(target_os = "macos", test))]
+mod has_cpu;
+#[cfg(any(target_os = "macos", test))]
+use has_cpu::has_cpu;
 // macOS only, as before this module was built on Linux: the fixtures run
 // scripts from /tmp, which CI's Linux container mounts noexec.
 #[cfg(all(test, target_os = "macos"))]
@@ -830,26 +836,6 @@ fn runs_here(head: &[u8]) -> bool {
     has_cpu(head, want)
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn has_cpu(head: &[u8], want: u32) -> bool {
-    let word = |at: usize, be: bool| -> Option<u32> {
-        let b: [u8; 4] = head.get(at..at + 4)?.try_into().ok()?;
-        Some(if be { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
-    };
-    match word(0, true) {
-        // MH_MAGIC_64, little-endian on disk: cputype follows.
-        Some(0xcffa_edfe) => word(4, false) == Some(want),
-        // FAT_MAGIC / FAT_MAGIC_64: big-endian, nfat_arch, then fat_arch
-        // entries (20 or 32 bytes) that start with the cputype.
-        Some(magic @ (0xcafe_babe | 0xcafe_babf)) => {
-            let step = if magic == 0xcafe_babe { 20 } else { 32 };
-            let count = word(4, true).unwrap_or(0).min(64) as usize;
-            (0..count).any(|i| word(8 + i * step, true) == Some(want))
-        }
-        _ => false,
-    }
-}
-
 #[cfg(target_os = "macos")]
 const USAGE: &str = "usage: asagiri update [--check] [--forge [-y|--yes]] | --when-away [on|off]";
 #[cfg(windows)]
@@ -1212,7 +1198,7 @@ mod tests {
     use std::io::{self, Read, Write};
     use std::net::TcpListener;
 
-    use super::{Release, USAGE, bundle_version, has_cpu, latest_from, newer, run_with_lookup, runs_here};
+    use super::{Release, USAGE, bundle_version, latest_from, newer, run_with_lookup, runs_here};
 
     fn run_with(args: &[String], url: &str, current: &str, out: &mut dyn Write) -> io::Result<()> {
         run_with_lookup(args, false, current, out, || latest_from(url))
@@ -1387,19 +1373,9 @@ mod tests {
 
     #[test]
     fn checks_the_update_is_for_this_mac() {
-        let thin = |cpu: u32| [0xcfu8, 0xfa, 0xed, 0xfe].into_iter().chain(cpu.to_le_bytes()).chain([0; 8]).collect::<Vec<u8>>();
-        assert!(has_cpu(&thin(0x0100_000c), 0x0100_000c));
-        assert!(!has_cpu(&thin(0x0100_0007), 0x0100_000c));
-        // Universal: x86_64 then arm64.
-        let mut fat = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2];
-        for cpu in [0x0100_0007u32, 0x0100_000c] {
-            fat.extend(cpu.to_be_bytes());
-            fat.extend([0; 16]);
-        }
-        assert!(has_cpu(&fat, 0x0100_000c) && has_cpu(&fat, 0x0100_0007));
-        assert!(!has_cpu(&fat[..12], 0x0100_000c));
-        assert!(!has_cpu(b"#!/bin/sh\n", 0x0100_000c));
-        // This test binary itself.
+        // has_cpu itself (thin, universal, cut short, not Mach-O) is proved
+        // for every input by proofs/asagiri-update-has-cpu.rs. This test
+        // binary itself.
         let me = std::fs::read(std::env::current_exe().unwrap()).unwrap();
         assert!(cfg!(not(target_os = "macos")) || runs_here(&me[..4096]));
     }
