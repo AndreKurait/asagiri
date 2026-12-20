@@ -1,0 +1,17 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            run <= index,
+            index > 0 ==> alnum(s@[0]),
+            run == 0 && index > 0 ==> alnum(s@[index - 1]),
+            run > 0 ==> run < index && alnum(s@[index - run - 1]) && separator(sep),
+            forall|j: int| index - run <= j < index ==> #[trigger] s@[j] == sep,
+            run > 0 ==> s@[index - 1] == sep && !alnum(s@[index - 1]),
+            run >= 2 ==> s@[index - 2] == sep,
+            sep == b'.' ==> run <= 1,
+            sep == b'_' ==> run <= 2,
+            forall|i: int| 0 <= i < index && !alnum(#[trigger] s@[i]) ==> separator(s@[i]),
+            forall|i: int| 0 <= i < index - 1 && !alnum(#[trigger] s@[i]) && !alnum(s@[i + 1]) ==> s@[i + 1] == s@[i] && s@[i] != b'.',
+            forall|i: int| 0 <= i < index - 2 && #[trigger] s@[i] == b'_' && s@[i + 1] == b'_' ==> s@[i + 2] != b'_',
+        decreases s@.len() - index,
+    {

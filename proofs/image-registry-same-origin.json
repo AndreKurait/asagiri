@@ -1,0 +1,17 @@
+{
+  "summary": "A registry response's final origin is the registry's own exactly when the host is the same and the scheme and port are the same or move up from http to https on the same port or from 80 to 443; https to http, another host or another port never is.",
+  "source": "crates/asagiri-image/src/registry/same_origin.rs",
+  "signature": "pub(super) fn same_origin(final_https: bool, final_host: &[u8], final_port: u16, base_https: bool, base_host: &[u8], base_port: u16) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "allow-downgrade", "before": "(!base_https && final_https && ", "after": "(final_https != base_https && "},
+    {"name": "ignore-host", "before": "final_host == base_host\n", "after": "true\n"},
+    {"name": "any-port-on-upgrade", "before": "(final_port == base_port || (base_port == 80 && final_port == 443))", "after": "true"},
+    {"name": "upgrade-from-any-port-to-443", "before": "(base_port == 80 && final_port == 443)", "after": "final_port == 443"},
+    {"name": "ignore-port", "before": "(final_https == base_https && final_port == base_port)", "after": "final_https == base_https"},
+    {"name": "compare-host-length-only", "before": "final_host == base_host", "after": "final_host.len() == base_host.len()"},
+    {"name": "upgrade-443-to-80", "before": "(base_port == 80 && final_port == 443)", "after": "(base_port == 443 && final_port == 80)"}
+  ],
+  "retired_tests": []
+}
