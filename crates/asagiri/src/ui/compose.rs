@@ -3810,7 +3810,7 @@ pub fn error_line(text: &str) -> Option<u64> {
         let digits = rest.chars().take_while(char::is_ascii_digit).count();
         let boundary = i == 0 || !text.as_bytes()[i - 1].is_ascii_alphanumeric();
         if boundary && digits > 0 && rest[digits..].starts_with(".C") {
-            last = num(rest);
+            last = num(rest).or(last);
         }
     }
     let yaml = text.match_indices("line ").filter_map(|(i, _)| {
@@ -6773,6 +6773,11 @@ mod tests {
         let old = json!({"services": {"w": {"image": "a", "restart": "no"}}});
         let new = json!({"services": {"w": {"image": "a", "restart": "always"}}});
         assert_eq!(plan(&old, &new)[0].what, ["settings"]);
+    }
+
+    #[test]
+    fn an_overflowing_position_keeps_the_earlier_line() {
+        assert_eq!(error_line("at L2.C3-L99999999999999999999.C4"), Some(2));
     }
 
     #[test]
