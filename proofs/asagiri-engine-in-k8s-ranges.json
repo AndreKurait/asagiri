@@ -46,6 +46,16 @@
       "name": "second-byte-misread",
       "before": "((ip[1] as u32) << 16)",
       "after": "((ip[2] as u32) << 16)"
+    },
+    {
+      "name": "match-negated",
+      "before": "if addr & mask == network {",
+      "after": "if addr & mask != network {"
+    },
+    {
+      "name": "only-first-range-answers",
+      "before": "return true;",
+      "after": "return i == 0;"
     }
   ],
   "retired_tests": [

@@ -33,6 +33,16 @@
       "name": "drop-bare",
       "before": "option == \"no-new-privileges\"\n",
       "after": "option == \"no-new-privileges \"\n"
+    },
+    {
+      "name": "bare-by-length",
+      "before": "option == \"no-new-privileges\"\n",
+      "after": "option.len() == 17\n"
+    },
+    {
+      "name": "and-for-or",
+      "before": "        || option == \"no-new-privileges=T\"\n",
+      "after": "        && option == \"no-new-privileges=T\"\n"
     }
   ],
   "retired_tests": []
