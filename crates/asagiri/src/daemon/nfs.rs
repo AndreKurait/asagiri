@@ -29,9 +29,11 @@ use super::vmlink::FileInfo;
 
 mod decode_fh;
 mod encode_fh;
+mod handle_slot;
 mod read_opaque;
 use decode_fh::decode_fh;
 use encode_fh::encode_fh;
+use handle_slot::{Slot, handle_slot};
 use read_opaque::read_opaque;
 
 /// Handles kept before the table starts over.
@@ -311,14 +313,12 @@ impl Handles {
     }
 
     fn node(&self, fh: &[u8]) -> Result<Node, u32> {
-        let (generation, i) = decode_fh(fh).ok_or(BADHANDLE)?;
-        if generation == u64::MAX && i == 0 {
-            return Ok(Node::Root);
+        match handle_slot(self.generation, self.nodes.len(), decode_fh(fh)) {
+            Slot::Root => Ok(Node::Root),
+            Slot::Node(index) => self.nodes.get(index).cloned().ok_or(STALE),
+            Slot::Stale => Err(STALE),
+            Slot::Bad => Err(BADHANDLE),
         }
-        if generation != self.generation {
-            return Err(STALE);
-        }
-        self.nodes.get((i as usize).wrapping_sub(1)).cloned().ok_or(STALE)
     }
 
     /// A stable file id: the handle's index, unique across the export.
