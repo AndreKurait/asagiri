@@ -36,18 +36,22 @@ use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 
 mod frame_len;
+mod read_u32;
 mod request_kind;
 mod rsa_hash;
+mod split_string;
 
 use frame_len::frame_len;
 #[cfg(test)]
 use frame_len::MAX_MESSAGE;
+use read_u32::read_u32;
 use request_kind::{Kind, request_kind};
 #[cfg(test)]
 use request_kind::{REQUEST_IDENTITIES, SIGN_REQUEST};
 use rsa_hash::{RsaHash, rsa_hash};
 #[cfg(test)]
 use rsa_hash::{RSA_SHA2_256, RSA_SHA2_512};
+use split_string::split_string;
 
 /// Requests and answers (draft-miller-ssh-agent).
 const FAILURE: u8 = 5;
@@ -627,17 +631,16 @@ struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
     fn u32(&mut self) -> Option<u32> {
-        let (h, t) = self.0.split_first_chunk::<4>()?;
+        let (value, t) = read_u32(self.0)?;
         self.0 = t;
-        Some(u32::from_be_bytes(*h))
+        Some(value)
     }
 
+    /// A `string`'s body; when its length is read but the body is short,
+    /// the length stays consumed.
     fn string(&mut self) -> Option<&'a [u8]> {
-        let n = self.u32()? as usize;
-        if n > self.0.len() {
-            return None;
-        }
-        let (h, t) = self.0.split_at(n);
+        let n = self.u32()?;
+        let (h, t) = split_string(n, self.0)?;
         self.0 = t;
         Some(h)
     }
