@@ -9,7 +9,9 @@
     {"name": "retry-not-counted", "before": "waited_ns + BRIDGE_RETRY_MS as u128 * 1_000_000 >", "after": "waited_ns >"},
     {"name": "wrong-unit", "before": "BRIDGE_RETRY_MS as u128 * 1_000_000 >", "after": "BRIDGE_RETRY_MS as u128 * 1_000 >"},
     {"name": "shorter-wait", "before": "BRIDGE_WAIT_MS: u64 = 10_000", "after": "BRIDGE_WAIT_MS: u64 = 1_000"},
-    {"name": "slower-retry", "before": "BRIDGE_RETRY_MS: u64 = 500", "after": "BRIDGE_RETRY_MS: u64 = 5_000"}
+    {"name": "slower-retry", "before": "BRIDGE_RETRY_MS: u64 = 500", "after": "BRIDGE_RETRY_MS: u64 = 5_000"},
+    {"name": "rev-at-the-limit", "before": "1_000_000 > BRIDGE_WAIT_MS", "after": "1_000_000 >= BRIDGE_WAIT_MS"},
+    {"name": "rev-millisecond-truncation", "before": "waited_ns + BRIDGE_RETRY_MS", "after": "waited_ns / 1_000_000 * 1_000_000 + BRIDGE_RETRY_MS"}
   ],
   "retired_tests": []
 }

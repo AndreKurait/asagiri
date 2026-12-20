@@ -8,7 +8,9 @@
     {"name": "any-length", "before": "v.len() == 1 && v[0]", "after": "v.len() >= 1 && v[0]"},
     {"name": "any-value", "before": "v[0] == b'1'", "after": "v[0] != b'0'"},
     {"name": "unset-means-on", "before": "None => false", "after": "None => true"},
-    {"name": "empty-is-on", "before": "v.len() == 1 && v[0] == b'1'", "after": "v.len() <= 1"}
+    {"name": "empty-is-on", "before": "v.len() == 1 && v[0] == b'1'", "after": "v.len() <= 1"},
+    {"name": "rev-digit-or-above", "before": "v[0] == b'1'", "after": "v[0] >= b'1'"},
+    {"name": "rev-two-bytes-too", "before": "v.len() == 1 &&", "after": "(v.len() == 1 || v.len() == 2) &&"}
   ],
   "retired_tests": []
 }

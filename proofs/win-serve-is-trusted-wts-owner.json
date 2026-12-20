@@ -10,7 +10,9 @@
     {"name": "local-service", "before": "&& s[7] == b'8'", "after": "&& (s[7] == b'8' || s[7] == b'9')"},
     {"name": "prefix-only", "before": "s.len() == 8\n", "after": "s.len() >= 8\n"},
     {"name": "case-sensitive", "before": "(s[0] == b'S' || s[0] == b's')", "after": "s[0] == b'S'"},
-    {"name": "skip-a-byte", "before": "        && s[4] == b'5'\n", "after": ""}
+    {"name": "skip-a-byte", "before": "        && s[4] == b'5'\n", "after": ""},
+    {"name": "rev-session-one", "before": "session_id == 0", "after": "session_id <= 1"},
+    {"name": "rev-dash-any", "before": "&& s[3] == b'-'", "after": "&& s[3] != b'1'"}
   ],
   "retired_tests": []
 }

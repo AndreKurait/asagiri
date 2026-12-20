@@ -12,7 +12,9 @@
     {"name": "wrong-shift", "before": "(n >> 16) as u8", "after": "(n >> 15) as u8"},
     {"name": "id-in-length", "before": "(n >> 8) as u8, n as u8]", "after": "(n >> 8) as u8, id as u8]"},
     {"name": "kind-dropped", "before": "[kind,", "after": "[0,"},
-    {"name": "low-length-byte-shifted", "before": "(n >> 8) as u8, n as u8]", "after": "(n >> 8) as u8, (n >> 1) as u8]"}
+    {"name": "low-length-byte-shifted", "before": "(n >> 8) as u8, n as u8]", "after": "(n >> 8) as u8, (n >> 1) as u8]"},
+    {"name": "rev-kind-high-bit", "before": "[kind,", "after": "[kind ^ 0x80,"},
+    {"name": "rev-id-low-byte-masked", "before": "(id >> 8) as u8, id as u8,", "after": "(id >> 8) as u8, (id as u8) & 0x7f,"}
   ],
   "retired_tests": []
 }

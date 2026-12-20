@@ -17,7 +17,9 @@
     {"name": "admins-as-user", "before": "    system || admins\n", "after": "    system || admins || user.len() == 12\n"},
     {"name": "owner-system-trusted", "before": "&& o[6] == b'3'", "after": "&& (o[6] == b'3' || o[6] == b'1')"},
     {"name": "system-case-sensitive", "before": "(user[0] == b'S' || user[0] == b's')", "after": "user[0] == b'S'"},
-    {"name": "owner-ignored", "before": "    system || admins\n", "after": "    system\n"}
+    {"name": "owner-ignored", "before": "    system || admins\n", "after": "    system\n"},
+    {"name": "rev-me-not-folded", "before": "let b = if matches!(me[i], b'A'..=b'Z') { me[i] + 32 } else { me[i] };", "after": "let b = me[i];"},
+    {"name": "rev-no-owner-trusted", "before": "None => false,", "after": "None => true,"}
   ],
   "retired_tests": []
 }
