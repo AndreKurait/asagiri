@@ -1367,6 +1367,9 @@ mod tests {
         assert!(parse_mac("+2:42:ac:11:00:02").is_err(), "a sign is refused");
         assert!(parse_mac("002:42:ac:11:00:02").is_err(), "three digits are refused");
         assert!(parse_mac("02::ac:11:00:02").is_err(), "an empty octet is refused");
+        assert!(parse_mac("aa:bb:cc:dd:ee:fff").is_err());
+        assert!(parse_mac("aa:bb:cc:dd:ee:").is_err());
+        assert_eq!(parse_mac("00:0A:0b:c0:FF:01").unwrap(), [0x00, 0x0a, 0x0b, 0xc0, 0xff, 0x01]);
 
         let mut st = NetState {
             guest_mac: mac,
