@@ -721,6 +721,10 @@ fn parse_cidr(s: &str, what: &str) -> Result<([u8; 4], u8), String> {
     let bad = || format!("invalid {what} {s}: invalid CIDR block notation");
     let (ip, bits) = s.split_once('/').ok_or_else(bad)?;
     let ip = parse_ip(ip).ok_or_else(bad)?;
+    // str::parse would also take a sign (`/+24`); Go's ParseCIDR does not.
+    if !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
     let bits: u8 = bits.parse().ok().filter(|b| *b <= 32).ok_or_else(bad)?;
     let mask = if bits == 0 { 0 } else { u32::MAX << (32 - bits as u32) };
     let net = (u32::from_be_bytes(ip) & mask).to_be_bytes();
@@ -735,6 +739,10 @@ fn parse_cidr6(s: &str, what: &str) -> Result<([u8; 16], u8), String> {
     let bad = || format!("invalid {what} {s}: invalid CIDR block notation");
     let (ip, bits) = s.split_once('/').ok_or_else(bad)?;
     let ip = parse_ip6(ip).ok_or_else(bad)?;
+    // str::parse would also take a sign (`/+24`); Go's ParseCIDR does not.
+    if !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
     let bits: u8 = bits.parse().ok().filter(|b| *b <= 128).ok_or_else(bad)?;
     let net = (u128::from_be_bytes(ip) & mask6(bits)).to_be_bytes();
     if net != ip {
@@ -1674,6 +1682,15 @@ mod tests {
         for bad in ["02:42:ac:11:00:+2", "+f:+f:+f:+f:+f:+f", "02:42:ac:11:00", "02:42:ac:11:00:02:", "02:42:ac:11:00:2", "02:42:ac:11:00:0g"] {
             assert_eq!(parse_mac(bad), None, "{bad:?}");
         }
+    }
+
+    /// The prefix length is decimal digits only, as Go's net.ParseCIDR
+    /// (Docker) reads it: a sign is invalid notation.
+    #[test]
+    fn a_signed_prefix_length_is_invalid_notation() {
+        assert_eq!(parse_cidr("10.5.0.0/24", "subnet"), Ok(([10, 5, 0, 0], 24)));
+        assert_eq!(parse_cidr("10.5.0.0/+24", "subnet"), Err("invalid subnet 10.5.0.0/+24: invalid CIDR block notation".to_owned()));
+        assert_eq!(parse_cidr6("fd00:5::/+64", "subnet").unwrap_err(), "invalid subnet fd00:5::/+64: invalid CIDR block notation");
     }
 
     #[test]
