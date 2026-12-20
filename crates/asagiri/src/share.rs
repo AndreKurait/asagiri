@@ -1217,18 +1217,18 @@ fn container_target(arg: &str) -> io::Result<Target> {
 
 // ---------------------------------------------------------------- HTTP peeking
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/request_line_fields.rs"]
+mod request_line_fields;
+use request_line_fields::request_line_fields;
+
 /// `GET /path HTTP/1.1` at the start of a stream → method and path.
 pub fn parse_request_line(b: &[u8]) -> Option<(String, String)> {
-    let end = b.iter().take(8192).position(|&c| c == b'\r' || c == b'\n')?;
+    let (end, method_end, path_end) = request_line_fields(b)?;
+    // The whole line, version included, must be UTF-8; both spaces are ASCII,
+    // so they are character boundaries and get never fails.
     let line = std::str::from_utf8(&b[..end]).ok()?;
-    let mut parts = line.split(' ');
-    let method = parts.next()?;
-    let path = parts.next()?;
-    let version = parts.next()?;
-    if parts.next().is_some() || method.is_empty() || method.len() > 16 || !method.bytes().all(|c| c.is_ascii_uppercase()) || !version.starts_with("HTTP/") {
-        return None;
-    }
-    Some((method.to_owned(), path.to_owned()))
+    Some((line.get(..method_end)?.to_owned(), line.get(method_end + 1..path_end)?.to_owned()))
 }
 
 // `HTTP/1.1 200 OK` at the start of a response → 200. A #[path] module:

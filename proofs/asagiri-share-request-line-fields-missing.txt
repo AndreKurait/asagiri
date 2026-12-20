@@ -1,0 +1,12 @@
+        _ => {
+            proof {
+                assert forall|e: int, m: int, p: int| !fields(b@, e, m, p) by {
+                    if fields(b@, e, m, p) {
+                        if e < end { assert(!is_term(b@[e])); }
+                        if end < e { assert(!is_term(b@[end as int])); }
+                        assert(b@[m] == 32 && b@[p] == 32);
+                    }
+                }
+            }
+            return None
+        },
