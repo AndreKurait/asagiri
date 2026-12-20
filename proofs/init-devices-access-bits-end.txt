@@ -1,0 +1,16 @@
+        index += 1;
+    }
+    proof {
+        bits_value(a);
+        if bytes@.len() > 0 {
+            let n = bytes@.len() as int;
+            assert(letter(bytes@[0]));
+            if bytes@[0] == b'm' {
+                assert(has(bytes@, n, b'm'));
+            } else if bytes@[0] == b'r' {
+                assert(has(bytes@, n, b'r'));
+            } else {
+                assert(has(bytes@, n, b'w'));
+            }
+        }
+    }

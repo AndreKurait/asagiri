@@ -1,0 +1,20 @@
+{
+  "summary": "Device permissions give access bits exactly when they are nonempty and only r, w and m, as MKNOD 1, READ 2 and WRITE 4 for each letter present (repeats allowed), so every result is in 1..=7; any other byte or the empty string gives none.",
+  "source": "crates/asagiri-init/src/linux/devices/access_bits.rs",
+  "signature": "pub fn access_bits(perms: &str) -> Option<u32> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body"],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/init-devices-access-bits-loop.txt"},
+    {"anchor": "        index += 1;\n    }", "file": "proofs/init-devices-access-bits-end.txt"}
+  ],
+  "mutants": [
+    {"name": "empty-accepted", "before": "if a != 0 { Some(a) }", "after": "if true { Some(a) }"},
+    {"name": "write-as-read", "before": "b'w' => WRITE", "after": "b'w' => READ"},
+    {"name": "unknown-letter-skipped", "before": "_ => return None,", "after": "_ => 0,"},
+    {"name": "read-bit-moved", "before": "READ: u32 = 2", "after": "READ: u32 = 8"},
+    {"name": "mknod-bit-zero", "before": "MKNOD: u32 = 1", "after": "MKNOD: u32 = 0"},
+    {"name": "x-as-mknod", "before": "b'm' => MKNOD", "after": "b'x' => MKNOD"}
+  ],
+  "retired_tests": []
+}

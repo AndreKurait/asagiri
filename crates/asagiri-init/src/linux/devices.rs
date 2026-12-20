@@ -24,10 +24,10 @@ const BPF_CGROUP_DEVICE: u32 = 6;
 mod insn;
 use insn::insn;
 
-/// Access bits in `bpf_cgroup_dev_ctx.access_type >> 16`.
-pub const MKNOD: u32 = 1;
-pub const READ: u32 = 2;
-pub const WRITE: u32 = 4;
+/// Access bits in `bpf_cgroup_dev_ctx.access_type >> 16`, and `rwm` as them
+/// (proved: proofs/init-devices-access-bits.rs).
+mod access_bits;
+pub use access_bits::{MKNOD, READ, WRITE, access_bits};
 
 /// One allow rule, as `c 10:229 rwm` reads: `kind` 0 for any, 1 block,
 /// 2 char; `None` for `*`; `access` the bits it allows.
@@ -132,20 +132,6 @@ pub fn parse_rule(kind: &str, major: &str, minor: &str, perms: &str) -> Option<R
     // `a` is every device, whatever numbers come with it.
     let (major, minor) = if kind == 0 { (None, None) } else { (number(major)?, number(minor)?) };
     Some(Rule { kind, major, minor, access: access_bits(perms)? })
-}
-
-/// `rwm` as access bits.
-pub fn access_bits(perms: &str) -> Option<u32> {
-    let mut a = 0;
-    for c in perms.chars() {
-        a |= match c {
-            'r' => READ,
-            'w' => WRITE,
-            'm' => MKNOD,
-            _ => return None,
-        };
-    }
-    (a != 0).then_some(a)
 }
 
 // bpf(2) attr for BPF_PROG_LOAD; trailing fields of the union are left zero
@@ -263,7 +249,6 @@ mod tests {
         let all = program(&[parse_rule("a", "*", "*", "rwm").unwrap()]).unwrap();
         assert!(run(&all, 1, rw, 8, 0));
         assert_eq!(parse_rule("c", "x", "1", "r"), None);
-        assert_eq!(access_bits("rwx"), None);
     }
 
     #[test]
