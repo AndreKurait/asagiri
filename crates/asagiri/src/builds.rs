@@ -24,6 +24,12 @@ mod unbase64_bytes;
 // Proved in proofs/asagiri-builds-valid-build-ref.rs.
 #[path = "builds/valid_build_ref_bytes.rs"]
 mod valid_build_ref_bytes;
+// Proved in proofs/asagiri-builds-same-pipe.rs.
+#[cfg(any(not(unix), test))]
+#[path = "builds/same_pipe_bytes.rs"]
+mod same_pipe_bytes;
+#[cfg(any(not(unix), test))]
+use same_pipe_bytes::same_pipe_bytes;
 use same_endpoint_bytes::same_endpoint_bytes;
 use unbase64_bytes::unbase64_bytes;
 use valid_build_ref_bytes::valid_build_ref_bytes;
@@ -1042,8 +1048,7 @@ fn pipe_context(name: &str, endpoint: &str, run: impl Fn(&[&str]) -> io::Result<
 /// with either slash, in any case.
 #[cfg(any(not(unix), test))]
 fn same_pipe(host: &str, endpoint: &str) -> bool {
-    let path = |s: &str| s.trim().replace('\\', "/").to_ascii_lowercase().strip_prefix("npipe://").map(|p| p.trim_start_matches('/').to_owned());
-    path(host).is_some_and(|host| path(endpoint) == Some(host))
+    same_pipe_bytes(host.trim().as_bytes(), endpoint.trim().as_bytes())
 }
 
 #[cfg(unix)]

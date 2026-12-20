@@ -1,0 +1,6 @@
+        h += 1;
+        e += 1;
+    }
+    proof {
+        assert(path(host@) =~= path(endpoint@));
+    }

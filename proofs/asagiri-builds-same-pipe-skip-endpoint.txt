@@ -1,0 +1,10 @@
+    while e < endpoint.len() && (endpoint[e] == b'/' || endpoint[e] == b'\\')
+        invariant
+            8 <= e <= endpoint@.len(),
+            h == skip(host@, 8),
+            h <= host@.len(),
+            is_pipe(host@),
+            is_pipe(endpoint@),
+            skip(endpoint@, e as int) == skip(endpoint@, 8),
+        decreases endpoint@.len() - e,
+    {

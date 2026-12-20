@@ -1,0 +1,10 @@
+    while index < 8
+        invariant
+            0 <= index <= 8,
+            host@.len() >= 8,
+            endpoint@.len() >= 8,
+            scheme@ =~= npipe_scheme(),
+            forall|k: int| 0 <= k < index ==> norm(#[trigger] host@[k]) == npipe_scheme()[k],
+            forall|k: int| 0 <= k < index ==> norm(#[trigger] endpoint@[k]) == npipe_scheme()[k],
+        decreases 8 - index,
+    {
