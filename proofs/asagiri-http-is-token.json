@@ -1,0 +1,30 @@
+{
+  "summary": "An HTTP header or trailer name is accepted exactly when its bytes are nonempty and each is an RFC 9110 tchar, so an accepted name never holds a space, tab, colon, delimiter, control or non-ASCII byte.",
+  "source": "crates/asagiri/src/daemon/http/is_token.rs",
+  "signature": "pub(super) fn is_token(s: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-http-is-token-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "if bytes.is_empty() {\n        return false;", "after": "if bytes.is_empty() {\n        return true;"},
+    {"name": "accept-colon", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
+    {"name": "accept-slash", "before": "b'-' | b'.'", "after": "b'-' | b'.' | b'/'"},
+    {"name": "refuse-tilde", "before": " | b'|' | b'~')", "after": " | b'|')"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "start-past-first", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "check-first-byte-only", "before": "        if !matches!(bytes[index], ", "after": "        if index == 0 && !matches!(bytes[index], "},
+    {"name": "accept-non-ascii", "before": "b'`' | b'|'", "after": "b'`' | 0x80..=0xff | b'|'"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,31 @@
+{
+  "summary": "A containerd identifier is valid exactly when it is 1 to 76 bytes of ASCII letter-or-digit runs joined by single '.', '_' or '-'; otherwise it is refused as empty, too long or malformed, so a valid one is never '.', '..' or holds a '/', NUL, space or non-ASCII byte.",
+  "source": "crates/asagiri/src/daemon/meta/identifier_check.rs",
+  "signature": "pub(super) fn identifier_check(s: &[u8]) -> IdentifierCheck {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {"anchor": "    while index < s.len() {", "file": "proofs/asagiri-meta-identifier-check-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-77-bytes", "before": "s.len() > MAX_IDENTIFIER", "after": "s.len() > MAX_IDENTIFIER + 1"},
+    {"name": "accept-doubled-separator", "before": " && !after_sep {", "after": " {"},
+    {"name": "accept-trailing-separator", "before": "if after_sep { IdentifierCheck::Malformed }", "after": "if false { IdentifierCheck::Malformed }"},
+    {"name": "accept-leading-separator", "before": "let mut after_sep = true;", "after": "let mut after_sep = false;"},
+    {"name": "accept-slash", "before": "b'.' | b'_' | b'-'", "after": "b'.' | b'_' | b'-' | b'/'"},
+    {"name": "refuse-digits", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"},
+    {"name": "empty-is-malformed", "before": "return IdentifierCheck::Empty;", "after": "return IdentifierCheck::Malformed;"},
+    {"name": "lower-limit", "before": "MAX_IDENTIFIER: usize = 76", "after": "MAX_IDENTIFIER: usize = 75"},
+    {"name": "accept-latin1-letters", "before": "b'a'..=b'z'", "after": "b'a'..=b'z' | 0xc0..=0xff"},
+    {"name": "too-long-is-malformed", "before": "return IdentifierCheck::TooLong;", "after": "return IdentifierCheck::Malformed;"}
+  ],
+  "retired_tests": []
+}

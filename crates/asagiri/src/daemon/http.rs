@@ -10,6 +10,11 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
+mod is_token;
+mod mux_header;
+use is_token::is_token;
+use mux_header::mux_header;
+
 /// API version this daemon speaks. The Docker CLI negotiates down to it.
 pub const API_VERSION: &str = "1.48";
 pub const MIN_API_VERSION: &str = "1.24";
@@ -153,7 +158,7 @@ impl Request {
     /// for that close and times out if it never comes.
     pub fn wants_close(&self) -> bool {
         let has_token = |token: &str| self.all_headers().filter(|(key, _)| key.eq_ignore_ascii_case("Connection"))
-            .any(|(_, value)| value.split(',').any(|part| part.trim().eq_ignore_ascii_case(token)));
+            .any(|(_, value)| value.split(',').any(|part| part.trim_matches([' ', '\t']).eq_ignore_ascii_case(token)));
         has_token("close") || (self.http10 && !has_token("keep-alive"))
     }
 
@@ -161,7 +166,7 @@ impl Request {
         self.headers
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case("expect"))
-            .any(|(_, v)| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("100-continue")))
+            .any(|(_, v)| v.split(',').any(|t| t.trim_matches([' ', '\t']).eq_ignore_ascii_case("100-continue")))
     }
 
     /// A request the daemon makes of itself (the managed builder's
@@ -370,11 +375,6 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
     req.streamed.set(Streamed::No);
     req.body = body;
     Ok(Some(req))
-}
-
-/// A header name: one or more of HTTP's token characters.
-fn is_token(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 /// Control characters disallowed in HTTP field values and chunk extensions:
@@ -894,10 +894,7 @@ pub fn raw_stream(req: &Request, w: &mut impl Write) -> io::Result<()> {
 
 /// Docker's multiplexed stream framing: `[stream, 0, 0, 0, len u32 BE] data`.
 pub fn mux_frame(w: &mut impl Write, stream: u8, data: &[u8]) -> io::Result<()> {
-    let mut header = [0u8; 8];
-    header[0] = stream;
-    header[4..].copy_from_slice(&(data.len() as u32).to_be_bytes());
-    w.write_all(&header)?;
+    w.write_all(&mux_header(stream, data.len()))?;
     w.write_all(data)?;
     w.flush()
 }
@@ -1307,6 +1304,14 @@ mod tests {
         assert!(!with_connection(Some("keep-alive")).wants_close());
         assert!(!with_connection(Some("Upgrade")).wants_close());
         assert!(!with_connection(None).wants_close());
+    }
+
+    /// Only spaces and tabs pad a list element (RFC 9110 §5.6.1 OWS), as in
+    /// Go's net/http: a no-break space before `close` makes another token.
+    #[test]
+    fn only_spaces_and_tabs_pad_a_connection_token() {
+        assert!(with_connection(Some("keep-alive,\t close \t")).wants_close());
+        assert!(!with_connection(Some("keep-alive,\u{a0}close")).wants_close());
     }
 
     /// HTTP/1.0 closes after each response unless it asks to keep the

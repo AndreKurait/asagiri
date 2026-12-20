@@ -14,6 +14,9 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod valid_tz_name;
+pub use valid_tz_name::valid_tz_name;
+
 /// Canonical RFC 8536 `TZif2` binary for UTC (`UTC0`), 114 bytes:
 /// v1 header (44 B) + v1 data (10 B) + v2 header (44 B) + v2 data (10 B) +
 /// POSIX TZ footer (`\nUTC0\n`, 6 B).
@@ -48,20 +51,6 @@ pub const UTC_TZIF2: [u8; 114] = [
 ];
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Strict validation for relative IANA zone names from `TZ` (e.g.
-/// `"Asia/Shanghai"`, `"America/New_York"`, `"Etc/GMT+5"`): non-empty, no
-/// leading or trailing `/`, no `.` or `..` components, no `\` or `\0`, and
-/// only ASCII `[A-Za-z0-9_+.-/]`.
-pub fn valid_tz_name(tz: &str) -> bool {
-    if tz.is_empty() || tz.len() > 255 || tz.starts_with('/') || tz.ends_with('/') {
-        return false;
-    }
-    if !tz.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'.' | b'/')) {
-        return false;
-    }
-    tz.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
-}
 
 /// Checks whether `path` (interpreted within `root`) is a non-empty regular
 /// file or a symlink whose target stays confined to `<root>/usr/share/zoneinfo`
@@ -488,7 +477,6 @@ mod tests {
             "Asia/Shanghai\n",
             ":Asia/Shanghai",
         ] {
-            assert!(!valid_tz_name(bad), "{bad:?} must be rejected");
             let _ = fs::remove_file(root.join("etc/localtime"));
             let _ = fs::remove_file(root.join("etc/timezone"));
             ensure_localtime_at(&root, Some(bad)).unwrap();

@@ -37,10 +37,11 @@ use serde::{Deserialize, Serialize};
 
 use asagiri_proto::Stream;
 
+mod piece_len;
+use piece_len::{MAX_LINE, piece_len};
+
 pub const DEFAULT_MAX_SIZE: u64 = 10 << 20;
 pub const DEFAULT_MAX_FILE: u32 = 3;
-/// Docker splits lines longer than this into several messages.
-const MAX_LINE: usize = 16 << 10;
 /// Anything claiming to be longer is a torn or foreign record.
 const MAX_RECORD: u32 = (MAX_LINE as u32) + 9;
 const FLUSH_BYTES: usize = 32 << 10;
@@ -169,8 +170,7 @@ pub fn split(data: &[u8]) -> impl Iterator<Item = &[u8]> {
         if rest.is_empty() {
             return None;
         }
-        let end = rest.iter().position(|&b| b == b'\n').map_or(rest.len(), |i| i + 1).min(MAX_LINE);
-        let (line, more) = rest.split_at(end);
+        let (line, more) = rest.split_at(piece_len(rest));
         rest = more;
         Some(line)
     })

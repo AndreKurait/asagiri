@@ -1,0 +1,20 @@
+{
+  "summary": "A multiplexed-stream frame header is the stream byte, three zero bytes and the frame length as a big-endian u32: exact for every length up to u32::MAX, its low 32 bits beyond.",
+  "source": "crates/asagiri/src/daemon/http/mux_header.rs",
+  "signature": "pub(super) fn mux_header(stream: u8, len: usize) -> [u8; 8] {",
+  "minimum_verified": 4,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    let n = (len as u64 & 0xffff_ffff) as u32;", "file": "proofs/asagiri-http-mux-header-bytes.txt"}
+  ],
+  "mutants": [
+    {"name": "little-endian", "before": "(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, n as u8]", "after": "n as u8, (n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8]"},
+    {"name": "nonzero-padding", "before": "0, 0, 0, (n >> 24)", "after": "0, 1, 0, (n >> 24)"},
+    {"name": "wrong-shift", "before": "(n >> 16) as u8, (n >> 8)", "after": "(n >> 15) as u8, (n >> 8)"},
+    {"name": "top-byte-shift", "before": "(n >> 24) as u8", "after": "(n >> 23) as u8"},
+    {"name": "low-byte-shifted", "before": "(n >> 8) as u8, n as u8]", "after": "(n >> 8) as u8, (n >> 1) as u8]"},
+    {"name": "clear-stream-high-bit", "before": "[stream, 0, 0, 0, (n", "after": "[stream & 0x7f, 0, 0, 0, (n"},
+    {"name": "swap-middle-bytes", "before": "(n >> 16) as u8, (n >> 8) as u8", "after": "(n >> 8) as u8, (n >> 16) as u8"}
+  ],
+  "retired_tests": []
+}
