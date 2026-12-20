@@ -396,10 +396,9 @@ fn other_engine_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// `'…'` for sh.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+// `'…'` for sh.
+mod sh_quote;
+use sh_quote::sh_quote;
 
 fn validate_plist_path_arg<'a>(path: &'a Path, what: &str) -> io::Result<&'a str> {
     let Some(s) = path.to_str() else {
@@ -2461,11 +2460,6 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn quotes_for_sh() {
-        assert_eq!(super::sh_quote("/Users/o'neil/.asagiri"), r"'/Users/o'\''neil/.asagiri'");
     }
 
     // #250: a profile that is a link to nowhere (a dotfiles folder that
