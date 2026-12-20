@@ -44,6 +44,16 @@
       "name": "fin-always-set",
       "before": "        fin as u8,",
       "after": "        1,"
+    },
+    {
+      "name": "fin-inverted",
+      "before": "        fin as u8,",
+      "after": "        !fin as u8,"
+    },
+    {
+      "name": "length-truncated-to-u16",
+      "before": "(2 + 9 + len) as u32",
+      "after": "(2 + 9 + len) as u16 as u32"
     }
   ],
   "retired_tests": []

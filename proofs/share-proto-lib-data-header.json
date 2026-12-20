@@ -34,6 +34,16 @@
       "name": "stream-top-byte-shift",
       "before": "        (stream >> 24) as u8,",
       "after": "        (stream >> 16) as u8,"
+    },
+    {
+      "name": "stream-low-bit-forced",
+      "before": "        stream as u8,",
+      "after": "        (stream as u8) | 1,"
+    },
+    {
+      "name": "length-truncated-to-u16",
+      "before": "(2 + 4 + len) as u32",
+      "after": "(2 + 4 + len) as u16 as u32"
     }
   ],
   "retired_tests": []
