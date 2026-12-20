@@ -6485,6 +6485,24 @@ impl Engine {
         Ok(())
     }
 
+    /// Readies a fetched, not yet recorded image's layers in the guest and
+    /// records it, the fetch's blob `pins` held until it is recorded.
+    pub fn prepare_and_record(&self, image: &Image, pins: Vec<asagiri_image::store::Pin>, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
+        self.record_prepared(image, pins, || self.prepare_image(image, cancelled))
+    }
+
+    /// `prepare` marks the layers it finds unpacked in the guest on the
+    /// records already in the index and evicts their blobs. An image pulled
+    /// again is not one of them yet: its record, which replaces the old one,
+    /// has no diff_ids, so a blob evicted now would leave its layer with
+    /// neither a blob nor a diff_id. Its blobs stay held until it is recorded.
+    fn record_prepared(&self, image: &Image, pins: Vec<asagiri_image::store::Pin>, prepare: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        prepare()?;
+        self.store.put_image(image.clone())?;
+        drop(pins);
+        Ok(())
+    }
+
     /// Evicts any host compressed layer blobs of `image` that are already
     /// durably marked unpacked in `images.json` (and skips any blob still
     /// held by concurrent `PINNED` readers).
@@ -18371,6 +18389,72 @@ mod unpack_answer_tests {
         engine.store.remove_image("boot-done:1").unwrap();
         engine.prune_layers_with(|_| Ok(())).unwrap();
         assert!(!engine.has_durable_guest_unpack(&boot_digest, &boot_diff));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An image pulled again (buildx pulls its BuildKit image at each
+    /// bootstrap): readying it in the guest finds the layer there, marks the
+    /// record it replaces and would evict the blob just downloaded, while
+    /// its own record has no diff_id yet. Recorded after that, the layer
+    /// had neither a blob nor a diff_id, and the next create failed with
+    /// "No such file or directory". Held until it is recorded, the blob stays.
+    #[test]
+    fn an_image_pulled_again_keeps_its_blobs_until_it_is_recorded() {
+        let root = std::env::temp_dir().join(format!("asagiri-pulled-again-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+
+        let tar = vec![0x51u8; 1024];
+        let diff = asagiri_image::store::sha256_digest(&tar);
+        let mut lw = engine.store.ingest().unwrap();
+        lw.write_all(&tar).unwrap();
+        let (digest, size) = lw.finish().unwrap();
+        let cfg = serde_json::json!({
+            "os": "linux",
+            "architecture": "arm64",
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&diff]},
+        });
+        let mut cw = engine.store.ingest().unwrap();
+        cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (cfg_digest, _) = cw.finish().unwrap();
+        let mut layer = asagiri_image::Layer::new(digest.clone(), size, "application/vnd.oci.image.layer.v1.tar".into());
+        layer.source = Some("registry.invalid/pulled-again".into());
+        let image = asagiri_image::archive::from_config("pulled-again:1".into(), &cfg_digest, &cfg, vec![layer]);
+        assert_eq!(image.layers[0].diff_id, None, "a fetched record has no diff_id");
+
+        // The first pull and create: recorded, unpacked in the guest, the blob evicted.
+        engine.store.put_image(image.clone()).unwrap();
+        engine.store.mark_layers_unpacked(&[(digest.clone(), diff.clone(), tar.len() as u64)]).unwrap();
+        assert!(engine.store.evict_unpacked_blob(&digest) >= size);
+
+        // The pull again: the blob downloaded anew and held, as the fetch holds it.
+        let mut lw = engine.store.ingest().unwrap();
+        lw.write_all(&tar).unwrap();
+        let (again, _, pin) = lw.finish_pinned().unwrap();
+        assert_eq!(again, digest);
+        engine
+            .record_prepared(&image, vec![pin], || {
+                engine
+                    .ensure_layers_with(
+                        |d, w| Ok(d == digest && w == diff),
+                        |_, _, _| panic!("the guest has the layer"),
+                        std::iter::once((digest.as_str(), diff.as_str(), Some(size))),
+                        true,
+                        &|| false,
+                    )
+                    .map(drop)
+            })
+            .unwrap();
+
+        let recorded = engine.store.find("pulled-again:1").unwrap().unwrap();
+        assert!(
+            engine.store.blob_path(&digest).unwrap().is_file() || recorded.layers[0].diff_id.is_some(),
+            "a layer keeps its blob or its diff_id"
+        );
+        engine.store.check_image(&recorded).expect("the next create's check");
 
         drop(engine);
         let _ = std::fs::remove_dir_all(&root);
