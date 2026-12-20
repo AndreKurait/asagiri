@@ -3,6 +3,9 @@
 //! Describes CPUs (PSCI 1.0 over HVC), memory, hardware GICv3, ARMv8 generic
 //! timer, `/chosen` (cmdline + initrd), and Virtio-MMIO slots.
 
+mod reg_u64_pair;
+use reg_u64_pair::reg_u64_pair;
+
 const FDT_MAGIC: u32 = 0xd00d_feed;
 const FDT_VERSION: u32 = 17;
 const FDT_LAST_COMP_VERSION: u32 = 16;
@@ -149,10 +152,6 @@ impl FdtBuilder {
         out.extend_from_slice(&self.strings_buf);
         out
     }
-}
-
-fn reg_u64_pair(addr: u64, size: u64) -> [u32; 4] {
-    [(addr >> 32) as u32, addr as u32, (size >> 32) as u32, size as u32]
 }
 
 pub fn build_fdt(cfg: &FdtConfig<'_>) -> Vec<u8> {
