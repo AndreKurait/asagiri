@@ -960,8 +960,10 @@ fn msi(root: &Path, arch: WinArch) -> io::Result<()> {
 #[path = "../../crates/asagiri/src/cli_pins.rs"]
 mod cli_pins;
 mod ext4_template_flaw;
+mod guest_elf;
 mod macho;
 use ext4_template_flaw::{Ext4Flaw, ext4_template_flaw};
+use guest_elf::guest_elf;
 use cli_pins::{WIN_ARM64_BUILDX, WIN_ARM64_COMPOSE, WIN_ARM64_DOCKER_SRC, WIN_BUILDX, WIN_COMPOSE, WIN_DOCKER_CLI};
 
 /// Downloads `url` into the cache once; returns the cached path.
@@ -1619,10 +1621,6 @@ fn write_macos_archive(tarball: &Path, app_parent: &Path) -> io::Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn write_macos_archive(tarball: &Path, app_parent: &Path) -> io::Result<()> {
     run(Command::new("tar").args(["-cSzf"]).arg(tarball).arg("-C").arg(app_parent).arg("Asagiri.app"))
-}
-
-fn guest_elf(binary: &[u8], machine: u8) -> bool {
-    binary.starts_with(b"\x7fELF\x02\x01") && binary.get(18..20) == Some(&[machine, 0])
 }
 
 /// Minimal writer for the "newc" cpio format the kernel unpacks as initramfs.
