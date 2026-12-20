@@ -29,6 +29,12 @@ use super::time;
 
 mod id_digits;
 use id_digits::id_digits;
+mod restart_due;
+use restart_due::restart_due;
+mod still_monitored;
+use still_monitored::still_monitored;
+mod update_budget;
+use update_budget::update_budget;
 
 /// What every Swarm endpoint answers before `docker swarm init` (moby's
 /// `errNoSwarm`), with 503.
@@ -1579,7 +1585,7 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
     let fresh: Vec<&&Task> = tasks.iter().filter(|t| up_to_date(t) && t.created >= started).collect();
     // Old tasks still stopping for the update count as part of its batch.
     let stopping_old = tasks.iter().filter(|t| !up_to_date(t) && t.desired != "running" && !ended(t) && !t.container.is_empty()).count() as u64;
-    let in_flight = fresh.iter().filter(|t| t.desired == "running" && !ended(t) && t.running_since.is_none_or(|r| now < r.saturating_add(monitor))).count() as u64 + stopping_old;
+    let in_flight = fresh.iter().filter(|t| t.desired == "running" && !ended(t) && still_monitored(now, t.running_since, monitor)).count() as u64 + stopping_old;
     let failed_new = fresh.iter().find(|t| now_state(t) == "failed" || now_state(t) == "rejected");
     let mut paused = false;
     if rolling && let Some(f) = failed_new && failure_action != "continue" {
@@ -1595,15 +1601,7 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
         paused = true;
     }
     let last_new = fresh.iter().map(|t| t.running_since.unwrap_or(u64::MAX)).filter(|r| *r != u64::MAX).max().unwrap_or(0);
-    let mut budget = if !rolling || paused {
-        0
-    } else if parallelism == 0 {
-        u64::MAX
-    } else if in_flight == 0 && now >= last_new.saturating_add(monitor).saturating_add(update_delay) || last_new == 0 {
-        parallelism.saturating_sub(in_flight)
-    } else {
-        0
-    };
+    let mut budget = update_budget(rolling && !paused, parallelism, in_flight, now, last_new, monitor, update_delay);
     // 4. Each slot up to the replica count.
     let mut outdated_left = 0u64;
     // Slots without an up-to-date task running yet (one may start now).
@@ -1664,19 +1662,9 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
         let last = ts.iter().filter(|t| t.desired == "running" || ended(t)).max_by_key(|t| t.created);
         let restart = match last {
             None => true,
-            // Shut down on purpose (an update's stop-first, a scale down
-            // undone): replaced at once. One that failed or completed by
-            // itself is the restart policy's.
-            Some(t) if now_state(t) == "shutdown" => true,
             Some(t) => {
-                let s = now_state(t);
                 let attempts = ts.iter().filter(|x| up_to_date(x) && matches!(now_state(x), "failed" | "complete" | "rejected")).count() as u64;
-                let allowed = match condition.as_str() {
-                    "none" => false,
-                    "on-failure" => s != "complete",
-                    _ => true,
-                };
-                allowed && (max_attempts == 0 || attempts < max_attempts) && now >= t.timestamp.saturating_add(delay.as_nanos() as u64)
+                restart_due(now_state(t), &condition, attempts, max_attempts, now, t.timestamp, delay.as_nanos() as u64)
             }
         };
         if !restart {

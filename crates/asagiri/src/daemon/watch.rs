@@ -33,6 +33,8 @@ mod ops;
 use ops::{Meta, ops};
 mod valid_path_bytes;
 use valid_path_bytes::valid_path_bytes;
+mod inside_root;
+use inside_root::inside_root;
 
 /// Where the Mac's filesystem is mounted in the VM.
 const MAC_ROOT: &str = "/mnt/mac";
@@ -571,14 +573,10 @@ fn spell(path: &str, root: &str, sensitive: bool) -> Option<String> {
     if !valid_path(path) || !valid_path(root) {
         return None;
     }
-    let root = trimmed(root);
-    if root == "/" {
-        return Some(path.to_owned());
-    }
-    let head = path.get(..root.len())?;
-    let rest = &path[root.len()..];
-    let same = if sensitive { head == root } else { head.eq_ignore_ascii_case(root) };
-    (same && (rest.is_empty() || rest.starts_with('/'))).then(|| format!("{root}{rest}"))
+    // `cut` is 0 or ends `root` before its trailing slashes, and `path`
+    // ends there or has a '/' next, so both slices are at char boundaries.
+    let cut = inside_root(path.as_bytes(), root.as_bytes(), sensitive)?;
+    Some(format!("{}{}", &root[..cut], &path[cut..]))
 }
 
 /// The bind source `path` is or is inside, and `path` spelled as that source

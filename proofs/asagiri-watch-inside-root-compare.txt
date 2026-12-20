@@ -1,0 +1,10 @@
+    while index < cut
+        invariant
+            0 < cut <= path.len(),
+            cut <= root.len(),
+            is_trim(root@, cut as int),
+            forall|k: int| #[trigger] is_trim(root@, k) ==> k == cut as int,
+            0 <= index <= cut,
+            forall|i: int| 0 <= i < index ==> same_byte(#[trigger] path@[i], root@[i], sensitive),
+        decreases cut - index,
+    {

@@ -1,0 +1,4 @@
+    proof {
+        lemma_trim_unique(root@, cut as int);
+    }
+    if cut == 0 {

@@ -28,6 +28,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+mod confined;
+use confined::confined;
 mod validate_ident;
 pub(crate) use validate_ident::validate_ident;
 
@@ -497,9 +499,8 @@ pub fn release_container_labels(process_label: &str, mount_label: &str) {
 /// `opencontainers/selinux` `label.Relabel`, which is a no-op when SELinux is
 /// disabled or the container's `MountLabel` is empty).
 pub fn relabel_active(security_opt: &[String], unconfined_by_mode: bool, host: &Host) -> bool {
-    host.confines()
-        && parse_label_opts(security_opt)
-            .is_ok_and(|opts| !opts.disabled && (!unconfined_by_mode || opts.has_process_override()))
+    parse_label_opts(security_opt)
+        .is_ok_and(|opts| confined(host.confines(), opts.disabled, unconfined_by_mode, opts.has_process_override()))
 }
 
 /// Whether `:z` / `:Z` bind-mount relabelling will run on [`host()`].
@@ -520,12 +521,12 @@ pub fn labels_for_in(
     pool: &mut McsPool,
 ) -> Result<(Option<String>, Option<String>), String> {
     let opts = parse_label_opts(security_opt)?;
+    if !confined(host.confines(), opts.disabled, unconfined_by_mode, opts.has_process_override()) {
+        return Ok((None, None));
+    }
     let Some(policy) = host.policy() else {
         return Ok((None, None));
     };
-    if opts.disabled || (unconfined_by_mode && !opts.has_process_override()) {
-        return Ok((None, None));
-    }
     let (level, allocated_pair) = match opts.level {
         Some(lvl) => (lvl, false),
         None => (pool.alloc()?, true),

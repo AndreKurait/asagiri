@@ -1,0 +1,19 @@
+{
+  "summary": "A slot whose last task ended is restarted at once after an intended shutdown, else exactly when the restart condition allows it (none never, on-failure not after a completion), attempts are below MaxAttempts (0: no limit), and the delay (saturating) has passed.",
+  "source": "crates/asagiri/src/daemon/swarm/restart_due.rs",
+  "signature": "pub(super) fn restart_due(last_state: &str, condition: &str, attempts: u64, max_attempts: u64, now: u64, ended_at: u64, delay: u64) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "shutdown-waits", "before": "        return true;", "after": "        return false;"},
+    {"name": "none-restarts", "before": "condition != \"none\" && ", "after": ""},
+    {"name": "on-failure-after-complete", "before": " || last_state != \"complete\"", "after": " || true"},
+    {"name": "one-attempt-more", "before": "attempts < max_attempts", "after": "attempts <= max_attempts"},
+    {"name": "zero-means-never", "before": "max_attempts == 0 || ", "after": ""},
+    {"name": "early-by-one", "before": "now >= ended_at", "after": "now > ended_at"},
+    {"name": "unchecked-delay", "before": "ended_at.saturating_add(delay)", "after": "(ended_at + delay)"},
+    {"name": "on-failure-only-failed", "before": "last_state != \"complete\"", "after": "last_state == \"failed\""},
+    {"name": "delay-ignored", "before": "now >= ended_at.saturating_add(delay)", "after": "now >= ended_at"}
+  ],
+  "retired_tests": []
+}

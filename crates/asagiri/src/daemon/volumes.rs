@@ -10,14 +10,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod valid_name;
+use valid_name::valid_name;
+
 /// Where a volume's data lives inside the VM.
 pub fn guest_path(name: &str) -> String {
     format!("/var/lib/asagiri/volumes/{name}/_data")
-}
-
-/// Docker's rule: `[a-zA-Z0-9][a-zA-Z0-9_.-]*`.
-pub fn valid_name(name: &str) -> bool {
-    name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
