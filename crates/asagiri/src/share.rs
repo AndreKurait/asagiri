@@ -1940,6 +1940,12 @@ enum BodyMode {
     Upgrade { initial_len: u64 },
 }
 
+// The size of the next chunk to the edge. A #[path] module: asagiri-win
+// mounts this file by path.
+#[path = "share/chunk_allowance.rs"]
+mod chunk_allowance;
+use chunk_allowance::chunk_allowance;
+
 // A #[path] module: asagiri-win mounts this file by path.
 #[path = "share/body_take.rs"]
 mod body_take;
@@ -2386,7 +2392,7 @@ impl Session {
                 if stream.reset.load(Ordering::Acquire) {
                     return false;
                 }
-                (*c as usize).min(proto::MAX_CHUNK).min(bytes.len())
+                chunk_allowance(*c, proto::MAX_CHUNK, bytes.len())
             };
             let chunk = &bytes[..allow];
             {

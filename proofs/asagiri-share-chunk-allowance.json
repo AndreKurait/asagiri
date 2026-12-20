@@ -1,0 +1,17 @@
+{
+  "summary": "chunk_allowance returns, for every credit, chunk limit and remaining length, the smallest of the three, so a chunk never exceeds the stream's flow-control credit, always makes progress when all three are positive, and fits in u32.",
+  "source": "crates/asagiri/src/share/chunk_allowance.rs",
+  "signature": "pub(super) fn chunk_allowance(credit: u32, max_chunk: usize, remaining: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "credit-ignored", "before": "std::cmp::min(credit as usize, max_chunk)", "after": "max_chunk"},
+    {"name": "remaining-ignored", "before": "std::cmp::min(std::cmp::min(credit as usize, max_chunk), remaining)", "after": "std::cmp::min(credit as usize, max_chunk)"},
+    {"name": "largest-instead", "before": "std::cmp::min(std::cmp::min(credit as usize, max_chunk), remaining)", "after": "std::cmp::max(std::cmp::min(credit as usize, max_chunk), remaining)"}
+  ],
+  "retired_tests": []
+}
