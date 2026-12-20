@@ -13,7 +13,9 @@ use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
 
 mod hole_range;
+mod past_capacity;
 use hole_range::{APFS_BLOCK_SIZE, hole_range};
+use past_capacity::{SECTOR_SIZE, past_capacity};
 
 const VIRTIO_BLK_F_BLK_SIZE: u64 = 1 << 6;
 const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
@@ -29,7 +31,6 @@ const VIRTIO_BLK_S_OK: u8 = 0;
 const VIRTIO_BLK_S_IOERR: u8 = 1;
 const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 
-const SECTOR_SIZE: u64 = 512;
 /// Discard segments per request advertised in `max_discard_seg`.
 const MAX_DISCARD_SEG: u32 = 128;
 /// Bytes of one `virtio_blk_discard_write_zeroes` segment.
@@ -191,7 +192,7 @@ impl VirtioDevice for VirtioBlk {
                                 break;
                             }
                             let len = d.len as usize;
-                            if off.saturating_add(len as u64) > self.capacity_sectors.saturating_mul(SECTOR_SIZE) {
+                            if past_capacity(off, len as u64, self.capacity_sectors) {
                                 ok = false;
                                 break;
                             }
@@ -210,7 +211,7 @@ impl VirtioDevice for VirtioBlk {
                         let mut ok = true;
                         for d in data_descs {
                             let len = d.len as usize;
-                            if off.saturating_add(len as u64) > self.capacity_sectors.saturating_mul(SECTOR_SIZE) {
+                            if past_capacity(off, len as u64, self.capacity_sectors) {
                                 ok = false;
                                 break;
                             }
