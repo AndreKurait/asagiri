@@ -16,6 +16,10 @@ use super::engine::Error;
 use super::filters::Filters;
 use super::http::Request;
 
+mod selected_by;
+
+use selected_by::selected_by;
+
 /// Given a test of whether a step uses the cache folder of a name now.
 pub type Visitor<'v> = dyn FnMut(&dyn Fn(&str) -> bool) + 'v;
 /// Calls a [`Visitor`]; no step starts using a folder meanwhile.
@@ -168,15 +172,11 @@ impl Item {
     }
 
     fn selected(&self, s: &Selection) -> bool {
-        if self.in_use || s.inuse || s.parent || (!s.all && self.shared) {
-            return false;
-        }
-        (!s.shared || self.shared)
-            && (!s.private || !self.shared)
-            && s.kind.as_deref().is_none_or(|k| k == self.kind)
+        let matches = s.kind.as_deref().is_none_or(|k| k == self.kind)
             && s.id.as_deref().is_none_or(|i| self.id.contains(i))
             && s.description.as_deref().is_none_or(|d| d == self.description)
-            && s.cut.is_none_or(|c| (self.age_key() as f64) <= c)
+            && s.cut.is_none_or(|c| (self.age_key() as f64) <= c);
+        selected_by(self.in_use, self.shared, s.all, s.inuse, s.parent, s.shared, s.private, matches)
     }
 }
 
