@@ -24,10 +24,11 @@ mod is_blocked_v4;
 use is_blocked_v4::is_blocked_v4;
 mod is_blocked_v6;
 use is_blocked_v6::is_blocked_v6;
+mod request_refusal;
+use request_refusal::{HTTP_MAX_BYTES, Refusal, request_refusal};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const HTTP_MAX_BYTES: usize = 10 << 20;
 const HTTP_MAX_REDIRECTS: usize = 5;
 
 /// Answer returned by Asagiri for a plugin's `call`.
@@ -713,17 +714,21 @@ fn send_ureq(
 /// from `EngineBridge::resolve_container_port`.
 pub fn container_http(host_port: u16, args: &Value) -> CallReply {
     let path = args["path"].as_str().unwrap_or("/");
-    if !path.starts_with('/') || path.contains(['\r', '\n', ' ']) {
-        return CallReply::Error("container.http path must start with /".into());
-    }
     let method = args["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
-    if !matches!(method.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE") {
-        return CallReply::Error(format!("unsupported method {method}"));
+    let body = args.get("body");
+    let body_len = match body {
+        Some(Value::String(s)) => Some(s.len()),
+        _ => None,
+    };
+    match request_refusal(path.as_bytes(), method.as_bytes(), body_len) {
+        Some(Refusal::Path) => return CallReply::Error("container.http path must start with /".into()),
+        Some(Refusal::Method) => return CallReply::Error(format!("unsupported method {method}")),
+        Some(Refusal::BodySize) => return CallReply::Error("request body exceeds 10 MB".into()),
+        None => {}
     }
-    let body_bytes = match args.get("body") {
+    let body_bytes = match body {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.len() <= HTTP_MAX_BYTES => Some(s.as_bytes().to_vec()),
-        Some(Value::String(_)) => return CallReply::Error("request body exceeds 10 MB".into()),
+        Some(Value::String(s)) => Some(s.as_bytes().to_vec()),
         Some(_) => return CallReply::Error("body must be a string".into()),
     };
     let url = format!("http://127.0.0.1:{host_port}{path}");
