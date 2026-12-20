@@ -10,7 +10,9 @@ use super::firewall;
 use super::netlink::{self, Netlink};
 use super::sys;
 
+mod valid_uplink;
 mod way_out_gateways;
+use valid_uplink::valid_uplink;
 use way_out_gateways::way_out_gateways;
 
 pub const UPLINK: &str = "eth0";
@@ -1183,18 +1185,6 @@ impl Dhcp {
             }
         }
     }
-}
-
-fn valid_uplink(ip: [u8; 4], prefix: u8, gateway: [u8; 4]) -> bool {
-    if !(1..=30).contains(&prefix) || ip == [0; 4] || gateway == [0; 4] || ip == gateway {
-        return false;
-    }
-    if ip[0] == 127 || gateway[0] == 127 || ip[0] >= 224 || gateway[0] >= 224 {
-        return false;
-    }
-    let mask = u32::MAX << (32 - u32::from(prefix));
-    let (ip_u, gw_u) = (u32::from_be_bytes(ip), u32::from_be_bytes(gateway));
-    (ip_u & mask) == (gw_u & mask) && (ip_u & !mask) != 0 && (ip_u & !mask) != !mask && (gw_u & !mask) != 0 && (gw_u & !mask) != !mask
 }
 
 fn random_u32() -> u32 {
