@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 use crate::integrations::Permissions;
 use crate::local_api::{Client, Control, JSON_LIMIT};
 
+mod permission_gate;
+
+use permission_gate::{Denied, permission_gate};
+
 const LOG_LIMIT: usize = 32 * 1024;
 const NAMES: [(&str, &str); 10] = [
     ("asagiri_status", "Check engine availability, version, resource use and VM state."),
@@ -69,9 +73,10 @@ pub fn call(client: &Client, authorize: &dyn Fn() -> io::Result<Permissions>, na
     let allowed = || -> Result<(), String> {
         control.check().map_err(|e| e.to_string())?;
         let p = authorize().map_err(|e| format!("cannot read integration permissions: {e}"))?;
-        if !p.enabled { return Err("Asagiri integration access is disabled. Enable this integration in Asagiri settings or its CLI command.".into()); }
-        if changes(name) && !p.allow_container_changes { return Err("Container changes are disabled. Enable Allow container changes first.".into()); }
-        Ok(())
+        permission_gate(p.enabled, p.allow_container_changes, changes(name)).map_err(|denied| match denied {
+            Denied::Disabled => "Asagiri integration access is disabled. Enable this integration in Asagiri settings or its CLI command.".to_string(),
+            Denied::ChangesDisabled => "Container changes are disabled. Enable Allow container changes first.".to_string(),
+        })
     };
     allowed()?;
     let request = |method: &str, path: &str, limit: usize, truncate: bool| {
