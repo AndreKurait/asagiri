@@ -21,7 +21,9 @@
     {"name": "no-cap", "before": "index < rest.len() && index < MAX_LINE &&", "after": "index < rest.len() && index <= MAX_LINE &&"},
     {"name": "past-the-end", "before": "while index < rest.len() &&", "after": "while index <= rest.len() &&"},
     {"name": "smaller-cap", "before": "MAX_LINE: usize = 16 * 1024", "after": "MAX_LINE: usize = 16 * 1000"},
-    {"name": "empty-piece", "before": "(index == 0 || rest", "after": "(index == 9 || rest"}
+    {"name": "empty-piece", "before": "(index == 0 || rest", "after": "(index == 9 || rest"},
+    {"name": "stop-before-newline", "before": "(index == 0 || rest[index - 1] != b'\\n')", "after": "rest[index] != b'\\n'"},
+    {"name": "drop-last-byte", "before": "while index < rest.len() &&", "after": "while index + 1 < rest.len() &&"}
   ],
   "retired_tests": []
 }

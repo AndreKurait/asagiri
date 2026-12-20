@@ -22,7 +22,9 @@
     {"name": "accept-backslash", "before": "b'_' | b'+'", "after": "b'_' | b'\\\\' | b'+'"},
     {"name": "skip-last-component", "before": "if index == bytes.len() || bytes[index] == b'/' {", "after": "if index < bytes.len() && bytes[index] == b'/' {"},
     {"name": "refuse-plus", "before": "b'_' | b'+' | b'-'", "after": "b'_' | b'-'"},
-    {"name": "refuse-three-dots", "before": "(n <= 2 && bytes[start] == b'.'", "after": "(n <= 3 && bytes[start] == b'.'"}
+    {"name": "refuse-three-dots", "before": "(n <= 2 && bytes[start] == b'.'", "after": "(n <= 3 && bytes[start] == b'.'"},
+    {"name": "refuse-dot-prefix", "before": "bytes[start] == b'.' && bytes[index - 1] == b'.')", "after": "bytes[start] == b'.')"},
+    {"name": "accept-non-ascii", "before": "b'0'..=b'9'", "after": "b'0'..=b'9' | 0x80..=0xff"}
   ],
   "retired_tests": []
 }

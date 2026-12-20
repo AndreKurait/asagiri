@@ -23,7 +23,9 @@
     {"name": "accept-slash", "before": "b'.' | b'_' | b'-'", "after": "b'.' | b'_' | b'-' | b'/'"},
     {"name": "refuse-digits", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"},
     {"name": "empty-is-malformed", "before": "return IdentifierCheck::Empty;", "after": "return IdentifierCheck::Malformed;"},
-    {"name": "lower-limit", "before": "MAX_IDENTIFIER: usize = 76", "after": "MAX_IDENTIFIER: usize = 75"}
+    {"name": "lower-limit", "before": "MAX_IDENTIFIER: usize = 76", "after": "MAX_IDENTIFIER: usize = 75"},
+    {"name": "accept-latin1-letters", "before": "b'a'..=b'z'", "after": "b'a'..=b'z' | 0xc0..=0xff"},
+    {"name": "too-long-is-malformed", "before": "return IdentifierCheck::TooLong;", "after": "return IdentifierCheck::Malformed;"}
   ],
   "retired_tests": []
 }

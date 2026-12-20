@@ -22,7 +22,9 @@
     {"name": "accept-slash", "before": "b'-' | b'.'", "after": "b'-' | b'.' | b'/'"},
     {"name": "refuse-tilde", "before": " | b'|' | b'~')", "after": " | b'|')"},
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
-    {"name": "start-past-first", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"}
+    {"name": "start-past-first", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "check-first-byte-only", "before": "        if !matches!(bytes[index], ", "after": "        if index == 0 && !matches!(bytes[index], "},
+    {"name": "accept-non-ascii", "before": "b'`' | b'|'", "after": "b'`' | 0x80..=0xff | b'|'"}
   ],
   "retired_tests": []
 }
