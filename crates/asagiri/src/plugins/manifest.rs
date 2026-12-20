@@ -1129,12 +1129,15 @@ impl Manifest {
     }
 
     /// Resolve static `sites` plus any dynamic `$setting_key` URL setting hosts.
+    /// A dynamic host is one exact host: one with a `*` is left out, since
+    /// `site_matches` would read it as a wildcard pattern.
     pub fn allowed_sites(&self, settings: &serde_json::Map<String, Value>) -> Vec<String> {
         let mut out = Vec::new();
         for s in &self.needs.sites {
             if let Some(key) = s.strip_prefix('$') {
                 if let Some(url) = settings.get(key).and_then(Value::as_str)
                     && let Some(host) = url_host(url)
+                    && !host.contains('*')
                     && !out.contains(&host)
                 {
                     out.push(host);
@@ -1377,6 +1380,24 @@ description = "Demo plugin"
         assert!(matches!(m.gate_with_settings("container.http", &json!({}), &empty), Gate::Refused(_)));
         assert!(matches!(m.gate_with_settings("containers.act", &json!({}), &empty), Gate::Refused(_)));
         assert_eq!(m.gate_with_settings("unknown.op", &json!({}), &empty), Gate::Unknown);
+    }
+
+    /// A `$server` URL the user typed with a `*` in its host is one host, never a
+    /// wildcard: `*.example.com` and `*.` must not open sub-domains or every host.
+    #[test]
+    fn dynamic_site_with_a_star_is_not_a_wildcard() {
+        let m = parse_toml(&format!(
+            "{BASE}\n[needs]\nsites = [\"api.example.com\", \"$server\"]\n[[settings]]\nkey = \"server\"\nlabel = \"Server\"\ntype = \"url\"\n"
+        ))
+        .unwrap();
+        for typed in ["https://*.example.com/", "https://*./"] {
+            let mut settings = Map::new();
+            settings.insert("server".into(), json!(typed));
+            assert_eq!(m.allowed_sites(&settings), vec!["api.example.com".to_owned()], "{typed}");
+            for url in ["https://evil.example.com/", "https://evil.test./"] {
+                assert!(matches!(m.gate_with_settings("http.fetch", &json!({ "url": url }), &settings), Gate::Refused(_)), "{typed} {url}");
+            }
+        }
     }
 
     #[test]
