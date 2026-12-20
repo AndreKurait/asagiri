@@ -434,4 +434,12 @@ mod tests {
         drop(clients);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn only_a_host_token_is_taken() {
+        assert!(valid_token("0123456789abcdef0123456789abcdef"));
+        assert!(!valid_token("0123456789abcdef0123456789abcde"));
+        assert!(!valid_token("0123456789abcdef0123456789abcdeg"));
+        assert!(!valid_token("../../x"));
+    }
 }

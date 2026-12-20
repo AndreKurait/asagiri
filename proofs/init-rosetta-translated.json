@@ -52,6 +52,16 @@
       "name": "first-byte-skipped",
       "before": "let mut index = 0usize;",
       "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-last-machine-byte-ignored",
+      "before": "!= MAGIC[index] & MASK[index] {",
+      "after": "!= MAGIC[index] & MASK[index] && index != 19 {"
+    },
+    {
+      "name": "review-os-abi-bit-checked",
+      "before": "0xfe, 0xfe, 0x00, 0xff",
+      "after": "0xfe, 0xfe, 0x01, 0xff"
     }
   ],
   "retired_tests": [

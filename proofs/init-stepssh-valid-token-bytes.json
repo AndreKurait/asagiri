@@ -52,12 +52,17 @@
       "name": "first-byte-unchecked",
       "before": "let mut index = 0usize;",
       "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-empty-accepted",
+      "before": "t.len() != 32",
+      "after": "t.len() != 32 && !t.is_empty()"
+    },
+    {
+      "name": "review-newline-accepted",
+      "before": "b'0'..=b'9'",
+      "after": "b'\\n' | b'0'..=b'9'"
     }
   ],
-  "retired_tests": [
-    {
-      "test": "asagiri_init::linux::stepssh::tests::only_a_host_token_is_taken",
-      "covered_by": "ensures result == (t@.len() == 32 && every byte hex) for valid_token_bytes, which stepssh::valid_token calls on t.as_bytes(); main's witnesses: the 32-digit token accepted, 31 digits, 'g' in the last place and ../../x refused"
-    }
-  ]
+  "retired_tests": []
 }

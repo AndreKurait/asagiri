@@ -56,6 +56,16 @@
       "name": "high-digit-weight-8",
       "before": "high * 16 + digit",
       "after": "high * 8 + digit"
+    },
+    {
+      "name": "review-pairing-shifted",
+      "before": "if index.is_multiple_of(2) {",
+      "after": "if !index.is_multiple_of(2) {"
+    },
+    {
+      "name": "review-non-hex-as-zero",
+      "before": "_ => return None,",
+      "after": "_ => 0,"
     }
   ],
   "retired_tests": []

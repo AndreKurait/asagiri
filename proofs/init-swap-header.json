@@ -53,6 +53,16 @@
       "name": "magic-one-early",
       "before": "h[page - SWAP_MAGIC.len() + index]",
       "after": "h[page - SWAP_MAGIC.len() - 1 + index]"
+    },
+    {
+      "name": "review-bad-page-written",
+      "before": "h[1024] = 1;",
+      "after": "h[1024] = 1;\n    h[1032] = 1;"
+    },
+    {
+      "name": "review-cap-one-low",
+      "before": "u32::MAX as u64",
+      "after": "u32::MAX as u64 - 1"
     }
   ],
   "retired_tests": []
