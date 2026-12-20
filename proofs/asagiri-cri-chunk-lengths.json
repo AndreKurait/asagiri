@@ -58,6 +58,16 @@
       "name": "raise-byte-cap",
       "before": "4 * 1024 * 1024",
       "after": "5 * 1024 * 1024"
+    },
+    {
+      "name": "cut-before-first-item",
+      "before": "if count > 0 && (",
+      "after": "if count >= 0 && ("
+    },
+    {
+      "name": "reset-count-to-one",
+      "before": "            count = 0;\n",
+      "after": "            count = 1;\n"
     }
   ],
   "retired_tests": []

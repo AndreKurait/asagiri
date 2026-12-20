@@ -12,15 +12,51 @@
     "precondition not met: index in bounds for this access"
   ],
   "annotations": [
-    {"anchor": "    while index < keys.len() {", "file": "proofs/asagiri-store-resolve-index-loop.txt"},
-    {"anchor": "            while at < id.len() && key[at] == id[at] {", "file": "proofs/asagiri-store-resolve-index-inner.txt"}
+    {
+      "anchor": "    while index < keys.len() {",
+      "file": "proofs/asagiri-store-resolve-index-loop.txt"
+    },
+    {
+      "anchor": "            while at < id.len() && key[at] == id[at] {",
+      "file": "proofs/asagiri-store-resolve-index-inner.txt"
+    }
   ],
   "mutants": [
-    {"name": "accept-empty-id", "before": "if id.is_empty() {\n        return None;", "after": "if id.is_empty() {\n        return Some(0);"},
-    {"name": "first-of-ambiguous", "before": "if many { None } else { hit }", "after": "hit"},
-    {"name": "last-of-ambiguous", "before": "                if hit.is_some() {\n                    many = true;", "after": "                if hit.is_some() {\n                    hit = Some(index);"},
-    {"name": "prefix-one-short", "before": "if at == id.len() {", "after": "if at + 1 >= id.len() {"},
-    {"name": "no-exact-preference", "before": "if key == id {", "after": "if key == id && false {"}
+    {
+      "name": "accept-empty-id",
+      "before": "if id.is_empty() {\n        return None;",
+      "after": "if id.is_empty() {\n        return Some(0);"
+    },
+    {
+      "name": "first-of-ambiguous",
+      "before": "if many { None } else { hit }",
+      "after": "hit"
+    },
+    {
+      "name": "last-of-ambiguous",
+      "before": "                if hit.is_some() {\n                    many = true;",
+      "after": "                if hit.is_some() {\n                    hit = Some(index);"
+    },
+    {
+      "name": "prefix-one-short",
+      "before": "if at == id.len() {",
+      "after": "if at + 1 >= id.len() {"
+    },
+    {
+      "name": "no-exact-preference",
+      "before": "if key == id {",
+      "after": "if key == id && false {"
+    },
+    {
+      "name": "exact-match-reports-first-index",
+      "before": "return Some(index);",
+      "after": "return Some(0);"
+    },
+    {
+      "name": "skip-every-other-key",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    }
   ],
   "retired_tests": []
 }

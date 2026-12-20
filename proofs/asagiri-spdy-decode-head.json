@@ -46,6 +46,16 @@
       "name": "type-bytes-swapped",
       "before": "((h[2] as u16) << 8) | (h[3] as u16)",
       "after": "((h[3] as u16) << 8) | (h[2] as u16)"
+    },
+    {
+      "name": "stream-low-byte-from-byte-2",
+      "before": "(h[3] as u32)",
+      "after": "(h[2] as u32)"
+    },
+    {
+      "name": "version-shift-by-seven",
+      "before": "as u16) << 8) | (h[1] as u16)",
+      "after": "as u16) << 7) | (h[1] as u16)"
     }
   ],
   "retired_tests": []
