@@ -11,14 +11,47 @@
     "possible arithmetic underflow/overflow"
   ],
   "annotations": [
-    {"anchor": "    while index < s.len() {", "file": "proofs/init-volmount-has-wire-sep-loop.txt"}
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/init-volmount-has-wire-sep-loop.txt"
+    }
   ],
   "mutants": [
-    {"name": "tab-allowed", "before": "b'\\t' | b'\\n'", "after": "b'\\n'"},
-    {"name": "nul-allowed", "before": "b'\\r' | 0)", "after": "b'\\r')"},
-    {"name": "space-refused", "before": "b'\\r' | 0)", "after": "b'\\r' | 0 | b' ')"},
-    {"name": "skip-a-byte", "before": "index += 1;", "after": "index += 2;"},
-    {"name": "first-byte-unchecked", "before": "let mut index = 0;", "after": "let mut index = 1;"}
+    {
+      "name": "tab-allowed",
+      "before": "b'\\t' | b'\\n'",
+      "after": "b'\\n'"
+    },
+    {
+      "name": "nul-allowed",
+      "before": "b'\\r' | 0)",
+      "after": "b'\\r')"
+    },
+    {
+      "name": "space-refused",
+      "before": "b'\\r' | 0)",
+      "after": "b'\\r' | 0 | b' ')"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "vt-instead-of-cr",
+      "before": "| b'\\r' |",
+      "after": "| 0x0b |"
+    },
+    {
+      "name": "first-byte-hit-ignored",
+      "before": "return true;",
+      "after": "return index > 0;"
+    }
   ],
   "retired_tests": []
 }

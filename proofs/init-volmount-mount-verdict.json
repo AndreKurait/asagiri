@@ -102,6 +102,16 @@
       "name": "smb3-unknown",
       "before": "kind == \"cifs\".as_bytes() || kind == \"smb3\".as_bytes()",
       "after": "kind == b\"cifs\""
+    },
+    {
+      "name": "bind-bit-is-rec",
+      "before": "pub(super) const MS_BIND: u64 = 0x1000;",
+      "after": "pub(super) const MS_BIND: u64 = 0x4000;"
+    },
+    {
+      "name": "flag-mask-inverted",
+      "before": "flags & !VOLUME_MOUNT_FLAGS != 0",
+      "after": "flags & VOLUME_MOUNT_FLAGS == 0"
     }
   ],
   "retired_tests": []

@@ -12,17 +12,61 @@
     "precondition not met: index in bounds for this access"
   ],
   "annotations": [
-    {"anchor": "    loop {", "file": "proofs/init-volmount-is-dev-path-loop.txt"},
-    {"anchor": "            let len = at - start;", "file": "proofs/init-volmount-is-dev-path-step.txt"}
+    {
+      "anchor": "    loop {",
+      "file": "proofs/init-volmount-is-dev-path-loop.txt"
+    },
+    {
+      "anchor": "            let len = at - start;",
+      "file": "proofs/init-volmount-is-dev-path-step.txt"
+    }
   ],
   "mutants": [
-    {"name": "relative-accepted", "before": "device.is_empty() || device[0] != b'/'", "after": "device.is_empty()"},
-    {"name": "devx-prefix", "before": "(device.len() == 4 || device[4] == b'/')", "after": "true"},
-    {"name": "dotdot-ignored", "before": "depth = depth.saturating_sub(1);", "after": "depth = depth;"},
-    {"name": "dot-pushed", "before": "(len == 1 && device[start] != b'.')", "after": "len == 1"},
-    {"name": "last-component-decides", "before": "if depth == 0 {", "after": "if true {"},
-    {"name": "dev-prefix-match", "before": "first_is_dev = len == 3 &&", "after": "first_is_dev = len >= 3 &&"},
-    {"name": "empty-component-pushed", "before": "} else if len > 1 ||", "after": "} else if len == 0 || len > 1 ||"}
+    {
+      "name": "relative-accepted",
+      "before": "device.is_empty() || device[0] != b'/'",
+      "after": "device.is_empty()"
+    },
+    {
+      "name": "devx-prefix",
+      "before": "(device.len() == 4 || device[4] == b'/')",
+      "after": "true"
+    },
+    {
+      "name": "dotdot-ignored",
+      "before": "depth = depth.saturating_sub(1);",
+      "after": "depth = depth;"
+    },
+    {
+      "name": "dot-pushed",
+      "before": "(len == 1 && device[start] != b'.')",
+      "after": "len == 1"
+    },
+    {
+      "name": "last-component-decides",
+      "before": "if depth == 0 {",
+      "after": "if true {"
+    },
+    {
+      "name": "dev-prefix-match",
+      "before": "first_is_dev = len == 3 &&",
+      "after": "first_is_dev = len >= 3 &&"
+    },
+    {
+      "name": "empty-component-pushed",
+      "before": "} else if len > 1 ||",
+      "after": "} else if len == 0 || len > 1 ||"
+    },
+    {
+      "name": "dotdot-at-root-underflows",
+      "before": "depth = depth.saturating_sub(1);",
+      "after": "depth -= 1;"
+    },
+    {
+      "name": "bottom-kept-after-pop",
+      "before": "if depth == 0 {",
+      "after": "if depth == 0 && !first_is_dev {"
+    }
   ],
   "retired_tests": []
 }
