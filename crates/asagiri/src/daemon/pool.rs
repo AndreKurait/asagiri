@@ -27,15 +27,14 @@ use super::network::{ip_str, parse_ip};
 
 mod block;
 pub use block::block;
+mod private_base;
+use private_base::private_base;
 
 const MAX_FILE_BYTES: u64 = 64 << 10;
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Docker's default address pools start here: 172.17–31 and Asagiri's 10.89.
 pub const DEFAULT: ([u8; 4], u8) = ([172, 16, 0, 0], 12);
-
-/// The private ranges a pool must sit in (RFC 1918).
-const PRIVATE: [([u8; 4], u8); 3] = [([10, 0, 0, 0], 8), ([172, 16, 0, 0], 12), ([192, 168, 0, 0], 16)];
 
 pub fn cidr(p: ([u8; 4], u8)) -> String {
     format!("{}/{}", ip_str(p.0), p.1)
@@ -52,11 +51,10 @@ pub fn parse(s: &str) -> Result<([u8; 4], u8), String> {
         return Err(bad());
     }
     let bits: u8 = bits.parse().ok().filter(|b| (8..=24).contains(b)).ok_or_else(bad)?;
-    let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
-    if !PRIVATE.iter().any(|r| bits >= r.1 && super::network::in_subnet(base, r.0, r.1)) {
+    let Some(base) = private_base(u32::from_be_bytes(ip), bits) else {
         return Err(format!("{s} is not a private range: use one inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16"));
-    }
-    Ok((base, bits))
+    };
+    Ok((base.to_be_bytes(), bits))
 }
 
 /// How many networks `pool` has room for.
