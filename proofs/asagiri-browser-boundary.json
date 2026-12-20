@@ -3,14 +3,51 @@
   "source": "crates/asagiri/src/browser/boundary_verdict.rs",
   "signature": "pub(super) fn boundary_verdict(host: Seen, origin: Seen, fetch_site: Seen, mutation: bool) -> Verdict {",
   "minimum_verified": 2,
-  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
   "mutants": [
-    {"name": "absent-host-passes", "before": "if !matches!(host, Seen::Expected) {", "after": "if matches!(host, Seen::Unexpected) {"},
-    {"name": "mutation-without-origin", "before": "if mutation && !matches!(origin, Seen::Expected) {", "after": "if mutation && matches!(origin, Seen::Unexpected) {"},
-    {"name": "foreign-origin-on-read", "before": "    if matches!(origin, Seen::Unexpected) {\n        return Verdict::Forbidden;\n    }\n", "after": ""},
-    {"name": "fetch-site-ignored", "before": "if matches!(fetch_site, Seen::Unexpected) {", "after": "if false {"},
-    {"name": "host-checked-as-forbidden", "before": "        return Verdict::Misdirected;", "after": "        return Verdict::Forbidden;"},
-    {"name": "mutation-flag-inverted", "before": "if mutation && ", "after": "if !mutation && "}
+    {
+      "name": "absent-host-passes",
+      "before": "if !matches!(host, Seen::Expected) {",
+      "after": "if matches!(host, Seen::Unexpected) {"
+    },
+    {
+      "name": "mutation-without-origin",
+      "before": "if mutation && !matches!(origin, Seen::Expected) {",
+      "after": "if mutation && matches!(origin, Seen::Unexpected) {"
+    },
+    {
+      "name": "foreign-origin-on-read",
+      "before": "    if matches!(origin, Seen::Unexpected) {\n        return Verdict::Forbidden;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "fetch-site-ignored",
+      "before": "if matches!(fetch_site, Seen::Unexpected) {",
+      "after": "if false {"
+    },
+    {
+      "name": "host-checked-as-forbidden",
+      "before": "        return Verdict::Misdirected;",
+      "after": "        return Verdict::Forbidden;"
+    },
+    {
+      "name": "mutation-flag-inverted",
+      "before": "if mutation && ",
+      "after": "if !mutation && "
+    },
+    {
+      "name": "review-fetch-site-misdirected",
+      "before": "if matches!(fetch_site, Seen::Unexpected) {\n        return Verdict::Forbidden;",
+      "after": "if matches!(fetch_site, Seen::Unexpected) {\n        return Verdict::Misdirected;"
+    },
+    {
+      "name": "review-absent-fetch-site-forbidden",
+      "before": "if matches!(fetch_site, Seen::Unexpected) {",
+      "after": "if !matches!(fetch_site, Seen::Expected) {"
+    }
   ],
   "retired_tests": []
 }

@@ -58,6 +58,16 @@
       "name": "padding-is-a-digit",
       "before": "b'/' => 63,",
       "after": "b'/' | b'=' => 63,"
+    },
+    {
+      "name": "review-two-stray-bits",
+      "before": "let mut bits = 0u32;",
+      "after": "let mut bits = 2u32;"
+    },
+    {
+      "name": "review-leftover-bits-reset",
+      "before": "bits -= 8;",
+      "after": "bits = 0;"
     }
   ],
   "retired_tests": [

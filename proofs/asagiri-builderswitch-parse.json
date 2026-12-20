@@ -37,6 +37,16 @@
       "name": "use-alone-is-status",
       "before": "Some(Cmd::Usage)",
       "after": "Some(Cmd::Status)"
+    },
+    {
+      "name": "review-buildkit-is-forge",
+      "before": "Some(Cmd::Use(Builder::Buildkit))",
+      "after": "Some(Cmd::Use(Builder::Forge))"
+    },
+    {
+      "name": "review-help-word-as-second",
+      "before": "let help = second == \"-h\" || second == \"--help\";",
+      "after": "let help = second == \"-h\" || second == \"--help\" || second == \"help\";"
     }
   ],
   "retired_tests": [

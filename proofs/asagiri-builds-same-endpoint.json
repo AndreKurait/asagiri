@@ -64,6 +64,16 @@
       "name": "prefix-equal-is-enough",
       "before": "while index < node.len() && node[index] == endpoint[index] {\n        index += 1;",
       "after": "while index < node.len() && node[index] == endpoint[index] {\n        index += 2;"
+    },
+    {
+      "name": "review-endpoint-not-lowercased",
+      "before": "{ endpoint[index] + 32 }",
+      "after": "{ endpoint[index] }"
+    },
+    {
+      "name": "review-short-endpoint-indexed",
+      "before": "if endpoint.len() < 8",
+      "after": "if endpoint.len() < 7"
     }
   ],
   "retired_tests": [

@@ -58,6 +58,16 @@
       "name": "wrong-escape-mark",
       "before": "out.push(b'%');",
       "after": "out.push(b'#');"
+    },
+    {
+      "name": "review-digit-range-keeps-colon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "review-kept-byte-dropped",
+      "before": "            out.push(b);\n",
+      "after": "            let _ = b;\n"
     }
   ],
   "retired_tests": []
