@@ -1,0 +1,9 @@
+    while index < n
+        invariant
+            n == s@.len(),
+            n > 0,
+            !(starts(s@, binary()) || starts(s@, binary_v2())),
+            0 <= index <= n,
+            forall|j: int| 0 <= j < index ==> #[trigger] s@[j] != 0,
+        decreases n - index,
+    {

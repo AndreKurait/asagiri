@@ -26,6 +26,11 @@ use tonic::Status;
 
 use crate::daemon::apparmor::{self as aa, Host};
 
+mod engine_choice;
+mod want_kind;
+use engine_choice::{engine_choice, Asked, Choice, HostKind};
+use want_kind::{want_kind, Requested, WantKind};
+
 /// What a container's security context asks of AppArmor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Want {
@@ -34,29 +39,29 @@ pub enum Want {
     Localhost(String),
 }
 
-const LOCALHOST: &str = "localhost/";
-
 /// The structured field when set, else the deprecated string, with
 /// containerd's rules: an empty string, `runtime/default` and
 /// `docker/default` are the runtime's default, `localhost/<name>` a loaded
 /// profile, and a `localhost_ref` only goes with a Localhost profile.
 pub fn want(p: Option<&pb::SecurityProfile>, legacy: &str) -> Result<Want, String> {
     use pb::security_profile::ProfileType as T;
-    let Some(p) = p else {
-        return match legacy {
-            "" | "runtime/default" | "docker/default" => Ok(Want::RuntimeDefault),
-            "unconfined" => Ok(Want::Unconfined),
-            l => l.strip_prefix(LOCALHOST).map(|n| Want::Localhost(n.to_owned())).ok_or_else(|| {
-                format!("apparmor profile {l:?}: unknown (runtime/default, unconfined or localhost/<name>)")
-            }),
+    let profile = p.map(|p| {
+        let kind = match T::try_from(p.profile_type) {
+            Ok(T::RuntimeDefault) => Requested::RuntimeDefault,
+            Ok(T::Unconfined) => Requested::Unconfined,
+            Ok(T::Localhost) => Requested::Localhost,
+            Err(_) => Requested::Unknown,
         };
-    };
-    match T::try_from(p.profile_type) {
-        Ok(T::Localhost) => Ok(Want::Localhost(p.localhost_ref.strip_prefix(LOCALHOST).unwrap_or(&p.localhost_ref).to_owned())),
-        Ok(_) if !p.localhost_ref.is_empty() => Err("apparmor: localhost_ref is only for a Localhost profile".into()),
-        Ok(T::RuntimeDefault) => Ok(Want::RuntimeDefault),
-        Ok(T::Unconfined) => Ok(Want::Unconfined),
-        Err(_) => Err(format!("apparmor: unknown profile type {}", p.profile_type)),
+        (kind, p.localhost_ref.as_str())
+    });
+    match want_kind(profile.map(|(kind, r)| (kind, r.as_bytes())), legacy.as_bytes()) {
+        WantKind::RuntimeDefault => Ok(Want::RuntimeDefault),
+        WantKind::Unconfined => Ok(Want::Unconfined),
+        // The offset follows one ASCII `localhost/` (or is 0): a char boundary.
+        WantKind::Localhost(at) => Ok(Want::Localhost(profile.map_or(legacy, |(_, r)| r)[at..].to_owned())),
+        WantKind::UnknownLegacy => Err(format!("apparmor profile {legacy:?}: unknown (runtime/default, unconfined or localhost/<name>)")),
+        WantKind::RefWithoutLocalhost => Err("apparmor: localhost_ref is only for a Localhost profile".into()),
+        WantKind::UnknownType => Err(format!("apparmor: unknown profile type {}", p.map_or(0, |p| p.profile_type))),
     }
 }
 
@@ -73,26 +78,33 @@ fn cannot_apply(host: &Host) -> String {
 /// or empty where the host confines nothing (the engine then applies none).
 /// `loaded` says whether the kernel has a profile of that name.
 pub fn engine_opt(want: &Want, privileged: bool, host: &Host, loaded: impl Fn(&str) -> bool) -> Result<String, String> {
-    if let Want::Localhost(name) = want {
-        if name.is_empty() || name.len() > 255 || !name.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(format!("apparmor profile {name:?}: not a profile name"));
+    let (asked, name) = match want {
+        Want::RuntimeDefault => (Asked::RuntimeDefault, ""),
+        Want::Unconfined => (Asked::Unconfined, ""),
+        Want::Localhost(name) => (Asked::Localhost, name.as_str()),
+    };
+    let kind = match host {
+        Host::Absent => HostKind::Absent,
+        Host::NoPermission(_) => HostKind::NoPermission,
+        Host::Loaded => HostKind::Loaded,
+        Host::Failed(_) => HostKind::Failed,
+    };
+    match engine_choice(asked, name.as_bytes(), privileged, kind) {
+        Choice::Empty => Ok(String::new()),
+        Choice::Unconfined => Ok("unconfined".into()),
+        Choice::Default => Ok(aa::DEFAULT_PROFILE.into()),
+        Choice::NameIfLoaded if loaded(name) => Ok(name.to_owned()),
+        Choice::NameIfLoaded => Err(format!("apparmor profile {name:?} is not loaded on this host (load it with apparmor_parser first)")),
+        Choice::BadName => Err(format!("apparmor profile {name:?}: not a profile name")),
+        Choice::CannotApply => Err(format!("apparmor profile {name:?}: {}, so a Localhost profile cannot be applied", cannot_apply(host))),
+        Choice::DefaultFailed => {
+            // Only a Failed host gives this choice.
+            let why = match host {
+                Host::Failed(why) => why.as_str(),
+                _ => "",
+            };
+            Err(format!("{why}; a container with an Unconfined AppArmor profile still starts"))
         }
-        if !host.confines() {
-            return Err(format!("apparmor profile {name:?}: {}, so a Localhost profile cannot be applied", cannot_apply(host)));
-        }
-    }
-    if !host.confines() {
-        return Ok(String::new());
-    }
-    match want {
-        Want::Unconfined => Ok("unconfined".into()),
-        Want::RuntimeDefault if privileged => Ok("unconfined".into()),
-        Want::RuntimeDefault => match host {
-            Host::Failed(why) => Err(format!("{why}; a container with an Unconfined AppArmor profile still starts")),
-            _ => Ok(aa::DEFAULT_PROFILE.into()),
-        },
-        Want::Localhost(name) if loaded(name) => Ok(name.clone()),
-        Want::Localhost(name) => Err(format!("apparmor profile {name:?} is not loaded on this host (load it with apparmor_parser first)")),
     }
 }
 

@@ -1,0 +1,55 @@
+{
+  "summary": "A CRI container's AppArmor fields mean, for every input, what containerd reads: a structured profile alone decides (Localhost with one localhost/ dropped from its ref, a ref with another type refused, an unknown type refused), else the deprecated string is the runtime default when empty, runtime/default or docker/default, unconfined when unconfined, the name after localhost/, and refused otherwise.",
+  "source": "crates/asagiri/src/daemon/cri/apparmor/want_kind.rs",
+  "signature": "pub(super) fn want_kind(profile: Option<(Requested, &[u8])>, legacy: &[u8]) -> WantKind {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "ref-type-mismatch-allowed",
+      "before": "if !localhost_ref.is_empty() =>",
+      "after": "if localhost_ref.is_empty() && !localhost_ref.is_empty() =>"
+    },
+    {
+      "name": "prefix-kept-on-ref",
+      "before": "WantKind::Localhost(if prefixed { 10 } else { 0 })",
+      "after": "WantKind::Localhost(0)"
+    },
+    {
+      "name": "docker-default-unknown",
+      "before": " || docker_default =>",
+      "after": " =>"
+    },
+    {
+      "name": "bare-name-accepted",
+      "before": "None if prefixed =>",
+      "after": "None if true =>"
+    },
+    {
+      "name": "unconfined-read-as-default",
+      "before": "        Some((_, _)) => WantKind::Unconfined,",
+      "after": "        Some((_, _)) => WantKind::RuntimeDefault,"
+    },
+    {
+      "name": "short-prefix",
+      "before": "        && text[9] == b'/';",
+      "after": "        && text[8] == b't';"
+    },
+    {
+      "name": "structured-reads-legacy-text",
+      "before": "Some((_, localhost_ref)) => localhost_ref,",
+      "after": "Some((_, _)) => legacy,"
+    },
+    {
+      "name": "unconfined-prefix-accepted",
+      "before": "    let unconfined = legacy.len() == 10",
+      "after": "    let unconfined = legacy.len() >= 10"
+    }
+  ],
+  "retired_tests": []
+}

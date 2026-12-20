@@ -1,0 +1,9 @@
+        while index < name.len()
+            invariant
+                asked == Asked::Localhost,
+                confines == (host == HostKind::Loaded || host == HostKind::Failed),
+                1 <= name@.len() <= 255,
+                0 <= index <= name@.len(),
+                forall|j: int| 0 <= j < index ==> graphic(#[trigger] name@[j]),
+            decreases name@.len() - index,
+        {
