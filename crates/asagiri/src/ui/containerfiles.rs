@@ -13,8 +13,14 @@ use serde_json::{Value, json};
 
 use crate::client;
 
+mod container_name;
+mod escape_bytes;
+mod padding;
 mod tar_number;
 
+use container_name::container_name;
+use escape_bytes::escape_bytes;
+use padding::padding;
 use tar_number::tar_number;
 
 /// `link|type|size|mtime|name` for each entry of the folder `$1`, the name
@@ -32,8 +38,7 @@ const MAX_LINKS: usize = 8;
 
 /// A container's name or ID as the engine takes it in a URL.
 fn container(name: &str) -> io::Result<&str> {
-    let ok = !name.is_empty() && !name.starts_with(['.', '-']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
-    ok.then_some(name).ok_or_else(|| io::Error::other("not a container name"))
+    container_name(name).then_some(name).ok_or_else(|| io::Error::other("not a container name"))
 }
 
 /// A path inside the container as the page gives it, absolute and with
@@ -196,8 +201,10 @@ fn archive(name: &str, file: &str) -> io::Result<Body> {
     }
 }
 
+/// The escaped bytes are ASCII (proofs/asagiri-containerfiles-escape-bytes.rs),
+/// so each one is its own char.
 fn escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// A streamed response's chunks as one reader.
@@ -273,10 +280,6 @@ fn entry(r: &mut impl Read) -> io::Result<Entry> {
             _ => return Ok(Entry::Other),
         }
     }
-}
-
-fn padding(size: u64) -> usize {
-    ((512 - size % 512) % 512) as usize
 }
 
 /// A NUL-ended header field or record as text.

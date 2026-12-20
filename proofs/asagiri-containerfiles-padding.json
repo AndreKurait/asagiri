@@ -1,0 +1,39 @@
+{
+  "summary": "The padding after a tar header or record of any u64 size is the least count below 512 that brings it to a whole 512-byte block: 0 exactly when the size is already a multiple of 512, with no overflow.",
+  "source": "crates/asagiri/src/ui/containerfiles/padding.rs",
+  "signature": "pub(super) fn padding(size: u64) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "full-block-for-aligned",
+      "before": "((512 - size % 512) % 512)",
+      "after": "(512 - size % 512)"
+    },
+    {
+      "name": "one-short",
+      "before": "(512 - size % 512)",
+      "after": "(511 - size % 512)"
+    },
+    {
+      "name": "block-of-511",
+      "before": "size % 512) % 512)",
+      "after": "size % 511) % 512)"
+    },
+    {
+      "name": "review-adds-remainder",
+      "before": "(512 - size % 512)",
+      "after": "(512 + size % 512)"
+    },
+    {
+      "name": "review-outer-block-1024",
+      "before": "% 512) as usize",
+      "after": "% 1024) as usize"
+    }
+  ],
+  "retired_tests": []
+}
