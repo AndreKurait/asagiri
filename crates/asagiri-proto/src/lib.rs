@@ -40,9 +40,8 @@ pub fn fmt_err_chain(err: &(dyn core::error::Error + 'static)) -> String {
 /// vsock port the host listens on; the guest dials it once it is ready.
 pub const HOST_PORT: u32 = 1024;
 
-/// Largest frame either side will accept. Anything bigger is a protocol error,
-/// which keeps a misbehaving peer from making us allocate without bound.
-pub const MAX_FRAME: usize = 1 << 20;
+mod frame_len;
+pub use frame_len::{DecodeError, MAX_FRAME, frame_len};
 
 /// Bytes before the payload on VM / node-agent frames: length (4) + kind (2).
 pub const HEADER: usize = 6;
@@ -54,11 +53,8 @@ const MAX_LIST_BYTES: usize = MAX_FRAME - HEADER - 4;
 const MAX_REPLY_LIST_BYTES: usize = MAX_LIST_BYTES - 8;
 pub const OVERSIZED_REPLY: &str = "guest reply exceeds the 1 MiB frame limit";
 
-/// Bytes before the payload on per-pod keeper frames (design.md K14, Piece
-/// 3i-1): length (4) + kind (2) + call_id (8). Call id `0` marks unsolicited
-/// events (`Output`, `Exited`, `InputConsumed`); non-zero ids match replies to
-/// requests even when answered out of order.
-pub const KEEPER_HEADER: usize = 14;
+mod keeper_frame_len;
+pub use keeper_frame_len::{KEEPER_HEADER, keeper_frame_len};
 
 /// Largest frame body a sender may emit so the whole frame stays within
 /// `MAX_FRAME`. An `Error` text built from guest- or container-controlled
@@ -384,16 +380,13 @@ impl core::fmt::Display for ProtocolMismatch {
 
 mod layer_unpack_cap;
 pub use layer_unpack_cap::{LAYER_UNPACK_MAX, LayerFormat, layer_unpack_cap};
+mod layer_format_sniff;
+use layer_format_sniff::sniff_layer_format;
 
 impl LayerFormat {
     /// Sniffs the format from `head` (the blob's first 4 bytes, or fewer if shorter).
     pub fn sniff(head: &[u8]) -> LayerFormat {
-        match head {
-            [0x1f, 0x8b, ..] => LayerFormat::Gzip,
-            // Standard zstd data frame or skippable frame (`0x184D2A50..=0x184D2A5F`).
-            [0x28, 0xb5, 0x2f, 0xfd, ..] | [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..] => LayerFormat::Zstd,
-            _ => LayerFormat::Tar,
-        }
+        sniff_layer_format(head)
     }
 
     pub fn name(self) -> &'static str {
@@ -411,6 +404,9 @@ impl LayerFormat {
 
 /// Maximum total unpacked size across all layers of an image (64 GiB).
 pub const MAX_IMAGE_UNPACK_BYTES: u64 = 64 << 30;
+
+mod unpack_meter_step;
+use unpack_meter_step::unpack_meter_step;
 
 /// Tracks compressed bytes read vs decompressed tar bytes produced against [`layer_unpack_cap`].
 #[derive(Debug)]
@@ -442,11 +438,11 @@ impl UnpackMeter {
 
     #[must_use]
     pub fn unpacked(&self, n: usize) -> bool {
-        self.out.set(self.out.get().saturating_add(n as u64));
-        if self.out.get() > self.cap() {
-            self.over.set(true);
-        }
-        !self.over.get()
+        // The cap depends only on the compressed bytes read, not on `out`.
+        let (out, over) = unpack_meter_step(self.out.get(), self.over.get(), self.cap(), n);
+        self.out.set(out);
+        self.over.set(over);
+        !over
     }
 
     pub fn over_cap(&self) -> bool {
@@ -1578,14 +1574,6 @@ pub mod kind {
     pub const RESUME: u16 = 107;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecodeError {
-    TooLarge(usize),
-    UnknownKind(u16),
-    Truncated,
-    BadUtf8,
-}
-
 fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
@@ -1607,20 +1595,6 @@ fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
 /// large for a keeper frame is the explicit `OVERSIZED_REPLY` error instead.
 pub fn encode_inventory<S: AsRef<str>>(out: &mut Vec<u8>, entries: &[S]) {
     encode_reply_lines(out, kind::INVENTORY, entries);
-}
-
-/// Total wire byte length of a keeper frame (`len | kind | call_id | payload`)
-/// from its 4-byte length prefix.
-pub fn keeper_frame_len(len_prefix: &[u8; 4]) -> Result<usize, DecodeError> {
-    let body = u32::from_le_bytes(*len_prefix) as usize;
-    let total = body.checked_add(4).ok_or(DecodeError::TooLarge(usize::MAX))?;
-    if total < KEEPER_HEADER {
-        return Err(DecodeError::Truncated);
-    }
-    if total > MAX_FRAME {
-        return Err(DecodeError::TooLarge(total));
-    }
-    Ok(total)
 }
 
 /// Wraps an already-encoded plain protocol frame (`len | kind | payload`) into
@@ -1950,13 +1924,14 @@ pub fn encode_run<S: AsRef<str>>(
     });
 }
 
+mod finish_frame;
+use finish_frame::finish_frame;
+
 fn frame(out: &mut Vec<u8>, kind: u16, body: impl FnOnce(&mut Vec<u8>)) {
     let start = out.len();
     out.extend_from_slice(&[0; HEADER]);
     body(out);
-    let len = (out.len() - start - 4) as u32;
-    out[start..start + 4].copy_from_slice(&len.to_le_bytes());
-    out[start + 4..start + HEADER].copy_from_slice(&kind.to_le_bytes());
+    finish_frame(out, start, kind);
 }
 
 impl Msg<'_> {
@@ -2342,16 +2317,6 @@ impl<'a> Reader<'a> {
     fn remaining(&self) -> usize {
         self.buf.len() - self.pos
     }
-}
-
-/// Returns the total size of the frame at the start of `buf` once its header
-/// is available, so readers can size exactly one read for the body.
-pub fn frame_len(header: &[u8; 4]) -> Result<usize, DecodeError> {
-    let len = u32::from_le_bytes(*header) as usize;
-    if !(2..=MAX_FRAME - 4).contains(&len) {
-        return Err(DecodeError::TooLarge(len));
-    }
-    Ok(len + 4)
 }
 
 /// Decodes one complete frame (header included).
@@ -3180,14 +3145,11 @@ mod tests {
 
     #[test]
     fn layer_format_and_unpack_caps() {
-        use LayerFormat::{Gzip, Tar, Zstd};
         const { assert!(PROTOCOL >= 19) };
-        assert_eq!(LayerFormat::sniff(&[0x1f, 0x8b, 8, 0]), Gzip);
-        assert_eq!(LayerFormat::sniff(&[0x28, 0xb5, 0x2f, 0xfd]), Zstd);
-        assert_eq!(LayerFormat::sniff(&[0x50, 0x2a, 0x4d, 0x18]), Zstd);
-        assert_eq!(LayerFormat::sniff(&[0x5f, 0x2a, 0x4d, 0x18]), Zstd);
-        assert_eq!(LayerFormat::sniff(&[0x60, 0x2a, 0x4d, 0x18]), Tar);
-        assert_eq!(LayerFormat::sniff(b"etc/"), Tar);
+        // The magic-byte decision itself is proved (proto-lib-layer-format-sniff);
+        // these two check that the wrapper passes the bytes through.
+        assert_eq!(LayerFormat::sniff(&[0x1f, 0x8b, 8, 0]), LayerFormat::Gzip);
+        assert_eq!(LayerFormat::sniff(b"etc/"), LayerFormat::Tar);
 
         fn double(read: u64) -> u64 {
             read * 2
@@ -3306,8 +3268,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_unknown_and_truncated() {
-        assert!(frame_len(&(MAX_FRAME as u32).to_le_bytes()).is_err());
+    fn rejects_unknown_and_truncated() {
         let mut buf = Vec::new();
         Msg::Shutdown.encode(&mut buf);
         buf[4] = 0xff;
@@ -3481,9 +3442,6 @@ mod tests {
             Msg::Inventory(list) => assert_eq!(list.iter().collect::<Vec<_>>(), ["h\t1\t2\t/asagiri-pods/h"]),
             other => panic!("expected Inventory, got {other:?}"),
         }
-
-        // Truncated keeper frame (< KEEPER_HEADER) is rejected.
-        assert_eq!(keeper_frame_len(&[2, 0, 0, 0]), Err(DecodeError::Truncated));
 
         // Resume round-trips with call_id.
         encode_keeper_msg(101, Msg::Resume, &mut wire);

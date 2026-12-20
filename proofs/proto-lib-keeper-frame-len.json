@@ -1,0 +1,31 @@
+{
+  "summary": "A keeper frame's total size is its little-endian length field plus 4, accepted exactly when it is KEEPER_HEADER (14) to MAX_FRAME; a smaller total is Truncated, a larger one TooLarge carrying the total, and one past usize::MAX TooLarge(usize::MAX).",
+  "sources": [
+    {"source": "crates/asagiri-proto/src/frame_len.rs", "signature": "pub fn frame_len(header: &[u8; 4]) -> Result<usize, DecodeError> {", "marker": "frame"},
+    {"source": "crates/asagiri-proto/src/keeper_frame_len.rs", "signature": "pub fn keeper_frame_len(len_prefix: &[u8; 4]) -> Result<usize, crate::DecodeError> {", "marker": "keeper"}
+  ],
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": " as usize;\n", "file": "proofs/proto-lib-frame-len-max.txt", "source": "crates/asagiri-proto/src/frame_len.rs"},
+    {"anchor": ".ok_or(crate::DecodeError::TooLarge(usize::MAX))?;\n", "file": "proofs/proto-lib-keeper-frame-len-max.txt", "source": "crates/asagiri-proto/src/keeper_frame_len.rs"}
+  ],
+  "mutants": [
+    {"name": "accept-one-past-max", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "if total > crate::MAX_FRAME {", "after": "if total > crate::MAX_FRAME + 1 {"},
+    {"name": "accept-short-frame", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "if total < KEEPER_HEADER {", "after": "if total < KEEPER_HEADER - 1 {"},
+    {"name": "refuse-header-only", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "if total < KEEPER_HEADER {", "after": "if total <= KEEPER_HEADER {"},
+    {"name": "plain-header-size", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "KEEPER_HEADER: usize = 14", "after": "KEEPER_HEADER: usize = 6"},
+    {"name": "body-not-total", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "Ok(total)", "after": "Ok(body)"},
+    {"name": "error-carries-body", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "TooLarge(total)", "after": "TooLarge(body)"},
+    {"name": "big-endian-low-byte", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "((len_prefix[3] as u32) << 24)", "after": "(len_prefix[3] as u32)"},
+    {"name": "oversized-as-truncated", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "return Err(crate::DecodeError::TooLarge(total));", "after": "return Err(crate::DecodeError::Truncated);"},
+    {"name": "review-first-byte-dropped", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "(len_prefix[0] as u32) |", "after": "(0u32) |"},
+    {"name": "review-max-check-uses-body", "source": "crates/asagiri-proto/src/keeper_frame_len.rs", "before": "if total > crate::MAX_FRAME {", "after": "if body > crate::MAX_FRAME {"}
+  ],
+  "retired_tests": []
+}

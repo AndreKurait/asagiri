@@ -1,0 +1,22 @@
+{
+  "summary": "Each unpack meter step adds the decompressed bytes to the total, saturating at u64::MAX, and marks the meter over exactly when it already was or the new total exceeds the cap, so a total of exactly the cap is allowed, one byte more trips it, and over never clears.",
+  "source": "crates/asagiri-proto/src/unpack_meter_step.rs",
+  "signature": "pub(super) fn unpack_meter_step(out: u64, over: bool, cap: u64, n: usize) -> (u64, bool) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "cap-itself-trips", "before": "out > cap", "after": "out >= cap"},
+    {"name": "over-not-sticky", "before": "(out, over || out > cap)", "after": "(out, out > cap)"},
+    {"name": "over-needs-both", "before": "over || out > cap", "after": "over && out > cap"},
+    {"name": "wrapping-total", "before": "out.saturating_add(n as u64)", "after": "out.wrapping_add(n as u64)"},
+    {"name": "total-not-advanced", "before": "    (out, over", "after": "    (out - n as u64, over"},
+    {"name": "checks-old-total", "before": "    let out = out.saturating_add(n as u64);\n    (out, over || out > cap)", "after": "    let total = out.saturating_add(n as u64);\n    (total, over || out > cap)"},
+    {"name": "review-cap-compared-to-n", "before": "out > cap", "after": "(n as u64) > cap"},
+    {"name": "review-empty-step-trips", "before": "(out, over || out > cap)", "after": "(out, over || out > cap || n == 0)"}
+  ],
+  "retired_tests": []
+}
