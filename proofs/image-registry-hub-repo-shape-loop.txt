@@ -1,0 +1,10 @@
+    while index < repo.len()
+        invariant
+            0 <= index <= repo@.len(),
+            1 <= repo@.len() <= 255,
+            slash == 0 ==> forall|i: int| 0 <= i < index ==> seg_byte(#[trigger] repo@[i]),
+            slash != 0 ==> 0 < slash < index && slash + 1 < repo@.len() && repo@[slash as int] == b'/'
+                && word_byte(repo@[slash - 1]) && word_byte(repo@[slash + 1]),
+            slash != 0 ==> forall|i: int| 0 <= i < index && i != slash ==> seg_byte(#[trigger] repo@[i]),
+        decreases repo@.len() - index,
+    {
