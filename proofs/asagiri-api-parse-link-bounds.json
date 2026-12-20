@@ -78,6 +78,16 @@
       "name": "no-alias-means-empty",
       "before": "{ colon + 1 } else { 0 }",
       "after": "{ colon + 1 } else { l.len() }"
+    },
+    {
+      "name": "alias-colon-refused",
+      "before": "    while index < l.len() {\n        if l[index] <= 0x20 || l[index] == 0x7f {",
+      "after": "    while index < l.len() {\n        if l[index] <= 0x20 || l[index] == 0x7f || l[index] == b':' {"
+    },
+    {
+      "name": "non-ascii-name-refused",
+      "before": "        // A control byte, or a space: the other ASCII whitespace is control.\n        if l[index] <= 0x20 || l[index] == 0x7f {",
+      "after": "        // A control byte, or a space: the other ASCII whitespace is control.\n        if l[index] <= 0x20 || l[index] >= 0x7f {"
     }
   ],
   "retired_tests": []

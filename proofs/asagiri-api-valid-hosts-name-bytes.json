@@ -47,6 +47,16 @@
       "name": "start-past-first",
       "before": "let mut index = 0usize;",
       "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "single-byte-refused",
+      "before": "    true\n}",
+      "after": "    index > 1\n}"
+    },
+    {
+      "name": "non-ascii-refused",
+      "before": "name[index] <= 0x1f ||",
+      "after": "name[index] >= 0x80 || name[index] <= 0x1f ||"
     }
   ],
   "retired_tests": []

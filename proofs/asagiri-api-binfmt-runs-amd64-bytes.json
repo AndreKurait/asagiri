@@ -82,6 +82,16 @@
       "name": "enabled-prefix-only",
       "before": "rule.len() == 7 || rule[7] == b'\\n'",
       "after": "rule.len() == 7 || rule[7] != 0"
+    },
+    {
+      "name": "enabled-cr-any-next",
+      "before": "rule[8] == b'\\n'",
+      "after": "rule[8] != 0"
+    },
+    {
+      "name": "class-byte-unchecked",
+      "before": "(k >= 18 || b == MAGIC[k])",
+      "after": "(k >= 17 || b == MAGIC[k])"
     }
   ],
   "retired_tests": []
