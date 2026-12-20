@@ -37,5 +37,5 @@ pub(super) fn valid_path_bytes(path: &[u8], prefix_len: usize) -> bool {
         index += 1;
     }
     // The last component, which no '/' ends.
-    !(index - start == 2 && path[start] == b'.' && path[start + 1] == b'.')
+    index - start != 2 || path[start] != b'.' || path[start + 1] != b'.'
 }

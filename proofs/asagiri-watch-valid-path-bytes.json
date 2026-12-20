@@ -47,7 +47,7 @@
     },
     {
       "name": "miss-last-dotdot",
-      "before": "    !(index - start == 2 && path[start] == b'.' && path[start + 1] == b'.')",
+      "before": "    index - start != 2 || path[start] != b'.' || path[start + 1] != b'.'",
       "after": "    true"
     },
     {
@@ -57,8 +57,8 @@
     },
     {
       "name": "refuse-single-dot-pair-prefix",
-      "before": "    !(index - start == 2 &&",
-      "after": "    !(index - start >= 2 &&"
+      "before": "    index - start != 2 ||",
+      "after": "    index - start < 2 ||"
     },
     {
       "name": "one-byte-longer",
