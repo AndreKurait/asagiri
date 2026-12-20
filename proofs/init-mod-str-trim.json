@@ -66,6 +66,16 @@
       "name": "end-not-kept",
       "before": "let mut stop = end;",
       "after": "let mut stop = start;"
+    },
+    {
+      "name": "review-lone-wide-space-kept-at-start",
+      "before": "} else if end - start >= 3\n",
+      "after": "} else if end - start >= 4\n"
+    },
+    {
+      "name": "review-trailing-mmsp-kept",
+      "before": "bytes[stop - 2] == 0x81 && b == 0x9f",
+      "after": "bytes[stop - 2] == 0x81 && b == 0x9e"
     }
   ],
   "retired_tests": []

@@ -37,6 +37,16 @@
       "name": "keeper-prefix-word",
       "before": "word == b\"--keeper\"",
       "after": "word == b\"--keepe\""
+    },
+    {
+      "name": "review-missing-id-is-bad-id",
+      "before": "ArgMode::MissingPodId\n        } else if has_third",
+      "after": "ArgMode::BadPodId\n        } else if has_third"
+    },
+    {
+      "name": "review-no-arguments-unknown",
+      "before": "None => return ArgMode::Default,",
+      "after": "None => return ArgMode::UnknownFirst,"
     }
   ],
   "retired_tests": []

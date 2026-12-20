@@ -120,6 +120,18 @@
       "source": "crates/asagiri-init/src/linux/meminfo_field.rs",
       "before": "text.len() >= key.len() && &text[..key.len()] == key",
       "after": "text.len() > key.len() && &text[..key.len()] == key"
+    },
+    {
+      "name": "review-key-only-line-skipped",
+      "source": "crates/asagiri-init/src/linux/meminfo_field.rs",
+      "before": "text.len() >= key.len()",
+      "after": "text.len() > key.len()"
+    },
+    {
+      "name": "review-missing-key-is-zero",
+      "source": "crates/asagiri-init/src/linux/meminfo_field.rs",
+      "before": "    None\n}",
+      "after": "    Some(0)\n}"
     }
   ],
   "retired_tests": []

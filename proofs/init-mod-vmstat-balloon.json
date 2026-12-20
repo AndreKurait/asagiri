@@ -121,6 +121,18 @@
       "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
       "before": "{ end + 1 } else { end }",
       "after": "{ end + 2 } else { end }"
+    },
+    {
+      "name": "review-empty-count-line-ignored",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "if text.len() >= INFLATE.len() &&",
+      "after": "if text.len() > INFLATE.len() &&"
+    },
+    {
+      "name": "review-deflate-word-typo",
+      "source": "crates/asagiri-init/src/linux/vmstat_balloon.rs",
+      "before": "b'd', b'e', b'f'",
+      "after": "b'd', b'e', b'e'"
     }
   ],
   "retired_tests": []

@@ -59,6 +59,16 @@
       "name": "octets-misplaced",
       "before": "(u32::from(ip[2]) << 8)",
       "after": "(u32::from(ip[2]) << 7)"
+    },
+    {
+      "name": "review-mask-one-bit-short",
+      "before": "u32::MAX << (32 - u32::from(prefix))",
+      "after": "u32::MAX << (31 - u32::from(prefix))"
+    },
+    {
+      "name": "review-gateway-host-one-refused",
+      "before": "(gw_u & !mask) != 0",
+      "after": "(gw_u & !mask) != 1"
     }
   ],
   "retired_tests": []
