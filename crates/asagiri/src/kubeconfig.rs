@@ -898,6 +898,12 @@ fn items<'a>(top: &Top<'a>) -> Result<Items<'a>, String> {
         return Err(format!("`{}` is not a list kubectl writes; not changing it", top.key));
     }
     let body = &top.lines[1..];
+    // A dash after anything but spaces (a tab, a no-break space) is not YAML
+    // indentation, and indent() would not count it: item_name would read the
+    // wrong column, or cut a character in two.
+    if body.iter().any(|l| !blank(l) && l.trim_start().starts_with('-') && !l[indent(l)..].starts_with('-')) {
+        return Err(format!("`{}` has a list item indented with something other than spaces; not changing it", top.key));
+    }
     let at = body.iter().position(|l| !blank(l) && l.trim_start().starts_with('-'));
     let Some(at) = at else { return Ok((body.to_vec(), Vec::new(), 0)) };
     let dash = indent(body[at]);
@@ -1283,6 +1289,16 @@ users:
         assert_eq!(merge(&merged, &ours, "asagiri", false).unwrap(), merged);
         // --use makes it current.
         assert!(merge(MINE, &ours, "asagiri", true).unwrap().contains("current-context: asagiri\n"));
+    }
+
+    #[test]
+    fn a_list_item_indented_with_other_whitespace_is_refused() {
+        let ours = from_k3s(K3S, 6445).unwrap();
+        // A space, then a no-break space (two bytes), then the dash: this used
+        // to panic slicing inside the no-break space.
+        let existing = "apiVersion: v1\nclusters:\n \u{a0}- name: x\n  cluster:\n    server: https://x\nkind: Config\n";
+        assert!(merge(existing, &ours, "asagiri", false).is_err());
+        assert!(remove(existing, "asagiri").is_err());
     }
 
     #[test]
