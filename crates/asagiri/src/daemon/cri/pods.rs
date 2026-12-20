@@ -14,6 +14,9 @@ use super::NS;
 use crate::daemon::containerd::Ctx;
 use crate::daemon::engine::{self, Owner, Spec};
 
+mod userns_mode;
+use userns_mode::{userns_mode, UsernsAsk, UsernsMode};
+
 fn invalid(m: impl Into<String>) -> Status {
     Status::invalid_argument(m.into())
 }
@@ -766,22 +769,21 @@ pub(super) fn validate_userns_options(
     host_pid: bool,
     host_ipc: bool,
 ) -> Result<(bool, Vec<store::IdMapping>, Vec<store::IdMapping>), Status> {
-    match pb::NamespaceMode::try_from(u.mode) {
-        Ok(pb::NamespaceMode::Node) => {
-            if !u.uids.is_empty() || !u.gids.is_empty() {
-                return Err(invalid("userns_options: uids/gids must be empty when mode is NODE"));
-            }
-            Ok((false, Vec::new(), Vec::new()))
-        }
-        Ok(pb::NamespaceMode::Pod) => {
-            if host_pid || host_ipc {
-                return Err(invalid("userns_options: POD user namespace cannot be combined with hostPID or hostIPC"));
-            }
+    let ask = match pb::NamespaceMode::try_from(u.mode) {
+        Ok(pb::NamespaceMode::Node) => UsernsAsk::Node,
+        Ok(pb::NamespaceMode::Pod) => UsernsAsk::Pod,
+        _ => UsernsAsk::Other,
+    };
+    match userns_mode(ask, u.uids.is_empty(), u.gids.is_empty(), host_pid, host_ipc) {
+        UsernsMode::Host => Ok((false, Vec::new(), Vec::new())),
+        UsernsMode::OwnNamespace => {
             let uids = validate_id_mappings(&u.uids, "uids")?;
             let gids = validate_id_mappings(&u.gids, "gids")?;
             Ok((true, uids, gids))
         }
-        _ => Err(invalid("userns_options: mode must be POD or NODE")),
+        UsernsMode::NodeWithMappings => Err(invalid("userns_options: uids/gids must be empty when mode is NODE")),
+        UsernsMode::PodWithHostNamespace => Err(invalid("userns_options: POD user namespace cannot be combined with hostPID or hostIPC")),
+        UsernsMode::BadMode => Err(invalid("userns_options: mode must be POD or NODE")),
     }
 }
 
