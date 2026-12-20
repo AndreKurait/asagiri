@@ -765,14 +765,14 @@ mod tests {
     fn kernel_text_offset_past_the_address_space_is_refused() {
         let mut image = [0u8; 64];
         image[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
-        let e = kernel_placement(&image).err().expect("refused");
+        let e = kernel_placement(&image).expect_err("refused");
         assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
 
         image[8..16].copy_from_slice(&0u64.to_le_bytes());
         assert_eq!(kernel_placement(&image).unwrap(), (RAM_BASE + 0x8_0000, 64));
         image[8..16].copy_from_slice(&0x20_0000u64.to_le_bytes());
         assert_eq!(kernel_placement(&image).unwrap(), (RAM_BASE + 0x20_0000, 64));
-        assert_eq!(kernel_placement(&image[..63]).err().expect("too small").kind(), io::ErrorKind::InvalidData);
+        assert_eq!(kernel_placement(&image[..63]).expect_err("too small").kind(), io::ErrorKind::InvalidData);
     }
 
     /// Asking for `/dev/kvm` (#1437) is refused before any VM is made, rather
