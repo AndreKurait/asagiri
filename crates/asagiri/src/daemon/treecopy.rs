@@ -363,7 +363,7 @@ pub fn sha256(path: &Path) -> io::Result<String> {
 pub fn allocated(dir: &Path, skip: &[&str]) -> u64 {
     fn walk(dir: &Path, skip: &[&str], dev: u64, seen: &mut std::collections::HashSet<(u64, u64)>) -> u64 {
         let Ok(entries) = fs::read_dir(dir) else { return 0 };
-        let mut total = 0;
+        let mut total: u64 = 0;
         for entry in entries.flatten() {
             if skip.iter().any(|s| entry.file_name() == *s) {
                 continue;
@@ -372,9 +372,9 @@ pub fn allocated(dir: &Path, skip: &[&str]) -> u64 {
             if m.nlink() > 1 && !m.is_dir() && !seen.insert((m.dev(), m.ino())) {
                 continue;
             }
-            total += m.blocks() * 512;
+            total = total.saturating_add(m.blocks().saturating_mul(512));
             if m.is_dir() && m.dev() == dev {
-                total += walk(&entry.path(), &[], dev, seen);
+                total = total.saturating_add(walk(&entry.path(), &[], dev, seen));
             }
         }
         total
