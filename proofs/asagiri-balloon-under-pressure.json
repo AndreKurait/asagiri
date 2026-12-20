@@ -14,7 +14,9 @@
     {"name": "reset-is-pressure", "before": "refaults.saturating_sub(previous)", "after": "refaults.wrapping_sub(previous)"},
     {"name": "first-sample-is-pressure", "before": "        None => false,\n    };\n    let killed", "after": "        None => refaults >= REFAULT_THRESHOLD,\n    };\n    let killed"},
     {"name": "same-kills-count", "before": "oom_kills > previous", "after": "oom_kills >= previous"},
-    {"name": "threshold-lowered", "before": "REFAULT_THRESHOLD: u64 = 256", "after": "REFAULT_THRESHOLD: u64 = 255"}
+    {"name": "threshold-lowered", "before": "REFAULT_THRESHOLD: u64 = 256", "after": "REFAULT_THRESHOLD: u64 = 255"},
+    {"name": "review-refaults-and-kills", "before": "refaulting || killed || stall >= 100", "after": "refaulting && killed || stall >= 100"},
+    {"name": "review-kills-going-down", "before": "Some(previous) => oom_kills > previous,", "after": "Some(previous) => previous > oom_kills,"}
   ],
   "retired_tests": []
 }

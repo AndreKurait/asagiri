@@ -20,7 +20,10 @@
     {"name": "byte-order-swapped", "before": "        b'l' => true,\n        b'B' => false,", "after": "        b'l' => false,\n        b'B' => true,"},
     {"name": "big-endian-low-byte", "before": "((fixed[12] as u32) << 24) | ((fixed[13] as u32) << 16)", "after": "((fixed[12] as u32) << 16) | ((fixed[13] as u32) << 24)"},
     {"name": "body-from-serial", "before": "(fixed[4] as u32) | ((fixed[5] as u32) << 8)", "after": "(fixed[8] as u32) | ((fixed[5] as u32) << 8)"},
-    {"name": "body-limit-raised", "before": "MAX_BODY_LEN: usize = 4 * 1024 * 1024", "after": "MAX_BODY_LEN: usize = 8 * 1024 * 1024"}
+    {"name": "body-limit-raised", "before": "MAX_BODY_LEN: usize = 4 * 1024 * 1024", "after": "MAX_BODY_LEN: usize = 8 * 1024 * 1024"},
+    {"name": "review-version-payload", "before": "return Err(HeaderFault::Version(fixed[3]));", "after": "return Err(HeaderFault::Version(fixed[2]));"},
+    {"name": "review-total-unpadded", "before": "Ok((le, fields_len, body_start, body_start + body_len))", "after": "Ok((le, fields_len, body_start, fields_len + body_len))"},
+    {"name": "review-too-large-swapped", "before": "return Err(HeaderFault::TooLarge(fields_len, body_len));", "after": "return Err(HeaderFault::TooLarge(body_len, fields_len));"}
   ],
   "retired_tests": []
 }

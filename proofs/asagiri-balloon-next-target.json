@@ -60,6 +60,21 @@
       "name": "floor-above-ceiling",
       "before": "clamp(FLOOR.min(ceiling), ceiling)",
       "after": "clamp(FLOOR, ceiling.max(FLOOR))"
+    },
+    {
+      "name": "review-pressure-keeps-quiet",
+      "before": "    if pressure {\n        restart = true;",
+      "after": "    if pressure {\n        restart = quiet;"
+    },
+    {
+      "name": "review-reports-old-target",
+      "before": "(want, Some(want), restart)",
+      "after": "(want, Some(target), restart)"
+    },
+    {
+      "name": "review-lowered-ceiling-no-restart",
+      "before": "return (ceiling, Some(ceiling), restart);",
+      "after": "return (ceiling, Some(ceiling), false);"
     }
   ],
   "retired_tests": []

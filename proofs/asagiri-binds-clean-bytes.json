@@ -50,6 +50,16 @@
       "name": "last-byte-dropped",
       "before": "    if out.len() > 1 && out[out.len() - 1] == b'/' {\n        out.pop();",
       "after": "    if out.len() > 1 {\n        out.pop();"
+    },
+    {
+      "name": "review-drops-byte-after-slash",
+      "before": "let repeated = byte == b'/' && !out.is_empty()",
+      "after": "let repeated = byte == byte && !out.is_empty()"
+    },
+    {
+      "name": "review-byte-changed",
+      "before": "            out.push(byte);",
+      "after": "            out.push(byte | 32);"
     }
   ],
   "retired_tests": []

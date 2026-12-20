@@ -13,7 +13,9 @@
     {"name": "inuse-filter-ignored", "before": "in_use || inuse || parent", "after": "in_use || parent"},
     {"name": "parent-filter-ignored", "before": "inuse || parent ||", "after": "inuse ||"},
     {"name": "private-takes-shared", "before": "(!want_private || !shared)", "after": "(!want_private || shared)"},
-    {"name": "filters-ignored", "before": "(!want_private || !shared) && matches", "after": "(!want_private || !shared)"}
+    {"name": "filters-ignored", "before": "(!want_private || !shared) && matches", "after": "(!want_private || !shared)"},
+    {"name": "review-private-needs-all", "before": "(!all && shared)", "after": "(!all && !shared)"},
+    {"name": "review-matches-overrides", "before": "(!want_private || !shared) && matches", "after": "(!want_private || !shared) || matches"}
   ],
   "retired_tests": []
 }

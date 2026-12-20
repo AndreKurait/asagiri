@@ -21,7 +21,9 @@
     {"name": "length-bytes-unchecked", "before": "if len.saturating_sub(at) < 4 {", "after": "if len.saturating_sub(at) < 3 {"},
     {"name": "big-endian-as-little", "before": "((buf[at] as u32) << 24) | ((buf[at + 1] as u32) << 16)", "after": "(buf[at] as u32) | ((buf[at + 1] as u32) << 16)"},
     {"name": "signature-length-skipped", "before": "(pos + 1, buf[pos] as usize)", "after": "(pos, buf[pos] as usize)"},
-    {"name": "string-length-skipped", "before": "(at + 4, word as usize)", "after": "(at, word as usize)"}
+    {"name": "string-length-skipped", "before": "(at + 4, word as usize)", "after": "(at, word as usize)"},
+    {"name": "review-rem-one-unaligned", "before": "        if rem != 0 {", "after": "        if rem > 1 {"},
+    {"name": "review-signature-length-halved", "before": "(pos + 1, buf[pos] as usize)", "after": "(pos + 1, buf[pos] as usize / 2)"}
   ],
   "retired_tests": []
 }
