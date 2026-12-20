@@ -26,6 +26,7 @@ mod path_within;
 mod upload_compression;
 mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
+mod wsl_may;
 
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
 use container_may::container_may;
@@ -34,6 +35,7 @@ use path_within::path_within;
 use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
 use valid_hosts_name_bytes::valid_hosts_name_bytes;
+use wsl_may::wsl_may;
 
 pub(super) const HEADER_TIMEOUT: Duration = http::HEADER_TIMEOUT;
 
@@ -226,31 +228,6 @@ fn targets_protected_plugin_container(req: &Request, engine: &Engine, m: &str, p
         }
     }
     false
-}
-
-/// Whether an integrated WSL distro (`Caller::Wsl`) may make this request.
-/// Refuses host-level engine administration, store-migration, and mutating plugin endpoints.
-fn wsl_may(method: &str, path: &str) -> bool {
-    if (path == "/asagiri/plugins" || path.starts_with("/asagiri/plugins/")) && !matches!(method, "GET" | "HEAD") {
-        return false;
-    }
-    !matches!(
-        (method, path),
-        ("POST", "/asagiri/storage" | "/asagiri/storage/check" | "/asagiri/storage/reset" | "/asagiri/storage/retry" | "/asagiri/storage/reclaim")
-            | ("DELETE", "/asagiri/storage/old")
-            | ("POST", "/asagiri/proxy")
-            | ("PUT", "/asagiri/proxy/system")
-            | ("POST", "/asagiri/registry-mirrors" | "/asagiri/daemon-config")
-            | ("PUT", "/asagiri/addresses")
-            | ("POST" | "DELETE", "/asagiri/domains")
-            | ("POST", "/asagiri/resources")
-            | ("POST", "/asagiri/builder" | "/asagiri/builder/update")
-            | ("POST", "/asagiri/fs-events")
-            | ("POST", "/asagiri/win-ports")
-            | ("PUT", "/asagiri/roots/host")
-            | ("POST", "/asagiri/wsl")
-            | ("POST", "/asagiri/keeper/stop")
-    )
 }
 
 fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
