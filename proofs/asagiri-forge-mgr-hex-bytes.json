@@ -20,7 +20,9 @@
     {"name": "uppercase-off-by-one", "before": "c - b'A' + 10", "after": "c - b'A' + 9"},
     {"name": "low-digit-first", "before": "high * 16 + digit", "after": "digit * 16 + high"},
     {"name": "accept-plus", "before": "b'0'..=b'9' =>", "after": "b'+' | b'0'..=b'9' =>"},
-    {"name": "drop-pair", "before": "out.push(high * 16 + digit);", "after": "high = digit;"}
+    {"name": "drop-pair", "before": "out.push(high * 16 + digit);", "after": "high = digit;"},
+    {"name": "other-bytes-are-zero", "before": "_ => return None,", "after": "_ => 0,"},
+    {"name": "pending-stuck", "before": "pending = !pending;", "after": "pending = true;"}
   ],
   "retired_tests": []
 }

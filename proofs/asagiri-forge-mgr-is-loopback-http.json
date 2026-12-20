@@ -23,7 +23,9 @@
     {"name": "https-scheme-letter", "before": "b[4] != b':'", "after": "b[4] != b':' && b[4] != b's'"},
     {"name": "v4-last-octet", "before": "b[15] == b'1'", "after": "b[15] >= b'1'"},
     {"name": "no-colon-check", "before": "b[host_end] != b':' || ", "after": ""},
-    {"name": "skip-first-port-digit", "before": "let mut index = host_end + 1;", "after": "let mut index = host_end + 2;"}
+    {"name": "skip-first-port-digit", "before": "let mut index = host_end + 1;", "after": "let mut index = host_end + 2;"},
+    {"name": "userinfo-after-bare-host", "before": "if host_end == end {", "after": "if host_end == end || b[host_end] == b'@' {"},
+    {"name": "scheme-second-slash-unchecked", "before": "\n        || b[6] != b'/'", "after": ""}
   ],
   "retired_tests": []
 }

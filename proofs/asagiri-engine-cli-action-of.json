@@ -24,7 +24,9 @@
     {"name": "json-with-extra-words", "before": "args.len() == 2 && first", "after": "args.len() >= 2 && first"},
     {"name": "ignore-extra-words", "before": "if args.len() != 1 {", "after": "if args.len() > 2 {"},
     {"name": "json-flag-lost", "before": "Some(Action::Status { json: true })", "after": "Some(Action::Status { json: false })"},
-    {"name": "stop-is-restart", "before": "Some(Action::Stop)", "after": "Some(Action::Restart)"}
+    {"name": "stop-is-restart", "before": "Some(Action::Stop)", "after": "Some(Action::Restart)"},
+    {"name": "empty-is-help", "before": "if args.is_empty() {\n        return None;", "after": "if args.is_empty() {\n        return Some(Action::Help);"},
+    {"name": "json-any-second-word", "before": "args[1].as_str() == \"--json\"", "after": "args[1].as_str() != \"--bogus\""}
   ],
   "retired_tests": []
 }

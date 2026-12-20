@@ -23,7 +23,9 @@
     {"name": "help-is-a-container", "before": " || a == \"--help\";", "after": ";"},
     {"name": "check-only-first-word", "before": "        index += 1;", "after": "        index += 1;\n        if index == 1 { break; }"},
     {"name": "start-container", "before": "let mut container = false;", "after": "let mut container = true;"},
-    {"name": "equals-not-checked", "before": "b[11] == b'='", "after": "b[11] != b'x'"}
+    {"name": "equals-not-checked", "before": "b[11] == b'='", "after": "b[11] != b'x'"},
+    {"name": "short-yes-is-a-container", "before": "a == \"-y\" ||", "after": "a == \"-Y\" ||"},
+    {"name": "when-away-only-stops-scan", "before": "            return false;\n        }\n        let own", "after": "            break;\n        }\n        let own"}
   ],
   "retired_tests": [
     {
