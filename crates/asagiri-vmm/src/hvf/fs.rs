@@ -22,8 +22,15 @@ mod batch_forget_count;
 use batch_forget_count::batch_forget_count;
 mod fallocate_target;
 use fallocate_target::fallocate_target;
+mod fuse_in_header;
+use fuse_in_header::{FUSE_IN_HEADER_LEN, fuse_in_header};
+mod linux_to_macos_open_flags;
+pub use linux_to_macos_open_flags::linux_to_macos_open_flags;
 mod macos_to_linux_errno;
 use macos_to_linux_errno::{LINUX_ENODATA, LINUX_ENOSYS, LINUX_EOPNOTSUPP, macos_to_linux_errno};
+mod setxattr_in;
+// Linux XATTR_* flags (differ from macOS XATTR_CREATE=0x2 / XATTR_REPLACE=0x4)
+use setxattr_in::{LINUX_XATTR_CREATE, LINUX_XATTR_REPLACE, setxattr_in};
 mod valid_name_len;
 use valid_name_len::{LINUX_EINVAL, valid_name_len};
 
@@ -40,6 +47,20 @@ const _: () = {
     assert!(macos_to_linux_errno::MACOS_EILSEQ == libc::EILSEQ);
     assert!(macos_to_linux_errno::MACOS_ENOATTR == libc::ENOATTR);
     assert!(macos_to_linux_errno::MACOS_EOPNOTSUPP == libc::EOPNOTSUPP);
+};
+
+// The Darwin open flags the proved translation uses are the ones `libc` compiles.
+const _: () = {
+    assert!(linux_to_macos_open_flags::MACOS_O_RDONLY == libc::O_RDONLY);
+    assert!(linux_to_macos_open_flags::MACOS_O_WRONLY == libc::O_WRONLY);
+    assert!(linux_to_macos_open_flags::MACOS_O_RDWR == libc::O_RDWR);
+    assert!(linux_to_macos_open_flags::MACOS_O_NONBLOCK == libc::O_NONBLOCK);
+    assert!(linux_to_macos_open_flags::MACOS_O_APPEND == libc::O_APPEND);
+    assert!(linux_to_macos_open_flags::MACOS_O_NOFOLLOW == libc::O_NOFOLLOW);
+    assert!(linux_to_macos_open_flags::MACOS_O_CREAT == libc::O_CREAT);
+    assert!(linux_to_macos_open_flags::MACOS_O_TRUNC == libc::O_TRUNC);
+    assert!(linux_to_macos_open_flags::MACOS_O_EXCL == libc::O_EXCL);
+    assert!(linux_to_macos_open_flags::MACOS_O_DIRECTORY == libc::O_DIRECTORY);
 };
 
 const FUSE_KERNEL_VERSION: u32 = 7;
@@ -118,58 +139,15 @@ const LINUX_RENAME_EXCHANGE: u32 = 1 << 1;
 const MAC_RENAME_SWAP: libc::c_uint = 0x0000_0002;
 const MAC_RENAME_EXCL: libc::c_uint = 0x0000_0004;
 
-// Linux XATTR_* flags (differ from macOS XATTR_CREATE=0x2 / XATTR_REPLACE=0x4)
-const LINUX_XATTR_CREATE: u32 = 0x1;
-const LINUX_XATTR_REPLACE: u32 = 0x2;
 const XATTR_MAX_SIZE: usize = 65536;
 
 unsafe extern "C" {
     fn renamex_np(from: *const libc::c_char, to: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
 }
 
-// Linux ARM64 O_* flags (differ from macOS Darwin)
-const LINUX_O_ACCMODE: u32 = 0o3;
-const LINUX_O_CREAT: u32 = 0o100;
-const LINUX_O_EXCL: u32 = 0o200;
-const LINUX_O_TRUNC: u32 = 0o1000;
-const LINUX_O_APPEND: u32 = 0o2000;
-const LINUX_O_NONBLOCK: u32 = 0o4000;
-const LINUX_O_DIRECTORY: u32 = 0o40000;
-const LINUX_O_NOFOLLOW: u32 = 0o100000;
-
 const ROOT_INODE: u64 = 1;
 const ENTRY_TTL_SECS: u64 = 1;
 const ATTR_TTL_SECS: u64 = 1;
-
-pub fn linux_to_macos_open_flags(lf: u32) -> libc::c_int {
-    let mut mf = match lf & LINUX_O_ACCMODE {
-        1 => libc::O_WRONLY,
-        2 => libc::O_RDWR,
-        _ => libc::O_RDONLY,
-    };
-    if lf & LINUX_O_CREAT != 0 {
-        mf |= libc::O_CREAT;
-    }
-    if lf & LINUX_O_EXCL != 0 {
-        mf |= libc::O_EXCL;
-    }
-    if lf & LINUX_O_TRUNC != 0 {
-        mf |= libc::O_TRUNC;
-    }
-    if lf & LINUX_O_APPEND != 0 {
-        mf |= libc::O_APPEND;
-    }
-    if lf & LINUX_O_NONBLOCK != 0 {
-        mf |= libc::O_NONBLOCK;
-    }
-    if lf & LINUX_O_DIRECTORY != 0 {
-        mf |= libc::O_DIRECTORY;
-    }
-    if lf & LINUX_O_NOFOLLOW != 0 {
-        mf |= libc::O_NOFOLLOW;
-    }
-    mf
-}
 
 fn cstr_path(p: &Path) -> Result<CString, i32> {
     CString::new(p.as_os_str().as_bytes()).map_err(|_| LINUX_EINVAL)
@@ -446,14 +424,12 @@ impl VirtioFs {
     }
 
     fn handle_fuse(&mut self, req: &[u8]) -> Option<Vec<u8>> {
-        if req.len() < 40 {
-            return None;
-        }
-        let opcode = u32::from_le_bytes(req[4..8].try_into().unwrap());
-        let unique = u64::from_le_bytes(req[8..16].try_into().unwrap());
-        let nodeid = u64::from_le_bytes(req[16..24].try_into().unwrap());
-        let caller = Caller { uid: u32::from_le_bytes(req[24..28].try_into().unwrap()), gid: u32::from_le_bytes(req[28..32].try_into().unwrap()) };
-        let body = &req[40..];
+        let header = fuse_in_header(req)?;
+        let opcode = header.opcode;
+        let unique = header.unique;
+        let nodeid = header.nodeid;
+        let caller = Caller { uid: header.uid, gid: header.gid };
+        let body = &req[FUSE_IN_HEADER_LEN..];
 
         // FORGET / BATCH_FORGET have no reply in FUSE.
         if opcode == FUSE_FORGET {
@@ -1173,25 +1149,10 @@ impl VirtioFs {
                 if nodeid == ROOT_INODE {
                     return Err(LINUX_EROFS);
                 }
-                if body.len() < 9 {
-                    return Err(LINUX_EINVAL);
-                }
-                let size = u32::from_le_bytes(body[0..4].try_into().unwrap()) as usize;
-                let linux_flags = u32::from_le_bytes(body[4..8].try_into().unwrap());
-                if linux_flags & !(LINUX_XATTR_CREATE | LINUX_XATTR_REPLACE) != 0 {
-                    return Err(LINUX_EINVAL);
-                }
-                let rest = &body[8..];
-                let nul = rest.iter().position(|&b| b == 0).ok_or(LINUX_EINVAL)?;
-                if nul == 0 {
-                    return Err(LINUX_EINVAL);
-                }
-                let name_cs = CString::new(&rest[..nul]).map_err(|_| LINUX_EINVAL)?;
-                let val_start = nul + 1;
-                if rest.len() < val_start + size {
-                    return Err(LINUX_EINVAL);
-                }
-                let val = &rest[val_start..val_start + size];
+                let parts = setxattr_in(body).ok_or(LINUX_EINVAL)?;
+                let linux_flags = parts.flags;
+                let name_cs = CString::new(&body[8..parts.name_end]).map_err(|_| LINUX_EINVAL)?;
+                let val = &body[parts.name_end + 1..parts.value_end];
                 let path = self.live_entry(nodeid)?.path.clone();
                 let path_cs = cstr_path(&path)?;
                 let mut opts: libc::c_int = libc::XATTR_NOFOLLOW;
@@ -1442,15 +1403,6 @@ mod tests {
         mkdir.extend_from_slice(b"d\0");
         assert_eq!(owner(&ask(FUSE_MKDIR, proj, 5, 6, &mkdir), 40), (5, 6));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn translates_linux_open_flags() {
-        let mf = linux_to_macos_open_flags(2 | LINUX_O_CREAT | LINUX_O_TRUNC | LINUX_O_NOFOLLOW);
-        assert_ne!(mf & libc::O_RDWR, 0);
-        assert_ne!(mf & libc::O_CREAT, 0);
-        assert_ne!(mf & libc::O_TRUNC, 0);
-        assert_ne!(mf & libc::O_NOFOLLOW, 0);
     }
 
     #[test]
