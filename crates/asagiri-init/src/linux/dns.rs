@@ -36,6 +36,7 @@ mod dns_name;
 mod framed_reply;
 mod nodata;
 mod question_parts;
+mod refused;
 mod response_matches;
 mod servfail;
 mod wait_ms;
@@ -44,6 +45,7 @@ use dns_name::dns_name_bytes;
 use framed_reply::framed_reply;
 use nodata::nodata;
 use question_parts::question_parts;
+use refused::refused;
 use response_matches::response_matches_question;
 use servfail::servfail;
 use wait_ms::wait_ms_nanos;
@@ -1462,15 +1464,6 @@ fn id_of(q: &[u8]) -> u16 {
 /// Whether query `q` asked for recursion (RD), which a reply copies.
 fn rd(q: &[u8]) -> bool {
     q.get(2).is_some_and(|f| f & 0x01 != 0)
-}
-
-/// REFUSED for query `q`, whose question ends at `end`.
-fn refused(q: &[u8], end: usize) -> Vec<u8> {
-    let mut r = q[..end].to_vec();
-    r[2] = 0x80 | (q[2] & 0x01); // QR, RD kept
-    r[3] = 0x80 | 5; // RA, REFUSED
-    r[6..12].fill(0);
-    r
 }
 
 /// A UDP socket connected to `dest`:53 with `msg` sent on it, or None if

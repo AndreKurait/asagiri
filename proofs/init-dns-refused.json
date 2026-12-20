@@ -1,0 +1,20 @@
+{
+  "summary": "REFUSED for a query whose question ends at end (12 to its length) is the query's first end bytes with byte 2 set to QR plus the query's RD (opcode, AA and TC cleared), byte 3 to RA and RCODE 5, the answer, authority and additional counts zero, and the id, QDCOUNT and question unchanged.",
+  "source": "crates/asagiri-init/src/linux/dns/refused.rs",
+  "signature": "pub(super) fn refused(q: &[u8], end: usize) -> Vec<u8> {",
+  "minimum_verified": 5,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "possible arithmetic underflow/overflow", "precondition not met: index in bounds for this access", "precondition not satisfied"],
+  "annotations": [
+    {"anchor": "    while k < 12 {", "file": "proofs/init-dns-refused-counts.txt"}
+  ],
+  "mutants": [
+    {"name": "tc-kept", "before": "(q[2] & 0x01)", "after": "(q[2] & 0x03)"},
+    {"name": "rd-dropped", "before": "(q[2] & 0x01)", "after": "(q[2] & 0x00)"},
+    {"name": "rcode-servfail", "before": "0x80 | 5;", "after": "0x80 | 2;"},
+    {"name": "ra-dropped", "before": "0x80 | 5;", "after": "5;"},
+    {"name": "arcount-kept", "before": "let mut k = 6;", "after": "let mut k = 7;"},
+    {"name": "qdcount-cleared", "before": "let mut k = 6;", "after": "let mut k = 4;"},
+    {"name": "query-copied-whole", "before": "r.extend_from_slice(&q[..end]);", "after": "r.extend_from_slice(q);"}
+  ],
+  "retired_tests": []
+}
