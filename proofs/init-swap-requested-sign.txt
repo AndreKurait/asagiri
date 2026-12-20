@@ -1,0 +1,10 @@
+    proof {
+        let t = b@.subrange(from as int, to as int);
+        if at > from {
+            assert(t.drop_first() =~= b@.subrange(at as int, to as int));
+        } else {
+            assert(t =~= b@.subrange(at as int, to as int));
+        }
+        assert(dg(b@, from as int, to as int) =~= b@.subrange(at as int, to as int));
+    }
+    if at == to {

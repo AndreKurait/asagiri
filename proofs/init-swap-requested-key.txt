@@ -1,0 +1,22 @@
+            proof {
+                assert(word(b@, start as int, index as int));
+            }
+            while keyed && k < KEY.len()
+                invariant
+                    b@ == utf8(cmdline),
+                    KEY@ == key(),
+                    word(b@, start as int, index as int),
+                    forall|k2: int| start <= k2 < index ==> !ws(#[trigger] b@[k2]),
+                    found ==> 13 <= from <= to <= start && key_word(b@, from - 13, to as int),
+                    found ==> forall|i2: int, j2: int| #[trigger] key_word(b@, i2, j2) && i2 < start ==> i2 <= from - 13,
+                    !found ==> forall|i2: int, j2: int| #[trigger] key_word(b@, i2, j2) ==> i2 >= start,
+                    0 <= k <= 13,
+                    keyed ==> index - start >= 13 && forall|m: int| 0 <= m < k ==> #[trigger] b@[start + m] == key()[m],
+                    !keyed ==> !(index - start >= 13 && b@.subrange(start as int, start + 13) == key()),
+                decreases 13 - k,
+            {
+                proof {
+                    if index - start >= 13 {
+                        assert(b@.subrange(start as int, start + 13)[k as int] == b@[start + k]);
+                    }
+                }

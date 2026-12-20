@@ -1,0 +1,15 @@
+        // Any byte but a digit, or a value past u64::MAX, is no number.
+        proof {
+            let d = dg(b@, from as int, to as int);
+            let s0 = ds(b@, from as int, to as int);
+            let c = b@[at as int];
+            assert(d[at - s0] == c);
+            let next = b@.subrange(s0, at + 1);
+            assert(next.drop_last() =~= b@.subrange(s0, at as int));
+            if is_digit(c) && value * 10 + (c - 48) > u64::MAX {
+                if forall|k: int| 0 <= k < d.len() ==> is_digit(#[trigger] d[k]) {
+                    lemma_prefix_le(d, at + 1 - s0);
+                    assert(d.subrange(0, at + 1 - s0) =~= next);
+                }
+            }
+        }
