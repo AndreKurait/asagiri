@@ -1,0 +1,22 @@
+{
+  "summary": "The share reconnect delay is exactly min(500 * 2^min(attempt, 6), 30000) ms times (500 + hash % 1000) / 1000, in microseconds, for every u32 attempt and u64 hash: 50-150 % of a base that never shrinks, 250-749.5 ms on the first attempt and never above 44.97 s, without overflow.",
+  "source": "crates/asagiri/src/share/backoff_micros.rs",
+  "signature": "pub(super) fn backoff_micros(attempt: u32, hash: u64) -> u64 {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    // base_ms * (500 + jitter) / 1000 ms, in microseconds.", "file": "proofs/asagiri-share-backoff-micros-base.txt"}
+  ],
+  "mutants": [
+    {"name": "one-doubling-short", "before": "std::cmp::min(attempt, 6)", "after": "std::cmp::min(attempt, 5)"},
+    {"name": "cap-raised", "before": "500u64 << doublings, 30_000)", "after": "500u64 << doublings, 32_000)"},
+    {"name": "jitter-up-to-double", "before": "hash % 1000", "after": "hash % 1500"},
+    {"name": "no-lower-half", "before": "(500 + hash % 1000)", "after": "(1000 + hash % 1000)"},
+    {"name": "base-one-second", "before": "500u64 << doublings", "after": "1000u64 << doublings"}
+  ],
+  "retired_tests": []
+}

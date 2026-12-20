@@ -1582,12 +1582,15 @@ enum End {
     Final(String),
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/backoff_micros.rs"]
+mod backoff_micros;
+use backoff_micros::backoff_micros;
+
 fn backoff(attempt: u32) -> Duration {
-    let base = Duration::from_millis(500) * 2u32.pow(attempt.min(6));
-    let base = base.min(Duration::from_secs(30));
     // 50–150 %, so a fleet of clients doesn't reconnect in lockstep.
-    let jitter = std::collections::hash_map::RandomState::new().hash_one(Instant::now()) % 1000;
-    base * (500 + jitter as u32) / 1000
+    let jitter = std::collections::hash_map::RandomState::new().hash_one(Instant::now());
+    Duration::from_micros(backoff_micros(attempt, jitter))
 }
 
 /// How long after losing a link its name may still look busy: the edge
