@@ -1484,6 +1484,8 @@ impl NetWatch {
     /// The link group too: an interface that goes down loses its on-link
     /// routes without the kernel sending a route deletion for each.
     const GROUPS: u32 = (libc::RTMGRP_LINK | libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV4_ROUTE) as u32;
+    /// Messages one `recvmmsg` in [`NetWatch::changed`] takes.
+    const BATCH: usize = 64;
 
     fn open() -> Option<NetWatch> {
         use std::os::fd::FromRawFd;
@@ -1507,14 +1509,41 @@ impl NetWatch {
 
     /// Whether anything was queued since the last call, emptying the queue.
     /// An overflowed queue (ENOBUFS) or any other error counts as a change.
+    /// Up to [`NetWatch::BATCH`] messages are taken by each `recvmmsg`, each
+    /// cut to a byte (MSG_TRUNC drops the rest of it), as only their arrival
+    /// counts: a container's start and removal queue a few dozen link
+    /// messages here, which one `recv` each took one system call apiece for.
     fn changed(&self) -> bool {
-        let mut buf = [0u8; 8192];
+        let mut bytes = [0u8; Self::BATCH];
         let mut changed = false;
         loop {
-            // SAFETY: a receive into a local buffer of its own length.
-            let n = unsafe { libc::recv(std::os::fd::AsRawFd::as_raw_fd(&self.0), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+            // SAFETY: zeroed iovecs and headers, each iovec one byte of
+            // `bytes`, and each header pointing at its own iovec; all live
+            // through the call.
+            let n = unsafe {
+                let mut iov: [libc::iovec; Self::BATCH] = std::mem::zeroed();
+                let mut msgs: [libc::mmsghdr; Self::BATCH] = std::mem::zeroed();
+                for i in 0..Self::BATCH {
+                    iov[i].iov_base = bytes.as_mut_ptr().add(i).cast();
+                    iov[i].iov_len = 1;
+                    msgs[i].msg_hdr.msg_iov = &raw mut iov[i];
+                    msgs[i].msg_hdr.msg_iovlen = 1;
+                }
+                libc::recvmmsg(
+                    std::os::fd::AsRawFd::as_raw_fd(&self.0),
+                    msgs.as_mut_ptr(),
+                    Self::BATCH as _,
+                    (libc::MSG_DONTWAIT | libc::MSG_TRUNC) as _,
+                    std::ptr::null_mut(),
+                )
+            };
             if n > 0 {
                 changed = true;
+                // A short batch stopped at an empty queue (or at an error,
+                // which the next call reports): nothing more to read now.
+                if n < Self::BATCH as i32 {
+                    return true;
+                }
                 continue;
             }
             if n == 0 {
@@ -1729,6 +1758,15 @@ mod tests {
         kernel.send(b"address").unwrap();
         assert!(watch.changed(), "a queued message is a change");
         assert!(!watch.changed(), "the queue was emptied");
+        // More than one batch, of any length: all of it is read out at once.
+        for i in 0..NetWatch::BATCH * 2 + 3 {
+            kernel.send(&vec![b'm'; 1 + (i % 7) * 37]).unwrap();
+        }
+        assert!(watch.changed(), "a long queue is a change");
+        assert!(!watch.changed(), "the long queue was emptied");
+        kernel.send(b"one more").unwrap();
+        assert!(watch.changed(), "a message after a long queue");
+        assert!(!watch.changed());
         // The real watch opens without privileges, and the cached answer is
         // the one a fresh read gives.
         assert!(NetWatch::open().is_some());

@@ -100,6 +100,7 @@ These merges are in the first-parent history, oldest first:
 | `docker load` | a layer that fails verification is an error row in the 200 stream | 400 |
 | `NanoCpus` | any value above 0 is accepted at create | below 0.01 CPU is refused (Kiri-1178) |
 | Exec with an unknown user | created, then refused when it starts: the message on its stream, exit code 126 | refused when it is created (Kiri-1122) |
+| AppArmor without `apparmor_parser` | on a host whose kernel has AppArmor but no `apparmor_parser` (a Docker-in-Docker image, a minimal install), AppArmor counts as not usable, as it does for Docker Engine: containers run without a profile and the engine warns once when it starts. A parser that is there and fails still refuses the container | refuses every container that would get the default profile |
 
 ### Not taken
 

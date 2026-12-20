@@ -15,9 +15,15 @@
 //! - AppArmor on, but this engine may not load policy (it runs in a
 //!   container, in a user namespace, or without CAP_MAC_ADMIN): one line in
 //!   the log, and containers run unconfined, as before.
+//! - AppArmor on, but no `apparmor_parser` on this host: Asagiri cannot use
+//!   AppArmor here, as Docker Engine cannot (containerd's `HostSupports`
+//!   wants the parser too): one warning in the log, and containers run
+//!   without a profile. This is what a Docker-in-Docker image looks like,
+//!   and a minimal host whose kernel has AppArmor but not its package.
+//!   Upstream refuses containers here; Asagiri keeps what Docker does.
 //! - AppArmor on, the profile loaded: containers get it.
-//! - AppArmor on and the engine allowed, but the profile could not be loaded
-//!   (no apparmor_parser, or it failed): containers that would get
+//! - AppArmor on, the engine allowed and the parser there, but the profile
+//!   could not be loaded (the parser failed): containers that would get
 //!   `asagiri-default` are refused with the reason, as Docker refuses them when
 //!   `docker-default` is missing. `--security-opt apparmor=unconfined`,
 //!   `--privileged` and a profile of the administrator's still start.
@@ -49,6 +55,9 @@ pub enum Host {
     Absent,
     /// On, but this engine may not load policy (why).
     NoPermission(String),
+    /// On, but there is no `apparmor_parser` to load policy with: as for
+    /// Docker Engine, AppArmor is not usable here.
+    NoParser,
     /// On, and `asagiri-default` is in the kernel.
     Loaded,
     /// On, but `asagiri-default` could not be loaded (why).
@@ -249,9 +258,7 @@ pub fn start(root: &Path, stamp_dir: &Path, text: &str, parser: Option<PathBuf>,
         return Host::Loaded;
     }
     let Some(parser) = parser else {
-        return Host::Failed(format!(
-            "AppArmor is enabled on this host, but apparmor_parser, which loads Asagiri's profile {DEFAULT_PROFILE}, was not found (install the apparmor package and restart Asagiri)"
-        ));
+        return Host::NoParser;
     };
     match load(&parser, text) {
         Ok(()) => {
@@ -276,6 +283,9 @@ pub fn init(state_dir: &Path) -> &'static Host {
     match &h {
         Host::Absent => {}
         Host::NoPermission(why) => crate::diag::info!("AppArmor is enabled, but this engine may not load policy: containers run without an AppArmor profile", reason = why),
+        Host::NoParser => crate::diag::warn!(format!(
+            "AppArmor is enabled on this host, but apparmor_parser, which loads Asagiri's profile {DEFAULT_PROFILE}, was not found: containers run without an AppArmor profile, as with Docker Engine (install the apparmor package and restart Asagiri to confine them)"
+        )),
         Host::Loaded => crate::diag::info!(format!("AppArmor: containers run under the {DEFAULT_PROFILE} profile"), ms = t0.elapsed().as_millis()),
         Host::Failed(why) => crate::diag::warn!("AppArmor: containers that need the default profile will not start", reason = why),
     }
@@ -321,16 +331,16 @@ mod tests {
         assert_eq!(p(&["apparmor=asagiri-default"], true, &on), Ok(Some("asagiri-default".into())), "a named profile wins over --privileged, as with Docker");
         assert_eq!(p(&["apparmor=admins-profile"], false, &on), Ok(Some("admins-profile".into())));
         assert!(p(&["apparmor=nosuch"], false, &on).unwrap_err().contains("\"nosuch\" is not loaded"));
-        // No AppArmor, or no right to load policy: everything as before.
-        for off in [Host::Absent, Host::NoPermission("in a container".into())] {
+        // No AppArmor, no right to load policy, or no parser: everything as before.
+        for off in [Host::Absent, Host::NoPermission("in a container".into()), Host::NoParser] {
             assert_eq!(p(&[], false, &off), Ok(None));
             assert_eq!(p(&["apparmor=nosuch"], false, &off), Ok(None));
             assert_eq!(p(&["apparmor=unconfined"], true, &off), Ok(None));
         }
         // The profile failed to load: only what needs it is refused.
-        let failed = Host::Failed("no apparmor_parser".into());
+        let failed = Host::Failed("parser error".into());
         let e = p(&[], false, &failed).unwrap_err();
-        assert!(e.contains("no apparmor_parser") && e.contains("--security-opt apparmor=unconfined"), "{e}");
+        assert!(e.contains("parser error") && e.contains("--security-opt apparmor=unconfined"), "{e}");
         assert!(p(&["apparmor=asagiri-default"], false, &failed).is_err());
         assert_eq!(p(&["apparmor=unconfined"], false, &failed), Ok(None));
         assert_eq!(p(&[], true, &failed), Ok(None));
@@ -348,6 +358,7 @@ mod tests {
         assert_eq!(i(&["apparmor=mine"], false, false, &Host::Absent), "mine");
         assert_eq!(i(&[], false, true, &Host::Absent), "");
         assert_eq!(i(&[], false, true, &Host::NoPermission(String::new())), "");
+        assert_eq!(i(&[], false, true, &Host::NoParser), "");
     }
 
     #[test]
@@ -400,16 +411,21 @@ mod tests {
         assert_eq!(start(&fake_root("s-off", "N\n", true, ALL_CAPS, HOST_MAP), &dir, PROFILE_TEXT, None, none), Host::Absent);
         assert!(matches!(start(&fake_root("s-nocap", "Y\n", true, "0", HOST_MAP), &dir, PROFILE_TEXT, None, none), Host::NoPermission(_)));
         let r = fake_root("s-on", "Y\n", true, ALL_CAPS, HOST_MAP);
-        let Host::Failed(why) = start(&r, &dir, PROFILE_TEXT, None, none) else { panic!() };
-        assert!(why.contains("apparmor_parser") && why.contains("apparmor package"), "{why}");
+        // No parser: AppArmor is not usable here, as for Docker Engine, and
+        // nothing is refused (the Docker-first firewall check runs on such a host).
+        let no_parser = start(&r, &dir, PROFILE_TEXT, None, none);
+        assert_eq!(no_parser, Host::NoParser);
+        assert!(!no_parser.confines());
+        assert_eq!(profile_for(&[], false, &no_parser, |_| false), Ok(None));
         // Loaded before with this very text, and still in the kernel: not loaded again.
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("apparmor-asagiri-default"), stamp(PROFILE_TEXT)).unwrap();
         let listed = || "asagiri-default (enforce)\n".to_owned();
         assert_eq!(start(&r, &dir, PROFILE_TEXT, None, listed), Host::Loaded);
-        // Another text (a new Asagiri), or the kernel lost it (a reboot): loaded again.
-        assert!(matches!(start(&r, &dir, "profile asagiri-default { }", None, listed), Host::Failed(_)));
-        assert!(matches!(start(&r, &dir, PROFILE_TEXT, None, none), Host::Failed(_)));
+        // Another text (a new Asagiri), or the kernel lost it (a reboot): it
+        // has to be loaded again, which without a parser cannot be done.
+        assert_eq!(start(&r, &dir, "profile asagiri-default { }", None, listed), Host::NoParser);
+        assert_eq!(start(&r, &dir, PROFILE_TEXT, None, none), Host::NoParser);
         // A parser that refuses for want of permission, or for anything else.
         // Beside the test binary: /tmp is mounted noexec in CI and the QEMU run.
         let tools = std::env::current_exe().unwrap().parent().unwrap().join(format!("asagiri-apparmor-tools-{}", std::process::id()));

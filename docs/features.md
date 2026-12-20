@@ -18,8 +18,9 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   `--health-start-interval`, and `ps --filter health=`)
 - **Limits and security**: `--memory`, `--cpus`, `--cpu-shares`,
   `--pids-limit`, `--shm-size`; Docker's default capabilities and a default
-  seccomp filter; on Linux hosts with AppArmor enabled, `asagiri-default`
-  AppArmor confinement (`--security-opt apparmor=unconfined|<profile>`);
+  seccomp filter; on Linux hosts with AppArmor enabled and
+  `apparmor_parser` installed, `asagiri-default` AppArmor confinement
+  (`--security-opt apparmor=unconfined|<profile>`);
   `--cap-add`/`--cap-drop`, `--privileged`, `--read-only`,
   `--security-opt seccomp=unconfined` or `seccomp=<profile.json>`, and
   `no-new-privileges`. An explicit `seccomp=unconfined` request skips the

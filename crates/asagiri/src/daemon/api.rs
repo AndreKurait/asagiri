@@ -607,7 +607,10 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             ("GET", "attach/ws") => return super::websocket::attach(req, engine, id, w, r),
             ("GET", "logs") => return logs(req, engine, id, w),
             ("POST", "resize") => return reply(w, resize(req, engine, id).map(|()| json!({})), 200),
-            ("POST", "exec") => return reply(w, exec_create(req, engine, id), 201),
+            ("POST", "exec") => {
+                let r = super::builder::before_exec_create(engine, id).and_then(|()| exec_create(req, engine, id));
+                return reply(w, r, 201);
+            }
             ("HEAD" | "GET", "archive") => return archive_get(req, engine, id, caller, w),
             ("PUT", "archive") => return archive_put(req, engine, id, w, r),
             ("DELETE", "") => return reply(w, engine.remove(id, req.flag("force"), req.flag("v")).map(|()| Value::Null), 204),

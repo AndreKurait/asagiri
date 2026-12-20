@@ -459,22 +459,55 @@ pub(super) fn start_with_trust(engine: &Engine, key: &str, pending: &std::sync::
     Ok(())
 }
 
+/// `POST /containers/<builder>/exec`, before the exec is registered: a
+/// running builder whose registry tables are not today's, with nothing
+/// using it, or one still pending a trust policy, is restarted first, so the
+/// `buildctl dial-stdio` a build buildx starts reaches each registry as a pull
+/// does (upstream Kiri does this at exec create too). Not at exec start: a
+/// stop or start drops the container's unstarted execs, as Docker does, so
+/// restarting there removed the very exec being started and the client got
+/// 404 "No such exec instance" for its upgrade ("unable to upgrade to tcp,
+/// received 404"). A builder that is not running is left alone: the create
+/// answers as for any stopped container.
+pub fn before_exec_create(engine: &Engine, key: &str) -> Result<(), Error> {
+    let Some((id, _)) = find(engine) else { return Ok(()) };
+    if engine.resolve(key).ok().as_deref() != Some(id.as_str()) { return Ok(()); }
+    let _g = ENSURE.lock().unwrap_or_else(|e| e.into_inner());
+    // Re-checked under ENSURE: another exec, a build or the idle watch may
+    // have refreshed, stopped or started using the builder meanwhile.
+    let Some((_, status)) = find(engine).filter(|(found, _)| *found == id) else { return Ok(()) };
+    let up = status == Status::Running;
+    if restart_before_exec_create(TRUST_PENDING.load(Ordering::Acquire), up, builder_busy(engine, &id), up && stale_now(engine)) {
+        ensure_running_locked(engine, &mut |_| {}, 0)?;
+    }
+    Ok(())
+}
+
+/// Whether [`before_exec_create`] restarts the builder: only a running one,
+/// for a pending trust policy (which [`ensure_running_locked`] refuses while
+/// anything uses the builder) or for stale tables with nothing using it.
+fn restart_before_exec_create(trust_pending: bool, up: bool, busy: bool, stale: bool) -> bool {
+    up && (trust_pending || restart_now(up, busy, stale))
+}
+
+/// Whether exec start admission restarts the builder: only for a trust
+/// policy still pending, never for stale registry tables, which
+/// [`before_exec_create`] handles before the exec exists.
+fn restart_at_exec_start(trust_pending: bool) -> bool {
+    trust_pending
+}
+
 /// Buildx's docker-container driver uses exec/dial-stdio rather than /grpc.
 /// Keep ENSURE until exec_start registers the process, so a CA update cannot
-/// slip between trust admission and the active-exec check. A builder whose
-/// registry tables are not today's, with nothing else using it, is
-/// restarted with today's first, so a build buildx starts reaches each
-/// registry as a pull does.
+/// slip between trust admission and the active-exec check.
 pub fn before_exec(engine: &Engine, exec: &str) -> Result<Option<std::sync::MutexGuard<'static, ()>>, Error> {
     let container = engine.with_exec(exec, |e| e.container_id.clone())?;
     if find(engine).is_none_or(|(id, _)| id != container) { return Ok(None); }
     let guard = ENSURE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((_, status)) = find(engine).filter(|(id, _)| *id == container) else {
+    if find(engine).is_none_or(|(id, _)| id != container) {
         return Err(Error::Conflict("builder changed before exec admission".into()));
-    };
-    // Re-checked under ENSURE: another exec, a build or the idle watch may
-    // have refreshed, stopped or started using the builder meanwhile.
-    if TRUST_PENDING.load(Ordering::Acquire) || restart_now(status == Status::Running, builder_busy(engine, &container), stale_now(engine)) {
+    }
+    if restart_at_exec_start(TRUST_PENDING.load(Ordering::Acquire)) {
         ensure_running_locked(engine, &mut |_| {}, 0)?;
     }
     Ok(Some(guard))
@@ -1955,6 +1988,25 @@ mod tests {
         assert!(!restart_now(true, false, false));
         let at = |s: Step| STOP_THEN_WRITE.iter().position(|x| *x == s).unwrap();
         assert!(at(Step::Resume) < at(Step::Stop) && at(Step::Stop) < at(Step::Write), "{STOP_THEN_WRITE:?}");
+    }
+
+    /// buildx's dial-stdio exec is created, then started. A stop or start
+    /// drops a container's unstarted execs, so a restart for stale registry
+    /// tables (a `docker pull` from a new registry between two builds) must
+    /// come before the exec exists: one at exec start removed the exec being
+    /// started, and buildx got "unable to upgrade to tcp, received 404".
+    #[test]
+    fn stale_builder_restarts_before_exec_create_never_at_exec_start() {
+        // (trust pending, up, busy, stale)
+        assert!(restart_before_exec_create(false, true, false, true), "idle and stale: restart before the exec exists");
+        assert!(!restart_before_exec_create(false, true, true, true), "a build or a buildx session is under way");
+        assert!(!restart_before_exec_create(false, true, false, false), "already today's config");
+        assert!(!restart_before_exec_create(false, false, false, true), "not running: its start writes today's config");
+        assert!(!restart_before_exec_create(true, false, false, false), "not running: a create never starts the builder");
+        assert!(restart_before_exec_create(true, true, false, false), "a pending trust policy is installed first");
+        assert!(restart_before_exec_create(true, true, true, false), "pending while busy goes to ensure_running_locked, which refuses");
+        assert!(!restart_at_exec_start(false), "stale tables alone never restart at exec start");
+        assert!(restart_at_exec_start(true), "trust admission stays at exec start");
     }
 
     /// The idle watch's restart never writes the config if resuming or
