@@ -55,6 +55,16 @@
       "name": "last-byte-cut",
       "before": "out.push((start, index));",
       "after": "out.push((start, index - 1));"
+    },
+    {
+      "name": "backslash-separator",
+      "before": "path[index] == b'/'",
+      "after": "path[index] == b'\\\\'"
+    },
+    {
+      "name": "first-name-only",
+      "before": "out.push((start, index));",
+      "after": "if out.len() == 0 { out.push((start, index)); }"
     }
   ],
   "retired_tests": []

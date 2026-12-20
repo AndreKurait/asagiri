@@ -11,17 +11,61 @@
     "possible arithmetic underflow/overflow"
   ],
   "annotations": [
-    {"anchor": "    while index < bytes.len() {", "file": "proofs/init-hostopts-parse-strict-id-loop.txt"},
-    {"anchor": "            // More digits cannot bring the value back under u32::MAX.", "file": "proofs/init-hostopts-parse-strict-id-overflow.txt"}
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/init-hostopts-parse-strict-id-loop.txt"
+    },
+    {
+      "anchor": "            // More digits cannot bring the value back under u32::MAX.",
+      "file": "proofs/init-hostopts-parse-strict-id-overflow.txt"
+    }
   ],
   "mutants": [
-    {"name": "empty-is-root", "before": "        return None;\n    }\n    let mut index", "after": "        return Some(0);\n    }\n    let mut index"},
-    {"name": "max-accepted", "before": "value >= u32::MAX as u64", "after": "value > u32::MAX as u64"},
-    {"name": "accept-colon", "before": "b'0'..=b'9' =>", "after": "b'0'..=b':' =>"},
-    {"name": "skip-leading-plus", "before": "let mut index = 0;", "after": "let mut index = if bytes.len() > 1 && bytes[0] == b'+' { 1 } else { 0 };"},
-    {"name": "non-digit-ends", "before": "_ => return None,", "after": "_ => return Some(value as u32),"},
-    {"name": "hex-base", "before": "value * 10", "after": "value * 16"},
-    {"name": "value-off-by-one", "before": "Some(value as u32)", "after": "Some(value as u32 + 1)"}
+    {
+      "name": "empty-is-root",
+      "before": "        return None;\n    }\n    let mut index",
+      "after": "        return Some(0);\n    }\n    let mut index"
+    },
+    {
+      "name": "max-accepted",
+      "before": "value >= u32::MAX as u64",
+      "after": "value > u32::MAX as u64"
+    },
+    {
+      "name": "accept-colon",
+      "before": "b'0'..=b'9' =>",
+      "after": "b'0'..=b':' =>"
+    },
+    {
+      "name": "skip-leading-plus",
+      "before": "let mut index = 0;",
+      "after": "let mut index = if bytes.len() > 1 && bytes[0] == b'+' { 1 } else { 0 };"
+    },
+    {
+      "name": "non-digit-ends",
+      "before": "_ => return None,",
+      "after": "_ => return Some(value as u32),"
+    },
+    {
+      "name": "hex-base",
+      "before": "value * 10",
+      "after": "value * 16"
+    },
+    {
+      "name": "value-off-by-one",
+      "before": "Some(value as u32)",
+      "after": "Some(value as u32 + 1)"
+    },
+    {
+      "name": "zero-not-a-digit",
+      "before": "b'0'..=b'9' =>",
+      "after": "b'1'..=b'9' =>"
+    },
+    {
+      "name": "every-other-byte",
+      "before": "        index += 1;\n    }\n    Some",
+      "after": "        index += 2;\n    }\n    Some"
+    }
   ],
   "retired_tests": []
 }
