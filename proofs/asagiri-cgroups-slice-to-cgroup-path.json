@@ -143,6 +143,21 @@
       "name": "missing-suffix-reported-as-invalid",
       "before": "if slice.len() < 6 {\n        return Err(SliceError::MissingSuffix);",
       "after": "if slice.len() < 6 {\n        return Err(SliceError::Invalid);"
+    },
+    {
+      "name": "accept-non-ascii-bytes",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'9' | 0x80..=0xff"
+    },
+    {
+      "name": "system-not-reserved",
+      "before": "slice[5] == b'm'",
+      "after": "slice[5] == b'n'"
+    },
+    {
+      "name": "bare-suffix-reported-missing",
+      "before": "slice.len() < 6",
+      "after": "slice.len() < 7"
     }
   ],
   "retired_tests": [
