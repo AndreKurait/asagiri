@@ -1,0 +1,58 @@
+{
+  "summary": "A name in Rosetta's folder is one of its files exactly when it is longer than four bytes, ends in .flu and holds no '/' anywhere; .flu alone, other endings and nested paths are not.",
+  "source": "crates/asagiri-init/src/linux/rosetta/is_flu.rs",
+  "signature": "pub fn is_flu(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/init-rosetta-is-flu-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "bare-flu-accepted",
+      "before": "len <= 4",
+      "after": "len < 4"
+    },
+    {
+      "name": "dot-unchecked",
+      "before": "name[len - 4] != b'.' || ",
+      "after": ""
+    },
+    {
+      "name": "other-ending",
+      "before": "name[len - 1] != b'u'",
+      "after": "name[len - 1] != b'v'"
+    },
+    {
+      "name": "slash-allowed",
+      "before": "        if name[index] == b'/' {\n            return false;",
+      "after": "        if name[index] == b'/' {\n            return true;"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-f-unchecked-at-five",
+      "before": "name[len - 3] != b'f'",
+      "after": "(len > 5 && name[len - 3] != b'f')"
+    },
+    {
+      "name": "review-every-other-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    }
+  ],
+  "retired_tests": []
+}

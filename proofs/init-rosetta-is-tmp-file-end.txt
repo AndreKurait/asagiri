@@ -1,0 +1,28 @@
+            proof {
+                assert forall|k: int| !split_at(rel@, k) by {
+                    if split_at(rel@, k) {
+                        assert(digit(rel@[index as int]));
+                    }
+                }
+            }
+            return false;
+        }
+        index += 1;
+    }
+    proof {
+        if dot != 0 && dot + 1 < rel@.len() {
+            assert(split_at(rel@, dot as int));
+        } else {
+            assert forall|k: int| !split_at(rel@, k) by {
+                if split_at(rel@, k) {
+                    if dot == 0 {
+                        assert(digit(rel@[k]));
+                    } else if k == dot {
+                    } else {
+                        assert(digit(rel@[dot as int]));
+                    }
+                }
+            }
+        }
+    }
+    dot

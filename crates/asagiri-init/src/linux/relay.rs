@@ -17,8 +17,12 @@ use super::sys;
 // (proofs/init-relay-*.json).
 mod egress_dst_allowed;
 use egress_dst_allowed::egress_dst_allowed;
+mod frame_room;
+use frame_room::frame_room;
 mod loopback_port_of;
 use loopback_port_of::loopback_port_of;
+mod next_frame;
+use next_frame::{Frame, next_frame};
 mod redirected_from;
 use redirected_from::redirected_from;
 mod redirected_from6;
@@ -210,12 +214,14 @@ fn read_into(fd: RawFd, buf: &mut Vec<u8>, max: usize) -> io::Result<usize> {
 /// empty frame that ends the stream.
 fn read_frame_into(fd: RawFd, buf: &mut Vec<u8>, max: usize) -> io::Result<usize> {
     let start = buf.len();
-    if max <= start + 4 {
+    let room = frame_room(start, max);
+    if room == 0 {
         return Ok(1); // not EOF; just full
     }
     buf.resize(max, 0);
-    // SAFETY: reading into the spare part of a buffer we own, after the frame's length.
-    let n = unsafe { libc::read(fd, buf[start + 4..].as_mut_ptr().cast(), max - start - 4) };
+    // SAFETY: reading into the spare part of a buffer we own, after the
+    // frame's length: `room` is exactly `max - start - 4`.
+    let n = unsafe { libc::read(fd, buf[start + 4..].as_mut_ptr().cast(), room) };
     if n < 0 {
         buf.truncate(start);
         return Err(io::Error::last_os_error());
@@ -488,18 +494,18 @@ fn udp_step(host: RawFd, target: RawFd, up: &mut Pipe, down: &mut Pipe) -> io::R
             Err(e) => return Err(e),
         }
     }
-    while up.buf.len() >= 2 {
-        let len = u16::from_be_bytes([up.buf[0], up.buf[1]]) as usize;
-        // A frame that can never fit the buffer would stop the relay for
-        // good: it ends the session instead.
-        if 2 + len > BUF {
-            up.shut = true;
-            down.shut = true;
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "a datagram frame longer than the relay's buffer"));
-        }
-        if up.buf.len() < 2 + len {
-            break;
-        }
+    loop {
+        let len = match next_frame(&up.buf, BUF) {
+            Frame::Partial => break,
+            // A frame that can never fit the buffer would stop the relay for
+            // good: it ends the session instead.
+            Frame::TooLong => {
+                up.shut = true;
+                down.shut = true;
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "a datagram frame longer than the relay's buffer"));
+            }
+            Frame::Datagram(len) => len,
+        };
         // SAFETY: sending from a buffer we own on a connected socket.
         unsafe { libc::send(target, up.buf[2..].as_ptr().cast(), len, libc::MSG_DONTWAIT) };
         up.buf.drain(..2 + len);

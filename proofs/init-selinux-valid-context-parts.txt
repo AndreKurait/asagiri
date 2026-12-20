@@ -1,0 +1,8 @@
+                loop
+                    invariant
+                        !second ==> part_lo == cat_lo && part_hi == dot,
+                        second ==> dot < comma && part_lo == dot + 1 && part_hi == comma
+                            && cat_num(b@, cat_lo as int, dot as int) == Some(first as int),
+                    decreases (if second { 0int } else { 1int }),
+                {
+                    if part_hi - part_lo

@@ -1,0 +1,6 @@
+    while dash < len && b[dash] != b'-'
+        invariant
+            start <= dash <= len,
+            find(b@, b'-', start as int, len as int) == find(b@, b'-', dash as int, len as int),
+        decreases len - dash,
+    {

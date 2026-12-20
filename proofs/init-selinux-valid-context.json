@@ -1,0 +1,158 @@
+{
+  "summary": "An SELinux label is accepted exactly when it has the meaning of the str-split validator it replaced: 1 to 255 bytes, user, role and type of 1 to 128 [A-Za-z0-9._-] bytes up to the first three ':', and a level of 1 to 128 bytes: one half or two split at the first '-' with no second one, each 's' and 1 to 5 digits, then optionally ':' and a ','-separated list of c<n> or c<lo>.c<hi> with 1 to 4 digits, n below 1024 and lo <= hi.",
+  "source": "crates/asagiri-init/src/linux/selinux/valid_context.rs",
+  "signature": "pub fn valid_context(raw: &str) -> bool {",
+  "minimum_verified": 12,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while field < 3 {",
+      "file": "proofs/init-selinux-valid-context-fields.txt"
+    },
+    {
+      "anchor": "        while end < len && b[end] != b':' {",
+      "file": "proofs/init-selinux-valid-context-field-end.txt"
+    },
+    {
+      "anchor": "        while i < end {",
+      "file": "proofs/init-selinux-valid-context-ident.txt"
+    },
+    {
+      "anchor": "    while dash < len && b[dash] != b'-' {",
+      "file": "proofs/init-selinux-valid-context-dash.txt"
+    },
+    {
+      "anchor": "        while i < len {",
+      "file": "proofs/init-selinux-valid-context-second-dash.txt"
+    },
+    {
+      "anchor": "    loop {\n        let mut colon = half_lo;",
+      "file": "proofs/init-selinux-valid-context-halves.txt"
+    },
+    {
+      "anchor": "        while colon < half_hi && b[colon] != b':' {",
+      "file": "proofs/init-selinux-valid-context-colon.txt"
+    },
+    {
+      "anchor": "        while i < colon {",
+      "file": "proofs/init-selinux-valid-context-sens.txt"
+    },
+    {
+      "anchor": "            loop {\n                let mut comma = cat_lo;",
+      "file": "proofs/init-selinux-valid-context-cats.txt"
+    },
+    {
+      "anchor": "                while comma < half_hi && b[comma] != b',' {",
+      "file": "proofs/init-selinux-valid-context-comma.txt"
+    },
+    {
+      "anchor": "                while dot < comma && b[dot] != b'.' {",
+      "file": "proofs/init-selinux-valid-context-dot.txt"
+    },
+    {
+      "anchor": "                loop {\n                    if part_hi - part_lo",
+      "file": "proofs/init-selinux-valid-context-parts.txt"
+    },
+    {
+      "anchor": "                    while j < part_hi {",
+      "file": "proofs/init-selinux-valid-context-number.txt"
+    },
+    {
+      "anchor": "                if comma == half_hi {",
+      "file": "proofs/init-selinux-valid-context-next-cat.txt"
+    },
+    {
+      "anchor": "            if !matches!(b[i], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-') {",
+      "file": "proofs/init-selinux-valid-context-ident-bad.txt"
+    },
+    {
+      "anchor": "            if !matches!(b[i], b'0'..=b'9') {",
+      "file": "proofs/init-selinux-valid-context-sens-bad.txt"
+    },
+    {
+      "anchor": "                        if !matches!(b[j], b'0'..=b'9') {",
+      "file": "proofs/init-selinux-valid-context-number-bad.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "longer-labels",
+      "before": "len > 255",
+      "after": "len > 256"
+    },
+    {
+      "name": "empty-field",
+      "before": "end == len || end == start ||",
+      "after": "end == len ||"
+    },
+    {
+      "name": "ident-129",
+      "before": "end - start > 128",
+      "after": "end - start > 129"
+    },
+    {
+      "name": "level-129",
+      "before": "len - start > 128",
+      "after": "len - start > 129"
+    },
+    {
+      "name": "two-dashes",
+      "before": "            if b[i] == b'-' {",
+      "after": "            if b[i] == b'+' {"
+    },
+    {
+      "name": "sensitivity-5-digits-refused",
+      "before": "colon - half_lo > 6",
+      "after": "colon - half_lo > 5"
+    },
+    {
+      "name": "sensitivity-letter",
+      "before": "b[half_lo] != b's'",
+      "after": "b[half_lo] != b'S'"
+    },
+    {
+      "name": "category-4-digits-refused",
+      "before": "part_hi - part_lo > 5",
+      "after": "part_hi - part_lo > 4"
+    },
+    {
+      "name": "category-5-digits",
+      "before": "part_hi - part_lo > 5",
+      "after": "part_hi - part_lo > 6"
+    },
+    {
+      "name": "category-1024",
+      "before": "n >= 1024",
+      "after": "n > 1024"
+    },
+    {
+      "name": "equal-range-refused",
+      "before": "first > n",
+      "after": "first >= n"
+    },
+    {
+      "name": "second-half-from-dash",
+      "before": "half_lo = half_hi + 1;",
+      "after": "half_lo = half_hi;"
+    },
+    {
+      "name": "review-range-low-dropped",
+      "before": "first = n;",
+      "after": "first = 0;"
+    },
+    {
+      "name": "review-bare-s-sensitivity",
+      "before": "colon - half_lo < 2",
+      "after": "colon - half_lo < 1"
+    }
+  ],
+  "retired_tests": []
+}

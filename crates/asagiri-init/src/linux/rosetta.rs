@@ -28,10 +28,20 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod is_cache_folder;
+mod is_cache_parent;
+mod is_flu;
+mod is_tmp_file;
 mod translated;
 
 // The magic and mask of Apple's binfmt entry for Rosetta, and the match.
 use translated::{MAGIC, MASK, translated};
+
+// The names of what Rosetta makes inside a step, which the step's layer drops.
+pub use is_cache_folder::is_cache_folder;
+pub use is_cache_parent::is_cache_parent;
+pub use is_flu::is_flu;
+pub use is_tmp_file::is_tmp_file;
 
 /// Marks a step whose program runs under Rosetta, in its folder.
 pub const MARK: &str = "rosetta";
@@ -132,29 +142,6 @@ pub fn marked(base: &Path) -> bool {
     base.join(MARK).exists()
 }
 
-/// A path (relative, no leading `/`) Rosetta names `<home>/.cache/rosetta`.
-pub fn is_cache_folder(rel: &[u8]) -> bool {
-    rel == b".cache/rosetta" || rel.ends_with(b"/.cache/rosetta")
-}
-
-/// `<home>/.cache`, the folder above one.
-pub fn is_cache_parent(rel: &[u8]) -> bool {
-    rel == b".cache" || rel.ends_with(b"/.cache")
-}
-
-/// A file Rosetta leaves in its folder: `<name>.flu`.
-pub fn is_flu(name: &[u8]) -> bool {
-    name.len() > 4 && name.ends_with(b".flu") && !name.contains(&b'/')
-}
-
-/// `tmp/rosetta.<pid>.<uid>`, the runtime's file in /tmp.
-pub fn is_tmp_file(rel: &[u8]) -> bool {
-    let Some(rest) = rel.strip_prefix(b"tmp/rosetta.") else { return false };
-    let mut parts = rest.split(|&b| b == b'.');
-    let num = |p: Option<&[u8]>| p.is_some_and(|p| !p.is_empty() && p.iter().all(u8::is_ascii_digit));
-    num(parts.next()) && num(parts.next()) && parts.next().is_none()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,16 +206,6 @@ mod tests {
         assert_eq!(shebang(b"#!\t/usr/bin/env python3 \xff"), Some("/usr/bin/env"));
         assert_eq!(shebang(b"#!/bin/\xff -e\n"), None, "an interpreter path that is not UTF-8 is not looked up");
         assert_eq!(shebang(b"#!   \n/bin/sh"), None, "a blank first line names none");
-    }
-
-    #[test]
-    fn rosettas_names() {
-        assert!(is_cache_folder(b"root/.cache/rosetta") && is_cache_folder(b".cache/rosetta") && is_cache_folder(b"home/app/.cache/rosetta"));
-        assert!(!is_cache_folder(b"root/x.cache/rosetta") && !is_cache_folder(b"root/.cache/rosetta2"));
-        assert!(is_cache_parent(b"root/.cache") && is_cache_parent(b".cache") && !is_cache_parent(b"root/my.cache"));
-        assert!(is_flu(b"0ced6549d448d1bd719c6202a33ca024.flu") && !is_flu(b".flu") && !is_flu(b"notes.txt"));
-        assert!(is_tmp_file(b"tmp/rosetta.12.0") && is_tmp_file(b"tmp/rosetta.4021.1000"));
-        assert!(!is_tmp_file(b"tmp/rosetta.12") && !is_tmp_file(b"tmp/rosetta.a.0") && !is_tmp_file(b"tmp/rosetta.1.2.3") && !is_tmp_file(b"var/tmp/rosetta.1.2"));
     }
 
     #[test]

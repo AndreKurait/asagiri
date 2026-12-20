@@ -1,0 +1,7 @@
+        while i < end
+            invariant
+                start <= i <= end,
+                end == fend(b@, field as int),
+                forall|k: int| start <= k < i ==> #[trigger] ident_byte(b@[k]),
+            decreases end - i,
+        {
