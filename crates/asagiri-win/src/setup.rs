@@ -18,6 +18,9 @@ use sha2::{Digest, Sha256};
 use crate::app::Handle;
 use crate::engine::{tr, trf};
 
+mod needs_setup;
+use needs_setup::needs_setup;
+
 /// A file setup downloads: what it is, from where, and what it must hash to.
 #[derive(Debug)]
 struct Pin {
@@ -564,13 +567,6 @@ pub fn needed() -> bool {
     }
     let s = saved();
     needs_setup(s.done, s.distro.as_deref(), distros)
-}
-
-/// Setup is needed when it never finished, or its distro has gone from
-/// WSL's list. A WSL that does not answer (`listed` gives None) is not a
-/// missing one: the main window says why the engine is down.
-fn needs_setup(done: bool, distro: Option<&str>, listed: impl FnOnce() -> Option<Vec<String>>) -> bool {
-    !done || distro.is_none_or(|d| listed().is_some_and(|l| !l.iter().any(|x| x == d)))
 }
 
 /// The step to show now, from what is on this PC, and why WSL did not
@@ -1829,20 +1825,9 @@ mod tests {
         assert!(super::WSL_ANSWER_LIMIT < crate::update::WSL_LIMIT);
     }
 
+    // needs_setup's answers for every input: proofs/win-setup-needs-setup.
     #[test]
-    fn a_wsl_that_does_not_answer_is_not_a_missing_wsl() {
-        use super::needs_setup;
-        let listed = |names: &[&str]| -> Option<Vec<String>> { Some(names.iter().map(|n| n.to_string()).collect()) };
-        // First run, or no distro picked yet: setup, without asking WSL.
-        assert!(needs_setup(false, Some("asagiri"), || panic!("asked WSL")));
-        assert!(needs_setup(true, None, || panic!("asked WSL")));
-        // Asagiri's distro listed: Asagiri. Gone from the list: setup again.
-        assert!(!needs_setup(true, Some("asagiri"), || listed(&["docker-desktop", "asagiri"])));
-        assert!(needs_setup(true, Some("asagiri"), || listed(&["Ubuntu"])));
-        assert!(needs_setup(true, Some("asagiri"), || listed(&[])));
-        // WSL failed or timed out: not a missing distro.
-        assert!(!needs_setup(true, Some("asagiri"), || None));
-
+    fn a_failed_listing_that_lists_nothing_is_not_a_timeout() {
         // A failed `wsl -l` that says there is nothing to list, in WSL's
         // UTF-16, translated too, against one that only timed out.
         let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
