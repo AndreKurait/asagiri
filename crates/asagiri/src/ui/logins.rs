@@ -24,6 +24,10 @@ mod b64;
 // Windows includes this module by path from asagiri-win.
 #[path = "logins/config.rs"]
 mod config;
+#[path = "logins/plain_registry_key.rs"]
+mod plain_registry_key;
+
+use plain_registry_key::plain_registry_key;
 
 /// Docker Hub's key in config.json and with credential helpers.
 pub const HUB: &str = "https://index.docker.io/v1/";
@@ -89,7 +93,7 @@ fn logo(key: &str) -> Option<[&'static str; 2]> {
 /// A key that can go to a helper's stdin and into a request: a host (and
 /// port), or Docker Hub's URL.
 fn plain_key(key: &str) -> bool {
-    key == HUB || (!key.is_empty() && key.len() <= 253 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]_".contains(&b)))
+    plain_registry_key(key, HUB)
 }
 
 /// The `X-Registry-Auth` header for a sign-in, as the docker CLI sends it:

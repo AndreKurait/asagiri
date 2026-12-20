@@ -1,0 +1,67 @@
+{
+  "summary": "A registry key goes to a credential helper's stdin and into a request exactly when it is Docker Hub's URL or 1 to 253 ASCII letters, digits, '.', '-', ':', '[', ']' and '_', so a host key has no newline, space, '/', '@', '%' or control byte.",
+  "source": "crates/asagiri/src/ui/logins/plain_registry_key.rs",
+  "signature": "pub(super) fn plain_registry_key(key: &str, hub: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-logins-plain-registry-key-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "hub-refused",
+      "before": "if key == hub {\n        return true;",
+      "after": "if key == hub {\n        return false;"
+    },
+    {
+      "name": "accept-empty",
+      "before": "bytes.is_empty() || bytes.len() > 253",
+      "after": "bytes.len() > 253"
+    },
+    {
+      "name": "length-off-by-one",
+      "before": "bytes.len() > 253",
+      "after": "bytes.len() > 254"
+    },
+    {
+      "name": "refuse-longest",
+      "before": "bytes.len() > 253",
+      "after": "bytes.len() >= 253"
+    },
+    {
+      "name": "accept-slash",
+      "before": "| b']' | b'_' =>",
+      "after": "| b']' | b'_' | b'/' =>"
+    },
+    {
+      "name": "refuse-colon",
+      "before": "| b':' | b'['",
+      "after": "| b'['"
+    },
+    {
+      "name": "accept-space",
+      "before": "| b']' | b'_' =>",
+      "after": "| b']' | b'_' | b' ' =>"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "=> index += 1,",
+      "after": "=> index += 2,"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "_ => return false,",
+      "after": "_ => return true,"
+    }
+  ],
+  "retired_tests": []
+}
