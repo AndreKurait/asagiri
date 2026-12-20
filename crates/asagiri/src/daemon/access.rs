@@ -32,8 +32,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod cached_admission;
 mod is_group_member;
 mod peer_holds_gid;
+use cached_admission::cached_admission;
 use is_group_member::is_group_member;
 use peer_holds_gid::peer_holds_gid;
 
@@ -386,13 +388,9 @@ impl Gate {
     }
 
     fn allowed(&self, uid: u32) -> io::Result<bool> {
-        if uid == 0 || uid == self.owner {
-            return Ok(true);
-        }
-        if let Some((yes, at)) = self.recent.lock().unwrap_or_else(|e| e.into_inner()).get(&uid)
-            && at.elapsed() < RECHECK
-        {
-            return Ok(*yes);
+        let cached = self.recent.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).map(|(yes, at)| (*yes, at.elapsed().as_nanos()));
+        if let Some(yes) = cached_admission(uid, self.owner, cached, RECHECK.as_nanos()) {
+            return Ok(yes);
         }
         let yes = member(uid, &self.group)?;
         self.remember(uid, yes);
