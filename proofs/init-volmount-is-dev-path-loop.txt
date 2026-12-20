@@ -1,0 +1,13 @@
+    loop
+        invariant
+            device@.len() > 0,
+            device@[0] == b'/',
+            !dev_prefix(device@),
+            1 <= start <= at <= device@.len(),
+            device@[start - 1] == b'/',
+            forall|k: int| start <= k < at ==> device@[k] != b'/',
+            depth < start,
+            depth == stack_of(device@.subrange(0, start - 1)).len(),
+            depth > 0 ==> first_is_dev == is_dev(stack_of(device@.subrange(0, start - 1))[0]),
+        decreases device@.len() - at,
+    {

@@ -1,0 +1,6 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            forall|k: int| 0 <= k < index ==> !wire(#[trigger] s@[k]),
+        decreases s@.len() - index,
+    {

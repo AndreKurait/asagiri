@@ -1,0 +1,9 @@
+        while !colon && index < device.len()
+            invariant
+                0 <= index <= device@.len(),
+                kind@ == nfs() || kind@ == nfs4(),
+                !forged && flags_pass(flags) && !bind(flags),
+                colon ==> index > 0 && device@[index - 1] == b':',
+                !colon ==> forall|k: int| 0 <= k < index ==> #[trigger] device@[k] != b':',
+            decreases device@.len() - index + (if colon { 0int } else { 1int }),
+        {

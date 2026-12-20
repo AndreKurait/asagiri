@@ -1,0 +1,14 @@
+            let len = at - start;
+            proof {
+                let s = device@;
+                let p = s.subrange(0, at as int);
+                let c = s.subrange(start as int, at as int);
+                lemma_last_slash_is(p, at as int, start - 1);
+                assert(p.subrange(0, start - 1) =~= s.subrange(0, start - 1));
+                assert(p.subrange(start as int, at as int) =~= c);
+                assert(stack_of(p) == step(stack_of(s.subrange(0, start - 1)), c));
+                assert(c.len() == len);
+                if at == device.len() {
+                    assert(p =~= s);
+                }
+            }
