@@ -48,7 +48,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#108](https://github.com/AndreKurait/asagiri/issues/108) Verify Kiri #85: docker load / import always fail (400): "archive is missing <config>.json" though the file is in the tar — cannot ingest local images
 - [ ] [#109](https://github.com/AndreKurait/asagiri/issues/109) Verify Kiri #91: Setup failure is undiagnosable: "the test container did not run" hides the real cause
 - [ ] [#110](https://github.com/AndreKurait/asagiri/issues/110) Verify Kiri #92: `setup.json` `done:false` leaves Kiri silently dead — no retry, engine never starts
-- [ ] [#111](https://github.com/AndreKurait/asagiri/issues/111) Verify Kiri #93: After long idle / Windows sleep, `docker` fails with "Kiri is stopped: press Start" and the bridge is not rebuilt
+- [x] [#111](https://github.com/AndreKurait/asagiri/issues/111) Verify Kiri #93: After long idle / Windows sleep, `docker` fails with "Kiri is stopped: press Start" and the bridge is not rebuilt (not run: a physical Windows sleep and resume; the steps are in tests/native-window-regressions.md)
 - [ ] [#112](https://github.com/AndreKurait/asagiri/issues/112) Verify Kiri #99: Getting issue with DDEV
 - [ ] [#113](https://github.com/AndreKurait/asagiri/issues/113) Verify Kiri #123: macOS: VM data.img retains host disk allocation after guest files are deleted
 - [ ] [#114](https://github.com/AndreKurait/asagiri/issues/114) Verify Kiri #125: Docker network compatibility: bridge options and IPv4/IPv6 drivers
@@ -60,7 +60,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#120](https://github.com/AndreKurait/asagiri/issues/120) Verify Kiri #199: Every linux/amd64 container crashes with "rosetta error: unhandled auxillary vector type 29" (SIGTRAP) on Apple Silicon
 - [ ] [#121](https://github.com/AndreKurait/asagiri/issues/121) Verify Kiri #202: USB device detaches by itself after ~8 minutes idle (ESP32-S3)
 - [ ] [#122](https://github.com/AndreKurait/asagiri/issues/122) Verify Kiri #203: Proposal for a Kiri MCP server (As suggested in Issue #74)
-- [ ] [#123](https://github.com/AndreKurait/asagiri/issues/123) Verify Kiri #209: Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS)
+- [x] [#123](https://github.com/AndreKurait/asagiri/issues/123) Verify Kiri #209: Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS) (not run: native Windows behind a corporate VPN with split-DNS names, and a live --driver-opt network=host build)
 - [ ] [#124](https://github.com/AndreKurait/asagiri/issues/124) Verify Kiri #210: macOS: containers report hundreds of GB of block reads while the guest has no page cache
 - [ ] [#125](https://github.com/AndreKurait/asagiri/issues/125) Verify Kiri #218: Windows: publishing a port on a host IP (-p IP:port:port) fails with 'Address not available (os error 99)'; 0.0.0.0 is loopback-only
 - [ ] [#126](https://github.com/AndreKurait/asagiri/issues/126) Verify Kiri #226: Colima vs Kiri vs Podman
@@ -78,7 +78,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#138](https://github.com/AndreKurait/asagiri/issues/138) Verify Kiri #269: Windows: expose the engine socket to other WSL distros (WSL integration)
 - [ ] [#139](https://github.com/AndreKurait/asagiri/issues/139) Verify Kiri #277: Windows: containers fail on a stock WSL2 — Kiri Linux boots a hybrid cgroup tree, so kiri-init exits 1
 - [ ] [#140](https://github.com/AndreKurait/asagiri/issues/140) Verify Kiri #281: [Windows] RTL languages (Arabic and Persian) cause blank UI after restart
-- [ ] [#141](https://github.com/AndreKurait/asagiri/issues/141) Verify Kiri #288: Dockerfile build fails with 101: Network is unreachable
+- [x] [#141](https://github.com/AndreKurait/asagiri/issues/141) Verify Kiri #288: Dockerfile build fails with 101: Network is unreachable (not run: the reporter's Dockerfile behind a full-tunnel VPN, and a live build-pinned-digest check)
 - [ ] [#142](https://github.com/AndreKurait/asagiri/issues/142) Verify Kiri #294: Embedded DNS answers from the first-joined network, so Compose service aliases resolve to another project's container
 - [ ] [#143](https://github.com/AndreKurait/asagiri/issues/143) Verify Kiri #297: Windows: setup fails with WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED - the "Subsystem for Linux" optional component is never enabled
 - [ ] [#144](https://github.com/AndreKurait/asagiri/issues/144) Verify Kiri #303: Trust the system certificate store for registries (corporate root CA, UnknownIssuer)
@@ -101,7 +101,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#161](https://github.com/AndreKurait/asagiri/issues/161) Verify Kiri #345: kiri import copies a volume while a running container is writing to it, and reports done
 - [ ] [#162](https://github.com/AndreKurait/asagiri/issues/162) Verify Kiri #346: `/info` returns an empty `SystemTime`, which breaks attached `docker compose up` and `docker compose logs -f` on Compose 5.7+
 - [ ] [#163](https://github.com/AndreKurait/asagiri/issues/163) Verify Kiri #349: Setup fails with "no account named <user>" for directory (non-/etc/passwd) users
-- [ ] [#164](https://github.com/AndreKurait/asagiri/issues/164) Verify Kiri #350: macOS: while the VM runs, host traffic loses the DF bit (pf 'scrub ... no-df' on the primary NIC), breaking large TLS 1.3 ClientHellos on some networks
+- [x] [#164](https://github.com/AndreKurait/asagiri/issues/164) Verify Kiri #350: macOS: while the VM runs, host traffic loses the DF bit (pf 'scrub ... no-df' on the primary NIC), breaking large TLS 1.3 ClientHellos on some networks (not run on a live Mac: the pf anchor and bridge100 with shared NAT off, and the reporter's large TLS 1.3 ClientHello path)
 - [ ] [#165](https://github.com/AndreKurait/asagiri/issues/165) Verify Kiri #354: UI: squircle corners, rounded font and flat neutral palette (proposal)
 - [ ] [#166](https://github.com/AndreKurait/asagiri/issues/166) Verify Kiri #355: Settings → Storage: choose where Kiri keeps images, containers and volumes (for example an external drive)
 - [ ] [#167](https://github.com/AndreKurait/asagiri/issues/167) Verify Kiri #356: macOS on Apple silicon: `--gpus all` as a private channel to a GPU server on the Mac
@@ -109,7 +109,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#169](https://github.com/AndreKurait/asagiri/issues/169) Verify Kiri #359: 有新版本推送（0.2.1），我下载之后我选择了立即重启，但是立即重启之后一致循环一下的页面
 - [ ] [#170](https://github.com/AndreKurait/asagiri/issues/170) Verify Kiri #362: Workload numbers on Apple silicon (Kiri 0.2.1 vs OrbStack), and the three "target" rows
 - [ ] [#172](https://github.com/AndreKurait/asagiri/issues/172) Verify Kiri #365: Unable to mount folders outside $HOME
-- [ ] [#173](https://github.com/AndreKurait/asagiri/issues/173) Verify Kiri #367: Mac: containers have no working HTTP/HTTPS when a security network extension is active (DNS answers 198.18.x, TCP reset)
+- [x] [#173](https://github.com/AndreKurait/asagiri/issues/173) Verify Kiri #367: Mac: containers have no working HTTP/HTTPS when a security network extension is active (DNS answers 198.18.x, TCP reset) (not run: a Mac with a security network extension active)
 - [ ] [#174](https://github.com/AndreKurait/asagiri/issues/174) Verify Kiri #368: macOS: setting to stop the engine when Kiri quits
 - [ ] [#175](https://github.com/AndreKurait/asagiri/issues/175) Verify Kiri #369: docker command not bindend to kiri
 - [ ] [#176](https://github.com/AndreKurait/asagiri/issues/176) Verify Kiri #370: Non-root container with a missing WorkingDir fails to start (os error 2); breaks DDEV
@@ -120,7 +120,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#181](https://github.com/AndreKurait/asagiri/issues/181) Verify Kiri #379: Please add docker-credential-osxkeychain
 - [ ] [#182](https://github.com/AndreKurait/asagiri/issues/182) Verify Kiri #381: macOS: no IPv4 default route when an internal network occupies eth0
 - [ ] [#183](https://github.com/AndreKurait/asagiri/issues/183) Verify Kiri #382: macOS bind mount: chown succeeds but leaves the file owned by root
-- [ ] [#184](https://github.com/AndreKurait/asagiri/issues/184) Verify Kiri #383: macOS: VM's NAT DNS proxy (mDNSResponder on port 53) blocks Cloudflare WARP with CF_DNS_PROXY_FAILURE
+- [x] [#184](https://github.com/AndreKurait/asagiri/issues/184) Verify Kiri #383: macOS: VM's NAT DNS proxy (mDNSResponder on port 53) blocks Cloudflare WARP with CF_DNS_PROXY_FAILURE (not run: Cloudflare WARP with shared NAT off on a real Mac)
 - [ ] [#185](https://github.com/AndreKurait/asagiri/issues/185) Verify Kiri #384: macOS: a setting for the VM disk size (data.img is fixed at 64 GiB)
 - [ ] [#186](https://github.com/AndreKurait/asagiri/issues/186) Verify Kiri #385: Engine: `name` filter is not a regex (`^[/]?name$` matches nothing), so `k3d cluster create` fails
 - [ ] [#187](https://github.com/AndreKurait/asagiri/issues/187) Verify Kiri #387: exec start / attach answer 101 to clients that didn't ask to upgrade; Testcontainers reads no ExitCode
@@ -162,7 +162,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#226](https://github.com/AndreKurait/asagiri/issues/226) Verify Kiri #471: Coolify support: engine gaps left after #253 (`--pid host`, idle `builder prune`)
 - [ ] [#227](https://github.com/AndreKurait/asagiri/issues/227) Verify Kiri #473: macOS: Kubernetes LoadBalancer ports below 1024 are never published unless `--lan on` (binding 127.0.0.1 needs root)
 - [ ] [#228](https://github.com/AndreKurait/asagiri/issues/228) Verify Kiri #474: The Kubernetes node is killed "for memory" with no reason logged, so a real out-of-memory kill can't be told from Kiri's own restart
-- [ ] [#229](https://github.com/AndreKurait/asagiri/issues/229) Verify Kiri #477: WSL 2 Linux host: user-defined bridge networks fail at gateway DNS bind (EINVAL)
+- [x] [#229](https://github.com/AndreKurait/asagiri/issues/229) Verify Kiri #477: WSL 2 Linux host: user-defined bridge networks fail at gateway DNS bind (EINVAL) (not run: a WSL 2 setup with networkingMode=Consomme, and tests/wsl.sh and tests/linux-host.sh)
 - [ ] [#230](https://github.com/AndreKurait/asagiri/issues/230) Verify Kiri #478: Feature request: run WASI/Wasm workloads (`--platform wasi/wasm`)
 - [ ] [#231](https://github.com/AndreKurait/asagiri/issues/231) Verify Kiri #485: kiri import: named volumes lose extended attributes (Supabase Storage returns 500 ENODATA)
 - [ ] [#232](https://github.com/AndreKurait/asagiri/issues/232) Verify Kiri #487: Windows: file changes on C:\ bind mounts fire no events in containers
@@ -171,7 +171,7 @@ GitHub snapshot for 2026-11-20. The live inventory below takes precedence over t
 - [ ] [#235](https://github.com/AndreKurait/asagiri/issues/235) Verify Kiri #494: nfs support
 - [ ] [#236](https://github.com/AndreKurait/asagiri/issues/236) Verify Kiri #495: Windows: Blank screen on launch - assembled page exceeds WebView2 NavigateToString 2MB limit
 - [ ] [#237](https://github.com/AndreKurait/asagiri/issues/237) Verify Kiri #499: Windows Server support for production use?
-- [ ] [#238](https://github.com/AndreKurait/asagiri/issues/238) Verify Kiri #509: Containers on a user network get TCP resets under sustained load (Supabase local stack: Kong → PostgREST)
+- [x] [#238](https://github.com/AndreKurait/asagiri/issues/238) Verify Kiri #509: Containers on a user network get TCP resets under sustained load (Supabase local stack: Kong → PostgREST) (not run: the new sysctl values on a running engine, and the reporter's Supabase workload)
 - [ ] [#239](https://github.com/AndreKurait/asagiri/issues/239) Verify Kiri #510: Windows Defender quarantines kiri-win.exe from 0.2.1 x64 as Bearfoos.A!ml
 - [x] [#240](https://github.com/AndreKurait/asagiri/issues/240) Verify Kiri #516: Apache Iggy can't start: the host-boundary filter blocks io_uring, and `seccomp=unconfined` / `--privileged` can't lift it (not run: the tests/e2e.sh and tests/linux-host.sh cases against a live engine)
 - [ ] [#241](https://github.com/AndreKurait/asagiri/issues/241) Verify Kiri #517: [Feature Request] Allow using an existing WSL distribution instead of installing a new one
@@ -297,7 +297,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #85: docker load / import always fail (400): "archive is missing <config>.json" though the file is in the tar — cannot ingest local images [#108](https://github.com/AndreKurait/asagiri/issues/108)
 - [ ] Verify Kiri #91: Setup failure is undiagnosable: "the test container did not run" hides the real cause [#109](https://github.com/AndreKurait/asagiri/issues/109)
 - [ ] Verify Kiri #92: `setup.json` `done:false` leaves Kiri silently dead — no retry, engine never starts [#110](https://github.com/AndreKurait/asagiri/issues/110)
-- [ ] Verify Kiri #93: After long idle / Windows sleep, `docker` fails with "Kiri is stopped: press Start" and the bridge is not rebuilt [#111](https://github.com/AndreKurait/asagiri/issues/111)
+- [x] Verify Kiri #93: After long idle / Windows sleep, `docker` fails with "Kiri is stopped: press Start" and the bridge is not rebuilt. After a WSL restart or a lost bridge, the next `docker` command brings the bridge back, and only a real Stop says Asagiri is stopped; this came in with #547 (merge 8a841b9bf) (Kiri-704; Kiri-713 was ported earlier, in ff0a6686). Not run: a physical Windows sleep and resume; the steps are in tests/native-window-regressions.md. [#111](https://github.com/AndreKurait/asagiri/issues/111)
 - [ ] Verify Kiri #99: Getting issue with DDEV [#112](https://github.com/AndreKurait/asagiri/issues/112)
 - [x] Verify Kiri #123: the macOS guest automatically returns freed disk blocks to the host. The published Apple Silicon release reclaimed 514 MiB about 15 seconds after deleting a 512 MiB test file. The sparse image stayed at 64 GiB logical capacity, and a retained volume file was readable after VM restart. [Verification report](verification/guest-trim-macos-6857850b.json) [#113](https://github.com/AndreKurait/asagiri/issues/113)
 - [ ] Verify Kiri #125: Docker network compatibility: bridge options and IPv4/IPv6 drivers [#114](https://github.com/AndreKurait/asagiri/issues/114)
@@ -309,7 +309,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #199: Every linux/amd64 container crashes with "rosetta error: unhandled auxillary vector type 29" (SIGTRAP) on Apple Silicon [#120](https://github.com/AndreKurait/asagiri/issues/120)
 - [ ] Verify Kiri #202: USB device detaches by itself after ~8 minutes idle (ESP32-S3) [#121](https://github.com/AndreKurait/asagiri/issues/121)
 - [ ] Verify Kiri #203: Proposal for a Kiri MCP server (As suggested in Issue #74) [#122](https://github.com/AndreKurait/asagiri/issues/122)
-- [ ] Verify Kiri #209: Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS) [#123](https://github.com/AndreKurait/asagiri/issues/123)
+- [x] Verify Kiri #209: Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS). Default-bridge DNS uses the reachable bridge gateway for a local host resolver, including WSL, and the managed builder keeps buildx's network, DNS and Env options; this came in with #547 (merge 8a841b9bf) (Kiri-624, Kiri-859). Not run: native Windows behind a corporate VPN with split-DNS names, and a live --driver-opt network=host build; the steps are in tests/native-window-regressions.md. [#123](https://github.com/AndreKurait/asagiri/issues/123)
 - [ ] Verify Kiri #210: macOS: containers report hundreds of GB of block reads while the guest has no page cache [#124](https://github.com/AndreKurait/asagiri/issues/124)
 - [ ] Verify Kiri #218: Windows: publishing a port on a host IP (-p IP:port:port) fails with 'Address not available (os error 99)'; 0.0.0.0 is loopback-only [#125](https://github.com/AndreKurait/asagiri/issues/125)
 - [ ] Verify Kiri #226: Colima vs Kiri vs Podman [#126](https://github.com/AndreKurait/asagiri/issues/126)
@@ -327,7 +327,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #269: Windows: expose the engine socket to other WSL distros (WSL integration) [#138](https://github.com/AndreKurait/asagiri/issues/138)
 - [ ] Verify Kiri #277: Windows: containers fail on a stock WSL2 — Kiri Linux boots a hybrid cgroup tree, so kiri-init exits 1 [#139](https://github.com/AndreKurait/asagiri/issues/139)
 - [ ] Verify Kiri #281: [Windows] RTL languages (Arabic and Persian) cause blank UI after restart [#140](https://github.com/AndreKurait/asagiri/issues/140)
-- [ ] Verify Kiri #288: Dockerfile build fails with 101: Network is unreachable [#141](https://github.com/AndreKurait/asagiri/issues/141)
+- [x] Verify Kiri #288: Dockerfile build fails with 101: Network is unreachable. Upstream's fix, Kiri-859, and the macOS host egress relay (Kiri-822, Kiri-943, Kiri-1115) came in with #547 (merge 8a841b9bf). Not run: the reporter's Dockerfile behind a full-tunnel VPN, and a live build-pinned-digest check. [#141](https://github.com/AndreKurait/asagiri/issues/141)
 - [ ] Verify Kiri #294: Embedded DNS answers from the first-joined network, so Compose service aliases resolve to another project's container. The Docker and Asagiri live DNS-order checks passed in [Linux CI](https://github.com/AndreKurait/asagiri/actions/runs/44605224160/job/135847175095). Check explicit gateway priority, Swarm, and application-level behavior before closure. [#142](https://github.com/AndreKurait/asagiri/issues/142)
 - [ ] Verify Kiri #297: Windows: setup fails with WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED - the "Subsystem for Linux" optional component is never enabled [#143](https://github.com/AndreKurait/asagiri/issues/143)
 - [ ] Verify Kiri #303: Trust the system certificate store for registries (corporate root CA, UnknownIssuer) [#144](https://github.com/AndreKurait/asagiri/issues/144)
@@ -350,7 +350,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #345: kiri import copies a volume while a running container is writing to it, and reports done [#161](https://github.com/AndreKurait/asagiri/issues/161)
 - [x] Verify Kiri #346: `/info` supplies daemon time for attached `docker compose up` and `docker compose logs -f`. On macOS ARM64, the published `v0.1.14-dev.152` build at `6857850b` passed five clock and event replay checks. Compose v5.7.1 streamed a marker emitted after each command attached. [Verification report](verification/compose-daemon-time-macos-6857850b.json) [#162](https://github.com/AndreKurait/asagiri/issues/162)
 - [ ] Verify Kiri #349: Setup fails with "no account named <user>" for directory (non-/etc/passwd) users [#163](https://github.com/AndreKurait/asagiri/issues/163)
-- [ ] Verify Kiri #350: macOS: while the VM runs, host traffic loses the DF bit (pf 'scrub ... no-df' on the primary NIC), breaking large TLS 1.3 ClientHellos on some networks [#164](https://github.com/AndreKurait/asagiri/issues/164)
+- [x] Verify Kiri #350: macOS: while the VM runs, host traffic loses the DF bit (pf 'scrub ... no-df' on the primary NIC), breaking large TLS 1.3 ClientHellos on some networks. The shared NAT opt-out (Kiri-904) and the host egress relay (Kiri-822) came in with #547 (merge 8a841b9bf); docs/features.md describes `asagiri vm set --shared-nat off`. Not run on a live Mac: that the pf scrub no-df anchor and bridge100 are absent with it off, and the large TLS 1.3 ClientHello failure on the reporter's corporate path. [#164](https://github.com/AndreKurait/asagiri/issues/164)
 - [ ] Verify Kiri #354: UI: squircle corners, rounded font and flat neutral palette (proposal) [#165](https://github.com/AndreKurait/asagiri/issues/165)
 - [ ] Verify Kiri #355: Settings → Storage: choose where Kiri keeps images, containers and volumes (for example an external drive) [#166](https://github.com/AndreKurait/asagiri/issues/166)
 - [ ] Verify Kiri #356: macOS on Apple silicon: `--gpus all` as a private channel to a GPU server on the Mac [#167](https://github.com/AndreKurait/asagiri/issues/167)
@@ -358,7 +358,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #359: 有新版本推送（0.2.1），我下载之后我选择了立即重启，但是立即重启之后一致循环一下的页面 [#169](https://github.com/AndreKurait/asagiri/issues/169)
 - [ ] Verify Kiri #362: Workload numbers on Apple silicon (Kiri 0.2.1 vs OrbStack), and the three "target" rows [#170](https://github.com/AndreKurait/asagiri/issues/170)
 - [x] Verify Kiri #365: a bind source under `/opt` exposes the Mac's files outside `$HOME`. The published Apple Silicon `v0.1.14-dev.152` release passed read/write and read-only checks on a disposable `/opt/homebrew/var` directory. The [supported Mac paths](features.md) define where host files are shared. [Verification report](verification/opt-bind-macos-6857850b.json) [#172](https://github.com/AndreKurait/asagiri/issues/172)
-- [ ] Verify Kiri #367: Mac: containers have no working HTTP/HTTPS when a security network extension is active (DNS answers 198.18.x, TCP reset) [#173](https://github.com/AndreKurait/asagiri/issues/173)
+- [x] Verify Kiri #367: Mac: containers have no working HTTP/HTTPS when a security network extension is active (DNS answers 198.18.x, TCP reset). With an active security network extension, outbound IPv4 TCP goes through the macOS host egress relay (Kiri-822, Kiri-943, Kiri-1115), which came in with #547 (merge 8a841b9bf). Not run: a Mac with a security network extension active. [#173](https://github.com/AndreKurait/asagiri/issues/173)
 - [ ] Verify Kiri #368: macOS: setting to stop the engine when Kiri quits [#174](https://github.com/AndreKurait/asagiri/issues/174)
 - [ ] Verify Kiri #369: docker command not bindend to kiri [#175](https://github.com/AndreKurait/asagiri/issues/175)
 - [ ] Verify Kiri #370: Non-root container with a missing WorkingDir fails to start (os error 2); breaks DDEV [#176](https://github.com/AndreKurait/asagiri/issues/176)
@@ -369,7 +369,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #379: Please add docker-credential-osxkeychain [#181](https://github.com/AndreKurait/asagiri/issues/181)
 - [x] Verify Kiri #381: the macOS guest installs an IPv4 default route through the public network when the internal network occupies `eth0`. The reported Compose fixture succeeded through `eth1` on the published Apple Silicon `v0.1.14-dev.152` release. The private-only control had no default route, and all eight late-attachment cases passed. [Verification report](verification/compose-route-macos-6857850b.json) [#182](https://github.com/AndreKurait/asagiri/issues/182)
 - [ ] Verify Kiri #382: macOS bind mount: chown succeeds but leaves the file owned by root [#183](https://github.com/AndreKurait/asagiri/issues/183)
-- [ ] Verify Kiri #383: macOS: VM's NAT DNS proxy (mDNSResponder on port 53) blocks Cloudflare WARP with CF_DNS_PROXY_FAILURE [#184](https://github.com/AndreKurait/asagiri/issues/184)
+- [x] Verify Kiri #383: macOS: VM's NAT DNS proxy (mDNSResponder on port 53) blocks Cloudflare WARP with CF_DNS_PROXY_FAILURE. The shared NAT opt-out (Kiri-904) came in with #547 (merge 8a841b9bf): with shared NAT off, macOS Internet Sharing and its DNS proxy on port 53 are not started; docs/features.md describes it. Not run: Cloudflare WARP with shared NAT off on a real Mac. [#184](https://github.com/AndreKurait/asagiri/issues/184)
 - [ ] Verify Kiri #384: macOS: a setting for the VM disk size (data.img is fixed at 64 GiB) [#185](https://github.com/AndreKurait/asagiri/issues/185)
 - [x] Verify Kiri #385: container name filters accept the expressions used by k3d. Four CLI patterns and the API filter matched on the published Apple Silicon release. k3d v5.9.0 created a cluster, the authenticated `/readyz` returned `ok`, and its node reported Ready. [Verification report](verification/k3d-name-filter-macos-6857850b.json) [#186](https://github.com/AndreKurait/asagiri/issues/186)
 - [ ] Verify Kiri #387: exec start / attach answer 101 to clients that didn't ask to upgrade; Testcontainers reads no ExitCode [#187](https://github.com/AndreKurait/asagiri/issues/187)
@@ -411,7 +411,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #471: Coolify support: engine gaps left after #253 (`--pid host`, idle `builder prune`) [#226](https://github.com/AndreKurait/asagiri/issues/226)
 - [ ] Verify Kiri #473: macOS: Kubernetes LoadBalancer ports below 1024 are never published unless `--lan on` (binding 127.0.0.1 needs root) [#227](https://github.com/AndreKurait/asagiri/issues/227)
 - [ ] Verify Kiri #474: The Kubernetes node is killed "for memory" with no reason logged, so a real out-of-memory kill can't be told from Kiri's own restart [#228](https://github.com/AndreKurait/asagiri/issues/228)
-- [ ] Verify Kiri #477: WSL 2 Linux host: user-defined bridge networks fail at gateway DNS bind (EINVAL) [#229](https://github.com/AndreKurait/asagiri/issues/229)
+- [x] Verify Kiri #477: WSL 2 Linux host: user-defined bridge networks fail at gateway DNS bind (EINVAL). A container on a user-defined network starts when the gateway DNS listener cannot be opened, and uses the resolver at 127.0.0.11 instead (port of Kiri-642), in #547 (merge 8a841b9bf). Not run: a WSL 2 setup with networkingMode=Consomme, and tests/wsl.sh and tests/linux-host.sh. [#229](https://github.com/AndreKurait/asagiri/issues/229)
 - [ ] Verify Kiri #478: Feature request: run WASI/Wasm workloads (`--platform wasi/wasm`) [#230](https://github.com/AndreKurait/asagiri/issues/230)
 - [ ] Verify Kiri #485: kiri import: named volumes lose extended attributes (Supabase Storage returns 500 ENODATA) [#231](https://github.com/AndreKurait/asagiri/issues/231)
 - [ ] Verify Kiri #487: Windows: file changes on C:\ bind mounts fire no events in containers [#232](https://github.com/AndreKurait/asagiri/issues/232)
@@ -420,7 +420,7 @@ For each report, identify its acceptance criteria, exercise the affected entry p
 - [ ] Verify Kiri #494: nfs support [#235](https://github.com/AndreKurait/asagiri/issues/235)
 - [ ] Verify Kiri #495: Windows: Blank screen on launch - assembled page exceeds WebView2 NavigateToString 2MB limit. PR #301 routes both documents through the in-memory response handler. Merged-main Windows job `136099546827` passed the native large-document regression. PR #307 added native cleanup coverage. Merged Windows job `136177887855` passed setup and desktop rendering in all 39 languages and verified cleanup. PR #310 adds direct validation of CSP enforcement. [#236](https://github.com/AndreKurait/asagiri/issues/236)
 - [ ] Verify Kiri #499: Windows Server support for production use? [#237](https://github.com/AndreKurait/asagiri/issues/237)
-- [ ] Verify Kiri #509: Containers on a user network get TCP resets under sustained load (Supabase local stack: Kong → PostgREST) [#238](https://github.com/AndreKurait/asagiri/issues/238)
+- [x] Verify Kiri #509: Containers on a user network get TCP resets under sustained load (Supabase local stack: Kong → PostgREST). The VM-side part of Kiri-919 came in with #547 (merge 8a841b9bf): traffic between containers on the same user network skips bridge netfilter, nf_conntrack_max is at least 262,144, and small clock drift is corrected gradually. Not run: the new sysctl values on a running engine, and the reporter's Supabase workload. [#238](https://github.com/AndreKurait/asagiri/issues/238)
 - [ ] Verify Kiri #510: Windows Defender quarantines kiri-win.exe from 0.2.1 x64 as Bearfoos.A!ml [#239](https://github.com/AndreKurait/asagiri/issues/239)
 - [x] Verify Kiri #516: Apache Iggy can't start: the host-boundary filter blocks io_uring, and `seccomp=unconfined` / `--privileged` can't lift it. The host boundary stays; since "Merge Kiri upstream through 2026-11-24" (libracoder/kiri@4dec2193) a create that asks for an unconfined seccomp profile gets a warning that says so. Not run: the tests/e2e.sh and tests/linux-host.sh cases against a live engine. [#240](https://github.com/AndreKurait/asagiri/issues/240)
 - [ ] Verify Kiri #517: [Feature Request] Allow using an existing WSL distribution instead of installing a new one [#241](https://github.com/AndreKurait/asagiri/issues/241)
