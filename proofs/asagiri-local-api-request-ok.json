@@ -25,7 +25,9 @@
     {"name": "accept-del", "before": "0x21..=0x7e", "after": "0x21..=0x7f"},
     {"name": "refuse-tilde", "before": "0x21..=0x7e", "after": "0x21..=0x7d"},
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
-    {"name": "bad-byte-accepts", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"}
+    {"name": "bad-byte-accepts", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"},
+    {"name": "slash-at-end", "before": "bytes[0] != b'/'", "after": "bytes[bytes.len() - 1] != b'/'"},
+    {"name": "accept-high-bytes", "before": "0x21..=0x7e)", "after": "0x21..=0x7e | 0x80..=0xff)"}
   ],
   "retired_tests": []
 }

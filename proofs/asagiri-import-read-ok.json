@@ -12,7 +12,9 @@
     {"name": "changed-file-without-extract", "before": "Some(1) => force && extracted,", "after": "Some(1) => force,"},
     {"name": "fatal-tar-error-forced", "before": "        _ => false,", "after": "        _ => force && extracted,"},
     {"name": "success-needs-extract", "before": "Some(0) => true,", "after": "Some(0) => extracted,"},
-    {"name": "wrong-changed-code", "before": "Some(1) =>", "after": "Some(2) =>"}
+    {"name": "wrong-changed-code", "before": "Some(1) =>", "after": "Some(2) =>"},
+    {"name": "negative-code-ok", "before": "        _ => false,", "after": "        Some(-1) => true,\n        _ => false,"},
+    {"name": "signal-ok-forced", "before": "        _ => false,", "after": "        None => force,\n        _ => false,"}
   ],
   "retired_tests": []
 }
