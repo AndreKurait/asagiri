@@ -309,14 +309,18 @@ impl Throttled {
     fn due(&self, now: Instant) -> Option<usize> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let (last, skipped) = &mut *state;
-        if last.is_some_and(|t| now.saturating_duration_since(t) < WARN_EVERY) {
-            *skipped += 1;
-            return None;
+        let elapsed_ns = last.map(|t| now.saturating_duration_since(t).as_nanos());
+        let (due, next_skipped) = throttle_step(elapsed_ns, WARN_EVERY.as_nanos(), *skipped);
+        *skipped = next_skipped;
+        if due.is_some() {
+            *last = Some(now);
         }
-        *last = Some(now);
-        Some(std::mem::take(skipped))
+        due
     }
 }
+
+mod throttle_step;
+use throttle_step::throttle_step;
 
 static NO_PERMIT: Throttled = Throttled::new();
 static RELAY_FAILED: Throttled = Throttled::new();
