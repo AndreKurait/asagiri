@@ -1,0 +1,4 @@
+    // The first line starts with `enabled`; it has to end there.
+    proof {
+        assert(rule@.subrange(0, 7) =~= enabled_bytes());
+    }

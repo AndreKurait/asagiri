@@ -19,12 +19,14 @@ use super::filters::Filters;
 use super::http::{self, Request};
 use super::time;
 
+mod binfmt_runs_amd64_bytes;
 mod parse_link_bounds;
 mod path_within;
 mod upload_compression;
 mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
 
+use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
 use upload_compression::{Upload, upload_compression};
@@ -4515,7 +4517,7 @@ fn amd64_runs() -> bool {
 /// One binfmt_misc rule, as the kernel prints it: enabled, and its magic is
 /// an x86-64 ELF header (class 64, little-endian, machine 0x3e).
 fn binfmt_runs_amd64(rule: &str) -> bool {
-    rule.lines().next() == Some("enabled") && rule.lines().any(|l| l.strip_prefix("magic ").is_some_and(|m| m.starts_with("7f454c460201") && m.get(36..40) == Some("3e00")))
+    binfmt_runs_amd64_bytes(rule.as_bytes())
 }
 
 /// cgroup v2's `cpu.weight` (1–10000) for Docker's CPU shares (2–262144), as
@@ -11288,10 +11290,8 @@ mod network_option_tests {
         let qemu = "enabled\ninterpreter /usr/libexec/qemu-binfmt/x86_64-binfmt-P\nflags: POCF\noffset 0\nmagic 7f454c4602010100000000000000000002003e00\nmask fffffffffffefefcfffffffffffffffffeffffff\n";
         assert!(super::binfmt_runs_amd64(qemu));
         assert!(!super::binfmt_runs_amd64(&qemu.replace("enabled", "disabled")));
-        // aarch64 (machine b7) and 32-bit x86 (class 01, machine 03) are not it.
-        assert!(!super::binfmt_runs_amd64(&qemu.replace("02003e00", "0200b700")));
-        assert!(!super::binfmt_runs_amd64("enabled\nmagic 7f454c4601010100000000000000000002000300\n"));
-        assert!(!super::binfmt_runs_amd64("enabled\nextension .exe\n"));
+        // Every other rule (aarch64, 32-bit x86, no magic line) is proved:
+        // proofs/asagiri-api-binfmt-runs-amd64-bytes.
     }
 
     #[test]
