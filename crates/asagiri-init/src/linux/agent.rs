@@ -951,7 +951,7 @@ fn serve_loop(mut conn: File, paths: &Paths, node_daemon: Option<super::keeper::
                                         if let Err(e) = late.switch() {
                                             eprintln!("asagiri-init: resolv.conf of {id} not switched to the embedded DNS: {e}");
                                         }
-                                        dns.set_upstream(late.ip, late.servers);
+                                        dns.set_late_upstream(pid, late.ip, late.servers);
                                         // Dropped with the container, as its names are.
                                         if !p.run.dns_entries.iter().any(|(b, a)| *b == late.bridge && *a == late.ip) {
                                             p.run.dns_entries.push((late.bridge, late.ip));
