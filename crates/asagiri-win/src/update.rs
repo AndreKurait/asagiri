@@ -1580,6 +1580,26 @@ mod tests {
         assert!(super::verify_ed25519_with_key(&pub_hex, &no_sig).is_err());
     }
 
+    /// The byte table in `platform_part_matches` strips exactly what
+    /// `str::trim` strips: every White_Space character, and nothing else.
+    #[test]
+    fn platform_trim_is_str_trim_for_every_white_space_char() {
+        let trimmed = |t: &str, arch: &str| t.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(arch);
+        let mut seen = 0;
+        for c in ('\0'..=char::MAX).filter(|c| c.is_whitespace()) {
+            let t = format!("{c}x64{c};1033");
+            assert!(super::platform_matches(&t, "x64"), "U+{:04X}", c as u32);
+            assert_eq!(super::platform_matches(&t, "x64"), trimmed(&t, "x64"), "U+{:04X}", c as u32);
+            seen += 1;
+        }
+        assert_eq!(seen, 25);
+        for c in ['\u{180e}', '\u{200b}'] {
+            let t = format!("{c}x64{c};1033");
+            assert!(!super::platform_matches(&t, "x64"), "U+{:04X}", c as u32);
+            assert!(!trimmed(&t, "x64"), "U+{:04X}", c as u32);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn reads_this_installer_when_built() {
