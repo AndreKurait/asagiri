@@ -73,6 +73,10 @@ mod usage;
 mod may_navigate;
 #[cfg_attr(not(any(target_os = "macos", feature = "window")), allow(unused_imports))]
 use may_navigate::may_navigate;
+// Which What's new pages open (handle_with), proved for every address by
+// proofs/asagiri-ui-notes-url-ok.rs.
+mod notes_url_ok;
+use notes_url_ok::notes_url_ok;
 
 use crate::client;
 use crate::diag;
@@ -4758,13 +4762,6 @@ mod update_guard_tests {
         assert!(update::newer("0.3.1-rc.1028", "0.3.0"));
         assert!(update::newer("0.3.1", "0.3.1-rc.1028"));
     }
-}
-
-/// What's new's Read more: the feed names the page, so only one of
-/// Asagiri's releases on GitHub is opened.
-fn notes_url_ok(url: &str) -> bool {
-    url.strip_prefix("https://github.com/AndreKurait/asagiri/releases/")
-        .is_some_and(|rest| !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b)))
 }
 
 #[cfg(test)]
