@@ -1,0 +1,8 @@
+    while index < words.len()
+        invariant
+            0 <= index <= words@.len(),
+            value_slot == is_value_slot(words@, index as int),
+            json == exists|j: int| 0 <= j < index && #[trigger] visible(words@, j, Word::Json),
+            foreign == exists|j: int| 0 <= j < index && #[trigger] visible(words@, j, Word::Foreign),
+        decreases words@.len() - index,
+    {

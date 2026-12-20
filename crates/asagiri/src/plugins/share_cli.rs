@@ -19,6 +19,9 @@ use crate::share::Paint;
 // Proved by Verus (proofs/asagiri-share-cli-strip-flag-dashes.json).
 mod flag_dashes;
 use flag_dashes::flag_dashes;
+// Proved by Verus (proofs/asagiri-share-cli-visible-words.json).
+mod visible_words;
+use visible_words::{Word, visible_words};
 
 /// A plugin's way to share, from `GET /asagiri/plugins`.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,40 +74,35 @@ fn foreign_flag(a: &str) -> bool {
     strip_flag_dashes(a).is_some() && own_flag(a).is_none()
 }
 
+/// What `a` is to the scan for `--json` and plugin flags.
+fn word_of(a: &str) -> Word {
+    if matches!(a, "--name" | "--auth") {
+        Word::TakesValue
+    } else if a == "--json" {
+        Word::Json
+    } else if foreign_flag(a) {
+        Word::Foreign
+    } else {
+        Word::Other
+    }
+}
+
+/// `(json, foreign)` for `args`; `--name VALUE` and `--auth VALUE` take the next word.
+fn visible_args(args: &[String]) -> (bool, bool) {
+    let words: Vec<Word> = args.iter().map(|a| word_of(a.as_str())).collect();
+    visible_words(&words)
+}
+
 /// Whether `args` could name a plugin share and should query the engine for ways.
 fn should_lookup_plugins(args: &[String]) -> bool {
     if asks_help(args) || args.first().is_some_and(|a| SUBCOMMANDS.contains(&a.as_str())) {
         return false;
     }
-    // `--name VALUE` and `--auth VALUE` take the next word; skip it.
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
-        if matches!(a.as_str(), "--name" | "--auth") {
-            i += 2;
-            continue;
-        }
-        if foreign_flag(a) {
-            return true;
-        }
-        i += 1;
-    }
-    false
+    visible_args(args).1
 }
 
 fn has_json_flag(args: &[String]) -> bool {
-    let mut i = 0;
-    while i < args.len() {
-        if matches!(args[i].as_str(), "--name" | "--auth") {
-            i += 2;
-            continue;
-        }
-        if args[i] == "--json" {
-            return true;
-        }
-        i += 1;
-    }
-    false
+    visible_args(args).0
 }
 
 fn finish_json<T>(json_mode: bool, res: io::Result<T>, emitted: bool, mut out: impl FnMut(Value)) -> io::Result<T> {
