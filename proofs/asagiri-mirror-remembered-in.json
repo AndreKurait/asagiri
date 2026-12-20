@@ -1,0 +1,119 @@
+{
+  "summary": "The builder mirror's registry memory takes the store's registries in order (Docker Hub never stored, no entry twice), then drops the oldest entries not in the store while above MAX_SEEN, and the answer is Docker Hub followed by the memory.",
+  "source": "crates/asagiri/src/daemon/mirror/remembered_in.rs",
+  "signature": "pub(super) fn remembered_in(seen: &mut Vec<String>, now: Vec<String>) -> Vec<String> {",
+  "minimum_verified": 18,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while k < now.len() {",
+      "file": "proofs/asagiri-mirror-remembered-in-add.txt"
+    },
+    {
+      "anchor": "        while !known && i < seen.len() {",
+      "file": "proofs/asagiri-mirror-remembered-in-known.txt"
+    },
+    {
+      "anchor": "        if !known {",
+      "file": "proofs/asagiri-mirror-remembered-in-push.txt"
+    },
+    {
+      "anchor": "        k += 1;",
+      "file": "proofs/asagiri-mirror-remembered-in-next.txt"
+    },
+    {
+      "anchor": " {\n        // The oldest one no longer in `now`, if there is one.",
+      "file": "proofs/asagiri-mirror-remembered-in-evict.txt"
+    },
+    {
+      "anchor": "        while !found && i < seen.len() {",
+      "file": "proofs/asagiri-mirror-remembered-in-search.txt"
+    },
+    {
+      "anchor": "            while !in_now && j < now.len() {",
+      "file": "proofs/asagiri-mirror-remembered-in-member.txt"
+    },
+    {
+      "anchor": "            if in_now {",
+      "file": "proofs/asagiri-mirror-remembered-in-step.txt"
+    },
+    {
+      "anchor": "        if !found {",
+      "file": "proofs/asagiri-mirror-remembered-in-break.txt"
+    },
+    {
+      "anchor": "        seen.remove(i);",
+      "file": "proofs/asagiri-mirror-remembered-in-remove.txt"
+    },
+    {
+      "anchor": "    while j < seen.len() {",
+      "file": "proofs/asagiri-mirror-remembered-in-copy.txt"
+    },
+    {
+      "anchor": "\n    names",
+      "file": "proofs/asagiri-mirror-remembered-in-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "store-docker-hub",
+      "before": "let mut known = now[k].as_str() == \"docker.io\";",
+      "after": "let mut known = false;"
+    },
+    {
+      "name": "evict-at-the-limit",
+      "before": "while seen.len() > MAX_SEEN {",
+      "after": "while seen.len() >= MAX_SEEN {"
+    },
+    {
+      "name": "evict-the-newest",
+      "before": "                i += 1;\n            } else {\n                found = true;",
+      "after": "                found = true;\n            } else {\n                i += 1;"
+    },
+    {
+      "name": "skip-the-duplicate-check",
+      "before": "known = seen[i] == now[k];",
+      "after": "known = false;"
+    },
+    {
+      "name": "answer-without-hub",
+      "before": "vec![\"docker.io\".to_owned()]",
+      "after": "vec![\"docker.io.\".to_owned()]"
+    },
+    {
+      "name": "forget-a-current-registry",
+      "before": "in_now = seen[i] == now[j];",
+      "after": "in_now = false;"
+    },
+    {
+      "name": "copy-the-first-only",
+      "before": "names.push(seen[j].clone());",
+      "after": "names.push(seen[0].clone());"
+    },
+    {
+      "name": "duplicate-check-skips-the-first",
+      "before": "        let mut i = 0;\n        while !known",
+      "after": "        let mut i = 1;\n        while !known"
+    },
+    {
+      "name": "answer-skips-the-oldest",
+      "before": "    let mut j = 0;\n    while j < seen.len() {",
+      "after": "    let mut j = 1;\n    while j < seen.len() {"
+    },
+    {
+      "name": "smaller-memory",
+      "before": "MAX_SEEN: usize = 256",
+      "after": "MAX_SEEN: usize = 255"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,11 @@
+        proof {
+            if known {
+                assert(views(now@)[k as int] == now@[k as int]@);
+                if now@[k as int]@ != hub() {
+                    let t = choose|t: int| 0 <= t < i && seen@[t]@ == now@[k as int]@;
+                    assert(views(seen@)[t] == now@[k as int]@);
+                    assert(views(seen@).contains(now@[k as int]@));
+                }
+            }
+        }
+        k += 1;
