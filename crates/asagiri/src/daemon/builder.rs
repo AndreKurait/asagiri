@@ -307,18 +307,27 @@ fn ensure_image(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<asagiri_im
     say(&format!("Pulling {IMAGE} for Asagiri's builder"));
     let _gc = engine.gc.job();
     let reference = Reference::parse(PINNED).map_err(|e| Error::Io(io::Error::other(e.to_string())))?;
-    let pulled = Client::new()
-        .pull(&engine.store, &reference, &Platform::host_linux(), &|_| {})
+    // Fetched, not pulled: its blobs stay held until the tagged record is
+    // written. Recorded under the pinned reference first and tagged after,
+    // a create in between could mark that record's layers unpacked and
+    // evict their blobs, and the tagged copy, made before the marking, has
+    // no diff_ids: its layers would have neither.
+    let (pulled, pins) = Client::new()
+        .fetch_tee(&engine.store, &reference, &Platform::host_linux(), &|_| {}, &asagiri_image::Cancel::new(), None)
         .map_err(|e| {
             let detail = super::api::format_registry_transport_error(&e, &reference.registry, true);
             Error::Io(io::Error::other(format!("pulling {IMAGE}: {detail}")))
         })?;
     if !is_pinned(&engine.store, &pulled) {
-        let _ = engine.store.remove_image(&pulled.name);
+        drop(pins);
+        for d in pulled.referenced_digests() {
+            let _ = engine.store.remove_if_unused(d);
+        }
         return Err(Error::Io(io::Error::other(format!("pulled {PINNED} did not match pinned BuildKit config"))));
     }
     let name = Reference::parse(IMAGE).map(|r| r.short()).unwrap_or_else(|_| IMAGE.to_owned());
     engine.store.put_image(pulled.tagged(name.clone()))?;
+    drop(pins);
     // Known by its tag only: the blobs stay, the tagged record uses them.
     if pulled.name != name {
         let _ = engine.store.remove_image(&pulled.name);

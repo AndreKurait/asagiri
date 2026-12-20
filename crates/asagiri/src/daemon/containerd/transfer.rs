@@ -300,7 +300,8 @@ pub fn pull(ctx: &Ctx, ns: &str, p: &Pull, prog: &Progress, asker: &Asker) -> Re
         asagiri_image::Progress::MirrorFallback { mirror, reason } => prog.event(&format!("The mirror {mirror} failed ({reason}): trying the next")),
     };
     let cancel = p.cancel.clone();
-    let fetch = |creds: Option<Credentials>| asagiri_image::Client::new().with_credentials(creds).fetch_with(&engine.store, &p.reference, &p.platform, &on, &cancel);
+    // The blobs stay held until the image is recorded (`record_pulled`).
+    let fetch = |creds: Option<Credentials>| asagiri_image::Client::new().with_credentials(creds).fetch_tee(&engine.store, &p.reference, &p.platform, &on, &cancel, None);
     let mut got = fetch(p.credentials.clone());
     // Refused anonymously: ask the client, once.
     if p.credentials.is_none()
@@ -309,17 +310,33 @@ pub fn pull(ctx: &Ctx, ns: &str, p: &Pull, prog: &Progress, asker: &Asker) -> Re
     {
         got = fetch(Some(c));
     }
-    let image = got.map_err(|e| match e {
+    let (image, pins) = got.map_err(|e| match e {
         asagiri_image::registry::Error::NotFound(m) => Status::not_found(m),
         asagiri_image::registry::Error::NoPlatform { .. } => Status::not_found(e.to_string()),
         asagiri_image::registry::Error::Status { status: 401 | 403, .. } => Status::permission_denied(crate::diag::redact::patterns(&e.to_string())),
         e => Status::unavailable(crate::diag::redact::patterns(&e.to_string())),
     })?;
-    let top = image.index_digest.clone().unwrap_or_else(|| image.digest.clone());
     let names = if p.names.is_empty() { vec![full.clone()] } else { p.names.clone() };
+    let target = record_pulled(ctx, ns, p, &image, &names, pins)?;
+    for n in &names {
+        prog.sure("saved", n, Some(desc_of(&target)));
+    }
+    prog.event(&format!("Completed pull from {ir}"));
+    Ok((image, target))
+}
+
+/// Records a fetched image under `names` in `ns`, the fetch's blob `pins`
+/// held until it is. Host blob eviction (engine.rs `ensure_layers`,
+/// `evict_image_blobs`) removes a layer's blob once a record in the index
+/// marks it unpacked in the guest; this image's records have no diff_id
+/// yet, so a blob evicted before they are written leaves a layer with
+/// neither, and the next create fails with "No such file or directory".
+fn record_pulled(ctx: &Ctx, ns: &str, p: &Pull, image: &asagiri_image::Image, names: &[String], pins: Vec<asagiri_image::store::Pin>) -> Result<Target, Status> {
+    let engine = &ctx.engine;
+    let top = image.index_digest.clone().unwrap_or_else(|| image.digest.clone());
     let target = if ns == MOBY {
         let _g = engine.gc.read();
-        for n in &names {
+        for n in names {
             let short = super::moby::short_name(n);
             engine.store.put_image(asagiri_image::Image { name: short.clone(), ..image.clone() }).map_err(|e| Status::internal(e.to_string()))?;
             engine.emit_image("pull", &image.config_digest, &short);
@@ -327,7 +344,7 @@ pub fn pull(ctx: &Ctx, ns: &str, p: &Pull, prog: &Progress, asker: &Asker) -> Re
         drop(_g);
         let t = target_of(ctx, &top).map_err(status)?;
         if !p.labels.is_empty() {
-            for n in &names {
+            for n in names {
                 super::images::put(ctx, ns, n, t.clone(), p.labels.clone(), p.lease.as_deref(), true).map_err(status)?;
             }
         }
@@ -337,16 +354,13 @@ pub fn pull(ctx: &Ctx, ns: &str, p: &Pull, prog: &Progress, asker: &Asker) -> Re
         record_blobs(ctx, ns, &top, Some(&p.reference), p.lease.as_deref()).map_err(status)?;
         drop(_g);
         let t = target_of(ctx, &top).map_err(status)?;
-        for n in &names {
+        for n in names {
             super::images::put(ctx, ns, n, t.clone(), p.labels.clone(), p.lease.as_deref(), true).map_err(status)?;
         }
         t
     };
-    for n in &names {
-        prog.sure("saved", n, Some(desc_of(&target)));
-    }
-    prog.event(&format!("Completed pull from {ir}"));
-    Ok((image, target))
+    drop(pins);
+    Ok(target)
 }
 
 /// An `Any` of the type `M`, or None.
@@ -723,5 +737,63 @@ mod tests {
         assert_eq!(r(AuthType::Header, "", "Bearer abc").unwrap().registry_token, "abc");
         assert_eq!(r(AuthType::Header, "", &format!("Basic {}", asagiri_image::b64::encode(b"u:p"))).unwrap().username, "u");
         assert!(r(AuthType::None, "", "").is_none());
+    }
+
+    /// A pull into Docker's namespace (`ctr -n moby`, nerdctl): the fetch
+    /// hands its blob pins to `record_pulled`, which holds them until the
+    /// records are written. Another image's create, its layer marked unpacked
+    /// through an older record, evicts in that window; the blob stays, and
+    /// the recorded image passes the next create's check. With the pins
+    /// dropped at the fetch (`fetch_with`), the layer had neither a blob nor
+    /// a diff_id and the check failed with "No such file or directory".
+    #[test]
+    fn a_pulled_image_keeps_its_blobs_until_it_is_recorded() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("asagiri-ctrd-pull-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ctx = super::super::containers::wasm_fixture(&root);
+        let store = &ctx.engine.store;
+        let put = |bytes: &[u8]| {
+            let mut w = store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let tar = vec![0x52u8; 1024];
+        let diff = asagiri_image::store::sha256_digest(&tar);
+        let (layer_digest, size) = put(&tar);
+        let cfg = serde_json::json!({"os": "linux", "architecture": "arm64", "config": {}, "rootfs": {"type": "layers", "diff_ids": [&diff]}});
+        let (cfg_digest, _) = put(&serde_json::to_vec(&cfg).unwrap());
+        let mut layer = asagiri_image::Layer::new(layer_digest.clone(), size, "application/vnd.oci.image.layer.v1.tar".into());
+        layer.source = Some("registry.invalid/pulled".into());
+        let mut image = asagiri_image::archive::from_config("registry.invalid/pulled:1".into(), &cfg_digest, &cfg, vec![layer]);
+        image.digest = oci::synthesise(store, &cfg_digest, &image.layers).unwrap();
+        assert_eq!(image.layers[0].diff_id, None, "a fetched record has no diff_id");
+
+        // An older image with the same layer, unpacked in the guest.
+        store.put_image(asagiri_image::Image { name: "older:1".into(), ..image.clone() }).unwrap();
+        store.mark_layers_unpacked(&[(layer_digest.clone(), diff.clone(), tar.len() as u64)]).unwrap();
+
+        // The fetch returned with its pins; an eviction comes before the record.
+        let pins = store.hold_image(&image);
+        assert_eq!(store.evict_unpacked_blob(&layer_digest), 0, "a held blob is not evicted");
+        let name = "registry.invalid/pulled:1".to_owned();
+        let p = Pull {
+            reference: Reference::parse(&name).unwrap(),
+            platform: asagiri_image::Platform::host_linux(),
+            credentials: None,
+            names: Vec::new(),
+            labels: Labels::new(),
+            lease: None,
+            cancel: asagiri_image::Cancel::new(),
+        };
+        let target = record_pulled(&ctx, MOBY, &p, &image, std::slice::from_ref(&name), pins).unwrap();
+        assert_eq!(target.digest, image.digest);
+
+        let recorded = store.find(&super::super::moby::short_name(&name)).unwrap().expect("recorded");
+        assert!(store.blob_path(&layer_digest).unwrap().is_file() || recorded.layers[0].diff_id.is_some(), "a layer keeps its blob or its diff_id");
+        store.check_image(&recorded).expect("the next create's check");
+
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
