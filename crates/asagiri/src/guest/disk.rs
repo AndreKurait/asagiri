@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod gib_bytes;
+mod parse_u64;
 
 use gib_bytes::{GIB, gib_bytes};
+use parse_u64::parse_u64;
 
 /// Default template data disk size in GiB (`cargo xtask disk` makes a 64 GiB
 /// sparse ext4 template).
@@ -33,7 +35,7 @@ pub fn size_bytes(gb: u64) -> io::Result<u64> {
 }
 
 pub fn parse_size_gb(value: &str) -> io::Result<u64> {
-    let gb = value.parse::<u64>().map_err(|_| invalid_size())?;
+    let gb = parse_u64(value.as_bytes()).ok_or_else(invalid_size)?;
     size_bytes(gb)?;
     Ok(gb)
 }
@@ -219,6 +221,35 @@ mod tests {
                 io::ErrorKind::InvalidInput,
                 "expected InvalidInput for {value:?}"
             );
+        }
+    }
+
+    #[test]
+    fn parse_u64_matches_std_parse() {
+        let alphabet = *b"019+- a.";
+        let mut inputs: Vec<Vec<u8>> = vec![Vec::new()];
+        for &first in &alphabet {
+            inputs.push(vec![first]);
+            for &second in &alphabet {
+                inputs.push(vec![first, second]);
+                for &third in &alphabet {
+                    inputs.push(vec![first, second, third]);
+                }
+            }
+        }
+        for text in [
+            "18446744073709551615",
+            "18446744073709551616",
+            "+18446744073709551615",
+            "0018446744073709551615",
+            "99999999999999999999",
+            "8589934591",
+        ] {
+            inputs.push(text.as_bytes().to_vec());
+        }
+        for bytes in inputs {
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(parse_u64(&bytes), text.parse::<u64>().ok(), "{text:?}");
         }
     }
 
