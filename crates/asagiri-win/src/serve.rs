@@ -18,6 +18,7 @@ mod containerd_api_setting;
 mod decode_header;
 mod gave_up;
 mod header;
+mod is_system_account_name;
 mod is_trusted_token;
 mod is_trusted_wts_owner;
 mod resolve_engine_token;
@@ -28,6 +29,7 @@ use decode_header::decode_header;
 use decode_header::MAX_FRAME;
 use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
 use header::header;
+use is_system_account_name::is_system_account_name;
 use is_trusted_token::is_trusted_token;
 use is_trusted_wts_owner::is_trusted_wts_owner;
 use resolve_engine_token::{resolve_engine_token, ProcessInfo, TokenTrust};
@@ -789,11 +791,7 @@ fn service_binary_path(cmd: &str) -> Option<&str> {
 
 /// Whether a service's configured start account is LocalSystem (`SYSTEM`).
 fn is_system_service_account(account: &str) -> bool {
-    let a = account.trim();
-    a.eq_ignore_ascii_case("LocalSystem")
-        || a.eq_ignore_ascii_case(r".\LocalSystem")
-        || a.eq_ignore_ascii_case(r"NT AUTHORITY\LocalSystem")
-        || a.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
+    is_system_account_name(account.trim().as_bytes())
 }
 
 /// Reads a NUL-terminated UTF-16 string pointer, returning None when null.

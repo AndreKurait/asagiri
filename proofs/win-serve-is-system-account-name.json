@@ -1,0 +1,52 @@
+{
+  "summary": "A service start account names LocalSystem exactly when it is LocalSystem, .\\\\LocalSystem, NT AUTHORITY\\\\SYSTEM or NT AUTHORITY\\\\LocalSystem, ignoring ASCII case as str::eq_ignore_ascii_case does; every other byte string, longer, shorter or different, is refused.",
+  "source": "crates/asagiri-win/src/serve/is_system_account_name.rs",
+  "signature": "pub(super) fn is_system_account_name(account: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut i = 0;\n    while i < account.len() {",
+      "file": "proofs/win-serve-is-system-account-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "case-sensitive",
+      "before": "if matches!(account[i], b'A'..=b'Z') { account[i] + 32 } else { account[i] }",
+      "after": "account[i]"
+    },
+    {
+      "name": "prefix-only",
+      "before": "        i += 1;\n    }\n    true",
+      "after": "        i += 2;\n    }\n    true"
+    },
+    {
+      "name": "local-service",
+      "before": "[b'n', b't', b' ', b'a', b'u', b't', b'h', b'o', b'r', b'i', b't', b'y', b'\\\\', b's', b'y', b's', b't', b'e', b'm']",
+      "after": "[b'n', b't', b' ', b'a', b'u', b't', b'h', b'o', b'r', b'i', b't', b'y', b'\\\\', b's', b'e', b'r', b'v', b'c', b'e']"
+    },
+    {
+      "name": "other-user",
+      "before": "    } else if account.len() == DOT_LOCAL_SYSTEM.len() {",
+      "after": "    } else if account.len() == 0 {"
+    },
+    {
+      "name": "any-length-accepted",
+      "before": "        return false;\n    };",
+      "after": "        &NT_LOCAL_SYSTEM\n    };"
+    },
+    {
+      "name": "mismatch-ignored",
+      "before": "        if lower != name[i] {\n            return false;\n        }\n",
+      "after": ""
+    }
+  ],
+  "retired_tests": []
+}
