@@ -62,6 +62,16 @@
       "name": "first-component",
       "before": "start -= 1;",
       "after": "start = 0;"
+    },
+    {
+      "name": "case-range-widened",
+      "before": "matches!(want, b'a'..=b'z')",
+      "after": "matches!(want, b'-'..=b'z')"
+    },
+    {
+      "name": "wrong-table-byte",
+      "before": "b'g', b'e', b'.'",
+      "after": "b'g', b'e', b'_'"
     }
   ],
   "retired_tests": [
