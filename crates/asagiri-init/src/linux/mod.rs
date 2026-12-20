@@ -1,5 +1,6 @@
 mod agent;
 mod apparmor;
+mod arg_mode;
 mod cgroup;
 mod cgroup_kill;
 mod container;
@@ -57,6 +58,7 @@ use std::path::PathBuf;
 
 use asagiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
 
+use arg_mode::{ArgMode, arg_mode};
 use decimal_u64::decimal_u64;
 use holder_is_orphan::holder_is_orphan;
 use sys::{boottime_ns, check, mount};
@@ -248,39 +250,29 @@ enum InitMode {
 /// Anything else is refused rather than ignored. In the VM (PID 1), the kernel
 /// passes init what it does not know of its command line; none is read.
 fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<InitMode> {
+    use std::os::unix::ffi::OsStrExt;
     let mut iter = args;
-    let Some(first) = iter.next() else {
-        return Ok(InitMode::Default);
+    let first = iter.next();
+    let second = if first.is_some() { iter.next() } else { None };
+    let third = if second.is_some() { iter.next() } else { None };
+    let pod_id = second.as_deref().and_then(std::ffi::OsStr::to_str);
+    let valid_pod_id = pod_id.is_some_and(asagiri_proto::is_valid_pod_id);
+    let unknown = |arg: &Option<std::ffi::OsString>| {
+        io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {:?}", arg.as_deref().unwrap_or_default()))
     };
-    match first.to_str() {
-        Some("--node") => {
-            if let Some(extra) = iter.next() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {extra:?}")));
-            }
-            Ok(InitMode::Node)
-        }
-        Some("--scope-helper") => {
-            if let Some(extra) = iter.next() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {extra:?}")));
-            }
-            Ok(InitMode::ScopeHelper)
-        }
-        Some("--keeper") => {
-            let Some(id_os) = iter.next() else {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--keeper requires a 64-hex pod id"));
-            };
-            if let Some(extra) = iter.next() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {extra:?}")));
-            }
-            let Some(id) = id_os.to_str() else {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid non-utf8 pod id"));
-            };
-            if !asagiri_proto::is_valid_pod_id(id) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid pod id {id:?}")));
-            }
-            Ok(InitMode::Keeper { pod_id: id.to_owned() })
-        }
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {first:?}"))),
+    match arg_mode(first.as_deref().map(OsStrExt::as_bytes), second.is_some(), third.is_some(), valid_pod_id) {
+        ArgMode::Default => Ok(InitMode::Default),
+        ArgMode::Node => Ok(InitMode::Node),
+        ArgMode::ScopeHelper => Ok(InitMode::ScopeHelper),
+        ArgMode::Keeper => Ok(InitMode::Keeper { pod_id: pod_id.unwrap_or_default().to_owned() }),
+        ArgMode::UnknownFirst => Err(unknown(&first)),
+        ArgMode::ExtraSecond => Err(unknown(&second)),
+        ArgMode::ExtraThird => Err(unknown(&third)),
+        ArgMode::MissingPodId => Err(io::Error::new(io::ErrorKind::InvalidInput, "--keeper requires a 64-hex pod id")),
+        ArgMode::BadPodId => Err(match pod_id {
+            None => io::Error::new(io::ErrorKind::InvalidInput, "invalid non-utf8 pod id"),
+            Some(id) => io::Error::new(io::ErrorKind::InvalidInput, format!("invalid pod id {id:?}")),
+        }),
     }
 }
 
