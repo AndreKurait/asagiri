@@ -1,0 +1,46 @@
+{
+  "summary": "An IPAM gateway or auxiliary address is refused exactly when its host part (modulo 2^32) is 0 or 2^(32 - prefix) - 1 for a prefix below /31, and never for /31, /32 or any prefix byte past them, without a shift out of range.",
+  "source": "crates/asagiri/src/daemon/network/network_or_broadcast.rs",
+  "signature": "pub(super) fn network_or_broadcast(ip: [u8; 4], net: [u8; 4], prefix: u8) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "        return host",
+      "file": "proofs/asagiri-network-network-or-broadcast-bits.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "slash-31-checked",
+      "before": "if prefix < 31 {",
+      "after": "if prefix < 32 {"
+    },
+    {
+      "name": "network-address-allowed",
+      "before": "host == 0 ||",
+      "after": "host == 1 ||"
+    },
+    {
+      "name": "broadcast-ignores-prefix",
+      "before": "(u32::MAX >> (prefix as u32))",
+      "after": "u32::MAX"
+    },
+    {
+      "name": "host-off-by-one",
+      "before": "address.wrapping_sub(network)",
+      "after": "address.wrapping_sub(network).wrapping_add(1)"
+    },
+    {
+      "name": "fourth-byte-ignored",
+      "before": "| (ip[3] as u32);",
+      "after": "| (ip[2] as u32);"
+    }
+  ],
+  "retired_tests": []
+}

@@ -25,7 +25,9 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 mod in_subnet;
+mod network_or_broadcast;
 pub use in_subnet::in_subnet;
+use network_or_broadcast::network_or_broadcast;
 
 /// Merge ordered host parts without copying the occupied tree or scanning
 /// entries before an IP range. Duplicates are fine for `first_gap`.
@@ -790,11 +792,8 @@ fn parse_ipam6(c: &serde_json::Value, subnet: &str) -> Result<Ipam6, String> {
 /// addresses for IPAM gateway and auxiliary addresses on subnets with `prefix < 31`
 /// (guarding `prefix < 31` so `/31` and `/32` never overflow the shift).
 fn check_ipam_host_addr(ip: [u8; 4], net: [u8; 4], prefix: u8, what: &str, s: &str, subnet: &str) -> Result<(), String> {
-    if prefix < 31 {
-        let host = u32::from_be_bytes(ip).wrapping_sub(u32::from_be_bytes(net));
-        if host == 0 || host == (u32::MAX >> u32::from(prefix)) {
-            return Err(format!("invalid {what} {s}: it is the network or broadcast address of subnet {subnet}"));
-        }
+    if network_or_broadcast(ip, net, prefix) {
+        return Err(format!("invalid {what} {s}: it is the network or broadcast address of subnet {subnet}"));
     }
     Ok(())
 }
