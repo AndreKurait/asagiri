@@ -1,0 +1,9 @@
+    while end <= stem_len
+        invariant
+            0 <= end <= stem_len + 1,
+            stem_len == slice@.len() - 6,
+            suffix@ == suffix_bytes(),
+            valid(slice@),
+            path@ == expand(stem_of(slice@), end as int),
+        decreases stem_len + 1 - end,
+    {

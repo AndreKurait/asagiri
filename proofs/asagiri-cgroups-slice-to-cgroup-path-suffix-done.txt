@@ -1,0 +1,5 @@
+        suffix_index += 1;
+    }
+    proof {
+        assert(slice@.subrange(stem_len as int, slice@.len() as int) =~= suffix_bytes());
+    }

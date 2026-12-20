@@ -1,0 +1,5 @@
+                path.push(suffix[suffix_copy]);
+                proof {
+                    assert(suffix_bytes().subrange(0, suffix_copy as int + 1)
+                        =~= suffix_bytes().subrange(0, suffix_copy as int) + seq![suffix_bytes()[suffix_copy as int]]);
+                }

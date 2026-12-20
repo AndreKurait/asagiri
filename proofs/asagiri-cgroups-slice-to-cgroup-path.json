@@ -1,0 +1,169 @@
+{
+  "summary": "A systemd slice name is accepted exactly when it ends in .slice and its stem is nonempty, has no leading, trailing or doubled '-', only ASCII letters, digits and -_.:\\ bytes, no '..', and a first part other than system, user or init; then the path is /p1.slice/p1-p2.slice/.../stem.slice, starting with '/' and ending in '/' plus the name, and each refusal gets the error of the first failing check.",
+  "source": "crates/asagiri/src/daemon/cgroups/slice_path.rs",
+  "signature": "pub(super) fn slice_cgroup_path(slice: &[u8]) -> Result<Vec<u8>, SliceError> {",
+  "minimum_verified": 15,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let suffix: [u8; 6] = [b'.', b's', b'l', b'i', b'c', b'e'];",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-suffix-let.txt"
+    },
+    {
+      "anchor": "    while suffix_index < 6 {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-suffix-loop.txt"
+    },
+    {
+      "anchor": "        if slice[stem_len + suffix_index] != suffix[suffix_index] {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-suffix-mismatch.txt"
+    },
+    {
+      "anchor": "        suffix_index += 1;\n    }",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-suffix-done.txt"
+    },
+    {
+      "anchor": "    while dash_index < stem_len {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-dash-loop.txt"
+    },
+    {
+      "anchor": "        if slice[dash_index - 1] == b'-' && slice[dash_index] == b'-' {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-dash-found.txt"
+    },
+    {
+      "anchor": "    while char_index < stem_len {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-char-loop.txt"
+    },
+    {
+      "anchor": "            return Err(SliceError::InvalidCharacters);",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-char-bad.txt"
+    },
+    {
+      "anchor": "    while dot_index < stem_len {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-dot-loop.txt"
+    },
+    {
+      "anchor": "        if slice[dot_index - 1] == b'.' && slice[dot_index] == b'.' {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-dot-found.txt"
+    },
+    {
+      "anchor": "    while root_len < stem_len && slice[root_len] != b'-' {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-root-loop.txt"
+    },
+    {
+      "anchor": "    if system || user || init {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-reserved.txt"
+    },
+    {
+      "anchor": "    while end <= stem_len {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-build-loop.txt"
+    },
+    {
+      "anchor": "            while copy_index < end {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-copy-loop.txt"
+    },
+    {
+      "anchor": "                path.push(slice[copy_index]);",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-copy-step.txt"
+    },
+    {
+      "anchor": "            while suffix_copy < 6 {",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-suffix-copy-loop.txt"
+    },
+    {
+      "anchor": "                path.push(suffix[suffix_copy]);",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-suffix-copy-step.txt"
+    },
+    {
+      "anchor": "                suffix_copy += 1;\n            }",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-component-done.txt"
+    },
+    {
+      "anchor": "        end += 1;",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-advance.txt"
+    },
+    {
+      "anchor": "    Ok(path)",
+      "file": "proofs/asagiri-cgroups-slice-to-cgroup-path-ok.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-trailing-dash",
+      "before": " || slice[stem_len - 1] == b'-'",
+      "after": ""
+    },
+    {
+      "name": "skip-first-suffix-byte",
+      "before": "let mut suffix_index = 0;",
+      "after": "let mut suffix_index = 1;"
+    },
+    {
+      "name": "skip-first-dash-pair",
+      "before": "let mut dash_index = 1;",
+      "after": "let mut dash_index = 2;"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'.' | b':'",
+      "after": "b'.' | b'/' | b':'"
+    },
+    {
+      "name": "accept-dot-dot",
+      "before": "let mut dot_index = 1;",
+      "after": "let mut dot_index = stem_len;"
+    },
+    {
+      "name": "user-not-reserved",
+      "before": "let user = root_len == 4",
+      "after": "let user = root_len == 5"
+    },
+    {
+      "name": "init-prefix-reserved",
+      "before": "let init = root_len == 4",
+      "after": "let init = root_len >= 4"
+    },
+    {
+      "name": "only-the-leaf-component",
+      "before": "end == stem_len || slice[end] == b'-'",
+      "after": "end == stem_len"
+    },
+    {
+      "name": "component-without-slash",
+      "before": "path.push(b'/');",
+      "after": "path.push(b'-');"
+    },
+    {
+      "name": "missing-suffix-reported-as-invalid",
+      "before": "if slice.len() < 6 {\n        return Err(SliceError::MissingSuffix);",
+      "after": "if slice.len() < 6 {\n        return Err(SliceError::Invalid);"
+    },
+    {
+      "name": "accept-non-ascii-bytes",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'9' | 0x80..=0xff"
+    },
+    {
+      "name": "system-not-reserved",
+      "before": "slice[5] == b'm'",
+      "after": "slice[5] == b'n'"
+    },
+    {
+      "name": "bare-suffix-reported-missing",
+      "before": "slice.len() < 6",
+      "after": "slice.len() < 7"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::cgroups::tests::slice_to_cgroup_path_expands_hierarchy_and_rejects_bad_names",
+      "covered_by": "slice_to_cgroup_path returns the bytes of slice_cgroup_path(slice.as_bytes()) on Ok and an Err for every SliceError; ensures path@ == cgroup_path(stem_of(slice@)) gives /asagiri.slice, /asagiri.slice/asagiri-pods.slice and /kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod1a2b_3c4d.slice; ensures result.is_ok() == valid(slice@) rejects '' and 'asagiri' (no suffix), '.slice' (empty stem), '-a.slice', 'a-.slice', 'a--b.slice' (shape), '../x.slice' and 'a/b.slice' ('/' not allowed)"
+    }
+  ]
+}
