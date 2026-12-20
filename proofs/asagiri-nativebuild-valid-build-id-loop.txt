@@ -1,0 +1,8 @@
+    while index < bytes.len()
+        invariant
+            0 <= index <= bytes@.len(),
+            bytes@ == utf8(id),
+            1 <= bytes@.len() <= 64,
+            forall|i: int| 0 <= i < index ==> alphanumeric(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

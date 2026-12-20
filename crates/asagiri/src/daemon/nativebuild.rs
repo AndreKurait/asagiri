@@ -26,6 +26,9 @@ use super::buildports::{Network, Platform, Ports, extra_platforms};
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
 
+mod valid_build_id;
+pub use valid_build_id::valid_build_id;
+
 /// Named `--build-context` validated before dispatching to `asagiri-forge worker`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NamedContext {
@@ -1402,10 +1405,6 @@ fn find_build(build_dir: &Path, id: &str) -> Result<Option<ForgeBuild>, Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::Io(e)),
     }
-}
-
-pub fn valid_build_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 pub fn list_builds() -> Result<Value, Error> {
