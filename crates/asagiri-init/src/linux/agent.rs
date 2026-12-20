@@ -16,6 +16,10 @@ use super::outbox::{CONTROLLER_BUDGET, OUTPUT_FRAME_OVERHEAD, Outbox};
 use super::roots::Roots;
 use super::{fsnotify, layers, meminfo_full, sys};
 
+mod clock_adjustment;
+
+use clock_adjustment::{ClockAdjust, clock_adjustment};
+
 /// Input held for a process that is not reading yet. The host sends at most
 /// `INPUT_WINDOW` bytes beyond what `InputConsumed` acknowledged, so a
 /// correct host never gets here; a broken one has the process's stdin closed
@@ -1316,33 +1320,6 @@ fn self_rss_kib() -> u64 {
     pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 / 1024
 }
 
-const CLOCK_SLOP_NS: u64 = 250_000_000;
-const CLOCK_STEP_NS: u64 = 1_000_000_000;
-const ADJ_MAX_PHASE_US: i64 = 500_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClockAdjust {
-    None,
-    /// Smoothly slew `offset_us` microseconds via `adjtimex(ADJ_OFFSET_SINGLESHOT)`.
-    Slew(i64),
-    /// Hard-step `CLOCK_REALTIME` after large jumps (e.g. VM wake from sleep).
-    Step,
-}
-
-/// Decides how the guest clock should correct drift toward `target_ns` (Unix ns):
-/// ignore `<= 250 ms`, slew `(250 ms, 1 s]` smoothly, and hard-step `> 1 s` (#509).
-fn clock_adjustment(now_ns: u64, target_ns: u64) -> ClockAdjust {
-    let diff = now_ns.abs_diff(target_ns);
-    if diff <= CLOCK_SLOP_NS {
-        return ClockAdjust::None;
-    }
-    if diff > CLOCK_STEP_NS {
-        return ClockAdjust::Step;
-    }
-    let signed_us = if target_ns >= now_ns { (diff / 1_000) as i64 } else { -((diff / 1_000) as i64) };
-    ClockAdjust::Slew(signed_us.clamp(-ADJ_MAX_PHASE_US, ADJ_MAX_PHASE_US))
-}
-
 /// Reads one frame into `buf`. Returns false on a clean end of stream.
 fn read_frame(conn: &mut File, buf: &mut Vec<u8>) -> io::Result<bool> {
     buf.resize(4, 0);
@@ -1784,23 +1761,8 @@ mod cleanup_tests {
 
 #[cfg(test)]
 mod clock_tests {
-    use super::{ClockAdjust, clock_adjustment};
-
-    #[test]
-    fn slews_subsecond_drift_and_steps_only_large_jumps() {
-        let now = 1_792_800_000_000_000_000;
-        assert_eq!(clock_adjustment(now, now), ClockAdjust::None);
-        assert_eq!(clock_adjustment(now, now + 200_000_000), ClockAdjust::None);
-        assert_eq!(clock_adjustment(now + 200_000_000, now), ClockAdjust::None);
-        // Sub-second drift (> 250 ms, <= 1 s) slews smoothly via adjtimex instead of stepping.
-        assert_eq!(clock_adjustment(now, now + 300_000_000), ClockAdjust::Slew(300_000));
-        assert_eq!(clock_adjustment(now + 300_000_000, now), ClockAdjust::Slew(-300_000));
-        assert_eq!(clock_adjustment(now, now + 800_000_000), ClockAdjust::Slew(500_000));
-        assert_eq!(clock_adjustment(now + 800_000_000, now), ClockAdjust::Slew(-500_000));
-        // An hour behind, after the Mac slept, still hard-steps.
-        assert_eq!(clock_adjustment(now - 3_600_000_000_000, now), ClockAdjust::Step);
-        assert_eq!(clock_adjustment(now, now + 1_500_000_000), ClockAdjust::Step);
-    }
+    // slews_subsecond_drift_and_steps_only_large_jumps is retired: every one of its
+    // cases follows from proofs/init-agent-clock-adjustment.rs for all u64 pairs.
 }
 
 #[cfg(test)]

@@ -1,0 +1,20 @@
+{
+  "summary": "A failed cgroup.kill write permits the pidfd fallback exactly for Linux ENOENT (2) and EOPNOTSUPP (95); every other errno and an error without one fail the stop.",
+  "source": "crates/asagiri-init/src/linux/cgroup_kill/fallback_errno.rs",
+  "signature": "pub(super) fn fallback_errno(errno: Option<i32>) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "unsupported-not-allowed", "before": "Some(ENOENT | EOPNOTSUPP)", "after": "Some(ENOENT)"},
+    {"name": "any-errno-allowed", "before": "Some(ENOENT | EOPNOTSUPP)", "after": "Some(_)"},
+    {"name": "no-errno-allowed", "before": "matches!(errno, Some(ENOENT | EOPNOTSUPP))", "after": "matches!(errno, Some(ENOENT | EOPNOTSUPP) | None)"},
+    {"name": "eperm-for-enoent", "before": "ENOENT: i32 = 2;", "after": "ENOENT: i32 = 1;"},
+    {"name": "einval-for-eopnotsupp", "before": "EOPNOTSUPP: i32 = 95;", "after": "EOPNOTSUPP: i32 = 22;"},
+    {"name": "eacces-also-allowed", "before": "Some(ENOENT | EOPNOTSUPP)", "after": "Some(ENOENT | EOPNOTSUPP | 13)"},
+    {"name": "decision-inverted", "before": "    matches!(errno,", "after": "    !matches!(errno,"}
+  ],
+  "retired_tests": []
+}

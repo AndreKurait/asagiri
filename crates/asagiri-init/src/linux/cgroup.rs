@@ -10,6 +10,10 @@ use asagiri_proto::{ContainerStats, Limits};
 
 use super::sys;
 
+mod memory_numbers;
+
+use memory_numbers::memory_numbers;
+
 /// Writes the limits into the cgroup. Zero fields mean "no limit".
 pub fn apply_limits(dir: &Path, l: &Limits) -> io::Result<()> {
     validate_limits(l)?;
@@ -152,25 +156,12 @@ pub fn memory(dir: &Path) -> Option<Memory> {
 }
 
 fn memory_from(stat: &str) -> Memory {
-    // "kernel" sums the rest since 5.18; before that, add them up.
-    let kernel = match keyed(stat, "kernel") {
-        0 => ["kernel_stack", "pagetables", "percpu", "sock", "vmalloc", "slab"].iter()
-            .fold(0u64, |sum, k| sum.saturating_add(keyed(stat, k))),
-        k => k,
-    };
-    let shmem = keyed(stat, "shmem");
-    let held = keyed(stat, "anon").saturating_add(shmem).saturating_add(kernel);
-    // file includes shmem, already in held. Active and mapped file pages
-    // overlap, so reserve their maximum rather than adding both. Mapped
-    // pages matter for databases even before they reach the active LRU.
-    // Bound that reservation by non-shmem file cache to avoid counting the
-    // full mapped/shmem totals twice. Cold, unmapped cache remains reclaimable.
-    let cache = keyed(stat, "file").saturating_sub(shmem);
-    let working_cache = keyed(stat, "active_file").max(keyed(stat, "file_mapped")).min(cache);
-    Memory {
-        held, working_set: held.saturating_add(working_cache),
-        refaults: keyed(stat, "workingset_refault_file"),
-    }
+    let kernel_parts = ["kernel_stack", "pagetables", "percpu", "sock", "vmalloc", "slab"].map(|key| keyed(stat, key));
+    let (held, working_set) = memory_numbers(
+        keyed(stat, "anon"), keyed(stat, "shmem"), keyed(stat, "kernel"), kernel_parts,
+        keyed(stat, "file"), keyed(stat, "active_file"), keyed(stat, "file_mapped"),
+    );
+    Memory { held, working_set, refaults: keyed(stat, "workingset_refault_file") }
 }
 
 #[cfg(test)]
