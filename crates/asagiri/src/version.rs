@@ -13,14 +13,20 @@ use test_build_bytes::test_build_bytes;
 
 /// Whether `v` reads as a version: `[v]N(.N)*`, optionally `-` and
 /// dot-separated alphanumeric identifiers (`0.3.1-rc.42`, `0.1.8-dev.42`).
+/// Every number, in the core and among the identifiers, must fit `u64`: an
+/// out-of-range one is refused rather than read as 0 or compared as text.
 pub fn is_version(v: &str) -> bool {
     let s = v.strip_prefix('v').unwrap_or(v);
     let (core, pre) = match s.split_once('-') {
         Some((c, p)) => (c, Some(p)),
         None => (s, None),
     };
-    let numeric = |seg: &str| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit());
-    let ident = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let numeric = |seg: &str| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) && seg.parse::<u64>().is_ok();
+    let ident = |id: &str| {
+        !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && (!id.bytes().all(|b| b.is_ascii_digit()) || id.parse::<u64>().is_ok())
+    };
     core.split('.').all(numeric) && pre.is_none_or(|p| p.split('.').all(ident))
 }
 
@@ -133,5 +139,17 @@ mod tests {
         assert!(newer("0.1.8-dev.43", "0.1.8-dev.42"));
         assert!(is_version("0.3.1-rc.1028"));
         assert!(!is_version("0.3.1-rc..1028"));
+    }
+
+    #[test]
+    fn a_number_that_overflows_u64_is_not_a_version() {
+        assert!(!is_version("99999999999999999999.0.0"));
+        assert!(!is_version("0.3.1-rc.100000000000000000000"));
+        assert!(!newer("99999999999999999999.0.0", "0.3.1"));
+        assert!(!newer("0.3.1-rc.100000000000000000000", "0.3.1-rc.2"));
+        // The largest u64 is still a version, and an identifier with a
+        // letter is text whatever its length.
+        assert!(is_version("18446744073709551615.0.0"));
+        assert!(is_version("0.3.1-rc.100000000000000000000x"));
     }
 }
