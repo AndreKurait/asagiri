@@ -16,6 +16,7 @@ use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 // Pure parts, each proved for every input (proofs/win-serve-*.rs).
 mod containerd_api_setting;
 mod decode_header;
+mod exe_path_end;
 mod gave_up;
 mod header;
 mod is_docker_signer_bytes;
@@ -28,6 +29,7 @@ use containerd_api_setting::containerd_api_bytes;
 use decode_header::decode_header;
 #[cfg(test)]
 use decode_header::MAX_FRAME;
+use exe_path_end::exe_path_end;
 use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
 use header::header;
 use is_docker_signer_bytes::is_docker_signer_bytes;
@@ -778,14 +780,10 @@ fn service_binary_path(cmd: &str) -> Option<&str> {
         let path = &rest[..end];
         return (!path.is_empty()).then_some(path);
     }
-    let lower = s.to_ascii_lowercase();
-    let mut offset = 0;
-    while let Some(rel) = lower[offset..].find(".exe") {
-        let end = offset + rel + 4;
-        if end == s.len() || s.as_bytes()[end].is_ascii_whitespace() {
-            return Some(&s[..end]);
-        }
-        offset = end;
+    // The first `.exe` that ends a word (proved in exe_path_end.rs). It ends
+    // in an ASCII byte, so `end` is on a char boundary.
+    if let Some(end) = exe_path_end(s.as_bytes()) {
+        return Some(&s[..end]);
     }
     let end = s.find(char::is_whitespace).unwrap_or(s.len());
     (!s[..end].is_empty()).then_some(&s[..end])
