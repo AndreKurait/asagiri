@@ -3,6 +3,8 @@
 //! begins with `word` and a `.`. So `Asagiri.Plugin.Id` is in the family
 //! `asagiri.plugin`, and `asagiri.plugins` is not. `word` is lower case.
 
+// The capital range stays a pattern: the pinned Verus has no is_ascii_uppercase.
+#[allow(clippy::manual_is_ascii_check)]
 pub(super) fn label_word(key: &[u8], word: &[u8]) -> bool {
     if key.len() < word.len() {
         return false;

@@ -3,6 +3,7 @@ use vstd::utf8::*;
 
 verus! {
 
+/* EXECUTABLE_ITEMS:word */
 /* EXECUTABLE_ITEMS:image */
 /* EXECUTABLE_ITEMS:host */
 
