@@ -32,6 +32,7 @@ mod is_missing_unpacked_layer_error;
 mod memory_swap_reported;
 mod port_forward_target_for;
 mod pressure_is_shortage;
+mod refuse_after_wait;
 mod restart_backoff_ms;
 mod restart_next_count;
 mod stop_wait_secs;
@@ -53,6 +54,7 @@ use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
 use memory_swap_reported::memory_swap_reported;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
+use refuse_after_wait::refuse_after_wait;
 use restart_backoff_ms::restart_backoff_ms;
 use restart_next_count::restart_next_count;
 use stop_wait_secs::stop_wait_secs;
@@ -10854,14 +10856,6 @@ fn shared_volume_gates(st: &State, id: &str, spec: &Spec) -> Vec<Arc<StartGate>>
         .collect()
 }
 
-/// Whether a start that waited for other starts must not run its container
-/// after all: Asagiri began to stop meanwhile (not already when the start was
-/// claimed: Stop's signals reach the guest only for containers it knows,
-/// which this one was not), or the VM is gone.
-fn refuse_after_wait(halted_at_claim: bool, halting: bool, vm_gone: bool) -> bool {
-    (halting && !halted_at_claim) || vm_gone
-}
-
 /// The error for a container removed while a call waited for its start.
 fn gone(id: &str) -> Error {
     Error::NotFound(format!("No such container: {id}"))
@@ -14675,20 +14669,12 @@ mod start_wait_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A start that waited ends instead of running when Asagiri began to stop
-    /// meanwhile or the VM went; not when it was stopping already at the
-    /// claim (its signals did not reach it, as before), and not when it had
-    /// nothing to wait for (the caller does not look).
+    /// What a start that waited reads as Asagiri halting: stopped or
+    /// parking. Whether it then refuses (Asagiri began to stop meanwhile, or
+    /// the VM went; not when it was stopping already at the claim) is proved
+    /// for every input by proofs/asagiri-engine-refuse-after-wait.rs.
     #[test]
-    fn a_start_that_waited_does_not_run_after_a_stop() {
-        // (halted at claim, halting now, vm gone) -> refuse
-        assert!(refuse_after_wait(false, true, false), "Asagiri began to stop while it waited");
-        assert!(refuse_after_wait(false, false, true), "the VM went");
-        assert!(refuse_after_wait(true, true, true));
-        assert!(!refuse_after_wait(false, false, false));
-        assert!(!refuse_after_wait(true, true, false), "stopping before the claim: as it was");
-        assert!(!refuse_after_wait(true, false, false));
-        // The flags it reads.
+    fn a_waited_start_reads_halting_from_stopped_and_parking() {
         let (engine, _id, dir) = engine("halting");
         engine.stopped.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(!engine.halting());
