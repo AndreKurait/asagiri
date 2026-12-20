@@ -38,6 +38,16 @@
       "name": "short-handle-stale",
       "before": "None => return Slot::Bad,",
       "after": "None => return Slot::Stale,"
+    },
+    {
+      "name": "reviewer-root-is-first-node",
+      "before": "return Slot::Root;",
+      "after": "return Slot::Node(0);"
+    },
+    {
+      "name": "reviewer-stale-is-bad",
+      "before": "return Slot::Stale;",
+      "after": "return Slot::Bad;"
     }
   ],
   "retired_tests": []

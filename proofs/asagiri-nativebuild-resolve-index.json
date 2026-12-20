@@ -83,6 +83,16 @@
       "name": "name-ignored-after-short-id",
       "before": "if ids[position] == name {",
       "after": "if ids[position] == name && !hex_ok {"
+    },
+    {
+      "name": "reviewer-strip-six",
+      "before": "        7\n    } else {",
+      "after": "        6\n    } else {"
+    },
+    {
+      "name": "reviewer-name-skips-odd",
+      "before": "position += 1;",
+      "after": "position += 2;"
     }
   ],
   "retired_tests": []

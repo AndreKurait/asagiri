@@ -69,6 +69,16 @@
       "name": "name-runs-to-the-end",
       "before": "let mut index = end + 1;",
       "after": "let mut index = end;"
+    },
+    {
+      "name": "reviewer-uppercase-container",
+      "before": "b'c' => Kind::Container",
+      "after": "b'C' => Kind::Container"
+    },
+    {
+      "name": "reviewer-hex-digits",
+      "before": "value as u128 * 10 + digit",
+      "after": "value as u128 * 16 + digit"
     }
   ],
   "retired_tests": []

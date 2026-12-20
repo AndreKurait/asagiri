@@ -36,6 +36,16 @@
       "name": "index-low-byte-dropped",
       "before": "        | (fh[15] as u64);",
       "after": "        | 0;"
+    },
+    {
+      "name": "reviewer-short-is-zero",
+      "before": "return None;",
+      "after": "return Some((0, 0));"
+    },
+    {
+      "name": "reviewer-low-byte-halved",
+      "before": "(fh[7] as u64);",
+      "after": "(fh[7] as u64) / 2;"
     }
   ],
   "retired_tests": []

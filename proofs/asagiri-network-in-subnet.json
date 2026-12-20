@@ -45,6 +45,16 @@
       "name": "host-bits-of-subnet-ignored",
       "before": "address & mask == network",
       "after": "address & mask == network & mask"
+    },
+    {
+      "name": "reviewer-last-byte-and",
+      "before": "| (ip[3] as u32)",
+      "after": "& (ip[3] as u32)"
+    },
+    {
+      "name": "reviewer-mask-low-bit",
+      "before": "u32::MAX << ",
+      "after": "(u32::MAX - 1) << "
     }
   ],
   "retired_tests": []

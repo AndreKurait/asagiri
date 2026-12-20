@@ -34,6 +34,16 @@
       "name": "low-generation-byte-dropped",
       "before": "        generation as u8,",
       "after": "        0,"
+    },
+    {
+      "name": "reviewer-generation-low-bit-set",
+      "before": "(generation >> 16) as u8",
+      "after": "(generation >> 16) as u8 | 1"
+    },
+    {
+      "name": "reviewer-index-byte-halved",
+      "before": "(i >> 32) as u8",
+      "after": "(i >> 32) as u8 / 2"
     }
   ],
   "retired_tests": []
