@@ -1,0 +1,17 @@
+{
+  "summary": "A datagram to the host UDP listener goes to the Mac's loopback port it was sent to at the host address, or, at the listener's own port, to conntrack's original port when that was the host address; never to the listener's own port, and never for any other destination.",
+  "source": "crates/asagiri-init/src/linux/relay/loopback_port_of.rs",
+  "signature": "pub(super) fn loopback_port_of(ip: [u8; 4], port: u16, host_addr: [u8; 4], relay_port: u16, conntrack: impl FnOnce() -> Option<([u8; 4], u16)>) -> Option<u16> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "relay-port-relayed", "before": "if port != relay_port { Some(port) }", "after": "if port != 0 { Some(port) }"},
+    {"name": "any-original-destination", "before": "Some((was_ip, was_port)) if was_ip == host_addr => was_port", "after": "Some((_was_ip, was_port)) => was_port"},
+    {"name": "straight-to-listener", "before": "        return None;\n    };", "after": "        port\n    };"},
+    {"name": "conntrack-port-ignored", "before": "=> was_port,", "after": "=> port,"},
+    {"name": "conntrack-for-host-address", "before": "} else if port == relay_port {", "after": "} else if port != relay_port {"},
+    {"name": "vm-loopback-as-host", "before": "if ip == host_addr {", "after": "if ip == host_addr || ip[0] == 127 {"},
+    {"name": "relay-port-bumped", "before": "if port != relay_port { Some(port) } else { None }", "after": "if port != relay_port { Some(port) } else { Some(port.wrapping_add(1)) }"}
+  ],
+  "retired_tests": []
+}

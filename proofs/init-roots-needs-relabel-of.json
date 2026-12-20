@@ -1,0 +1,17 @@
+{
+  "summary": "An overlay root is mounted again for a requested SELinux label exactly when it is mounted and its live mount carries no label or another one; an unmounted root or an unlabeled request never remounts.",
+  "source": "crates/asagiri-init/src/linux/roots/needs_relabel_of.rs",
+  "signature": "pub(super) fn needs_relabel_of(mounted: bool, live: Option<&str>, requested: Option<&str>) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "unlabeled-mount-shared", "before": "(Some(_), None) => mounted,", "after": "(Some(_), None) => false,"},
+    {"name": "same-label-remounts", "before": "mounted && have != want", "after": "mounted"},
+    {"name": "unmounted-remounts", "before": "(Some(_), None) => mounted,", "after": "(Some(_), None) => true,"},
+    {"name": "copy-remounts", "before": "(None, _) => false,", "after": "(None, _) => mounted,"},
+    {"name": "other-label-shared", "before": "have != want", "after": "have == want"},
+    {"name": "label-length-only", "before": "mounted && have != want", "after": "mounted && have.len() != want.len()"},
+    {"name": "unlabeled-copy-of-unlabeled-remounts", "before": "(None, _) => false,", "after": "(None, Some(_)) => false,\n        (None, None) => mounted,"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,19 @@
+{
+  "summary": "A host-bound IPv4 connection was redirected to the relay exactly when its original destination is the host address (any port) or 127.0.0.1 on a port other than the relay's own; every other address is refused.",
+  "source": "crates/asagiri-init/src/linux/relay/redirected_from.rs",
+  "signature": "pub(super) fn redirected_from(dst: [u8; 4], dst_port: u16, host_addr: [u8; 4], relay_port: u16) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "direct-loopback-relayed", "before": "dst == LOOPBACK && dst_port != relay_port", "after": "dst == LOOPBACK"},
+    {"name": "host-needs-other-port", "before": "dst == host_addr ||", "after": "(dst == host_addr && dst_port != relay_port) ||"},
+    {"name": "wrong-loopback", "before": "[127, 0, 0, 1]", "after": "[127, 0, 0, 2]"},
+    {"name": "any-address-on-other-port", "before": "(dst == LOOPBACK && dst_port != relay_port)", "after": "(dst_port != relay_port)"},
+    {"name": "and-for-or", "before": "dst == host_addr ||", "after": "dst == host_addr &&"},
+    {"name": "loopback-only-above-relay-port", "before": "dst_port != relay_port", "after": "dst_port > relay_port"},
+    {"name": "host-address-refused", "before": "dst == host_addr ||", "after": "dst == LOOPBACK ||"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_init::linux::relay::tests::the_host_relay_takes_the_host_address_and_loopback", "covered_by": "result == (dst@ =~= host_addr@ || (is_loopback(dst) && dst_port != relay_port)) here, and result == (is_loopback6(dst) && dst_port != relay_port) in init-relay-redirected-from6 (netlink::LOOPBACK6 is ::1), for the host address 198.19.248.254 and relay port 1026 the test used"}
+  ]
+}

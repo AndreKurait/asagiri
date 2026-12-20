@@ -15,6 +15,11 @@ use super::container::{self, Paths};
 use super::removal::Removals;
 use super::sys;
 
+// The child module holds one function that Verus proves
+// (proofs/init-roots-needs-relabel-of.json).
+mod needs_relabel_of;
+use needs_relabel_of::needs_relabel_of;
+
 #[derive(Default)]
 struct Root {
     users: usize,
@@ -33,7 +38,7 @@ impl Root {
     /// A mounted root must be mounted again for a newly requested SELinux
     /// `mount_label`; an unlabeled user (a copy) shares any mount.
     fn needs_relabel(&self, mount_label: Option<&str>) -> bool {
-        self.mounted && mount_label.is_some() && self.mount_label.as_deref() != mount_label
+        needs_relabel_of(self.mounted, self.mount_label.as_deref(), mount_label)
     }
 }
 
