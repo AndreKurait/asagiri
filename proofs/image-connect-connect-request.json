@@ -1,0 +1,50 @@
+{
+  "summary": "The SOCKS5 CONNECT request for every address and port is exactly 05 01 00, then 01 and four octets, 04 and sixteen octets, or 03, the host name's length byte and the name, then the port in network byte order (10, 22 or 7 + name length bytes).",
+  "source": "crates/asagiri-image/src/connect/connect_request.rs",
+  "signature": "pub(super) fn connect_request(address: ConnectAddress<'_>, port: u16) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "bind-not-connect",
+      "before": "[0x05, 0x01, 0x00]",
+      "after": "[0x05, 0x02, 0x00]"
+    },
+    {
+      "name": "v6-as-v4",
+      "before": "req.push(0x04);",
+      "after": "req.push(0x01);"
+    },
+    {
+      "name": "no-length-byte",
+      "before": "            req.push(host.len() as u8);\n",
+      "after": ""
+    },
+    {
+      "name": "port-little-endian",
+      "before": "req.push((port >> 8) as u8);\n    req.push(port as u8);",
+      "after": "req.push(port as u8);\n    req.push((port >> 8) as u8);"
+    },
+    {
+      "name": "port-high-byte-short",
+      "before": "(port >> 8) as u8",
+      "after": "(port >> 7) as u8"
+    },
+    {
+      "name": "length-off-by-one",
+      "before": "host.len() as u8",
+      "after": "(host.len() + 1) as u8"
+    }
+  ],
+  "retired_tests": [],
+  "annotations": [
+    {
+      "anchor": "    }\n    req.push(",
+      "file": "proofs/image-connect-connect-request-port.txt"
+    }
+  ]
+}
