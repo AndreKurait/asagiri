@@ -1,0 +1,48 @@
+{
+  "summary": "A running gate forwards every request; a stopped one wakes on a wake request (checked before stop), answers a stop request with AlreadyStopped, and refuses everything else.",
+  "source": "crates/asagiri-win/src/refuse/gate_decision.rs",
+  "signature": "pub(super) fn gate_decision(stopped: bool, wake: bool, stop: bool) -> GateDecision {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "gate-ignored",
+      "before": "    if !stopped {\n        return GateDecision::Forward;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "stop-before-wake",
+      "before": "    if wake {\n        GateDecision::Wake\n    } else if stop {",
+      "after": "    if wake && !stop {\n        GateDecision::Wake\n    } else if stop {"
+    },
+    {
+      "name": "stop-wakes",
+      "before": "        GateDecision::AlreadyStopped\n",
+      "after": "        GateDecision::Wake\n"
+    },
+    {
+      "name": "other-forwarded",
+      "before": "        GateDecision::Refuse\n    }\n}",
+      "after": "        GateDecision::Forward\n    }\n}"
+    },
+    {
+      "name": "inverted-gate",
+      "before": "if !stopped {",
+      "after": "if stopped {"
+    },
+    {
+      "name": "review-running-wakes",
+      "before": "        return GateDecision::Forward;",
+      "after": "        return if wake { GateDecision::Wake } else { GateDecision::Forward };"
+    },
+    {
+      "name": "review-stop-inverted",
+      "before": "} else if stop {",
+      "after": "} else if !stop {"
+    }
+  ],
+  "retired_tests": []
+}

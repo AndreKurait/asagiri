@@ -1,0 +1,14 @@
+    proof { lemma_tables(); }
+    let mut i = 0;
+    while i < account.len()
+        invariant
+            0 <= i <= account@.len(),
+            name@.len() == account@.len(),
+            account@.len() == 11 ==> name@ == LOCAL_SYSTEM@,
+            account@.len() == 13 ==> name@ == DOT_LOCAL_SYSTEM@,
+            account@.len() == 19 ==> name@ == NT_SYSTEM@,
+            account@.len() == 24 ==> name@ == NT_LOCAL_SYSTEM@,
+            account@.len() == 11 || account@.len() == 13 || account@.len() == 19 || account@.len() == 24,
+            forall|j: int| #![auto] 0 <= j < i ==> lower(account@[j]) == name@[j],
+        decreases account@.len() - i,
+    {

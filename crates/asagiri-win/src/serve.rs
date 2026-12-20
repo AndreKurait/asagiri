@@ -15,17 +15,27 @@ use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 
 // Pure parts, each proved for every input (proofs/win-serve-*.rs).
 mod containerd_api_setting;
+mod decode_header;
 mod gave_up;
 mod header;
+mod is_docker_signer_bytes;
+mod is_system_account_name;
 mod is_trusted_token;
 mod is_trusted_wts_owner;
 mod resolve_engine_token;
+mod win32_prefix_len;
 use containerd_api_setting::containerd_api_bytes;
+use decode_header::decode_header;
+#[cfg(test)]
+use decode_header::MAX_FRAME;
 use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
 use header::header;
+use is_docker_signer_bytes::is_docker_signer_bytes;
+use is_system_account_name::is_system_account_name;
 use is_trusted_token::is_trusted_token;
 use is_trusted_wts_owner::is_trusted_wts_owner;
 use resolve_engine_token::{resolve_engine_token, ProcessInfo, TokenTrust};
+use win32_prefix_len::win32_prefix_len;
 
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
 /// The same as in crates/asagiri/src/bridge.rs.
@@ -728,13 +738,8 @@ impl NewEngines {
 
 /// Strips a `\\?\` extended-length prefix only when followed by a drive path.
 fn strip_win32_prefix(path: &str) -> &str {
-    if let Some(rest) = path.strip_prefix(r"\\?\") {
-        let b = rest.as_bytes();
-        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
-            return rest;
-        }
-    }
-    path
+    // 4 only after the four ASCII bytes `\\?\`, so always a char boundary.
+    &path[win32_prefix_len(path.as_bytes())..]
 }
 
 /// Matches `path` only when it lies inside one of `roots` (`engine_dirs`) with
@@ -788,11 +793,7 @@ fn service_binary_path(cmd: &str) -> Option<&str> {
 
 /// Whether a service's configured start account is LocalSystem (`SYSTEM`).
 fn is_system_service_account(account: &str) -> bool {
-    let a = account.trim();
-    a.eq_ignore_ascii_case("LocalSystem")
-        || a.eq_ignore_ascii_case(r".\LocalSystem")
-        || a.eq_ignore_ascii_case(r"NT AUTHORITY\LocalSystem")
-        || a.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
+    is_system_account_name(account.trim().as_bytes())
 }
 
 /// Reads a NUL-terminated UTF-16 string pointer, returning None when null.
@@ -870,8 +871,7 @@ fn user_docker_desktop_dir() -> &'static [String] {
 
 /// Whether an Authenticode signer display name belongs to Docker Inc.
 fn is_docker_signer_name(name: &str) -> bool {
-    let trimmed = name.trim().trim_end_matches('.');
-    trimmed.eq_ignore_ascii_case("Docker Inc")
+    is_docker_signer_bytes(name.trim().as_bytes())
 }
 
 /// Verifies that `path` carries a Windows-trusted Authenticode signature from
@@ -2688,11 +2688,6 @@ fn linger(pipe: &Pipe) {
     }
 }
 
-/// The largest frame either side accepts. Both send at most 64 KiB of
-/// data per frame; without a bound, a length of up to 4 GiB was allocated
-/// as read.
-const MAX_FRAME: usize = 1 << 20;
-
 fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let mut h = [0u8; 9];
     match r.read_exact(&mut h) {
@@ -2700,15 +2695,12 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
-    let id = u32::from_be_bytes([h[1], h[2], h[3], h[4]]);
-    let len = u32::from_be_bytes([h[5], h[6], h[7], h[8]]) as usize;
     // The length comes off the wire: refuse it before allocating it.
-    if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")));
-    }
+    let (kind, id, len) =
+        decode_header(h).map_err(|len| io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")))?;
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)?;
-    Ok(Some((h[0], id, data)))
+    Ok(Some((kind, id, data)))
 }
 
 /// Appends to %LOCALAPPDATA%\Asagiri\asagiri-win.log: there is no console.

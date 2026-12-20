@@ -1,0 +1,2 @@
+    proof { lemma_limit(); }
+    let len = (
