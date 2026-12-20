@@ -1636,16 +1636,13 @@ fn vm_published_ports<'a>(bound: impl Iterator<Item = (u16, &'a str, u16)>) -> V
             "127.0.0.1" => [127, 0, 0, 1],
             _ => continue,
         };
-        if let Some(existing) = out.iter_mut().find(|(_, _, p)| *p == port) {
-            if host_ip == [0, 0, 0, 0] {
-                existing.0 = [0, 0, 0, 0];
-            }
-        } else {
-            out.push((host_ip, container_port, port));
-        }
+        add_vm_published_port(&mut out, host_ip, container_port, port);
     }
     out
 }
+
+mod add_vm_published_port;
+use add_vm_published_port::add_vm_published_port;
 
 /// The TCP ports (container port, port bound on the Mac) that are on the
 /// Mac's loopback: bound on 127.0.0.1 or on every IPv4 address, once each.

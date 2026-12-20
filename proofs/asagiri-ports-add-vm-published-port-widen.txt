@@ -1,0 +1,8 @@
+                out[i].0 = [0, 0, 0, 0];
+                proof {
+                    assert(host_ip == [0u8, 0u8, 0u8, 0u8]);
+                    assert(out@[i as int].0 == [0u8, 0u8, 0u8, 0u8]);
+                    assert(out@[i as int].1 == old(out)@[i as int].1);
+                    assert(out@.len() == old(out)@.len());
+                    assert(forall|k: int| 0 <= k < out@.len() && k != i ==> out@[k] == old(out)@[k]);
+                }

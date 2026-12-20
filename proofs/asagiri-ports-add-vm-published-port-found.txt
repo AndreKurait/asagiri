@@ -1,0 +1,5 @@
+            proof {
+                assert(old(out)@[i as int].2 == port);
+                assert(out@ =~= old(out)@.update(i as int, upgraded(old(out)@[i as int], host_ip)));
+            }
+            return;
