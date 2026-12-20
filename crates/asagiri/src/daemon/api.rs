@@ -12029,16 +12029,18 @@ mod network_option_tests {
             assert_eq!(super::container_inspect(&engine, &uts_id).unwrap()["HostConfig"]["UTSMode"], "host");
 
             for bad in [json!("bogus"), json!("container:"), json!(123)] {
+                // A value that is not a string is refused by name, as
+                // Asagiri always did (tests/run-options.py).
                 let want = match &bad {
                     Value::String(s) => format!("invalid IPC mode: {s}"),
-                    other => format!("invalid IPC mode: {other}"),
+                    _ => "IpcMode must be a string".to_owned(),
                 };
                 assert_eq!(super::status_of(make_in(&engine, None, json!({"IpcMode": bad})).unwrap_err()), (400, want));
             }
             for bad in [json!("private"), json!("bogus"), json!(true)] {
                 let want = match &bad {
                     Value::String(s) => format!("invalid UTS mode: {s}"),
-                    other => format!("invalid UTS mode: {other}"),
+                    _ => "UTSMode must be a string".to_owned(),
                 };
                 assert_eq!(super::status_of(make_in(&engine, None, json!({"UTSMode": bad})).unwrap_err()), (400, want));
             }
