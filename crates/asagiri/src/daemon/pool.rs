@@ -47,6 +47,10 @@ pub fn parse(s: &str) -> Result<([u8; 4], u8), String> {
     let bad = || format!("not a range Asagiri can use: {s}. Write it like 10.200.0.0/16 (from /8 to /24)");
     let (ip, bits) = s.trim().split_once('/').ok_or_else(bad)?;
     let ip = parse_ip(ip).filter(|_| ip.split('.').count() == 4).ok_or_else(bad)?;
+    // str::parse would also take a sign (`/+16`).
+    if !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
     let bits: u8 = bits.parse().ok().filter(|b| (8..=24).contains(b)).ok_or_else(bad)?;
     let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
     if !PRIVATE.iter().any(|r| bits >= r.1 && super::network::in_subnet(base, r.0, r.1)) {
@@ -71,6 +75,10 @@ pub fn path() -> Option<PathBuf> {
 pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
     let (ip, bits) = s.trim().split_once('/')?;
     let ip = parse_ip(ip).filter(|_| ip.split('.').count() == 4)?;
+    // str::parse would also take a sign (`/+16`).
+    if !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
     let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
     Some((base, bits))
@@ -220,6 +228,10 @@ pub fn read_list(v: &Value) -> Vec<HostNet> {
         .take(256)
         .filter_map(|n| {
             let (ip, bits) = n["net"].as_str()?.split_once('/')?;
+            // str::parse would also take a sign (`/+24`).
+            if !bits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
             let ip = parse_ip(ip)?;
             let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
@@ -390,6 +402,20 @@ mod tests {
         for public in ["8.8.0.0/16", "172.32.0.0/16", "172.0.0.0/8", "192.0.0.0/8", "100.64.0.0/10"] {
             assert!(parse(public).unwrap_err().contains("not a private range"), "{public}");
         }
+    }
+
+    #[test]
+    fn a_signed_prefix_length_is_refused() {
+        for bad in ["10.200.0.0/+16", "10.200.0.0/-16", "10.200.0.0/+016"] {
+            assert!(parse(bad).unwrap_err().contains("Write it like 10.200.0.0/16"), "{bad}");
+        }
+        assert_eq!(parse_cidr("10.0.0.0/+16"), None);
+        assert_eq!(parse_cidr("10.0.0.0/16"), Some(([10, 0, 0, 0], 16)));
+        let host = read_list(&json!([
+            {"name": "signed", "net": "192.168.1.0/+24"},
+            {"name": "Wi-Fi", "net": "192.168.1.0/24"}
+        ]));
+        assert_eq!(host, vec![HostNet { name: "Wi-Fi".into(), net: ([192, 168, 1, 0], 24) }]);
     }
 
     #[test]
