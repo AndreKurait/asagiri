@@ -15,12 +15,16 @@ use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 
 // Pure parts, each proved for every input (proofs/win-serve-*.rs).
 mod containerd_api_setting;
+mod decode_header;
 mod gave_up;
 mod header;
 mod is_trusted_token;
 mod is_trusted_wts_owner;
 mod resolve_engine_token;
 use containerd_api_setting::containerd_api_bytes;
+use decode_header::decode_header;
+#[cfg(test)]
+use decode_header::MAX_FRAME;
 use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
 use header::header;
 use is_trusted_token::is_trusted_token;
@@ -2688,11 +2692,6 @@ fn linger(pipe: &Pipe) {
     }
 }
 
-/// The largest frame either side accepts. Both send at most 64 KiB of
-/// data per frame; without a bound, a length of up to 4 GiB was allocated
-/// as read.
-const MAX_FRAME: usize = 1 << 20;
-
 fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let mut h = [0u8; 9];
     match r.read_exact(&mut h) {
@@ -2700,15 +2699,12 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
-    let id = u32::from_be_bytes([h[1], h[2], h[3], h[4]]);
-    let len = u32::from_be_bytes([h[5], h[6], h[7], h[8]]) as usize;
     // The length comes off the wire: refuse it before allocating it.
-    if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")));
-    }
+    let (kind, id, len) =
+        decode_header(h).map_err(|len| io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")))?;
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)?;
-    Ok(Some((h[0], id, data)))
+    Ok(Some((kind, id, data)))
 }
 
 /// Appends to %LOCALAPPDATA%\Asagiri\asagiri-win.log: there is no console.
