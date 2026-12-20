@@ -27,15 +27,16 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
 mod line_accepted;
+mod pending_admit;
 mod wsl_drive_path_ok;
 
 use line_accepted::line_accepted;
+#[cfg(test)]
+use pending_admit::MAX_PENDING;
+use pending_admit::{Admit, pending_admit};
 use wsl_drive_path_ok::wsl_drive_path_ok;
 
 const PROC: &str = "/proc/asagiri-fsnotify";
-/// Lines waiting to be raised; past this, new ones are dropped (a watcher
-/// that missed a change in a storm hears of the next one).
-const MAX_PENDING: usize = 8192;
 /// Lines raised per turn of the agent's loop, so a storm of changes on the
 /// host doesn't hold up its other messages.
 const PER_TURN: usize = 64;
@@ -67,10 +68,10 @@ impl Pending {
     /// sender merges each batch.
     pub fn add<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
         for line in valid(lines) {
-            if self.lines.len() < MAX_PENDING {
-                self.lines.push_back(line);
-            } else if line.contains("\t/mnt/mac") {
-                self.overflow_expire = true;
+            match pending_admit(self.lines.len(), &line) {
+                Admit::Queue => self.lines.push_back(line),
+                Admit::Expire => self.overflow_expire = true,
+                Admit::Discard => {}
             }
         }
     }
