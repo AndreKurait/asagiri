@@ -33,6 +33,16 @@
       "name": "late-showing-counts",
       "before": "_ => saved,",
       "after": "_ => match shown { Some((before, _)) => before, None => saved },"
+    },
+    {
+      "name": "showing-moment-excluded",
+      "before": "now_ms >= at &&",
+      "after": "now_ms > at &&"
+    },
+    {
+      "name": "unseen-before-falls-back",
+      "before": "=> before,",
+      "after": "=> match before { Some(v) => Some(v), None => saved },"
     }
   ],
   "retired_tests": [

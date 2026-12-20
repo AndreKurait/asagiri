@@ -28,6 +28,16 @@
       "name": "rounded-up-days",
       "before": "Some(away / DAY_MS)",
       "after": "Some(away / DAY_MS + 1)"
+    },
+    {
+      "name": "no-record-counts-from-epoch",
+      "before": "last_seen_ms?)?",
+      "after": "last_seen_ms.unwrap_or(0))?"
+    },
+    {
+      "name": "largest-gap-refused",
+      "before": "if away >= AFTER_MS",
+      "after": "if away >= AFTER_MS && away < u64::MAX"
     }
   ],
   "retired_tests": [

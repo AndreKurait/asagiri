@@ -84,6 +84,21 @@
       "name": "empty-is-none",
       "before": "        i += 1;\n    }\n    Some(n)\n}",
       "after": "        i += 1;\n    }\n    if start == end { None } else { Some(n) }\n}"
+    },
+    {
+      "name": "base-256-rereads-first-byte",
+      "before": "let mut i = 1;",
+      "after": "let mut i = 0;"
+    },
+    {
+      "name": "stop-at-first-non-digit",
+      "before": "return None;",
+      "after": "return Some(n);"
+    },
+    {
+      "name": "octal-multiply-wraps",
+      "before": "n = n.checked_mul(8)?",
+      "after": "n = n.wrapping_mul(8)"
     }
   ],
   "retired_tests": [
