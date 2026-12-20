@@ -4346,9 +4346,8 @@ mod tests {
         assert!(!auth.matches_header("Basic cGFzcw")); // unpadded "pass"
         assert!(!auth.matches_header("Basic c==c"));
         assert!(!auth.matches_header("Basic cGFz!"));
-        assert!(decode_base64_strict(b"YWI=", base64_value).is_some());
-        // Non-canonical trailing bits in 2-byte padded group: 'a','b' with bottom 2 bits non-zero
-        assert!(decode_base64_strict(b"YWL=", base64_value).is_none());
+        // decode_base64_strict itself ("YWI=" accepted, "YWL=" refused) is
+        // proved by proofs/asagiri-share-decode-base64-strict.rs.
     }
 
     #[test]
