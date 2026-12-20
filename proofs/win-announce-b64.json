@@ -16,7 +16,10 @@
     {"name": "middle-byte-low", "before": "(bytes[i + 1] as u32) << 8", "after": "(bytes[i + 1] as u32) << 7"},
     {"name": "url-safe-alphabet", "before": "b'+', b'/'", "after": "b'-', b'_'"},
     {"name": "lowercase-shifted", "before": "b'Z', b'a', b'b'", "after": "b'Z', b'b', b'b'"},
-    {"name": "reread-a-byte", "before": "std::cmp::min(rest, 3)", "after": "std::cmp::min(rest, 2)"}
+    {"name": "reread-a-byte", "before": "std::cmp::min(rest, 3)", "after": "std::cmp::min(rest, 2)"},
+    {"name": "low-byte-from-middle", "before": "{ bytes[i + 2] as u32 }", "after": "{ bytes[i + 1] as u32 }"},
+    {"name": "pad-with-a-digit", "before": "A[n as usize & 63] } else { b'=' }", "after": "A[n as usize & 63] } else { b'A' }"},
+    {"name": "third-digit-five-bits", "before": "(n >> 6) as usize & 63", "after": "(n >> 6) as usize & 31"}
   ],
   "retired_tests": []
 }
