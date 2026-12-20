@@ -24,6 +24,7 @@ mod asks_no_new_privileges;
 mod in_k8s_ranges;
 mod port_forward_target_for;
 mod pressure_is_shortage;
+mod restart_next_count;
 mod stop_wait_secs;
 mod swap_mib_from;
 mod unpack_matches;
@@ -33,6 +34,7 @@ use asks_no_new_privileges::asks_no_new_privileges;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
+use restart_next_count::restart_next_count;
 use stop_wait_secs::stop_wait_secs;
 pub use swap_mib_from::MAX_SWAP_MIB;
 use swap_mib_from::swap_mib_from;
@@ -5143,18 +5145,13 @@ impl Engine {
                             c.attached.clear();
                             lock_log(&c.log).end_follow();
                             persist = !c.spec.auto_remove;
-                            let p = &c.spec.restart;
-                            let wants = match p.name.as_str() {
-                                "always" | "unless-stopped" => !c.stopped_by_user,
-                                "on-failure" => code != 0 && !c.stopped_by_user && (p.max_retries == 0 || c.restart_count < p.max_retries),
-                                _ => false,
-                            };
                             // Not for the engine's own stop (Stop, the VM's sleep on
                             // request): Start brings those back.
                             let engine_stop = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.parking.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped();
-                            if wants && !c.spec.auto_remove && !engine_stop {
+                            let p = &c.spec.restart;
+                            if let Some(next) = restart_next_count(&p.name, p.max_retries, c.restart_count, code, c.stopped_by_user, c.spec.auto_remove, engine_stop) {
                                 let backoff = restart_backoff(c.restart_count);
-                                c.restart_count = c.restart_count.saturating_add(1);
+                                c.restart_count = next;
                                 c.restart_pending = true;
                                 restart_in = Some(backoff);
                             }
