@@ -27,6 +27,9 @@ use std::time::Duration;
 use super::engine::{Engine, Status};
 use super::vmlink::FileInfo;
 
+mod read_opaque;
+use read_opaque::read_opaque;
+
 /// Handles kept before the table starts over.
 const MAX_HANDLES: usize = 50_000;
 /// Largest READ answered, matching what the guest reads per request.
@@ -349,10 +352,9 @@ impl<'a> Args<'a> {
     }
 
     fn opaque(&mut self) -> Option<&'a [u8]> {
-        let len = self.u32()? as usize;
-        let v = self.b.get(self.pos..self.pos.checked_add(len)?)?;
-        self.pos += len.div_ceil(4) * 4;
-        Some(v)
+        let (pos, v) = read_opaque(self.b, self.pos);
+        self.pos = pos;
+        v
     }
 
     fn fixed(&mut self, len: usize) -> Option<&'a [u8]> {
