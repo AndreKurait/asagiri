@@ -20,10 +20,12 @@ use super::{inroot, sys};
 
 mod digest_hex_start;
 mod same_mount;
+mod sha256_hex;
 mod whiteout_kind;
 mod xattr_from_input;
 use digest_hex_start::digest_hex_start;
 use same_mount::same_mount;
+use sha256_hex::sha256_hex;
 use whiteout_kind::{Whiteout, whiteout_kind};
 pub use xattr_from_input::xattr_from_input;
 
@@ -975,15 +977,10 @@ impl<R: Read> Read for HashedUnpack<'_, R> {
     }
 }
 
+/// `sha256:` and the lowercase hex of `bytes` (all ASCII, so each byte is
+/// its own char).
 fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(6 + bytes.len() * 2);
-    out.push_str("sha256:");
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0xf) as usize] as char);
-    }
-    out
+    sha256_hex(bytes).into_iter().map(char::from).collect()
 }
 
 fn unpack(blob: &mut impl Read, dest: &Path) -> io::Result<(u64, String)> {

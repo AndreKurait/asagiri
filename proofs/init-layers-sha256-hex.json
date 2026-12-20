@@ -1,0 +1,25 @@
+{
+  "summary": "A digest's diff ID text is \"sha256:\" followed by exactly two lowercase hex digits per hash byte, high four bits first, so the digits decode back to every input byte and no other byte ever appears.",
+  "source": "crates/asagiri-init/src/linux/layers/sha256_hex.rs",
+  "signature": "pub(super) fn sha256_hex(bytes: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/init-layers-sha256-hex-loop.txt"},
+    {"anchor": "        let low = byte & 0xf;", "file": "proofs/init-layers-sha256-hex-nibbles.txt"}
+  ],
+  "mutants": [
+    {"name": "uppercase-letters", "before": "b'a' + (high - 10)", "after": "b'A' + (high - 10)"},
+    {"name": "letter-boundary", "before": "if low < 10", "after": "if low <= 10"},
+    {"name": "nibbles-swapped", "before": "let high = byte >> 4;", "after": "let high = byte & 0xf;"},
+    {"name": "prefix-typo", "before": "out.push(b'2');", "after": "out.push(b'5');"},
+    {"name": "low-digit-from-high", "before": "out.push(if low < 10 { b'0' + low }", "after": "out.push(if low < 10 { b'0' + high }"}
+  ],
+  "retired_tests": []
+}
