@@ -786,17 +786,14 @@ fn decode_signature(raw: &str) -> io::Result<[u8; 64]> {
     })
 }
 
+mod hex_bytes;
+use hex_bytes::hex_bytes;
+
 fn decode_hex(s: &str) -> io::Result<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "odd hex length"));
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid hex digit"))
-        })
-        .collect()
+    hex_bytes(s.as_bytes()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid hex digit"))
 }
 
 fn is_valid_version(v: &str) -> bool {

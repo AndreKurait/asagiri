@@ -1,0 +1,11 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            pending == (index % 2 == 1),
+            out@.len() == index / 2,
+            pending ==> high as int == hex_value(s@[index - 1]),
+            forall|k: int| 0 <= k < index ==> hex_digit(#[trigger] s@[k]),
+            forall|i: int| 0 <= i < out@.len()
+                ==> #[trigger] out@[i] == 16 * hex_value(s@[2 * i]) + hex_value(s@[2 * i + 1]),
+        decreases s@.len() - index,
+    {
