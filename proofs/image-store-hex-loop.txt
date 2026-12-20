@@ -1,0 +1,8 @@
+    while index < bytes.len()
+        invariant
+            0 <= index <= bytes@.len(),
+            out@.len() == 2 * index,
+            forall|i: int| 0 <= i < index ==> #[trigger] out@[2 * i] == hex_digit(bytes@[i] as int / 16),
+            forall|i: int| 0 <= i < index ==> #[trigger] out@[2 * i + 1] == hex_digit(bytes@[i] as int % 16),
+        decreases bytes@.len() - index,
+    {

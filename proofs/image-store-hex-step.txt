@@ -1,0 +1,8 @@
+        proof {
+            assert(out@.len() == 2 * index + 2);
+            assert(out@[2 * index] == hex_digit(b as int / 16));
+            assert(out@[2 * index + 1] == hex_digit(b as int % 16));
+            assert forall|i: int| 0 <= i < index implies #[trigger] out@[2 * i] == prev[2 * i] by {}
+            assert forall|i: int| 0 <= i < index implies #[trigger] out@[2 * i + 1] == prev[2 * i + 1] by {}
+        }
+        index += 1;
