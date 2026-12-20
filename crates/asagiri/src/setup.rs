@@ -400,11 +400,14 @@ fn other_engine_dirs() -> Vec<PathBuf> {
 mod sh_quote;
 use sh_quote::sh_quote;
 
+mod plist_path_text_ok;
+use plist_path_text_ok::plist_path_text_ok;
+
 fn validate_plist_path_arg<'a>(path: &'a Path, what: &str) -> io::Result<&'a str> {
     let Some(s) = path.to_str() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is not valid UTF-8")));
     };
-    if s.is_empty() || !path.is_absolute() || s.contains(['\0', '\n', '\r', '\'', '"']) {
+    if !plist_path_text_ok(s.as_bytes()) || !path.is_absolute() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} contains unsupported characters or is not absolute")));
     }
     Ok(s)
