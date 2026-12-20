@@ -1,0 +1,7 @@
+    while out.len() < n - v.len()
+        invariant
+            v@.len() <= n,
+            out@.len() <= n - v@.len(),
+            out@ == zeros(out@.len() as nat),
+        decreases n - v@.len() - out@.len(),
+    {

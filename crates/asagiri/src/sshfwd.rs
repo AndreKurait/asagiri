@@ -36,6 +36,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 
 mod frame_len;
+mod left_pad;
 mod put_mpint;
 mod put_string;
 mod read_u32;
@@ -47,6 +48,7 @@ mod trim_zeros;
 use frame_len::frame_len;
 #[cfg(test)]
 use frame_len::MAX_MESSAGE;
+use left_pad::left_pad;
 use put_mpint::put_mpint;
 use put_string::put_string;
 use read_u32::read_u32;
@@ -569,14 +571,11 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Big-endian `v` as exactly `n` bytes, if it fits.
+/// Big-endian `v` as exactly `n` bytes, if it fits. Both steps are proved
+/// for every input: proofs/asagiri-sshfwd-trim-zeros.rs and
+/// proofs/asagiri-sshfwd-left-pad.rs.
 fn fixed(v: &[u8], n: usize) -> Option<Vec<u8>> {
-    let v = trim_zeros(v);
-    (v.len() <= n).then(|| {
-        let mut out = vec![0; n - v.len()];
-        out.extend_from_slice(v);
-        out
-    })
+    left_pad(trim_zeros(v), n)
 }
 
 /// `v - 1` for a big-endian `v > 0`.
