@@ -1,0 +1,33 @@
+{
+  "summary": "The root-run docker.sock helper accepts a symlink target exactly when its bytes are nonempty, hold no NUL, CR or LF, and start with '/', and names the reason for every refusal.",
+  "source": "crates/asagiri/src/bin/asagiri_docker_socket/check_target.rs",
+  "signature": "pub(super) fn check_target(bytes: &[u8]) -> Result<(), TargetFault> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-asagiri-docker-socket-validate-target-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "return Err(TargetFault::InvalidCharacters);\n    }\n    let", "after": "return Ok(());\n    }\n    let"},
+    {"name": "accept-newline", "before": "b'\\0' | b'\\n' | b'\\r'", "after": "b'\\0' | b'\\r'"},
+    {"name": "accept-nul", "before": "b'\\0' | b'\\n'", "after": "b'\\n'"},
+    {"name": "skip-first-byte", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "accept-relative", "before": "bytes[0] != b'/'", "after": "false"},
+    {"name": "absolute-checked-at-end", "before": "bytes[0] != b'/'", "after": "bytes[bytes.len() - 1] != b'/'"},
+    {"name": "swap-fault", "before": "return Err(TargetFault::NotAbsolute);", "after": "return Err(TargetFault::InvalidCharacters);"},
+    {"name": "reject-tab-too", "before": "b'\\0' | b'\\n' | b'\\r'", "after": "b'\\0' | b'\\n' | b'\\r' | b'\\t'"},
+    {"name": "reject-bare-root", "before": "if bytes[0] != b'/' {", "after": "if bytes[0] != b'/' || bytes.len() < 2 {"}
+  ],
+  "retired_tests": []
+}
