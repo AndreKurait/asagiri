@@ -276,7 +276,7 @@ fn read_loop<B: Backend + ?Sized>(
                 let ep = be(16);
                 let len = be(24) as i32;
                 let packets = be(32) as i32;
-                if ep > 15 || len < 0 || len as usize > MAX_TRANSFER || packets as usize > MAX_PACKETS {
+                if ep > 15 || len < 0 || len as usize > MAX_TRANSFER || (packets != -1 && packets as usize > MAX_PACKETS) {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bad URB: ep {ep}, length {len}, {packets} packets")));
                 }
                 let mut setup = [0u8; 8];
@@ -586,6 +586,15 @@ mod tests {
         assert_eq!((cmd, seq, status), (RET_SUBMIT, 1, -EINVAL));
         p.submit(2, true, 0, 18, GET_DESC, &[]);
         assert_eq!(p.reply_in(true).1, 2);
+    }
+
+    #[test]
+    fn minus_one_packets_is_a_normal_urb() {
+        // USB/IP's 0xffffffff for "not isochronous", which some peers send.
+        let mut p = start();
+        p.s.write_all(&header([CMD_SUBMIT, 1, 0x10002, DIR_IN, 0, 0, 18, 0, u32::MAX, 0], GET_DESC)).unwrap();
+        let (cmd, seq, status, _, _) = p.reply_in(true);
+        assert_eq!((cmd, seq, status), (RET_SUBMIT, 1, 0));
     }
 
     #[test]
