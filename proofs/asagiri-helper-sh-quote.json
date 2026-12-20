@@ -18,7 +18,9 @@
     {"name": "no-reopen", "before": "out.push_str(\"'\\\\''\");", "after": "out.push_str(\"'\\\\'\");"},
     {"name": "backslash-in-quotes", "before": "out.push_str(\"'\\\\''\");", "after": "out.push_str(\"\\\\'\");"},
     {"name": "escape-double-quote", "before": "if ch == '\\'' {", "after": "if ch == '\"' {"},
-    {"name": "no-closing-quote", "before": "    out.push('\\'');\n    out\n", "after": "    out\n"}
+    {"name": "no-closing-quote", "before": "    out.push('\\'');\n    out\n", "after": "    out\n"},
+    {"name": "drop-backslashes", "before": "            out.push(ch);", "after": "            if ch != '\\\\' { out.push(ch); }"},
+    {"name": "open-with-double-quote", "before": "    out.push('\\'');\n    for ch", "after": "    out.push('\"');\n    for ch"}
   ],
   "retired_tests": []
 }

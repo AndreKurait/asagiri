@@ -19,7 +19,9 @@
     {"name": "accept-colon", "before": "b'0'..=b'9' | b'.' =>", "after": "b'0'..=b'9' | b'.' | b':' =>"},
     {"name": "letters-in-bus", "before": "            b'0'..=b'9' => bus += 1,", "after": "            b'0'..=b'z' => bus += 1,"},
     {"name": "skip-first-port-byte", "before": "let mut index = bus + 1;", "after": "let mut index = bus + 2;"},
-    {"name": "accept-anything-after-dash", "before": "            _ => return false,\n        }\n    }\n    true", "after": "            _ => return true,\n        }\n    }\n    true"}
+    {"name": "accept-anything-after-dash", "before": "            _ => return false,\n        }\n    }\n    true", "after": "            _ => return true,\n        }\n    }\n    true"},
+    {"name": "reject-empty-port", "before": "    true\n}", "after": "    index > bus + 1\n}"},
+    {"name": "non-ascii-in-port", "before": "b'0'..=b'9' | b'.' =>", "after": "b'0'..=b'9' | b'.' | 0x80..=0xff =>"}
   ],
   "retired_tests": [
     {"test": "asagiri::usb::sysfs::tests::tells_devices_from_interfaces", "covered_by": "result == usb_device(utf8(name)) (each of 1-2, 3-1.4.2, 1-2:1.0, usb1, net is also a witness in main)"}
