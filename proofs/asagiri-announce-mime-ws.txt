@@ -1,0 +1,9 @@
+    while white
+        invariant
+            len == bytes@.len(),
+            end as int == window(bytes@),
+            0 <= i <= end,
+            ws_skip(bytes@, i as int) == text_start(bytes@),
+            !white ==> i as int == text_start(bytes@),
+        decreases end - i + if white { 1int } else { 0int },
+    {
