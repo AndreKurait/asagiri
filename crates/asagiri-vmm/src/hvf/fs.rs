@@ -22,6 +22,8 @@ mod batch_forget_count;
 use batch_forget_count::batch_forget_count;
 mod fallocate_target;
 use fallocate_target::fallocate_target;
+mod fuse_in_header;
+use fuse_in_header::{FUSE_IN_HEADER_LEN, fuse_in_header};
 mod linux_to_macos_open_flags;
 pub use linux_to_macos_open_flags::linux_to_macos_open_flags;
 mod macos_to_linux_errno;
@@ -422,14 +424,12 @@ impl VirtioFs {
     }
 
     fn handle_fuse(&mut self, req: &[u8]) -> Option<Vec<u8>> {
-        if req.len() < 40 {
-            return None;
-        }
-        let opcode = u32::from_le_bytes(req[4..8].try_into().unwrap());
-        let unique = u64::from_le_bytes(req[8..16].try_into().unwrap());
-        let nodeid = u64::from_le_bytes(req[16..24].try_into().unwrap());
-        let caller = Caller { uid: u32::from_le_bytes(req[24..28].try_into().unwrap()), gid: u32::from_le_bytes(req[28..32].try_into().unwrap()) };
-        let body = &req[40..];
+        let header = fuse_in_header(req)?;
+        let opcode = header.opcode;
+        let unique = header.unique;
+        let nodeid = header.nodeid;
+        let caller = Caller { uid: header.uid, gid: header.gid };
+        let body = &req[FUSE_IN_HEADER_LEN..];
 
         // FORGET / BATCH_FORGET have no reply in FUSE.
         if opcode == FUSE_FORGET {
