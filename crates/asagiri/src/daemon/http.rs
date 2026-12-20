@@ -11,12 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
 mod escapes_are_valid;
+mod framing_verdict;
 mod is_ctl;
 mod is_token;
 mod mux_header;
 mod percent_decode_bytes;
 mod version_prefix_len;
 use escapes_are_valid::escapes_are_valid;
+use framing_verdict::{Framing, framing_verdict};
 use is_ctl::is_ctl;
 use is_token::is_token;
 use mux_header::mux_header;
@@ -423,21 +425,23 @@ fn validate_framing(req: &Request) -> io::Result<()> {
     let values = |name: &'static str| req.headers.iter().filter(move |(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
     let lengths: Vec<_> = values("content-length").collect();
     let codings: Vec<_> = values("transfer-encoding").collect();
-    // Docker answers 501 to anything but one `chunked`, a repeat included.
-    if codings.len() > 1 || codings.first().is_some_and(|v| !v.eq_ignore_ascii_case("chunked")) {
-        return Err(Refused::Coding.into());
+    let verdict = framing_verdict(
+        lengths.len(),
+        lengths.windows(2).all(|pair| pair[0] == pair[1]),
+        lengths.first().is_none_or(|v| parse_number(v.as_bytes(), false).is_some()),
+        codings.len(),
+        codings.first().is_some_and(|v| v.eq_ignore_ascii_case("chunked")),
+        req.http10,
+    );
+    match verdict {
+        Framing::Sound => Ok(()),
+        // Docker answers 501 to anything but one `chunked`, a repeat included.
+        Framing::Coding => Err(Refused::Coding.into()),
+        Framing::Ambiguous => Err(Refused::Malformed("ambiguous request framing").into()),
+        // HTTP/1.0 has no transfer codings: its framing is faulty (RFC 9112 §6.1).
+        Framing::CodingInHttp10 => Err(Refused::Malformed("transfer-encoding is not valid in HTTP/1.0").into()),
+        Framing::InvalidLength => Err(Refused::Malformed("invalid content-length").into()),
     }
-    if lengths.windows(2).any(|pair| pair[0] != pair[1]) || (!lengths.is_empty() && !codings.is_empty()) {
-        return Err(Refused::Malformed("ambiguous request framing").into());
-    }
-    // HTTP/1.0 has no transfer codings: its framing is faulty (RFC 9112 §6.1).
-    if req.http10 && !codings.is_empty() {
-        return Err(Refused::Malformed("transfer-encoding is not valid in HTTP/1.0").into());
-    }
-    if lengths.first().is_some_and(|v| parse_number(v.as_bytes(), false).is_none()) {
-        return Err(Refused::Malformed("invalid content-length").into());
-    }
-    Ok(())
 }
 
 /// After a request's response: whether the connection can serve the
