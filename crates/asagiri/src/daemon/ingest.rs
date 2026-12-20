@@ -41,6 +41,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::meta::{self, Error, Nanos};
 
+mod sweep_verdict;
+use sweep_verdict::{SweepVerdict, sweep_verdict};
+
 pub const MAX_PER_NAMESPACE: usize = 64;
 pub const MAX_TOTAL: usize = 256;
 /// Free space a write must leave on the data disk.
@@ -284,9 +287,10 @@ impl Ingests {
         let gone: Vec<String> = self
             .lock()
             .iter()
-            .filter(|(_, e)| {
-                let quiet = now.saturating_sub(e.side.updated);
-                !e.locked && quiet > idle && (quiet > leased_idle || !keep(&e.side.namespace, &e.side.r#ref))
+            .filter(|(_, e)| match sweep_verdict(e.locked, now, e.side.updated, idle, leased_idle) {
+                SweepVerdict::Keep => false,
+                SweepVerdict::UnlessLeased => !keep(&e.side.namespace, &e.side.r#ref),
+                SweepVerdict::Abort => true,
             })
             .map(|(k, _)| k.clone())
             .collect();
