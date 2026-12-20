@@ -807,10 +807,11 @@ pub fn plausible_email(email: &str) -> bool {
         && !e.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// A team's short name as the Share server spells it: lower-case letters, digits, `-`, `_` and `.`.
-fn valid_slug(s: &str) -> bool {
-    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
-}
+// A team's short name as the Share server spells it. A #[path] module:
+// asagiri-win mounts this file by path.
+#[path = "share/valid_slug.rs"]
+mod valid_slug;
+use valid_slug::valid_slug;
 
 /// A short, plain name from the Share server (a team's or a provider's), or none.
 fn plain_text(v: &Value, max: usize) -> Option<String> {
@@ -820,7 +821,7 @@ fn plain_text(v: &Value, max: usize) -> Option<String> {
 }
 
 fn parse_discovery(v: &Value) -> Discovery {
-    let team = v["team"]["slug"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| valid_slug(s)).map(|slug| DiscoveredTeam {
+    let team = v["team"]["slug"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| valid_slug(s.as_bytes())).map(|slug| DiscoveredTeam {
         name: plain_text(&v["team"]["name"], 80).unwrap_or_else(|| slug.clone()),
         slug,
     });
