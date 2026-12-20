@@ -67,6 +67,13 @@ mod needs;
 mod sharing;
 mod usage;
 
+// Whether the window may go to an address (mac.rs and gtk.rs), proved for
+// every address by proofs/asagiri-ui-may-navigate.rs.
+#[cfg_attr(not(any(target_os = "macos", feature = "window")), allow(dead_code))]
+mod may_navigate;
+#[cfg_attr(not(any(target_os = "macos", feature = "window")), allow(unused_imports))]
+use may_navigate::may_navigate;
+
 use crate::client;
 use crate::diag;
 
@@ -312,16 +319,6 @@ fn local_name(c: &serde_json::Value) -> Option<String> {
         c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_ascii_lowercase()
     };
     crate::weburl::plain_name(&host).then_some(host)
-}
-
-/// Whether the Mac or Linux window may go to `url`: only the page itself,
-/// in the one load the host just started (`host_load`), into the main
-/// frame, from memory (`about:blank`). A link, a dropped file, a form or a
-/// script sending the window elsewhere is cancelled, as Windows' page.rs
-/// may_navigate does; links open through the "open" command instead.
-#[cfg_attr(not(any(target_os = "macos", feature = "window")), allow(dead_code))]
-fn may_navigate(host_load: bool, main_frame: bool, url: &str) -> bool {
-    host_load && main_frame && url == "about:blank"
 }
 
 /// Delivers one JSON event to the page. Callable from any thread.
@@ -3025,19 +3022,6 @@ mod tests {
         assert_eq!(link_id(""), None);
         assert_eq!(link_id("one"), None);
         assert_eq!(link_id("-1"), None);
-    }
-
-    /// Only the page's own load: never a second load, a frame, or another address.
-    #[test]
-    fn the_window_goes_nowhere_but_its_page() {
-        use super::may_navigate;
-        assert!(may_navigate(true, true, "about:blank"), "the host's load of the page");
-        assert!(!may_navigate(false, true, "about:blank"), "a load the page started itself");
-        assert!(!may_navigate(true, false, "about:blank"), "a frame");
-        for url in ["https://outside.example/", "http://localhost:8080/", "file:///etc/passwd", "data:text/html,x", "javascript:alert(1)", "about:blank#x", ""] {
-            assert!(!may_navigate(true, true, url), "{url}");
-            assert!(!may_navigate(false, true, url), "{url}");
-        }
     }
 
     /// The menu's local address, as the page's localUrl(): a label that is
