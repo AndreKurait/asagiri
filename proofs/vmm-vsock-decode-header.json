@@ -1,0 +1,20 @@
+{
+  "summary": "A guest vsock packet is accepted exactly when its 44-byte header and the payload length it announces are all present, and every header field is the little-endian value at its offset; no input can index out of bounds or overflow.",
+  "source": "crates/asagiri-vmm/src/hvf/vsock/decode_header.rs",
+  "signature": "pub(super) fn decode_header(raw: &[u8]) -> Option<VsockHeader> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "short-header-read", "before": "if raw.len() < HDR_LEN {", "after": "if raw.len() < 43 {"},
+    {"name": "payload-check-dropped", "before": "if raw.len() - HDR_LEN < len {", "after": "if false {"},
+    {"name": "exact-payload-refused", "before": "if raw.len() - HDR_LEN < len {", "after": "if raw.len() - HDR_LEN <= len {"},
+    {"name": "length-byte-weight", "before": "raw[25] as u32 * 0x100 +", "after": "raw[25] as u32 * 0x1_0000 +"},
+    {"name": "op-from-type-field", "before": "op: raw[30] as u16 + raw[31] as u16 * 0x100", "after": "op: raw[28] as u16 + raw[29] as u16 * 0x100"},
+    {"name": "credit-from-buf-alloc", "before": "fwd_cnt: raw[40] as u32", "after": "fwd_cnt: raw[36] as u32"},
+    {"name": "cid-top-byte-dropped", "before": "+ raw[7] as u64 * 0x100_0000_0000_0000,", "after": ","},
+    {"name": "header-length", "before": "HDR_LEN: usize = 44", "after": "HDR_LEN: usize = 40"},
+    {"name": "src-port-low-bytes-swapped", "before": "src_port: raw[16] as u32 + raw[17] as u32 * 0x100", "after": "src_port: raw[17] as u32 + raw[16] as u32 * 0x100"},
+    {"name": "payload-check-ignores-header", "before": "if raw.len() - HDR_LEN < len {", "after": "if raw.len() < len {"}
+  ],
+  "retired_tests": []
+}
