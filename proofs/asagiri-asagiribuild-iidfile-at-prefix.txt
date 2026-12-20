@@ -1,0 +1,11 @@
+        while joined && k < flag.len()
+            invariant
+                flag@ == flag_bytes(),
+                flag@.len() == 10,
+                bytes@ == encode_utf8(a@),
+                0 <= k <= 10,
+                joined ==> bytes@.len() >= 10,
+                joined ==> forall|t: int| 0 <= t < k ==> bytes@[t] == flag@[t],
+                !joined ==> !is_joined(a@),
+            decreases 10 - k,
+        {

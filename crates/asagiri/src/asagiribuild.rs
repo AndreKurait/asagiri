@@ -968,17 +968,14 @@ fn client_refusal(body: &Value, flags: &Flags) -> Option<String> {
 }
 
 #[cfg(unix)]
+mod iidfile_at;
+#[cfg(unix)]
+use iidfile_at::iidfile_at;
+
+/// The build's own `--iidfile` value, if it gives one (see [`iidfile_at`]).
+#[cfg(unix)]
 fn iidfile_of(args: &[String]) -> Option<String> {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if let Some(v) = a.strip_prefix("--iidfile=") {
-            return Some(v.to_owned());
-        }
-        if a == "--iidfile" {
-            return it.next().cloned();
-        }
-    }
-    None
+    iidfile_at(args).map(|(i, at)| args[i][at..].to_owned())
 }
 
 #[cfg(all(test, unix))]

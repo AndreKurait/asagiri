@@ -1,0 +1,6 @@
+        proof {
+            if joined {
+                assert(bytes@.subrange(0, 10) =~= flag@);
+            }
+        }
+        if joined {
