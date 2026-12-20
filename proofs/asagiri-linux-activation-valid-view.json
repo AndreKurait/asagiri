@@ -1,0 +1,97 @@
+{
+  "summary": "A launch's --view is kept exactly when it is at most 64 bytes, each an ASCII letter, digit, '-' or '_', and the first is not '-' (so it is never read as a flag); the empty name passes.",
+  "source": "crates/asagiri/src/ui/linux_activation/valid_view.rs",
+  "signature": "pub(super) fn valid_view(v: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-linux-activation-valid-view-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-off-by-one",
+      "before": "bytes.len() > MAX_VIEW_LEN",
+      "after": "bytes.len() > MAX_VIEW_LEN + 1"
+    },
+    {
+      "name": "refuse-longest",
+      "before": "bytes.len() > MAX_VIEW_LEN",
+      "after": "bytes.len() >= MAX_VIEW_LEN"
+    },
+    {
+      "name": "raise-limit",
+      "before": "MAX_VIEW_LEN: usize = 64",
+      "after": "MAX_VIEW_LEN: usize = 65"
+    },
+    {
+      "name": "dash-may-lead",
+      "before": " || (!bytes.is_empty() && bytes[0] == b'-')",
+      "after": ""
+    },
+    {
+      "name": "refuse-empty",
+      "before": "(!bytes.is_empty() && bytes[0] == b'-')",
+      "after": "(bytes.is_empty() || bytes[0] == b'-')"
+    },
+    {
+      "name": "accept-dot",
+      "before": "| b'-' | b'_' =>",
+      "after": "| b'-' | b'_' | b'.' =>"
+    },
+    {
+      "name": "refuse-underscore",
+      "before": "| b'-' | b'_' =>",
+      "after": "| b'-' =>"
+    },
+    {
+      "name": "accept-at",
+      "before": "b'A'..=b'Z'",
+      "after": "b'@'..=b'Z'"
+    },
+    {
+      "name": "accept-backtick",
+      "before": "b'a'..=b'z'",
+      "after": "b'`'..=b'z'"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'0'..=b'9'",
+      "after": "b'/'..=b'9'"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "=> index += 1,",
+      "after": "=> index += 2,"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "_ => return false,",
+      "after": "_ => return true,"
+    },
+    {
+      "name": "dash-checked-last",
+      "before": "bytes[0] == b'-'",
+      "after": "bytes[bytes.len() - 1] == b'-'"
+    },
+    {
+      "name": "refuse-z",
+      "before": "b'a'..=b'z'",
+      "after": "b'a'..=b'y'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::linux_activation::tests::views_are_plain_names",
+      "covered_by": "ensures result == view(utf8(v)): images and compose_1 are at most 64 letters, digits and '_' (true); ensures utf8(v)[0] == '-' ==> !result (--start: false); a b holds a space, so view() is false (false); ensures utf8(v).len() > 64 ==> !result with MAX_VIEW_LEN = 64 (65 a's: false)"
+    }
+  ]
+}
