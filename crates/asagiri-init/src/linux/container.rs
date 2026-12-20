@@ -7325,6 +7325,11 @@ mod tests {
         assert_eq!(super::net::mac_for([172, 17, 0, 2]), [2, 0x42, 0xac, 0x11, 0, 2]);
         assert_eq!(super::net::parse_mac("02:42:ac:11:00"), None);
         assert_eq!(super::net::parse_mac("02:42:ac:11:00:02:03"), None);
+        // The engine refuses these, so the guest does too.
+        assert_eq!(super::net::parse_mac("+2:42:ac:11:00:02"), None);
+        assert_eq!(super::net::parse_mac("2:42:ac:11:00:02"), None);
+        assert_eq!(super::net::parse_mac("002:42:ac:11:00:02"), None);
+        assert_eq!(super::net::parse_mac("aa:bb:cc:dd:ee:ff"), Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]));
     }
 
     #[test]

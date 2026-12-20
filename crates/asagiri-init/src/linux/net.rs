@@ -253,7 +253,10 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     let mut mac = [0u8; 6];
     let mut parts = s.split(':');
     for b in &mut mac {
-        *b = u8::from_str_radix(parts.next()?, 16).ok()?;
+        // Two hex digits per group, as the engine's parse_mac requires:
+        // from_str_radix alone would also take a sign (`+2`).
+        let p = parts.next().filter(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()))?;
+        *b = u8::from_str_radix(p, 16).ok()?;
     }
     parts.next().is_none().then_some(mac)
 }
