@@ -23,7 +23,9 @@
     {"name": "drop-uppercase", "before": " | b'A'..=b'F' =>", "after": " =>"},
     {"name": "skip-a-byte", "before": "=> index += 1,", "after": "=> index += 2,"},
     {"name": "skip-first-byte", "before": "let mut index = 0;", "after": "let mut index = 1;"},
-    {"name": "accept-anything", "before": "_ => return false,", "after": "_ => return true,"}
+    {"name": "accept-anything", "before": "_ => return false,", "after": "_ => return true,"},
+    {"name": "review-refuse-leading-zero", "before": "bytes.len() != 64", "after": "bytes.len() != 64 || bytes[0] == b'0'"},
+    {"name": "review-drop-upper-f", "before": "b'A'..=b'F'", "after": "b'A'..=b'E'"}
   ],
   "retired_tests": [
     {

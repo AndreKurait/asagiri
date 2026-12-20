@@ -14,7 +14,9 @@
     {"name": "dns-off-by-one", "before": "dst_port != 53", "after": "dst_port != 54"},
     {"name": "wrong-port", "before": "Some(dst_port)", "after": "Some(dst_port.wrapping_add(1))"},
     {"name": "last-byte-ignored", "before": " && dst_ip[3] == host_addr[3]", "after": ""},
-    {"name": "first-byte-ignored", "before": "dst_ip[0] == host_addr[0] && ", "after": ""}
+    {"name": "first-byte-ignored", "before": "dst_ip[0] == host_addr[0] && ", "after": ""},
+    {"name": "review-third-byte-crossed", "before": "dst_ip[2] == host_addr[2]", "after": "dst_ip[2] == host_addr[1]"},
+    {"name": "review-refuse-port-one", "before": "dst_port != 0", "after": "dst_port > 1"}
   ],
   "retired_tests": [
     {

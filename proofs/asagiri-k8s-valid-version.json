@@ -24,7 +24,9 @@
     {"name": "accept-default", "before": "    !reset\n", "after": "    true\n"},
     {"name": "case-sensitive-reset", "before": "b'A'..=b'Z' => byte + 32,", "after": "b'A'..=b'Z' => byte,"},
     {"name": "reset-word-typo", "before": "b'u', b'l', b't'", "after": "b'u', b'l', b'd'"},
-    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"}
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-refuse-dash-dot", "before": "bytes[index - 1] == b'.'", "after": "bytes[index - 1] == b'-'"},
+    {"name": "review-refuse-default-prefix", "before": "bytes.len() == RESET.len()", "after": "bytes.len() <= RESET.len()"}
   ],
   "retired_tests": [
     {

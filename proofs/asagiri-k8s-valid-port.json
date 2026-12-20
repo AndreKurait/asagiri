@@ -22,7 +22,9 @@
     {"name": "skip-any-first-byte", "before": "bytes.len() > 1 && bytes[0] == b'+'", "after": "bytes.len() > 1"},
     {"name": "skip-first-digit", "before": "bytes.len() > 1 && bytes[0] == b'+'", "after": "bytes.len() > 1 && bytes[0] != b'+'"},
     {"name": "hex-base", "before": "value * 10", "after": "value * 16"},
-    {"name": "drop-a-digit", "before": "        index += 1;", "after": "        index += 2;"}
+    {"name": "drop-a-digit", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-off-by-one-value", "before": "Some(value as u16)", "after": "Some((value - 1) as u16)"},
+    {"name": "review-non-digit-as-zero", "before": "_ => return None,", "after": "_ => 0,"}
   ],
   "retired_tests": [
     {
