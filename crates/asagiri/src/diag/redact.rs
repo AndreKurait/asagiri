@@ -106,8 +106,9 @@ fn home_forms(home: &str) -> Vec<(String, bool)> {
     if home.starts_with('/') && home.len() > 1 { vec![(home.to_owned(), false)] } else { Vec::new() }
 }
 
-/// A PEM private key, whole; without its end line, everything after its
-/// start, since the rest of the key may be in there.
+/// A PEM private key (or an OpenPGP `PRIVATE KEY BLOCK`), whole; without
+/// its end line, everything after its start, since the rest of the key may
+/// be in there.
 fn private_keys(s: &str) -> String {
     const BEGIN: &str = "-----BEGIN ";
     const DASHES: &str = "-----";
@@ -116,7 +117,7 @@ fn private_keys(s: &str) -> String {
         let after = &rest[i + BEGIN.len()..];
         let Some(label_len) = after.find(DASHES) else { break };
         let label = &after[..label_len];
-        if !label.ends_with("PRIVATE KEY") {
+        if !(label.ends_with("PRIVATE KEY") || label.ends_with("PRIVATE KEY BLOCK")) {
             out.push_str(&rest[..i + BEGIN.len()]);
             rest = after;
             continue;
@@ -631,6 +632,16 @@ mod tests {
         assert_eq!(patterns("x -----BEGIN PRIVATE KEY----- MIIEvQIBADANBg"), "x [redacted]");
         let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
         assert_eq!(patterns(cert), cert);
+    }
+
+    #[test]
+    fn pgp_private_key_blocks() {
+        // Put together here so the file itself holds no delimiter.
+        let label = ["PGP", "PRIVATE", "KEY", "BLOCK"].join(" ");
+        let key = format!("-----BEGIN {label}-----\nlQOYBGXyz0123\n-----END {label}-----");
+        assert_eq!(patterns(&format!("before {key} after")), "before [redacted] after");
+        let public = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBGXyz0123\n-----END PGP PUBLIC KEY BLOCK-----";
+        assert_eq!(patterns(public), public);
     }
 
     #[test]
