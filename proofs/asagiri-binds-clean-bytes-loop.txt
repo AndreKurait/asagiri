@@ -1,0 +1,6 @@
+    while index < path.len()
+        invariant
+            0 <= index <= path@.len(),
+            out@ == collapsed(path@.subrange(0, index as int)),
+        decreases path@.len() - index,
+    {
