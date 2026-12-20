@@ -17,8 +17,12 @@ use crate::reference::Reference;
 use crate::RegistrySettings;
 use crate::store::{Image, Layer, Pin, RunConfig, Store, sha256_digest};
 
+mod hub_repo_shape;
+mod read_cap;
 mod same_origin;
 
+use hub_repo_shape::hub_repo_shape;
+use read_cap::read_cap;
 use same_origin::same_origin;
 
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
@@ -1652,7 +1656,7 @@ impl Client {
     ) -> Result<(u64, Pin), Error> {
         // A declared size bounds the read too: one byte over it is enough
         // to tell a longer body from the end.
-        let max = want.map_or(max, |w| w.saturating_add(1).min(max));
+        let max = read_cap(max, want);
         let url = format!("{}/v2/{}/blobs/{digest}", self.api_base(r), r.repository);
         let mut out = store.blob_writer(digest)?;
         let mut buf = vec![0u8; 256 * 1024];
@@ -2526,21 +2530,10 @@ fn not_found(e: Error, r: &Reference) -> Error {
 /// Validates a Docker Hub repository name (`alpine` or `namespace/name`)
 /// before it goes into a `hub.docker.com` API URL.
 fn validate_hub_repo(repo: &str) -> Result<String, Error> {
-    if repo.is_empty() || repo.len() > 255 {
-        return Err(Error::Manifest(format!("invalid Docker Hub repository {repo:?}")));
-    }
-    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    let valid_seg = |s: &str| {
-        !s.is_empty()
-            && s.as_bytes().first().is_some_and(|&b| alnum(b))
-            && s.as_bytes().last().is_some_and(|&b| alnum(b))
-            && s.bytes().all(|b| alnum(b) || b".-_".contains(&b))
-    };
-    let mut parts = repo.split('/');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(name), None, None) if valid_seg(name) => Ok(format!("library/{name}")),
-        (Some(ns), Some(name), None) if valid_seg(ns) && valid_seg(name) => Ok(format!("{ns}/{name}")),
-        _ => Err(Error::Manifest(format!("invalid Docker Hub repository {repo:?}"))),
+    match hub_repo_shape(repo.as_bytes()) {
+        Some(false) => Ok(format!("library/{repo}")),
+        Some(true) => Ok(repo.to_owned()),
+        None => Err(Error::Manifest(format!("invalid Docker Hub repository {repo:?}"))),
     }
 }
 
