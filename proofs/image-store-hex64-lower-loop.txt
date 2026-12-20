@@ -1,0 +1,9 @@
+    while index < name.len()
+        invariant
+            name@.len() == 64,
+            0 <= index <= 64,
+            out@.len() == index,
+            forall|i: int| 0 <= i < index ==> is_hex(#[trigger] name@[i]),
+            forall|i: int| 0 <= i < index ==> #[trigger] out@[i] == lower(name@[i]),
+        decreases name@.len() - index,
+    {

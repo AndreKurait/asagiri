@@ -24,9 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+mod hex64_lower_bytes;
 mod hex_bytes;
 mod is_sha256_digest;
 mod repo_len;
+use hex64_lower_bytes::hex64_lower_bytes;
 use hex_bytes::hex_bytes;
 use is_sha256_digest::is_sha256_digest;
 use repo_len::repo_len;
@@ -2356,8 +2358,7 @@ fn dropped_text(names: &[String]) -> String {
 }
 
 fn hex64_lower(name: &str) -> Option<String> {
-    let lower = name.to_ascii_lowercase();
-    (lower.len() == 64 && lower.bytes().all(|b| b.is_ascii_hexdigit())).then_some(lower)
+    hex64_lower_bytes(name.as_bytes()).map(|lower| lower.into_iter().map(char::from).collect())
 }
 
 fn parse_layer_tar_cap_bytes(raw: Option<&str>) -> u64 {
@@ -2538,8 +2539,11 @@ mod tests {
     }
 
     #[test]
-    fn hex_gives_the_proved_digits_as_text() {
+    fn hex_and_hex64_lower_give_the_proved_digits_as_text() {
         assert_eq!(hex(&[0x00, 0x0a, 0xff, 0xa5]), "000affa5");
+        let upper = "0123456789ABCDEF".repeat(4);
+        assert_eq!(hex64_lower(&upper), Some("0123456789abcdef".repeat(4)));
+        assert_eq!(hex64_lower(&"0".repeat(63)), None);
     }
 
     #[test]
