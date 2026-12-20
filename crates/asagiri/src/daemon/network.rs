@@ -25,8 +25,12 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 mod in_subnet;
+mod in_subnet6_with;
+mod mask6;
 mod network_or_broadcast;
 pub use in_subnet::in_subnet;
+use in_subnet6_with::in_subnet6_with;
+use mask6::mask6;
 use network_or_broadcast::network_or_broadcast;
 
 /// Merge ordered host parts without copying the occupied tree or scanning
@@ -120,17 +124,10 @@ pub fn parse_ip6(s: &str) -> Option<[u8; 16]> {
     s.parse::<std::net::Ipv6Addr>().ok().map(|a| a.octets())
 }
 
-fn mask6(prefix: u8) -> u128 {
-    match prefix {
-        // Not parsed this way (and never serialized), but `networks.json`
-        // holds plain bytes and a bad one must not panic the shifts.
-        0 | 129.. => 0,
-        p => u128::MAX << (128 - p as u32),
-    }
-}
-
+/// Whether `ip` lies in `subnet`/`prefix` (in_subnet6_with.rs, with this
+/// file's `mask6`).
 pub fn in_subnet6(ip: [u8; 16], subnet: [u8; 16], prefix: u8) -> bool {
-    u128::from_be_bytes(ip) & mask6(prefix) == u128::from_be_bytes(subnet)
+    in_subnet6_with(ip, subnet, prefix, mask6)
 }
 
 pub fn overlaps6(a: ([u8; 16], u8), b: ([u8; 16], u8)) -> bool {
@@ -1919,15 +1916,11 @@ mod tests {
     /// `u32::MAX` / `u128::MAX`) never panic shifts or wrap into bad addresses.
     #[test]
     fn malformed_saved_network_fields_do_not_panic_or_hand_out_bad_ips() {
-        assert_eq!(mask6(0), 0);
-        assert_eq!(mask6(64), u128::MAX << 64);
-        assert_eq!(mask6(128), u128::MAX);
-        assert_eq!(mask6(129), 0);
-        assert_eq!(mask6(255), 0);
+        // mask6 for every byte: proofs/asagiri-network-in-subnet6.rs; in_subnet for
+        // every prefix byte: proofs/asagiri-network-in-subnet.rs. These go through
+        // the in_subnet6 front, which passes mask6 in.
         assert!(!in_subnet6([0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], [0xfd, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 200));
 
-        assert!(in_subnet([10, 5, 0, 1], [10, 5, 0, 1], 33));
-        assert!(!in_subnet([10, 5, 0, 2], [10, 5, 0, 1], 200));
         assert_eq!(mask4(200), u32::MAX);
 
         // IPv4: prefixes /31, /32, /33, /255 never underflow `size - 2` or panic shifts.
