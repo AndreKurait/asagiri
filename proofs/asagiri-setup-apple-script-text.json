@@ -1,0 +1,72 @@
+{
+  "summary": "apple_script_text refuses exactly the texts with NUL, CR or LF and otherwise builds do shell script \"command\" with prompt \"why\" with administrator privileges, whose two literals AppleScript reads back as exactly command and why.",
+  "source": "crates/asagiri/src/setup/apple_script_text.rs",
+  "signature": "pub(super) fn apple_script_text(command: &str, why: &str) -> Option<String> {",
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    out.push_str(\"do shell script \\\"\");",
+      "file": "proofs/asagiri-setup-apple-script-text-start.txt"
+    },
+    {
+      "anchor": "    for c in command.chars() {",
+      "file": "proofs/asagiri-setup-apple-script-text-command.txt"
+    },
+    {
+      "anchor": "    out.push_str(\"\\\" with prompt \\\"\");",
+      "file": "proofs/asagiri-setup-apple-script-text-middle.txt"
+    },
+    {
+      "anchor": "    for c in why.chars() {",
+      "file": "proofs/asagiri-setup-apple-script-text-why.txt"
+    },
+    {
+      "anchor": "    out.push_str(\"\\\" with administrator privileges\");",
+      "file": "proofs/asagiri-setup-apple-script-text-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "quote-not-escaped",
+      "before": "    for c in command.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {\n            return None;\n        }\n        if c == '\\\\' || c == '\"' {",
+      "after": "    for c in command.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {\n            return None;\n        }\n        if c == '\\\\' {"
+    },
+    {
+      "name": "backslash-not-escaped",
+      "before": "    for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {\n            return None;\n        }\n        if c == '\\\\' || c == '\"' {",
+      "after": "    for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {\n            return None;\n        }\n        if c == '\"' {"
+    },
+    {
+      "name": "line-feed-in-command-allowed",
+      "before": "    for c in command.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {",
+      "after": "    for c in command.chars() {\n        if c == '\\0' || c == '\\r' {"
+    },
+    {
+      "name": "nul-in-prompt-allowed",
+      "before": "    for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {",
+      "after": "    for c in why.chars() {\n        if c == '\\r' || c == '\\n' {"
+    },
+    {
+      "name": "command-escape-is-a-slash",
+      "before": "            out.push('\\\\');\n        }\n        out.push(c);\n    }\n    out.push_str(\"\\\" with prompt",
+      "after": "            out.push('/');\n        }\n        out.push(c);\n    }\n    out.push_str(\"\\\" with prompt"
+    },
+    {
+      "name": "review-tab-in-prompt-refused",
+      "before": "for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {",
+      "after": "for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' || c == '\\t' {"
+    },
+    {
+      "name": "review-prompt-control-fails-open",
+      "before": "for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {\n            return None;",
+      "after": "for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {\n            return Some(out);"
+    }
+  ],
+  "retired_tests": []
+}

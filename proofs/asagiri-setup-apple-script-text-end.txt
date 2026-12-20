@@ -1,0 +1,5 @@
+    out.push_str("\" with administrator privileges");
+    proof {
+        assert(out@ =~= head() + esc(command@) + middle() + esc(why@) + tail());
+        lemma_reads_as(command@, why@);
+    }

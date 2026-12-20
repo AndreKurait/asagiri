@@ -451,7 +451,8 @@ struct Server {
 fn parse_server(s: &str) -> (String, u16) {
     let s = s.trim().trim_start_matches("https://").trim_end_matches('/');
     match s.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h.to_ascii_lowercase(), p.parse().unwrap_or(443)),
+        // A port too large for u16 is 0, which require_server refuses, not 443.
+        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h.to_ascii_lowercase(), p.parse().unwrap_or(0)),
         _ => (s.to_ascii_lowercase(), 443),
     }
 }
@@ -490,6 +491,14 @@ mod server_tests {
         for value in ["https://user:password@share.example.org", "https://share.example.org/path", "share.example.org:0"] {
             assert!(require_server(Some(value.into())).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_port_above_65535_is_refused_not_dialed_as_443() {
+        for value in ["edge.example:99999", "https://edge.example:84430/", "edge.example:65536"] {
+            assert_eq!(require_server(Some(value.into())).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{value}");
+        }
+        assert_eq!(require_server(Some("edge.example:65535".into())).unwrap(), ("edge.example".into(), 65535));
     }
 }
 
@@ -623,13 +632,22 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     loop {
         let line_end = b.windows(2).position(|w| w == b"\r\n")?;
         let size_str = std::str::from_utf8(&b[..line_end]).ok()?;
-        let size = usize::from_str_radix(size_str.split(';').next()?.trim(), 16).ok()?;
+        let digits = size_str.split(';').next()?.trim();
+        // from_str_radix alone would take a leading `+`.
+        if !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let size = usize::from_str_radix(digits, 16).ok()?;
         b = &b[line_end + 2..];
         if size == 0 {
             return Some(out);
         }
         out.extend_from_slice(b.get(..size)?);
-        b = b.get(size + 2..)?;
+        // The chunk's data must end with CRLF, not any two bytes.
+        if b.get(size..size + 2)? != b"\r\n" {
+            return None;
+        }
+        b = &b[size + 2..];
     }
 }
 
@@ -1199,30 +1217,26 @@ fn container_target(arg: &str) -> io::Result<Target> {
 
 // ---------------------------------------------------------------- HTTP peeking
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/request_line_fields.rs"]
+mod request_line_fields;
+use request_line_fields::request_line_fields;
+
 /// `GET /path HTTP/1.1` at the start of a stream → method and path.
 pub fn parse_request_line(b: &[u8]) -> Option<(String, String)> {
-    let end = b.iter().take(8192).position(|&c| c == b'\r' || c == b'\n')?;
+    let (end, method_end, path_end) = request_line_fields(b)?;
+    // The whole line, version included, must be UTF-8; both spaces are ASCII,
+    // so they are character boundaries and get never fails.
     let line = std::str::from_utf8(&b[..end]).ok()?;
-    let mut parts = line.split(' ');
-    let method = parts.next()?;
-    let path = parts.next()?;
-    let version = parts.next()?;
-    if parts.next().is_some() || method.is_empty() || method.len() > 16 || !method.bytes().all(|c| c.is_ascii_uppercase()) || !version.starts_with("HTTP/") {
-        return None;
-    }
-    Some((method.to_owned(), path.to_owned()))
+    Some((line.get(..method_end)?.to_owned(), line.get(method_end + 1..path_end)?.to_owned()))
 }
 
-/// `HTTP/1.1 200 OK` at the start of a response → 200.
-pub fn parse_status_line(b: &[u8]) -> Option<u16> {
-    let rest = b.strip_prefix(b"HTTP/1.")?;
-    let rest = rest.get(1..)?.strip_prefix(b" ")?;
-    let code = rest.get(..3)?;
-    if !code.iter().all(u8::is_ascii_digit) || rest.get(3).is_some_and(|&c| c != b' ' && c != b'\r' && c != b'\n') {
-        return None;
-    }
-    std::str::from_utf8(code).ok()?.parse().ok()
-}
+// `HTTP/1.1 200 OK` at the start of a response → 200. A #[path] module:
+// asagiri-win mounts this file by path, where a plain `mod` would look
+// beside it.
+#[path = "share/parse_status_line.rs"]
+mod parse_status_line;
+pub use parse_status_line::parse_status_line;
 
 // ---------------------------------------------------------------- tunnels
 
@@ -1276,13 +1290,13 @@ impl ShareAuth {
     }
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/ct_diff.rs"]
+mod ct_diff;
+use ct_diff::ct_diff;
+
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = usize::from(a.len() != b.len());
-    for (i, &x) in a.iter().enumerate() {
-        let y = b.get(i).copied().unwrap_or(x);
-        diff |= usize::from(x ^ y);
-    }
-    std::hint::black_box(diff) == 0
+    std::hint::black_box(ct_diff(a, b)) == 0
 }
 
 fn decode_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {
@@ -3768,15 +3782,6 @@ mod tests {
     }
 
     #[test]
-    fn status_lines() {
-        assert_eq!(parse_status_line(b"HTTP/1.1 200 OK\r\n"), Some(200));
-        assert_eq!(parse_status_line(b"HTTP/1.0 404 Not Found\r\n"), Some(404));
-        assert_eq!(parse_status_line(b"HTTP/1.1 101\r\n"), Some(101));
-        assert_eq!(parse_status_line(b"HTTP/1.1 2000 OK"), None);
-        assert_eq!(parse_status_line(b"<html>"), None);
-    }
-
-    #[test]
     fn server_addresses() {
         assert_eq!(parse_server("share.example.org"), ("share.example.org".into(), 443));
         assert_eq!(parse_server("https://Edge.Example:8443/"), ("edge.example".into(), 8443));
@@ -3884,6 +3889,15 @@ mod tests {
         let (s, v) = parse_http_response(b"HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n2\r\n1}\r\n0\r\n\r\n").unwrap();
         assert_eq!((s, v["a"].as_i64()), (202, Some(1)));
         assert!(parse_http_response(b"garbage").is_err());
+    }
+
+    #[test]
+    fn chunked_bodies_need_hex_sizes_and_crlf_after_each_chunk() {
+        assert_eq!(dechunk(b"5\r\nhello\r\n0\r\n\r\n"), Some(b"hello".to_vec()));
+        assert_eq!(dechunk(b"5;ext=1\r\nhello\r\n0\r\n\r\n"), Some(b"hello".to_vec()));
+        assert_eq!(dechunk(b"+5\r\nhello\r\n0\r\n\r\n"), None);
+        assert_eq!(dechunk(b"5\r\nhelloXX0\r\n\r\n"), None);
+        assert_eq!(dechunk(b"5\r\nhello"), None);
     }
 
     #[test]

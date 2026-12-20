@@ -1,0 +1,61 @@
+{
+  "summary": "ct_diff, the core of the share proxy's constant-time password check, is zero exactly when the two byte strings are equal, for every pair of inputs including different lengths and empty ones.",
+  "source": "crates/asagiri/src/share/ct_diff.rs",
+  "signature": "pub(super) fn ct_diff(a: &[u8], b: &[u8]) -> usize {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < a.len() {",
+      "file": "proofs/asagiri-share-ct-diff-loop.txt"
+    },
+    {
+      "anchor": "        let y = b.get(i).copied().unwrap_or(x);",
+      "file": "proofs/asagiri-share-ct-diff-step.txt"
+    },
+    {
+      "anchor": "    }\n    diff",
+      "file": "proofs/asagiri-share-ct-diff-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-ignored",
+      "before": "(a.len() != b.len()) as usize",
+      "after": "(a.len() == 0 && b.len() != 0) as usize"
+    },
+    {
+      "name": "difference-overwritten",
+      "before": "diff |= usize::from(x ^ y);",
+      "after": "diff = usize::from(x ^ y);"
+    },
+    {
+      "name": "bits-masked",
+      "before": "usize::from(x ^ y)",
+      "after": "usize::from((x ^ y) & 0x7f)"
+    },
+    {
+      "name": "skips-bytes",
+      "before": "i += 1;",
+      "after": "i += 2;"
+    },
+    {
+      "name": "review-first-byte-skipped",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "review-or-instead-of-xor",
+      "before": "usize::from(x ^ y)",
+      "after": "usize::from(x | y)"
+    }
+  ],
+  "retired_tests": []
+}

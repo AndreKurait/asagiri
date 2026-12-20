@@ -1,0 +1,4 @@
+    proof {
+        assert(is_term(b@[end as int]));
+    }
+    if method_end == 0

@@ -1,0 +1,4 @@
+    out.push_str("\" with prompt \"");
+    proof {
+        assert(out@ =~= head() + esc(command@) + middle() + esc(why@.subrange(0, 0)));
+    }

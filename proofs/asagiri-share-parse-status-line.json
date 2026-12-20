@@ -1,0 +1,65 @@
+{
+  "summary": "parse_status_line returns the three-digit code exactly when the input is HTTP/1., one version byte, a space, three ASCII digits and then the end, a space, CR or LF, and None for every other input.",
+  "source": "crates/asagiri/src/share/parse_status_line.rs",
+  "signature": "pub fn parse_status_line(b: &[u8]) -> Option<u16> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "short-input-read",
+      "before": "b.len() < 12 ||",
+      "after": "b.len() < 11 ||"
+    },
+    {
+      "name": "fourth-digit-accepted",
+      "before": "b.len() > 12 && !matches!",
+      "after": "b.len() > 13 && !matches!"
+    },
+    {
+      "name": "tab-after-code-accepted",
+      "before": "b' ' | b'\\r' | b'\\n'",
+      "after": "b' ' | b'\\r' | b'\\n' | b'\\t'"
+    },
+    {
+      "name": "colon-is-a-digit",
+      "before": "hundreds > 9 || tens > 9 || ones > 9",
+      "after": "hundreds > 9 || tens > 9 || ones > 10"
+    },
+    {
+      "name": "space-not-checked",
+      "before": " || b[8] != b' '",
+      "after": ""
+    },
+    {
+      "name": "tens-weighted-wrong",
+      "before": "u16::from(tens) * 10",
+      "after": "u16::from(tens) * 100"
+    },
+    {
+      "name": "http-2-accepted",
+      "before": "b'/', b'1', b'.'",
+      "after": "b'/', b'2', b'.'"
+    },
+    {
+      "name": "review-space-checked-at-version-byte",
+      "before": "b[8] != b' '",
+      "after": "b[7] != b' '"
+    },
+    {
+      "name": "review-ones-digit-read-from-hundreds",
+      "before": "+ u16::from(ones))",
+      "after": "+ u16::from(hundreds))"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::share::tests::status_lines",
+      "covered_by": "result is Some <==> is_status_line(b@); result matches Some(code) ==> code == 100 * (b@[9] - 48) + 10 * (b@[10] - 48) + (b@[11] - 48)"
+    }
+  ]
+}
