@@ -64,6 +64,7 @@ pub fn want(p: Option<&pb::SecurityProfile>, legacy: &str) -> Result<Want, Strin
 fn cannot_apply(host: &Host) -> String {
     match host {
         Host::NoPermission(why) => format!("AppArmor is enabled on this host, but Asagiri may not apply profiles here ({why})"),
+        Host::NoParser => "AppArmor is enabled on this host, but apparmor_parser was not found, so Asagiri applies no profiles here".into(),
         _ if cfg!(target_os = "linux") => "AppArmor is not enabled on this host".into(),
         _ => "Asagiri's kernel has no AppArmor".into(),
     }
@@ -156,9 +157,9 @@ mod tests {
             assert!(opt(Want::Localhost(bad.into()), false).unwrap_err().contains("not a profile name"), "{bad:?}");
         }
         // Asagiri's profile failed to load: only what needs it is refused.
-        let failed = Host::Failed("no apparmor_parser".into());
+        let failed = Host::Failed("parser error".into());
         let e = engine_opt(&Want::RuntimeDefault, false, &failed, loaded).unwrap_err();
-        assert!(e.contains("no apparmor_parser") && e.contains("Unconfined"), "{e}");
+        assert!(e.contains("parser error") && e.contains("Unconfined"), "{e}");
         assert_eq!(engine_opt(&Want::RuntimeDefault, true, &failed, loaded), Ok("unconfined".into()));
         assert_eq!(engine_opt(&Want::Unconfined, false, &failed, loaded), Ok("unconfined".into()));
         assert_eq!(engine_opt(&Want::Localhost("deny-write".into()), false, &failed, loaded), Ok("deny-write".into()));
@@ -167,7 +168,7 @@ mod tests {
     #[test]
     fn a_host_that_confines_nothing_refuses_only_a_localhost_profile() {
         let all = |_: &str| true;
-        for host in [Host::Absent, Host::NoPermission("the engine runs in a user namespace".into())] {
+        for host in [Host::Absent, Host::NoPermission("the engine runs in a user namespace".into()), Host::NoParser] {
             for w in [Want::RuntimeDefault, Want::Unconfined] {
                 assert_eq!(engine_opt(&w, false, &host, all), Ok(String::new()), "{host:?} {w:?}");
                 assert_eq!(engine_opt(&w, true, &host, all), Ok(String::new()), "{host:?} {w:?}");
@@ -177,6 +178,8 @@ mod tests {
         }
         let e = engine_opt(&Want::Localhost("p".into()), false, &Host::NoPermission("no CAP_MAC_ADMIN".into()), all).unwrap_err();
         assert!(e.contains("no CAP_MAC_ADMIN"), "{e}");
+        let e = engine_opt(&Want::Localhost("p".into()), false, &Host::NoParser, all).unwrap_err();
+        assert!(e.contains("apparmor_parser was not found"), "{e}");
         let e = engine_opt(&Want::Localhost("p".into()), false, &Host::Absent, all).unwrap_err();
         let host_says = if cfg!(target_os = "linux") { "AppArmor is not enabled on this host" } else { "Asagiri's kernel has no AppArmor" };
         assert!(e.contains(host_says), "{e}");
