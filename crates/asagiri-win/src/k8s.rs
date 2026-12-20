@@ -315,12 +315,13 @@ fn first_free_port(want: u16, available: impl Fn(u16) -> bool) -> io::Result<u16
     })
 }
 
-/// An extra certificate name: an IP address or a DNS name (`*.` allowed).
+/// An extra certificate name: an IP address or a DNS name (one leading `*.`
+/// allowed: a wildcard is only ever the whole left-most label).
 fn valid_san(name: &str) -> bool {
     name.parse::<std::net::IpAddr>().is_ok()
         || (!name.is_empty()
             && name.len() <= 253
-            && name.trim_start_matches("*.").split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
+            && name.strip_prefix("*.").unwrap_or(name).split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
 }
 
 // --- the engine, as the window's background requests ---------------------------------
@@ -1047,7 +1048,15 @@ mod tests {
         for ok in ["192.168.1.20", "::1", "my-pc.local", "*.example.com", "k8s"] {
             assert!(super::valid_san(ok), "{ok}");
         }
-        for bad in ["", "a b", "-x.com", "a..b", "x/y", "--flag"] {
+        for bad in ["", "a b", "-x.com", "a..b", "x/y", "--flag", "x-.com", "a.b-"] {
+            assert!(!super::valid_san(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_certificate_wildcard_is_only_the_left_most_label() {
+        assert!(super::valid_san("*.example.com"));
+        for bad in ["*.*.example.com", "*.*.*.k8s", "a.*.example.com", "*"] {
             assert!(!super::valid_san(bad), "{bad}");
         }
     }

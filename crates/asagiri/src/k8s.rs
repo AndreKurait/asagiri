@@ -188,7 +188,7 @@ fn valid_san(name: &str) -> bool {
     name.parse::<std::net::IpAddr>().is_ok()
         || (!name.is_empty()
             && name.len() <= 253
-            && name.strip_prefix("*.").unwrap_or(name).split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
+            && name.strip_prefix("*.").unwrap_or(name).split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
 }
 
 /// An extra argument for `k3s server`: non-empty, bounded length, and free of
@@ -1270,7 +1270,7 @@ mod tests {
         for ok in ["192.168.1.20", "::1", "my-mac.local", "*.example.com", "k8s"] {
             assert!(super::valid_san(ok), "{ok}");
         }
-        for bad in ["", "a b", "-x.com", "a..b", "x/y", "--flag"] {
+        for bad in ["", "a b", "-x.com", "a..b", "x/y", "--flag", "x-.com", "a.b-"] {
             assert!(!super::valid_san(bad), "{bad}");
         }
     }
