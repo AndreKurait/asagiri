@@ -6311,17 +6311,17 @@ fn exec_start(req: &Request, engine: &Arc<Engine>, id: &str, w: &mut UnixStream,
     drop(admission);
     let (tty, rx) = match started {
         Ok(v) => v,
-        Err(Error::BadRequest(m)) if !detach && m.starts_with("unable to start container process: ") => {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let line = if tty_cfg { format!("{m}\r\n") } else { format!("{m}\n") };
-            let _ = tx.send((Stream::Stderr, line.into_bytes()));
-            drop(tx);
-            http::raw_stream(req, w)?;
-            pump(rx, tty_cfg, true, true, w)?;
-            let _ = w.shutdown(std::net::Shutdown::Write);
-            return Ok(Next::Close);
-        }
         Err(e) => {
+            if let Some(m) = refusal_on_stream(detach, &e) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let line = if tty_cfg { format!("{m}\r\n") } else { format!("{m}\n") };
+                let _ = tx.send((Stream::Stderr, line.into_bytes()));
+                drop(tx);
+                http::raw_stream(req, w)?;
+                pump(rx, tty_cfg, true, true, w)?;
+                let _ = w.shutdown(std::net::Shutdown::Write);
+                return Ok(Next::Close);
+            }
             error(w, e)?;
             return Ok(Next::KeepAlive);
         }
@@ -6341,6 +6341,19 @@ fn exec_start(req: &Request, engine: &Arc<Engine>, id: &str, w: &mut UnixStream,
     pump(rx, tty, true, true, w)?;
     let _ = w.shutdown(std::net::Shutdown::Write);
     Ok(Next::Close)
+}
+
+/// The message of an attached exec start that the guest refused before the
+/// process ran, which the client gets on the stream's stderr after a 200 (or
+/// 101), as Docker 28.0.4 answered on the CI runner for a user the container
+/// has no entry for (start-exec-image-user reference run); exec inspect then
+/// has the exit code the engine gave it. A detached start, and any other
+/// failure, is answered with the error itself.
+fn refusal_on_stream(detach: bool, e: &Error) -> Option<&str> {
+    match e {
+        Error::BadRequest(m) if !detach && (m.starts_with("unable to start container process: ") || super::engine::names_no_account(m)) => Some(m),
+        _ => None,
+    }
 }
 
 fn exec_inspect(e: &super::engine::Exec) -> Value {
@@ -13615,6 +13628,20 @@ mod resources_disk_tests {
         ));
         assert_eq!(status, 400);
         assert!(msg.contains("executable file not found in $PATH"), "{msg}");
+
+        // Which refusals an attached start streams on stderr: the OCI one and,
+        // as Docker 28 does, a user or group the container has no entry for.
+        // A detached start, or another error, is answered as the error.
+        let user = "unable to find user missing: no matching entries in passwd file";
+        let group = "unable to find group g: no matching entries in group file";
+        let oci = "unable to start container process: exec: \"nope\": executable file not found in $PATH";
+        for m in [user, group, oci] {
+            assert_eq!(refusal_on_stream(false, &Error::BadRequest(m.into())), Some(m));
+            assert_eq!(refusal_on_stream(true, &Error::BadRequest(m.into())), None, "{m}");
+        }
+        assert_eq!(refusal_on_stream(false, &Error::BadRequest("exec has already run".into())), None);
+        assert_eq!(refusal_on_stream(false, &Error::Conflict("container c1 is not running".into())), None);
+        assert_eq!(refusal_on_stream(false, &Error::Io(io::Error::other(user))), None);
 
         // Verify multiplexed vs TTY framing when an attached `exec_start` streams a pre-exec refusal.
         for (tty, upgrade) in [(false, true), (true, false)] {

@@ -10302,7 +10302,7 @@ impl Engine {
             }
         }
         if let Err(e) = started {
-            let code = start_exit_code(&format!("{e:?}"));
+            let code = exec_start_exit_code(&e);
             let mut st = self.lock();
             if let Some(x) = st.execs.get_mut(exec_id) {
                 x.running = false;
@@ -10866,14 +10866,25 @@ fn start_exit_code(err: &str) -> i32 {
 /// that on the same runner.
 fn exec_start_error(e: io::Error) -> Error {
     let why = e.to_string();
-    if why.starts_with("unable to find user ")
-        || why.starts_with("unable to find group ")
-        || why.starts_with("unable to start container process: ")
-    {
+    if names_no_account(&why) || why.starts_with("unable to start container process: ") {
         Error::BadRequest(why)
     } else {
         Error::Io(e)
     }
+}
+
+/// Whether the guest refused a start because the container has no entry for
+/// the user or group asked for (Docker's words, which the guest uses).
+pub(super) fn names_no_account(why: &str) -> bool {
+    why.starts_with("unable to find user ") || why.starts_with("unable to find group ")
+}
+
+/// The exit code an exec gets when its start fails. For a user or group the
+/// container has no entry for it is 126, as Docker 28.0.4 gave on the CI
+/// runner (start-exec-image-user reference run); otherwise as for a
+/// container's start.
+fn exec_start_exit_code(e: &io::Error) -> i32 {
+    if names_no_account(&e.to_string()) { 126 } else { start_exit_code(&format!("{e:?}")) }
 }
 
 fn note_removed(st: &mut State, id: &str, code: i32) {
@@ -13573,6 +13584,13 @@ mod exit_attribution_tests {
         assert!(matches!(err("unable to find group g: no matching entries in group file"), super::Error::BadRequest(_)));
         assert!(matches!(err("unable to start container process: exec: \"nope\": executable file not found in $PATH"), super::Error::BadRequest(_)));
         assert!(matches!(err("exec in c1: container c1 is not running"), super::Error::Io(_)));
+        // The exec then exits 126, as Docker 28.0.4's did; other failures
+        // keep the codes a container's start gets.
+        let code = |m: &str| super::exec_start_exit_code(&std::io::Error::other(m.to_owned()));
+        assert_eq!(code("unable to find user nosuchuser: no matching entries in passwd file"), 126);
+        assert_eq!(code("unable to find group g: no matching entries in group file"), 126);
+        assert_eq!(code("unable to start container process: exec: \"nope\": executable file not found in $PATH"), 127);
+        assert_eq!(code("exec in c1: container c1 is not running"), 128);
     }
 }
 
