@@ -1,0 +1,22 @@
+    while index < 512
+        invariant
+            h@.len() == 512,
+            0 <= index <= 512,
+            !(148 < index < 156),
+            sum as int == outside_sum(h@, index as int) + 256,
+            0 <= outside_sum(h@, index as int) <= 255 * outside_count(index as int),
+        decreases 512 - index,
+    {
+        proof {
+            lemma_bounds(h@, index as int);
+            if index == 148 {
+                assert(outside_sum(h@, 149) == outside_sum(h@, 148));
+                assert(outside_sum(h@, 150) == outside_sum(h@, 148));
+                assert(outside_sum(h@, 151) == outside_sum(h@, 148));
+                assert(outside_sum(h@, 152) == outside_sum(h@, 148));
+                assert(outside_sum(h@, 153) == outside_sum(h@, 148));
+                assert(outside_sum(h@, 154) == outside_sum(h@, 148));
+                assert(outside_sum(h@, 155) == outside_sum(h@, 148));
+                assert(outside_sum(h@, 156) == outside_sum(h@, 148));
+            }
+        }

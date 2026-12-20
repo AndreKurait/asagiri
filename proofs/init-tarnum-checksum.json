@@ -1,0 +1,27 @@
+{
+  "summary": "A tar header's checksum is, for every 512-byte header, 256 plus the sum of its bytes outside the checksum field 148..156 (that field counts as eight spaces whatever it holds), between 256 and 256 + 504 * 255, with no overflow.",
+  "source": "crates/asagiri-init/src/linux/tarnum/checksum.rs",
+  "signature": "pub(super) fn checksum(h: &[u8; 512]) -> u64 {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < 512 {",
+      "file": "proofs/init-tarnum-checksum-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "field-starts-late", "before": "if index == 148 {", "after": "if index == 149 {"},
+    {"name": "field-ends-early", "before": "index = 156;", "after": "index = 155;"},
+    {"name": "spaces-as-nuls", "before": "let mut sum: u64 = 8 * 32;", "after": "let mut sum: u64 = 0;"},
+    {"name": "high-bit-dropped", "before": "sum += h[index] as u64;", "after": "sum += (h[index] & 127) as u64;"}
+  ],
+  "retired_tests": []
+}

@@ -8,6 +8,13 @@ use std::ffi::CString;
 use std::io::{self, Read};
 use std::rc::Rc;
 
+// The header's checksum as tar-rs reckons it: its bytes, the checksum field
+// counted as spaces (proofs/init-tarnum-checksum.json). By path, as
+// crates/asagiri/tests/linux_unit.rs mounts this file by path too.
+#[path = "tarnum/checksum.rs"]
+mod checksum;
+use checksum::checksum;
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -303,12 +310,6 @@ impl<R: Read> Read for GoNumbers<R> {
             }
         }
     }
-}
-
-/// The header's checksum as tar-rs reckons it: its bytes, the checksum field
-/// counted as spaces.
-fn checksum(h: &[u8; BLOCK]) -> u64 {
-    h[..148].iter().chain(&h[156..]).map(|&b| u64::from(b)).sum::<u64>() + 8 * 32
 }
 
 /// An octal field as tar-rs reads it: up to its first NUL, spaces trimmed.
