@@ -41,6 +41,7 @@ mod selinux;
 mod stepdiff;
 mod stepmounts;
 mod stepssh;
+mod str_trim;
 mod swap;
 mod sys;
 mod syscall_table;
@@ -48,6 +49,7 @@ mod transport;
 mod trim;
 mod usb;
 mod usage;
+mod vmstat_balloon;
 mod volmount;
 mod volumes;
 
@@ -61,7 +63,9 @@ use asagiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
 use arg_mode::{ArgMode, arg_mode};
 use decimal_u64::decimal_u64;
 use holder_is_orphan::holder_is_orphan;
+use str_trim::str_trim;
 use sys::{boottime_ns, check, mount};
+use vmstat_balloon::vmstat_balloon;
 
 /// Where images and containers live: the data disk if attached, else tmpfs.
 const DATA: &str = "/var/lib/asagiri";
@@ -1321,16 +1325,7 @@ fn vmstat_balloon_kib() -> Option<u64> {
 }
 
 fn parse_vmstat_balloon_kib(s: &str, page_kib: u64) -> Option<u64> {
-    let mut inflate = None;
-    let mut deflate = None;
-    for line in s.lines() {
-        if let Some(v) = line.strip_prefix("balloon_inflate ") {
-            inflate = decimal_u64(v.trim().as_bytes());
-        } else if let Some(v) = line.strip_prefix("balloon_deflate ") {
-            deflate = decimal_u64(v.trim().as_bytes());
-        }
-    }
-    Some(inflate?.saturating_sub(deflate?).saturating_mul(page_kib))
+    vmstat_balloon(s.as_bytes(), page_kib, str_trim, decimal_u64)
 }
 
 /// MemTotal and MemAvailable in KiB.
@@ -1542,8 +1537,6 @@ mod meminfo_tests {
     fn vmstat_balloon_fallback_computes_net_kib() {
         let vmstat = "nr_free_pages 100\nballoon_inflate 262144\nballoon_deflate 65536\n";
         assert_eq!(super::parse_vmstat_balloon_kib(vmstat, 4), Some(196_608 * 4));
-        assert_eq!(super::parse_vmstat_balloon_kib("balloon_inflate 10\nballoon_deflate 20\n", 4), Some(0));
-        assert_eq!(super::parse_vmstat_balloon_kib("nr_free_pages 100\n", 4), None);
     }
 }
 

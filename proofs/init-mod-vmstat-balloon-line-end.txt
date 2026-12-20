@@ -1,0 +1,13 @@
+        while end < s.len() && s[end] != b'\n'
+            invariant
+                forall|x: &[u8]| trim.requires((x,)),
+                forall|x: &[u8], r: &[u8]| trim.ensures((x,), r) ==> r@ == trimmed(x@),
+                forall|x: &[u8]| parse.requires((x,)),
+                forall|x: &[u8], r: Option<u64>| parse.ensures((x,), r) ==> r == decimal(x@),
+                line < s@.len(),
+                line <= end <= s@.len(),
+                forall|k: int| line <= k < end ==> #[trigger] s@[k] != b'\n',
+                last_count(s@, INFLATE@, line as int, inflate) == last_count(s@, INFLATE@, 0, None),
+                last_count(s@, DEFLATE@, line as int, deflate) == last_count(s@, DEFLATE@, 0, None),
+            decreases s@.len() - end,
+        {
