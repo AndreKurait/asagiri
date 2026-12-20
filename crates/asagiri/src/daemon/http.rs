@@ -10,8 +10,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
+mod is_ctl;
 mod is_token;
 mod mux_header;
+use is_ctl::is_ctl;
 use is_token::is_token;
 use mux_header::mux_header;
 
@@ -375,12 +377,6 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
     req.streamed.set(Streamed::No);
     req.body = body;
     Ok(Some(req))
-}
-
-/// Control characters disallowed in HTTP field values and chunk extensions:
-/// C0 controls except HTAB (`0x09`), plus DEL (`0x7F`).
-fn is_ctl(b: u8) -> bool {
-    (b < 0x20 && b != b'\t') || b == 0x7f
 }
 
 /// Reads out a chunked body's trailer section: trailer header lines until the
