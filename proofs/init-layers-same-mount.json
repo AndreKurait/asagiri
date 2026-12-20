@@ -11,7 +11,9 @@
     {"name": "device-ignored", "before": "a.0 == b.0 &&", "after": "a.0 == a.0 &&"},
     {"name": "ids-ignored", "before": "if x != y)", "after": "if x != x)"},
     {"name": "missing-id-differs", "before": "(Some(x), Some(y)) if x != y", "after": "(Some(x), _) if x != 0"},
-    {"name": "ids-must-differ", "before": "if x != y)", "after": "if x == y)"}
+    {"name": "ids-must-differ", "before": "if x != y)", "after": "if x == y)"},
+    {"name": "device-ordered", "before": "a.0 == b.0 &&", "after": "a.0 <= b.0 &&"},
+    {"name": "ids-ordered", "before": "if x != y)", "after": "if x > y)"}
   ],
   "retired_tests": []
 }

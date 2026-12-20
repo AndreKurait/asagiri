@@ -19,7 +19,9 @@
     {"name": "letter-boundary", "before": "if low < 10", "after": "if low <= 10"},
     {"name": "nibbles-swapped", "before": "let high = byte >> 4;", "after": "let high = byte & 0xf;"},
     {"name": "prefix-typo", "before": "out.push(b'2');", "after": "out.push(b'5');"},
-    {"name": "low-digit-from-high", "before": "out.push(if low < 10 { b'0' + low }", "after": "out.push(if low < 10 { b'0' + high }"}
+    {"name": "low-digit-from-high", "before": "out.push(if low < 10 { b'0' + low }", "after": "out.push(if low < 10 { b'0' + high }"},
+    {"name": "prefix-terminator", "before": "out.push(b':');", "after": "out.push(b';');"},
+    {"name": "low-letter-offset", "before": "b'a' + (low - 10)", "after": "b'a' + (low - 9)"}
   ],
   "retired_tests": []
 }
