@@ -44,6 +44,16 @@
       "name": "http-2-accepted",
       "before": "b'/', b'1', b'.'",
       "after": "b'/', b'2', b'.'"
+    },
+    {
+      "name": "review-space-checked-at-version-byte",
+      "before": "b[8] != b' '",
+      "after": "b[7] != b' '"
+    },
+    {
+      "name": "review-ones-digit-read-from-hundreds",
+      "before": "+ u16::from(ones))",
+      "after": "+ u16::from(hundreds))"
     }
   ],
   "retired_tests": [

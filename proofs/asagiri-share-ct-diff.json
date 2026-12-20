@@ -45,6 +45,16 @@
       "name": "skips-bytes",
       "before": "i += 1;",
       "after": "i += 2;"
+    },
+    {
+      "name": "review-first-byte-skipped",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "review-or-instead-of-xor",
+      "before": "usize::from(x ^ y)",
+      "after": "usize::from(x | y)"
     }
   ],
   "retired_tests": []

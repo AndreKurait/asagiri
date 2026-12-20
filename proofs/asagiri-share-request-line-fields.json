@@ -80,6 +80,16 @@
       "name": "version-read-one-byte-early",
       "before": "b[path_end + 1..path_end + 6]",
       "after": "b[path_end..path_end + 5]"
+    },
+    {
+      "name": "review-method-end-after-the-space",
+      "before": "method_end = Some(end);",
+      "after": "method_end = Some(end + 1);"
+    },
+    {
+      "name": "review-first-method-letter-unchecked",
+      "before": "if !matches!(b[i], b'A'..=b'Z') {",
+      "after": "if !matches!(b[i], b'A'..=b'Z') && i > 0 {"
     }
   ],
   "retired_tests": []

@@ -56,6 +56,16 @@
       "name": "command-escape-is-a-slash",
       "before": "            out.push('\\\\');\n        }\n        out.push(c);\n    }\n    out.push_str(\"\\\" with prompt",
       "after": "            out.push('/');\n        }\n        out.push(c);\n    }\n    out.push_str(\"\\\" with prompt"
+    },
+    {
+      "name": "review-tab-in-prompt-refused",
+      "before": "for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {",
+      "after": "for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' || c == '\\t' {"
+    },
+    {
+      "name": "review-prompt-control-fails-open",
+      "before": "for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {\n            return None;",
+      "after": "for c in why.chars() {\n        if c == '\\0' || c == '\\r' || c == '\\n' {\n            return Some(out);"
     }
   ],
   "retired_tests": []

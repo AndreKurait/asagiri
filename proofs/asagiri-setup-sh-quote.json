@@ -39,6 +39,16 @@
       "name": "other-characters-dropped",
       "before": "            out.push(c);",
       "after": "            out.push(' ');"
+    },
+    {
+      "name": "review-opening-double-quote",
+      "before": "String::new();\n    out.push('\\'');",
+      "after": "String::new();\n    out.push('\"');"
+    },
+    {
+      "name": "review-backslash-also-escaped",
+      "before": "if c == '\\'' {",
+      "after": "if c == '\\'' || c == '\\\\' {"
     }
   ],
   "retired_tests": [
