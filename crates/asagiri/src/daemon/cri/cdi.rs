@@ -16,6 +16,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+mod permissions_ok;
+use permissions_ok::permissions_ok;
+
 /// Default CDI specification directories in ascending precedence order.
 pub const DEFAULT_SPEC_DIRS: [&str; 2] = ["/etc/cdi", "/var/run/cdi"];
 
@@ -231,14 +234,8 @@ fn check_perms(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Ok("rwm".to_owned());
     }
-    let (mut r, mut w, mut m) = (false, false, false);
-    for ch in raw.chars() {
-        match ch {
-            'r' if !r => r = true,
-            'w' if !w => w = true,
-            'm' if !m => m = true,
-            _ => return Err(format!("invalid CDI device permissions {raw:?}")),
-        }
+    if !permissions_ok(raw.as_bytes()) {
+        return Err(format!("invalid CDI device permissions {raw:?}"));
     }
     Ok(raw.to_owned())
 }

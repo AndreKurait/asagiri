@@ -1,0 +1,25 @@
+{
+  "summary": "A nonempty CDI device node permission string is accepted, for every byte string, exactly when each byte is 'r', 'w' or 'm' and no byte repeats (so at most three, in any order); anything else, upper case and non-ASCII included, is refused.",
+  "source": "crates/asagiri/src/daemon/cri/cdi/permissions_ok.rs",
+  "signature": "pub(super) fn permissions_ok(raw: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < raw.len() {", "file": "proofs/asagiri-cri-cdi-permissions-ok-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "repeat-r-accepted", "before": "byte == b'r' && !r", "after": "byte == b'r'"},
+    {"name": "x-accepted", "before": "byte == b'm' && !m", "after": "(byte == b'm' || byte == b'x') && !m"},
+    {"name": "refuse-all", "before": "    true\n}", "after": "    index == 0\n}"},
+    {"name": "w-repeat-flag-not-set", "before": "            w = true;", "after": "            w = false;"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"}
+  ],
+  "retired_tests": []
+}
