@@ -1,0 +1,21 @@
+{
+  "summary": "The Mac and Linux window may navigate exactly when the host started the load, into the main frame, to the address about:blank; every other address or flag setting is refused.",
+  "source": "crates/asagiri/src/ui/may_navigate.rs",
+  "signature": "pub(super) fn may_navigate(host_load: bool, main_frame: bool, url: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "any-load", "before": "host_load && main_frame", "after": "true && main_frame"},
+    {"name": "any-frame", "before": "main_frame && url", "after": "true && url"},
+    {"name": "blank-with-fragment", "before": "url == \"about:blank\"", "after": "url == \"about:blank#x\""},
+    {"name": "either-flag", "before": "host_load && main_frame", "after": "(host_load || main_frame)"},
+    {"name": "review-or-address", "before": "main_frame && url", "after": "main_frame || url"},
+    {"name": "review-negated-address", "before": "url == \"about:blank\"", "after": "url != \"about:blank\""}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::tests::the_window_goes_nowhere_but_its_page",
+      "covered_by": "ensures result == (host_load && main_frame && url@ == \"about:blank\"@): about:blank is allowed only with both flags; the seven other addresses (https, http localhost, file, data, javascript, about:blank#x, empty) differ from about:blank, so they are refused under both flag settings (each one is a witness in main)"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+            // Above u64::MAX, and later digits only make it larger.
+            proof {
+                assert(decimal(bytes@, start as int, index as int + 1) == None::<int>);
+                rejected_stays_rejected(bytes@, start as int, index as int + 1, bytes@.len() as int);
+            }

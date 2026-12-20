@@ -1,0 +1,16 @@
+{
+  "summary": "The Share picker's port is the number itself exactly when it is 1 through 65535; no number, 0, or anything above 65535 (up to u64::MAX) gives none, and the result is never 0 or truncated.",
+  "source": "crates/asagiri/src/ui/sharing/port_of.rs",
+  "signature": "pub(super) fn port_of(port: Option<u64>) -> Option<u16> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "allow-zero", "before": "Some(p @ 1..=65535)", "after": "Some(p @ 0..=65535)"},
+    {"name": "truncate-above", "before": "Some(p @ 1..=65535)", "after": "Some(p @ 1..=65536)"},
+    {"name": "last-port-refused", "before": "Some(p @ 1..=65535)", "after": "Some(p @ 1..=65534)"},
+    {"name": "first-port-refused", "before": "Some(p @ 1..=65535)", "after": "Some(p @ 2..=65535)"},
+    {"name": "review-no-range", "before": "Some(p @ 1..=65535) => Some(p as u16)", "after": "Some(p) => Some(p as u16)"},
+    {"name": "review-off-by-one-value", "before": "Some(p as u16)", "after": "Some((p - 1) as u16)"}
+  ],
+  "retired_tests": []
+}

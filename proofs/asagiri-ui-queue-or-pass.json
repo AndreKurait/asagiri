@@ -1,0 +1,28 @@
+{
+  "summary": "While the WebView reloads a script is queued (and None returned) with the oldest dropped once MAX_QUEUED are held, so the queue keeps exactly the newest MAX_QUEUED scripts in order; while the page is live the script is handed back unchanged and nothing is stored.",
+  "source": "crates/asagiri/src/ui/queue_or_pass.rs",
+  "signature": "pub(super) fn queue_or_pass(slot: &mut Option<std::collections::VecDeque<String>>, js: String) -> Option<String> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "one-extra-script", "before": "queued.len() >= MAX_QUEUED", "after": "queued.len() > MAX_QUEUED"},
+    {"name": "one-script-short", "before": "queued.len() >= MAX_QUEUED", "after": "queued.len() + 1 >= MAX_QUEUED"},
+    {"name": "drop-newest", "before": "queued.pop_front();", "after": "queued.pop_back();"},
+    {"name": "raise-bound", "before": "MAX_QUEUED: usize = 64", "after": "MAX_QUEUED: usize = 65"},
+    {"name": "queue-and-run", "before": "    queued.push_back(js);\n    None", "after": "    queued.push_back(js.clone());\n    Some(js)"},
+    {"name": "review-drop-two", "before": "        queued.pop_front();", "after": "        queued.pop_front();\n        queued.pop_front();"},
+    {"name": "review-live-script-replaced", "before": "return Some(js);", "after": "return Some(String::new());"}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::webview_reload_tests::queue_or_pass_bounds_buffered_scripts_while_reloading",
+      "covered_by": "ensures old(slot).is_some() ==> result.is_none() (each of the 69 calls returns None) and final(slot).unwrap()@ == after_push(old(slot).unwrap()@, js), with lemma push_all_keeps_the_newest: 69 scripts s0..s68 queued one call each onto an empty queue leave newest(s0..s68), the 64 scripts s5..s68 in order (length MAX_QUEUED, front s5, back s68)"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+    while index < prefix.len()
+        invariant
+            bytes@ == encode_utf8(url@),
+            prefix@ == releases(),
+            bytes@.len() >= prefix@.len(),
+            0 <= index <= prefix@.len(),
+            forall|i: int| 0 <= i < index ==> bytes@[i] == prefix@[i],
+        decreases prefix@.len() - index,
+    {

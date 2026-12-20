@@ -1,0 +1,31 @@
+{
+  "summary": "A page command's link number is the value of an optional '+' and one or more decimal digits that fits in u64, as str::parse::<u64> reads it, and is refused when that value is 0 or the bytes are not such a number.",
+  "source": "crates/asagiri/src/ui/link_number.rs",
+  "signature": "pub(super) fn link_number(bytes: &[u8]) -> Option<u64> {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/asagiri-ui-link-number-loop.txt"},
+    {"anchor": "            // Not a digit: parse::<u64> refuses the whole id.", "file": "proofs/asagiri-ui-link-number-digit.txt"},
+    {"anchor": "            // Above u64::MAX, and later digits only make it larger.", "file": "proofs/asagiri-ui-link-number-overflow.txt"}
+  ],
+  "mutants": [
+    {"name": "allow-zero", "before": "    if value == 0 {\n        None\n    } else {\n        Some(value)\n    }", "after": "    if value == 0 {\n        Some(value)\n    } else {\n        Some(value)\n    }"},
+    {"name": "bare-sign", "before": "if start >= bytes.len() {", "after": "if start > bytes.len() {"},
+    {"name": "no-sign", "before": "bytes[0] == b'+' { 1 }", "after": "bytes[0] == b'+' { 0 }"},
+    {"name": "minus-as-sign", "before": "bytes[0] == b'+'", "after": "bytes[0] == b'-'"},
+    {"name": "wrap-on-overflow", "before": "if next > u64::MAX as u128 {", "after": "if next > u128::MAX {"},
+    {"name": "skip-a-digit", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "colon-is-a-digit", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
+    {"name": "review-max-refused", "before": "if next > u64::MAX as u128 {", "after": "if next >= u64::MAX as u128 {"},
+    {"name": "review-wrong-base", "before": "value as u128 * 10", "after": "value as u128 * 16"}
+  ],
+  "retired_tests": []
+}
