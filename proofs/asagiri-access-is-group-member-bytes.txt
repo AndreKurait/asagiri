@@ -1,0 +1,8 @@
+            while at < user.len() && name[at] == user[at]
+                invariant
+                    0 <= at <= user@.len(),
+                    name@.len() == user@.len(),
+                    name@ == members@[index as int]@,
+                    forall|k: int| 0 <= k < at ==> #[trigger] name@[k] == user@[k],
+                decreases user@.len() - at,
+            {

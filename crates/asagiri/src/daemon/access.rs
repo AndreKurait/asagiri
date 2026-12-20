@@ -32,6 +32,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod is_group_member;
+use is_group_member::is_group_member;
+
 /// How often the people still connected are checked again.
 const RECHECK: Duration = Duration::from_secs(2);
 /// Groups with more distinct members than this skip the access list and fall
@@ -301,7 +304,8 @@ impl PinnedPeer {
 
 /// Whether the account is in the group by name or as its primary group.
 fn group_member(user: &CStr, primary_gid: libc::gid_t, group: &libc::group) -> bool {
-    primary_gid == group.gr_gid || names(group).contains(&user)
+    let members: Vec<&[u8]> = names(group).into_iter().map(CStr::to_bytes).collect();
+    is_group_member(primary_gid, group.gr_gid, user.to_bytes(), &members)
 }
 
 /// The group's record, or `None` if the group was deleted: that leaves

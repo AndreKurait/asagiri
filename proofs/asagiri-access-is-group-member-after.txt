@@ -1,0 +1,8 @@
+            if at == user.len() {
+                proof {
+                    if at == user@.len() {
+                        assert(name@ =~= user@);
+                    } else {
+                        assert(name@[at as int] != user@[at as int]);
+                    }
+                }
