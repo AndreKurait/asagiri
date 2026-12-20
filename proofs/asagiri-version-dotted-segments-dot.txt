@@ -1,0 +1,4 @@
+                // An empty segment, or a number beyond `u64`.
+                proof {
+                    assert(boundary(s@, index as int));
+                }

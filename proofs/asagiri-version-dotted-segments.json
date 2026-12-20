@@ -1,0 +1,80 @@
+{
+  "summary": "A version's numbers (before the first '-') or identifiers (after it) are accepted exactly when every '.'-separated segment is nonempty, holds only ASCII digits (identifiers also ASCII letters and '-'), and every all-digit segment has a value of at most u64::MAX.",
+  "source": "crates/asagiri/src/version/dotted_segments.rs",
+  "signature": "pub(super) fn dotted_segments(s: &[u8], ident: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/asagiri-version-dotted-segments-loop.txt"
+    },
+    {
+      "anchor": "                // An empty segment, or a number beyond `u64`.\n",
+      "file": "proofs/asagiri-version-dotted-segments-dot.txt"
+    },
+    {
+      "anchor": "                // Not a byte this part may hold.\n",
+      "file": "proofs/asagiri-version-dotted-segments-refuse.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }\n",
+      "file": "proofs/asagiri-version-dotted-segments-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "allow-empty-segment",
+      "before": "if len == 0 || (digits && !fits) {",
+      "after": "if digits && !fits {"
+    },
+    {
+      "name": "overflow-ignored-at-dot",
+      "before": "if len == 0 || (digits && !fits) {",
+      "after": "if len == 0 {"
+    },
+    {
+      "name": "overflow-ignored-at-end",
+      "before": "len > 0 && (!digits || fits)",
+      "after": "len > 0"
+    },
+    {
+      "name": "allow-empty-last-segment",
+      "before": "len > 0 && (!digits || fits)",
+      "after": "!digits || fits"
+    },
+    {
+      "name": "letters-in-numbers",
+      "before": "} else if ident && matches!",
+      "after": "} else if matches!"
+    },
+    {
+      "name": "off-by-one-limit",
+      "before": "if next > u64::MAX as u128 {",
+      "after": "if next >= u64::MAX as u128 {"
+    },
+    {
+      "name": "letter-keeps-number",
+      "before": "                digits = false;\n",
+      "after": "                digits = true;\n"
+    },
+    {
+      "name": "fits-not-reset",
+      "before": "            fits = true;\n            value = 0;",
+      "after": "            value = 0;"
+    },
+    {
+      "name": "underscore-allowed",
+      "before": "b'A'..=b'Z' | b'-')",
+      "after": "b'A'..=b'Z' | b'-' | b'_')"
+    }
+  ],
+  "retired_tests": []
+}

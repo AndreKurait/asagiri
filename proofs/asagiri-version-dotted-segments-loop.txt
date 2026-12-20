@@ -1,0 +1,14 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            len as int == seg_len(s@, index as int),
+            len <= index,
+            digits == seg_digits(s@, index as int),
+            digits ==> (fits <==> seg_val(s@, index as int) <= u64::MAX),
+            digits && fits ==> value as int == seg_val(s@, index as int),
+            !ident ==> digits,
+            forall|i: int| 0 <= i < index ==> #[trigger] s@[i] == b'.' || allowed(s@[i], ident),
+            forall|i: int| 0 <= i < index && #[trigger] boundary(s@, i)
+                ==> seg_len(s@, i) >= 1 && (seg_digits(s@, i) ==> seg_val(s@, i) <= u64::MAX),
+        decreases s@.len() - index,
+    {

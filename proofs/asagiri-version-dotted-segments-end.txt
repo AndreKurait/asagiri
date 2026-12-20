@@ -1,0 +1,6 @@
+        index += 1;
+    }
+    proof {
+        assert(boundary(s@, s@.len() as int));
+        assert(s@.len() > 0 && s@[0] == b'.' ==> boundary(s@, 0));
+    }
