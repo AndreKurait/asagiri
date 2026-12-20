@@ -662,30 +662,15 @@ fn archived(path: &str) -> String {
     if fs::symlink_metadata(&cleaned).is_ok() { cleaned } else { path.to_owned() }
 }
 
+mod clean_bytes;
+use clean_bytes::clean_bytes;
+
 /// `path` from the root, with "." and ".." resolved by name. A final "." (a
 /// directory's contents) and a trailing "/" (a link's directory) are kept.
+/// The bytes are `clean_bytes` (proved: proofs/init-copy-clean-bytes.rs).
 fn clean(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            name => parts.push(name),
-        }
-    }
-    let mut cleaned = format!("/{}", parts.join("/"));
-    if base(path) == "." {
-        if !cleaned.ends_with('/') {
-            cleaned.push('/');
-        }
-        cleaned.push('.');
-    }
-    if path.ends_with('/') && !cleaned.ends_with('/') {
-        cleaned.push('/');
-    }
-    cleaned
+    // Whole names of a str joined by `/` are UTF-8: nothing is replaced.
+    String::from_utf8_lossy(&clean_bytes(path.as_bytes())).into_owned()
 }
 
 /// Like `append_dir_all`, but sockets (which tar cannot hold) are skipped,

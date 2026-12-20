@@ -1,0 +1,79 @@
+{
+  "summary": "For every byte string, the cleaned archive path is / followed by the names that remain after resolving each name between slashes in order (empty names and . dropped, .. removing the name kept before it and nothing at the root) joined by /, then /. when the last name before any trailing slashes is ., and a trailing / when the path has one and the result does not.",
+  "source": "crates/asagiri-init/src/linux/copy/clean_bytes.rs",
+  "signature": "pub(super) fn clean_bytes(path: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut starts: Vec<usize> = Vec::new();",
+      "file": "proofs/init-copy-clean-bytes-ghost.txt"
+    },
+    {
+      "anchor": "    while index < path.len() {",
+      "file": "proofs/init-copy-clean-bytes-loop.txt"
+    },
+    {
+      "anchor": "        while index < path.len() && path[index] != b'/' {",
+      "file": "proofs/init-copy-clean-bytes-name.txt"
+    },
+    {
+      "anchor": "        // The name `path[start..index]` is resolved.",
+      "file": "proofs/init-copy-clean-bytes-resolve.txt"
+    },
+    {
+      "anchor": "        // The next name starts after the slash.",
+      "file": "proofs/init-copy-clean-bytes-next.txt"
+    },
+    {
+      "anchor": "    while end > 0 && path[end - 1] == b'/' {",
+      "file": "proofs/init-copy-clean-bytes-trim.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "dotdot-ignored",
+      "before": "                cleaned.truncate(at);",
+      "after": "                cleaned.truncate(at + 0 * at);\n                starts.push(at);"
+    },
+    {
+      "name": "dot-kept",
+      "before": "(length != 1 || path[start] != b'.')",
+      "after": "(length != 1 || path[start] != b'x')"
+    },
+    {
+      "name": "no-separator",
+      "before": "            if !starts.is_empty() {\n                cleaned.push(b'/');",
+      "after": "            if !starts.is_empty() {\n                cleaned.push(b'-');"
+    },
+    {
+      "name": "final-dot-dropped",
+      "before": "        cleaned.push(b'.');",
+      "after": "        cleaned.push(b'/');"
+    },
+    {
+      "name": "dotdot-counts-as-dot",
+      "before": "(end == 1 || path[end - 2] == b'/')",
+      "after": "(end == 1 || path[end - 2] != b'x')"
+    },
+    {
+      "name": "trailing-slash-dropped",
+      "before": "path[path.len() - 1] == b'/' && cleaned",
+      "after": "path[path.len() - 1] == b'x' && cleaned"
+    },
+    {
+      "name": "triple-dot-pops",
+      "before": "if length == 2 && path[start] == b'.'",
+      "after": "if length >= 2 && path[start] == b'.'"
+    }
+  ],
+  "retired_tests": []
+}
