@@ -632,13 +632,22 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     loop {
         let line_end = b.windows(2).position(|w| w == b"\r\n")?;
         let size_str = std::str::from_utf8(&b[..line_end]).ok()?;
-        let size = usize::from_str_radix(size_str.split(';').next()?.trim(), 16).ok()?;
+        let digits = size_str.split(';').next()?.trim();
+        // from_str_radix alone would take a leading `+`.
+        if !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let size = usize::from_str_radix(digits, 16).ok()?;
         b = &b[line_end + 2..];
         if size == 0 {
             return Some(out);
         }
         out.extend_from_slice(b.get(..size)?);
-        b = b.get(size + 2..)?;
+        // The chunk's data must end with CRLF, not any two bytes.
+        if b.get(size..size + 2)? != b"\r\n" {
+            return None;
+        }
+        b = &b[size + 2..];
     }
 }
 
@@ -3893,6 +3902,15 @@ mod tests {
         let (s, v) = parse_http_response(b"HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n2\r\n1}\r\n0\r\n\r\n").unwrap();
         assert_eq!((s, v["a"].as_i64()), (202, Some(1)));
         assert!(parse_http_response(b"garbage").is_err());
+    }
+
+    #[test]
+    fn chunked_bodies_need_hex_sizes_and_crlf_after_each_chunk() {
+        assert_eq!(dechunk(b"5\r\nhello\r\n0\r\n\r\n"), Some(b"hello".to_vec()));
+        assert_eq!(dechunk(b"5;ext=1\r\nhello\r\n0\r\n\r\n"), Some(b"hello".to_vec()));
+        assert_eq!(dechunk(b"+5\r\nhello\r\n0\r\n\r\n"), None);
+        assert_eq!(dechunk(b"5\r\nhelloXX0\r\n\r\n"), None);
+        assert_eq!(dechunk(b"5\r\nhello"), None);
     }
 
     #[test]
