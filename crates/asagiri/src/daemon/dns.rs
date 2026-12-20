@@ -48,9 +48,10 @@ pub fn installed() -> bool {
 }
 
 /// One reply for one query: A → 127.0.0.1 under asagiri.local, an empty answer
-/// for other types there (so AAAA falls back to A), REFUSED elsewhere.
+/// for other types or classes there (so AAAA falls back to A), REFUSED
+/// elsewhere. Responses and opcodes other than QUERY get no reply.
 fn answer(q: &[u8]) -> Option<Vec<u8>> {
-    if q.len() < 12 || q[2] & 0x80 != 0 || u16::from_be_bytes([q[4], q[5]]) != 1 {
+    if q.len() < 12 || q[2] & 0x80 != 0 || (q[2] >> 3) & 0x0f != 0 || u16::from_be_bytes([q[4], q[5]]) != 1 {
         return None;
     }
     // The question name, as labels.
@@ -74,8 +75,9 @@ fn answer(q: &[u8]) -> Option<Vec<u8>> {
     }
     let qtype = u16::from_be_bytes([*q.get(i)?, *q.get(i + 1)?]);
     let question = q.get(12..i + 4)?;
+    let qclass = u16::from_be_bytes([q[i + 2], q[i + 3]]);
     let ours = name == SUFFIX || name.ends_with(&format!(".{SUFFIX}"));
-    let a = ours && qtype == 1;
+    let a = ours && qtype == 1 && qclass == 1;
     let mut r = Vec::with_capacity(question.len() + 28);
     r.extend_from_slice(&q[..2]);
     // QR, AA, RD copied; RCODE 5 (REFUSED) when the name is not ours.
@@ -1119,6 +1121,18 @@ mod tests {
         assert_eq!(answer(&query("example.com", 1)).unwrap()[3], 5);
         assert_eq!(answer(&query("notasagiri.local", 1)).unwrap()[3], 5);
         assert!(answer(&[0; 5]).is_none());
+    }
+
+    #[test]
+    fn answers_only_standard_queries_of_class_in() {
+        let mut notify = query("web.asagiri.local", 1);
+        notify[2] = 4 << 3;
+        assert!(answer(&notify).is_none(), "a NOTIFY");
+        let mut chaos = query("web.asagiri.local", 1);
+        let last = chaos.len() - 1;
+        chaos[last] = 3;
+        let r = answer(&chaos).unwrap();
+        assert_eq!((r[3], r[7], r.len()), (0, 0, chaos.len()), "no IN record for a CH question");
     }
 
     #[test]
