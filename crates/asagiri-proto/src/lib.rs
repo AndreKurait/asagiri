@@ -405,6 +405,9 @@ impl LayerFormat {
 /// Maximum total unpacked size across all layers of an image (64 GiB).
 pub const MAX_IMAGE_UNPACK_BYTES: u64 = 64 << 30;
 
+mod unpack_meter_step;
+use unpack_meter_step::unpack_meter_step;
+
 /// Tracks compressed bytes read vs decompressed tar bytes produced against [`layer_unpack_cap`].
 #[derive(Debug)]
 pub struct UnpackMeter {
@@ -435,11 +438,11 @@ impl UnpackMeter {
 
     #[must_use]
     pub fn unpacked(&self, n: usize) -> bool {
-        self.out.set(self.out.get().saturating_add(n as u64));
-        if self.out.get() > self.cap() {
-            self.over.set(true);
-        }
-        !self.over.get()
+        // The cap depends only on the compressed bytes read, not on `out`.
+        let (out, over) = unpack_meter_step(self.out.get(), self.over.get(), self.cap(), n);
+        self.out.set(out);
+        self.over.set(over);
+        !over
     }
 
     pub fn over_cap(&self) -> bool {
