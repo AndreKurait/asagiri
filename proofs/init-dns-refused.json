@@ -14,7 +14,9 @@
     {"name": "ra-dropped", "before": "0x80 | 5;", "after": "5;"},
     {"name": "arcount-kept", "before": "let mut k = 6;", "after": "let mut k = 7;"},
     {"name": "qdcount-cleared", "before": "let mut k = 6;", "after": "let mut k = 4;"},
-    {"name": "query-copied-whole", "before": "r.extend_from_slice(&q[..end]);", "after": "r.extend_from_slice(q);"}
+    {"name": "query-copied-whole", "before": "r.extend_from_slice(&q[..end]);", "after": "r.extend_from_slice(q);"},
+    {"name": "rd-from-byte-3", "before": "(q[2] & 0x01)", "after": "(q[3] & 0x01)"},
+    {"name": "rcode-over-qdcount", "before": "r[3] = 0x80 | 5;", "after": "r[4] = 0x80 | 5;"}
   ],
   "retired_tests": []
 }

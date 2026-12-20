@@ -13,7 +13,9 @@
     {"name": "any-family", "before": "        && (family == NFPROTO_INET || family == NFPROTO_IPV4 || family == NFPROTO_IPV6)\n", "after": "\n"},
     {"name": "wrong-hook", "before": "NF_INET_FORWARD: u32 = 2;", "after": "NF_INET_FORWARD: u32 = 1;"},
     {"name": "ipv6-family-number", "before": "NFPROTO_IPV6: u8 = 10;", "after": "NFPROTO_IPV6: u8 = 6;"},
-    {"name": "lowercase-forward", "before": "name == \"FORWARD\"", "after": "name == \"forward\""}
+    {"name": "lowercase-forward", "before": "name == \"FORWARD\"", "after": "name == \"forward\""},
+    {"name": "firewalld-by-chain-name", "before": "family == NFPROTO_INET && table == \"firewalld\"", "after": "family == NFPROTO_INET && name == \"firewalld\""},
+    {"name": "hook-or-policy", "before": "hook == Some(NF_INET_FORWARD)\n        && policy", "after": "hook == Some(NF_INET_FORWARD)\n        || policy"}
   ],
   "retired_tests": []
 }

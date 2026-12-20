@@ -19,7 +19,9 @@
     {"name": "label-loses-first-byte", "before": "let mut k = i + 1;", "after": "let mut k = i + 2;"},
     {"name": "qtype-little-endian", "before": "q[i] as u16 * 256 + q[i + 1] as u16", "after": "q[i + 1] as u16 * 256 + q[i] as u16"},
     {"name": "end-before-class", "before": "Some((name, q[i] as u16 * 256 + q[i + 1] as u16, i + 4))", "after": "Some((name, q[i] as u16 * 256 + q[i + 1] as u16, i + 2))"},
-    {"name": "name-starts-one-late", "before": "let mut i = 12;", "after": "let mut i = 13;"}
+    {"name": "name-starts-one-late", "before": "let mut i = 12;", "after": "let mut i = 13;"},
+    {"name": "label-may-run-one-past", "before": "if i + 1 + len > q.len() {", "after": "if i + 1 + len > q.len() + 1 {"},
+    {"name": "header-length-check-short", "before": "q.len() < 6 ||", "after": "q.len() < 5 ||"}
   ],
   "retired_tests": []
 }

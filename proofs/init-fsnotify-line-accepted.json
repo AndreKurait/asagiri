@@ -75,6 +75,16 @@
       "name": "mnt-misspelled",
       "before": "&& path[2] == b'n'",
       "after": "&& path[2] == b'm'"
+    },
+    {
+      "name": "first-component-dotdot-missed",
+      "before": "(i == 0 || path[i - 1] == b'/')",
+      "after": "(i > 0 && path[i - 1] == b'/')"
+    },
+    {
+      "name": "change-ignores-wsl",
+      "before": "b'C' | b'M' | b'A' | b'D' => is_mac || wsl_drive,",
+      "after": "b'C' | b'M' | b'A' | b'D' => is_mac,"
     }
   ],
   "retired_tests": []
