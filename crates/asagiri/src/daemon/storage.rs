@@ -208,21 +208,30 @@ fn check_parts(parts: &[Part], copy: bool, probe_source: bool) -> Result<Checked
         let bytes = if copy && probe_source { treecopy::allocated(&p.from, &p.skip) } else { 0 };
         let dev = treecopy::device(near).map_err(|e| format!("{}: {e}", near.display()))?;
         match needs.iter_mut().find(|(d, _, _)| *d == dev) {
-            Some(n) => n.2 += bytes,
+            Some(n) => n.2 = n.2.saturating_add(bytes),
             None => needs.push((dev, near.to_owned(), bytes)),
         }
     }
-    let (mut needed, mut free) = (0, u64::MAX);
-    for (_, near, bytes) in &needs {
-        let want = bytes + headroom(*bytes);
-        let have = treecopy::free_space(near).map_err(|e| format!("{}: {e}", near.display()))?;
-        if have < want {
+    let (needed, free) = room(&needs, treecopy::free_space)?;
+    Ok(Checked { needed, free, replaces })
+}
+
+/// What each filesystem in `needs` (a folder on it and the bytes moving
+/// there) wants with its headroom, checked against `free_space`: the sum
+/// wanted and the least free. The sums saturate, and a want that reaches
+/// u64::MAX is refused whatever the disk says is free.
+fn room(needs: &[(u64, PathBuf, u64)], free_space: impl Fn(&Path) -> io::Result<u64>) -> Result<(u64, u64), String> {
+    let (mut needed, mut free) = (0u64, u64::MAX);
+    for (_, near, bytes) in needs {
+        let want = bytes.saturating_add(headroom(*bytes));
+        let have = free_space(near).map_err(|e| format!("{}: {e}", near.display()))?;
+        if have < want || want == u64::MAX {
             return Err(format!("{} has {} free, and Asagiri's data needs {} there", near.display(), size(have), size(want)));
         }
-        needed += want;
+        needed = needed.saturating_add(want);
         free = free.min(have);
     }
-    Ok(Checked { needed, free, replaces })
+    Ok((needed, free))
 }
 
 /// The steps of [`migrate`] the progress callback is told about.
@@ -1290,6 +1299,22 @@ mod tests {
 
     fn one(from: &Path, to: &Path) -> Vec<Part> {
         vec![Part { from: from.to_owned(), to: to.to_owned(), skip: Vec::new() }]
+    }
+
+    #[test]
+    fn room_refuses_a_size_too_large_to_add_up() {
+        let near = PathBuf::from("/Volumes/asagiri-team-room");
+        // The data plus its headroom passes u64::MAX: refused, no panic.
+        let e = room(&[(1, near.clone(), u64::MAX - 1)], |_| Ok(u64::MAX - 1)).unwrap_err();
+        assert!(e.contains("free"), "{e}");
+        // Even a disk that says it has u64::MAX free can't take it.
+        assert!(room(&[(1, near.clone(), u64::MAX - 1)], |_| Ok(u64::MAX)).is_err());
+        // Two filesystems that each have room but whose wants add past
+        // u64::MAX: the total saturates instead of wrapping to a small one.
+        let both = [(1, near.clone(), u64::MAX / 2), (2, PathBuf::from("/Volumes/asagiri-team-other"), u64::MAX / 2)];
+        assert_eq!(room(&both, |_| Ok(u64::MAX - 1)), Ok((u64::MAX, u64::MAX - 1)));
+        // A size that fits is still taken, with the headroom added.
+        assert_eq!(room(&[(1, near, 1_000)], |_| Ok(5_000_000_000)), Ok((1_000 + 100 + 1_000_000_000, 5_000_000_000)));
     }
 
     #[test]
