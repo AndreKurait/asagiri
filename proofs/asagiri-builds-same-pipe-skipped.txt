@@ -1,0 +1,9 @@
+        e += 1;
+    }
+    proof {
+        assert(skip(endpoint@, e as int) == e as int);
+        assert(e == skip(endpoint@, 8));
+        assert(path(host@).len() == host@.len() - h);
+        assert(path(endpoint@).len() == endpoint@.len() - e);
+    }
+    if host.len()

@@ -31,6 +31,10 @@ use serde_json::json;
 // proofs/asagiri-builderswitch-parse.rs.
 mod parse_args;
 pub use parse_args::{Builder, Cmd, parse};
+// The trimmed ASAGIRI_NATIVE_BUILD value, proved in
+// proofs/asagiri-builderswitch-native-build.rs.
+mod native_build;
+use native_build::{NativeBuild, native_build};
 
 impl Builder {
     pub fn parse(s: &str) -> Option<Builder> {
@@ -42,10 +46,10 @@ impl Builder {
     }
 
     pub fn from_env(v: &str) -> Option<Builder> {
-        match v.trim() {
-            "" => None,
-            "0" | "false" | "off" => Some(Builder::Buildkit),
-            _ => Some(Builder::Forge),
+        match native_build(v.trim()) {
+            NativeBuild::Unset => None,
+            NativeBuild::Buildkit => Some(Builder::Buildkit),
+            NativeBuild::Forge => Some(Builder::Forge),
         }
     }
 }

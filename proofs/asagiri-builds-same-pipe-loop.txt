@@ -1,0 +1,11 @@
+    while h < host.len()
+        invariant
+            is_pipe(host@),
+            is_pipe(endpoint@),
+            8 <= skip(host@, 8) <= h <= host@.len(),
+            8 <= skip(endpoint@, 8) <= e <= endpoint@.len(),
+            h - skip(host@, 8) == e - skip(endpoint@, 8),
+            host@.len() - h == endpoint@.len() - e,
+            forall|k: int| 0 <= k < h - skip(host@, 8) ==> #[trigger] path(host@)[k] == path(endpoint@)[k],
+        decreases host@.len() - h,
+    {

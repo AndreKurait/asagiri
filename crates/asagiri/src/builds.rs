@@ -21,8 +21,18 @@ pub(crate) mod singleflight;
 mod same_endpoint_bytes;
 #[path = "builds/unbase64_bytes.rs"]
 mod unbase64_bytes;
+// Proved in proofs/asagiri-builds-valid-build-ref.rs.
+#[path = "builds/valid_build_ref_bytes.rs"]
+mod valid_build_ref_bytes;
+// Proved in proofs/asagiri-builds-same-pipe.rs.
+#[cfg(any(not(unix), test))]
+#[path = "builds/same_pipe_bytes.rs"]
+mod same_pipe_bytes;
+#[cfg(any(not(unix), test))]
+use same_pipe_bytes::same_pipe_bytes;
 use same_endpoint_bytes::same_endpoint_bytes;
 use unbase64_bytes::unbase64_bytes;
+use valid_build_ref_bytes::valid_build_ref_bytes;
 
 /// Asagiri's BuildKit builder, a docker-container one on Asagiri's context.
 pub const BUILDER: Name = Name("asagiri-build", "asagiri-dev-build");
@@ -542,7 +552,7 @@ pub fn list() -> io::Result<Vec<Value>> {
 }
 
 fn valid_build_ref(builder: &str, id: &str) -> bool {
-    !builder.is_empty() && !builder.starts_with('-') && !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    valid_build_ref_bytes(builder.as_bytes(), id.as_bytes())
 }
 
 fn is_running_status(status: Option<&str>) -> bool {
@@ -1038,8 +1048,7 @@ fn pipe_context(name: &str, endpoint: &str, run: impl Fn(&[&str]) -> io::Result<
 /// with either slash, in any case.
 #[cfg(any(not(unix), test))]
 fn same_pipe(host: &str, endpoint: &str) -> bool {
-    let path = |s: &str| s.trim().replace('\\', "/").to_ascii_lowercase().strip_prefix("npipe://").map(|p| p.trim_start_matches('/').to_owned());
-    path(host).is_some_and(|host| path(endpoint) == Some(host))
+    same_pipe_bytes(host.trim().as_bytes(), endpoint.trim().as_bytes())
 }
 
 #[cfg(unix)]

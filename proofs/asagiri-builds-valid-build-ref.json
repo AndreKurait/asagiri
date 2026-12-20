@@ -1,0 +1,63 @@
+{
+  "summary": "A build reference is accepted exactly when the builder is non-empty and does not start with '-', and the id is non-empty ASCII letters and digits.",
+  "source": "crates/asagiri/src/builds/valid_build_ref_bytes.rs",
+  "signature": "pub(super) fn valid_build_ref_bytes(builder: &[u8], id: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < id.len() {",
+      "file": "proofs/asagiri-builds-valid-build-ref-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "flag-builder-accepted",
+      "before": "builder[0] == b'-'",
+      "after": "builder[0] == b'+'"
+    },
+    {
+      "name": "empty-id-accepted",
+      "before": " || id.is_empty() {",
+      "after": " {"
+    },
+    {
+      "name": "empty-builder-accepted",
+      "before": "builder.is_empty() || builder[0] == b'-'",
+      "after": "builder.len() > 1 && builder[0] == b'-'"
+    },
+    {
+      "name": "colon-accepted",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "every-other-byte-checked",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "lowercase-z-refused",
+      "before": "b'a'..=b'z'",
+      "after": "b'a'..=b'y'"
+    },
+    {
+      "name": "first-id-byte-unchecked",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "underscore-accepted",
+      "before": "b'A'..=b'Z' |",
+      "after": "b'A'..=b'Z' | b'_' |"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,4 @@
+        if left != right {
+            proof {
+                assert(path(host@)[h - skip(host@, 8)] != path(endpoint@)[h - skip(host@, 8)]);
+            }
