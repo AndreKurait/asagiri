@@ -5973,8 +5973,9 @@ impl Engine {
     /// The config Labels of each of `images`, which must be the whole image
     /// list (`store.images()`): a config is read from disk only the first
     /// time it is seen, and entries for images not in the list are dropped.
-    /// An image without labels has `{}`, as Docker's image list and
-    /// `system df` rows show it (image inspect shows `null`).
+    /// An image without labels has `null`, as image inspect, the image list
+    /// and Docker 28's `system df` rows show it (the reference run of
+    /// tests/image-label-inheritance.py).
     pub fn image_labels(&self, images: &[Image]) -> Vec<serde_json::Value> {
         let mut cache = self.image_labels.lock().unwrap_or_else(|e| e.into_inner());
         // Rebuilt from the list each time, which drops removed images.
@@ -5992,12 +5993,9 @@ impl Engine {
                         // Not kept when the config could not be read, so a
                         // passing read error does not stick.
                         let Some(cfg) = self.store.read_config(digest).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else {
-                            return serde_json::json!({});
+                            return serde_json::Value::Null;
                         };
-                        match super::api::image_labels_from(&cfg) {
-                            serde_json::Value::Null => serde_json::json!({}),
-                            labels => labels,
-                        }
+                        super::api::image_labels_from(&cfg)
                     }
                 };
                 cache.insert(digest.clone(), labels.clone());
@@ -14168,7 +14166,7 @@ mod image_labels_cache_tests {
         put(&store, "demo:b", serde_json::json!({}));
         let engine = Engine::boot(store).unwrap();
         let labels = |e: &Engine| e.image_labels(&e.store.images().unwrap());
-        assert_eq!(labels(&engine), vec![serde_json::json!({"k": "a"}), serde_json::json!({})]);
+        assert_eq!(labels(&engine), vec![serde_json::json!({"k": "a"}), serde_json::Value::Null]);
 
         // Read from memory now: gone from disk, the labels are still there.
         std::fs::remove_file(engine.store.blob_path(&a).unwrap()).unwrap();
@@ -14176,7 +14174,7 @@ mod image_labels_cache_tests {
 
         engine.store.remove_image("demo:a").unwrap();
         let c = put(&engine.store, "demo:c", serde_json::json!({"k": "c"}));
-        assert_eq!(labels(&engine), vec![serde_json::json!({}), serde_json::json!({"k": "c"})]);
+        assert_eq!(labels(&engine), vec![serde_json::Value::Null, serde_json::json!({"k": "c"})]);
         let cache = engine.image_labels.lock().unwrap();
         assert!(!cache.contains_key(&a), "a removed image's labels are dropped");
         assert!(cache.contains_key(&c));

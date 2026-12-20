@@ -1597,7 +1597,7 @@ mod disk_usage_tests {
         let df = super::system_df(&engine).unwrap();
         let row = |name: &str| df["Images"].as_array().unwrap().iter().find(|r| r["RepoTags"][0] == name).unwrap()["Labels"].clone();
         assert_eq!(row("demo:labeled"), json!({"maintainer": "someone"}));
-        assert_eq!(row("demo:plain"), json!({}));
+        assert_eq!(row("demo:plain"), Value::Null);
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
