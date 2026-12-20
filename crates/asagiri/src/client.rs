@@ -311,7 +311,13 @@ impl Write for WinPipe {
 fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
     let mut line = String::new();
     r.read_line(&mut line)?;
-    let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad status line"))?;
+    // Exactly three digits: `parse` alone would also take a sign, as in `+200`.
+    let status = line
+        .split_whitespace()
+        .nth(1)
+        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad status line"))?;
     let (mut len, mut chunked) = (None, false);
     loop {
         line.clear();
@@ -324,7 +330,13 @@ fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
         }
         if let Some((k, v)) = l.split_once(':') {
             match k.to_ascii_lowercase().as_str() {
-                "content-length" => len = v.trim().parse().ok(),
+                "content-length" => {
+                    let v = v.trim();
+                    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad content-length"));
+                    }
+                    len = Some(v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad content-length"))?);
+                }
                 "transfer-encoding" => chunked = v.trim().eq_ignore_ascii_case("chunked"),
                 _ => {}
             }
@@ -339,7 +351,12 @@ fn chunk(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     if r.read_line(&mut line)? == 0 {
         return Ok(None);
     }
-    let n = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
+    // Hex digits only: `from_str_radix` alone would also take a sign, as in `+3`.
+    let size = line.trim().split(';').next().unwrap_or("");
+    if size.is_empty() || !size.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad chunk"));
+    }
+    let n = usize::from_str_radix(size, 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
     if n == 0 {
         return Ok(None);
     }
@@ -1094,5 +1111,29 @@ mod tests {
         let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{\"a\":1}\n{\"b\":2}\n"[..];
         assert_eq!(super::json_lines_reply(reply, |v| seen.push(v)).unwrap(), 200);
         assert_eq!(seen, vec![serde_json::json!({"a": 1}), serde_json::json!({"b": 2})]);
+    }
+
+    #[test]
+    fn reply_numbers_refuse_a_sign() {
+        let bad = |e: &io::Error| e.kind() == io::ErrorKind::InvalidData;
+        let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: +3\r\n\r\nabc"[..];
+        assert!(matches!(super::answer(reply), Err(e) if bad(&e)));
+        let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: \r\n\r\nabc"[..];
+        assert!(matches!(super::answer(reply), Err(e) if bad(&e)));
+        let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\nabc"[..];
+        assert!(matches!(super::answer(reply), Err(e) if bad(&e)));
+        let reply = &b"HTTP/1.1 +20 OK\r\nContent-Length: 3\r\n\r\nabc"[..];
+        assert!(matches!(super::answer(reply), Err(e) if bad(&e)));
+        let reply = &b"HTTP/1.1 0200 OK\r\nContent-Length: 3\r\n\r\nabc"[..];
+        assert!(matches!(super::answer(reply), Err(e) if bad(&e)));
+        let mut signed = io::Cursor::new(&b"+3\r\nabc\r\n"[..]);
+        assert!(matches!(super::chunk(&mut signed), Err(e) if bad(&e)));
+        let mut empty = io::Cursor::new(&b";x=1\r\nabc\r\n"[..]);
+        assert!(matches!(super::chunk(&mut empty), Err(e) if bad(&e)));
+        // Honest replies read as before.
+        let reply = &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"[..];
+        assert!(matches!(super::answer(reply), Ok(r) if r.status == 200 && r.body == b"abc"));
+        let mut fine = io::Cursor::new(&b"3;x=1\r\nabc\r\n"[..]);
+        assert_eq!(super::chunk(&mut fine).unwrap(), Some(b"abc".to_vec()));
     }
 }
