@@ -1,0 +1,10 @@
+    loop
+        invariant
+            1 <= idx <= 5,
+            shift as int == 7 * (idx as int - 1),
+            1 <= prefix_bits <= 8,
+            buf@.len() >= 1,
+            0 <= val as int <= 255 + pow7(idx as int - 1),
+            hpack_int(buf@, prefix_bits) == cont(buf@, idx as int, idx as int - 1, val as int),
+        decreases 6 - idx,
+    {

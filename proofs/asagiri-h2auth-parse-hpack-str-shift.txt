@@ -1,0 +1,13 @@
+        // Each continuation byte carries 7 more bits, least significant first.
+        proof {
+            if shift == 0 {
+                assert(((b & 0x7fu8) as usize) << shift == (b % 128u8) as usize) by (bit_vector) requires shift == 0u32;
+            } else if shift == 7 {
+                assert(((b & 0x7fu8) as usize) << shift == ((b % 128u8) as usize) * 128usize) by (bit_vector) requires shift == 7u32;
+            } else if shift == 14 {
+                assert(((b & 0x7fu8) as usize) << shift == ((b % 128u8) as usize) * 16384usize) by (bit_vector) requires shift == 14u32;
+            } else if shift == 21 {
+                assert(((b & 0x7fu8) as usize) << shift == ((b % 128u8) as usize) * 2097152usize) by (bit_vector) requires shift == 21u32;
+            }
+            assert((b & 0x80u8 == 0u8) == (b < 128u8)) by (bit_vector);
+        }

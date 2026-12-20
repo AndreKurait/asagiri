@@ -1,0 +1,7 @@
+    let first = *buf.first()?;
+    proof {
+        assert((1u16 << prefix_bits) >= 2u16) by (bit_vector)
+            requires
+                1u8 <= prefix_bits <= 8u8,
+        ;
+    }

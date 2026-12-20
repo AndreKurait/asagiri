@@ -25,8 +25,11 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+mod decode_int;
 mod header_block_bounds;
+mod parse_hpack_str;
 mod sanitize_authority_bytes;
+use decode_int::decode_int;
 use header_block_bounds::{FRAME_HEADER_LEN, FRAME_TYPE_HEADERS, header_block_bounds};
 use sanitize_authority_bytes::sanitize_authority_bytes;
 
@@ -383,30 +386,6 @@ fn sanitize_authority(raw: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Decodes an HPACK integer with an `N`-bit prefix (RFC 7541 §5.1).
-fn decode_int(buf: &[u8], prefix_bits: u8) -> Option<(usize, usize)> {
-    let first = *buf.first()?;
-    let mask = ((1u16 << prefix_bits) - 1) as u8;
-    let mut val = (first & mask) as usize;
-    if val < mask as usize {
-        return Some((val, 1));
-    }
-    let mut shift = 0u32;
-    let mut idx = 1usize;
-    loop {
-        let b = *buf.get(idx)?;
-        idx += 1;
-        if shift >= 28 {
-            return None;
-        }
-        val = val.checked_add(((b & 0x7f) as usize) << shift)?;
-        shift += 7;
-        if b & 0x80 == 0 {
-            return Some((val, idx));
-        }
-    }
-}
-
 /// Encodes an HPACK integer with an `N`-bit prefix and fixed high bits.
 fn encode_int(out: &mut Vec<u8>, high_bits: u8, prefix_bits: u8, mut val: usize) {
     let mask = (1usize << prefix_bits) - 1;
@@ -426,14 +405,7 @@ fn encode_int(out: &mut Vec<u8>, high_bits: u8, prefix_bits: u8, mut val: usize)
 /// Parses an HPACK string literal (RFC 7541 §5.2), returning
 /// `(is_huffman, raw_payload_bytes, total_bytes_consumed)`.
 fn parse_hpack_str(buf: &[u8]) -> Option<(bool, &[u8], usize)> {
-    let first = *buf.first()?;
-    let h = (first & 0x80) != 0;
-    let (len, header_len) = decode_int(buf, 7)?;
-    let end = header_len.checked_add(len)?;
-    if end > buf.len() {
-        return None;
-    }
-    Some((h, &buf[header_len..end], end))
+    parse_hpack_str::parse_hpack_str(buf, decode_int)
 }
 
 fn encode_hpack_str(raw: &[u8], huffman: bool) -> Vec<u8> {
