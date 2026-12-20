@@ -29,6 +29,8 @@ use super::time;
 
 mod id_digits;
 use id_digits::id_digits;
+mod still_monitored;
+use still_monitored::still_monitored;
 
 /// What every Swarm endpoint answers before `docker swarm init` (moby's
 /// `errNoSwarm`), with 503.
@@ -1579,7 +1581,7 @@ fn plan<'a>(c: &Cluster, svc: &Service, tasks: &[&'a Task], seen: &HashMap<Strin
     let fresh: Vec<&&Task> = tasks.iter().filter(|t| up_to_date(t) && t.created >= started).collect();
     // Old tasks still stopping for the update count as part of its batch.
     let stopping_old = tasks.iter().filter(|t| !up_to_date(t) && t.desired != "running" && !ended(t) && !t.container.is_empty()).count() as u64;
-    let in_flight = fresh.iter().filter(|t| t.desired == "running" && !ended(t) && t.running_since.is_none_or(|r| now < r.saturating_add(monitor))).count() as u64 + stopping_old;
+    let in_flight = fresh.iter().filter(|t| t.desired == "running" && !ended(t) && still_monitored(now, t.running_since, monitor)).count() as u64 + stopping_old;
     let failed_new = fresh.iter().find(|t| now_state(t) == "failed" || now_state(t) == "rejected");
     let mut paused = false;
     if rolling && let Some(f) = failed_new && failure_action != "continue" {
