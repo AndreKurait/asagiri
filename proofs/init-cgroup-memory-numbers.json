@@ -16,7 +16,9 @@
     {"name": "working-cache-unbounded", "before": "std::cmp::min(std::cmp::max(active_file, file_mapped), cache)", "after": "std::cmp::max(active_file, file_mapped)"},
     {"name": "slab-left-out", "before": ".saturating_add(kernel_parts[5])", "after": ".saturating_add(0)"},
     {"name": "parts-added-to-total", "before": "        k => k,", "after": "        k => k.saturating_add(kernel_parts[0]),"},
-    {"name": "kernel-memory-dropped", "before": "anon.saturating_add(shmem).saturating_add(kernel)", "after": "anon.saturating_add(shmem)"}
+    {"name": "kernel-memory-dropped", "before": "anon.saturating_add(shmem).saturating_add(kernel)", "after": "anon.saturating_add(shmem)"},
+    {"name": "results-swapped", "before": "(held, held.saturating_add(working_cache))", "after": "(held.saturating_add(working_cache), held)"},
+    {"name": "cache-less-anon", "before": "file.saturating_sub(shmem)", "after": "file.saturating_sub(anon)"}
   ],
   "retired_tests": []
 }

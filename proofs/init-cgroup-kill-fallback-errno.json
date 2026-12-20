@@ -12,7 +12,9 @@
     {"name": "any-errno-allowed", "before": "Some(ENOENT | EOPNOTSUPP)", "after": "Some(_)"},
     {"name": "no-errno-allowed", "before": "matches!(errno, Some(ENOENT | EOPNOTSUPP))", "after": "matches!(errno, Some(ENOENT | EOPNOTSUPP) | None)"},
     {"name": "eperm-for-enoent", "before": "ENOENT: i32 = 2;", "after": "ENOENT: i32 = 1;"},
-    {"name": "einval-for-eopnotsupp", "before": "EOPNOTSUPP: i32 = 95;", "after": "EOPNOTSUPP: i32 = 22;"}
+    {"name": "einval-for-eopnotsupp", "before": "EOPNOTSUPP: i32 = 95;", "after": "EOPNOTSUPP: i32 = 22;"},
+    {"name": "eacces-also-allowed", "before": "Some(ENOENT | EOPNOTSUPP)", "after": "Some(ENOENT | EOPNOTSUPP | 13)"},
+    {"name": "decision-inverted", "before": "    matches!(errno,", "after": "    !matches!(errno,"}
   ],
   "retired_tests": []
 }
