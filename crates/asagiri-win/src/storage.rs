@@ -22,9 +22,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod key_within;
 mod local_drive_path;
 mod path_key;
+mod reclaimable_bytes;
 use key_within::key_within;
 use local_drive_path::local_drive_path;
 use path_key::path_key;
+use reclaimable_bytes::reclaimable_bytes;
 
 /// The settings file, under `%LOCALAPPDATA%\Asagiri`.
 pub const FILE: &str = "storage.json";
@@ -184,10 +186,6 @@ pub const VHDX_OVERHEAD_FILE: &str = "vhdx-overhead";
 /// report accurate `disk_in_use`, `disk_limit`, and `reclaimable` space.
 pub const VHDX_USAGE_FILE: &str = "vhdx-usage";
 
-/// Reclaimable bytes below 64 MiB are reported as 0 to avoid prompting
-/// pointless VHDX compaction over filesystem slack.
-pub const RECLAIM_THRESHOLD: u64 = 64 << 20;
-
 /// Effective bytes occupied inside `ext4.vhdx`, adding the measured post-compact
 /// metadata floor (`recorded_overhead`, clamped downward if blocks were reused)
 /// without guessing from WSL's 1 TB virtual capacity on an uncompacted dynamic VHDX.
@@ -235,13 +233,6 @@ pub fn write_vhdx_usage(dir: &Path, in_use: u64, capacity: u64) -> io::Result<()
 
 pub fn clear_vhdx_usage(dir: &Path) {
     let _ = clear_at(&dir.join(VHDX_USAGE_FILE));
-}
-
-/// Reclaimable bytes from host `ext4.vhdx` allocated size vs in-use bytes
-/// inside WSL, applying [`RECLAIM_THRESHOLD`].
-pub fn reclaimable_bytes(disk_host: Option<u64>, disk_in_use: Option<u64>) -> Option<u64> {
-    let diff = disk_host?.saturating_sub(disk_in_use?);
-    Some(if diff > RECLAIM_THRESHOLD { diff } else { 0 })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2043,10 +2034,6 @@ mod tests {
         assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\asagiri\sub", 0, true, ok_fs, plenty, writable).unwrap_err().contains("inside Asagiri's data folder"));
         assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("is inside"));
         assert_eq!(headroom(10_000_000_000), 2_000_000_000);
-        assert_eq!(reclaimable_bytes(Some(10_000_000_000), Some(10_000_000_000)), Some(0));
-        assert_eq!(reclaimable_bytes(Some(100 + RECLAIM_THRESHOLD), Some(100)), Some(0));
-        assert_eq!(reclaimable_bytes(Some(100 + RECLAIM_THRESHOLD + 1), Some(100)), Some(RECLAIM_THRESHOLD + 1));
-        assert_eq!(reclaimable_bytes(None, Some(100)), None);
         // On non-Windows hosts a Windows drive path like D:\ has no existing ancestor, so check the error cleanly.
         let r = validate_target(cur, r"D:\Asagiri", 5_000_000_000, true, |_| Ok("exFAT".into()), plenty, writable);
         assert!(r.is_err());
