@@ -685,13 +685,14 @@ fn manifest(store: &asagiri_image::Store, i: &Image) -> Option<(Vec<u8>, String)
 fn parse(path: &str, token: &str) -> Option<(String, String, bool, String)> {
     let rest = path.strip_prefix("/v2/")?.strip_prefix(token)?.strip_prefix('/')?;
     let (registry, rest) = rest.split_once('/')?;
-    let (repo, kind, reference) = if let Some((repo, r)) = rest.rsplit_once("/manifests/") {
-        (repo, true, r)
-    } else {
-        let (repo, r) = rest.rsplit_once("/blobs/")?;
-        (repo, false, r)
+    // The reference is the last segment and the kind the one before it: a
+    // repository may itself have a component named `manifests` or `blobs`.
+    let (head, reference) = rest.rsplit_once('/')?;
+    let (repo, kind) = match head.strip_suffix("/manifests") {
+        Some(repo) => (repo, true),
+        None => (head.strip_suffix("/blobs")?, false),
     };
-    (!repo.is_empty() && !reference.is_empty() && !reference.contains('/')).then(|| (registry.to_owned(), repo.to_owned(), kind, reference.to_owned()))
+    (!repo.is_empty() && !reference.is_empty()).then(|| (registry.to_owned(), repo.to_owned(), kind, reference.to_owned()))
 }
 
 /// Local names stay available even when another tag of the same image has
@@ -954,6 +955,22 @@ mod tests {
         assert_eq!(parse("/v2/wrong/docker.io/library/a/manifests/x", "tok"), None);
         assert_eq!(parse("/v2/tok/docker.io/manifests/x", "tok"), None);
         assert_eq!(parse("/v2/", "tok"), None);
+    }
+
+    /// A repository with a component named `manifests` or `blobs` is a valid
+    /// name (Docker's `pathComponent`); its blobs and manifests are found.
+    #[test]
+    fn a_repository_component_may_be_named_like_a_kind() {
+        assert_eq!(
+            parse("/v2/tok/docker.io/foo/manifests/bar/blobs/sha256:ab", "tok"),
+            Some(("docker.io".into(), "foo/manifests/bar".into(), false, "sha256:ab".into()))
+        );
+        assert_eq!(
+            parse("/v2/tok/docker.io/foo/blobs/bar/manifests/dev", "tok"),
+            Some(("docker.io".into(), "foo/blobs/bar".into(), true, "dev".into()))
+        );
+        assert_eq!(parse("/v2/tok/docker.io/foo/manifests/bar/blobs/", "tok"), None);
+        assert_eq!(parse("/v2/tok/docker.io/foo/manifests/a/b", "tok"), None);
     }
 
     #[test]
