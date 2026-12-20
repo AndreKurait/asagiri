@@ -1,0 +1,31 @@
+{
+  "summary": "A /proc/vmstat count reads as str::parse::<u64> reads it, for every byte slice: one optional leading + before at least one decimal digit and nothing else, the exact value when it fits in u64, None otherwise.",
+  "source": "crates/asagiri-init/src/linux/decimal_u64.rs",
+  "signature": "pub(super) fn decimal_u64(bytes: &[u8]) -> Option<u64> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/init-mod-decimal-u64-loop.txt"},
+    {"anchor": "            // A non-digit anywhere refuses the number.", "file": "proofs/init-mod-decimal-u64-invalid.txt"},
+    {"anchor": "            // A later digit cannot make an overflowing prefix representable.", "file": "proofs/init-mod-decimal-u64-overflow.txt"}
+  ],
+  "mutants": [
+    {"name": "empty-is-zero", "before": "        return None;\n    }\n    // A `+`", "after": "        return Some(0);\n    }\n    // A `+`"},
+    {"name": "plus-alone-is-zero", "before": "bytes.len() > 1 && bytes[0] == b'+'", "after": "bytes[0] == b'+'"},
+    {"name": "minus-skipped", "before": "bytes[0] == b'+'", "after": "bytes[0] == b'-'"},
+    {"name": "overflow-wraps", "before": "next > u64::MAX as u128", "after": "next > u128::MAX"},
+    {"name": "digit-nine-refused", "before": "b'0'..=b'9'", "after": "b'0'..=b'8'"},
+    {"name": "digit-dropped", "before": "value as u128 * 10 + (byte - b'0') as u128", "after": "value as u128 * 10"},
+    {"name": "non-digit-ends", "before": "            return None;\n        }\n        let next", "after": "            return Some(value);\n        }\n        let next"},
+    {"name": "value-truncated", "before": "value = next as u64;", "after": "value = next as u32 as u64;"},
+    {"name": "starts-at-one", "before": "let mut value = 0u64;", "after": "let mut value = 1u64;"}
+  ],
+  "retired_tests": []
+}

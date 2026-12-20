@@ -1,0 +1,20 @@
+{
+  "summary": "take_over stops the agent recorded in agent.lock exactly when its pid is at least 2, is not the current process and its parent is not a daemon, so PID 0, PID 1, negative pids and the agent itself are never signalled.",
+  "source": "crates/asagiri-init/src/linux/holder_is_orphan.rs",
+  "signature": "pub(super) fn holder_is_orphan(old: i32, own: u32, parent_is_daemon: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "signal-pid-1", "before": "old > 1", "after": "old > 0"},
+    {"name": "signal-self", "before": "old as i64 != own as i64", "after": "true"},
+    {"name": "pid-2-spared", "before": "old > 1", "after": "old > 2"},
+    {"name": "daemon-ignored", "before": "&& !parent_is_daemon", "after": "&& true"},
+    {"name": "negative-pid", "before": "old > 1", "after": "old != 1"},
+    {"name": "pid-truncated", "before": "old as i64 != own as i64", "after": "old as i16 as i64 != own as i64"},
+    {"name": "or-instead-of-and", "before": "old > 1 && old as i64", "after": "old > 1 || old as i64"}
+  ],
+  "retired_tests": []
+}

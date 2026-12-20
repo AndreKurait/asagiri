@@ -18,6 +18,13 @@ use sha2::{Digest, Sha256};
 
 use super::{inroot, sys};
 
+mod digest_hex_start;
+mod whiteout_kind;
+mod xattr_from_input;
+use digest_hex_start::digest_hex_start;
+use whiteout_kind::{Whiteout, whiteout_kind};
+pub use xattr_from_input::xattr_from_input;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored {
     pub unpacked_bytes: u64,
@@ -98,11 +105,11 @@ fn upload(connection: &mut fs::File, root: &Path) -> io::Result<()> {
 }
 
 pub fn hex(digest: &str) -> io::Result<&str> {
-    let h = digest.strip_prefix("sha256:").unwrap_or(digest);
-    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad layer digest {digest}")));
+    // `start` is 0 or 7, just past the ASCII `sha256:`: a char boundary.
+    match digest_hex_start(digest) {
+        Some(start) => Ok(&digest[start..]),
+        None => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad layer digest {digest}"))),
     }
-    Ok(h)
 }
 
 pub fn dir(root: &Path, digest: &str) -> io::Result<PathBuf> {
@@ -1045,17 +1052,18 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
         let entry_pax = raw_pax.borrow_mut().take();
         let path = entry.path()?.into_owned();
         let name = path.file_name().map(|n| n.as_bytes()).unwrap_or_default();
-        if let Some(hidden) = name.strip_prefix(b".wh.") {
+        let whiteout = whiteout_kind(name);
+        if whiteout != Whiteout::Plain {
             whiteout_count += 1;
             if whiteout_count > MAX_LAYER_WHITEOUTS {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, format!("layer exceeds {MAX_LAYER_WHITEOUTS} whiteout entries")));
             }
             // `.wh.`, `.wh..` and `.wh...` would hide the directory itself or its parent.
-            if matches!(hidden, b"" | b"." | b"..") {
+            if whiteout == Whiteout::Escapes {
                 return Err(escapes());
             }
             let parent = whiteout_dir(dest, path.parent().unwrap_or(Path::new("")))?;
-            if hidden == b".wh..opq" {
+            if whiteout == Whiteout::Opaque {
                 let p = sys::cstr(&parent)?;
                 // SAFETY: valid NUL-terminated path, name and a 1-byte value.
                 let ret = unsafe {
@@ -1063,7 +1071,8 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
                 };
                 sys::check(ret as _, "mark opaque")?;
             } else {
-                let target = parent.join(std::ffi::OsStr::from_bytes(hidden));
+                // `Hide`: `.wh.` and at least one byte more (proved).
+                let target = parent.join(std::ffi::OsStr::from_bytes(&name[4..]));
                 super::rmtree::remove_entry(&target);
                 sys::mknod(&sys::cstr(&target)?, libc::S_IFCHR, 0, 0)?;
             }
@@ -1109,17 +1118,6 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
         set_dir_times(root.as_fd(), dir_times);
     }
     Ok(total)
-}
-
-/// Whether an extended attribute named so may be set from what an image, a
-/// build or a copy says: one rule for every place the agent sets them.
-/// `trusted.*` never (overlayfs reads `trusted.overlay.opaque`, `redirect`
-/// and `metacopy` on these very folders, so a claimed one would change what
-/// a layer shows; Docker's store holds none either). `security.*` is kept,
-/// as go-archive and BuildKit keep `security.capability` (file
-/// capabilities); `user.*` and the rest are kept.
-pub fn xattr_from_input(name: &[u8]) -> bool {
-    !name.starts_with(b"trusted.")
 }
 
 /// An entry's `SCHILY.xattr.*` records, trusted.* left out, parsed from its
@@ -2709,12 +2707,6 @@ mod tests {
 
     #[test]
     fn trusted_xattrs_from_a_layer_are_dropped() {
-        assert!(!xattr_from_input(b"trusted.overlay.redirect"));
-        assert!(!xattr_from_input(b"trusted.overlay.metacopy"));
-        assert!(!xattr_from_input(b"trusted.overlay.opaque"));
-        assert!(!xattr_from_input(b"trusted.anything"));
-        assert!(xattr_from_input(b"security.capability"));
-        assert!(xattr_from_input(b"user.asagiri"));
         let mut b = tar::Builder::new(Vec::new());
         b.append_pax_extensions([("SCHILY.xattr.trusted.overlay.redirect", &b"/etc"[..])]).unwrap();
         let mut h = header(0, 0o755);

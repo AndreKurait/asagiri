@@ -1,0 +1,26 @@
+{
+  "summary": "An extended attribute name may be set from an image, a build or a copy exactly when its first eight bytes are not the case-sensitive ASCII \"trusted.\"; shorter names, \"trusted\" without the dot, security.* and user.* are kept.",
+  "source": "crates/asagiri-init/src/linux/layers/xattr_from_input.rs",
+  "signature": "pub fn xattr_from_input(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while index < TRUSTED.len() {", "file": "proofs/init-layers-xattr-from-input-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "dot-not-checked", "before": "b'd', b'.']", "after": "b'd', b'd']"},
+    {"name": "short-names-refused", "before": "        return true;\n    }\n    let mut index", "after": "        return false;\n    }\n    let mut index"},
+    {"name": "first-byte-skipped", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "mismatch-refused", "before": "            return true;\n        }\n        index += 1;", "after": "            return false;\n        }\n        index += 1;"},
+    {"name": "nothing-refused", "before": "    false\n}", "after": "    true\n}"},
+    {"name": "exact-length-kept", "before": "name.len() < TRUSTED.len()", "after": "name.len() <= TRUSTED.len()"},
+    {"name": "every-other-byte", "before": "        index += 1;", "after": "        index += 2;"}
+  ],
+  "retired_tests": []
+}

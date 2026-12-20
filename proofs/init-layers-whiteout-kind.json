@@ -1,0 +1,25 @@
+{
+  "summary": "A layer entry name is a whiteout exactly when it starts with \".wh.\"; then it escapes when the rest is empty, \".\" or \"..\", marks its directory opaque when the rest is \".wh..opq\", and otherwise hides the nonempty, non-dot name after the first four bytes.",
+  "source": "crates/asagiri-init/src/linux/layers/whiteout_kind.rs",
+  "signature": "pub(super) fn whiteout_kind(name: &[u8]) -> Whiteout {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {"name": "prefix-dot-unchecked", "before": "name[3] != b'.'", "after": "name[3] != name[3]"},
+    {"name": "bare-prefix-hides", "before": "if rest == 0 ||", "after": "if rest == 99 ||"},
+    {"name": "dotdot-hides", "before": "(rest == 2 && name[4] == b'.' && name[5] == b'.')", "after": "(rest == 2 && name[4] == b'.' && name[5] == b'x')"},
+    {"name": "single-dot-hides", "before": "(rest == 1 && name[4] == b'.')", "after": "(rest == 1 && name[4] == b'x')"},
+    {"name": "opaque-prefix-match", "before": "if rest == 8\n", "after": "if rest >= 8\n"},
+    {"name": "opaque-last-byte-unchecked", "before": "name[11] == b'q'", "after": "name[11] == name[11]"},
+    {"name": "hide-becomes-opaque", "before": "    Whiteout::Hide\n}", "after": "    Whiteout::Opaque\n}"},
+    {"name": "plain-becomes-hide", "before": "        return Whiteout::Plain;", "after": "        return Whiteout::Hide;"},
+    {"name": "rest-off-by-one", "before": "let rest = name.len() - 4;", "after": "let rest = name.len() - 3;"},
+    {"name": "escape-reads-opaque", "before": "        return Whiteout::Escapes;", "after": "        return Whiteout::Opaque;"}
+  ],
+  "retired_tests": []
+}
