@@ -22,6 +22,12 @@ mod anonymous;
 
 use anonymous::anonymous;
 
+// Which exit codes of the source tar a volume copy accepts.
+#[path = "import/read_ok.rs"]
+mod read_ok;
+
+use read_ok::read_ok;
+
 /// The engines Asagiri can import from: docker context name, label. Docker
 /// Desktop's context has the same name on Windows; OrbStack is Mac-only.
 pub const SOURCES: &[(&str, &str)] = if cfg!(windows) { &[("desktop-linux", "Docker Desktop")] } else { &[("orbstack", "OrbStack"), ("desktop-linux", "Docker Desktop")] };
@@ -420,8 +426,9 @@ fn volume_with_cli(ctx: &str, name: &str, owner: &str, force: bool, make_cli: &i
 /// Whether the source half of a volume copy succeeded. With `force`, GNU
 /// tar's exit status 1 ("file changed as we read it", given only after the
 /// whole archive was written) is accepted once the extract succeeded (Kiri-485).
+/// `success()` is `code() == Some(0)` for every status a wait reports.
 fn source_read_ok(status: std::process::ExitStatus, force: bool, extracted: bool) -> bool {
-    status.success() || (force && extracted && status.code() == Some(1))
+    read_ok(status.code(), force, extracted)
 }
 
 /// Docker Desktop inspect may express macOS paths relative to its VM's /host_mnt.
