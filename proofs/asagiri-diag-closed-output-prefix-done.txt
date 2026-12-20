@@ -1,0 +1,4 @@
+        proof {
+            prefix_decided(b@, prefix@, j as int);
+        }
+        p += 1;

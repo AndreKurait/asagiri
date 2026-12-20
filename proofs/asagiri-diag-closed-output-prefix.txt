@@ -1,0 +1,14 @@
+        while j < prefix.len() && j < b.len() && b[j] == prefix[j]
+            invariant
+                b@ == encode_utf8(message@),
+                forall|k: int| 0 <= k < 2 ==> #[trigger] prefixes@[k]@ == print_failure(k),
+                forall|k: int| 0 <= k < 4 ==> #[trigger] endings@[k]@ == reader_gone(k),
+                0 <= p < 2,
+                !printing,
+                forall|k: int| 0 <= k < p ==> !starts_with(b@, #[trigger] print_failure(k)),
+                prefix@ == print_failure(p as int),
+                0 <= j <= prefix@.len(),
+                j <= b@.len(),
+                forall|k: int| 0 <= k < j ==> b@[k] == prefix@[k],
+            decreases prefix@.len() - j,
+        {
