@@ -1,0 +1,29 @@
+{
+  "summary": "A store file name counts as a blob's hex digest exactly when it is 64 bytes, each a hex digit of either case, and is then given back as the same 64 digits with A-F lowered to a-f, so the result holds only 0-9 and a-f.",
+  "source": "crates/asagiri-image/src/store/hex64_lower_bytes.rs",
+  "signature": "pub(super) fn hex64_lower_bytes(name: &[u8]) -> Option<Vec<u8>> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {"anchor": "    while index < name.len() {", "file": "proofs/image-store-hex64-lower-loop.txt"},
+    {"anchor": "    }\n    Some(out)", "file": "proofs/image-store-hex64-lower-end.txt"}
+  ],
+  "mutants": [
+    {"name": "sixty-three-digits", "before": "name.len() != 64", "after": "name.len() != 63"},
+    {"name": "letter-past-f", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
+    {"name": "upper-kept", "before": "out.push(b + 32)", "after": "out.push(b)"},
+    {"name": "upper-refused", "before": "b'A'..=b'F' => out.push(b + 32),", "after": "b'A'..=b'F' => return None,"},
+    {"name": "any-byte-accepted", "before": "_ => return None,", "after": "_ => out.push(b),"},
+    {"name": "colon-is-a-digit", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
+    {"name": "first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "short-name-accepted", "before": "name.len() != 64", "after": "name.len() > 64"},
+    {"name": "upper-past-f-lowered", "before": "b'A'..=b'F'", "after": "b'A'..=b'Z'"}
+  ],
+  "retired_tests": []
+}

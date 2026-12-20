@@ -1,0 +1,2 @@
+        let b = bytes[index];
+        let ghost prev = out@;

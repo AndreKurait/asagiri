@@ -1,0 +1,7 @@
+    }
+    proof {
+        assert forall|i: int| 0 <= i < out@.len() implies is_lower_hex(#[trigger] out@[i]) by {
+            assert(out@[i] == lower(name@[i]));
+        }
+    }
+    Some(out)

@@ -1,0 +1,22 @@
+    }
+    proof {
+        assert forall|j: int| 0 <= j < out@.len() implies is_lower_hex(#[trigger] out@[j]) by {
+            let i = j / 2;
+            assert(0 <= i < bytes@.len());
+            assert(0 <= bytes@[i] as int / 16 < 16);
+            assert(0 <= bytes@[i] as int % 16 < 16);
+            if j % 2 == 0 {
+                assert(j == 2 * i);
+                assert(out@[2 * i] == hex_digit(bytes@[i] as int / 16));
+            } else {
+                assert(j == 2 * i + 1);
+                assert(out@[2 * i] == hex_digit(bytes@[i] as int / 16));
+            }
+        }
+        assert forall|i: int| 0 <= i < bytes@.len() implies 16 * digit_value(#[trigger] out@[2 * i]) + digit_value(out@[2 * i + 1]) == bytes@[i] as int by {
+            assert(0 <= bytes@[i] as int / 16 < 16);
+            assert(0 <= bytes@[i] as int % 16 < 16);
+            assert(16 * (bytes@[i] as int / 16) + bytes@[i] as int % 16 == bytes@[i] as int);
+        }
+    }
+    out
