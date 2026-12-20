@@ -1,0 +1,7 @@
+    loop
+        invariant
+            taken@.len() < u32::MAX,
+            1 <= n,
+            forall|m: int| 1 <= m < n ==> held(taken@, m),
+        decreases u32::MAX - n,
+    {

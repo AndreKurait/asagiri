@@ -1,0 +1,9 @@
+            let ghost before = taken@;
+            taken.remove(index);
+            proof {
+                let k = old(taken)@.len() - (before.len() - index);
+                assert(taken@.subrange(0, index as int) =~= before.subrange(0, index as int));
+                assert(taken@.subrange(index as int, taken@.len() as int) =~= before.subrange(index as int + 1, before.len() as int));
+                assert(before.subrange(index as int + 1, before.len() as int) =~= before.subrange(index as int, before.len() as int).drop_first());
+                assert(old(taken)@.subrange(k + 1, old(taken)@.len() as int) =~= old(taken)@.subrange(k, old(taken)@.len() as int).drop_first());
+            }

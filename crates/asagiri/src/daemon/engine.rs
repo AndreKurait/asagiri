@@ -21,19 +21,40 @@ use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
+mod container_exec_caps;
+mod cpu_wire;
+mod drop_ifnum;
+mod exec_caps_within;
+mod free_ifnum;
+mod hex_lower;
 mod in_k8s_ranges;
+mod is_missing_unpacked_layer_error;
 mod port_forward_target_for;
 mod pressure_is_shortage;
+mod restart_next_count;
 mod stop_wait_secs;
+mod swap_mib_from;
 mod unpack_matches;
+mod valid_container_name;
 mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
+use container_exec_caps::container_exec_caps;
+use cpu_wire::cpu_wire;
+use drop_ifnum::drop_ifnum;
+use exec_caps_within::exec_caps_within;
+use free_ifnum::free_ifnum;
+use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
+use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
+use restart_next_count::restart_next_count;
 use stop_wait_secs::stop_wait_secs;
+pub use swap_mib_from::MAX_SWAP_MIB;
+use swap_mib_from::swap_mib_from;
 use unpack_matches::unpack_matches;
+pub(super) use valid_container_name::valid_container_name;
 use vm_end::{VmEnd, vm_end};
 
 /// Ignore mild PSI stalls for this long after a shrink step: inflating the
@@ -304,9 +325,6 @@ pub fn nested_virtualization_unsupported_reason() -> &'static str {
     asagiri_vmm::nested_virtualization_unsupported_reason()
 }
 
-/// The most swap Settings → Resources offers, in MiB.
-pub const MAX_SWAP_MIB: u64 = 16 << 10;
-
 /// The VM's swap file on its data disk, in MiB (#326): `ASAGIRI_SWAP_MIB`,
 /// else Settings → Resources (`vm.json`'s `swap_mib`), else 1 GiB, as
 /// Docker Desktop has. 0 is no swap.
@@ -314,8 +332,10 @@ pub fn vm_swap_mib() -> u64 {
     swap_mib_for(std::env::var("ASAGIRI_SWAP_MIB").ok().as_deref(), resources()["swap_mib"].as_u64())
 }
 
+/// `swap_mib_from` on the variable's text with surrounding whitespace
+/// trimmed, as `str::trim` does it.
 pub fn swap_mib_for(env: Option<&str>, configured: Option<u64>) -> u64 {
-    env.and_then(|v| v.trim().parse().ok()).or(configured).unwrap_or(1024).min(MAX_SWAP_MIB)
+    swap_mib_from(env.map(|v| v.trim().as_bytes()), configured)
 }
 
 /// Configured `balloon` from `vm.json`, if present.
@@ -782,16 +802,7 @@ impl Limits {
     }
 
     pub fn wire(&self) -> asagiri_proto::Limits<'_> {
-        // `--cpus 1.5` is 150 ms of CPU time every 100 ms; an explicit quota
-        // replaces it, as in the runtime spec dockerd builds. The guest
-        // represents unlimited CPU time (`--cpu-quota=-1`) as zero.
-        let (cpu_quota, cpu_period) = if self.cpu_quota > 0 {
-            (self.cpu_quota as u64, self.cpu_period)
-        } else if self.nano_cpus > 0 {
-            ((self.nano_cpus / 10_000) as u64, 100_000)
-        } else {
-            (0, self.cpu_period)
-        };
+        let (cpu_quota, cpu_period) = cpu_wire(self.cpu_quota, self.cpu_period, self.nano_cpus);
         asagiri_proto::Limits {
             memory_max: self.memory_max,
             cpu_quota,
@@ -954,31 +965,10 @@ pub fn endpoint_names(name: &str, aliases: &[String], id: &str, hostname: &str) 
 /// asked for, whether it is running).
 pub type Member = (String, String, Option<[u8; 4]>, Option<[u8; 16]>, String, bool);
 
-/// Every capability the guest's kernel has (CAP_CHECKPOINT_RESTORE, 40, is
-/// the last), as a mask.
-const ALL_CAPS: u64 = (1u64 << 41) - 1;
-
-/// The capabilities an exec starts from, as Docker gives them: a container
-/// created `--privileged` has them all; any other has its own set (0 is the
-/// guest's default set). `exec --privileged` is the PRIVILEGED flag, which
-/// gives all of them in the guest whatever this says.
-fn container_exec_caps(privileged: bool, caps: u64) -> u64 {
-    if privileged { ALL_CAPS } else { caps }
-}
-
 /// An exec's own capabilities (a CRI exec's), only ever fewer than the
 /// container's; none asked for keeps the container's. Bit 63 says "none".
 fn exec_caps(container: u64, asked: Option<u64>) -> u64 {
-    match asked {
-        None => container,
-        Some(c) => {
-            let base = if container == 0 { super::api::default_caps_mask() } else { container };
-            match c & base & !(1u64 << 63) {
-                0 => 1u64 << 63,
-                k => k,
-            }
-        }
-    }
+    exec_caps_within(container, asked, super::api::default_caps_mask())
 }
 
 /// The seccomp security option in effect: the last one given, as with
@@ -1008,6 +998,7 @@ pub(super) fn seccomp_lines(options: &[String]) -> Result<Vec<String>, Error> {
 
 #[cfg(test)]
 mod exec_caps_tests {
+    use super::container_exec_caps::ALL_CAPS;
     use super::*;
 
     /// Docker's three cases (lead s3b answer 3): an exec into a container
@@ -1015,18 +1006,13 @@ mod exec_caps_tests {
     /// is the PRIVILEGED flag (all of them in the guest); a plain exec into
     /// any other container has exactly that container's set, as on main.
     #[test]
-    fn an_exec_has_its_containers_capabilities_and_a_privileged_container_has_all() {
-        assert_eq!(container_exec_caps(true, 0), ALL_CAPS);
+    fn all_caps_count_41_and_a_cri_exec_keeps_to_the_default_set() {
+        // The rest of Docker's three cases is proved for every input:
+        // proofs/asagiri-engine-container-exec-caps.rs and
+        // proofs/asagiri-engine-exec-caps-within.rs.
         assert_eq!(ALL_CAPS.count_ones(), 41, "CAP_CHOWN (0) to CAP_CHECKPOINT_RESTORE (40)");
-        assert_eq!(exec_caps(container_exec_caps(true, 0), None), ALL_CAPS);
-        // Not privileged: the container's own set, or 0 for the guest's default.
-        let chown_only = 1u64 << 0;
-        assert_eq!(exec_caps(container_exec_caps(false, chown_only), None), chown_only);
-        assert_eq!(exec_caps(container_exec_caps(false, 0), None), 0);
-        // A CRI exec's own set stays within the container's.
+        // exec_caps passes the guest's default set for a container's 0.
         let sys_admin = 1u64 << 21;
-        assert_eq!(exec_caps(container_exec_caps(true, 0), Some(sys_admin)), sys_admin);
-        assert_eq!(exec_caps(container_exec_caps(false, chown_only), Some(sys_admin)), 1u64 << 63, "none");
         assert_eq!(exec_caps(container_exec_caps(false, 0), Some(sys_admin)), 1u64 << 63, "SYS_ADMIN is not in the default set");
         assert_eq!(super::super::api::default_caps_mask() & sys_admin, 0);
     }
@@ -5141,18 +5127,13 @@ impl Engine {
                             c.attached.clear();
                             lock_log(&c.log).end_follow();
                             persist = !c.spec.auto_remove;
-                            let p = &c.spec.restart;
-                            let wants = match p.name.as_str() {
-                                "always" | "unless-stopped" => !c.stopped_by_user,
-                                "on-failure" => code != 0 && !c.stopped_by_user && (p.max_retries == 0 || c.restart_count < p.max_retries),
-                                _ => false,
-                            };
                             // Not for the engine's own stop (Stop, the VM's sleep on
                             // request): Start brings those back.
                             let engine_stop = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.parking.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped();
-                            if wants && !c.spec.auto_remove && !engine_stop {
+                            let p = &c.spec.restart;
+                            if let Some(next) = restart_next_count(&p.name, p.max_retries, c.restart_count, code, c.stopped_by_user, c.spec.auto_remove, engine_stop) {
                                 let backoff = restart_backoff(c.restart_count);
-                                c.restart_count = c.restart_count.saturating_add(1);
+                                c.restart_count = next;
                                 c.restart_pending = true;
                                 restart_in = Some(backoff);
                             }
@@ -10568,23 +10549,11 @@ fn take_network_address<T>(addresses: &mut Vec<(String, T)>, network: &str) -> O
     addresses.iter().position(|(name, _)| name == network).map(|i| addresses.remove(i).1)
 }
 
-/// The lowest `n` for which a running container has no `eth{n}` yet, given
-/// its extra networks as (network, n). `eth0` is its first network.
-fn free_ifnum(taken: &[(String, u32)]) -> u32 {
-    (1..).find(|n| taken.iter().all(|(_, t)| t != n)).expect("fewer networks than numbers")
-}
-
 /// Takes the lowest free interface number for `network`.
 fn take_ifnum(taken: &mut Vec<(String, u32)>, network: &str) -> u32 {
     let n = free_ifnum(taken);
     taken.push((network.to_owned(), n));
     n
-}
-
-/// Gives back the number `network` took. By number as well as by name: the
-/// network may have joined again, under another number, since.
-fn drop_ifnum(taken: &mut Vec<(String, u32)>, network: &str, n: u32) {
-    taken.retain(|(x, t)| !(x == network && *t == n));
 }
 
 /// Keep explicit host mappings and links in order. A mapped host name must
@@ -10924,7 +10893,7 @@ fn resolve(st: &State, key: &str) -> Result<String, Error> {
 pub fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     random_fill(&mut b);
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    hex_lower(&b).into_iter().map(char::from).collect()
 }
 
 /// Fills `b` from the system's generator (getrandom, getentropy,
@@ -10947,14 +10916,6 @@ fn own_name(d: &str) -> String {
 
 fn valid_domain_name(d: &str) -> bool {
     crate::weburl::plain_name(d)
-}
-
-/// Docker's container-name rule: `[a-zA-Z0-9][a-zA-Z0-9_.-]*`. A name is a
-/// DNS label on user networks and part of `<name>.asagiri.localhost`, so it
-/// must not carry spaces, slashes or control characters, nor start with a
-/// dot, dash or underscore.
-pub(super) fn valid_container_name(n: &str) -> bool {
-    n.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 /// Docker's words for a name another container has, on create and rename,
@@ -11342,7 +11303,7 @@ mod resource_setting_tests {
     use super::pressure_is_shortage::{MEMORY_HEADROOM_MAX, MEMORY_HEADROOM_MIN, PRESSURE_CRITICAL_AVAIL};
     use super::{
         balloon_enabled_for, boot_without_vm, should_log_balloon, swap_mib_for, BalloonLogEvent, BalloonLogSnapshot, BalloonReason, Event,
-        LinkId, BALLOON_LOG_INTERVAL, BALLOON_LOG_STEP, MAX_SWAP_MIB,
+        LinkId, BALLOON_LOG_INTERVAL, BALLOON_LOG_STEP,
     };
 
     const MIB: u64 = 1 << 20;
@@ -11425,17 +11386,14 @@ mod resource_setting_tests {
         assert_eq!(PRESSURE_CRITICAL_AVAIL.max(memory_headroom(GIB) / 2), PRESSURE_CRITICAL_AVAIL);
     }
 
-    /// The VM's swap (#326): `ASAGIRI_SWAP_MIB`, else `vm.json`, else 1 GiB
-    /// as in Docker Desktop, never above the most Settings offers.
+    /// The VM's swap (#326): `ASAGIRI_SWAP_MIB`, trimmed, before `vm.json`.
+    /// The choice itself, the 1 GiB default and the cap are proved for every
+    /// input (proofs/asagiri-engine-swap-mib-from.rs); this checks the wrapper.
     #[test]
-    fn swap_is_the_environment_then_the_setting_then_one_gib() {
-        assert_eq!(swap_mib_for(None, None), 1024);
-        assert_eq!(swap_mib_for(None, Some(0)), 0);
-        assert_eq!(swap_mib_for(None, Some(4096)), 4096);
+    fn swap_reads_the_trimmed_environment_before_the_setting() {
         assert_eq!(swap_mib_for(Some("512"), Some(4096)), 512);
         assert_eq!(swap_mib_for(Some(" 0 "), None), 0);
         assert_eq!(swap_mib_for(Some("lots"), Some(2048)), 2048, "an unreadable variable is ignored");
-        assert_eq!(swap_mib_for(None, Some(1 << 30)), MAX_SWAP_MIB);
     }
 
     /// `"balloon": false` in `vm.json` and `ASAGIRI_NO_BALLOON=1` disable
@@ -11803,17 +11761,6 @@ impl Engine {
 
 #[cfg(test)]
 mod ifnum_tests {
-    #[test]
-    fn a_new_network_takes_the_lowest_interface_number_not_in_use() {
-        let on = |ns: &[u32]| ns.iter().map(|n| (format!("net{n}"), *n)).collect::<Vec<_>>();
-        assert_eq!(super::free_ifnum(&on(&[])), 1);
-        assert_eq!(super::free_ifnum(&on(&[1, 2])), 3);
-        // The first of two has left: its number is free, the second's is not.
-        assert_eq!(super::free_ifnum(&on(&[2])), 1);
-        assert_eq!(super::free_ifnum(&on(&[2, 1])), 3);
-        assert_eq!(super::free_ifnum(&on(&[1, 3])), 2);
-    }
-
     #[test]
     fn an_interface_number_is_taken_from_the_moment_it_is_picked() {
         // Two networks joining at once: the second picks while the first is
@@ -14961,15 +14908,11 @@ mod leave_first_network_tests {
         done(engine, dir);
     }
 
-    /// A container name starts with a letter or digit, as Docker's does.
+    /// A rename to a name Docker's rule refuses is a bad request. The rule
+    /// itself is proved for every string
+    /// (proofs/asagiri-engine-valid-container-name.rs).
     #[test]
-    fn a_container_name_starts_with_a_letter_or_digit() {
-        for ok in ["a", "db", "0db", "my_db-1.x", "DB"] {
-            assert!(valid_container_name(ok), "{ok}");
-        }
-        for bad in ["", ".db", "-db", "_db", "d b", "d/b", "dé"] {
-            assert!(!valid_container_name(bad), "{bad}");
-        }
+    fn a_rename_to_a_name_starting_with_an_underscore_is_refused() {
         let (engine, id, dir) = engine("badname", &[]);
         assert!(matches!(engine.rename(&id, "_x"), Err(Error::BadRequest(_))));
         done(engine, dir);
@@ -17387,16 +17330,6 @@ mod exit_forwards_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn detects_guest_missing_unpacked_layer_error() {
-        assert!(super::is_missing_unpacked_layer_error(
-            "run f0991bd92f25: layer sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7 is not unpacked"
-        ));
-        assert!(super::is_missing_unpacked_layer_error("layer sha256:0123 is not unpacked"));
-        assert!(!super::is_missing_unpacked_layer_error("run c1: mount /payload: No space left on device"));
-        assert!(!super::is_missing_unpacked_layer_error("the VM stopped"));
-    }
-
     /// Regression test for #989: `asagiri-k8s` (`dev.asagiri.k8s`) bind-mounts `/Users`
     /// and `/Volumes` on macOS (and `/mnt` on Linux/WSL) for pod `hostPath`
     /// access, which must NOT cause `mac_bind_sources` or `wsl_bind_sources` to
@@ -17744,10 +17677,6 @@ fn resolve_owned_selinux_labels(
         super::selinux::labels_for_in(&effective_opts, unconfined_by_mode, host, &mut pool)?
     };
     Ok((proc_lbl.unwrap_or_default(), mnt_lbl.unwrap_or_default()))
-}
-
-fn is_missing_unpacked_layer_error(msg: &str) -> bool {
-    msg.contains("layer sha256:") && msg.ends_with(" is not unpacked")
 }
 
 #[cfg(test)]

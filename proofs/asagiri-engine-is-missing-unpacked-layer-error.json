@@ -1,0 +1,79 @@
+{
+  "summary": "A guest error counts as a missing unpacked layer exactly when its UTF-8 bytes contain layer sha256: somewhere and end with \" is not unpacked\"; a message with only one of the two, or shorter than 16 bytes, does not.",
+  "source": "crates/asagiri/src/daemon/engine/is_missing_unpacked_layer_error.rs",
+  "signature": "pub(super) fn is_missing_unpacked_layer_error(msg: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < NOT_UNPACKED.len() {",
+      "file": "proofs/asagiri-engine-is-missing-unpacked-layer-error-suffix.txt"
+    },
+    {
+      "anchor": "            return false;",
+      "file": "proofs/asagiri-engine-is-missing-unpacked-layer-error-mismatch.txt"
+    },
+    {
+      "anchor": "    let mut start = 0;",
+      "file": "proofs/asagiri-engine-is-missing-unpacked-layer-error-entry.txt"
+    },
+    {
+      "anchor": "    while start <= bytes.len() - LAYER.len() {",
+      "file": "proofs/asagiri-engine-is-missing-unpacked-layer-error-search.txt"
+    },
+    {
+      "anchor": "        while matched < LAYER.len() && bytes[start + matched] == LAYER[matched] {",
+      "file": "proofs/asagiri-engine-is-missing-unpacked-layer-error-inner.txt"
+    },
+    {
+      "anchor": "            return true;",
+      "file": "proofs/asagiri-engine-is-missing-unpacked-layer-error-found.txt"
+    },
+    {
+      "anchor": "        start += 1;\n    }",
+      "file": "proofs/asagiri-engine-is-missing-unpacked-layer-error-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "suffix-word-changed",
+      "before": "b'k', b'e', b'd']",
+      "after": "b'k', b'e', b'r']"
+    },
+    {
+      "name": "layer-colon-dropped",
+      "before": "b'6', b':']",
+      "after": "b'6', b' ']"
+    },
+    {
+      "name": "suffix-first-byte-unchecked",
+      "before": "if bytes[tail + index] != NOT_UNPACKED[index] {",
+      "after": "if bytes[tail + index] != NOT_UNPACKED[index] && index > 0 {"
+    },
+    {
+      "name": "suffix-every-other-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "layer-prefix-is-enough",
+      "before": "if matched == LAYER.len() {",
+      "after": "if matched + 1 >= LAYER.len() {"
+    },
+    {"name": "review-suffix-alone-is-enough", "before": "    false\n}", "after": "    true\n}"},
+    {"name": "review-layer-first-byte-skipped", "before": "let mut matched = 0;", "after": "let mut matched = 1;"}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::engine::exit_forwards_tests::detects_guest_missing_unpacked_layer_error",
+      "covered_by": "ensures result == ((exists k: occurs_at(utf8(msg), LAYER@, k)) && ends_with(utf8(msg), NOT_UNPACKED@)) with LAYER@ and NOT_UNPACKED@ pinned to the bytes of layer sha256: and \" is not unpacked\": the guest's full message and the short one hold both, the ENOSPC message does not end with the words, and utf8(msg).len() < 16 ==> !result for \"the VM stopped\""
+    }
+  ]
+}

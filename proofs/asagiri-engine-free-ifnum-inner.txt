@@ -1,0 +1,6 @@
+        while index < taken.len() && taken[index].1 != n
+            invariant
+                index <= taken@.len(),
+                forall|j: int| 0 <= j < index ==> taken@[j].1 != n,
+            decreases taken@.len() - index,
+        {

@@ -1,0 +1,23 @@
+{
+  "summary": "An exited container restarts exactly when its policy wants it (always and unless-stopped unless stopped by the user; on-failure for a nonzero exit while fewer than max_retries restarts were made, 0 meaning no limit; no other policy) and neither --rm nor Asagiri's own stop applies, and its restart count then goes up by one, saturating at u32::MAX.",
+  "source": "crates/asagiri/src/daemon/engine/restart_next_count.rs",
+  "signature": "pub(super) fn restart_next_count(policy: &str, max_retries: u32, restart_count: u32, code: i32, stopped_by_user: bool, auto_remove: bool, engine_stop: bool) -> Option<u32> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "one-retry-too-many", "before": "restart_count < max_retries", "after": "restart_count <= max_retries"},
+    {"name": "zero-is-no-retries", "before": "max_retries == 0 ||", "after": "max_retries == 1 ||"},
+    {"name": "success-restarts-on-failure", "before": "code != 0 && ", "after": ""},
+    {"name": "user-stop-ignored", "before": "        !stopped_by_user\n", "after": "        true\n"},
+    {"name": "on-failure-ignores-user-stop", "before": "code != 0 && !stopped_by_user &&", "after": "code != 0 &&"},
+    {"name": "unless-stopped-unknown", "before": " || policy == \"unless-stopped\"", "after": ""},
+    {"name": "auto-remove-restarts", "before": "wants && !auto_remove && !engine_stop", "after": "wants && !engine_stop"},
+    {"name": "engine-stop-restarts", "before": "wants && !auto_remove && !engine_stop", "after": "wants && !auto_remove"},
+    {"name": "count-wraps", "before": "restart_count.saturating_add(1)", "after": "restart_count.wrapping_add(1)"},
+    {"name": "count-kept", "before": "restart_count.saturating_add(1)", "after": "restart_count"},
+    {"name": "unknown-policy-restarts", "before": "    } else {\n        false\n", "after": "    } else {\n        !stopped_by_user\n"},
+    {"name": "review-negative-exit-no-restart", "before": "code != 0", "after": "code > 0"},
+    {"name": "review-no-is-on-failure", "before": "} else if policy == \"on-failure\" {", "after": "} else if policy == \"on-failure\" || policy == \"no\" {"}
+  ],
+  "retired_tests": []
+}

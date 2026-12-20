@@ -1,0 +1,4 @@
+    proof {
+        assert(bytes@.subrange(tail as int, bytes@.len() as int) =~= NOT_UNPACKED@);
+    }
+    let mut start = 0;

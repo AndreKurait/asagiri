@@ -1,0 +1,9 @@
+                proof {
+                    let d = b as int - 48;
+                    assert(0 <= d <= 9);
+                    assert(value as int <= (u64::MAX - d) / 10);
+                    assert(value as int * 10 + d <= u64::MAX) by (nonlinear_arith)
+                        requires value as int <= (u64::MAX - d) / 10, 0 <= d <= 9;
+                    lemma_digit_step(text@, start as int, index as int, value as int);
+                }
+                value = value * 10 + (b - b'0') as u64;

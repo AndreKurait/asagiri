@@ -1,0 +1,4 @@
+        if valid {
+            proof {
+                assert(index == text@.len());
+            }

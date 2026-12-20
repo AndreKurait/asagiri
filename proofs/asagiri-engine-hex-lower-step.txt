@@ -1,0 +1,13 @@
+        index += 1;
+        proof {
+            assert forall|i: int| 0 <= i < index implies out@[2 * i] == hex_digit(#[trigger] b@[i] as int / 16) by {
+                if i == index - 1 {
+                    assert(out@[2 * i] == out@[out@.len() - 2]);
+                }
+            }
+            assert forall|i: int| 0 <= i < index implies out@[2 * i + 1] == hex_digit(#[trigger] b@[i] as int % 16) by {
+                if i == index - 1 {
+                    assert(out@[2 * i + 1] == out@[out@.len() - 1]);
+                }
+            }
+        }
