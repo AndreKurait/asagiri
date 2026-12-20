@@ -14,7 +14,9 @@
     {"name": "unknown-letter-skipped", "before": "_ => return None,", "after": "_ => 0,"},
     {"name": "read-bit-moved", "before": "READ: u32 = 2", "after": "READ: u32 = 8"},
     {"name": "mknod-bit-zero", "before": "MKNOD: u32 = 1", "after": "MKNOD: u32 = 0"},
-    {"name": "x-as-mknod", "before": "b'm' => MKNOD", "after": "b'x' => MKNOD"}
+    {"name": "x-as-mknod", "before": "b'm' => MKNOD", "after": "b'x' => MKNOD"},
+    {"name": "first-byte-skipped", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "repeat-toggles", "before": "a |= match", "after": "a ^= match"}
   ],
   "retired_tests": []
 }

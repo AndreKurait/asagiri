@@ -14,7 +14,9 @@
     {"name": "includes-ignores-kernel", "before": "all_held && !matches!(kernel_at_least, Some(false))", "after": "all_held"},
     {"name": "includes-any-architecture", "before": "(arches_empty || arch_matched)", "after": "(true || arch_matched)"},
     {"name": "last-capability-only", "before": "            all_held = false;", "after": "            all_held = all_held;"},
-    {"name": "any-starts-held", "before": "let mut any_held = false;", "after": "let mut any_held = true;"}
+    {"name": "any-starts-held", "before": "let mut any_held = false;", "after": "let mut any_held = true;"},
+    {"name": "skip-first-capability", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "branches-swapped", "before": "if exclude {", "after": "if !exclude {"}
   ],
   "retired_tests": []
 }

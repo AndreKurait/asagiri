@@ -86,6 +86,16 @@
       "name": "major-digit-off-by-one",
       "before": "as u32)?;\n        index += 1;\n    }\n    // The minor",
       "after": "as u32 + 1)?;\n        index += 1;\n    }\n    // The minor"
+    },
+    {
+      "name": "colon-search-skips-first-byte",
+      "before": "let mut colon = 0;",
+      "after": "let mut colon = 1;"
+    },
+    {
+      "name": "fields-swapped",
+      "before": "Some((major, minor))",
+      "after": "Some((minor, major))"
     }
   ],
   "retired_tests": []

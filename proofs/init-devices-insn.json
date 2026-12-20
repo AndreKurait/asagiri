@@ -13,7 +13,9 @@
     {"name": "dst-high-bits-kept", "before": "(dst & 0xf)", "after": "(dst & 0xff)"},
     {"name": "offset-in-wrong-byte", "before": "as u64) << 16)", "after": "as u64) << 15)"},
     {"name": "immediate-sign-extended", "before": "(((imm as u32) as u64)", "after": "((imm as u64)"},
-    {"name": "registers-in-opcode-byte", "before": "as u64) << 8)", "after": "as u64) << 4)"}
+    {"name": "registers-in-opcode-byte", "before": "as u64) << 8)", "after": "as u64) << 4)"},
+    {"name": "offset-sign-extended", "before": "(off as u16) as u64", "after": "(off as i64) as u64"},
+    {"name": "src-shift-wrong", "before": "(src << 4)", "after": "(src << 5)"}
   ],
   "retired_tests": []
 }

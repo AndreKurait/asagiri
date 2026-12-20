@@ -16,7 +16,9 @@
     {"name": "kill-process-as-thread", "before": "Some(Act::KillProcess) => Ok(RET_KILL_PROCESS)", "after": "Some(Act::KillProcess) => Ok(RET_KILL)"},
     {"name": "notify-allowed", "before": "Some(Act::Notify) => Err(ActionError::NeedsListener)", "after": "Some(Act::Notify) => Ok(RET_ALLOW)"},
     {"name": "wrong-errno-value", "before": "RET_ERRNO: u32 = 0x0005_0000", "after": "RET_ERRNO: u32 = 0x0006_0000"},
-    {"name": "wrong-log-value", "before": "RET_LOG: u32 = 0x7ffc_0000", "after": "RET_LOG: u32 = 0x7ffd_0000"}
+    {"name": "wrong-log-value", "before": "RET_LOG: u32 = 0x7ffc_0000", "after": "RET_LOG: u32 = 0x7ffd_0000"},
+    {"name": "unknown-as-kill", "before": "None => Err(ActionError::Unknown)", "after": "None => Ok(RET_KILL)"},
+    {"name": "too-wide-reports-limit", "before": "return Err(ActionError::TooWide(data));", "after": "return Err(ActionError::TooWide(0xffff));"}
   ],
   "retired_tests": []
 }
