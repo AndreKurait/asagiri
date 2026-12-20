@@ -13,6 +13,10 @@ use serde_json::json;
 use crate::client;
 use crate::flavor::CONTEXT;
 
+mod valid_port;
+
+use valid_port::valid_port;
+
 const IMAGE: (&str, &str) = ("rancher/k3s", "v1.37.1-k3s1");
 /// Default k3s image reference (`rancher/k3s:v1.37.1-k3s1`).
 pub(crate) const DEFAULT_IMAGE: &str = "rancher/k3s:v1.37.1-k3s1";
@@ -127,10 +131,6 @@ fn first_free_port(want: u16, mut available: impl FnMut(u16) -> bool) -> io::Res
             "ports {want}–{last} are all in use on this Mac, so the cluster's API server has none to take. Choose another in Settings → Kubernetes (or `asagiri k8s set --port N`), or stop what holds them, such as another Asagiri's Kubernetes"
         ))
     })
-}
-
-fn valid_port(p: &str) -> Option<u16> {
-    p.parse::<u16>().ok().filter(|&p| p >= 1024)
 }
 
 fn config_path() -> io::Result<PathBuf> {
@@ -1246,14 +1246,6 @@ mod tests {
         // A node made before the folders were bound is made again.
         let old = serde_json::to_string(&(false, Vec::<String>::new(), 6443u16)).unwrap();
         assert_ne!(super::made_with(&super::Config::default()), old);
-    }
-
-    #[test]
-    fn api_ports_are_unprivileged() {
-        assert_eq!(super::valid_port("6444"), Some(6444));
-        for bad in ["80", "1023", "65536", "", "x", "-1"] {
-            assert_eq!(super::valid_port(bad), None, "{bad}");
-        }
     }
 
     #[test]
