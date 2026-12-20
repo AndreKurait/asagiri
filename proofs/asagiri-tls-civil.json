@@ -43,6 +43,16 @@
       "name": "era-of-400-years-off",
       "before": "era * 400",
       "after": "era * 401"
+    },
+    {
+      "name": "leap-every-year",
+      "before": "(365 * yoe + yoe / 4",
+      "after": "(366 * yoe + yoe / 4"
+    },
+    {
+      "name": "month-and-day-swapped",
+      "before": " as i32, m, d)",
+      "after": " as i32, d, m)"
     }
   ],
   "retired_tests": [

@@ -97,6 +97,16 @@
       "name": "skip-the-dot-before-local",
       "before": "    let mut k = 0;",
       "after": "    let mut k = 1;"
+    },
+    {
+      "name": "label-reset-to-one",
+      "before": "            label = 0;\n",
+      "after": "            label = 1;\n"
+    },
+    {
+      "name": "accept-high-bytes",
+      "before": "b'a'..=b'z' | b'A'",
+      "after": "b'a'..=b'\\xff' | b'A'"
     }
   ],
   "retired_tests": [
