@@ -25,6 +25,9 @@ use serde_json::{Value, json};
 
 use super::network::{ip_str, parse_ip};
 
+mod block;
+pub use block::block;
+
 const MAX_FILE_BYTES: u64 = 64 << 10;
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -50,11 +53,6 @@ pub fn parse(s: &str) -> Result<([u8; 4], u8), String> {
         return Err(format!("{s} is not a private range: use one inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16"));
     }
     Ok((base, bits))
-}
-
-/// Each network's size in `pool`: a /16 from a /15 or larger, else a /24.
-pub fn block(pool: ([u8; 4], u8)) -> u8 {
-    if pool.1 <= 15 { 16 } else { 24 }
 }
 
 /// How many networks `pool` has room for.
@@ -423,13 +421,14 @@ mod tests {
     }
 
     #[test]
-    fn blocks_and_room_follow_the_pool_size() {
-        assert_eq!((block(DEFAULT), room(DEFAULT)), (16, 16));
-        assert_eq!((block(([10, 0, 0, 0], 8)), room(([10, 0, 0, 0], 8))), (16, 256));
-        assert_eq!((block(([10, 200, 0, 0], 15)), room(([10, 200, 0, 0], 15))), (16, 2));
-        assert_eq!((block(([10, 200, 0, 0], 16)), room(([10, 200, 0, 0], 16))), (24, 256));
-        assert_eq!((block(([10, 200, 0, 0], 20)), room(([10, 200, 0, 0], 20))), (24, 16));
-        assert_eq!((block(([192, 168, 5, 0], 24)), room(([192, 168, 5, 0], 24))), (24, 1));
+    fn room_follows_the_pool_size() {
+        // block's sizes are proved (proofs/asagiri-pool-block.rs).
+        assert_eq!(room(DEFAULT), 16);
+        assert_eq!(room(([10, 0, 0, 0], 8)), 256);
+        assert_eq!(room(([10, 200, 0, 0], 15)), 2);
+        assert_eq!(room(([10, 200, 0, 0], 16)), 256);
+        assert_eq!(room(([10, 200, 0, 0], 20)), 16);
+        assert_eq!(room(([192, 168, 5, 0], 24)), 1);
     }
 
     #[test]
