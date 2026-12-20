@@ -19,10 +19,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod effective_vhdx_in_use;
 mod key_within;
 mod local_drive_path;
 mod path_key;
 mod reclaimable_bytes;
+use effective_vhdx_in_use::effective_vhdx_in_use;
 use key_within::key_within;
 use local_drive_path::local_drive_path;
 use path_key::path_key;
@@ -185,28 +187,6 @@ pub const VHDX_OVERHEAD_FILE: &str = "vhdx-overhead";
 /// updated whenever live `wsl_disk_usage()` succeeds so stopped engines still
 /// report accurate `disk_in_use`, `disk_limit`, and `reclaimable` space.
 pub const VHDX_USAGE_FILE: &str = "vhdx-usage";
-
-/// Effective bytes occupied inside `ext4.vhdx`, adding the measured post-compact
-/// metadata floor (`recorded_overhead`, clamped downward if blocks were reused)
-/// without guessing from WSL's 1 TB virtual capacity on an uncompacted dynamic VHDX.
-pub fn effective_vhdx_in_use(
-    disk_host: Option<u64>,
-    raw_in_use: Option<u64>,
-    recorded_overhead: Option<u64>,
-) -> (Option<u64>, Option<u64>) {
-    let Some(raw) = raw_in_use else {
-        return (None, None);
-    };
-    let Some(saved) = recorded_overhead else {
-        return (Some(raw), None);
-    };
-    let overhead = match disk_host {
-        Some(host) => saved.min(host.saturating_sub(raw)),
-        None => saved,
-    };
-    let clamped = (overhead < saved).then_some(overhead);
-    (Some(raw.saturating_add(overhead)), clamped)
-}
 
 pub fn read_vhdx_overhead(root: &Path) -> Option<u64> {
     fs::read_to_string(root.join(VHDX_OVERHEAD_FILE)).ok()?.trim().parse::<u64>().ok()
