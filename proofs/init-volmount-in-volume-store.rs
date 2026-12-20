@@ -21,6 +21,16 @@ spec fn dotdot_at(s: Seq<u8>, i: int) -> bool {
         && (i + 2 == s.len() || s[i + 2] == b'/')
 }
 
+// An ASCII letter or digit: how the daemon's valid_name starts a volume name.
+spec fn alnum(b: u8) -> bool {
+    (b'a' <= b && b <= b'z') || (b'A' <= b && b <= b'Z') || (b'0' <= b && b <= b'9')
+}
+
+// The first component below the store is there and starts like a volume name.
+spec fn named(s: Seq<u8>) -> bool {
+    s.len() > 25 && alnum(s[25])
+}
+
 spec fn starts_with(s: Seq<u8>, p: Seq<u8>) -> bool {
     s.len() >= p.len() && s.subrange(0, p.len() as int) == p
 }
@@ -50,8 +60,9 @@ proof fn root_is_store()
 
 fn in_volume_store(path: &str) -> (result: bool)
     ensures
-        result == (starts_with(utf8(path), store()) && no_wire(utf8(path)) && no_dotdot(utf8(path))),
-        result ==> utf8(path).len() >= 25,
+        result == (starts_with(utf8(path), store()) && named(utf8(path)) && no_wire(utf8(path)) && no_dotdot(utf8(path))),
+        result ==> utf8(path).len() > 25,
+        result ==> alnum(utf8(path)[25]),
         result ==> forall|k: int| 0 <= k < 25 ==> #[trigger] utf8(path)[k] == store()[k],
         result ==> forall|k: int| 0 <= k < utf8(path).len() ==> !wire(#[trigger] utf8(path)[k]),
         result ==> forall|i: int| !#[trigger] dotdot_at(utf8(path), i),
@@ -67,23 +78,43 @@ fn main() {
         vstd::utf8::is_ascii_chars_encode_utf8("/var/lib/asagiri/volumes/v1/_data"@);
         let s = utf8("/var/lib/asagiri/volumes/v1/_data");
         assert(s.subrange(0, 25) =~= store());
+        assert(alnum(s[25]));
         assert forall|i: int| !#[trigger] dotdot_at(s, i) by {
             if 0 <= i && i + 2 <= s.len() && s[i] == b'.' { assert(false); }
         }
     }
     assert(data);
-    // The store itself is lexically below the store (documented, not a hole).
+    // The store root itself would cover every volume: refused.
     let root = in_volume_store("/var/lib/asagiri/volumes/");
     proof {
         reveal_strlit("/var/lib/asagiri/volumes/");
         vstd::utf8::is_ascii_chars_encode_utf8("/var/lib/asagiri/volumes/"@);
-        let s = utf8("/var/lib/asagiri/volumes/");
-        assert(s.subrange(0, 25) =~= store());
-        assert forall|i: int| !#[trigger] dotdot_at(s, i) by {
-            if 0 <= i && i + 2 <= s.len() && s[i] == b'.' { assert(false); }
-        }
+        assert(utf8("/var/lib/asagiri/volumes/").len() == 25);
     }
-    assert(root);
+    assert(!root);
+    // The root again through `.` or an empty component: refused.
+    let dot = in_volume_store("/var/lib/asagiri/volumes/./");
+    proof {
+        reveal_strlit("/var/lib/asagiri/volumes/./");
+        vstd::utf8::is_ascii_chars_encode_utf8("/var/lib/asagiri/volumes/./"@);
+        assert(!alnum(utf8("/var/lib/asagiri/volumes/./")[25]));
+    }
+    assert(!dot);
+    let empty = in_volume_store("/var/lib/asagiri/volumes//x");
+    proof {
+        reveal_strlit("/var/lib/asagiri/volumes//x");
+        vstd::utf8::is_ascii_chars_encode_utf8("/var/lib/asagiri/volumes//x"@);
+        assert(!alnum(utf8("/var/lib/asagiri/volumes//x")[25]));
+    }
+    assert(!empty);
+    // A hidden first component is no volume name: refused.
+    let hidden = in_volume_store("/var/lib/asagiri/volumes/.x/_data");
+    proof {
+        reveal_strlit("/var/lib/asagiri/volumes/.x/_data");
+        vstd::utf8::is_ascii_chars_encode_utf8("/var/lib/asagiri/volumes/.x/_data"@);
+        assert(!alnum(utf8("/var/lib/asagiri/volumes/.x/_data")[25]));
+    }
+    assert(!hidden);
     // One byte short of the store: refused.
     let short = in_volume_store("/var/lib/asagiri/volumes");
     proof {
@@ -128,6 +159,7 @@ fn main() {
         vstd::utf8::is_ascii_chars_encode_utf8("/var/lib/asagiri/volumes/a..b/..c"@);
         let s = utf8("/var/lib/asagiri/volumes/a..b/..c");
         assert(s.subrange(0, 25) =~= store());
+        assert(alnum(s[25]));
         assert forall|i: int| !#[trigger] dotdot_at(s, i) by {
             if 0 <= i && i + 2 <= s.len() && s[i] == b'.' && s[i + 1] == b'.' {
                 assert(i == 26 || i == 30);

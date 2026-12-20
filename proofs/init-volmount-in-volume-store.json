@@ -1,5 +1,5 @@
 {
-  "summary": "A driver-option volume mount path passes the gate exactly when its bytes start with /var/lib/asagiri/volumes/, no '/'-separated component is '..', and no byte is TAB, LF, CR or NUL (lexical only: symlinks are not resolved and the store root itself passes).",
+  "summary": "A driver-option volume mount path passes the gate exactly when its bytes start with /var/lib/asagiri/volumes/ followed by an ASCII letter or digit, no '/'-separated component is '..', and no byte is TAB, LF, CR or NUL (lexical only: symlinks are not resolved; the store root itself is refused).",
   "source": "crates/asagiri-init/src/linux/volmount/in_volume_store.rs",
   "signature": "pub(super) fn in_volume_store(path: &str) -> bool {",
   "minimum_verified": 3,
@@ -7,7 +7,8 @@
     "postcondition not satisfied",
     "assertion failed",
     "invariant not satisfied before loop",
-    "invariant not satisfied at end of loop body"
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
   ],
   "annotations": [
     {
@@ -89,6 +90,21 @@
       "name": "space-refused",
       "before": "b'\\r' | 0)",
       "after": "b'\\r' | 0 | b' ')"
+    },
+    {
+      "name": "first-component-unchecked",
+      "before": "!matches!(bytes[root.len()], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9')",
+      "after": "false"
+    },
+    {
+      "name": "store-root-accepted",
+      "before": "bytes.len() == root.len() ||",
+      "after": "false ||"
+    },
+    {
+      "name": "dot-first-allowed",
+      "before": "b'0'..=b'9') {",
+      "after": "b'0'..=b'9' | b'.') {"
     }
   ],
   "retired_tests": []
