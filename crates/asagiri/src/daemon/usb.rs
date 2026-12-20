@@ -196,7 +196,7 @@ fn attach_claimed(location: &str, name: &str, speed: u32, devid: u32, rejoin: Op
         set_timeout(&stream.fd, None);
         let port = i32::from_le_bytes(answer);
         if port < 0 {
-            return Err(io::Error::other(format!("the VM could not attach the device: {}", io::Error::from_raw_os_error(-port))));
+            return Err(io::Error::other(format!("the VM could not attach the device: {}", io::Error::from_raw_os_error(port.saturating_neg()))));
         }
         Ok((stream, port))
     })();
