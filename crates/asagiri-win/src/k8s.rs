@@ -39,6 +39,12 @@ use first_available::first_available;
 mod drives_root;
 use drives_root::drives_root_len;
 
+// The same tag rule as the engine's, proved there for every tag
+// (proofs/asagiri-k8s-valid-version.json).
+#[path = "../../asagiri/src/k8s/valid_version.rs"]
+mod valid_version;
+use valid_version::valid_version;
+
 const IMAGE: (&str, &str) = ("rancher/k3s", "v1.37.1-k3s1");
 const DEFAULT_IMAGE: &str = "rancher/k3s:v1.37.1-k3s1";
 const PINNED_IMAGE: &str = "rancher/k3s@sha256:ca7f37d993d82ef0dcdcfecb2e0e2618ea541dbaffc620c8cedebe01a82acd0d";
@@ -182,15 +188,6 @@ impl Config {
     fn version_tag(&self) -> &str {
         self.version.as_deref().filter(|v| valid_version(v)).unwrap_or(IMAGE.1)
     }
-}
-
-fn valid_version(tag: &str) -> bool {
-    !tag.is_empty()
-        && tag.len() <= 128
-        && !tag.eq_ignore_ascii_case("default")
-        && !tag.contains("..")
-        && tag.as_bytes()[0].is_ascii_alphanumeric()
-        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn valid_k3s_arg(arg: &str) -> bool {
@@ -1066,9 +1063,6 @@ mod tests {
 
     #[test]
     fn custom_k3s_version_and_args_are_validated_and_applied() {
-        assert!(super::valid_version("v1.31.4-k3s1"));
-        assert!(!super::valid_version("default"));
-        assert!(!super::valid_version("rancher/k3s:v1.31.4-k3s1"));
         assert!(super::valid_k3s_arg("--flannel-backend=none"));
         assert!(!super::valid_k3s_arg(""));
         assert!(!super::valid_k3s_arg("--bad\0arg"));
