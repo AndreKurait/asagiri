@@ -25,9 +25,12 @@ use std::io::{self, Write};
 
 // ---------------------------------------------------------------- token.go
 
-const LENGTH_SHIFT: u32 = 22;
+// match_token, LENGTH_SHIFT and MATCH_TYPE are proved by
+// proofs/image-goflate-match-token.json.
+mod match_token;
+use match_token::{LENGTH_SHIFT, MATCH_TYPE, match_token};
+
 const OFFSET_MASK: u32 = (1 << LENGTH_SHIFT) - 1;
-const MATCH_TYPE: u32 = 1 << 30;
 
 #[rustfmt::skip]
 const LENGTH_CODES: [u8; 256] = [
@@ -65,10 +68,6 @@ type Token = u32;
 
 fn literal_token(lit: u32) -> Token {
     lit
-}
-
-fn match_token(xlength: u32, xoffset: u32) -> Token {
-    MATCH_TYPE + (xlength << LENGTH_SHIFT) + xoffset
 }
 
 fn token_offset(t: Token) -> u32 {

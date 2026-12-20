@@ -1,0 +1,40 @@
+{
+  "summary": "A flate match token for every length below 256 and offset below 2^22 is exactly MATCH_TYPE + length * 2^22 + offset, stays below 2^31 without overflow, and its low 22 bits and (t - MATCH_TYPE) >> LENGTH_SHIFT give back the offset and length; literals and the end marker are below MATCH_TYPE.",
+  "source": "crates/asagiri-image/src/goflate/match_token.rs",
+  "signature": "pub(super) fn match_token(xlength: u32, xoffset: u32) -> u32 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "length-shift-off-by-one",
+      "before": "LENGTH_SHIFT: u32 = 22;",
+      "after": "LENGTH_SHIFT: u32 = 21;"
+    },
+    {
+      "name": "match-type-low",
+      "before": "MATCH_TYPE: u32 = 1 << 30;",
+      "after": "MATCH_TYPE: u32 = 1 << 8;"
+    },
+    {
+      "name": "offset-dropped",
+      "before": "+ xoffset",
+      "after": "+ 0"
+    },
+    {
+      "name": "length-and-offset-swapped",
+      "before": "(xlength << LENGTH_SHIFT) + xoffset",
+      "after": "(xoffset << LENGTH_SHIFT) + xlength"
+    }
+  ],
+  "retired_tests": [],
+  "annotations": [
+    {
+      "anchor": "    MATCH_TYPE + ",
+      "file": "proofs/image-goflate-match-token-shift.txt"
+    }
+  ]
+}
