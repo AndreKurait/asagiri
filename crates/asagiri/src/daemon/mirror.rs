@@ -25,8 +25,10 @@ use asagiri_image::{Image, Reference};
 
 use super::engine::Engine;
 
+mod quoted;
 mod remembered_in;
 
+use quoted::quoted;
 use remembered_in::remembered_in;
 
 /// Tried first, so a builder started by buildx after a daemon restart still
@@ -322,29 +324,6 @@ pub fn config_for(engine: &Engine, configured: &super::registry_config::Config, 
         }
     }
     render_config(registries, http, &configured.settings)
-}
-
-/// A TOML basic string. A name or a mirror goes into buildkitd.toml, and one
-/// with a quote, a backslash or a control character in it would close or
-/// break the string: buildkitd would refuse the whole file, so every build
-/// would fail, and the image that carried the name is recorded, so it would
-/// keep failing.
-fn quoted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\u{:04X}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn render_config(registries: Vec<(String, Vec<String>)>, http: Vec<String>, settings: &asagiri_image::RegistrySettings) -> String {
@@ -1169,11 +1148,7 @@ mod tests {
     /// the image is removed (#746).
     #[test]
     fn names_are_quoted_for_toml() {
-        assert_eq!(super::quoted("registry.corp"), "\"registry.corp\"");
-        assert_eq!(super::quoted("evil\".com"), "\"evil\\\".com\"");
-        assert_eq!(super::quoted("a\\b"), "\"a\\\\b\"");
-        assert_eq!(super::quoted("a\nb\rc\td"), "\"a\\nb\\rc\\td\"");
-        assert_eq!(super::quoted("a\u{7}b\u{7f}c"), "\"a\\u0007b\\u007Fc\"");
+        // quoted() itself is proved for every string by proofs/asagiri-mirror-quoted.rs.
         let mut registries = Vec::new();
         add_mirror(&mut registries, "evil\"].com\n[worker.oci]", "127.0.0.1:47391/tok/evil\"].com\n[worker.oci]".into());
         let toml = super::render_config(registries, vec![], &asagiri_image::RegistrySettings::default());
