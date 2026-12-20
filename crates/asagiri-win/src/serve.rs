@@ -21,6 +21,7 @@ mod header;
 mod is_trusted_token;
 mod is_trusted_wts_owner;
 mod resolve_engine_token;
+mod win32_prefix_len;
 use containerd_api_setting::containerd_api_bytes;
 use decode_header::decode_header;
 #[cfg(test)]
@@ -30,6 +31,7 @@ use header::header;
 use is_trusted_token::is_trusted_token;
 use is_trusted_wts_owner::is_trusted_wts_owner;
 use resolve_engine_token::{resolve_engine_token, ProcessInfo, TokenTrust};
+use win32_prefix_len::win32_prefix_len;
 
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
 /// The same as in crates/asagiri/src/bridge.rs.
@@ -732,13 +734,8 @@ impl NewEngines {
 
 /// Strips a `\\?\` extended-length prefix only when followed by a drive path.
 fn strip_win32_prefix(path: &str) -> &str {
-    if let Some(rest) = path.strip_prefix(r"\\?\") {
-        let b = rest.as_bytes();
-        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
-            return rest;
-        }
-    }
-    path
+    // 4 only after the four ASCII bytes `\\?\`, so always a char boundary.
+    &path[win32_prefix_len(path.as_bytes())..]
 }
 
 /// Matches `path` only when it lies inside one of `roots` (`engine_dirs`) with
