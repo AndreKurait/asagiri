@@ -27,6 +27,7 @@ mod image_reserved_label;
 mod label_word;
 mod parse_link_bounds;
 mod path_within;
+mod unpack_cap_want;
 mod upload_compression;
 mod valid_hostname_bytes;
 mod valid_hosts_name_bytes;
@@ -42,6 +43,7 @@ use image_reserved_label::image_reserved_label;
 use label_word::label_word;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
+use unpack_cap_want::unpack_cap_want;
 use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
 use valid_hosts_name_bytes::valid_hosts_name_bytes;
@@ -1393,7 +1395,7 @@ impl<R: io::Read> io::Read for UnpackCap<R> {
                 _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("the archive unpacks to more than the {}-byte limit", self.limit))),
             };
         }
-        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let want = unpack_cap_want(buf.len(), self.left);
         let n = self.inner.read(&mut buf[..want])?;
         self.left -= n as u64;
         Ok(n)
