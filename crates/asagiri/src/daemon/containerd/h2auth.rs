@@ -25,16 +25,11 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+mod header_block_bounds;
+use header_block_bounds::{FRAME_HEADER_LEN, FRAME_TYPE_HEADERS, header_block_bounds};
+
 /// HTTP/2 client connection preface (RFC 9113 §3.5).
 const H2_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-
-/// HTTP/2 frame header size in bytes.
-const FRAME_HEADER_LEN: usize = 9;
-/// HTTP/2 `HEADERS` frame type (RFC 9113 §6.2).
-const FRAME_TYPE_HEADERS: u8 = 0x01;
-/// `HEADERS` frame flags.
-const FLAG_PADDED: u8 = 0x08;
-const FLAG_PRIORITY: u8 = 0x20;
 
 /// Maximum `HEADERS` payload buffered for inspection. Well above `MAX_HEADER_LIST`
 /// (16 KiB); anything larger streams untouched so `h2` enforces its own limits.
@@ -272,33 +267,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for H2AuthStream<S> {
 /// Malformed or valid frames are left byte-for-byte untouched so `h2` handles
 /// them directly.
 fn rewrite_headers_frame(frame: &mut Vec<u8>) {
-    if frame.len() < FRAME_HEADER_LEN || frame[3] != FRAME_TYPE_HEADERS {
-        return;
-    }
-    let payload_len = ((frame[0] as usize) << 16) | ((frame[1] as usize) << 8) | (frame[2] as usize);
-    if FRAME_HEADER_LEN + payload_len != frame.len() {
-        return;
-    }
-    let flags = frame[4];
-    let mut hdr_start = FRAME_HEADER_LEN;
-    let mut hdr_end = frame.len();
-    if flags & FLAG_PADDED != 0 {
-        if hdr_start >= hdr_end {
-            return;
-        }
-        let pad_len = frame[hdr_start] as usize;
-        hdr_start += 1;
-        if pad_len > hdr_end - hdr_start {
-            return;
-        }
-        hdr_end -= pad_len;
-    }
-    if flags & FLAG_PRIORITY != 0 {
-        if hdr_end - hdr_start < 5 {
-            return;
-        }
-        hdr_start += 5;
-    }
+    let Some((hdr_start, hdr_end)) = header_block_bounds(frame.as_slice()) else { return };
+    // `header_block_bounds` checked that the frame is its 9-byte header plus
+    // exactly its declared payload.
+    let payload_len = frame.len() - FRAME_HEADER_LEN;
 
     let block = &frame[hdr_start..hdr_end];
     let mut edits: Vec<(usize, usize, Vec<u8>)> = Vec::new();
@@ -642,6 +614,7 @@ fn huffman_encode(src: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::header_block_bounds::{FLAG_PADDED, FLAG_PRIORITY};
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
