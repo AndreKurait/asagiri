@@ -1,0 +1,55 @@
+{
+  "summary": "Storage usage from statvfs counts is (f_blocks - f_bfree, floored at 0) and f_blocks times f_frsize (f_bsize when f_frsize is 0), each saturating at u64::MAX, and in use never exceeds capacity.",
+  "source": "crates/asagiri/src/daemon/storage/statvfs_bytes_from_counts.rs",
+  "signature": "pub(super) fn statvfs_bytes_from_counts(blocks: u64, bfree: u64, frsize: u64, bsize: u64) -> (u64, u64) {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not satisfied"
+  ],
+  "mutants": [
+    {
+      "name": "zero-fragment-size-used",
+      "before": "if frsize > 0 { frsize } else { bsize }",
+      "after": "if frsize >= 0 { frsize } else { bsize }"
+    },
+    {
+      "name": "block-size-preferred",
+      "before": "if frsize > 0 { frsize } else { bsize }",
+      "after": "if frsize > 0 { bsize } else { bsize }"
+    },
+    {
+      "name": "in-use-ignores-free",
+      "before": "(blocks.saturating_sub(bfree).saturating_mul(unit),",
+      "after": "(blocks.saturating_mul(unit),"
+    },
+    {
+      "name": "capacity-wraps",
+      "before": "blocks.saturating_mul(unit))",
+      "after": "blocks.wrapping_mul(unit))"
+    },
+    {
+      "name": "in-use-wraps",
+      "before": "blocks.saturating_sub(bfree).saturating_mul(unit)",
+      "after": "blocks.saturating_sub(bfree).wrapping_mul(unit)"
+    },
+    {
+      "name": "larger-unit-wins",
+      "before": "if frsize > 0 { frsize } else { bsize }",
+      "after": "if frsize > bsize { frsize } else { bsize }"
+    },
+    {
+      "name": "used-is-free-minus-total",
+      "before": "blocks.saturating_sub(bfree)",
+      "after": "bfree.saturating_sub(blocks)"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::storage::tests::statvfs_usage_counts_bfree_not_bavail_root_reserve",
+      "covered_by": "result.0 == saturated(used_blocks(blocks, bfree) * unit_of(frsize, bsize)) and result.1 == saturated(blocks * unit_of(frsize, bsize)), for (268435456, 267386880, 4096, 4096) and (1000, 750, 0, 4096)"
+    }
+  ]
+}

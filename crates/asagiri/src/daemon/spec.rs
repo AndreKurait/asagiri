@@ -19,6 +19,12 @@ use serde_json::{json, Map, Value};
 
 use super::engine::{Limits, Owner, Spec};
 
+mod caps_mask;
+mod is_privileged;
+
+use caps_mask::caps_mask;
+use is_privileged::is_privileged;
+
 /// Why a spec cannot run on Asagiri.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal(pub String);
@@ -170,7 +176,9 @@ pub fn process(p: &Value) -> Result<Process, Refusal> {
     only(u, &["uid", "gid", "umask", "additionalGids", "username"], "process.user")?;
     refuse_set(u, &["username"], "process.user", "Windows only")?;
     let (uid, gid) = (u["uid"].as_u64().unwrap_or(0), u["gid"].as_u64().unwrap_or(0));
-    if uid > u32::MAX as u64 || gid > u32::MAX as u64 {
+    // u32::MAX is (uid_t)-1, Linux's invalid id: the guest refuses it at
+    // start, and additionalGids below refuse it too.
+    if uid >= u32::MAX as u64 || gid >= u32::MAX as u64 {
         return no("process.user: uid or gid out of range");
     }
     if let Some(m) = u["umask"].as_u64()
@@ -452,11 +460,8 @@ pub fn lower(oci: &Value, owner: Owner, image: &str) -> Result<Lowered, Refusal>
         ds.iter()
             .any(|d| d["allow"].as_bool() == Some(true) && d["type"].as_str().unwrap_or("a") == "a")
     });
-    let privileged = masked_empty
-        && readonly_empty
-        && has_allow_all_dev
-        && keep & cap_bit("SYS_ADMIN")? != 0
-        && (s.is_null() || allow_all);
+    let sys_admin = cap_bit("SYS_ADMIN")?;
+    let privileged = is_privileged(masked_empty, readonly_empty, has_allow_all_dev, keep, sys_admin, s.is_null() || allow_all);
     if masked_empty && !privileged {
         return no("linux.maskedPaths: Asagiri's hardening is a floor; an empty list is accepted only for a privileged container");
     }
@@ -600,7 +605,7 @@ pub fn lower(oci: &Value, owner: Owner, image: &str) -> Result<Lowered, Refusal>
         mounts.push(json!({"__tmpfs": tmpfs}));
     }
 
-    let caps = if privileged { 0 } else if keep == 0 { 1u64 << 63 } else { keep };
+    let caps = caps_mask(privileged, keep);
     let mut host_opts = json!({
         "Ulimits": ulimits,
         "Sysctls": sysctls,
@@ -982,6 +987,19 @@ mod tests {
         assert!(lower(&s, owner(), "x").is_err());
         s["process"]["user"]["additionalGids"] = json!([10, 20]);
         assert!(lower(&s, owner(), "x").is_ok());
+    }
+
+    #[test]
+    fn uid_or_gid_minus_one_is_refused() {
+        for key in ["uid", "gid"] {
+            let mut s = ctr_default();
+            s["process"]["user"][key] = json!(4294967295u64);
+            assert!(lower(&s, owner(), "x").unwrap_err().0.contains("uid or gid out of range"), "{key} (uid_t)-1 was accepted");
+        }
+        let mut s = ctr_default();
+        s["process"]["user"]["uid"] = json!(4294967294u64);
+        s["process"]["user"]["gid"] = json!(4294967294u64);
+        assert_eq!(lower(&s, owner(), "x").unwrap().spec.user, "4294967294:4294967294");
     }
 
     #[test]

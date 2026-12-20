@@ -42,6 +42,13 @@ use super::engine::{Engine, Error};
 use super::http::{self, Request};
 use super::treecopy;
 
+// Only Linux's statvfs_usage calls it outside the tests.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod statvfs_bytes_from_counts;
+
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+use statvfs_bytes_from_counts::statvfs_bytes_from_counts;
+
 /// On a Linux host, where the agent keeps layers, containers and volumes
 /// while the data folder is the default one.
 #[cfg(target_os = "linux")]
@@ -522,12 +529,6 @@ fn effective_vm_in_use(
     };
     let clamped_update = recorded_overhead.filter(|&saved| overhead < saved).map(|_| overhead);
     (Some(raw.saturating_add(overhead)), clamped_update)
-}
-
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn statvfs_bytes_from_counts(blocks: u64, bfree: u64, frsize: u64, bsize: u64) -> (u64, u64) {
-    let unit = if frsize > 0 { frsize } else { bsize };
-    (blocks.saturating_sub(bfree).saturating_mul(unit), blocks.saturating_mul(unit))
 }
 
 #[cfg(target_os = "linux")]
@@ -1693,22 +1694,6 @@ mod tests {
         // Online-grown un-resized disk (`logical >> capacity`) caps static overhead safely.
         assert!(max_ext4_overhead(256 << 30, 64 << 30) <= (4 << 30) + (512 << 20));
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn statvfs_usage_counts_bfree_not_bavail_root_reserve() {
-        // 1 TiB sparse WSL ext4.vhdx with 5% root-reserved blocks (~51.2 GiB):
-        // bfree excludes only truly allocated blocks, whereas bavail also subtracts
-        // root's reserve (#190).
-        let blocks = 268_435_456u64; // 1 TiB in 4 KiB blocks
-        let used_blocks = 1_048_576u64; // 4 GiB actually used
-        let bfree = blocks - used_blocks;
-        let _bavail = bfree - (blocks / 20); // ~51.2 GiB lower than bfree
-        let (in_use, capacity) = statvfs_bytes_from_counts(blocks, bfree, 4096, 4096);
-        assert_eq!(in_use, 4 << 30);
-        assert_eq!(capacity, 1 << 40);
-        // Falls back to f_bsize when f_frsize is 0.
-        assert_eq!(statvfs_bytes_from_counts(1000, 750, 0, 4096), (250 * 4096, 1000 * 4096));
     }
 }
 
