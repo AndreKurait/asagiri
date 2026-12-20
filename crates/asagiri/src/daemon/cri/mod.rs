@@ -664,6 +664,10 @@ fn valid_cidrs(s: &str) -> Result<(), String> {
     for p in parts {
         let (addr, bits) = p.trim().split_once('/').ok_or_else(|| format!("pod CIDR {p:?}: not address/prefix"))?;
         let addr: std::net::IpAddr = addr.parse().map_err(|_| format!("pod CIDR {p:?}: bad address"))?;
+        // Digits only: `u8::from_str` also takes a leading `+`.
+        if !bits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("pod CIDR {p:?}: bad prefix"));
+        }
         let bits: u8 = bits.parse().map_err(|_| format!("pod CIDR {p:?}: bad prefix"))?;
         if bits > if addr.is_ipv4() { 32 } else { 128 } {
             return Err(format!("pod CIDR {p:?}: prefix too long"));
@@ -776,7 +780,7 @@ mod tests {
     fn pod_cidrs() {
         assert!(valid_cidrs("10.42.0.0/24").is_ok());
         assert!(valid_cidrs("10.42.0.0/24,fd00::/64").is_ok());
-        for bad in ["10.42.0.0", "10.42.0.0/33", "x/8", "a/b,c/d,e/f", "fd00::/129"] {
+        for bad in ["10.42.0.0", "10.42.0.0/33", "x/8", "a/b,c/d,e/f", "fd00::/129", "10.42.0.0/+24", "fd00::/+64"] {
             assert!(valid_cidrs(bad).is_err(), "{bad}");
         }
     }
