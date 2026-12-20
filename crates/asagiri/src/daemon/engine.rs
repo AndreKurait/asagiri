@@ -22,9 +22,11 @@ use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
 mod stop_wait_secs;
+mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
 use stop_wait_secs::stop_wait_secs;
+use vm_end::{VmEnd, vm_end};
 
 /// `MemAvailable` headroom under which a guest PSI stall counts as a
 /// shortage (Kiri-1319): `H(C) = (C / 4).clamp(512 MiB, 2 GiB)`. The target
@@ -10821,27 +10823,6 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// How the VM came to an end, for what the log says about it.
-#[derive(Debug, PartialEq, Eq)]
-enum VmEnd {
-    /// Put to sleep: idle, Stop, or a restart of the VM.
-    Slept,
-    /// Stopped with the daemon, which was asked to stop.
-    ShutDown,
-    /// Nobody asked: an error.
-    Crashed,
-}
-
-fn vm_end(sleeping: bool, shutting_down: bool) -> VmEnd {
-    if sleeping {
-        VmEnd::Slept
-    } else if shutting_down {
-        VmEnd::ShutDown
-    } else {
-        VmEnd::Crashed
-    }
-}
-
 /// Whether the container's restart policy starts it when the daemon comes
 /// up, or on Start after Stop: `always`, and `unless-stopped` unless the
 /// user stopped it (`docker stop`), as Docker's daemon does.
@@ -12994,17 +12975,9 @@ fn detach_usb() {}
 
 #[cfg(test)]
 mod vm_end_tests {
-    use super::{VmEnd, vm_end};
-
-    /// A stop that was asked for (the daemon's shutdown, `systemctl stop
-    /// asagiri`) is no error; only a VM that ended on its own is.
-    #[test]
-    fn only_an_unrequested_vm_end_is_an_error() {
-        assert_eq!(vm_end(false, true), VmEnd::ShutDown);
-        assert_eq!(vm_end(true, false), VmEnd::Slept);
-        assert_eq!(vm_end(true, true), VmEnd::Slept);
-        assert_eq!(vm_end(false, false), VmEnd::Crashed);
-    }
+    // A stop that was asked for (the daemon's shutdown, `systemctl stop
+    // asagiri`) is no error; only a VM that ended on its own is: proved for
+    // all four inputs by proofs/asagiri-engine-vm-end.rs.
 }
 
 #[cfg(test)]
