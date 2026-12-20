@@ -4902,6 +4902,20 @@ pub(super) fn create(req: &Request, engine: &Engine) -> Result<Value, Error> {
 const SECCOMP_UNCONFINED_WARNING: &str =
     "seccomp=unconfined lifts the default syscall filter, but Asagiri keeps its host boundary: io_uring and vsock sockets stay blocked";
 
+/// Refuses a `no-new-privileges=` (or the deprecated `no-new-privileges:`)
+/// option whose value Go's `strconv.ParseBool` does not read, as Docker's
+/// `parseSecurityOpt` does, instead of running the container without
+/// NO_NEW_PRIVS (`engine::security_flags` sets it only for a true spelling).
+fn no_new_privileges_values(security_opt: &[String]) -> Result<(), String> {
+    for opt in security_opt {
+        let value = opt.strip_prefix("no-new-privileges=").or_else(|| opt.strip_prefix("no-new-privileges:"));
+        if value.is_some_and(|v| !matches!(v, "1" | "t" | "T" | "TRUE" | "true" | "True" | "0" | "f" | "F" | "FALSE" | "false" | "False")) {
+            return Err(format!("invalid --security-opt 2: {opt:?}"));
+        }
+    }
+    Ok(())
+}
+
 fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_service: bool, record_distro: Option<String>) -> Result<Value, Error> {
     let wsl_distro = caller.wsl_distro();
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
@@ -4936,6 +4950,7 @@ fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_serv
     // be asked for fails the create, before anything (volumes) is made for it.
     super::apparmor::choice(&strings(&host["SecurityOpt"]).unwrap_or_default()).map_err(Error::BadRequest)?;
     super::selinux::parse_label_opts(&strings(&host["SecurityOpt"]).unwrap_or_default()).map_err(Error::BadRequest)?;
+    no_new_privileges_values(&strings(&host["SecurityOpt"]).unwrap_or_default()).map_err(Error::BadRequest)?;
     // NetworkMode `bridge` too: Docker joins only the endpoints' networks
     // when there are any, whatever the mode names (k3d sends `bridge` with
     // its cluster network, Kiri-727), unless they list bridge.
@@ -12266,6 +12281,39 @@ mod network_option_tests {
         assert_eq!(warnings_for(json!({"SecurityOpt": ["seccomp=unconfined", r#"seccomp={"defaultAction":"SCMP_ACT_ALLOW"}"#]})), json!([]));
         assert_eq!(warnings_for(json!({"Privileged": true})), json!([]));
         assert_eq!(warnings_for(json!({"Privileged": true, "SecurityOpt": ["seccomp=unconfined"]})), expected);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--security-opt no-new-privileges=<value>` with a value Go's
+    /// `strconv.ParseBool` does not read fails the create with 400, as Docker
+    /// refuses it, instead of running without NO_NEW_PRIVS; every ParseBool
+    /// spelling, with `=` or `:`, and the bare option are accepted.
+    #[test]
+    fn create_refuses_an_invalid_no_new_privileges_value() {
+        let dir = std::env::temp_dir().join(format!("asagiri-nnp-value-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = super::super::engine::boot_without_vm(&dir);
+        let cfg = json!({"created": "2026-11-23T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Cmd": ["true"]}});
+        let mut w = engine.store.ingest().unwrap();
+        io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        engine.store.put_image(asagiri_image::archive::from_config("demo:local".into(), &digest, &cfg, Vec::new())).unwrap();
+        let create_with = |opt: &str| {
+            let body = json!({"Image": "demo:local", "HostConfig": {"SecurityOpt": [opt]}});
+            super::create(&Request::internal("POST", "/containers/create", &[], serde_json::to_vec(&body).unwrap()), &engine)
+        };
+        for bad in ["no-new-privileges=yes", "no-new-privileges:yes", "no-new-privileges=", "no-new-privileges=true=1", "no-new-privileges=on"] {
+            match create_with(bad) {
+                Err(e) => assert_eq!(super::status_of(e).0, 400, "{bad}"),
+                other => panic!("create with {bad}: {other:?}"),
+            }
+        }
+        for good in ["no-new-privileges", "no-new-privileges=1", "no-new-privileges=false", "no-new-privileges:True", "no-new-privileges=F", "no-new-privileges:0"] {
+            assert!(create_with(good).is_ok(), "{good}");
+        }
+        assert_eq!(engine.each(|c| Some(c.id.clone())).len(), 6, "only the valid options made containers");
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
     }
