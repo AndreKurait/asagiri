@@ -74,6 +74,16 @@
       "name": "underscore-allowed",
       "before": "b'A'..=b'Z' | b'-')",
       "after": "b'A'..=b'Z' | b'-' | b'_')"
+    },
+    {
+      "name": "review-hex-value",
+      "before": "value as u128 * 10",
+      "after": "value as u128 * 16"
+    },
+    {
+      "name": "review-identifier-after-dot-unchecked",
+      "before": "            len = 0;\n            digits = true;",
+      "after": "            len = 0;\n            digits = !ident;"
     }
   ],
   "retired_tests": []

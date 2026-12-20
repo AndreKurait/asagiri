@@ -46,6 +46,16 @@
       "name": "localhost-misspelt",
       "before": "b'l', b'h', b'o', b's', b't',",
       "after": "b'l', b'h', b'o', b's', b'T',"
+    },
+    {
+      "name": "review-bare-local-kept",
+      "before": "if n >= LOCAL.len() {",
+      "after": "if n > LOCAL.len() {"
+    },
+    {
+      "name": "review-localhost-start-wrong",
+      "before": "let start = n - LOCALHOST.len();",
+      "after": "let start = n - LOCAL.len();"
     }
   ],
   "retired_tests": []

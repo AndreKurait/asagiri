@@ -5,7 +5,7 @@
 // The prover reads a byte range; it has no model of `is_ascii_hexdigit`.
 #[allow(clippy::manual_is_ascii_check)]
 pub(super) fn valid_location(location: &[u8]) -> bool {
-    if location.len() < 3 || location.len() > 10 || location[0] != b'0' || location[1] != b'x' {
+    if !matches!(location.len(), 3..=10) || location[0] != b'0' || location[1] != b'x' {
         return false;
     }
     let mut index = 2usize;

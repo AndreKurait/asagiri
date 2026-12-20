@@ -24,13 +24,13 @@
   "mutants": [
     {
       "name": "allow-nine-digits",
-      "before": "location.len() > 10",
-      "after": "location.len() > 11"
+      "before": "3..=10",
+      "after": "3..=11"
     },
     {
       "name": "allow-empty-hex",
-      "before": "location.len() < 3",
-      "after": "location.len() < 2"
+      "before": "3..=10",
+      "after": "2..=10"
     },
     {
       "name": "skip-first-digit",
@@ -46,6 +46,16 @@
       "name": "x-unchecked",
       "before": " || location[1] != b'x'",
       "after": ""
+    },
+    {
+      "name": "review-non-hex-accepted",
+      "before": "if !matches!(location[index]",
+      "after": "if matches!(location[index]"
+    },
+    {
+      "name": "review-eight-digits-refused",
+      "before": "    }\n    true\n}",
+      "after": "    }\n    location.len() < 10\n}"
     }
   ],
   "retired_tests": []
