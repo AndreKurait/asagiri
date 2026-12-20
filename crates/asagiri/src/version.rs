@@ -5,6 +5,12 @@
 
 use std::cmp::Ordering;
 
+// By path so that asagiri-win, which mounts this file by `#[path]`, finds it too.
+#[path = "version/test_build_bytes.rs"]
+mod test_build_bytes;
+
+use test_build_bytes::test_build_bytes;
+
 /// Whether `v` reads as a version: `[v]N(.N)*`, optionally `-` and
 /// dot-separated alphanumeric identifiers (`0.3.1-rc.42`, `0.1.8-dev.42`).
 pub fn is_version(v: &str) -> bool {
@@ -25,14 +31,10 @@ fn has_pre_prefix(pre: &str, tag: &str) -> bool {
 }
 
 /// Whether `version` is a non-release CI/RC test build (`-rc.*` or `-dev.*`).
+/// The rule after trimming is proved for every input:
+/// proofs/asagiri-version-test-build-bytes.rs.
 pub fn is_test_build(version: &str) -> bool {
-    let s = version.trim();
-    let s = s.strip_prefix('v').unwrap_or(s);
-    let Some((_, pre)) = s.split_once('-') else {
-        return false;
-    };
-    let pre = pre.split('+').next().unwrap_or(pre);
-    has_pre_prefix(pre, "dev") || has_pre_prefix(pre, "rc")
+    test_build_bytes(version.trim().as_bytes())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

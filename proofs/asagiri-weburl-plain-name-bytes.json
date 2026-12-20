@@ -1,0 +1,82 @@
+{
+  "summary": "A host name is plain exactly when it is 1 to 253 bytes, does not start or end with '.' or '-', and every dot-separated part is 1 to 63 bytes of ASCII letters, digits, '-' and '_'.",
+  "source": "crates/asagiri/src/weburl/plain_name_bytes.rs",
+  "signature": "pub(super) fn plain_name_bytes(name: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/asagiri-weburl-plain-name-bytes-loop.txt"
+    },
+    {
+      "anchor": "            // A part holds 63 bytes at most.\n",
+      "file": "proofs/asagiri-weburl-plain-name-bytes-long.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "allow-254",
+      "before": "name.len() > 253",
+      "after": "name.len() > 254"
+    },
+    {
+      "name": "allow-64-byte-part",
+      "before": "if part == 63 {",
+      "after": "if part == 64 {"
+    },
+    {
+      "name": "allow-empty-part",
+      "before": "if part == 0 {\n                return false;",
+      "after": "if part == 0 {\n                part = 0;"
+    },
+    {
+      "name": "allow-trailing-dash",
+      "before": "matches!(name[name.len() - 1], b'.' | b'-')",
+      "after": "matches!(name[name.len() - 1], b'.')"
+    },
+    {
+      "name": "allow-leading-dot",
+      "before": "matches!(name[0], b'.' | b'-')",
+      "after": "matches!(name[0], b'-')"
+    },
+    {
+      "name": "allow-slash",
+      "before": "b'0'..=b'9'",
+      "after": "b'/'..=b'9'"
+    },
+    {
+      "name": "part-not-reset",
+      "before": "            part = 0;\n",
+      "after": "            part += 0;\n"
+    },
+    {
+      "name": "allow-empty",
+      "before": "name.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "refuse-underscore",
+      "before": "b'-' | b'_')",
+      "after": "b'-')"
+    },
+    {
+      "name": "first-part-counts-one-extra",
+      "before": "let mut part = 0usize;",
+      "after": "let mut part = 1usize;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::weburl::tests::only_plain_names",
+      "covered_by": "ensures result == plain(name@) for plain_name_bytes, which weburl::plain_name calls on name.as_bytes(): web, api.myapp, my-app, a1.b2, my_app and a 63-byte part accepted; empty, dots or dashes at either end, a..b, any byte outside letters/digits/-/_/., non-ASCII, a 64-byte part (run > 63) and the 254-byte name (len > 253) refused"
+    }
+  ]
+}

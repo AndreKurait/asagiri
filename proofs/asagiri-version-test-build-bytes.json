@@ -1,0 +1,67 @@
+{
+  "summary": "A trimmed version is a test build exactly when the text after its first '-' and before any later '+' starts with dev or rc followed by nothing, a dot or a digit.",
+  "source": "crates/asagiri/src/version/test_build_bytes.rs",
+  "signature": "pub(super) fn test_build_bytes(version: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while dash < version.len() && version[dash] != b'-' {",
+      "file": "proofs/asagiri-version-test-build-bytes-dash.txt"
+    },
+    {
+      "anchor": "    while end < version.len() && version[end] != b'+' {",
+      "file": "proofs/asagiri-version-test-build-bytes-plus.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-rcfeature",
+      "before": "tag == len || matches!",
+      "after": "tag <= len || matches!"
+    },
+    {
+      "name": "dev-without-v",
+      "before": "version[pre + 2] == b'v'",
+      "after": "version[pre + 2] != b'v'"
+    },
+    {
+      "name": "accept-letter-after-tag",
+      "before": "b'.' | b'0'..=b'9'",
+      "after": "b'.' | b'0'..=b'f'"
+    },
+    {
+      "name": "accept-no-dash",
+      "before": "if dash == version.len() {\n        return false;",
+      "after": "if dash == version.len() {\n        return true;"
+    },
+    {
+      "name": "rc-without-c",
+      "before": "version[pre + 1] == b'c'",
+      "after": "version[pre + 1] != b'c'"
+    },
+    {
+      "name": "pre-includes-dash",
+      "before": "let pre = dash + 1;",
+      "after": "let pre = dash;"
+    },
+    {
+      "name": "refuse-digit-zero",
+      "before": "b'.' | b'0'..=b'9'",
+      "after": "b'.' | b'1'..=b'9'"
+    },
+    {
+      "name": "rc-check-one-byte-short",
+      "before": "len >= 2 &&",
+      "after": "len >= 1 &&"
+    }
+  ],
+  "retired_tests": []
+}

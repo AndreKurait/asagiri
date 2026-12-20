@@ -1,0 +1,4 @@
+            // A part holds 63 bytes at most.
+            proof {
+                assert(run(name@, index as int + 1) == part + 1);
+            }
