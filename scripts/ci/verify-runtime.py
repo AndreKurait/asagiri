@@ -635,7 +635,16 @@ def in_ci(environ=os.environ):
     return value not in ("", "0", "false", "no") or environ.get("GITHUB_ACTIONS") == "true"
 
 
-def selection(only, contracts, environ=os.environ):
+def selection(only, contracts, environ=os.environ, shard=None):
+    if shard is not None:
+        # CI splits the contracts over parallel jobs: shard K of N takes every Nth
+        # contract in name order, so the N shards together run each one exactly once.
+        if only is not None:
+            raise ValueError("--only and --shard do not combine")
+        match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", shard)
+        if match is None or int(match[1]) > int(match[2]):
+            raise ValueError("--shard takes K/N with 1 <= K <= N")
+        return [name for index, name in enumerate(contracts) if index % int(match[2]) == int(match[1]) - 1]
     if only is None:
         return list(contracts)
     if in_ci(environ):
@@ -719,6 +728,7 @@ def main(argv=None, environ=os.environ):
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--only", help="comma-separated contracts (local work only; refused in CI)")
+    parser.add_argument("--shard", metavar="K/N", help="verify every Nth contract, starting at the Kth")
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 4))
     parser.add_argument("--list", action="store_true", help="list the contracts and exit")
     parser.add_argument("--write-index", action="store_true", help="refresh " + INDEX + " and exit")
@@ -742,7 +752,7 @@ def main(argv=None, environ=os.environ):
         parser.error("--cache and --output are required to run the proofs")
     if args.jobs < 1:
         parser.error("--jobs must be at least 1")
-    chosen = selection(args.only, contracts, environ)
+    chosen = selection(args.only, contracts, environ, args.shard)
     args.cache = args.cache.resolve()
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False)
@@ -755,7 +765,8 @@ def main(argv=None, environ=os.environ):
         "started_at": datetime.now(timezone.utc).isoformat(),
         **checkout_before,
         "verus": pin["version"], "verus_commit": pin["commit"],
-        "no_cheating": True, "selection": "all" if args.only is None else chosen, "jobs": args.jobs,
+        "no_cheating": True, "selection": "all" if args.only is None and args.shard is None else chosen,
+        **({} if args.shard is None else {"shard": args.shard}), "jobs": args.jobs,
         "contracts": {}, "status": "running",
     }
     extracted = None

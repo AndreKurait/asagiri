@@ -352,6 +352,21 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CI runs every contract"):
             RUNNER.main(["--cache", "/unused", "--output", "/unused", "--only", "http-number"], {"CI": "true"})
 
+    def test_shards_run_each_contract_exactly_once(self):
+        contracts = {name: {} for name in "abcdefg"}
+        for count in (1, 2, 3, 4, 7, 9):
+            with self.subTest(count=count):
+                shards = [RUNNER.selection(None, contracts, {"CI": "true"}, "%d/%d" % (k, count))
+                          for k in range(1, count + 1)]
+                self.assertEqual(sorted(name for shard in shards for name in shard), list(contracts))
+                self.assertLessEqual(max(map(len, shards)) - min(map(len, shards)), 1)
+        self.assertEqual(RUNNER.selection(None, contracts, {}, "2/3"), ["b", "e"])
+        for bad in ("0/4", "5/4", "1/0", "1", "a/b", "1/4 ", "-1/4", "1/4/2", ""):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "K/N"):
+                RUNNER.selection(None, contracts, {}, bad)
+        with self.assertRaisesRegex(ValueError, "do not combine"):
+            RUNNER.selection("a", contracts, {}, "1/2")
+
     def test_retired_tests_must_be_gone_from_an_existing_module(self):
         with tempfile.TemporaryDirectory() as folder:
             repository = Repository(folder)

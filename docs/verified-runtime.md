@@ -157,14 +157,18 @@ python3 scripts/ci/verify-runtime.py --cache /tmp/asagiri-verus --output /tmp/as
 Use a new output directory for each run. `--only name[,name]` verifies a subset
 during local work and is refused when `CI` or `GITHUB_ACTIONS` is set; `--jobs N`
 runs prover calls in parallel (default: the CPU count, at most four) without
-changing the order of the result. `--list` prints the contracts and
-`--write-index` refreshes `docs/verified-contracts.md`, which every run checks.
+changing the order of the result. `--shard K/N` verifies every Nth contract in
+name order starting at the Kth, so N shards together run each contract exactly
+once. `--list` prints the contracts and `--write-index` refreshes
+`docs/verified-contracts.md`, which every run checks.
 
-The required Linux platform job runs every contract and all negative controls,
-then preserves the generated sources, proof output, source, template and
-contract hashes, tested revision and tool identities in the `runtime-proof-X64`
-artifact with 90-day requested retention (record schema
-`asagiri.runtime-proof.v2`). A dirty worktree is identified in the local result
+The Linux platform workflow runs every contract and all negative controls in
+four parallel `Runtime proofs` jobs, one shard each, and the required
+`Linux build and proofs` check fails unless all of them and the build pass.
+Each shard preserves the generated sources, proof output, source, template and
+contract hashes, tested revision and tool identities in its
+`runtime-proof-X64-<shard>` artifact with 90-day requested retention (record
+schema `asagiri.runtime-proof.v2`; the record of a shard names it in `shard`). A dirty worktree is identified in the local result
 rather than attributed to its unchanged HEAD. The runner fingerprints the
 production files, contract declarations, proof templates, annotations, the
 files that held retired tests, the contract table, toolchain pin and runner
