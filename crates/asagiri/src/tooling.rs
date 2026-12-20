@@ -10,12 +10,13 @@ use crate::integrations::Permissions;
 use crate::local_api::{Client, Control, JSON_LIMIT};
 
 mod container_start;
+mod log_bytes;
 mod permission_gate;
 
 use container_start::container_start;
+use log_bytes::{LOG_LIMIT, LogFrameError, log_bytes};
 use permission_gate::{Denied, permission_gate};
 
-const LOG_LIMIT: usize = 32 * 1024;
 const NAMES: [(&str, &str); 10] = [
     ("asagiri_status", "Check engine availability, version, resource use and VM state."),
     ("asagiri_list_containers", "List containers. Environment values, commands and labels are excluded."),
@@ -184,28 +185,10 @@ fn container(arguments: &Value) -> Result<&str, String> {
 }
 
 fn logs(body: &[u8], tty: bool, cut: bool) -> Result<(String, bool), String> {
-    let mut output = Vec::new();
-    let mut truncated = cut;
-    if tty { output.extend_from_slice(body); } else {
-        let mut rest = body;
-        while !rest.is_empty() {
-            if rest.len() < 8 {
-                if cut { break; }
-                return Err("engine returned an incomplete log frame".into());
-            }
-            if !matches!(rest[0], 1 | 2) || rest[1..4] != [0, 0, 0] { return Err("engine returned an invalid log frame".into()); }
-            let size = u32::from_be_bytes(rest[4..8].try_into().unwrap()) as usize;
-            rest = &rest[8..];
-            if size > rest.len() {
-                if !cut { return Err("engine returned an incomplete log frame".into()); }
-                output.extend_from_slice(rest);
-                break;
-            }
-            output.extend_from_slice(&rest[..size]);
-            rest = &rest[size..];
-        }
-    }
-    if output.len() > LOG_LIMIT { output.truncate(LOG_LIMIT); truncated = true; }
+    let (output, truncated) = log_bytes(body, tty, cut).map_err(|e| match e {
+        LogFrameError::Incomplete => "engine returned an incomplete log frame",
+        LogFrameError::Invalid => "engine returned an invalid log frame",
+    })?;
     Ok((String::from_utf8_lossy(&output).into_owned(), truncated))
 }
 

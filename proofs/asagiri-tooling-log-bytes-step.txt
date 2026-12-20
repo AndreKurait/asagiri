@@ -1,0 +1,16 @@
+            let ghost old_out = output@;
+            proof {
+                assert(rest@ =~= whole.subrange(8, whole.len() as int));
+                assert(frame_size(whole) == size as int);
+                assert(frames(whole, cut) == prepend(rest@.subrange(0, size as int), frames(rest@.subrange(size as int, rest@.len() as int), cut)));
+                lemma_prepend_assoc(output@, rest@.subrange(0, size as int), frames(rest@.subrange(size as int, rest@.len() as int), cut));
+                assert(frames(body@, cut) == prepend(old_out, frames(whole, cut)));
+            }
+            output.extend_from_slice(&rest[..size]);
+            proof {
+                assert(output@ == old_out + rest@.subrange(0, size as int));
+            }
+            rest = &rest[size..];
+            proof {
+                assert(rest@ == whole.subrange(8, whole.len() as int).subrange(size as int, whole.len() - 8));
+            }
