@@ -1,0 +1,67 @@
+{
+  "summary": "A container name or ID goes into the engine's URL exactly when it is nonempty, does not begin with '.' or '-', and holds only ASCII letters, digits, '_', '.' and '-', so it has no '/', '?', '%', space or control byte and is never a flag or '..'.",
+  "source": "crates/asagiri/src/ui/containerfiles/container_name.rs",
+  "signature": "pub(super) fn container_name(name: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-containerfiles-container-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "bytes.is_empty() || matches!(bytes[0], b'.' | b'-')",
+      "after": "!bytes.is_empty() && matches!(bytes[0], b'.' | b'-')"
+    },
+    {
+      "name": "dash-may-lead",
+      "before": "matches!(bytes[0], b'.' | b'-')",
+      "after": "matches!(bytes[0], b'.')"
+    },
+    {
+      "name": "dot-may-lead",
+      "before": "matches!(bytes[0], b'.' | b'-')",
+      "after": "matches!(bytes[0], b'-')"
+    },
+    {
+      "name": "accept-slash",
+      "before": "| b'_' | b'.' | b'-' =>",
+      "after": "| b'_' | b'.' | b'-' | b'/' =>"
+    },
+    {
+      "name": "refuse-underscore",
+      "before": "| b'_' | b'.' | b'-' =>",
+      "after": "| b'.' | b'-' =>"
+    },
+    {
+      "name": "refuse-uppercase",
+      "before": "b'A'..=b'Z' | ",
+      "after": ""
+    },
+    {
+      "name": "refuse-nine",
+      "before": "b'0'..=b'9' |",
+      "after": "b'0'..=b'8' |"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "=> index += 1,",
+      "after": "=> index += 2,"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "_ => return false,",
+      "after": "_ => return true,"
+    }
+  ],
+  "retired_tests": []
+}

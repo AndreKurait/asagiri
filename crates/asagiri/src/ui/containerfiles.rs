@@ -13,9 +13,11 @@ use serde_json::{Value, json};
 
 use crate::client;
 
+mod container_name;
 mod padding;
 mod tar_number;
 
+use container_name::container_name;
 use padding::padding;
 use tar_number::tar_number;
 
@@ -34,8 +36,7 @@ const MAX_LINKS: usize = 8;
 
 /// A container's name or ID as the engine takes it in a URL.
 fn container(name: &str) -> io::Result<&str> {
-    let ok = !name.is_empty() && !name.starts_with(['.', '-']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
-    ok.then_some(name).ok_or_else(|| io::Error::other("not a container name"))
+    container_name(name).then_some(name).ok_or_else(|| io::Error::other("not a container name"))
 }
 
 /// A path inside the container as the page gives it, absolute and with
