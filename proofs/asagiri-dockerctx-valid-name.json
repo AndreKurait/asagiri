@@ -1,0 +1,63 @@
+{
+  "summary": "A docker context name is accepted exactly when it is nonempty, is not . or .., and every byte is an ASCII letter, digit, _, . or -; so an accepted name has no /, \\, NUL, space or non-ASCII byte.",
+  "source": "crates/asagiri/src/dockerctx/valid_name.rs",
+  "signature": "pub fn valid_name(name: &str) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-dockerctx-valid-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "bytes.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "accept-dot",
+      "before": "name == \".\" || ",
+      "after": ""
+    },
+    {
+      "name": "accept-dot-dot",
+      "before": " || name == \"..\"",
+      "after": ""
+    },
+    {
+      "name": "accept-slash",
+      "before": "| b'.' | b'-')",
+      "after": "| b'.' | b'-' | b'/')"
+    },
+    {
+      "name": "accept-backslash",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'\\\\'"
+    },
+    {
+      "name": "refuse-underscore",
+      "before": "| b'_' ",
+      "after": " "
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    }
+  ],
+  "retired_tests": []
+}

@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+// Mounted by path from asagiri-win too, so the child is found by path.
+#[path = "dockerctx/valid_name.rs"]
+mod valid_name;
+pub use valid_name::valid_name;
+
 /// Who serves docker's default endpoint.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Endpoint {
@@ -260,11 +265,6 @@ pub fn use_ours(dir: &Path, meta: &Path, name: &str, description: &str, host: &s
         write_context(meta, name, description, host)?;
     }
     set_current(&dir.join("config.json"), name)
-}
-
-/// Validates a docker context name so it cannot escape `contexts/meta/`.
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 /// Makes `name` the current context in `dir/config.json`: `ours` (created in
