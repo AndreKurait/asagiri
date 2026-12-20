@@ -1,0 +1,7 @@
+    while index < word.len()
+        invariant
+            word@.len() <= key@.len(),
+            index <= word@.len(),
+            forall|i: int| 0 <= i < index ==> ascii_lower(key@[i]) == word@[i],
+        decreases word@.len() - index,
+    {

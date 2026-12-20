@@ -1,0 +1,77 @@
+{
+  "summary": "A container's connection is refused /asagiri/plugins and everything under it for every method, and of Asagiri's other endpoints may make only GETs, HEADs and POST /asagiri/wake; paths outside /asagiri are left to the engine.",
+  "source": "crates/asagiri/src/daemon/api/container_may.rs",
+  "signature": "pub(super) fn container_may(method: &str, path: &str) -> bool {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while same < PLUGINS_DIR.len() && same < p.len() && p[same] == PLUGINS_DIR[same] {",
+      "file": "proofs/asagiri-api-container-may-loop.txt"
+    },
+    {
+      "anchor": "        same += 1;\n    }",
+      "file": "proofs/asagiri-api-container-may-split.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "plugins-subtree-open",
+      "before": "|| same == PLUGINS_DIR.len() {",
+      "after": "|| false {"
+    },
+    {
+      "name": "plugins-directory-open",
+      "before": "if path == \"/asagiri/plugins\" ||",
+      "after": "if path == \"/asagiri/plugin\" ||"
+    },
+    {
+      "name": "asagiri-prefix-off-by-one",
+      "before": "same >= ASAGIRI_DIR_LEN",
+      "after": "same > ASAGIRI_DIR_LEN"
+    },
+    {
+      "name": "asagiri-without-slash",
+      "before": "const ASAGIRI_DIR_LEN: usize = 9;",
+      "after": "const ASAGIRI_DIR_LEN: usize = 8;"
+    },
+    {
+      "name": "head-becomes-put",
+      "before": "method == \"HEAD\"",
+      "after": "method == \"PUT\""
+    },
+    {
+      "name": "any-post-allowed",
+      "before": "(method == \"POST\" && path == \"/asagiri/wake\")",
+      "after": "method == \"POST\""
+    },
+    {
+      "name": "wake-refused",
+      "before": "(method == \"POST\" && path == \"/asagiri/wake\")",
+      "after": "(method == \"POST\" && path == \"/asagiri/wakeup\")"
+    },
+    {
+      "name": "wrong-directory-byte",
+      "before": "b'p', b'l', b'u', b'g'",
+      "after": "b'p', b'l', b'u', b'q'"
+    },
+    {
+      "name": "review-options-allowed",
+      "before": "!asagiri || method == \"GET\" ||",
+      "after": "!asagiri || method == \"GET\" || method == \"OPTIONS\" ||"
+    },
+    {
+      "name": "review-bare-asagiri-outside",
+      "before": "let asagiri = path == \"/asagiri\" ||",
+      "after": "let asagiri = path == \"/asagiri/\" ||"
+    }
+  ],
+  "retired_tests": []
+}

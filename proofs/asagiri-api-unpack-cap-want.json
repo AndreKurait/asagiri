@@ -1,0 +1,19 @@
+{
+  "summary": "The import's unpack cap asks its reader for exactly the smaller of the buffer's length and the bytes left of the limit, for every length and remainder, so it never asks past the limit and always asks for something while both are nonzero.",
+  "source": "crates/asagiri/src/daemon/api/unpack_cap_want.rs",
+  "signature": "pub(super) fn unpack_cap_want(buf_len: usize, left: u64) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "ignores-the-limit", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "buf_len"},
+    {"name": "one-past-the-limit", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "std::cmp::min(buf_len as u64, left.wrapping_add(1)) as usize"},
+    {"name": "asks-for-the-whole-limit", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "left as usize"},
+    {"name": "review-max-not-min", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "std::cmp::max(buf_len as u64, left) as usize"},
+    {"name": "review-asks-half-the-rest", "before": "std::cmp::min(buf_len as u64, left) as usize", "after": "std::cmp::min(buf_len as u64, left / 2) as usize"}
+  ],
+  "retired_tests": []
+}
