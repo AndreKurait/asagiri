@@ -21,8 +21,10 @@ use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
+mod stop_wait_secs;
 
 use asks_no_new_privileges::asks_no_new_privileges;
+use stop_wait_secs::stop_wait_secs;
 
 /// `MemAvailable` headroom under which a guest PSI stall counts as a
 /// shortage (Kiri-1319): `H(C) = (C / 4).clamp(512 MiB, 2 GiB)`. The target
@@ -2379,9 +2381,10 @@ fn boot_refusal(stopped: bool, shutting_down: bool) -> Option<&'static str> {
 /// `docker stop`'s default wait, when neither the request nor the container sets one.
 pub const DEFAULT_STOP_TIMEOUT: i64 = 10;
 
-/// A stop timeout in seconds as a wait; negative means as long as it takes.
+/// A stop timeout in seconds as a wait; negative means as long as it takes
+/// (a year, which is also the longest wait: `Instant + wait` never panics).
 pub fn stop_wait(secs: i64) -> Duration {
-    if secs < 0 { Duration::from_secs(365 * 86_400) } else { Duration::from_secs(secs as u64) }
+    Duration::from_secs(stop_wait_secs(secs))
 }
 
 /// One network's DNS names for a renamed container: (bridge, IPv4, names).
@@ -11185,6 +11188,22 @@ mod refusal_tests {
         assert_eq!(super::boot_refusal(true, false), Some(super::STOPPED));
         assert_eq!(super::boot_refusal(true, true), Some(super::STOPPED));
         assert!(super::STOPPED.starts_with("Asagiri is stopped") && super::STOPPED.contains("`asagiri start`"), "{}", super::STOPPED);
+    }
+}
+
+#[cfg(test)]
+mod stop_wait_tests {
+    use std::time::{Duration, Instant};
+
+    /// `docker stop -t 9223372036854775807` waits as long as it takes, as a
+    /// negative timeout does, instead of panicking when `Instant + wait`
+    /// overflows.
+    #[test]
+    fn a_huge_stop_timeout_waits_a_year_without_overflowing_an_instant() {
+        assert_eq!(super::stop_wait(10), Duration::from_secs(10));
+        assert_eq!(super::stop_wait(-1), Duration::from_secs(365 * 86_400));
+        assert_eq!(super::stop_wait(i64::MAX), Duration::from_secs(365 * 86_400));
+        assert!(Instant::now().checked_add(super::stop_wait(i64::MAX)).is_some());
     }
 }
 
