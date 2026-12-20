@@ -9,7 +9,9 @@
     {"name": "hard-limit-ignored", "before": "hard.min(i32::MAX as u64)", "after": "(i32::MAX as u64)"},
     {"name": "last-excluded", "before": "(last as u64).saturating_add(1)", "after": "(last as u64)"},
     {"name": "delegate-any-unlimited", "before": "hard == infinity && last == u32::MAX", "after": "hard == infinity"},
-    {"name": "never-delegate", "before": "hard == infinity && last == u32::MAX", "after": "false"}
+    {"name": "never-delegate", "before": "hard == infinity && last == u32::MAX", "after": "false"},
+    {"name": "one-past-last", "before": "saturating_add(1)", "after": "saturating_add(2)"},
+    {"name": "unlimited-closes-nothing", "before": "return None;", "after": "return Some(0);"}
   ],
   "retired_tests": []
 }

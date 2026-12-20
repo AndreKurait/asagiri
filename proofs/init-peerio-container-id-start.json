@@ -77,6 +77,16 @@
       "name": "start-at-slash",
       "before": "Some(start) } else",
       "after": "Some(len) } else"
+    },
+    {
+      "name": "digit-nine-refused",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'8'"
+    },
+    {
+      "name": "longer-id-accepted",
+      "before": "== 64 { Some",
+      "after": ">= 64 { Some"
     }
   ],
   "retired_tests": []

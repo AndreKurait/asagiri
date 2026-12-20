@@ -39,6 +39,16 @@
       "name": "low-bits-instead",
       "before": "u32::MAX << (32 - p)",
       "after": "u32::MAX >> (32 - p)"
+    },
+    {
+      "name": "second-byte-shift-off-by-one",
+      "before": "(m >> 16) as u8,",
+      "after": "(m >> 17) as u8,"
+    },
+    {
+      "name": "slash-one-empty",
+      "before": "if p == 0",
+      "after": "if p <= 1"
     }
   ],
   "retired_tests": []

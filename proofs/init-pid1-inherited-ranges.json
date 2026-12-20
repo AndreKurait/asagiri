@@ -38,6 +38,16 @@
       "name": "top-not-closed",
       "before": "(fd + 1, u32::MAX))",
       "after": "(fd + 1, i32::MAX as u32))"
+    },
+    {
+      "name": "fd-three-left-open",
+      "before": "Some((3, fd - 1))",
+      "after": "Some((4, fd - 1))"
+    },
+    {
+      "name": "even-keep-rounded-up",
+      "before": "let fd = fd as u32;",
+      "after": "let fd = (fd as u32) | 1;"
     }
   ],
   "retired_tests": []
