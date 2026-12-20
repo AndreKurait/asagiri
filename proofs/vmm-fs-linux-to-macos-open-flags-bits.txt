@@ -1,0 +1,25 @@
+    // Every other Linux bit (O_SYNC, O_DSYNC, O_DIRECT, O_LARGEFILE, O_CLOEXEC, O_PATH) is dropped.
+    proof {
+        let ghost r = access | creat | excl | trunc | append | nonblock | directory | nofollow;
+        assert(
+            ((access == 0i32 || access == 1i32 || access == 2i32)
+                && (creat == 0i32 || creat == 0x200i32)
+                && (excl == 0i32 || excl == 0x800i32)
+                && (trunc == 0i32 || trunc == 0x400i32)
+                && (append == 0i32 || append == 0x8i32)
+                && (nonblock == 0i32 || nonblock == 0x4i32)
+                && (directory == 0i32 || directory == 0x100000i32)
+                && (nofollow == 0i32 || nofollow == 0x100i32))
+            ==> ((r & 3i32 == access)
+                && ((r & 0x200i32 != 0) == (creat != 0))
+                && ((r & 0x800i32 != 0) == (excl != 0))
+                && ((r & 0x400i32 != 0) == (trunc != 0))
+                && ((r & 0x8i32 != 0) == (append != 0))
+                && ((r & 0x4i32 != 0) == (nonblock != 0))
+                && ((r & 0x100000i32 != 0) == (directory != 0))
+                && ((r & 0x100i32 != 0) == (nofollow != 0))
+                && (r & 0x100F0Fi32 == r))
+        ) by (bit_vector)
+            requires
+                r == access | creat | excl | trunc | append | nonblock | directory | nofollow;
+    }

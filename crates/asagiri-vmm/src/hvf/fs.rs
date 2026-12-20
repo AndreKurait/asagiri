@@ -22,6 +22,8 @@ mod batch_forget_count;
 use batch_forget_count::batch_forget_count;
 mod fallocate_target;
 use fallocate_target::fallocate_target;
+mod linux_to_macos_open_flags;
+pub use linux_to_macos_open_flags::linux_to_macos_open_flags;
 mod macos_to_linux_errno;
 use macos_to_linux_errno::{LINUX_ENODATA, LINUX_ENOSYS, LINUX_EOPNOTSUPP, macos_to_linux_errno};
 mod valid_name_len;
@@ -40,6 +42,20 @@ const _: () = {
     assert!(macos_to_linux_errno::MACOS_EILSEQ == libc::EILSEQ);
     assert!(macos_to_linux_errno::MACOS_ENOATTR == libc::ENOATTR);
     assert!(macos_to_linux_errno::MACOS_EOPNOTSUPP == libc::EOPNOTSUPP);
+};
+
+// The Darwin open flags the proved translation uses are the ones `libc` compiles.
+const _: () = {
+    assert!(linux_to_macos_open_flags::MACOS_O_RDONLY == libc::O_RDONLY);
+    assert!(linux_to_macos_open_flags::MACOS_O_WRONLY == libc::O_WRONLY);
+    assert!(linux_to_macos_open_flags::MACOS_O_RDWR == libc::O_RDWR);
+    assert!(linux_to_macos_open_flags::MACOS_O_NONBLOCK == libc::O_NONBLOCK);
+    assert!(linux_to_macos_open_flags::MACOS_O_APPEND == libc::O_APPEND);
+    assert!(linux_to_macos_open_flags::MACOS_O_NOFOLLOW == libc::O_NOFOLLOW);
+    assert!(linux_to_macos_open_flags::MACOS_O_CREAT == libc::O_CREAT);
+    assert!(linux_to_macos_open_flags::MACOS_O_TRUNC == libc::O_TRUNC);
+    assert!(linux_to_macos_open_flags::MACOS_O_EXCL == libc::O_EXCL);
+    assert!(linux_to_macos_open_flags::MACOS_O_DIRECTORY == libc::O_DIRECTORY);
 };
 
 const FUSE_KERNEL_VERSION: u32 = 7;
@@ -127,49 +143,9 @@ unsafe extern "C" {
     fn renamex_np(from: *const libc::c_char, to: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
 }
 
-// Linux ARM64 O_* flags (differ from macOS Darwin)
-const LINUX_O_ACCMODE: u32 = 0o3;
-const LINUX_O_CREAT: u32 = 0o100;
-const LINUX_O_EXCL: u32 = 0o200;
-const LINUX_O_TRUNC: u32 = 0o1000;
-const LINUX_O_APPEND: u32 = 0o2000;
-const LINUX_O_NONBLOCK: u32 = 0o4000;
-const LINUX_O_DIRECTORY: u32 = 0o40000;
-const LINUX_O_NOFOLLOW: u32 = 0o100000;
-
 const ROOT_INODE: u64 = 1;
 const ENTRY_TTL_SECS: u64 = 1;
 const ATTR_TTL_SECS: u64 = 1;
-
-pub fn linux_to_macos_open_flags(lf: u32) -> libc::c_int {
-    let mut mf = match lf & LINUX_O_ACCMODE {
-        1 => libc::O_WRONLY,
-        2 => libc::O_RDWR,
-        _ => libc::O_RDONLY,
-    };
-    if lf & LINUX_O_CREAT != 0 {
-        mf |= libc::O_CREAT;
-    }
-    if lf & LINUX_O_EXCL != 0 {
-        mf |= libc::O_EXCL;
-    }
-    if lf & LINUX_O_TRUNC != 0 {
-        mf |= libc::O_TRUNC;
-    }
-    if lf & LINUX_O_APPEND != 0 {
-        mf |= libc::O_APPEND;
-    }
-    if lf & LINUX_O_NONBLOCK != 0 {
-        mf |= libc::O_NONBLOCK;
-    }
-    if lf & LINUX_O_DIRECTORY != 0 {
-        mf |= libc::O_DIRECTORY;
-    }
-    if lf & LINUX_O_NOFOLLOW != 0 {
-        mf |= libc::O_NOFOLLOW;
-    }
-    mf
-}
 
 fn cstr_path(p: &Path) -> Result<CString, i32> {
     CString::new(p.as_os_str().as_bytes()).map_err(|_| LINUX_EINVAL)
@@ -1442,15 +1418,6 @@ mod tests {
         mkdir.extend_from_slice(b"d\0");
         assert_eq!(owner(&ask(FUSE_MKDIR, proj, 5, 6, &mkdir), 40), (5, 6));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn translates_linux_open_flags() {
-        let mf = linux_to_macos_open_flags(2 | LINUX_O_CREAT | LINUX_O_TRUNC | LINUX_O_NOFOLLOW);
-        assert_ne!(mf & libc::O_RDWR, 0);
-        assert_ne!(mf & libc::O_CREAT, 0);
-        assert_ne!(mf & libc::O_TRUNC, 0);
-        assert_ne!(mf & libc::O_NOFOLLOW, 0);
     }
 
     #[test]
