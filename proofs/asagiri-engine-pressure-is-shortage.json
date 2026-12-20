@@ -1,0 +1,71 @@
+{
+  "summary": "A PSI stall is a shortage exactly below the headroom (C/4 clamped to 512 MiB..2 GiB); inside the shrink settle window only below max(256 MiB, headroom/2) or with a full stall.",
+  "source": "crates/asagiri/src/daemon/engine/pressure_is_shortage.rs",
+  "signature": "pub(super) fn pressure_is_shortage(ceiling: u64, avail: u64, mem_stall: u64, settling: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "mutants": [
+    {
+      "name": "at-headroom-is-short",
+      "before": "if avail >= headroom {",
+      "after": "if avail > headroom {"
+    },
+    {
+      "name": "floor-is-short",
+      "before": "avail < critical",
+      "after": "avail <= critical"
+    },
+    {
+      "name": "settle-ignores-full-stall",
+      "before": " || mem_stall > 0",
+      "after": ""
+    },
+    {
+      "name": "settle-ignored",
+      "before": "!settling || ",
+      "after": ""
+    },
+    {
+      "name": "no-half-headroom",
+      "before": "PRESSURE_CRITICAL_AVAIL.max(headroom / 2)",
+      "after": "PRESSURE_CRITICAL_AVAIL"
+    },
+    {
+      "name": "larger-floor",
+      "before": "PRESSURE_CRITICAL_AVAIL: u64 = 256 << 20",
+      "after": "PRESSURE_CRITICAL_AVAIL: u64 = 257 << 20"
+    },
+    {
+      "name": "higher-headroom-cap",
+      "before": "MEMORY_HEADROOM_MAX: u64 = 2 << 30",
+      "after": "MEMORY_HEADROOM_MAX: u64 = 3 << 30"
+    },
+    {
+      "name": "lower-headroom-floor",
+      "before": "MEMORY_HEADROOM_MIN: u64 = 512 << 20",
+      "after": "MEMORY_HEADROOM_MIN: u64 = 256 << 20"
+    },
+    {
+      "name": "third-of-headroom",
+      "before": "headroom / 2",
+      "after": "headroom / 3"
+    },
+    {
+      "name": "full-stall-needs-two",
+      "before": "mem_stall > 0",
+      "after": "mem_stall > 1"
+    }
+  ],
+  "retired_tests": [],
+  "annotations": [
+    {
+      "anchor": "    let headroom = (ceiling / 4).clamp(MEMORY_HEADROOM_MIN, MEMORY_HEADROOM_MAX);",
+      "file": "proofs/asagiri-engine-pressure-is-shortage-consts.txt"
+    }
+  ]
+}

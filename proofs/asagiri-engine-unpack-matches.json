@@ -1,0 +1,48 @@
+{
+  "summary": "A computed unpack digest matches only the config's diff_id; the guest's 'present' matches only when this store itself saw the blob unpack to that diff_id.",
+  "source": "crates/asagiri/src/daemon/engine/unpack_matches.rs",
+  "signature": "pub(super) fn unpack_matches(line: &str, diff_id: &str, known: Option<&str>) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "trust-present",
+      "before": "None => false",
+      "after": "None => true"
+    },
+    {
+      "name": "present-matches-any-seen",
+      "before": "Some(seen) => seen == diff_id",
+      "after": "Some(seen) => true"
+    },
+    {
+      "name": "computed-ignored",
+      "before": "        line == diff_id",
+      "after": "        true"
+    },
+    {
+      "name": "present-is-computed",
+      "before": "if line == \"present\" {",
+      "after": "if line == \"presents\" {"
+    },
+    {
+      "name": "seen-against-line",
+      "before": "Some(seen) => seen == diff_id",
+      "after": "Some(seen) => seen == line"
+    },
+    {
+      "name": "present-tested-on-diff-id",
+      "before": "if line == \"present\" {",
+      "after": "if diff_id == \"present\" {"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::engine::unpack_answer_tests::present_is_not_a_match_by_itself",
+      "covered_by": "ensures line != present ==> result == (line == diff_id) (d,d true; other,d false) and line == present ==> result == seen_as(known, diff_id) (None false, Some(other) false, Some(d) true); the assertion messages are only failure text"
+    }
+  ]
+}

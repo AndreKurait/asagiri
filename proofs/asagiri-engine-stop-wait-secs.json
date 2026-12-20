@@ -1,0 +1,43 @@
+{
+  "summary": "A stop timeout waits exactly its seconds up to a year; a negative timeout or one over a year waits a year, so the wait never overflows an Instant.",
+  "source": "crates/asagiri/src/daemon/engine/stop_wait_secs.rs",
+  "signature": "pub(super) fn stop_wait_secs(secs: i64) -> u64 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "old-uncapped-wait",
+      "before": "std::cmp::min(secs as u64, STOP_WAIT_FOREVER_SECS)",
+      "after": "secs as u64"
+    },
+    {
+      "name": "zero-is-forever",
+      "before": "secs < 0",
+      "after": "secs <= 0"
+    },
+    {
+      "name": "longer-forever",
+      "before": "365 * 86_400",
+      "after": "366 * 86_400"
+    },
+    {
+      "name": "negative-is-zero",
+      "before": "if secs < 0 { STOP_WAIT_FOREVER_SECS }",
+      "after": "if secs < 0 { 0 }"
+    },
+    {
+      "name": "max-not-min",
+      "before": "std::cmp::min(",
+      "after": "std::cmp::max("
+    },
+    {
+      "name": "half-wait",
+      "before": "min(secs as u64,",
+      "after": "min(secs as u64 / 2,"
+    }
+  ],
+  "retired_tests": []
+}

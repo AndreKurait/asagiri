@@ -1,0 +1,42 @@
+    // Go's other true spellings with `=` and with `:`.
+    proof {
+        reveal_strlit("no-new-privileges");
+        reveal_strlit("no-new-privileges=");
+        reveal_strlit("no-new-privileges:");
+        reveal_strlit("1");
+        reveal_strlit("t");
+        reveal_strlit("T");
+        reveal_strlit("TRUE");
+        reveal_strlit("true");
+        reveal_strlit("True");
+        reveal_strlit("no-new-privileges=1");
+        reveal_strlit("no-new-privileges=t");
+        reveal_strlit("no-new-privileges=T");
+        reveal_strlit("no-new-privileges=TRUE");
+        reveal_strlit("no-new-privileges=true");
+        reveal_strlit("no-new-privileges=True");
+        reveal_strlit("no-new-privileges:1");
+        reveal_strlit("no-new-privileges:t");
+        reveal_strlit("no-new-privileges:T");
+        reveal_strlit("no-new-privileges:TRUE");
+        reveal_strlit("no-new-privileges:true");
+        reveal_strlit("no-new-privileges:True");
+        assert(go_true("1"@));
+        assert(go_true("t"@));
+        assert(go_true("T"@));
+        assert(go_true("TRUE"@));
+        assert(go_true("true"@));
+        assert(go_true("True"@));
+        assert("no-new-privileges=1"@ =~= "no-new-privileges="@ + "1"@);
+        assert("no-new-privileges=t"@ =~= "no-new-privileges="@ + "t"@);
+        assert("no-new-privileges=T"@ =~= "no-new-privileges="@ + "T"@);
+        assert("no-new-privileges=TRUE"@ =~= "no-new-privileges="@ + "TRUE"@);
+        assert("no-new-privileges=true"@ =~= "no-new-privileges="@ + "true"@);
+        assert("no-new-privileges=True"@ =~= "no-new-privileges="@ + "True"@);
+        assert("no-new-privileges:1"@ =~= "no-new-privileges:"@ + "1"@);
+        assert("no-new-privileges:t"@ =~= "no-new-privileges:"@ + "t"@);
+        assert("no-new-privileges:T"@ =~= "no-new-privileges:"@ + "T"@);
+        assert("no-new-privileges:TRUE"@ =~= "no-new-privileges:"@ + "TRUE"@);
+        assert("no-new-privileges:true"@ =~= "no-new-privileges:"@ + "true"@);
+        assert("no-new-privileges:True"@ =~= "no-new-privileges:"@ + "True"@);
+    }

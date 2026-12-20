@@ -1,0 +1,6 @@
+    proof {
+        assert((512u64 << 20u64) == 536_870_912u64) by (bit_vector);
+        assert((2u64 << 30u64) == 2_147_483_648u64) by (bit_vector);
+        assert((256u64 << 20u64) == 268_435_456u64) by (bit_vector);
+    }
+    let headroom = (ceiling / 4).clamp(MEMORY_HEADROOM_MIN, MEMORY_HEADROOM_MAX);

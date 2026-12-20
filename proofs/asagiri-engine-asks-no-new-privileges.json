@@ -1,0 +1,49 @@
+{
+  "summary": "A security option asks for no-new-privileges exactly as moby reads it: the bare key, or the key with = or : and one of Go's ParseBool true spellings (1, t, T, TRUE, true, True).",
+  "source": "crates/asagiri/src/daemon/engine/asks_no_new_privileges.rs",
+  "signature": "pub(super) fn asks_no_new_privileges(option: &str) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // Go's other true spellings with `=` and with `:`.\n",
+      "file": "proofs/asagiri-engine-asks-no-new-privileges-spellings.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "old-three-spellings",
+      "before": "        || option == \"no-new-privileges=1\"\n        || option == \"no-new-privileges=t\"\n        || option == \"no-new-privileges=T\"\n        || option == \"no-new-privileges=TRUE\"\n        || option == \"no-new-privileges=True\"\n        || option == \"no-new-privileges:1\"\n        || option == \"no-new-privileges:t\"\n        || option == \"no-new-privileges:T\"\n        || option == \"no-new-privileges:TRUE\"\n        || option == \"no-new-privileges:True\"\n",
+      "after": ""
+    },
+    {
+      "name": "drop-colon-one",
+      "before": "        || option == \"no-new-privileges:1\"\n",
+      "after": ""
+    },
+    {
+      "name": "accept-false",
+      "before": "option == \"no-new-privileges:True\"",
+      "after": "option == \"no-new-privileges:False\""
+    },
+    {
+      "name": "drop-bare",
+      "before": "option == \"no-new-privileges\"\n",
+      "after": "option == \"no-new-privileges \"\n"
+    },
+    {
+      "name": "bare-by-length",
+      "before": "option == \"no-new-privileges\"\n",
+      "after": "option.len() == 17\n"
+    },
+    {
+      "name": "and-for-or",
+      "before": "        || option == \"no-new-privileges=T\"\n",
+      "after": "        && option == \"no-new-privileges=T\"\n"
+    }
+  ],
+  "retired_tests": []
+}
