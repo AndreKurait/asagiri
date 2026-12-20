@@ -1,0 +1,7 @@
+        n = (field[0] ^ 0x80) as u64;
+        proof {
+            let b = field@[0];
+            assert(b ^ 0x80 == b - 128) by (bit_vector)
+                requires b & 0x80 != 0;
+            assert(n as int == b - 128);
+        }

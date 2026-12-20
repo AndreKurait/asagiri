@@ -15,6 +15,11 @@ use std::rc::Rc;
 mod checksum;
 use checksum::checksum;
 
+// A base-256 number's value (proofs/init-tarnum-base256.json).
+#[path = "tarnum/base256.rs"]
+mod base256;
+use base256::base256;
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -323,8 +328,7 @@ fn number(field: &[u8]) -> Option<u64> {
     if field[0] & 0x80 == 0 {
         return octal(field);
     }
-    let (first, rest) = if field.len() == 8 { (u64::from(field[0] ^ 0x80), &field[1..]) } else { (0, &field[field.len() - 8..]) };
-    Some(rest.iter().fold(first, |n, &b| (n << 8) | u64::from(b)))
+    Some(base256(field))
 }
 
 /// The `size` record of PAX extension data, the first one, as tar-rs takes it.
