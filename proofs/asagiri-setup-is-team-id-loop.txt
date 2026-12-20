@@ -1,0 +1,7 @@
+    while i < team.len()
+        invariant
+            0 <= i <= team@.len(),
+            team@.len() == 10,
+            forall|j: int| 0 <= j < i ==> team_byte(#[trigger] team@[j]),
+        decreases team@.len() - i,
+    {

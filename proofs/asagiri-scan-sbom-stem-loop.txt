@@ -1,0 +1,9 @@
+    while i < file.len()
+        invariant
+            0 <= i <= file@.len(),
+            stem@ == mapped(file@.subrange(0, i as int)),
+            only_trimmed == !keeps_name(file@.subrange(0, i as int)),
+            stem@.len() == chars(file@.subrange(0, i as int)),
+            forall|j: int| 0 <= j < stem@.len() ==> allowed(#[trigger] stem@[j]),
+        decreases file@.len() - i,
+    {

@@ -569,11 +569,13 @@ pub fn sbom(name: &str, at: u64) -> io::Result<PathBuf> {
     Ok(from)
 }
 
+mod sbom_stem;
+use sbom_stem::sbom_stem;
+
 /// Saves one scan's SBOM to Downloads as `<file>.cdx.json`, and returns where.
 pub fn save_sbom(name: &str, at: u64, file: &str) -> io::Result<PathBuf> {
     let from = sbom(name, at)?;
-    let stem: String = file.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
-    let stem = if stem.trim_matches(['-', '.']).is_empty() { "image".to_owned() } else { stem };
+    let stem = String::from_utf8(sbom_stem(file.as_bytes())).map_err(io::Error::other)?;
     let downloads = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?.join("Downloads");
     let mut to = downloads.join(format!("{stem}.cdx.json"));
     let mut n = 2;

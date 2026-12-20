@@ -1,0 +1,54 @@
+{
+  "summary": "For every layer, ensure_layers sends it unless the host store verified it as done and the guest then said it has it (the guest is asked only for verified layers), records it as unpacked only when the host blob is still a file, and passes on the guest query's error.",
+  "source": "crates/asagiri/src/run/layer_action.rs",
+  "signature": "pub(super) fn layer_action<E>(verified_done: bool, guest_has: impl FnOnce() -> Result<bool, E>, host_blob_is_file: impl FnOnce() -> bool) -> Result<LayerAction, E> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "skip-unverified",
+      "before": "return Ok(LayerAction::Send);",
+      "after": "return Ok(LayerAction::Skip);"
+    },
+    {
+      "name": "missing-skipped",
+      "before": "Ok(false) => Ok(LayerAction::Send),",
+      "after": "Ok(false) => Ok(LayerAction::Skip),"
+    },
+    {
+      "name": "present-resent",
+      "before": "Ok(LayerAction::RecordUnpacked)\n",
+      "after": "Ok(LayerAction::Send)\n"
+    },
+    {
+      "name": "record-swapped",
+      "before": "if host_blob_is_file() {",
+      "after": "if !host_blob_is_file() {"
+    },
+    {
+      "name": "error-swallowed",
+      "before": "Err(e) => Err(e),",
+      "after": "Err(_) => Ok(LayerAction::Skip),"
+    },
+    {
+      "name": "recorded-without-blob",
+      "before": "                Ok(LayerAction::Skip)\n",
+      "after": "                Ok(LayerAction::RecordUnpacked)\n"
+    },
+    {
+      "name": "review-missing-recorded",
+      "before": "Ok(false) => Ok(LayerAction::Send),",
+      "after": "Ok(false) => Ok(LayerAction::RecordUnpacked),"
+    },
+    {
+      "name": "review-error-resent",
+      "before": "Err(e) => Err(e),",
+      "after": "Err(_) => Ok(LayerAction::Send),"
+    }
+  ],
+  "retired_tests": []
+}

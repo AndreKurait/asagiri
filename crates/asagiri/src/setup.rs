@@ -400,11 +400,14 @@ fn other_engine_dirs() -> Vec<PathBuf> {
 mod sh_quote;
 use sh_quote::sh_quote;
 
+mod plist_path_text_ok;
+use plist_path_text_ok::plist_path_text_ok;
+
 fn validate_plist_path_arg<'a>(path: &'a Path, what: &str) -> io::Result<&'a str> {
     let Some(s) = path.to_str() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is not valid UTF-8")));
     };
-    if s.is_empty() || !path.is_absolute() || s.contains(['\0', '\n', '\r', '\'', '"']) {
+    if !plist_path_text_ok(s.as_bytes()) || !path.is_absolute() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} contains unsupported characters or is not absolute")));
     }
     Ok(s)
@@ -470,6 +473,9 @@ fn sha256_file_hex(path: &Path) -> io::Result<String> {
     Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
+mod is_team_id;
+use is_team_id::is_team_id;
+
 fn parse_codesign_team_id(stderr: &str) -> Option<String> {
     let team = stderr
         .lines()
@@ -478,8 +484,7 @@ fn parse_codesign_team_id(stderr: &str) -> Option<String> {
     if team.is_empty() || team == "not set" {
         return None;
     }
-    (team.len() == 10 && team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
-        .then(|| team.to_owned())
+    is_team_id(team.as_bytes()).then(|| team.to_owned())
 }
 
 fn exe_team_identifier(exe: &Path) -> Option<String> {
@@ -496,7 +501,7 @@ fn helper_codesign_requirement(team_id: Option<&str>) -> io::Result<Option<Strin
     let Some(team) = team_id else {
         return Ok(None);
     };
-    if team.len() != 10 || !team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+    if !is_team_id(team.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid Apple TeamIdentifier"));
     }
     Ok(Some(format!(
