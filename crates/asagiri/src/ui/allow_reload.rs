@@ -12,7 +12,7 @@ pub(super) fn allow_reload(recent: &mut Vec<i128>, now: i128, window: i128, max:
         let at = recent[index];
         // An age that does not fit in i128 is past every window as well.
         let live = match now.checked_sub(at) {
-            Some(age) => age >= 0 && age < window,
+            Some(age) => (0..window).contains(&age),
             None => false,
         };
         if live {

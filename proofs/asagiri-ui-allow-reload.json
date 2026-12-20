@@ -27,13 +27,13 @@
   "mutants": [
     {
       "name": "expired-at-window-still-counts",
-      "before": "age < window",
-      "after": "age <= window"
+      "before": "(0..window).contains(&age)",
+      "after": "(0..=window).contains(&age)"
     },
     {
       "name": "times-ahead-of-now-kept",
-      "before": "age >= 0 && ",
-      "after": ""
+      "before": "(0..window)",
+      "after": "(i128::MIN..window)"
     },
     {
       "name": "one-reload-too-many",
