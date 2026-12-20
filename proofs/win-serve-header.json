@@ -1,0 +1,20 @@
+{
+  "summary": "A frame header is the kind byte, then the connection id and the length's low 32 bits, each big-endian, so u32::from_be_bytes reads back exactly the id and, for every length up to u32::MAX (MAX_FRAME is 1 MiB), exactly the length.",
+  "source": "crates/asagiri-win/src/serve/header.rs",
+  "signature": "pub(super) fn header(kind: u8, id: u32, len: usize) -> [u8; 9] {",
+  "minimum_verified": 10,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "annotations": [
+    {"anchor": "    let n = len as u32;\n", "file": "proofs/win-serve-header-lemmas.txt"}
+  ],
+  "mutants": [
+    {"name": "little-endian-id", "before": "(id >> 24) as u8, (id >> 16) as u8, (id >> 8) as u8, id as u8,", "after": "id as u8, (id >> 8) as u8, (id >> 16) as u8, (id >> 24) as u8,"},
+    {"name": "wrong-shift", "before": "(n >> 16) as u8", "after": "(n >> 15) as u8"},
+    {"name": "id-in-length", "before": "(n >> 8) as u8, n as u8]", "after": "(n >> 8) as u8, id as u8]"},
+    {"name": "kind-dropped", "before": "[kind,", "after": "[0,"},
+    {"name": "low-length-byte-shifted", "before": "(n >> 8) as u8, n as u8]", "after": "(n >> 8) as u8, (n >> 1) as u8]"},
+    {"name": "rev-kind-high-bit", "before": "[kind,", "after": "[kind ^ 0x80,"},
+    {"name": "rev-id-low-byte-masked", "before": "(id >> 8) as u8, id as u8,", "after": "(id >> 8) as u8, (id as u8) & 0x7f,"}
+  ],
+  "retired_tests": []
+}

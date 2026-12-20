@@ -1,0 +1,25 @@
+{
+  "summary": "A process token is trusted exactly when its integrity RID is at least Medium (0x2000) and its user SID equals this user's or S-1-5-18 (SYSTEM), or its owner is S-1-5-32-544 (Administrators), each compared as str::eq_ignore_ascii_case does; below Medium nothing is trusted.",
+  "source": "crates/asagiri-win/src/serve/is_trusted_token.rs",
+  "signature": "pub(super) fn is_trusted_token(user_sid: &str, owner_sid: Option<&str>, integrity_rid: u32, current_user_sid: Option<&str>) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "precondition not met: index in bounds for this access", "invariant not satisfied at end of loop body", "invariant not satisfied before loop", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "            while i < user.len() {\n", "file": "proofs/win-serve-is-trusted-token-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "low-integrity-trusted", "before": "integrity_rid < SECURITY_MANDATORY_MEDIUM_RID", "after": "integrity_rid <= SECURITY_MANDATORY_MEDIUM_RID"},
+    {"name": "medium-lowered", "before": "MEDIUM_RID: u32 = 0x0000_2000", "after": "MEDIUM_RID: u32 = 0x0000_1000"},
+    {"name": "prefix-of-me", "before": "if user.len() == me.len() {", "after": "if user.len() <= me.len() {"},
+    {"name": "last-byte-unchecked", "before": "                i += 1;\n            }\n            if same {", "after": "                i += 2;\n            }\n            if same {"},
+    {"name": "case-folds-too-much", "before": "matches!(user[i], b'A'..=b'Z')", "after": "matches!(user[i], b'A'..=b'[')"},
+    {"name": "mismatch-ignored", "before": "same = false;", "after": "same = true;"},
+    {"name": "admins-as-user", "before": "    system || admins\n", "after": "    system || admins || user.len() == 12\n"},
+    {"name": "owner-system-trusted", "before": "&& o[6] == b'3'", "after": "&& (o[6] == b'3' || o[6] == b'1')"},
+    {"name": "system-case-sensitive", "before": "(user[0] == b'S' || user[0] == b's')", "after": "user[0] == b'S'"},
+    {"name": "owner-ignored", "before": "    system || admins\n", "after": "    system\n"},
+    {"name": "rev-me-not-folded", "before": "let b = if matches!(me[i], b'A'..=b'Z') { me[i] + 32 } else { me[i] };", "after": "let b = me[i];"},
+    {"name": "rev-no-owner-trusted", "before": "None => false,", "after": "None => true,"}
+  ],
+  "retired_tests": []
+}

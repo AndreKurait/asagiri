@@ -1,0 +1,8 @@
+            while i < user.len()
+                invariant
+                    user@ == encode_utf8(user_sid@),
+                    user@.len() <= me@.len(),
+                    0 <= i <= user@.len(),
+                    same <==> (forall|j: int| #![auto] 0 <= j < i ==> lower(user@[j]) == lower(me@[j])),
+                decreases user@.len() - i,
+            {
