@@ -37,6 +37,16 @@
       "name": "sys-admin-inverted",
       "before": "keep & sys_admin != 0",
       "after": "keep & sys_admin == 0"
+    },
+    {
+      "name": "any-overlap-with-or",
+      "before": "keep & sys_admin != 0",
+      "after": "keep | sys_admin != 0"
+    },
+    {
+      "name": "all-mask-bits-required",
+      "before": "keep & sys_admin != 0",
+      "after": "keep & sys_admin == sys_admin"
     }
   ],
   "retired_tests": []

@@ -34,6 +34,16 @@
       "name": "in-use-wraps",
       "before": "blocks.saturating_sub(bfree).saturating_mul(unit)",
       "after": "blocks.saturating_sub(bfree).wrapping_mul(unit)"
+    },
+    {
+      "name": "larger-unit-wins",
+      "before": "if frsize > 0 { frsize } else { bsize }",
+      "after": "if frsize > bsize { frsize } else { bsize }"
+    },
+    {
+      "name": "used-is-free-minus-total",
+      "before": "blocks.saturating_sub(bfree)",
+      "after": "bfree.saturating_sub(blocks)"
     }
   ],
   "retired_tests": [

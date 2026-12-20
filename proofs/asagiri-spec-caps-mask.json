@@ -27,6 +27,16 @@
       "name": "kept-set-widened",
       "before": "} else { keep }",
       "after": "} else { keep | 1 }"
+    },
+    {
+      "name": "privileged-empty-gets-mark",
+      "before": "if privileged { 0 } else if",
+      "after": "if privileged && keep != 0 { 0 } else if"
+    },
+    {
+      "name": "lowest-cap-alone-means-none",
+      "before": "keep == 0",
+      "after": "keep < 2"
     }
   ],
   "retired_tests": []
