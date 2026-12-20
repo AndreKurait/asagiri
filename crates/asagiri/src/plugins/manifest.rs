@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod safe_file_name;
 mod site_matches;
+pub use safe_file_name::safe_file_name;
 pub use site_matches::site_matches;
 
 pub const FILE: &str = "asagiri-plugin.toml";
@@ -1016,11 +1018,6 @@ pub fn parse(text: &str, icon: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Manif
     }
     let title = if raw.title.trim().is_empty() { raw.name.clone() } else { raw.title.trim().to_owned() };
     Ok(Manifest { id: raw.name, title, version: raw.version, publisher: raw.publisher, description: raw.description, homepage: raw.homepage, screenshots: raw.screenshots, mark, run, adds: raw.adds, window: raw.window, needs: raw.needs, account: raw.account, groups: raw.groups, settings: raw.settings })
-}
-
-/// A plain file name: no folders, no `..`.
-pub fn safe_file_name(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// The host of an `https://` address, in lower case, when it is one.
