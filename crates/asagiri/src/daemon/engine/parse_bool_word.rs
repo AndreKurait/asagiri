@@ -3,6 +3,8 @@
 //! not a flag. Proved for every byte string by
 //! proofs/asagiri-engine-parse-bool-word.rs.
 
+// The pinned Verus has no u8::is_ascii_uppercase, so the range is a pattern.
+#[allow(clippy::manual_is_ascii_check)]
 pub(super) fn parse_bool_word(word: &[u8]) -> Option<bool> {
     // No flag word is longer than five bytes.
     if word.len() > 5 {

@@ -2,6 +2,8 @@ use vstd::prelude::*;
 
 verus! {
 
+/* EXECUTABLE_ITEMS */
+
 /// One byte in ASCII lowercase: A to Z become a to z, every other byte stays.
 spec fn lower_byte(b: u8) -> u8 {
     if 65 <= b <= 90 { (b + 32) as u8 } else { b }
