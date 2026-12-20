@@ -1,0 +1,7 @@
+            // More digits never make the value smaller.
+            proof {
+                assert(all_digits(field@, index as int + 1));
+                if all_digits(field@, field@.len() as int) {
+                    decimal_grows(field@, index as int + 1, field@.len() as int);
+                }
+            }

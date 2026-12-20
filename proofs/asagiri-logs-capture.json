@@ -1,0 +1,44 @@
+{
+  "summary": "ExecSync keeps exactly the prefix of each write that fits in the room left under MAX_CAPTURE for both streams together, reports a truncation exactly when bytes were dropped, and never takes the two streams past the cap.",
+  "source": "crates/asagiri/src/daemon/cri/logs/capture.rs",
+  "signature": "pub(super) fn capture(buf: &mut Vec<u8>, other: usize, data: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "ignore-other-stream",
+      "before": "buf.len() + other)",
+      "after": "buf.len())"
+    },
+    {
+      "name": "keep-whole-write",
+      "before": "&data[..data.len().min(room)]",
+      "after": "data"
+    },
+    {
+      "name": "truncated-at-exact-fit",
+      "before": "data.len() > room",
+      "after": "data.len() >= room"
+    },
+    {
+      "name": "raise-cap",
+      "before": "16 * 1024 * 1024 - 64 * 1024",
+      "after": "16 * 1024 * 1024"
+    },
+    {
+      "name": "wrapping-room",
+      "before": "MAX_CAPTURE.saturating_sub(",
+      "after": "MAX_CAPTURE.wrapping_sub("
+    },
+    {
+      "name": "keep-half-of-room",
+      "before": "data.len().min(room)",
+      "after": "data.len().min(room) / 2"
+    }
+  ],
+  "retired_tests": []
+}

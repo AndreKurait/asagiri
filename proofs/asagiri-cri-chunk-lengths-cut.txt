@@ -1,0 +1,4 @@
+            proof {
+                push_keeps(wire@, out@, count);
+            }
+            out.push(count);

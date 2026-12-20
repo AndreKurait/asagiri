@@ -1,0 +1,4 @@
+        index += 1;
+        proof {
+            reveal_with_fuel(weight, 2);
+        }

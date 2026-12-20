@@ -6,6 +6,9 @@
 
 use std::io::{self, Read, Write};
 
+mod decode_head;
+use decode_head::{decode_head, Head};
+
 /// The dictionary both directions' header zlib streams start with.
 const DICT: &[u8; 1423] = include_bytes!("spdy_dict.bin");
 /// A frame's largest body this server accepts.
@@ -153,22 +156,22 @@ pub fn parse_headers(b: &[u8]) -> io::Result<Headers> {
 pub fn read_frame(r: &mut dyn Read, inf: &mut Inflater) -> io::Result<Frame> {
     let mut h = [0u8; 8];
     r.read_exact(&mut h)?;
-    let len = (usize::from(h[5]) << 16) | (usize::from(h[6]) << 8) | usize::from(h[7]);
+    let head = decode_head(h);
+    let (Head::Data { len, .. } | Head::Control { len, .. }) = head;
     if len > MAX_FRAME {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "SPDY frame too large"));
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body)?;
-    let flags = h[4];
-    if h[0] & 0x80 == 0 {
-        let stream = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) & 0x7fff_ffff;
-        return Ok(Frame::Data { stream, fin: flags & FLAG_FIN != 0, data: body });
-    }
-    let version = (u16::from(h[0] & 0x7f) << 8) | u16::from(h[1]);
-    if version != 3 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("SPDY version {version}")));
-    }
-    let typ = (u16::from(h[2]) << 8) | u16::from(h[3]);
+    let typ = match head {
+        Head::Data { stream, flags, .. } => return Ok(Frame::Data { stream, fin: flags & FLAG_FIN != 0, data: body }),
+        Head::Control { version, typ, .. } => {
+            if version != 3 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("SPDY version {version}")));
+            }
+            typ
+        }
+    };
     Ok(match typ {
         SYN_STREAM => {
             let stream = u32_at(&body, 0)? & 0x7fff_ffff;

@@ -1,0 +1,62 @@
+{
+  "summary": "A SPDY frame header decodes, for all 2^64 byte patterns, to a data frame with the 31-bit big-endian stream id exactly when the top bit is clear, else to a control frame with the 15-bit version and 16-bit type, with the flags byte and the exact 24-bit big-endian body length.",
+  "source": "crates/asagiri/src/daemon/cri/spdy/decode_head.rs",
+  "signature": "pub(super) fn decode_head(h: [u8; 8]) -> Head {",
+  "minimum_verified": 11,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // Bytes 5..8: the body length, big endian.",
+      "file": "proofs/asagiri-spdy-decode-head-len.txt"
+    },
+    {
+      "anchor": "        // A data frame: bytes 0..4 are the stream id, big endian.",
+      "file": "proofs/asagiri-spdy-decode-head-stream.txt"
+    },
+    {
+      "anchor": "    // A control frame: the version without the control bit, then the type.",
+      "file": "proofs/asagiri-spdy-decode-head-control.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-little-endian",
+      "before": "((h[5] as usize) << 16) | ((h[6] as usize) << 8) | (h[7] as usize)",
+      "after": "((h[7] as usize) << 16) | ((h[6] as usize) << 8) | (h[5] as usize)"
+    },
+    {
+      "name": "wrong-control-bit",
+      "before": "if h[0] & 0x80 == 0 {",
+      "after": "if h[0] & 0x40 == 0 {"
+    },
+    {
+      "name": "keep-control-bit-in-version",
+      "before": "(((h[0] & 0x7f) as u16) << 8)",
+      "after": "(((h[0] & 0xff) as u16) << 8)"
+    },
+    {
+      "name": "flags-from-length",
+      "before": "flags: h[4], len",
+      "after": "flags: h[5], len"
+    },
+    {
+      "name": "type-bytes-swapped",
+      "before": "((h[2] as u16) << 8) | (h[3] as u16)",
+      "after": "((h[3] as u16) << 8) | (h[2] as u16)"
+    },
+    {
+      "name": "stream-low-byte-from-byte-2",
+      "before": "(h[3] as u32)",
+      "after": "(h[2] as u32)"
+    },
+    {
+      "name": "version-shift-by-seven",
+      "before": "as u16) << 8) | (h[1] as u16)",
+      "after": "as u16) << 7) | (h[1] as u16)"
+    }
+  ],
+  "retired_tests": []
+}

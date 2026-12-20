@@ -1,0 +1,74 @@
+{
+  "summary": "Stream* list messages hold 1 to STREAM_CHUNK items each, together exactly the list in order, stay within STREAM_MAX_BYTES unless a message is a single item, and are cut greedily: a message ends only when it is full or the next item would pass the byte cap.",
+  "source": "crates/asagiri/src/daemon/cri/chunk_lengths.rs",
+  "signature": "pub(super) fn chunk_lengths(wire: &[usize]) -> Vec<usize> {",
+  "minimum_verified": 11,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < wire.len() {",
+      "file": "proofs/asagiri-cri-chunk-lengths-loop.txt"
+    },
+    {
+      "anchor": "            out.push(count);",
+      "file": "proofs/asagiri-cri-chunk-lengths-cut.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-cri-chunk-lengths-step.txt"
+    },
+    {
+      "anchor": "    if count > 0 {",
+      "file": "proofs/asagiri-cri-chunk-lengths-last.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "one-item-too-many",
+      "before": "count >= STREAM_CHUNK",
+      "after": "count > STREAM_CHUNK"
+    },
+    {
+      "name": "cut-at-exact-fit",
+      "before": "bytes.saturating_add(wire[index]) > STREAM_MAX_BYTES",
+      "after": "bytes.saturating_add(wire[index]) >= STREAM_MAX_BYTES"
+    },
+    {
+      "name": "ignore-byte-cap",
+      "before": "bytes.saturating_add(wire[index]) > STREAM_MAX_BYTES",
+      "after": "false"
+    },
+    {
+      "name": "drop-last-message",
+      "before": "        out.push(count);\n    }\n    out\n",
+      "after": "    }\n    out\n"
+    },
+    {
+      "name": "keep-bytes-across-cut",
+      "before": "            bytes = 0;\n",
+      "after": "            bytes = bytes;\n"
+    },
+    {
+      "name": "raise-byte-cap",
+      "before": "4 * 1024 * 1024",
+      "after": "5 * 1024 * 1024"
+    },
+    {
+      "name": "cut-before-first-item",
+      "before": "if count > 0 && (",
+      "after": "if count >= 0 && ("
+    },
+    {
+      "name": "reset-count-to-one",
+      "before": "            count = 0;\n",
+      "after": "            count = 1;\n"
+    }
+  ],
+  "retired_tests": []
+}

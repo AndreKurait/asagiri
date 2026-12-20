@@ -1,0 +1,8 @@
+        // A data frame: bytes 0..4 are the stream id, big endian.
+        proof {
+            let x = h[0];
+            let (a, b, c, d) = (h[0] as u32, h[1] as u32, h[2] as u32, h[3] as u32);
+            assert(x & 0x80 == 0 ==> x < 0x80) by (bit_vector);
+            assert((a << 24) | (b << 16) | (c << 8) | d == a * 0x100_0000 + b * 0x1_0000 + c * 0x100 + d) by (bit_vector)
+                requires a <= 0xff, b <= 0xff, c <= 0xff, d <= 0xff;
+        }

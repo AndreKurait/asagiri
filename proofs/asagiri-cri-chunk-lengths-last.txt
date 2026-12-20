@@ -1,0 +1,4 @@
+    if count > 0 {
+        proof {
+            push_keeps(wire@, out@, count);
+        }

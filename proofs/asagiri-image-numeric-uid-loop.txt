@@ -1,0 +1,9 @@
+    while index < field.len()
+        invariant
+            0 <= index <= field@.len(),
+            field@.len() > 0,
+            all_digits(field@, index as int),
+            decimal(field@, index as int) == value as int,
+            value < u32::MAX,
+        decreases field@.len() - index,
+    {
