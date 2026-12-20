@@ -1,0 +1,50 @@
+{
+  "summary": "A Data frame header is the little-endian u32 of 6 + len (mod 2^32, exact when it fits), the u16 kind and the u32 stream, for every stream, kind and non-overflowing len.",
+  "source": "crates/asagiri-share-proto/src/data_header_bytes.rs",
+  "signature": "pub(super) fn data_header_bytes(stream: u32, len: usize, kind: u16) -> [u8; 10] {",
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": " as u32;\n    [",
+      "file": "proofs/share-proto-lib-data-header-bytes.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-without-kind",
+      "before": "(2 + 4 + len) as u32",
+      "after": "(4 + len) as u32"
+    },
+    {
+      "name": "length-bytes-swapped",
+      "before": "        n as u8,\n        (n >> 8) as u8,",
+      "after": "        (n >> 8) as u8,\n        n as u8,"
+    },
+    {
+      "name": "kind-high-byte-dropped",
+      "before": "        (kind >> 8) as u8,",
+      "after": "        0,"
+    },
+    {
+      "name": "stream-top-byte-shift",
+      "before": "        (stream >> 24) as u8,",
+      "after": "        (stream >> 16) as u8,"
+    },
+    {
+      "name": "stream-low-bit-forced",
+      "before": "        stream as u8,",
+      "after": "        (stream as u8) | 1,"
+    },
+    {
+      "name": "length-truncated-to-u16",
+      "before": "(2 + 4 + len) as u32",
+      "after": "(2 + 4 + len) as u16 as u32"
+    }
+  ],
+  "retired_tests": []
+}

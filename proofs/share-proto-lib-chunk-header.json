@@ -1,0 +1,60 @@
+{
+  "summary": "A Chunk frame header is the little-endian u32 of 11 + len (mod 2^32, exact when it fits), the u16 kind, the u32 stream, the u32 seq and fin as 1 or 0, for every stream, seq, fin, kind and non-overflowing len.",
+  "source": "crates/asagiri-share-proto/src/chunk_header_bytes.rs",
+  "signature": "pub(super) fn chunk_header_bytes(stream: u32, seq: u32, fin: bool, len: usize, kind: u16) -> [u8; 15] {",
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": " as u32;\n    [",
+      "file": "proofs/share-proto-lib-chunk-header-bytes.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-without-fin",
+      "before": "(2 + 9 + len) as u32",
+      "after": "(2 + 8 + len) as u32"
+    },
+    {
+      "name": "length-top-byte-shift",
+      "before": "        (n >> 24) as u8,",
+      "after": "        (n >> 16) as u8,"
+    },
+    {
+      "name": "kind-bytes-swapped",
+      "before": "        kind as u8,\n        (kind >> 8) as u8,",
+      "after": "        (kind >> 8) as u8,\n        kind as u8,"
+    },
+    {
+      "name": "seq-for-stream",
+      "before": "        stream as u8,\n",
+      "after": "        seq as u8,\n"
+    },
+    {
+      "name": "seq-high-byte-dropped",
+      "before": "        (seq >> 24) as u8,",
+      "after": "        0,"
+    },
+    {
+      "name": "fin-always-set",
+      "before": "        fin as u8,",
+      "after": "        1,"
+    },
+    {
+      "name": "fin-inverted",
+      "before": "        fin as u8,",
+      "after": "        !fin as u8,"
+    },
+    {
+      "name": "length-truncated-to-u16",
+      "before": "(2 + 9 + len) as u32",
+      "after": "(2 + 9 + len) as u16 as u32"
+    }
+  ],
+  "retired_tests": []
+}

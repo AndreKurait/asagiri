@@ -1,0 +1,56 @@
+{
+  "summary": "A trailing optional u32 reads as 0 without consuming anything at the end of the payload, as the exact little-endian value of the next four bytes otherwise, and is refused when 1 to 3 bytes remain or the position is past the end, without indexing out of bounds.",
+  "source": "crates/asagiri-share-proto/src/reader_opt_u32.rs",
+  "signature": "pub(super) fn opt_u32_at(buf: &[u8], pos: usize) -> Option<(u32, usize)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "absent-consumes",
+      "before": "return Some((0, pos));",
+      "after": "return Some((0, pos + 1));"
+    },
+    {
+      "name": "short-tail-reads-zero",
+      "before": "    if pos > buf.len() || buf.len() - pos < 4 {\n        return None;",
+      "after": "    if pos > buf.len() || buf.len() - pos < 4 {\n        return Some((0, pos));"
+    },
+    {
+      "name": "accepts-three-bytes",
+      "before": "buf.len() - pos < 4",
+      "after": "buf.len() - pos < 3"
+    },
+    {
+      "name": "no-past-end-check",
+      "before": "pos > buf.len() || ",
+      "after": ""
+    },
+    {
+      "name": "big-endian-low-byte",
+      "before": "(buf[pos + 3] as u32) << 24",
+      "after": "(buf[pos + 3] as u32)"
+    },
+    {
+      "name": "end-not-advanced",
+      "before": "Some((value, pos + 4))",
+      "after": "Some((value, pos))"
+    },
+    {
+      "name": "absent-only-when-empty",
+      "before": "if pos == buf.len() {",
+      "after": "if buf.len() == 0 {"
+    },
+    {
+      "name": "second-byte-repeated",
+      "before": "(buf[pos + 1] as u32) << 8",
+      "after": "(buf[pos + 2] as u32) << 8"
+    }
+  ],
+  "retired_tests": []
+}
