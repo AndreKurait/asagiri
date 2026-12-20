@@ -30,6 +30,7 @@ mod hex_lower;
 mod in_k8s_ranges;
 mod is_missing_unpacked_layer_error;
 mod memory_swap_reported;
+mod names_machine;
 mod parse_bool_word;
 mod policy_comes_back;
 mod port_forward_target_for;
@@ -54,6 +55,7 @@ use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
 use memory_swap_reported::memory_swap_reported;
+use names_machine::names_machine;
 use parse_bool_word::parse_bool_word;
 use policy_comes_back::policy_comes_back;
 use port_forward_target_for::port_forward_target_for;
@@ -17597,13 +17599,10 @@ fn k8s_rootfs_rshared_opt(name: &str, spec: &Spec) -> Option<String> {
     is_k8s_node_spec(name, spec).then(|| "rootfs_prop\trshared".to_owned())
 }
 
+/// A privileged container whose name is `machine-<label>` for its nonempty
+/// `dev.asagiri.machine` label (`names_machine`, proved for every name).
 fn is_privileged_machine_spec(name: &str, spec: &Spec) -> bool {
-    spec.privileged
-        && spec
-            .labels
-            .get(crate::machine::LABEL)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| !m.is_empty() && name.trim_start_matches('/') == format!("machine-{m}"))
+    spec.privileged && spec.labels.get(crate::machine::LABEL).and_then(serde_json::Value::as_str).is_some_and(|m| names_machine(name, m))
 }
 
 fn machine_devsync_opt(name: &str, spec: &Spec) -> Option<String> {

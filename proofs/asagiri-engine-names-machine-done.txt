@@ -1,0 +1,5 @@
+        index += 1;
+    }
+    proof {
+        assert(bytes@.subrange(start as int, bytes@.len() as int) =~= wanted(tail@));
+    }
