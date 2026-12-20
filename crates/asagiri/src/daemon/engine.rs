@@ -13127,6 +13127,10 @@ mod image_loading_tests {
         let image = asagiri_image::archive::from_config("load-preparation:fixture".into(), &digest, &config, layers);
         let mut archive = Vec::new();
         asagiri_image::archive::save(&source, &[image], &mut archive).unwrap();
+        load_archive_to_stopped_engine(&root, &archive)
+    }
+
+    fn load_archive_to_stopped_engine(root: &std::path::Path, archive: &[u8]) -> (String, usize) {
         let engine = Engine::boot(Store::open(root.join("engine")).unwrap()).unwrap();
         // Exercise the real API and preparation error without booting any guest.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -13152,6 +13156,42 @@ mod image_loading_tests {
         assert!(response.contains("\"errorDetail\"") && response.contains(STOPPED), "{response}");
         assert!(!response.contains("Loaded image"), "{response}");
         assert_eq!(loads, 0, "a failed preparation is not a successful load event");
+    }
+
+    /// A layer whose gzip stream is corrupt fails the load in its 200 stream,
+    /// before any success line or event, and leaves no image behind.
+    #[test]
+    fn image_load_reports_a_corrupt_layer_in_the_stream_without_success() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let root = std::env::temp_dir().join(format!("asagiri-load-corrupt-{}", random_hex(16)));
+        let _cleanup = Cleanup(root.clone());
+        let layer = b"\x1f\x8bnot a gzip stream".to_vec();
+        let layer_digest = asagiri_image::store::sha256_digest(&layer);
+        let config = serde_json::to_vec(&serde_json::json!({
+            "os": "linux", "architecture": "amd64", "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [layer_digest]},
+        })).unwrap();
+        let manifest = serde_json::to_vec(&serde_json::json!([{
+            "Config": "config.json", "RepoTags": ["load-corrupt:fixture"], "Layers": ["0/layer.tar"],
+        }])).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        for (path, data) in [("config.json", &config), ("0/layer.tar", &layer), ("manifest.json", &manifest)] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, path, data.as_slice()).unwrap();
+        }
+        let archive = tar.into_inner().unwrap();
+        let (response, loads) = load_archive_to_stopped_engine(&root, &archive);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("\"errorDetail\"") && response.contains("is not a valid gzip layer"), "{response}");
+        assert!(!response.contains("Loaded image"), "{response}");
+        assert_eq!(loads, 0, "a rejected layer is not a successful load event");
+        let store = Store::open(root.join("engine")).unwrap();
+        assert!(store.find("load-corrupt:fixture").unwrap().is_none());
     }
 
     #[test]

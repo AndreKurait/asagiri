@@ -1498,10 +1498,26 @@ fn image_load(req: &Request, engine: &Engine, w: &mut UnixStream, r: &mut BufRea
     let loaded = (&mut body).take(6).read_to_end(&mut head)
         .map_err(|e| Error::BadRequest(e.to_string()))
         .and_then(|_| upload_reader(head, &mut body))
-        .and_then(|archive| asagiri_image::archive::load_platforms(&engine.store, archive, &platforms)
-            .map_err(|e| Error::BadRequest(e.to_string())));
+        .and_then(|archive| match asagiri_image::archive::load_platforms(&engine.store, archive, &platforms) {
+            Ok(images) => Ok(Ok(images)),
+            Err(e) if layer_rejected(&e) => Ok(Err(e.to_string())),
+            Err(e) => Err(Error::BadRequest(e.to_string())),
+        });
     match loaded {
-        Ok(images) => {
+        Ok(Err(message)) => {
+            // A layer that fails verification fails the load in its stream,
+            // as one that fails to unpack does below: nothing was published.
+            let drained = io::copy(&mut body, &mut io::sink()).is_ok();
+            if drained {
+                http::begin_stream(w, 200, "application/json")?;
+            } else {
+                http::begin_stream_with(w, 200, "application/json", "Connection: close\r\n")?;
+            }
+            http::chunk(w, format!("{}\n", json!({"errorDetail": {"message": message}, "error": message})).as_bytes())?;
+            http::end(w)?;
+            Ok(if drained { Next::KeepAlive } else { Next::Close })
+        }
+        Ok(Ok(images)) => {
             // Drain any trailing tar padding or unread bytes before responding
             // so HTTP/1.1 clients (e.g. Buildpacks / Docker SDK) can reuse the
             // keep-alive connection cleanly instead of hitting an unexpected EOF
@@ -1542,6 +1558,15 @@ fn image_load(req: &Request, engine: &Engine, w: &mut UnixStream, r: &mut BufRea
             Ok(Next::Close)
         }
     }
+}
+
+/// Whether a `docker load` failed on a layer's content: corrupt or truncated,
+/// beyond its unpack limit, or not the config's diff_id. That is a failed load
+/// reported in the 200 stream, as a layer that fails to unpack in the guest
+/// is (tests/pull-readiness.py, tests/layer-concurrency.py); a malformed
+/// request or archive stays a 400.
+fn layer_rejected(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<asagiri_image::diffid::Error>())
 }
 
 fn drain_rejected_load(w: &UnixStream, r: &mut BufReader<UnixStream>) {
