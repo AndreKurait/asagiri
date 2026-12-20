@@ -1,0 +1,39 @@
+{
+  "summary": "The reported MemorySwap is twice the memory limit, saturating at i64::MAX (also for limits above i64::MAX), exactly when a limit is set and no swap was given, and the given swap unchanged (0, -1 or a value) in every other case.",
+  "source": "crates/asagiri/src/daemon/engine/memory_swap_reported.rs",
+  "signature": "pub(super) fn memory_swap_reported(memory_max: u64, memory_swap: i64) -> i64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "not-doubled",
+      "before": "(memory_max * 2) as i64",
+      "after": "memory_max as i64"
+    },
+    {
+      "name": "wraps-at-the-top",
+      "before": "{ i64::MAX }",
+      "after": "{ (memory_max as i64).wrapping_mul(2) }"
+    },
+    {
+      "name": "unlimited-doubled",
+      "before": "memory_swap == 0 {",
+      "after": "memory_swap <= 0 {"
+    },
+    {
+      "name": "edge-saturates-early",
+      "before": "memory_max <= (i64::MAX / 2) as u64",
+      "after": "memory_max < (i64::MAX / 2) as u64"
+    },
+    {
+      "name": "given-swap-doubled",
+      "before": "memory_swap == 0 {",
+      "after": "memory_swap >= 0 {"
+    }
+  ],
+  "retired_tests": []
+}

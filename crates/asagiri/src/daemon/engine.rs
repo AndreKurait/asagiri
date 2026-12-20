@@ -29,6 +29,7 @@ mod free_ifnum;
 mod hex_lower;
 mod in_k8s_ranges;
 mod is_missing_unpacked_layer_error;
+mod memory_swap_reported;
 mod port_forward_target_for;
 mod pressure_is_shortage;
 mod restart_backoff_ms;
@@ -48,6 +49,7 @@ use free_ifnum::free_ifnum;
 use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
+use memory_swap_reported::memory_swap_reported;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
 use restart_backoff_ms::restart_backoff_ms;
@@ -787,11 +789,7 @@ impl Limits {
     /// when only that was given (containers saved before `memory_swap` too).
     /// The guest gives such a container as much swap again (memory.swap.max).
     pub fn memory_swap(&self) -> i64 {
-        if self.memory_max > 0 && self.memory_swap == 0 {
-            i64::try_from(self.memory_max).unwrap_or(i64::MAX).saturating_mul(2)
-        } else {
-            self.memory_swap
-        }
+        memory_swap_reported(self.memory_max, self.memory_swap)
     }
 
     pub fn validate(&self) -> Result<(), Error> {
