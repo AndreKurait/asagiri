@@ -9,7 +9,9 @@
     {"name": "same-label-remounts", "before": "mounted && have != want", "after": "mounted"},
     {"name": "unmounted-remounts", "before": "(Some(_), None) => mounted,", "after": "(Some(_), None) => true,"},
     {"name": "copy-remounts", "before": "(None, _) => false,", "after": "(None, _) => mounted,"},
-    {"name": "other-label-shared", "before": "have != want", "after": "have == want"}
+    {"name": "other-label-shared", "before": "have != want", "after": "have == want"},
+    {"name": "label-length-only", "before": "mounted && have != want", "after": "mounted && have.len() != want.len()"},
+    {"name": "unlabeled-copy-of-unlabeled-remounts", "before": "(None, _) => false,", "after": "(None, Some(_)) => false,\n        (None, None) => mounted,"}
   ],
   "retired_tests": []
 }

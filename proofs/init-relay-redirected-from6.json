@@ -8,7 +8,9 @@
     {"name": "direct-loopback-relayed", "before": "dst == LOOPBACK6 && dst_port != relay_port", "after": "dst == LOOPBACK6"},
     {"name": "any-address", "before": "dst == LOOPBACK6 && dst_port", "after": "dst[15] == 1 && dst_port"},
     {"name": "wrong-loopback", "before": "0, 0, 0, 0, 0, 0, 1];", "after": "0, 0, 0, 0, 0, 0, 2];"},
-    {"name": "or-for-and", "before": "dst == LOOPBACK6 &&", "after": "dst == LOOPBACK6 ||"}
+    {"name": "or-for-and", "before": "dst == LOOPBACK6 &&", "after": "dst == LOOPBACK6 ||"},
+    {"name": "only-ports-from-relay-up", "before": "dst_port != relay_port", "after": "dst_port >= relay_port"},
+    {"name": "v4-mapped-loopback", "before": "[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]", "after": "[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]"}
   ],
   "retired_tests": []
 }
