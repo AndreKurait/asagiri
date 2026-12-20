@@ -7,6 +7,10 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod gib_bytes;
+
+use gib_bytes::{GIB, gib_bytes};
+
 /// Default template data disk size in GiB (`cargo xtask disk` makes a 64 GiB
 /// sparse ext4 template).
 pub const DEFAULT_GB: u64 = 64;
@@ -14,7 +18,6 @@ pub const DEFAULT_GB: u64 = 64;
 pub const MAX_UI_GB: u64 = 1024;
 /// How long to wait for a stopping VM's XPC helper to release `O_EXLOCK` on `data.img`.
 pub const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
-const GIB: u64 = 1 << 30;
 
 fn invalid_size() -> io::Error {
     io::Error::new(
@@ -26,12 +29,7 @@ fn invalid_size() -> io::Error {
 /// Converts a positive GiB count to bytes, rejecting zero and values that
 /// overflow `u64` or exceed `i64::MAX`.
 pub fn size_bytes(gb: u64) -> io::Result<u64> {
-    if gb == 0 {
-        return Err(invalid_size());
-    }
-    gb.checked_mul(GIB)
-        .filter(|&bytes| bytes <= i64::MAX as u64)
-        .ok_or_else(invalid_size)
+    gib_bytes(gb).ok_or_else(invalid_size)
 }
 
 pub fn parse_size_gb(value: &str) -> io::Result<u64> {
