@@ -1,0 +1,91 @@
+{
+  "summary": "A filesystem-change line OP<TAB>PATH is accepted exactly when PATH has fewer than 4096 bytes, no newline, carriage return or NUL and no '..' component, and OP is C, M, A or D with PATH under /mnt/mac/ or on a WSL drive, L or E with PATH exactly /mnt/mac, or P or U with PATH on a WSL drive (that test is the caller's, passed in).",
+  "source": "crates/asagiri-init/src/linux/fsnotify/line_accepted.rs",
+  "signature": "pub(super) fn line_accepted(op: &[u8], path: &[u8], wsl_drive: bool) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < path.len() {",
+      "file": "proofs/init-fsnotify-line-accepted-loop.txt"
+    },
+    {
+      "anchor": "        {\n            return false;",
+      "file": "proofs/init-fsnotify-line-accepted-dotdot.txt"
+    },
+    {
+      "anchor": "        && path[7] == b'c';",
+      "file": "proofs/init-fsnotify-line-accepted-mac.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "kernel-limit-off-by-one",
+      "before": "if path.len() >= 4096 {",
+      "after": "if path.len() > 4096 {"
+    },
+    {
+      "name": "nul-allowed",
+      "before": "|| b == 0 {",
+      "after": "|| b == 1 {"
+    },
+    {
+      "name": "dotdot-inside-a-name",
+      "before": "&& (i == 0 || path[i - 1] == b'/')\n",
+      "after": "\n"
+    },
+    {
+      "name": "trailing-dotdot-allowed",
+      "before": "(i + 2 == path.len() || path[i + 2] == b'/')",
+      "after": "(path.len() > i + 2 && path[i + 2] == b'/')"
+    },
+    {
+      "name": "mac-slash-alone",
+      "before": "path.len() > 9 && path[8] == b'/'",
+      "after": "path.len() > 8 && path[8] == b'/'"
+    },
+    {
+      "name": "mac-sibling",
+      "before": "path.len() > 9 && path[8] == b'/'",
+      "after": "path.len() > 9"
+    },
+    {
+      "name": "mac-root-prefix",
+      "before": "mac && path.len() == 8",
+      "after": "mac && path.len() >= 8"
+    },
+    {
+      "name": "pin-outside-wsl",
+      "before": "b'P' | b'U' => wsl_drive,",
+      "after": "b'P' | b'U' => wsl_drive || is_mac,"
+    },
+    {
+      "name": "multi-byte-op",
+      "before": "if op.len() != 1 {",
+      "after": "if op.is_empty() {"
+    },
+    {
+      "name": "mnt-misspelled",
+      "before": "&& path[2] == b'n'",
+      "after": "&& path[2] == b'm'"
+    },
+    {
+      "name": "first-component-dotdot-missed",
+      "before": "(i == 0 || path[i - 1] == b'/')",
+      "after": "(i > 0 && path[i - 1] == b'/')"
+    },
+    {
+      "name": "change-ignores-wsl",
+      "before": "b'C' | b'M' | b'A' | b'D' => is_mac || wsl_drive,",
+      "after": "b'C' | b'M' | b'A' | b'D' => is_mac,"
+    }
+  ],
+  "retired_tests": []
+}

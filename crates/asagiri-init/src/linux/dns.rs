@@ -35,6 +35,8 @@ use super::sys;
 mod dns_name;
 mod framed_reply;
 mod nodata;
+mod question_parts;
+mod refused;
 mod response_matches;
 mod servfail;
 mod wait_ms;
@@ -42,6 +44,8 @@ mod wait_ms;
 use dns_name::dns_name_bytes;
 use framed_reply::framed_reply;
 use nodata::nodata;
+use question_parts::question_parts;
+use refused::refused;
 use response_matches::response_matches_question;
 use servfail::servfail;
 use wait_ms::wait_ms_nanos;
@@ -1462,15 +1466,6 @@ fn rd(q: &[u8]) -> bool {
     q.get(2).is_some_and(|f| f & 0x01 != 0)
 }
 
-/// REFUSED for query `q`, whose question ends at `end`.
-fn refused(q: &[u8], end: usize) -> Vec<u8> {
-    let mut r = q[..end].to_vec();
-    r[2] = 0x80 | (q[2] & 0x01); // QR, RD kept
-    r[3] = 0x80 | 5; // RA, REFUSED
-    r[6..12].fill(0);
-    r
-}
-
 /// A UDP socket connected to `dest`:53 with `msg` sent on it, or None if
 /// it couldn't be sent (no route, the network down).
 fn ask(dest: [u8; 4], msg: &[u8]) -> Option<OwnedFd> {
@@ -1687,33 +1682,10 @@ fn random_id() -> Option<u16> {
 /// The first question: (lowercase name without the trailing dot, qtype,
 /// offset just past the question).
 fn parse_question(q: &[u8]) -> Option<(String, u16, usize)> {
-    // One question, read without trusting the caller to have checked the length.
-    if q.get(4..6)? != [0, 1] {
-        return None;
-    }
-    let mut i = 12;
-    let mut name = String::new();
-    loop {
-        let len = *q.get(i)? as usize;
-        if len == 0 {
-            i += 1;
-            break;
-        }
-        if len & 0xc0 != 0 {
-            return None; // compression in a question: not from a sane client
-        }
-        let label = q.get(i + 1..i + 1 + len)?;
-        if !name.is_empty() {
-            name.push('.');
-        }
-        name.push_str(&String::from_utf8_lossy(label).to_ascii_lowercase());
-        i += 1 + len;
-    }
-    let qtype = u16::from_be_bytes([*q.get(i)?, *q.get(i + 1)?]);
-    // QCLASS must be there too: both callers copy q[12..end], and a slice
-    // past the packet would abort PID 1 (panic = "abort"), and with it the VM.
-    q.get(12..i + 4)?;
-    Some((name, qtype, i + 4))
+    let (name, qtype, end) = question_parts(q)?;
+    // Lossy per label or for the dotted whole is the same: a dot ends any
+    // invalid UTF-8 sequence before it.
+    Some((String::from_utf8_lossy(&name).to_ascii_lowercase(), qtype, end))
 }
 
 /// The container (or host) name a service query is about, when every label
@@ -1751,20 +1723,16 @@ mod tests {
         dns.describe_network(pid, net);
     }
 
-    /// A question cut before its QCLASS, or one that compresses a name, is
-    /// refused rather than read past the packet: PID 1 aborts on a panic,
-    /// and the VM with it.
+    /// A well-formed question reads as its name, QTYPE and end. Which
+    /// questions are refused (a cut header, no QCLASS, compression) is proved
+    /// for every input by proofs/init-dns-question-parts; this checks the
+    /// name's conversion to a string around it.
     #[test]
-    fn a_malformed_question_is_refused() {
+    fn a_well_formed_question_is_read() {
         // Header, one label "www", its terminator, qtype A, qclass IN.
         let good: &[u8] = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03www\x00\x00\x01\x00\x01";
         let (name, qtype, end) = super::parse_question(good).expect("a well-formed question");
         assert_eq!((name.as_str(), qtype, end), ("www", 1, good.len()));
-        assert!(super::parse_question(&good[..good.len() - 1]).is_none(), "a question without its QCLASS");
-        assert!(super::parse_question(&good[..5]).is_none(), "a cut header");
-        let mut compressed = good.to_vec();
-        compressed[12] = 0xc0;
-        assert!(super::parse_question(&compressed).is_none(), "compression where a question's name belongs");
     }
 
     /// An answer cut inside its data is refused, not read past the packet:
@@ -3255,21 +3223,17 @@ mod tests {
         assert_eq!(&buf[2..n], &reply[2..]);
     }
 
-    /// A question cut off after QTYPE (no QCLASS) is not a question: one
-    /// such 36-byte packet to 127.0.0.11 used to abort asagiri-init and the VM.
+    /// A name of several labels reads as one string, the labels joined by
+    /// dots. (A question cut off after QTYPE, which once aborted
+    /// asagiri-init and the VM, is refused: proofs/init-dns-question-parts.)
     #[test]
-    fn a_question_without_its_class_is_refused() {
+    fn a_question_of_several_labels_reads_as_one_name() {
         let mut q = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
         for label in ["host", "docker", "internal"] {
             q.push(label.len() as u8);
             q.extend_from_slice(label.as_bytes());
         }
-        q.extend_from_slice(&[0, 0, 1]);
-        assert_eq!(q.len(), 36);
-        assert!(super::parse_question(&q).is_none(), "QCLASS missing");
-        q.extend_from_slice(&[0]);
-        assert!(super::parse_question(&q).is_none(), "half a QCLASS");
-        q.extend_from_slice(&[1]);
+        q.extend_from_slice(&[0, 0, 1, 0, 1]);
         let (name, qtype, end) = super::parse_question(&q).expect("a whole question parses");
         assert_eq!((name.as_str(), qtype, end), ("host.docker.internal", 1, 38));
     }

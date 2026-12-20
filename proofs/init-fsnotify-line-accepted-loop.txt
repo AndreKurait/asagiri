@@ -1,0 +1,8 @@
+    while i < path.len()
+        invariant
+            0 <= i <= path@.len(),
+            path@.len() < 4096,
+            forall|j: int| 0 <= j < i ==> !bad_byte(#[trigger] path@[j]),
+            forall|j: int| j < i ==> !dotdot_at(path@, j),
+        decreases path@.len() - i,
+    {

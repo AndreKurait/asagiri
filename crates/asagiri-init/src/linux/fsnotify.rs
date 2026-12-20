@@ -26,9 +26,10 @@ use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
-/// Where the Mac's filesystem is mounted in the VM (mod.rs).
-const MAC: &str = "/mnt/mac/";
-const MAC_ROOT: &str = "/mnt/mac";
+mod line_accepted;
+
+use line_accepted::line_accepted;
+
 const PROC: &str = "/proc/asagiri-fsnotify";
 /// Lines waiting to be raised; past this, new ones are dropped (a watcher
 /// that missed a change in a storm hears of the next one).
@@ -193,17 +194,8 @@ fn valid<'a>(lines: impl Iterator<Item = &'a str>) -> impl Iterator<Item = Strin
 fn valid_for<'a>(lines: impl Iterator<Item = &'a str>, automount_root: &'a str) -> impl Iterator<Item = String> {
     lines.filter_map(move |line| {
         let (op, path) = line.split_once('\t')?;
-        let no_bad_chars = path.len() < 4096 && !path.contains(['\n', '\r', '\0']) && !path.split('/').any(|part| part == "..");
-        let is_mac = path.starts_with(MAC) && path.len() > MAC.len();
-        let is_mac_root = path == MAC_ROOT;
         let is_wsl = split_wsl_drive_path(path, automount_root).is_some();
-        let ok = no_bad_chars && match op {
-            "C" | "M" | "A" | "D" => is_mac || is_wsl,
-            "L" | "E" => is_mac_root,
-            "P" | "U" => is_wsl,
-            _ => false,
-        };
-        ok.then(|| format!("{op}\t{path}\n"))
+        line_accepted(op.as_bytes(), path.as_bytes(), is_wsl).then(|| format!("{op}\t{path}\n"))
     })
 }
 
