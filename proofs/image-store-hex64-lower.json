@@ -21,7 +21,9 @@
     {"name": "upper-refused", "before": "b'A'..=b'F' => out.push(b + 32),", "after": "b'A'..=b'F' => return None,"},
     {"name": "any-byte-accepted", "before": "_ => return None,", "after": "_ => out.push(b),"},
     {"name": "colon-is-a-digit", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
-    {"name": "first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"}
+    {"name": "first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "short-name-accepted", "before": "name.len() != 64", "after": "name.len() > 64"},
+    {"name": "upper-past-f-lowered", "before": "b'A'..=b'F'", "after": "b'A'..=b'Z'"}
   ],
   "retired_tests": []
 }
