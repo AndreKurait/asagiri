@@ -36,6 +36,15 @@ mod kubeconfig;
 mod first_available;
 use first_available::first_available;
 
+mod drives_root;
+use drives_root::drives_root_len;
+
+// The same tag rule as the engine's, proved there for every tag
+// (proofs/asagiri-k8s-valid-version.json).
+#[path = "../../asagiri/src/k8s/valid_version.rs"]
+mod valid_version;
+use valid_version::valid_version;
+
 const IMAGE: (&str, &str) = ("rancher/k3s", "v1.37.1-k3s1");
 const DEFAULT_IMAGE: &str = "rancher/k3s:v1.37.1-k3s1";
 const PINNED_IMAGE: &str = "rancher/k3s@sha256:ca7f37d993d82ef0dcdcfecb2e0e2618ea541dbaffc620c8cedebe01a82acd0d";
@@ -181,15 +190,6 @@ impl Config {
     }
 }
 
-fn valid_version(tag: &str) -> bool {
-    !tag.is_empty()
-        && tag.len() <= 128
-        && !tag.eq_ignore_ascii_case("default")
-        && !tag.contains("..")
-        && tag.as_bytes()[0].is_ascii_alphanumeric()
-        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
 fn valid_k3s_arg(arg: &str) -> bool {
     !arg.trim().is_empty()
         && arg.len() <= MAX_K3S_ARG_LEN
@@ -269,10 +269,10 @@ fn drives() -> Option<String> {
 
 /// The drives' folder from `wslpath -a C:/` (`/mnt/c/` → `/mnt`); none
 /// when drives sit at the top (`/c/`), which isn't a folder to bind.
+/// Proved for every text in k8s/drives_root.rs.
 fn drives_root(c: &str) -> Option<String> {
-    let c = c.trim().trim_end_matches('/');
-    let (root, letter) = c.rsplit_once('/')?;
-    (letter.eq_ignore_ascii_case("c") && root.starts_with('/') && root.len() > 1 && !root.contains(['\\', ':'])).then(|| root.to_owned())
+    let c = c.trim();
+    drives_root_len(c.as_bytes()).and_then(|end| c.get(..end)).map(str::to_owned)
 }
 
 /// The node's binds: its state, then the drives' folder.
@@ -1063,9 +1063,6 @@ mod tests {
 
     #[test]
     fn custom_k3s_version_and_args_are_validated_and_applied() {
-        assert!(super::valid_version("v1.31.4-k3s1"));
-        assert!(!super::valid_version("default"));
-        assert!(!super::valid_version("rancher/k3s:v1.31.4-k3s1"));
         assert!(super::valid_k3s_arg("--flannel-backend=none"));
         assert!(!super::valid_k3s_arg(""));
         assert!(!super::valid_k3s_arg("--bad\0arg"));
