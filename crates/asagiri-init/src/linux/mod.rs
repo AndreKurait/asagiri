@@ -19,6 +19,7 @@ mod keeper;
 mod layers;
 mod localtime;
 mod logwriter;
+mod meminfo_field;
 mod net;
 mod netlink;
 mod netns;
@@ -63,6 +64,7 @@ use asagiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
 use arg_mode::{ArgMode, arg_mode};
 use decimal_u64::decimal_u64;
 use holder_is_orphan::holder_is_orphan;
+use meminfo_field::meminfo_field;
 use str_trim::str_trim;
 use sys::{boottime_ns, check, mount};
 use vmstat_balloon::vmstat_balloon;
@@ -1304,17 +1306,8 @@ fn meminfo_full() -> (u64, u64, Option<u64>, Option<u64>) {
 }
 
 fn parse_meminfo(s: &str) -> (u64, u64, Option<u64>, Option<u64>) {
-    let field = |name: &str| {
-        s.lines()
-            .find_map(|l| l.strip_prefix(name))
-            .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
-    };
-    (
-        field("MemTotal:").unwrap_or(0),
-        field("MemAvailable:").unwrap_or(0),
-        field("Balloon:"),
-        field("Committed_AS:"),
-    )
+    let field = |key: &[u8]| meminfo_field(s.as_bytes(), key, str_trim, decimal_u64);
+    (field(b"MemTotal:").unwrap_or(0), field(b"MemAvailable:").unwrap_or(0), field(b"Balloon:"), field(b"Committed_AS:"))
 }
 
 fn vmstat_balloon_kib() -> Option<u64> {
