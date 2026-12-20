@@ -85,6 +85,10 @@ use link_number::link_number;
 // every queue by proofs/asagiri-ui-queue-or-pass.rs.
 mod queue_or_pass;
 use queue_or_pass::queue_or_pass;
+// A name escaped for the engine's API paths (path_escape), proved for every
+// input by proofs/asagiri-ui-path-escape.rs.
+mod path_escape_bytes;
+use path_escape_bytes::path_escape_bytes;
 
 use crate::client;
 use crate::diag;
@@ -847,8 +851,9 @@ fn act(what: &str, result: io::Result<()>) {
     }
 }
 
+/// Every byte of the result is ASCII (proved), so each one is its own char.
 fn path_escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~:/@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    path_escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// Opens a URL, file or folder the way the system would on a double-click.
