@@ -18,6 +18,8 @@ use super::manifest::{Manifest, Run, url_host};
 
 // Each child module below holds one function that Verus proves
 // (proofs/asagiri-runtime-*.json).
+mod forbidden_header_bytes;
+use forbidden_header_bytes::forbidden_header_bytes;
 mod is_blocked_v4;
 use is_blocked_v4::is_blocked_v4;
 mod is_blocked_v6;
@@ -667,12 +669,7 @@ pub fn http_fetch(allowed_sites: &[String], dynamic_sites: &[String], args: &Val
 }
 
 fn is_forbidden_header(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    matches!(
-        low.as_str(),
-        "host" | "connection" | "keep-alive" | "transfer-encoding" | "content-length" | "upgrade" | "te" | "trailer"
-    ) || low.starts_with("proxy-")
-        || name.contains(['\r', '\n'])
+    forbidden_header_bytes(name.as_bytes())
 }
 
 fn send_ureq(
@@ -982,16 +979,14 @@ mod tests {
         assert!(matches!(unlisted, CallReply::Refused(_)), "expected unlisted host refusal, got: {unlisted:?}");
     }
 
+    /// The name's bytes reach the proved check (proofs/asagiri-runtime-is-forbidden-header.json
+    /// covers every name); a few names through the `&str` wrapper.
     #[test]
     fn boundary5_forbidden_headers_stripped() {
-        for bad in [
-            "Host", "host", "Connection", "Keep-Alive", "Transfer-Encoding",
-            "Content-Length", "Upgrade", "TE", "Trailer",
-            "Proxy-Authorization", "Proxy-Connection", "X-Bad\r\nInject",
-        ] {
+        for bad in ["Host", "Proxy-Authorization", "X-Bad\r\nInject"] {
             assert!(is_forbidden_header(bad), "expected {bad:?} to be stripped");
         }
-        for ok in ["Authorization", "Content-Type", "Accept", "X-Custom-Header"] {
+        for ok in ["Authorization", "X-Custom-Header"] {
             assert!(!is_forbidden_header(ok), "expected {ok:?} to be allowed");
         }
     }

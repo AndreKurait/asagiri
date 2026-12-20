@@ -1,0 +1,8 @@
+    while index < name.len()
+        invariant
+            0 <= index <= name@.len(),
+            low@.len() == index,
+            forall|i: int| 0 <= i < index ==> low@[i] == lower(#[trigger] name@[i]),
+            forall|i: int| 0 <= i < index ==> #[trigger] name@[i] != b'\r' && name@[i] != b'\n',
+        decreases name@.len() - index,
+    {
