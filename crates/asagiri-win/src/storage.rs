@@ -326,7 +326,7 @@ pub(crate) fn build_report(input: ReportInput) -> serde_json::Value {
 }
 
 /// Whether offline VHDX compaction (`Optimize-VHD` / `diskpart`) should run
-/// after guest `fstrim` (compact_wanted.rs, with [`reclaimable_bytes`]).
+/// after guest `fstrim` (compact_wanted.rs, with [`reclaimable_bytes()`]).
 pub(crate) fn should_compact_vhdx(
     vhdx_sparse: bool,
     before: u64,

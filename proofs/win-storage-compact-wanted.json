@@ -13,7 +13,9 @@
     {"name": "unknown-in-use-shrunk-compacts", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "mid >= before", "after": "mid <= before"},
     {"name": "unknown-in-use-same-skipped", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "mid >= before", "after": "mid > before"},
     {"name": "measures-before-fstrim", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "reclaimable_bytes(Some(mid), effective_in_use)", "after": "reclaimable_bytes(Some(before), effective_in_use)"},
-    {"name": "threshold-inclusive", "source": "crates/asagiri-win/src/storage/reclaimable_bytes.rs", "before": "diff > RECLAIM_THRESHOLD", "after": "diff >= RECLAIM_THRESHOLD"}
+    {"name": "threshold-inclusive", "source": "crates/asagiri-win/src/storage/reclaimable_bytes.rs", "before": "diff > RECLAIM_THRESHOLD", "after": "diff >= RECLAIM_THRESHOLD"},
+    {"name": "review-arguments-swapped", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "reclaimable_bytes(Some(mid), effective_in_use)", "after": "reclaimable_bytes(effective_in_use, Some(mid))"},
+    {"name": "review-known-in-use-or-unshrunk", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "reclaimable > 0,", "after": "reclaimable > 0 || mid >= before,"}
   ],
   "retired_tests": []
 }

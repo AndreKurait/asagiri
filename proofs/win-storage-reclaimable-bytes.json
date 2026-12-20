@@ -9,7 +9,9 @@
     {"name": "threshold-mebibyte-off", "before": "64 << 20", "after": "63 << 20"},
     {"name": "below-threshold-reported", "before": "{ diff } else { 0 }", "after": "{ diff } else { diff }"},
     {"name": "unsaturated-difference", "before": "disk_host?.saturating_sub(disk_in_use?)", "after": "disk_host?.wrapping_sub(disk_in_use?)"},
-    {"name": "excess-off-by-one", "before": "{ diff } else", "after": "{ diff - 1 } else"}
+    {"name": "excess-off-by-one", "before": "{ diff } else", "after": "{ diff - 1 } else"},
+    {"name": "review-operands-swapped", "before": "disk_host?.saturating_sub(disk_in_use?)", "after": "disk_in_use?.saturating_sub(disk_host?)"},
+    {"name": "review-small-excess-one", "before": "else { 0 }", "after": "else { 1 }"}
   ],
   "retired_tests": []
 }
