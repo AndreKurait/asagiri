@@ -1,0 +1,19 @@
+{
+  "summary": "A netlink reply's sequence number belongs to a request batch exactly when it lies in the half-open window from the batch's first number to its end number counted upward with wrap-around past u32::MAX, so an empty batch claims nothing and a batch across the wrap claims both its numbers before and after 0.",
+  "source": "crates/asagiri-init/src/linux/netlink/seq_in_batch.rs",
+  "signature": "pub(super) fn seq_in_batch(first: u32, end_seq: u32, seq: u32) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "end-included", "before": "seq >= first && seq < end_seq", "after": "seq >= first && seq <= end_seq"},
+    {"name": "first-excluded", "before": "seq >= first && seq < end_seq", "after": "seq > first && seq < end_seq"},
+    {"name": "empty-batch-takes-all", "before": "if first <= end_seq {", "after": "if first < end_seq {"},
+    {"name": "wrap-needs-both-sides", "before": "seq >= first || seq < end_seq", "after": "seq >= first && seq < end_seq"},
+    {"name": "wrap-end-included", "before": "seq >= first || seq < end_seq", "after": "seq >= first || seq <= end_seq"},
+    {"name": "wrap-ignored", "before": "if first <= end_seq {", "after": "if true {"}
+  ],
+  "retired_tests": []
+}

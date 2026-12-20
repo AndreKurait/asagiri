@@ -11,11 +11,13 @@ mod attr_next;
 mod bridge_mac;
 mod ipv4_mask;
 mod nfgen;
+mod seq_in_batch;
 
 use attr_next::attr_next;
 use bridge_mac::bridge_mac;
 use ipv4_mask::ipv4_mask;
 use nfgen::nfgen;
+use seq_in_batch::seq_in_batch;
 
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
@@ -335,11 +337,7 @@ fn request_with(
             if len < 16 || off + len > n {
                 break;
             }
-            let in_batch = if first <= end_seq {
-                seq >= first && seq < end_seq
-            } else {
-                seq >= first || seq < end_seq
-            };
+            let in_batch = seq_in_batch(first, end_seq, seq);
             if ty == NLMSG_ERROR && len >= 20 && in_batch {
                 let code = i32::from_ne_bytes(buf[off + 16..off + 20].try_into().expect("4"));
                 acked += 1;
