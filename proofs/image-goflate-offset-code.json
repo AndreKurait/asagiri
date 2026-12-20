@@ -1,0 +1,18 @@
+{
+  "summary": "For every match offset of the 32 KiB window (offset minus 1 below 2^15) the offset code is below 30, the offset is at least that code's OFFSET_BASE and the rest fits in its OFFSET_EXTRA_BITS, so write_tokens' offset - OFFSET_BASE[oc] never underflows; for every offset below 2^22 no table read is out of range.",
+  "source": "crates/asagiri-image/src/goflate/offset_code.rs",
+  "signature": "pub(super) fn offset_code(off: u32) -> u32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    if off < 256 {", "file": "proofs/image-goflate-offset-code-table.txt"}
+  ],
+  "mutants": [
+    {"name": "middle-codes-not-shifted-up", "before": "as usize]) + 14;", "after": "as usize]) + 13;"},
+    {"name": "middle-shift-short", "before": "OFFSET_CODES[(off >> 7) as usize]", "after": "OFFSET_CODES[(off >> 6) as usize]"},
+    {"name": "direct-range-too-far", "before": "if off >> 7 < 256 {", "after": "if off >> 7 < 512 {"},
+    {"name": "far-branch-shift-short", "before": "OFFSET_CODES[(off >> 14) as usize]", "after": "OFFSET_CODES[(off >> 13) as usize]"},
+    {"name": "direct-index-off-by-one", "before": "OFFSET_CODES[off as usize]", "after": "OFFSET_CODES[(off / 2) as usize]"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,40 @@
+{
+  "summary": "For every match length below 256 (length minus 3), the length code is below 29, the length is at least that code's LENGTH_BASE and the rest fits in its LENGTH_EXTRA_BITS, lengths below 8 are their own code and 255 has code 28, so write_tokens' length - LENGTH_BASE[lc] never underflows.",
+  "source": "crates/asagiri-image/src/goflate/length_code.rs",
+  "signature": "pub(super) fn length_code(len: u32) -> u32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "index-halved",
+      "before": "LENGTH_CODES[len as usize]",
+      "after": "LENGTH_CODES[(len / 2) as usize]"
+    },
+    {
+      "name": "index-reversed",
+      "before": "LENGTH_CODES[len as usize]",
+      "after": "LENGTH_CODES[(255 - len) as usize]"
+    },
+    {
+      "name": "next-code",
+      "before": "u32::from(LENGTH_CODES[len as usize])",
+      "after": "u32::from(LENGTH_CODES[len as usize]) + 1"
+    },
+    {
+      "name": "previous-index",
+      "before": "LENGTH_CODES[len as usize]",
+      "after": "LENGTH_CODES[(len - len % 2) as usize]"
+    }
+  ],
+  "retired_tests": [],
+  "annotations": [
+    {
+      "anchor": "    u32::from(",
+      "file": "proofs/image-goflate-length-code-table.txt"
+    }
+  ]
+}
