@@ -27,6 +27,8 @@ use super::engine::Engine;
 
 mod since_for;
 use since_for::{SINCE_NOW, since_for};
+mod before_oldest_start;
+use before_oldest_start::before_oldest_start;
 mod ops;
 use ops::{Meta, ops};
 mod valid_path_bytes;
@@ -635,12 +637,7 @@ fn stale(path: &str, id: u64, flags: u32, roots: &[Root]) -> bool {
     if flags & (flag::ROOT_CHANGED | flag::MOUNT | flag::UNMOUNT) != 0 {
         return false;
     }
-    roots
-        .iter()
-        .filter(|r| spell(path, &r.path, r.sensitive).is_some())
-        .map(|r| r.start_id)
-        .min()
-        .is_some_and(|start| id <= start)
+    before_oldest_start(id, roots, |r| spell(path, &r.path, r.sensitive).map(|_| r.start_id))
 }
 
 /// `dir` without trailing slashes ("/" stays).
