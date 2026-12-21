@@ -36,6 +36,7 @@ mod dns_name;
 mod framed_reply;
 mod nodata;
 mod question_parts;
+mod rd;
 mod refused;
 mod response_matches;
 mod servfail;
@@ -45,6 +46,7 @@ use dns_name::dns_name_bytes;
 use framed_reply::framed_reply;
 use nodata::nodata;
 use question_parts::question_parts;
+use rd::rd;
 use refused::refused;
 use response_matches::response_matches_question;
 use servfail::servfail;
@@ -1461,11 +1463,6 @@ fn id_of(q: &[u8]) -> u16 {
     u16::from_be_bytes([q[0], q[1]])
 }
 
-/// Whether query `q` asked for recursion (RD), which a reply copies.
-fn rd(q: &[u8]) -> bool {
-    q.get(2).is_some_and(|f| f & 0x01 != 0)
-}
-
 /// A UDP socket connected to `dest`:53 with `msg` sent on it, or None if
 /// it couldn't be sent (no route, the network down).
 fn ask(dest: [u8; 4], msg: &[u8]) -> Option<OwnedFd> {
@@ -2709,16 +2706,6 @@ mod tests {
         assert_eq!(dns.pending[0].query, sent, "untouched with no server left");
     }
 
-    /// SERVFAIL copies the query's recursion-desired flag.
-    #[test]
-    fn servfail_copies_recursion_desired() {
-        let mut q = query("example.com", 1);
-        assert!(super::rd(&q));
-        assert_eq!(super::servfail(7, super::rd(&q), &q[12..])[2], 0x81);
-        q[2] &= !0x01;
-        assert_eq!(super::servfail(7, super::rd(&q), &q[12..])[2..4], [0x80, 0x82]);
-        assert!(!super::rd(&[]));
-    }
     use std::time::Instant;
 
     /// A query for `name` of `qtype`, as a resolver sends it.

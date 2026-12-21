@@ -1,0 +1,40 @@
+{
+  "summary": "A query asked for recursion exactly when it has a third header byte and that byte's low bit (RD) is set.",
+  "source": "crates/asagiri-init/src/linux/dns/rd.rs",
+  "signature": "pub(super) fn rd(q: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    q.len()",
+      "file": "proofs/init-dns-rd-bit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "fourth-byte-needed",
+      "before": "q.len() > 2 &&",
+      "after": "q.len() > 3 &&"
+    },
+    {
+      "name": "qr-bit-read",
+      "before": "q[2] & 0x01 != 0",
+      "after": "q[2] & 0x80 != 0"
+    },
+    {
+      "name": "bit-inverted",
+      "before": "q[2] & 0x01 != 0",
+      "after": "q[2] & 0x01 == 0"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::dns::tests::servfail_copies_recursion_desired",
+      "covered_by": "init-dns-rd: result == (q@.len() >= 3 && q@[2] % 2 == 1) (rd of the query with byte 2 = 0x01 is true, with 0x00 false, of [] false); init-dns-servfail: result@ == header(id, rd, 0x82) + question@ (byte 2 is 0x81 with RD, 0x80 without; byte 3 is 0x82)"
+    }
+  ]
+}
