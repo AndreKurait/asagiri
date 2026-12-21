@@ -16,7 +16,9 @@
     {"name": "swap-without-memory-taken", "before": "if s > 0 && max == 0 {", "after": "if s > 0 && max == 1 {"},
     {"name": "swap-equal-refused", "before": "(s as u64) < max", "after": "(s as u64) <= max"},
     {"name": "negative-swap-kept", "before": "total = if s < -1 { -1 } else { s };", "after": "total = s;"},
-    {"name": "memory-not-saved", "before": "            max = m;\n", "after": "            max = memory_max;\n"}
+    {"name": "memory-not-saved", "before": "            max = m;\n", "after": "            max = memory_max;\n"},
+    {"name": "reviewer-old-memory-checked-for-swap", "before": "if s > 0 && max == 0 {", "after": "if s > 0 && memory_max == 0 {"},
+    {"name": "reviewer-one-byte-memory-ignored", "before": "Some(m) if m > 0 => {", "after": "Some(m) if m > 1 => {"}
   ],
   "retired_tests": []
 }

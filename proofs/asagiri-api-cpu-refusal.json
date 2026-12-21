@@ -73,6 +73,16 @@
       "name": "quota-minimum-off-by-one",
       "before": "quota > 0 && quota < 1000",
       "after": "quota > 0 && quota <= 1000"
+    },
+    {
+      "name": "reviewer-minus-one-nano-taken",
+      "before": "nano < 0 ||",
+      "after": "nano < -1 ||"
+    },
+    {
+      "name": "reviewer-range-names-one-cpu",
+      "before": "return Some(CpuRefusal::NanoRange(count));",
+      "after": "return Some(CpuRefusal::NanoRange(1));"
     }
   ],
   "retired_tests": []

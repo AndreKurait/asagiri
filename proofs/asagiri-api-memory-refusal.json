@@ -48,6 +48,16 @@
       "name": "reservation-message-for-memory",
       "before": "return Some(\"Minimum memory reservation allowed is 6MB\");",
       "after": "return Some(\"Minimum memory limit allowed is 6MB\");"
+    },
+    {
+      "name": "reviewer-unlimited-swap-refused",
+      "before": "swap > 0 && swap < memory",
+      "after": "swap != 0 && swap < memory"
+    },
+    {
+      "name": "reviewer-zero-reservation-refused",
+      "before": "if reservation > 0 && reservation < MIN_MEMORY {",
+      "after": "if reservation >= 0 && reservation < MIN_MEMORY {"
     }
   ],
   "retired_tests": []

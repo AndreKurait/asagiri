@@ -122,6 +122,16 @@
       "name": "empty-sub-taken",
       "before": "if w.len() <= SUB.len() ||",
       "after": "if w.len() < SUB.len() ||"
+    },
+    {
+      "name": "reviewer-cr-taken",
+      "before": " || line[i] == b'\\r'",
+      "after": ""
+    },
+    {
+      "name": "reviewer-ro-and-image-swapped",
+      "before": "if w == RO.as_slice() {",
+      "after": "if w == IMAGE.as_slice() {"
     }
   ],
   "retired_tests": []

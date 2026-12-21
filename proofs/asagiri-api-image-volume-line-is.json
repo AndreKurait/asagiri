@@ -67,6 +67,16 @@
       "name": "last-flag-skipped",
       "before": "        if end == n {\n            return false;\n        }\n        start = end + 1;",
       "after": "        if end + 1 >= n {\n            return false;\n        }\n        start = end + 1;"
+    },
+    {
+      "name": "reviewer-second-field-searched",
+      "before": "let mut second = first + 1;",
+      "after": "let mut second = first;"
+    },
+    {
+      "name": "reviewer-no-tab-is-a-volume",
+      "before": "if first == n {\n        return false;",
+      "after": "if first == n {\n        return true;"
     }
   ],
   "retired_tests": []

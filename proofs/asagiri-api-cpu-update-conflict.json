@@ -13,7 +13,9 @@
     {"name": "period-checked-against-quota", "before": "} else if sets_period && saved_nano > 0 {", "after": "} else if sets_period && saved_quota > 0 {"},
     {"name": "quota-conflict-dropped", "before": "} else if sets_quota && saved_nano > 0 {", "after": "} else if false {"},
     {"name": "negative-quota-sets", "before": "matches!(quota, Some(v) if v > 0)", "after": "matches!(quota, Some(v) if v != 0)"},
-    {"name": "period-message-for-quota", "before": "Some(\"CPU Quota cannot be updated as NanoCPUs has already been set\")", "after": "Some(\"CPU Period cannot be updated as NanoCPUs has already been set\")"}
+    {"name": "period-message-for-quota", "before": "Some(\"CPU Quota cannot be updated as NanoCPUs has already been set\")", "after": "Some(\"CPU Period cannot be updated as NanoCPUs has already been set\")"},
+    {"name": "reviewer-period-one-ignored", "before": "matches!(period, Some(v) if v > 0)", "after": "matches!(period, Some(v) if v > 1)"},
+    {"name": "reviewer-saved-quota-refuses-any-update", "before": "} else if sets_nano && saved_quota > 0 {", "after": "} else if saved_quota > 0 {"}
   ],
   "retired_tests": []
 }

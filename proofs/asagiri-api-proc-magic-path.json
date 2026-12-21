@@ -88,6 +88,16 @@
       "name": "task-tid-alone-refused",
       "before": "if count <= 3 {",
       "after": "if count < 3 {"
+    },
+    {
+      "name": "reviewer-pid-alone-refused",
+      "before": "if count == 1 {\n        return true;",
+      "after": "if count == 1 {\n        return false;"
+    },
+    {
+      "name": "reviewer-task-pid-digits-of-first",
+      "before": "(!third.is_empty() && digits[2])",
+      "after": "(!third.is_empty() && digits[0])"
     }
   ],
   "retired_tests": []

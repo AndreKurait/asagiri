@@ -60,6 +60,16 @@
       "name": "upper-as-uppers",
       "before": "const UPPER: [u8; 6] = [b'/', b'u', b'p', b'p', b'e', b'r'];",
       "after": "const UPPER: [u8; 6] = [b'u', b'p', b'p', b'e', b'r', b's'];"
+    },
+    {
+      "name": "reviewer-import-path-misspelt",
+      "before": "path == \"/images/create\"",
+      "after": "path == \"/images/created\""
+    },
+    {
+      "name": "reviewer-post-uses-docker-prefix",
+      "before": "(ASAGIRI_CONTAINERS.as_slice(), UPPER.as_slice())",
+      "after": "(CONTAINERS.as_slice(), UPPER.as_slice())"
     }
   ],
   "retired_tests": []

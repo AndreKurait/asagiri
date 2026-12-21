@@ -60,6 +60,16 @@
       "name": "fifo-as-socket",
       "before": "0o010000 => 1 << 25,",
       "after": "0o010000 => 1 << 24,"
+    },
+    {
+      "name": "reviewer-socket-bit-dropped",
+      "before": "0o140000 => 1 << 24,",
+      "after": "0o140000 => 0,"
+    },
+    {
+      "name": "reviewer-block-device-as-char",
+      "before": "0o060000 => 1 << 26,",
+      "after": "0o060000 => (1 << 26) | (1 << 21),"
     }
   ],
   "retired_tests": []

@@ -14,7 +14,9 @@
     {"name": "negative-quota-ignored", "before": "Some(q) if q < 0 => {", "after": "Some(q) if q < -1 => {"},
     {"name": "u32-max-refused", "before": "if p > PERIOD_MAX {", "after": "if p >= PERIOD_MAX {"},
     {"name": "period-limit-of-i32", "before": "const PERIOD_MAX: u64 = 4_294_967_295;", "after": "const PERIOD_MAX: u64 = 2_147_483_647;"},
-    {"name": "zero-period-taken", "before": "Some(p) if p > 0 => {", "after": "Some(p) if p >= 0 => {"}
+    {"name": "zero-period-taken", "before": "Some(p) if p > 0 => {", "after": "Some(p) if p >= 0 => {"},
+    {"name": "reviewer-period-one-less", "before": "cpu_period = p as u32;", "after": "cpu_period = (p - 1) as u32;"},
+    {"name": "reviewer-positive-quota-clears-nano", "before": "Some(q) if q > 0 => cpu_quota = q,", "after": "Some(q) if q > 0 => { cpu_quota = q; nano_cpus = 0; }"}
   ],
   "retired_tests": []
 }
