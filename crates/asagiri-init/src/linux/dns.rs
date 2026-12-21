@@ -40,6 +40,7 @@ mod rd;
 mod refused;
 mod response_matches;
 mod servfail;
+mod slot_admission;
 mod wait_ms;
 
 use dns_name::dns_name_bytes;
@@ -50,6 +51,7 @@ use rd::rd;
 use refused::refused;
 use response_matches::response_matches_question;
 use servfail::servfail;
+use slot_admission::{Admission, MAX_OWN_PER_CLIENT, MAX_PER_CLIENT, slot_admission};
 use wait_ms::wait_ms_nanos;
 
 const TTL: u32 = 600;
@@ -66,14 +68,6 @@ fn dns_name(n: &str) -> bool {
 const HOST_NAMES: &[&str] = &["host.docker.internal", "host.asagiri.internal", "gateway.docker.internal"];
 /// Forwarded queries not answered within this are dropped.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
-/// At most this many forwarded queries in flight (each has its own socket);
-/// more are dropped, and the client asks again.
-const MAX_PENDING: usize = 1024;
-/// At most this many of them from one container (or one address on a
-/// bridge), so a container flooding lookups can't take DNS from the rest,
-/// while large parallel package managers (`npm ci`, `pnpm`, `go mod`) never
-/// drop concurrent bursts.
-const MAX_PER_CLIENT: usize = 256;
 /// How long the agent's loop may wait for the host to take a relayed
 /// lookup's connection.
 const RELAY_CONNECT: Duration = Duration::from_millis(250);
@@ -92,10 +86,6 @@ pub const MAX_OWN_SERVERS: usize = 3;
 const OWN_WAIT: Duration = Duration::from_secs(4);
 /// The most a query to a container's own servers lives: each server's wait.
 const OWN_DEADLINE: Duration = Duration::from_secs(4 * MAX_OWN_SERVERS as u64);
-/// Queries with its own `--dns` servers one container may have in flight:
-/// they can live `OWN_DEADLINE`, so they get a smaller share of the slots
-/// than `MAX_PER_CLIENT`. One more is answered SERVFAIL at once.
-const MAX_OWN_PER_CLIENT: usize = 16;
 const _: () = assert!(MAX_OWN_PER_CLIENT < MAX_PER_CLIENT);
 /// Largest reply the host relay or a TCP upstream may send (a DNS over TCP frame's limit).
 const MAX_RELAYED: usize = 2 + 65_535;
@@ -868,14 +858,15 @@ impl Dns {
             mine += 1;
             mine_own += usize::from(p.own.is_some());
         }
-        if self.pending.len() >= MAX_PENDING || mine >= MAX_PER_CLIENT || (own.is_some() && mine_own >= MAX_OWN_PER_CLIENT) {
-            // With its own servers (or over TCP) the client is told at once;
-            // else UDP asks again.
-            if own.is_some() || tcp_client.is_some() {
+        // Proved: proofs/init-dns-slot-admission.rs.
+        match slot_admission(self.pending.len(), mine, mine_own, own.is_some(), tcp_client.is_some()) {
+            Admission::Take => {}
+            Admission::Servfail => {
                 let fail = servfail(id_of(q), rd(q), &q[12..end]);
                 self.reply_now(server, client, tcp_client, &fail);
+                return;
             }
-            return;
+            Admission::Drop => return,
         }
         let Some(our) = random_id() else { return };
         let mut msg = q.to_vec();
