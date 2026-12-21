@@ -1,0 +1,28 @@
+{
+  "summary": "A tar header's numeric field h[a..b] of NULs and spaces only becomes b-a-1 zeros and a NUL, a leading run of NULs and spaces that holds a NUL becomes zeros, any other field stays, the result says whether it changed, and no byte outside the field is touched.",
+  "source": "crates/asagiri-init/src/linux/tarnum/fix_numeric_field.rs",
+  "signature": "pub(super) fn fix_numeric_field(h: &mut [u8; 512], a: usize, b: usize) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {"anchor": "    while a + lead < b && (h[a + lead] == 0 || h[a + lead] == b' ') {", "file": "proofs/init-tarnum-fix-numeric-field-lead.txt"},
+    {"anchor": "        while i < b - 1 {", "file": "proofs/init-tarnum-fix-numeric-field-zero.txt"},
+    {"anchor": "        while i < a + lead {", "file": "proofs/init-tarnum-fix-numeric-field-nuls.txt"}
+  ],
+  "mutants": [
+    {"name": "space-counts-as-nul", "before": "        if h[a + lead] == 0 {", "after": "        if h[a + lead] == b' ' {"},
+    {"name": "no-closing-nul", "before": "h[b - 1] = 0;", "after": "h[b - 1] = b'0';"},
+    {"name": "one-digit-field-is-empty", "before": "if lead == b - a {", "after": "if lead + 1 >= b - a {"},
+    {"name": "spaces-only-lead-mended", "before": "} else if nul {", "after": "} else if lead > 0 {"},
+    {"name": "unchanged-says-changed", "before": "    } else {\n        false\n    }", "after": "    } else {\n        true\n    }"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,9 @@
+    while a + lead < b && (h[a + lead] == 0 || h[a + lead] == b' ')
+        invariant
+            a < b <= 512,
+            h@ == old(h)@,
+            lead <= b - a,
+            blank_run(old(h)@, a as int, b as int) == lead + blank_run(old(h)@, a + lead, b as int),
+            nul <==> has_nul(old(h)@, a as int, a + lead),
+        decreases b - a - lead,
+    {

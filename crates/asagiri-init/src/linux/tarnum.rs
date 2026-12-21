@@ -25,6 +25,11 @@ use base256::base256;
 mod pax_record_bounds;
 use pax_record_bounds::pax_record_bounds;
 
+// An empty number as 0, leading NULs as zeros (proofs/init-tarnum-fix-numeric-field.json).
+#[path = "tarnum/fix_numeric_field.rs"]
+mod fix_numeric_field;
+use fix_numeric_field::fix_numeric_field;
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -222,17 +227,7 @@ impl<R: Read> GoNumbers<R> {
         let realsize: &[(usize, usize)] = if sparse { &REALSIZE } else { &[] };
         let mut changed = false;
         for &(a, b) in std::iter::once(&SIZE).chain(entry).chain(devices).chain(realsize) {
-            let lead = h[a..b].iter().take_while(|&&c| c == 0 || c == b' ').count();
-            if lead == b - a {
-                h[a..b - 1].fill(b'0');
-                h[b - 1] = 0;
-                changed = true;
-            } else if h[a..a + lead].contains(&0) {
-                // Leading NULs before the digits: Go skips them (parseOctal
-                // trims " \x00"); tar-rs would stop at the first one.
-                h[a..a + lead].fill(b'0');
-                changed = true;
-            }
+            changed |= fix_numeric_field(h, a, b);
         }
         if changed {
             let sum = format!("{:06o}\0 ", checksum(h));
