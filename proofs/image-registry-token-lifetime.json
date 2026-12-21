@@ -3,14 +3,52 @@
   "source": "crates/asagiri-image/src/registry/token_lifetime_nanos.rs",
   "signature": "pub(super) fn token_lifetime_nanos(ttl: u128) -> u64 {",
   "minimum_verified": 2,
-  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
   "mutants": [
-    {"name": "cap-ignored", "before": "std::cmp::min(ttl, MAX_TOKEN_TTL_NANOS as u128) as u64", "after": "ttl as u64"},
-    {"name": "longer-cap", "before": "MAX_TOKEN_TTL_NANOS: u64 = 3_600_000_000_000", "after": "MAX_TOKEN_TTL_NANOS: u64 = 3_600_000_000_001"},
-    {"name": "no-margin", "before": "ttl - ttl / 10", "after": "ttl"},
-    {"name": "margin-a-ninth", "before": "ttl - ttl / 10", "after": "ttl - ttl / 9"},
-    {"name": "margin-rounded-up", "before": "ttl - ttl / 10", "after": "ttl - (ttl + 9) / 10"},
-    {"name": "cap-as-floor", "before": "std::cmp::min(ttl, MAX_TOKEN_TTL_NANOS as u128)", "after": "std::cmp::max(ttl, MAX_TOKEN_TTL_NANOS as u128)"}
+    {
+      "name": "cap-ignored",
+      "before": "std::cmp::min(ttl, MAX_TOKEN_TTL_NANOS as u128) as u64",
+      "after": "ttl as u64"
+    },
+    {
+      "name": "longer-cap",
+      "before": "MAX_TOKEN_TTL_NANOS: u64 = 3_600_000_000_000",
+      "after": "MAX_TOKEN_TTL_NANOS: u64 = 3_600_000_000_001"
+    },
+    {
+      "name": "no-margin",
+      "before": "ttl - ttl / 10",
+      "after": "ttl"
+    },
+    {
+      "name": "margin-a-ninth",
+      "before": "ttl - ttl / 10",
+      "after": "ttl - ttl / 9"
+    },
+    {
+      "name": "margin-rounded-up",
+      "before": "ttl - ttl / 10",
+      "after": "ttl - (ttl + 9) / 10"
+    },
+    {
+      "name": "cap-as-floor",
+      "before": "std::cmp::min(ttl, MAX_TOKEN_TTL_NANOS as u128)",
+      "after": "std::cmp::max(ttl, MAX_TOKEN_TTL_NANOS as u128)"
+    },
+    {
+      "name": "cap-applied-after-margin",
+      "before": "    ttl - ttl / 10\n",
+      "after": "    std::cmp::min(ttl - ttl / 10, 3_000_000_000_000)\n"
+    },
+    {
+      "name": "small-ttl-zeroed",
+      "before": "    ttl - ttl / 10\n",
+      "after": "    if ttl < 10 { 0 } else { ttl - ttl / 10 }\n"
+    }
   ],
   "retired_tests": []
 }

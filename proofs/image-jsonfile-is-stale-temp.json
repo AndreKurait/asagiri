@@ -73,6 +73,16 @@
       "name": "corrupt-mark-shortened",
       "before": "b't', b'-']",
       "after": "b't', b'_']"
+    },
+    {
+      "name": "suffix-accepts-tmq",
+      "before": "file[end + 3] != b'p'",
+      "after": "(file[end + 3] != b'p' && file[end + 3] != b'q')"
+    },
+    {
+      "name": "name-case-folded",
+      "before": "file[index] != name[index]",
+      "after": "file[index] | 32 != name[index] | 32"
     }
   ],
   "retired_tests": []

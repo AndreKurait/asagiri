@@ -80,6 +80,16 @@
       "name": "upper-z-refused",
       "before": "b'A'..=b'Z'",
       "after": "b'A'..=b'Y'"
+    },
+    {
+      "name": "dot-leaves-run-at-one",
+      "before": "            run = 0;",
+      "after": "            run = 1;"
+    },
+    {
+      "name": "first-byte-checked-for-dash",
+      "before": "host[host.len() - 1] != b'-'",
+      "after": "host[0] != b'-'"
     }
   ],
   "retired_tests": []

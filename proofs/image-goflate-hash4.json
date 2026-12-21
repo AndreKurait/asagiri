@@ -35,6 +35,16 @@
       "name": "low-byte-dropped",
       "before": "u32::from(b[3]) | ",
       "after": ""
+    },
+    {
+      "name": "reads-past-the-window",
+      "before": "u32::from(b[3])",
+      "after": "u32::from(b[4])"
+    },
+    {
+      "name": "low-bit-forced",
+      "before": ">> (32 - HASH_BITS)",
+      "after": ">> (32 - HASH_BITS) | 1"
     }
   ],
   "retired_tests": []
