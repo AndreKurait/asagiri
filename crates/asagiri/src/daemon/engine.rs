@@ -17772,8 +17772,15 @@ mod unpack_answer_tests {
     /// Writing 16 MiB into an `UnpackSink` whose peer never reads must never
     /// block the caller: the bounded queue fills, aborts the tee cleanly, and
     /// `finish` returns right away without hanging.
+    ///
+    /// It times calls in milliseconds, so it runs alone in a process of its
+    /// own: beside a hundred tests that fork and map memory in the same
+    /// address space, a call that blocks on nothing still waited 180-260 ms.
     #[test]
     fn stalled_unpack_sink_never_blocks_download_or_finish() {
+        if !crate::alone::rerun("daemon::engine::unpack_answer_tests::stalled_unpack_sink_never_blocks_download_or_finish") {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("asagiri-unpack-stall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = asagiri_image::Store::open(&dir).unwrap();
