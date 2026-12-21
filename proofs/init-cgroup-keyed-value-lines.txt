@@ -1,0 +1,10 @@
+    while line < text.len()
+        invariant
+            forall|x: &[u8]| trim.requires((x,)),
+            forall|x: &[u8], r: &[u8]| trim.ensures((x,), r) ==> r@ == trimmed(x@),
+            forall|x: &[u8]| parse.requires((x,)),
+            forall|x: &[u8], r: Option<u64>| parse.ensures((x,), r) ==> r == decimal(x@),
+            line <= text@.len(),
+            first_value(text@, key@, line as int) == first_value(text@, key@, 0),
+        decreases text@.len() + 1 - line,
+    {

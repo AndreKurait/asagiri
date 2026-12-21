@@ -1,0 +1,6 @@
+    loop
+        invariant
+            start <= opts@.len(),
+            (f | flags_from(opts@, start as int)) == flags_from(opts@, 0),
+        decreases opts@.len() - start,
+    {

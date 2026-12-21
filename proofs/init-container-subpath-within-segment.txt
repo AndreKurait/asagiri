@@ -1,0 +1,6 @@
+        while end < subpath.len() && subpath[end] != b'/'
+            invariant
+                start <= end <= subpath@.len(),
+                segment_end(subpath@, end as int) == segment_end(subpath@, start as int),
+            decreases subpath@.len() - end,
+        {

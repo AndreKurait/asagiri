@@ -2150,6 +2150,15 @@ fn missing_dirs(cwd: &CStr) -> Vec<CString> {
     out
 }
 
+mod confinement;
+use confinement::confinement;
+
+const _: () = {
+    assert!(confinement::PRIVILEGED == run_flags::PRIVILEGED);
+    assert!(confinement::NO_SECCOMP == run_flags::NO_SECCOMP);
+    assert!(confinement::NO_NEW_PRIVS == run_flags::NO_NEW_PRIVS);
+};
+
 fn prepare(argv: StrList<'_>, env: StrList<'_>, cwd: &str, user: &str, hostname: Option<&str>, flags: u32, caps: u64) -> io::Result<Prepared> {
     let c = |s: &str| CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "argument contains NUL"));
     let argv = argv.iter().map(c).collect::<io::Result<Vec<_>>>()?;
@@ -2167,6 +2176,8 @@ fn prepare(argv: StrList<'_>, env: StrList<'_>, cwd: &str, user: &str, hostname:
     if tty && !env.iter().any(|e| e.starts_with("TERM=")) {
         envp.push(c("TERM=xterm")?);
     }
+    // Proved: proofs/init-container-confinement.rs.
+    let confined = confinement(flags, caps, default_caps());
     Ok(Prepared {
         argv,
         envp,
@@ -2191,11 +2202,11 @@ fn prepare(argv: StrList<'_>, env: StrList<'_>, cwd: &str, user: &str, hostname:
         net_none: flags & run_flags::NET_NONE != 0,
         tty,
         stdin: flags & run_flags::STDIN != 0,
-        privileged: flags & run_flags::PRIVILEGED != 0,
-        caps: if caps == 0 { default_caps() } else { caps },
+        privileged: confined.privileged,
+        caps: confined.caps,
         custom_seccomp: None,
-        seccomp: flags & (run_flags::PRIVILEGED | run_flags::NO_SECCOMP) == 0,
-        no_new_privs: flags & run_flags::NO_NEW_PRIVS != 0,
+        seccomp: confined.seccomp,
+        no_new_privs: confined.no_new_privs,
         readonly_rootfs: flags & run_flags::READONLY_ROOTFS != 0,
         shm_size: 64 << 20,
         shm: ShmMount::Private,
@@ -2883,25 +2894,15 @@ pub(super) fn validate_subpath(subpath: &str) -> io::Result<()> {
             format!("invalid subpath {subpath:?}: subpath must be relative and within the volume"),
         )
     };
-    if subpath.is_empty()
-        || subpath.starts_with('/')
-        || subpath.bytes().any(|b| matches!(b, b'\\' | b'\0' | b'\t' | b'\n' | b'\r'))
-    {
+    // Proved: proofs/init-container-subpath-within.rs.
+    if !subpath_within(subpath.as_bytes()) {
         return Err(bad());
-    }
-    let mut depth = 0usize;
-    for seg in subpath.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return Err(bad()),
-            },
-            _ => depth += 1,
-        }
     }
     Ok(())
 }
+
+mod subpath_within;
+use subpath_within::subpath_within;
 
 /// Resolves `subpath` strictly confined within `vol_root` (the mounted volume's
 /// `_data` directory) using `fsview::open_in` (`openat2` with
@@ -3432,24 +3433,20 @@ fn mount_image_volume(at: &CStr, iv: &ImageVolume) -> io::Result<()> {
 /// A tmpfs's mount flags from its flag words, in order, so `exec` after
 /// Docker's default `noexec` wins.
 pub(super) fn tmpfs_flags(words: &[&str]) -> libc::c_ulong {
-    let mut f = 0;
-    for w in words {
-        match *w {
-            "ro" => f |= libc::MS_RDONLY,
-            "rw" => f &= !libc::MS_RDONLY,
-            "noexec" => f |= libc::MS_NOEXEC,
-            "exec" => f &= !libc::MS_NOEXEC,
-            "nosuid" => f |= libc::MS_NOSUID,
-            "suid" => f &= !libc::MS_NOSUID,
-            "nodev" => f |= libc::MS_NODEV,
-            "dev" => f &= !libc::MS_NODEV,
-            "noatime" => f |= libc::MS_NOATIME,
-            "atime" => f &= !libc::MS_NOATIME,
-            _ => {}
-        }
-    }
-    f
+    // Proved: proofs/init-container-tmpfs-flags.rs.
+    tmpfs_word_flags(words) as libc::c_ulong
 }
+
+mod tmpfs_word_flags;
+use tmpfs_word_flags::tmpfs_word_flags;
+
+const _: () = {
+    assert!(tmpfs_word_flags::MS_RDONLY == libc::MS_RDONLY);
+    assert!(tmpfs_word_flags::MS_NOSUID == libc::MS_NOSUID);
+    assert!(tmpfs_word_flags::MS_NODEV == libc::MS_NODEV);
+    assert!(tmpfs_word_flags::MS_NOEXEC == libc::MS_NOEXEC);
+    assert!(tmpfs_word_flags::MS_NOATIME == libc::MS_NOATIME);
+};
 
 const CGROUP_RO_ATTRS: u64 = sys::MOUNT_ATTR_RDONLY | sys::MOUNT_ATTR_NOSUID | sys::MOUNT_ATTR_NODEV | sys::MOUNT_ATTR_NOEXEC;
 const CGROUP_RO_FLAGS: libc::c_ulong = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
@@ -3612,21 +3609,22 @@ fn cgroup_mounts_under(mountinfo: &str, target: &Path) -> Vec<MountInfoEntry> {
 /// Translates mountinfo per-mount option words into `mount(2)` flags so locked
 /// flags in a user namespace are preserved during `MS_BIND | MS_REMOUNT`.
 fn mount_opts_flags(opts: &str) -> libc::c_ulong {
-    let mut f = 0 as libc::c_ulong;
-    for w in opts.split(',') {
-        match w {
-            "nosuid" => f |= libc::MS_NOSUID,
-            "nodev" => f |= libc::MS_NODEV,
-            "noexec" => f |= libc::MS_NOEXEC,
-            "noatime" => f |= libc::MS_NOATIME,
-            "nodiratime" => f |= libc::MS_NODIRATIME,
-            "relatime" => f |= libc::MS_RELATIME,
-            "strictatime" => f |= libc::MS_STRICTATIME,
-            _ => {}
-        }
-    }
-    f
+    // Proved: proofs/init-container-mount-opts-flags.rs.
+    mount_opts_bits(opts.as_bytes()) as libc::c_ulong
 }
+
+mod mount_opts_bits;
+use mount_opts_bits::mount_opts_bits;
+
+const _: () = {
+    assert!(mount_opts_bits::MS_NOSUID == libc::MS_NOSUID);
+    assert!(mount_opts_bits::MS_NODEV == libc::MS_NODEV);
+    assert!(mount_opts_bits::MS_NOEXEC == libc::MS_NOEXEC);
+    assert!(mount_opts_bits::MS_NOATIME == libc::MS_NOATIME);
+    assert!(mount_opts_bits::MS_NODIRATIME == libc::MS_NODIRATIME);
+    assert!(mount_opts_bits::MS_RELATIME == libc::MS_RELATIME);
+    assert!(mount_opts_bits::MS_STRICTATIME == libc::MS_STRICTATIME);
+};
 
 fn remount_single(target: &CStr, extra_flags: libc::c_ulong, mountinfo_opts: Option<&str>) -> io::Result<()> {
     let mut flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | extra_flags;
@@ -8330,11 +8328,11 @@ mod tests {
         });
     }
 
+    /// The six expected errnos are const-asserted equal to libc's and proved
+    /// accepted (init-container-mount-descriptor-fallback-expected); this checks
+    /// that libc's values of other errnos are not among them.
     #[test]
-    fn mount_descriptor_fallback_classifies_expected_vs_unexpected_errnos() {
-        for expected in [libc::ENOSYS, libc::EPERM, libc::EACCES, libc::EOPNOTSUPP, libc::ENOTDIR, libc::EISDIR] {
-            assert!(super::mount_descriptor_fallback_expected(expected), "errno {expected} should be expected");
-        }
+    fn mount_descriptor_fallback_logs_unexpected_errnos() {
         for unexpected in [libc::EINVAL, libc::EBUSY, libc::EXDEV, libc::ENOENT, libc::ENOMEM] {
             assert!(!super::mount_descriptor_fallback_expected(unexpected), "errno {unexpected} should be logged");
         }

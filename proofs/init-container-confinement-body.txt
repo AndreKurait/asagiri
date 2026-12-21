@@ -1,0 +1,4 @@
+    proof {
+        assert((flags & (64u32 | 128u32) == 0) == (flags & 64 == 0 && flags & 128 == 0)) by (bit_vector);
+    }
+    Confinement {

@@ -1,0 +1,2 @@
+        let w = &opts[start..end];
+        let ghost old_f = f;

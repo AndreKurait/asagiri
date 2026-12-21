@@ -1,0 +1,4 @@
+        // A line's `\r` before its `\n`, which `str::lines` drops, cannot end
+        proof {
+            line_end_is(text@, line as int, end as int);
+        }
