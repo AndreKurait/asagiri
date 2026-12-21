@@ -1,0 +1,7 @@
+    while index < f.len()
+        invariant
+            0 <= index <= f@.len(),
+            f@.len() > 0,
+            forall|i: int| 0 <= i < index ==> feature_byte(#[trigger] f@[i]),
+        decreases f@.len() - index,
+    {

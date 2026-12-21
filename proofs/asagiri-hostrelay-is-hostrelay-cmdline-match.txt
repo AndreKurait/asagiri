@@ -1,0 +1,11 @@
+    proof {
+        field_end_bounds(cmdline@, 0);
+        field_end_bounds(cmdline@, start1 as int);
+        assert(cmdline@[end0 as int] == 0);
+        assert forall|i: int| 0 <= i < 9 implies #[trigger] cmdline@.subrange(start1 as int, end1 as int)[i] == word()[i] by {
+            assert(cmdline@[start1 + i] == word()[i]);
+        }
+        assert(cmdline@.subrange(start1 as int, end1 as int) =~= word());
+        assert(cmdline@.subrange(end0 + 1, end0 + 10) =~= word());
+    }
+    true
