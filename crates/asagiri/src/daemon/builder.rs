@@ -28,6 +28,10 @@ use super::api::{self, Next};
 use super::engine::{Engine, Error, ExecConfig, Status};
 use super::http::{self, Request};
 
+mod clean_path_bytes;
+
+use clean_path_bytes::clean_path_bytes;
+
 /// The image buildx's docker-container driver runs, by the tag it uses.
 pub const IMAGE: &str = "moby/buildkit:buildx-stable-1";
 /// What a fresh pull fetches: that tag's index on 2026-10-30 (BuildKit
@@ -1104,11 +1108,10 @@ fn json_query(req: &Request, key: &str) -> Result<Value, Error> {
 
 /// `a/b/Dockerfile` stays; a leading `./` or `/` goes; `..` is refused.
 fn clean_path(p: &str) -> Result<String, Error> {
-    let parts: Vec<&str> = p.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").collect();
-    if parts.contains(&"..") {
-        return Err(Error::BadRequest(format!("the Dockerfile ({p}) must be within the build context")));
+    match clean_path_bytes(p.as_bytes()) {
+        Some(clean) => Ok(String::from_utf8(clean).expect("whole parts of UTF-8 text joined by '/' are UTF-8")),
+        None => Err(Error::BadRequest(format!("the Dockerfile ({p}) must be within the build context"))),
     }
-    Ok(parts.join("/"))
 }
 
 fn parse_extra_host(h: &str) -> Result<String, Error> {
