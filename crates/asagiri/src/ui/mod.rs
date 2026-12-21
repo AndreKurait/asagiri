@@ -85,6 +85,10 @@ use link_number::link_number;
 // every queue by proofs/asagiri-ui-queue-or-pass.rs.
 mod queue_or_pass;
 use queue_or_pass::queue_or_pass;
+// Which statuses finish a container action (expect_done), proved for every
+// status by proofs/asagiri-ui-done-status.rs.
+mod done_status;
+use done_status::done_status;
 // A name escaped for the engine's API paths (path_escape), proved for every
 // input by proofs/asagiri-ui-path-escape.rs.
 mod path_escape_bytes;
@@ -839,7 +843,7 @@ fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
 /// likewise already stopped.
 fn expect_done(action: &str, r: io::Result<client::Response>) -> io::Result<()> {
     let r = r?;
-    if r.ok() || r.status == 304 || (action == "stop" && r.status == 404) {
+    if done_status(action == "stop", r.status) {
         Ok(())
     } else {
         Err(io::Error::other(r.error()))
