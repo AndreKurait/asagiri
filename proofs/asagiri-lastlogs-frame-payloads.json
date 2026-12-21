@@ -52,6 +52,16 @@
       "name": "low-length-byte-dropped",
       "before": " + rest[7] as usize",
       "after": ""
+    },
+    {
+      "name": "review-stream-byte-read-as-length",
+      "before": "(rest[4] as usize) * 0x100_0000",
+      "after": "(rest[0] as usize) * 0x100_0000"
+    },
+    {
+      "name": "review-newline-between-frames",
+      "before": "text.extend_from_slice(&rest[8..end]);",
+      "after": "text.extend_from_slice(&rest[8..end]);\n        text.push(b'\\n');"
     }
   ],
   "retired_tests": []

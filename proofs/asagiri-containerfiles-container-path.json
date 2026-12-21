@@ -74,6 +74,16 @@
       "name": "dot-dir-prefix-accepted",
       "before": "(start + 1 == path.len() || path[start + 1] == b'/')",
       "after": "start + 1 == path.len()"
+    },
+    {
+      "name": "review-dotdot-prefix-refused",
+      "before": "len == 2 &&",
+      "after": "len >= 2 &&"
+    },
+    {
+      "name": "review-dot-check-at-byte-zero",
+      "before": "path[start] == b'.' && (",
+      "after": "path[0] == b'.' && ("
     }
   ],
   "retired_tests": []

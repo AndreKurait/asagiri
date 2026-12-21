@@ -34,6 +34,16 @@
       "name": "padding-dropped",
       "before": "size as usize + pad(size)",
       "after": "size as usize"
+    },
+    {
+      "name": "review-size-truncated-to-u16",
+      "before": "size as usize + pad(size)",
+      "after": "size as u16 as usize + pad(size)"
+    },
+    {
+      "name": "review-padding-of-next-size",
+      "before": "pad(size)",
+      "after": "pad(size + 1)"
     }
   ],
   "retired_tests": [],

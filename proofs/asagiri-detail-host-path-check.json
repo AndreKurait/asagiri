@@ -73,6 +73,16 @@
       "name": "parent-check-off-by-one",
       "before": "path[start + 1] == b'.' {",
       "after": "path[start + 1] == b'.' && end > start + 2 {"
+    },
+    {
+      "name": "review-dot-check-at-byte-zero",
+      "before": "path[start] == b'.' && (",
+      "after": "path[0] == b'.' && ("
+    },
+    {
+      "name": "review-name-every-other-byte",
+      "before": "i += 1;",
+      "after": "i += 2;"
     }
   ],
   "retired_tests": []

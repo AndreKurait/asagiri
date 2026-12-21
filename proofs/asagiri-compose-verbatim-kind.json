@@ -11,7 +11,9 @@
     {"name": "digit-drive-accepted", "before": "matches!(s[4], b'A'..=b'Z' | b'a'..=b'z')", "after": "matches!(s[4], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')"},
     {"name": "colon-unchecked", "before": "s[5] == b':' && ", "after": ""},
     {"name": "drive-read-past-end", "before": "s.len() >= 6 &&", "after": "s.len() >= 5 &&"},
-    {"name": "unc-read-past-end", "before": "s.len() >= 8 &&", "after": "s.len() >= 7 &&"}
+    {"name": "unc-read-past-end", "before": "s.len() >= 8 &&", "after": "s.len() >= 7 &&"},
+    {"name": "review-first-backslash-unchecked", "before": "s[0] != b'\\\\' || ", "after": ""},
+    {"name": "review-non-ascii-drive-letter", "before": "matches!(s[4], b'A'..=b'Z' | b'a'..=b'z')", "after": "matches!(s[4] & 0x7f, b'A'..=b'Z' | b'a'..=b'z')"}
   ],
   "retired_tests": []
 }

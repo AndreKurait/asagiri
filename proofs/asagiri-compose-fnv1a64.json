@@ -47,6 +47,16 @@
       "name": "first-byte-skipped",
       "before": "let mut i = 0;",
       "after": "let mut i = 1;"
+    },
+    {
+      "name": "review-every-other-byte",
+      "before": "i += 1;",
+      "after": "i += 2;"
+    },
+    {
+      "name": "review-high-bit-dropped",
+      "before": "h ^= bytes[i] as u64;",
+      "after": "h ^= (bytes[i] & 0x7f) as u64;"
     }
   ],
   "retired_tests": []
