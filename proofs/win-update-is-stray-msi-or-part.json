@@ -64,6 +64,16 @@
       "name": "no-keep-spares-all",
       "before": "None => return true,",
       "after": "None => return false,"
+    },
+    {
+      "name": "review-bare-part-spared",
+      "before": "if len >= 5",
+      "after": "if len >= 6"
+    },
+    {
+      "name": "review-msi-dot-unchecked",
+      "before": "name[len - 4] == b'.'",
+      "after": "name[len - 4] != 0"
     }
   ],
   "retired_tests": []

@@ -46,6 +46,16 @@
       "name": "trailing-backslash-ignored",
       "before": "(plen > 0 && parent[plen - 1] == b'\\\\')",
       "after": "(plen > 1 && parent[plen - 2] == b'\\\\')"
+    },
+    {
+      "name": "review-equal-path-refused",
+      "before": "if path.len() < plen {",
+      "after": "if path.len() < plen + 1 {"
+    },
+    {
+      "name": "review-empty-parent-covers-all",
+      "before": "(plen > 0 && parent[plen - 1] == b'\\\\')",
+      "after": "(plen == 0 || parent[plen - 1] == b'\\\\')"
     }
   ],
   "retired_tests": []

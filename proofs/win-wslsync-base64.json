@@ -60,6 +60,16 @@
       "name": "third-byte-repeats-second",
       "before": "bytes[i + 2] as u32",
       "after": "bytes[i + 1] as u32"
+    },
+    {
+      "name": "review-group-of-four",
+      "before": "std::cmp::min(len - i, 3)",
+      "after": "std::cmp::min(len - i, 4)"
+    },
+    {
+      "name": "review-plus-slash-swapped",
+      "before": "} else if v == 62 {",
+      "after": "} else if v == 63 {"
     }
   ],
   "retired_tests": [

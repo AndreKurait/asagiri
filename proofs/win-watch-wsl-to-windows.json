@@ -94,6 +94,16 @@
       "name": "second-letter-mount",
       "before": "    if wsl_path[root_len + 1] != b'/' {",
       "after": "    if wsl_path[root_len + 1] == 0 {"
+    },
+    {
+      "name": "review-root-first-byte-unchecked",
+      "before": "    index = 0;\n",
+      "after": "    index = 1;\n"
+    },
+    {
+      "name": "review-digit-drive",
+      "before": "c @ b'A'..=b'Z' => c,",
+      "after": "c @ b'0'..=b'Z' => c,"
     }
   ],
   "retired_tests": []

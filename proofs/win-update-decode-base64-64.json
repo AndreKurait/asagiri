@@ -24,7 +24,9 @@
     {"name": "byte-from-wrong-bits", "before": "((acc >> bits) & 0xff)", "after": "((acc >> (bits + 1)) & 0xff)"},
     {"name": "seven-bit-mask", "before": "& 0xff) as u8", "after": "& 0x7f) as u8"},
     {"name": "early-byte", "before": "if bits >= 8 {", "after": "if bits >= 6 {"},
-    {"name": "leftover-bits-reset", "before": "bits -= 8;", "after": "bits = 0;"}
+    {"name": "leftover-bits-reset", "before": "bits -= 8;", "after": "bits = 0;"},
+    {"name": "review-digit-nine-refused", "before": "b'0'..=b'9' => c - b'0' + 52", "after": "b'0'..=b'8' => c - b'0' + 52"},
+    {"name": "review-long-input-truncated", "before": "if bits >= 8 {", "after": "if bits >= 8 && index < 100 {"}
   ],
   "retired_tests": []
 }
