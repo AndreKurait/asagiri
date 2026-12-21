@@ -1,0 +1,28 @@
+    // `str::parse::<i32>` of the field, which holds no '-': an optional '+',
+    let ghost field_start = start as int;
+    proof {
+        assert(pid_field(bytes@, start as int, end as int));
+        assert forall|s: int, e: int| #[trigger] pid_field(bytes@, s, e) implies s == start && e == end by {
+            if mark_prefix(bytes@) {
+                if s < start {
+                    assert(bytes@[start - 1] == b'-');
+                }
+                if s > start {
+                    assert(bytes@[s - 1] == b'-');
+                }
+            } else {
+                if s < start {
+                    assert(bytes@[s - 1] == b'-');
+                }
+                if s > start {
+                    assert(bytes@[start - 1] == b'-');
+                }
+                if e < end {
+                    assert(bytes@[e] == b'-');
+                }
+                if e > end {
+                    assert(bytes@[end as int] == b'-');
+                }
+            }
+        }
+    }

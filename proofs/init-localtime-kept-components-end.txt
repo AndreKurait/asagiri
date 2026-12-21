@@ -1,0 +1,5 @@
+    proof {
+        assert(steps@.take(index as int) =~= steps@);
+        lemma_walk_depth(steps@, steps@.len() as int);
+    }
+    Some(stack)

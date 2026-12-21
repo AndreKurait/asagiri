@@ -1,0 +1,68 @@
+{
+  "summary": "A layer marker's trimmed first line is taken as a diff ID exactly when it is 'sha256:' followed by exactly 64 lowercase hex digits and nothing else.",
+  "source": "crates/asagiri-init/src/linux/layers/is_recorded_diff_id.rs",
+  "signature": "pub(super) fn is_recorded_diff_id(text: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/init-layers-is-recorded-diff-id-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-63-digits",
+      "before": "bytes.len() != 71",
+      "after": "bytes.len() < 70"
+    },
+    {
+      "name": "accept-uppercase",
+      "before": "b'0'..=b'9' | b'a'..=b'f'",
+      "after": "b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'"
+    },
+    {
+      "name": "accept-g",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "colon-unchecked",
+      "before": "        || bytes[6] != b':'\n",
+      "after": "\n"
+    },
+    {
+      "name": "other-algorithm",
+      "before": "bytes[4] != b'5'",
+      "after": "bytes[4] != b'5' && bytes[4] != b'1'"
+    },
+    {
+      "name": "first-digit-unchecked",
+      "before": "let mut index = 7;",
+      "after": "let mut index = 8;"
+    },
+    {
+      "name": "refuse-nine",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'8'"
+    },
+    {
+      "name": "reviewer-uppercase-algorithm-letter",
+      "before": "|| bytes[2] != b'a'",
+      "after": "|| bytes[2] != b'a' && bytes[2] != b'A'"
+    },
+    {
+      "name": "reviewer-every-other-digit",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    }
+  ],
+  "retired_tests": []
+}

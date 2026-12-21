@@ -1,0 +1,14 @@
+    while index < len
+        invariant
+            len == value@.len(),
+            dot as int == dot_at(value@, 0),
+            0 < dot <= len,
+            start as int == frac_start(value@, dot as int),
+            negative == (value@[0] == b'-'),
+            whole_value(value@, dot as int) == Some(seconds as int),
+            start <= index <= len,
+            digits(value@, start as int, index as int),
+            nanos as int == decimal(value@, start as int, start + min9(index - start)),
+            0 <= nanos < pow10(min9(index - start) as nat),
+        decreases len - index,
+    {

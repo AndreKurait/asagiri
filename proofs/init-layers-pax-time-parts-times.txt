@@ -1,0 +1,14 @@
+        proof {
+            let m = (counted - min9(len - start)) as nat;
+            let dv = decimal(value@, start as int, start + min9(len - start));
+            assert(pow10((m + 1) as nat) == 10 * pow10(m));
+            assert(nanos as int * 10 == dv * pow10((m + 1) as nat)) by (nonlinear_arith)
+                requires
+                    nanos as int == dv * pow10(m),
+                    pow10((m + 1) as nat) == 10 * pow10(m),
+            ;
+            assert(pow10((counted + 1) as nat) == 10 * pow10(counted as nat));
+            lemma_pow10_le(counted as nat, 8);
+            lemma_pow10_8();
+        }
+        nanos *= 10;

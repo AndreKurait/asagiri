@@ -1,0 +1,10 @@
+        let d = (digit - b'0') as i64;
+        proof {
+            let s = sign_len(value@, dot as int);
+            assert(is_digit(value@[index as int]));
+            lemma_decimal_nonneg(value@, s, index as int);
+            assert(decimal(value@, s, index as int + 1) == decimal(value@, s, index as int) * 10 + d as int);
+            if digits(value@, s, dot as int) {
+                lemma_decimal_grows(value@, s, index as int + 1, dot as int);
+            }
+        }

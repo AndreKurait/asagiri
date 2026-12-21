@@ -1,0 +1,98 @@
+{
+  "summary": "The layer store reads the owner pid of a '.tmp-mark-<hex>-<pid>' or '.tmp-<hex>-<pid>-<nonce>' entry exactly as rsplit_once, split and str::parse::<i32> do, and only a pid above 1 that is not its own is ever probed, so retain keeps no other leftover.",
+  "source": "crates/asagiri-init/src/linux/layers/tmp_name_pid.rs",
+  "signature": "pub(super) fn tmp_name_pid(name: &str, my_pid: i32) -> Option<i32> {",
+  "minimum_verified": 15,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "        while start > 10 && bytes[start - 1] != b'-' {",
+      "file": "proofs/init-layers-tmp-name-pid-mark.txt"
+    },
+    {
+      "anchor": "        while start < len && bytes[start] != b'-' {",
+      "file": "proofs/init-layers-tmp-name-pid-dash.txt"
+    },
+    {
+      "anchor": "        while end < len && bytes[end] != b'-' {",
+      "file": "proofs/init-layers-tmp-name-pid-field.txt"
+    },
+    {
+      "anchor": "    // `str::parse::<i32>` of the field, which holds no '-': an optional '+',",
+      "file": "proofs/init-layers-tmp-name-pid-unique.txt"
+    },
+    {
+      "anchor": "    while start < end {",
+      "file": "proofs/init-layers-tmp-name-pid-digits.txt"
+    },
+    {
+      "anchor": "        let value = (digit - b'0') as i32;",
+      "file": "proofs/init-layers-tmp-name-pid-overflow.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "probe-pid-one",
+      "before": "if pid > 1 && pid != my_pid",
+      "after": "if pid > 0 && pid != my_pid"
+    },
+    {
+      "name": "probe-own-pid",
+      "before": "pid > 1 && pid != my_pid",
+      "after": "pid > 1 && pid != 0"
+    },
+    {
+      "name": "mark-starts-short",
+      "before": "start = len;",
+      "after": "start = len - 1;"
+    },
+    {
+      "name": "hex-first-byte-skipped",
+      "before": "start = 5;",
+      "after": "start = 6;"
+    },
+    {
+      "name": "field-keeps-its-dash",
+      "before": "        start += 1;\n        end = start;",
+      "after": "        end = start;"
+    },
+    {
+      "name": "plus-refused",
+      "before": "bytes[start] == b'+'",
+      "after": "bytes[start] == b'-'"
+    },
+    {
+      "name": "empty-field-is-zero",
+      "before": "    if start == end {\n        return None;\n    }\n",
+      "after": "    if start == end + 1 {\n        return None;\n    }\n"
+    },
+    {
+      "name": "overflow-bound",
+      "before": "value > 7",
+      "after": "value > 8"
+    },
+    {
+      "name": "mark-without-dash",
+      "before": "if start == 10 {",
+      "after": "if start == 9 {"
+    },
+    {
+      "name": "reviewer-mark-k-unchecked",
+      "before": "bytes[8] == b'k' && ",
+      "after": ""
+    },
+    {
+      "name": "reviewer-field-runs-to-end",
+      "before": "        end = start;\n",
+      "after": "        end = len;\n"
+    }
+  ],
+  "retired_tests": []
+}
