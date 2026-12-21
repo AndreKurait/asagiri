@@ -19,12 +19,14 @@ use sha2::{Digest, Sha256};
 use super::{inroot, sys};
 
 mod digest_hex_start;
+mod is_recorded_diff_id;
 mod same_mount;
 mod sha256_hex;
 mod uid_map_in_user_namespace;
 mod whiteout_kind;
 mod xattr_from_input;
 use digest_hex_start::digest_hex_start;
+use is_recorded_diff_id::is_recorded_diff_id;
 use same_mount::same_mount;
 use sha256_hex::sha256_hex;
 use uid_map_in_user_namespace::uid_map_in_user_namespace;
@@ -181,8 +183,7 @@ fn fresh_tmp_for_size(root: &Path, digest: &str, compressed_bytes: u64) -> io::R
 /// `.done` or `.staging` marker file.
 pub fn parse_recorded_diff_id(raw: &str) -> Option<String> {
     let trimmed = raw.lines().next().unwrap_or("").trim();
-    let hex = trimmed.strip_prefix("sha256:")?;
-    (hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| trimmed.to_owned())
+    is_recorded_diff_id(trimmed).then(|| trimmed.to_owned())
 }
 
 /// Returns the verified uncompressed `sha256:<64 lowercase hex>` diff_id stored
