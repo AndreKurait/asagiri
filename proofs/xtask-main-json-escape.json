@@ -1,0 +1,33 @@
+{
+  "summary": "The release feed's JSON string escape maps each byte on its own: quote, backslash, LF, CR and TAB to their two-byte escapes, every other byte below 0x20 to \\u00xx with lowercase hex, every other byte (UTF-8 included) unchanged; the output has no byte below 0x20, is at most six times as long, and decodes as a JSON string body to the exact input.",
+  "source": "xtask/src/json_escape_bytes.rs",
+  "signature": "pub(super) fn json_escape_bytes(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 11,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {"anchor": "    while index < s.len() {", "file": "proofs/xtask-main-json-escape-loop.txt"},
+    {"anchor": "        let b = s[index];", "file": "proofs/xtask-main-json-escape-before.txt"},
+    {"anchor": "            let low = b & 15;", "file": "proofs/xtask-main-json-escape-digits.txt"},
+    {"anchor": "        index += 1;", "file": "proofs/xtask-main-json-escape-step.txt"},
+    {"anchor": "    }\n    out", "file": "proofs/xtask-main-json-escape-end.txt"}
+  ],
+  "mutants": [
+    {"name": "quote-unescaped", "before": "        if b == b'\"' {\n            out.push(b'\\\\');\n            out.push(b'\"');", "after": "        if b == b'\"' {\n            out.push(b'\"');\n            out.push(b'\"');"},
+    {"name": "backslash-copied", "before": "        } else if b == b'\\\\' {\n            out.push(b'\\\\');\n            out.push(b'\\\\');", "after": "        } else if b == b'\\\\' {\n            out.push(b'\\\\');\n            out.push(b'/');"},
+    {"name": "control-limit-off-by-one", "before": "b < 0x20", "after": "b < 0x1f"},
+    {"name": "uppercase-hex", "before": "b'a' + low - 10", "after": "b'A' + low - 10"},
+    {"name": "hex-boundary", "before": "if low < 10", "after": "if low < 9"},
+    {"name": "high-digit-dropped", "before": "out.push(b'0' + (b >> 4));", "after": "out.push(b'0');"},
+    {"name": "newline-as-r", "before": "out.push(b'n');", "after": "out.push(b'r');"},
+    {"name": "tab-copied", "before": "        } else if b == b'\\t' {\n            out.push(b'\\\\');\n            out.push(b't');", "after": "        } else if b == b'\\t' {\n            out.push(b'\\t');\n            out.push(b't');"},
+    {"name": "byte-skipped", "before": "            out.push(b);\n", "after": "            let _ = b;\n"},
+    {"name": "u-escape-short", "before": "            out.push(b'0');\n            out.push(b'0');\n", "after": "            out.push(b'0');\n"}
+  ],
+  "retired_tests": []
+}
