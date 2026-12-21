@@ -127,6 +127,9 @@ fn host_only_control_label(key: &[u8], word: impl Fn(&[u8], &[u8]) -> bool) -> (
 /* EXECUTABLE_BODY:host */
 }
 
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     proof {
         words();
