@@ -1,0 +1,4 @@
+        proof {
+            assert(rest@.subrange(n as int, rest@.len() as int) =~= b@.subrange(2 + n as int, b@.len() as int));
+        }
+        (len, &rest[n..])
