@@ -49,6 +49,16 @@
       "name": "fin-at-old-base",
       "before": "fin_seq == Some(new_base)",
       "after": "fin_seq == Some(base)"
+    },
+    {
+      "name": "drain-truncated-to-u16",
+      "before": "base.wrapping_add(drain as u32)",
+      "after": "base.wrapping_add(drain as u16 as u32)"
+    },
+    {
+      "name": "old-ack-moves-base",
+      "before": "return (0, base, false);",
+      "after": "return (0, ack, false);"
     }
   ],
   "retired_tests": []

@@ -39,6 +39,16 @@
       "name": "kept-is-ram",
       "before": "std::cmp::min(target, ram_bytes)",
       "after": "std::cmp::max(target, ram_bytes)"
+    },
+    {
+      "name": "cap-at-i32-max",
+      "before": "u32::MAX as u64",
+      "after": "i32::MAX as u64"
+    },
+    {
+      "name": "kept-halved",
+      "before": "let kept = std::cmp::min(target, ram_bytes);",
+      "after": "let kept = std::cmp::min(target, ram_bytes) / 2;"
     }
   ],
   "retired_tests": []

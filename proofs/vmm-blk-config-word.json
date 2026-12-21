@@ -60,6 +60,16 @@
       "name": "one-byte-short",
       "before": "config.len() - off);",
       "after": "config.len() - off - 1);"
+    },
+    {
+      "name": "high-bit-dropped",
+      "before": "(config[off + i] as u64)",
+      "after": "((config[off + i] & 0x7f) as u64)"
+    },
+    {
+      "name": "offset-rounded-even",
+      "before": "let off = offset as usize;",
+      "after": "let off = (offset as usize) & !1;"
     }
   ],
   "retired_tests": []
