@@ -19,9 +19,11 @@ use crate::app::Handle;
 use crate::engine::{tr, trf};
 
 mod needs_setup;
+mod ready_step_for;
 mod restart_after_admin;
 mod wsl_step;
 use needs_setup::needs_setup;
+use ready_step_for::ready_step_for;
 use restart_after_admin::restart_after_admin;
 use wsl_step::{Wsl, WslStep, wsl_step};
 
@@ -584,17 +586,9 @@ fn current_step(s: &Saved) -> (&'static str, Option<String>) {
 /// The step for a WSL that is ready, from what it lists: the engine or the
 /// tools once setup's distro is there (the engine again while the test
 /// container's pull has not worked), otherwise Choose a Linux.
+/// The decision is ready_step_for's (setup/ready_step_for.rs).
 fn ready_step(s: &Saved, listed: Option<&[String]>, alive: impl FnOnce() -> bool) -> &'static str {
-    match &s.distro {
-        Some(d) if listed.is_some_and(|l| l.contains(d)) => {
-            if s.test_error.is_none() && alive() {
-                "tools"
-            } else {
-                "engine"
-            }
-        }
-        _ => "choose",
-    }
+    ready_step_for(s.distro.as_deref(), listed, s.test_error.is_some(), alive)
 }
 
 /// What setup turned on and a restart did not bring.

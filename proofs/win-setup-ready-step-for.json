@@ -1,0 +1,59 @@
+{
+  "summary": "A ready WSL's step is Choose a Linux unless setup's distro is exactly one of the names WSL listed; then the tools when the test container passed and the engine answers, otherwise the engine; the engine is asked only for a listed distro whose test passed.",
+  "source": "crates/asagiri-win/src/setup/ready_step_for.rs",
+  "signature": "pub(super) fn ready_step_for(distro: Option<&str>, listed: Option<&[String]>, test_failed: bool, alive: impl FnOnce() -> bool) -> &'static str {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < names.len() {",
+      "file": "proofs/win-setup-ready-step-for-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-distro-is-engine",
+      "before": "    let Some(name) = distro else {\n        return \"choose\";",
+      "after": "    let Some(name) = distro else {\n        return \"engine\";"
+    },
+    {
+      "name": "silent-listing-is-engine",
+      "before": "    let Some(names) = listed else {\n        return \"choose\";",
+      "after": "    let Some(names) = listed else {\n        return \"engine\";"
+    },
+    {
+      "name": "failed-test-skipped",
+      "before": "if !test_failed && alive() {",
+      "after": "if test_failed || alive() {"
+    },
+    {
+      "name": "dead-engine-is-tools",
+      "before": "            return \"engine\";",
+      "after": "            return \"tools\";"
+    },
+    {
+      "name": "unlisted-is-engine",
+      "before": "    }\n    \"choose\"\n}",
+      "after": "    }\n    \"engine\"\n}"
+    },
+    {
+      "name": "skip-a-name",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "first-name-skipped",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    }
+  ],
+  "retired_tests": []
+}
