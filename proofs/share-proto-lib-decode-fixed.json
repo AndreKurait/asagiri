@@ -32,7 +32,10 @@
     {"name": "ping-read-as-pong", "before": "if kind == PING { Fixed::Ping(value) }", "after": "if kind == PONG { Fixed::Ping(value) }"},
     {"name": "nonce-repeats-first-byte", "before": "nonce[i] = p[i];", "after": "nonce[i] = p[0];"},
     {"name": "stream-top-byte-shift", "before": "((p[3] as u32) << 24);\n            if kind == DATA", "after": "((p[3] as u32) << 16);\n            if kind == DATA"},
-    {"name": "seventeen-unknown", "before": "pub(super) const CHUNK: u16 = 17;", "after": "pub(super) const CHUNK: u16 = 18;"}
+    {"name": "seventeen-unknown", "before": "pub(super) const CHUNK: u16 = 17;", "after": "pub(super) const CHUNK: u16 = 18;"},
+    {"name": "payload-starts-at-kind", "before": "let p = &frame[FRAME_HEADER..frame.len()];", "after": "let p = &frame[4..frame.len()];"},
+    {"name": "unknown-left-to-string-decoder", "before": "_ => Fixed::UnknownKind(kind),", "after": "_ => Fixed::Strings(kind),"},
+    {"name": "empty-payload-truncated", "before": "        _ => 0,\n", "after": "        _ => 1,\n"}
   ],
   "retired_tests": []
 }
