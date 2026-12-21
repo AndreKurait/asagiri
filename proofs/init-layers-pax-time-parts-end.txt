@@ -1,0 +1,5 @@
+    // A negative value keeps a nonnegative nanosecond: one second less.
+    proof {
+        lemma_pow10_8();
+        assert(nanos as int == frac_value(value@, start as int));
+    }

@@ -1,0 +1,17 @@
+    while counted < 9
+        invariant
+            len == value@.len(),
+            dot as int == dot_at(value@, 0),
+            0 < dot <= len,
+            start as int == frac_start(value@, dot as int),
+            start <= len,
+            negative == (value@[0] == b'-'),
+            whole_value(value@, dot as int) == Some(seconds as int),
+            digits(value@, start as int, len as int),
+            counted >= len - start,
+            counted <= 9 || counted == len - start,
+            nanos as int == decimal(value@, start as int, start + min9(len - start))
+                * pow10((min9(counted as int) - min9(len - start)) as nat),
+            0 <= nanos < pow10(min9(counted as int) as nat),
+        decreases 9 - counted,
+    {

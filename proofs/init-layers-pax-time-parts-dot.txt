@@ -1,0 +1,7 @@
+    while dot < len && value[dot] != b'.'
+        invariant
+            len == value@.len(),
+            0 <= dot <= len,
+            dot_at(value@, 0) == dot_at(value@, dot as int),
+        decreases len - dot,
+    {

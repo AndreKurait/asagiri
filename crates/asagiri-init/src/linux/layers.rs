@@ -20,6 +20,7 @@ use super::{inroot, sys};
 
 mod digest_hex_start;
 mod is_recorded_diff_id;
+mod pax_time_parts;
 mod same_mount;
 mod sha256_hex;
 mod tmp_name_pid;
@@ -28,6 +29,7 @@ mod whiteout_kind;
 mod xattr_from_input;
 use digest_hex_start::digest_hex_start;
 use is_recorded_diff_id::is_recorded_diff_id;
+use pax_time_parts::pax_time_parts;
 use same_mount::same_mount;
 use sha256_hex::sha256_hex;
 use tmp_name_pid::tmp_name_pid;
@@ -1491,21 +1493,9 @@ fn unpack_special<R: Read>(entry: &mut tar::Entry<'_, R>, dest: &Path, path: &Pa
 /// floating-point rounding; truncate excess fractional digits toward zero,
 /// then normalize a negative fraction into a nonnegative timespec nanosecond.
 fn pax_node_time(value: &[u8]) -> io::Result<libc::timespec> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid PAX layer timestamp");
-    let value = std::str::from_utf8(value).map_err(|_| invalid())?;
-    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-    let mut seconds: i64 = whole.parse().map_err(|_| invalid())?;
-    let mut nanos: libc::c_long = 0;
-    for (index, digit) in fraction.bytes().enumerate() {
-        if !digit.is_ascii_digit() { return Err(invalid()); }
-        if index < 9 { nanos = nanos * 10 + libc::c_long::from(digit - b'0'); }
-    }
-    for _ in fraction.len()..9 { nanos *= 10; }
-    if value.starts_with('-') && nanos != 0 {
-        seconds = seconds.checked_sub(1).ok_or_else(invalid)?;
-        nanos = 1_000_000_000 - nanos;
-    }
-    Ok(libc::timespec { tv_sec: seconds, tv_nsec: nanos })
+    let (seconds, nanos) = pax_time_parts(value)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid PAX layer timestamp"))?;
+    Ok(libc::timespec { tv_sec: seconds, tv_nsec: libc::c_long::from(nanos) })
 }
 
 /// Makes the layer `new` from the unpacked layer `base` and a delta tar:

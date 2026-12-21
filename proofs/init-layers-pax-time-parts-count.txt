@@ -1,0 +1,9 @@
+            proof {
+                let k = index - start;
+                assert(decimal(value@, start as int, start + k + 1)
+                    == decimal(value@, start as int, start + k) * 10 + (value@[index as int] - b'0'));
+                assert(pow10((k + 1) as nat) == 10 * pow10(k as nat));
+                lemma_pow10_le(k as nat, 8);
+                lemma_pow10_8();
+            }
+            nanos = nanos * 10 + (digit - b'0') as i32;
