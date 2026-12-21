@@ -1500,6 +1500,11 @@ mod tests {
 
     #[test]
     fn broken_frame_output_pipe_cleans_up_the_connection() {
+        // It waits 500 ms for a close, so it runs alone in a process of its
+        // own: beside a hundred other tests the close came later than that.
+        if !crate::alone::rerun("hostrelay::tests::broken_frame_output_pipe_cleans_up_the_connection") {
+            return;
+        }
         let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = proxy.local_addr().unwrap().port();
         let (in_rx, in_tx) = io::pipe().unwrap();
@@ -1539,6 +1544,13 @@ mod tests {
 
     #[test]
     fn connections_attaching_or_arriving_after_close_all_are_shut_down() {
+        // It waits 500 ms for each close, and connects to a port it has let
+        // go, so it runs alone in a process of its own: beside a hundred
+        // other tests a close came later than that (once in 20 runs at 96
+        // threads), and the port can be the next one another test binds.
+        if !crate::alone::rerun("hostrelay::tests::connections_attaching_or_arriving_after_close_all_are_shut_down") {
+            return;
+        }
         let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = proxy.local_addr().unwrap().port();
         let (_out_rx, out_tx) = io::pipe().unwrap();
@@ -1845,8 +1857,24 @@ mod teardown_tests {
         }
     }
 
+    /// The asagiri crate's `alone::rerun` on Unix. asagiri-win builds this
+    /// file too (on Windows), where there is no such helper: the test runs
+    /// in place there, as it always did.
+    fn rerun_alone(name: &str) -> bool {
+        #[cfg(unix)]
+        return crate::alone::rerun(name);
+        #[cfg(not(unix))]
+        return { let _ = name; true };
+    }
+
+    /// It runs alone in a process of its own: a port it let go can be the
+    /// next one another test binds, and then the connect it expects to fail
+    /// reaches that test.
     #[test]
     fn listener_port_is_released_on_eof_and_read_error() {
+        if !rerun_alone("hostrelay::teardown_tests::listener_port_is_released_on_eof_and_read_error") {
+            return;
+        }
         TcpListener::bind(("127.0.0.1", 0)).expect("loopback bind required");
         for tail in [&[][..], &[DATA][..]] {
             let (mut replies, output) = io::pipe().unwrap();

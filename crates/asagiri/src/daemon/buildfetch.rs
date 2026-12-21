@@ -968,9 +968,16 @@ mod tests {
     /// is dropped): the cancel ends the connect, the request ends with
     /// BuildKit's words, and no connect is left pending; the connect
     /// limit (30 s) is far off.
+    ///
+    /// It counts the connects pending to a port in the system's table, so it
+    /// runs alone in a process of its own: a test beside it had one pending
+    /// to the same port number before this test began.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_cancel_ends_a_connect_that_never_completes() {
+        if !crate::alone::rerun("daemon::buildfetch::tests::a_cancel_ends_a_connect_that_never_completes") {
+            return;
+        }
         all(ROUTES.map(|route| -> Result<(), String> {
             let (_l, _held, port) = hostile::full_listener();
             assert_eq!(hostile::connecting(port), 0);

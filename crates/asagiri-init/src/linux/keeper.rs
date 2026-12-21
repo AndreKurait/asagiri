@@ -3268,6 +3268,12 @@ mod tests {
 
     #[test]
     fn record_whose_exe_was_unlinked_still_counts_as_live() {
+        // It runs alone in a process of its own: it writes a program and runs
+        // it, and a test beside it that forks while the copy is open for
+        // writing makes the run fail with "Text file busy".
+        if !crate::alone::rerun("linux::keeper::tests::record_whose_exe_was_unlinked_still_counts_as_live") {
+            return;
+        }
         let root = exec_root("unlinked");
         let pod = "3".repeat(64);
         let dir = create_pod_dir(&root, &pod).unwrap();

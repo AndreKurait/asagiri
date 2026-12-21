@@ -335,6 +335,12 @@ mod tests {
 
     #[test]
     fn wait_unlocked_and_grow_waits_for_flock_holder_releases_lock_and_times_out() {
+        // It runs alone in a process of its own: a test beside it that forks
+        // while a holder here is open gives the child a copy of the open
+        // file, and its lock then outlives the drop.
+        if !crate::alone::rerun("guest::disk::tests::wait_unlocked_and_grow_waits_for_flock_holder_releases_lock_and_times_out") {
+            return;
+        }
         let path = std::env::temp_dir().join(format!(
             "asagiri-disk-flock-{}-{}",
             std::process::id(),

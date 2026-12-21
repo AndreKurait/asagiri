@@ -3623,7 +3623,24 @@ mod integ_tests {
         let mut b = fs::read(path).unwrap();
         let mid = b.len() / 2;
         b[mid] ^= 0x40;
-        fs::write(path, b).unwrap();
+        rewrite(path, &b);
+    }
+
+    /// Writes `bytes` over the file and, until its stat has moved, again: a
+    /// write in the same kernel timestamp tick as the one before (10 ms on a
+    /// kernel with HZ=100) leaves size, mtime, ctime and inode as they were,
+    /// and these tests are of what a store does once a blob's stat moved.
+    fn rewrite(path: &Path, bytes: &[u8]) {
+        let before = crate::stamps::Stat::of(path).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            fs::write(path, bytes).unwrap();
+            if crate::stamps::Stat::of(path).unwrap() != before {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "the stat of {} did not move in 5 s of writes", path.display());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -3707,7 +3724,7 @@ mod integ_tests {
         assert!(again.check().unwrap().is_empty());
         assert_eq!(again.blobs_hashed(), 0, "nothing changed: nothing read");
         let p = again.blob_path(&blobs[1].0).unwrap();
-        fs::write(&p, fs::read(&p).unwrap()).unwrap();
+        rewrite(&p, &fs::read(&p).unwrap());
         let again = Store::open(&root).unwrap();
         assert!(again.check().unwrap().is_empty(), "rewritten whole: kept");
         assert_eq!(again.blobs_hashed(), 1);
@@ -3737,7 +3754,7 @@ mod integ_tests {
         assert_eq!(ids.get(&a.0).as_deref(), Some(d.as_str()));
         assert_eq!(Store::open(&root).unwrap().diff_ids().get(&a.0).as_deref(), Some(d.as_str()), "kept across starts");
         let p = store.blob_path(&a.0).unwrap();
-        fs::write(&p, b"layer bytes").unwrap();
+        rewrite(&p, b"layer bytes");
         assert_eq!(ids.get(&a.0), None, "the blob changed");
         ids.record(&a.0, &d);
         assert_eq!(ids.get(&a.0), None, "no stamp is made by a record");
@@ -3800,7 +3817,7 @@ mod integ_tests {
         assert_eq!(again.blobs_hashed(), 0);
         // Rewritten with the same bytes: ctime moved, so it is read again, once.
         let p = again.blob_path(&a.0).unwrap();
-        fs::write(&p, fs::read(&p).unwrap()).unwrap();
+        rewrite(&p, &fs::read(&p).unwrap());
         assert!(again.has_blob(&a.0, a.1));
         assert!(again.has_blob(&a.0, a.1));
         assert_eq!(again.blobs_hashed(), 1);

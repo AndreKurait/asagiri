@@ -2487,6 +2487,12 @@ mod tests {
 
     #[test]
     fn a_replaced_directory_does_not_reach_into_a_mount() {
+        // It runs alone in a process of its own: a test beside it that forks
+        // while a file under its bind mount is open gives the child a copy,
+        // and the unmount and the removal then fail with EBUSY.
+        if !crate::alone::rerun("linux::layers::tests::a_replaced_directory_does_not_reach_into_a_mount") {
+            return;
+        }
         let dest = scratch("retype-mount");
         fs::create_dir_all(dest.join("d/m")).unwrap();
         fs::write(dest.join("d/f"), b"f").unwrap();
@@ -2679,7 +2685,7 @@ mod tests {
         h.set_entry_type(tar::EntryType::Directory);
         b.append_data(&mut h, "./d", &b""[..]).unwrap();
         let bytes = b.into_inner().unwrap();
-        let dest = scratch("trusted");
+        let dest = scratch("trusted-dropped");
         untar(&bytes[..], &dest).unwrap();
         let p = sys::cstr(&dest.join("d")).unwrap();
         // SAFETY: valid path and name; a zero-length probe.

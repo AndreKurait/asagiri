@@ -1854,6 +1854,12 @@ mod tests {
 
     #[test]
     fn network_claim_excludes_other_holders_until_teardown() {
+        // It runs alone in a process of its own: a test beside it that forks
+        // while the claim's socket is open gives the child a copy, and the
+        // name is then still taken after the drop.
+        if !crate::alone::rerun("linux::net::tests::network_claim_excludes_other_holders_until_teardown") {
+            return;
+        }
         let name = format!("asagiri-netns-claim-test-{}", std::process::id());
         let claim = claim_host_network(name.as_bytes()).unwrap();
         assert_eq!(claim_host_network(name.as_bytes()).unwrap_err().kind(), io::ErrorKind::AddrInUse);

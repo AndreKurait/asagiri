@@ -38,7 +38,7 @@ mod tests {
             fixture.program("tools/pkill", "#!/bin/sh\n\
                 [ \"$1\" = -f ] || exit 2\n\
                 [ \"${ASAGIRI_TEST_KILL_FAILURE:-0}\" = 0 ] || exit 2\n\
-                matched=$(/usr/bin/grep -E -- \"$2\" \"$ASAGIRI_TEST_PROCESSES\") || exit \"$?\"\n\
+                matched=$(grep -E -- \"$2\" \"$ASAGIRI_TEST_PROCESSES\") || exit \"$?\"\n\
                 printf '%s\\n' \"$matched\" >> \"$ASAGIRI_TEST_EVENTS\"\n");
             fixture.program("tools/sleep", "#!/bin/sh\nexit 0\n");
             std::fs::write(fixture.root.join("engine/asagiri"), b"old engine").unwrap();

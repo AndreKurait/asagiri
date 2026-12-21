@@ -397,7 +397,21 @@ mod tests {
 
     /// Both ways `lookup` resolves: openat2 and the component walk.
     fn lookups() -> [(&'static str, Lookup); 3] {
-        [("lookup", lookup), ("openat2", lookup_openat2), ("walk", lookup_walk)]
+        [("lookup", lookup), ("openat2", openat2_again), ("walk", lookup_walk)]
+    }
+
+    /// openat2 alone, called again on EAGAIN as the kernel asks: with `..`
+    /// in a path, RESOLVE_IN_ROOT fails with EAGAIN when any rename or mount
+    /// happened on the system during the lookup (`lookup` then walks; here a
+    /// test beside this one renaming a file was enough, once in 20 runs).
+    fn openat2_again(root: BorrowedFd<'_>, path: &Path) -> io::Result<OwnedFd> {
+        let mut tries = 0;
+        loop {
+            match lookup_openat2(root, path) {
+                Err(e) if e.raw_os_error() == Some(libc::EAGAIN) && tries < 1000 => tries += 1,
+                other => return other,
+            }
+        }
     }
 
     fn rel_fd(root: &Path, fd: &OwnedFd) -> std::path::PathBuf {

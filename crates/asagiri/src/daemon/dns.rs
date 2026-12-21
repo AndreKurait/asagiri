@@ -1171,9 +1171,17 @@ mod tests {
     #[test]
     fn a_truncated_udp_reply_is_retried_over_tcp() {
         use std::io::{Read, Write};
-        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let addr = udp.local_addr().unwrap();
-        let tcp = std::net::TcpListener::bind(addr).unwrap();
+        // A port free for both: the TCP port of the one the kernel gives
+        // the UDP socket can be in use by a test beside this one (as the
+        // local port of its connection), so another is tried then.
+        let (udp, tcp, addr) = (0..100)
+            .find_map(|_| {
+                let udp = UdpSocket::bind("127.0.0.1:0").ok()?;
+                let addr = udp.local_addr().ok()?;
+                let tcp = std::net::TcpListener::bind(addr).ok()?;
+                Some((udp, tcp, addr))
+            })
+            .expect("a loopback port free for UDP and TCP");
         let udp_srv = std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             let (n, from) = udp.recv_from(&mut buf).unwrap();

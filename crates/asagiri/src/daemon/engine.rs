@@ -12604,8 +12604,14 @@ mod vm_recovery_tests {
 
         let eng_wait = engine.clone();
         let wait_id = id_rm.clone();
-        let waiter = std::thread::spawn(move || eng_wait.wait(&wait_id, "removed"));
-        std::thread::sleep(Duration::from_millis(20));
+        // `wait` itself, with a hook that tells when it is waiting: the hook runs under the
+        // state lock just before the wait lets go of it, so the loss comes after (a fixed sleep
+        // here let the loss come first on a busy machine, and the wait then found no container).
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            eng_wait.wait_connected(&wait_id, "removed", || { let _ = waiting_tx.send(()); false }).map(|code| code.expect("uncancelled wait"))
+        });
+        waiting_rx.recv_timeout(Duration::from_secs(10)).expect("wait(removed) never started waiting");
 
         engine.on_event(LinkId::AGENT, Event::Lost);
 
@@ -14072,20 +14078,29 @@ mod start_gate_tests {
         assert!(t.elapsed() < Duration::from_millis(50));
         // Shut by a start: a waiter goes on only once the start is done,
         // however it ended (the guard opens it when dropped).
+        // Timed from the shut and from the start's end, not from when the
+        // waiter's thread first ran: beside other tests it began up to 35 ms
+        // late, and then waited less than the start took.
+        let shut = Instant::now();
         let guard = gate.shut();
         let waiter = {
             let gate = gate.clone();
             std::thread::spawn(move || {
-                let t = Instant::now();
                 gate.wait();
-                t.elapsed()
+                Instant::now()
             })
         };
         std::thread::sleep(Duration::from_millis(100));
         assert!(!waiter.is_finished(), "an exec waits while the start is under way");
+        let ended = Instant::now();
         drop(guard);
-        let waited = waiter.join().unwrap();
-        assert!(waited >= Duration::from_millis(90) && waited < Duration::from_secs(5), "waited {waited:?}");
+        let went_on = waiter.join().unwrap();
+        let waited = went_on - shut;
+        assert!(
+            went_on >= ended && waited >= Duration::from_millis(90) && went_on - ended < Duration::from_secs(5),
+            "went on {waited:?} after the shut, {:?} after the start ended",
+            went_on.saturating_duration_since(ended)
+        );
         let t = Instant::now();
         gate.wait();
         assert!(t.elapsed() < Duration::from_millis(50), "open again");
@@ -17680,8 +17695,15 @@ mod unpack_answer_tests {
     /// Writing 16 MiB into an `UnpackSink` whose peer never reads must never
     /// block the caller: the bounded queue fills, aborts the tee cleanly, and
     /// `finish` returns right away without hanging.
+    ///
+    /// It times calls in milliseconds, so it runs alone in a process of its
+    /// own: beside a hundred tests that fork and map memory in the same
+    /// address space, a call that blocks on nothing still waited 180-260 ms.
     #[test]
     fn stalled_unpack_sink_never_blocks_download_or_finish() {
+        if !crate::alone::rerun("daemon::engine::unpack_answer_tests::stalled_unpack_sink_never_blocks_download_or_finish") {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("asagiri-unpack-stall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = asagiri_image::Store::open(&dir).unwrap();
