@@ -1,8 +1,19 @@
+                // The invariant again after the whitespace, stated before the other branch joins.
+                proof {
+                    let w = split_words(text@, line as int, at as int);
+                    assert(!in_word == !(at > line && word_byte(text@, at - 1)));
+                    assert(!inside(text@, at as int));
+                    assert(words as int == (if w.len() < 3 { w.len() as int } else { 3 }));
+                    assert(w.len() >= 1 ==> first_len == w[0].len()
+                        && keyed == (first_len <= key@.len() && w[0] == key@.subrange(0, first_len as int)));
+                    assert(w.len() >= 2 ==> value_len == w[1].len() && value == w[1][0]);
+                }
             } else {
                 proof {
-                    assert(space_len(text@, at as int) == 0);
+                    assert(space_len(text@, at as int) == 0) by { reveal(space_len); }
                     assert(word_byte(text@, at as int));
                     lemma_words_len(text@, line as int, at as int);
+                    lemma_word_step(text@, line as int, at as int);
                     let w = split_words(text@, line as int, at as int);
                     let b = text@[at as int];
                     if !in_word && w.len() == 0 && key@.len() > 0 {
@@ -16,7 +27,6 @@
                         }
                     }
                     if in_word && w.len() == 1 {
-                        assert(w.update(0, w[0].push(b))[0] == w[0].push(b));
                         if first_len < key@.len() {
                             assert(key@.subrange(0, first_len + 1) =~= key@.subrange(0, first_len as int).push(key@[first_len as int]));
                             if w[0].push(b) == key@.subrange(0, first_len + 1) {
