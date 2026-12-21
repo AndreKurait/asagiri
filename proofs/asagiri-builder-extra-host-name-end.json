@@ -60,6 +60,16 @@
       "name": "separator-included",
       "before": "    Some(sep)\n",
       "after": "    Some(sep + 1)\n"
+    },
+    {
+      "name": "review2-hyphen-refused",
+      "before": "matches!(h[sep], 0x7f | b',' | b' ')",
+      "after": "matches!(h[sep], 0x7f | b',' | b' ' | b'-')"
+    },
+    {
+      "name": "review2-first-byte-unchecked",
+      "before": "let mut sep = 0;",
+      "after": "let mut sep = 1;"
     }
   ],
   "retired_tests": []

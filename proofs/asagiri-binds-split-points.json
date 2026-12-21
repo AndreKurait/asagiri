@@ -85,6 +85,16 @@
       "name": "options-colon-skipped",
       "before": "let mut rest = target_end + 1;",
       "after": "let mut rest = target_end + 2;"
+    },
+    {
+      "name": "review2-one-byte-drive-ignored",
+      "before": "let skip = if drive > 0 &&",
+      "after": "let skip = if drive > 1 &&"
+    },
+    {
+      "name": "review2-backslash-target-keeps-drive",
+      "before": "colon + 1 < spec.len() && spec[colon + 1] == b'/'",
+      "after": "colon + 1 < spec.len() && spec[colon + 1] == b'\\\\'"
     }
   ],
   "retired_tests": []

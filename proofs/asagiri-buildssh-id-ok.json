@@ -52,6 +52,16 @@
       "name": "skip-a-byte",
       "before": "index += 1;",
       "after": "index += 2;"
+    },
+    {
+      "name": "review2-bad-length-accepted",
+      "before": "        return false;\n    }\n    let mut index",
+      "after": "        return true;\n    }\n    let mut index"
+    },
+    {
+      "name": "review2-space-refused",
+      "before": "matches!(bytes[index], b'\\n' | b'\\r' | 0)",
+      "after": "matches!(bytes[index], b'\\n' | b'\\r' | 0 | b' ')"
     }
   ],
   "retired_tests": []

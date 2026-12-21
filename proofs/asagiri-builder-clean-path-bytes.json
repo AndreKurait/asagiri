@@ -72,6 +72,16 @@
       "name": "separator-copied",
       "before": "start = index + 1;",
       "after": "start = index;"
+    },
+    {
+      "name": "review2-leading-slash",
+      "before": "if !out.is_empty() {",
+      "after": "if out.is_empty() {"
+    },
+    {
+      "name": "review2-result-emptied",
+      "before": "return Some(out);",
+      "after": "return Some(Vec::new());"
     }
   ],
   "retired_tests": []

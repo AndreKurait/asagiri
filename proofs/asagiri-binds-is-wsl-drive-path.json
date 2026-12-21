@@ -112,6 +112,16 @@
       "name": "path-read-from-root",
       "before": "let path = path_text.as_bytes();",
       "after": "let path = automount_root.as_bytes();"
+    },
+    {
+      "name": "review2-root-may-start-with-backslash",
+      "before": "root[0] != b'/'",
+      "after": "root[0] == b'\\\\'"
+    },
+    {
+      "name": "review2-only-last-part-counts",
+      "before": "has_component = has_component || len > 0;",
+      "after": "has_component = len > 0;"
     }
   ],
   "retired_tests": [

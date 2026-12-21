@@ -47,6 +47,16 @@
       "name": "first-byte-unchecked",
       "before": "let mut index = 0;",
       "after": "let mut index = 1;"
+    },
+    {
+      "name": "review2-lower-f-refused",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'e'"
+    },
+    {
+      "name": "review2-leading-zero-refused",
+      "before": "        index += 1;\n    }\n    true\n",
+      "after": "        index += 1;\n    }\n    b[0] != b'0'\n"
     }
   ],
   "retired_tests": []

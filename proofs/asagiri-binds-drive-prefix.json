@@ -10,14 +10,56 @@
     "possible arithmetic underflow/overflow"
   ],
   "mutants": [
-    {"name": "question-mark-unchecked", "before": "b[2] == b'?' && ", "after": ""},
-    {"name": "long-prefix-mixed-slashes", "before": "b[1] == b'\\\\' && b[3] == b'\\\\'", "after": "b[1] == b'\\\\' && b[3] == b'/'"},
-    {"name": "long-prefix-skipped", "before": "{ 4 } else { 0 }", "after": "{ 0 } else { 0 }"},
-    {"name": "short-spec-read", "before": "b.len() >= long + 3", "after": "b.len() >= long + 2"},
-    {"name": "last-letter-refused", "before": "b'A'..=b'Z'", "after": "b'A'..=b'Y'"},
-    {"name": "colon-unchecked", "before": "b[long + 1] == b':'", "after": "b[long + 1] != b'/'"},
-    {"name": "backslash-refused", "before": "(b[long + 2] == b'\\\\' || b[long + 2] == b'/')", "after": "b[long + 2] == b'/'"},
-    {"name": "separator-counted", "before": "{ long + 2 } else { 0 }", "after": "{ long + 3 } else { 0 }"}
+    {
+      "name": "question-mark-unchecked",
+      "before": "b[2] == b'?' && ",
+      "after": ""
+    },
+    {
+      "name": "long-prefix-mixed-slashes",
+      "before": "b[1] == b'\\\\' && b[3] == b'\\\\'",
+      "after": "b[1] == b'\\\\' && b[3] == b'/'"
+    },
+    {
+      "name": "long-prefix-skipped",
+      "before": "{ 4 } else { 0 }",
+      "after": "{ 0 } else { 0 }"
+    },
+    {
+      "name": "short-spec-read",
+      "before": "b.len() >= long + 3",
+      "after": "b.len() >= long + 2"
+    },
+    {
+      "name": "last-letter-refused",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'Y'"
+    },
+    {
+      "name": "colon-unchecked",
+      "before": "b[long + 1] == b':'",
+      "after": "b[long + 1] != b'/'"
+    },
+    {
+      "name": "backslash-refused",
+      "before": "(b[long + 2] == b'\\\\' || b[long + 2] == b'/')",
+      "after": "b[long + 2] == b'/'"
+    },
+    {
+      "name": "separator-counted",
+      "before": "{ long + 2 } else { 0 }",
+      "after": "{ long + 3 } else { 0 }"
+    },
+    {
+      "name": "review2-long-first-byte-unchecked",
+      "before": "(b[0] == b'\\\\' && b[1] == b'\\\\'",
+      "after": "(b[1] == b'\\\\'"
+    },
+    {
+      "name": "review2-long-alone-counted",
+      "before": "{ long + 2 } else { 0 }",
+      "after": "{ long + 2 } else { long }"
+    }
   ],
   "retired_tests": []
 }
