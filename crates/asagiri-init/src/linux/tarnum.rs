@@ -30,6 +30,11 @@ use pax_record_bounds::pax_record_bounds;
 mod fix_numeric_field;
 use fix_numeric_field::fix_numeric_field;
 
+// An octal number's value as from_str_radix gives it (proofs/init-tarnum-octal-digits.json).
+#[path = "tarnum/octal_digits.rs"]
+mod octal_digits;
+use octal_digits::octal_digits;
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -320,7 +325,7 @@ impl<R: Read> Read for GoNumbers<R> {
 /// An octal field as tar-rs reads it: up to its first NUL, spaces trimmed.
 fn octal(field: &[u8]) -> Option<u64> {
     let text = field.split(|&b| b == 0).next().unwrap_or_default();
-    u64::from_str_radix(std::str::from_utf8(text).ok()?.trim(), 8).ok()
+    octal_digits(std::str::from_utf8(text).ok()?.trim().as_bytes())
 }
 
 /// A numeric field, octal or (high bit set) base-256, as tar-rs reads it.
