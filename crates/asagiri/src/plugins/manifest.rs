@@ -5,16 +5,22 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+// Proved by Verus (proofs/asagiri-manifest-image-ref.json).
+mod image_ref;
 // Proved by Verus (proofs/asagiri-manifest-public-host.json).
 mod public_host;
 mod safe_file_name;
 mod site_matches;
 // Proved by Verus (proofs/asagiri-manifest-valid-id.json).
 mod valid_id;
+// Proved by Verus (proofs/asagiri-manifest-valid-share-flag.json).
+mod valid_share_flag;
+use image_ref::image_ref;
 pub use public_host::public_host;
 pub use safe_file_name::safe_file_name;
 pub use site_matches::site_matches;
 pub use valid_id::valid_id;
+pub use valid_share_flag::{SHARE_FLAGS_TAKEN, valid_share_flag};
 
 pub const FILE: &str = "asagiri-plugin.toml";
 pub const API: &str = "1";
@@ -120,18 +126,6 @@ pub struct ShareChoice {
     pub flag: String,
 }
 
-/// Names a share's `flag` can't take: `asagiri share`'s own options, plus `port`
-/// (which Asagiri sets itself in a share's values).
-pub const SHARE_FLAGS_TAKEN: &[&str] = &["name", "auth", "no-reserve", "json", "help", "h", "port"];
-
-/// A `asagiri share` flag a plugin may use: a-z, 0-9 and "-", starting with a
-/// letter, at most 16 long, and not one of Asagiri's own.
-pub fn valid_share_flag(s: &str) -> bool {
-    (1..=16).contains(&s.len())
-        && s.starts_with(|c: char| c.is_ascii_lowercase())
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && !SHARE_FLAGS_TAKEN.contains(&s)
-}
 
 /// Optional `[account]` block so Asagiri renders a native Connect / status card.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -509,11 +503,6 @@ pub fn millis(s: &str) -> Option<u64> {
         return n.trim().parse().ok();
     }
     s.strip_suffix('s')?.trim().parse::<u64>().ok()?.checked_mul(1000)
-}
-
-/// An image reference as far as its letters go; the engine parses it again.
-fn image_ref(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 255 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/:@".contains(&b)) && !s.starts_with(['-', '/', '.', ':'])
 }
 
 /// The icon reduced to its path data: every `<path>`'s `d`, joined, when
