@@ -1,0 +1,4 @@
+        proof {
+            lemma_bits(a, b, c, d, n);
+        }
+        out.push((n >> 16) as u8);

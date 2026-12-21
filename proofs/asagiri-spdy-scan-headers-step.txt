@@ -1,0 +1,6 @@
+        // The name: its length, big endian, then its bytes.
+        proof {
+            if b@.len() - at < 4 {
+                lemma_name_fails(b@, i as nat, n as nat, out@, at as int, Fault::Short);
+            }
+        }

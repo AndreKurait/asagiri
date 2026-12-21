@@ -1,0 +1,2 @@
+            let end = i + home.len();
+            let ghost before = out@;

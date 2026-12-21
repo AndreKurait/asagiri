@@ -9,6 +9,14 @@
 //! Patterns, not parsing: it runs over any text (log lines, panic
 //! messages, macOS crash reports), so it errs towards taking out too much.
 
+// By path, so that asagiri-win, which mounts this file by #[path], finds it too.
+#[path = "redact/bearer_spans.rs"]
+mod bearer_spans;
+#[path = "redact/home_spans.rs"]
+mod home_spans;
+use bearer_spans::bearer_spans;
+use home_spans::home_spans;
+
 const MARK: &str = "[redacted]";
 
 #[derive(Debug, Default)]
@@ -198,20 +206,14 @@ fn authorization(s: &str) -> String {
 /// `/Users/ada/x` → `~/x`, but not `/Users/adam`. `any_case` matches
 /// `c:\users\ADA` too.
 fn replace_home(s: &str, home: &str, any_case: bool) -> String {
-    // ASCII lower-casing keeps every byte where it was.
-    let (hay, needle) = if any_case { (s.to_ascii_lowercase(), home.to_ascii_lowercase()) } else { (s.to_owned(), home.to_owned()) };
+    // Each occurrence starts and ends where `home`'s characters do, so both
+    // ends are char boundaries.
     let mut out = String::with_capacity(s.len());
     let mut last = 0;
-    let mut from = 0;
-    while let Some(i) = hay[from..].find(&needle).map(|i| i + from) {
-        let end = i + needle.len();
-        let whole = s.as_bytes().get(end).is_none_or(|&b| !(is_word(b) || b == b'-' || b == b'.'));
-        if whole {
-            out.push_str(&s[last..i]);
-            out.push('~');
-            last = end;
-        }
-        from = end;
+    for i in home_spans(s.as_bytes(), home.as_bytes(), any_case) {
+        out.push_str(&s[last..i]);
+        out.push('~');
+        last = i + home.len();
     }
     out.push_str(&s[last..]);
     out
@@ -219,25 +221,13 @@ fn replace_home(s: &str, home: &str, any_case: bool) -> String {
 
 /// `Bearer <token>` (any case) → `Bearer [redacted]`.
 fn bearer(s: &str) -> String {
-    let lower = s.to_ascii_lowercase();
-    let b = s.as_bytes();
-    let token_byte = |c: u8| c.is_ascii_alphanumeric() || b"-._~+/=".contains(&c);
-    let (mut out, mut last, mut from) = (String::with_capacity(s.len()), 0, 0);
-    while let Some(i) = lower[from..].find("bearer").map(|i| i + from) {
-        let mut j = i + 6;
-        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-            j += 1;
-        }
-        let start = j;
-        while j < b.len() && token_byte(b[j]) {
-            j += 1;
-        }
-        if (i == 0 || !is_word(b[i - 1])) && start > i + 6 && j - start >= 8 {
-            out.push_str(&s[last..start]);
-            out.push_str(MARK);
-            last = j;
-        }
-        from = j.max(i + 6);
+    // Every range starts after an ASCII blank and ends after ASCII token
+    // bytes, so both ends are char boundaries.
+    let (mut out, mut last) = (String::with_capacity(s.len()), 0);
+    for (start, end) in bearer_spans(s.as_bytes()) {
+        out.push_str(&s[last..start]);
+        out.push_str(MARK);
+        last = end;
     }
     out.push_str(&s[last..]);
     out

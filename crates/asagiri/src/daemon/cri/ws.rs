@@ -2,10 +2,16 @@
 //! protocols use: binary/text messages, ping/pong, close. With SHA-1 and
 //! base64 for the handshake and `base64.channel.k8s.io`.
 
+mod base64_bytes;
+mod base64_value;
+mod decode_base64;
 mod frame;
 
 use std::io::{self, Read, Write};
 
+use base64_bytes::base64_bytes;
+use base64_value::base64_value;
+use decode_base64::decode_base64;
 use frame::frame;
 
 /// A message's largest size this server accepts.
@@ -19,60 +25,11 @@ pub fn accept(key: &str) -> String {
 }
 
 pub fn base64(b: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
+    base64_bytes(b).into_iter().map(char::from).collect()
 }
 
 pub fn base64_decode(s: &[u8]) -> Option<Vec<u8>> {
-    fn val(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    if s.is_empty() {
-        return Some(Vec::new());
-    }
-    if !s.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity((s.len() / 4) * 3);
-    for (idx, chunk) in s.as_chunks::<4>().0.iter().enumerate() {
-        let last = idx + 1 == s.len() / 4;
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        let pad2 = chunk[2] == b'=';
-        let pad3 = chunk[3] == b'=';
-        if (pad2 || pad3) && !last {
-            return None;
-        }
-        if pad2 && !pad3 {
-            return None;
-        }
-        let c = if pad2 { 0 } else { val(chunk[2])? };
-        let d = if pad3 { 0 } else { val(chunk[3])? };
-        let n = (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
-        out.push((n >> 16) as u8);
-        if !pad2 {
-            out.push((n >> 8) as u8);
-        }
-        if !pad3 {
-            out.push(n as u8);
-        }
-    }
-    Some(out)
+    decode_base64(s, base64_value)
 }
 
 pub fn sha1(data: &[u8]) -> [u8; 20] {

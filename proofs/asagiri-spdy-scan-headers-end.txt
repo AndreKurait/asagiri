@@ -1,0 +1,6 @@
+    proof {
+        assert forall|j: int| 0 <= j < out@.len() implies #[trigger] placed(b@, out@, j, b@.len() as int) by {
+            assert(placed(b@, out@, j, at as int));
+        }
+    }
+    Ok(out)

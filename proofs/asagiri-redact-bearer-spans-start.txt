@@ -1,0 +1,6 @@
+    proof {
+        assert(b@.len() == b.len());
+        lemma_good(b@, 0);
+    }
+    let mut out = Vec::new();
+    assert(out@ + spans(b@, 0) =~= spans(b@, 0));
