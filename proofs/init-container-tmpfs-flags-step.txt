@@ -1,0 +1,11 @@
+        proof {
+            let code = word_code(words@[index as int]);
+            if code < 10 {
+                if code % 2 == 0 {
+                    set_flag(old_f, code_bit(code));
+                } else {
+                    clear_flag(old_f, code_bit(code));
+                }
+            }
+        }
+        index += 1;

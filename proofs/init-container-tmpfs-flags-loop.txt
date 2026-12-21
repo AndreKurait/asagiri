@@ -1,0 +1,11 @@
+    while index < words.len()
+        invariant
+            0 <= index <= words@.len(),
+            known(f),
+            (f & 1 != 0) == set_by_last(words@, index as int, 1),
+            (f & 2 != 0) == set_by_last(words@, index as int, 2),
+            (f & 4 != 0) == set_by_last(words@, index as int, 4),
+            (f & 8 != 0) == set_by_last(words@, index as int, 8),
+            (f & 1024 != 0) == set_by_last(words@, index as int, 1024),
+        decreases words@.len() - index,
+    {

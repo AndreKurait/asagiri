@@ -1,0 +1,2 @@
+        let w = words[index];
+        let ghost old_f = f;

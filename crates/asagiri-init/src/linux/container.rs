@@ -3422,24 +3422,20 @@ fn mount_image_volume(at: &CStr, iv: &ImageVolume) -> io::Result<()> {
 /// A tmpfs's mount flags from its flag words, in order, so `exec` after
 /// Docker's default `noexec` wins.
 pub(super) fn tmpfs_flags(words: &[&str]) -> libc::c_ulong {
-    let mut f = 0;
-    for w in words {
-        match *w {
-            "ro" => f |= libc::MS_RDONLY,
-            "rw" => f &= !libc::MS_RDONLY,
-            "noexec" => f |= libc::MS_NOEXEC,
-            "exec" => f &= !libc::MS_NOEXEC,
-            "nosuid" => f |= libc::MS_NOSUID,
-            "suid" => f &= !libc::MS_NOSUID,
-            "nodev" => f |= libc::MS_NODEV,
-            "dev" => f &= !libc::MS_NODEV,
-            "noatime" => f |= libc::MS_NOATIME,
-            "atime" => f &= !libc::MS_NOATIME,
-            _ => {}
-        }
-    }
-    f
+    // Proved: proofs/init-container-tmpfs-flags.rs.
+    tmpfs_word_flags(words) as libc::c_ulong
 }
+
+mod tmpfs_word_flags;
+use tmpfs_word_flags::tmpfs_word_flags;
+
+const _: () = {
+    assert!(tmpfs_word_flags::MS_RDONLY == libc::MS_RDONLY as u64);
+    assert!(tmpfs_word_flags::MS_NOSUID == libc::MS_NOSUID as u64);
+    assert!(tmpfs_word_flags::MS_NODEV == libc::MS_NODEV as u64);
+    assert!(tmpfs_word_flags::MS_NOEXEC == libc::MS_NOEXEC as u64);
+    assert!(tmpfs_word_flags::MS_NOATIME == libc::MS_NOATIME as u64);
+};
 
 const CGROUP_RO_ATTRS: u64 = sys::MOUNT_ATTR_RDONLY | sys::MOUNT_ATTR_NOSUID | sys::MOUNT_ATTR_NODEV | sys::MOUNT_ATTR_NOEXEC;
 const CGROUP_RO_FLAGS: libc::c_ulong = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;

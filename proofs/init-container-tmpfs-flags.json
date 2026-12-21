@@ -1,0 +1,66 @@
+{
+  "summary": "A tmpfs's mount flags, for every list of flag words: each of MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC and MS_NOATIME is set exactly when the last word naming it (ro/rw, nosuid/suid, nodev/dev, noexec/exec, noatime/atime) sets it, other words change nothing, and no other bit is ever set.",
+  "source": "crates/asagiri-init/src/linux/container/tmpfs_word_flags.rs",
+  "signature": "pub(super) fn tmpfs_word_flags(words: &[&str]) -> u64 {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 0;",
+      "file": "proofs/init-container-tmpfs-flags-start.txt"
+    },
+    {
+      "anchor": "    while index < words.len() {",
+      "file": "proofs/init-container-tmpfs-flags-loop.txt"
+    },
+    {
+      "anchor": "        let w = words[index];",
+      "file": "proofs/init-container-tmpfs-flags-old.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/init-container-tmpfs-flags-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "exec-does-not-clear-noexec",
+      "before": "            f &= !MS_NOEXEC;",
+      "after": "            f |= MS_NOEXEC;"
+    },
+    {
+      "name": "rw-clears-everything",
+      "before": "            f &= !MS_RDONLY;",
+      "after": "            f = 0;"
+    },
+    {
+      "name": "noatime-is-nodiratime",
+      "before": "MS_NOATIME: u64 = 1024;",
+      "after": "MS_NOATIME: u64 = 2048;"
+    },
+    {
+      "name": "nodev-sets-nosuid",
+      "before": "        } else if w == \"nodev\" {\n            f |= MS_NODEV;",
+      "after": "        } else if w == \"nodev\" {\n            f |= MS_NOSUID;"
+    },
+    {
+      "name": "starts-read-only",
+      "before": "    let mut f = 0;",
+      "after": "    let mut f = MS_RDONLY;"
+    },
+    {
+      "name": "atime-never-clears",
+      "before": "} else if w == \"atime\" {",
+      "after": "} else if w == \"noatime\" {"
+    }
+  ],
+  "retired_tests": []
+}
