@@ -1,0 +1,28 @@
+{
+  "summary": "The port of a share target (a bare port or the part after the last ':' of host:port) is accepted exactly when the text is decimal digits after at most one leading plus (as str::parse::<u16> reads it) and its value is from 1 to 65535, and then it is that value, for every string.",
+  "source": "crates/asagiri/src/share/port_number.rs",
+  "signature": "pub(super) fn port_number(p: &str) -> Option<u16> {",
+  "minimum_verified": 20,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/asagiri-share-port-number-loop.txt"},
+    {"anchor": "            // More digits cannot bring the value back under u16::MAX.", "file": "proofs/asagiri-share-port-number-overflow.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-zero", "before": "if value > 0 {", "after": "if value >= 0 {"},
+    {"name": "refuse-port-1", "before": "if value > 0 {", "after": "if value > 1 {"},
+    {"name": "wrap-above-max", "before": "if value > 65535 {", "after": "if value > 131071 {"},
+    {"name": "accept-colon", "before": "b'0'..=b'9' =>", "after": "b'0'..=b':' =>"},
+    {"name": "skip-any-first-byte", "before": "bytes.len() > 1 && bytes[0] == b'+'", "after": "bytes.len() > 1"},
+    {"name": "hex-base", "before": "value * 10", "after": "value * 16"},
+    {"name": "drop-a-digit", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "non-digit-as-zero", "before": "_ => return None,", "after": "_ => 0,"}
+  ],
+  "retired_tests": []
+}

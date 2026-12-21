@@ -1124,14 +1124,20 @@ fn non_local_warning(t: &Target) -> Option<String> {
     })
 }
 
+// The port of a target, 1 to 65535. A #[path] module: asagiri-win mounts this
+// file by path.
+#[path = "share/port_number.rs"]
+mod port_number;
+use port_number::port_number;
+
 fn port_or_addr(arg: &str) -> Option<Target> {
     if !arg.is_empty() && arg.len() <= 5 && arg.bytes().all(|b| b.is_ascii_digit()) {
-        let port: u16 = arg.parse().ok().filter(|p| *p > 0)?;
+        let port: u16 = port_number(arg)?;
         let addr = format!("localhost:{port}");
         return Some(Target { addr: addr.clone(), label: String::new(), display: addr });
     }
     let (host, port) = arg.rsplit_once(':')?;
-    let port: u16 = port.parse().ok().filter(|p| *p > 0)?;
+    let port: u16 = port_number(port)?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if host.is_empty() {
         return None;
