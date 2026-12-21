@@ -184,6 +184,9 @@ proof fn lemma_nine_bytes(o: Seq<u8>)
     assert(o.subrange(0, 1).drop_last() =~= Seq::<u8>::empty());
 }
 
+// More solver budget than the default 10: a rejected variant of this body is searched for
+// further failures, and that search needed more than 5 on the CI platform, too close to the limit.
+#[verifier::rlimit(50)]
 fn unbase64_bytes(s: &[u8]) -> (result: Vec<u8>)
     ensures
         result@.len() == 6 * sextets(s@).len() / 8,
@@ -192,6 +195,9 @@ fn unbase64_bytes(s: &[u8]) -> (result: Vec<u8>)
 /* EXECUTABLE_BODY */
 }
 
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit on one platform although they depend only on the contract.
+#[verifier::spinoff_prover]
 fn main() {
     let empty: [u8; 0] = [];
     let r = unbase64_bytes(&empty);

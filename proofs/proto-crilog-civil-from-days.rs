@@ -86,9 +86,76 @@ proof fn lemma_day_of_year(doy: int)
 }
 
 
+// One more year adds one to the count of multiples of 4 (of 100, of 400) before it exactly
+// when the year is such a multiple. Each step is spelled out: left to itself the solver's
+// search over the three divisions ran out of its resource limit on one platform.
+proof fn lemma_multiples_step_4(y: int)
+    ensures (y + 4) / 4 - (y + 3) / 4 == if y % 4 == 0 { 1int } else { 0int },
+{
+    let q = y / 4;
+    let r = y % 4;
+    assert(y == 4 * q + r);
+    lemma_shift_4(r, q + 1);
+    assert(y + 4 == r + 4 * (q + 1));
+    if r == 0 {
+        lemma_shift_4(3, q);
+        assert(y + 3 == 3 + 4 * q);
+    } else {
+        lemma_shift_4(r - 1, q + 1);
+        assert(y + 3 == (r - 1) + 4 * (q + 1));
+    }
+}
+
+proof fn lemma_multiples_step_100(y: int)
+    ensures (y + 100) / 100 - (y + 99) / 100 == if y % 100 == 0 { 1int } else { 0int },
+{
+    let q = y / 100;
+    let r = y % 100;
+    assert(y == 100 * q + r);
+    lemma_shift_100(r, q + 1);
+    assert(y + 100 == r + 100 * (q + 1));
+    if r == 0 {
+        lemma_shift_100(99, q);
+        assert(y + 99 == 99 + 100 * q);
+    } else {
+        lemma_shift_100(r - 1, q + 1);
+        assert(y + 99 == (r - 1) + 100 * (q + 1));
+    }
+}
+
+proof fn lemma_multiples_step_400(y: int)
+    ensures (y + 400) / 400 - (y + 399) / 400 == if y % 400 == 0 { 1int } else { 0int },
+{
+    let q = y / 400;
+    let r = y % 400;
+    assert(y == 400 * q + r);
+    lemma_shift_400(r, q + 1);
+    assert(y + 400 == r + 400 * (q + 1));
+    if r == 0 {
+        lemma_shift_400(399, q);
+        assert(y + 399 == 399 + 400 * q);
+    } else {
+        lemma_shift_400(r - 1, q + 1);
+        assert(y + 399 == (r - 1) + 400 * (q + 1));
+    }
+}
+
 proof fn lemma_leap_count_step(y: int)
     ensures leap_years_before(y + 1) == leap_years_before(y) + if is_leap(y) { 1int } else { 0int },
 {
+    lemma_multiples_step_4(y);
+    lemma_multiples_step_100(y);
+    lemma_multiples_step_400(y);
+    // A multiple of 400 is a multiple of 100, and a multiple of 100 is a multiple of 4.
+    if y % 400 == 0 {
+        lemma_shift_100(0, 4 * (y / 400));
+        assert(y == 0 + 100 * (4 * (y / 400)));
+    }
+    if y % 100 == 0 {
+        lemma_shift_4(0, 25 * (y / 100));
+        assert(y == 0 + 4 * (25 * (y / 100)));
+    }
+    assert(leap_years_before(y + 1) == (y + 4) / 4 - (y + 100) / 100 + (y + 400) / 400);
 }
 
 proof fn lemma_shift_4(a: int, k: int)
@@ -269,6 +336,9 @@ proof fn lemma_unique(y1: int, m1: int, d1: int, y2: int, m2: int, d2: int)
     }
 }
 
+// More solver budget than the default 10: a rejected variant of this body is searched for
+// further failures, and that search ended within 7 to 10 on the CI platform, too close to the limit.
+#[verifier::rlimit(50)]
 fn civil_from_days(z: i64) -> (result: (i64, u32, u32))
     requires
         // The day numbers `secs.div_euclid(86_400)` gives for every i64 `secs`.
