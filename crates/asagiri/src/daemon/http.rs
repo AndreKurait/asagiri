@@ -10,6 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
+mod chunk_size_line;
 mod escapes_are_valid;
 mod framing_verdict;
 mod is_ctl;
@@ -17,6 +18,7 @@ mod is_token;
 mod mux_header;
 mod percent_decode_bytes;
 mod version_prefix_len;
+use chunk_size_line::{ChunkLine, chunk_size_line};
 use escapes_are_valid::escapes_are_valid;
 use framing_verdict::{Framing, framing_verdict};
 use is_ctl::is_ctl;
@@ -549,20 +551,13 @@ impl Read for Body<'_> {
             if let Err(e) = (&mut *self.r).take(MAX_CHUNK_LINE).read_line(&mut line) {
                 return Err(self.fail(e));
             }
-            // The line ends in CRLF and nothing else: a lone LF, or space
-            // around the size, would let two parsers disagree on the chunk.
-            let Some(size) = line.strip_suffix("\r\n") else {
-                return Err(self.fail(Refused::Malformed("invalid chunk-size line").into()));
-            };
-            // A chunk size may carry extensions after a semicolon; none of
-            // them may hold a control character (RFC 9112 §7.1.1).
-            let (size, ext) = size.split_once(';').unwrap_or((size, ""));
-            if ext.bytes().any(is_ctl) {
-                return Err(self.fail(Refused::Malformed("bad chunk extension").into()));
-            }
-            self.left = match parse_number(size.as_bytes(), true) {
-                Some(n) => n,
-                None => return Err(self.fail(Refused::Malformed("bad chunk size").into())),
+            // The line ends in CRLF and nothing else, and its extensions
+            // hold no control character (see `chunk_size_line`).
+            self.left = match chunk_size_line(line.as_bytes(), is_ctl, parse_number) {
+                ChunkLine::Size(n) => n,
+                ChunkLine::Unterminated => return Err(self.fail(Refused::Malformed("invalid chunk-size line").into())),
+                ChunkLine::BadExtension => return Err(self.fail(Refused::Malformed("bad chunk extension").into())),
+                ChunkLine::BadSize => return Err(self.fail(Refused::Malformed("bad chunk size").into())),
             };
             if self.left == 0 {
                 // Trailers, then the blank line.
