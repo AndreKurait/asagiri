@@ -1777,12 +1777,16 @@ const KEEP_ALIVE_ON: &str = "<key>KeepAlive</key><dict><key>SuccessfulExit</key>
 /// after a crash only, and RunAtLoad false is honoured.
 const KEEP_ALIVE_OFF: &str = "<key>KeepAlive</key><dict><key>Crashed</key><true/></dict>";
 
+// A path as LaunchAgent plist text.
+mod agent_plist_text;
+use agent_plist_text::agent_plist_text;
+
 /// A LaunchAgent for `asagiri daemon`: started at login when `run_at_load` is
 /// true, restarted if it crashes, never restarted after a clean exit. When
 /// `run_at_load` is false the job is not started at load (KeepAlive then only
 /// covers crashes, as `SuccessfulExit` would force RunAtLoad on).
 pub(crate) fn agent_plist_xml(exe: &Path, log: &Path, run_at_load: bool) -> String {
-    let esc = |p: &Path| p.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
+    let esc = |p: &Path| agent_plist_text(&p.to_string_lossy());
     let run = if run_at_load { "true" } else { "false" };
     let keep = if run_at_load { KEEP_ALIVE_ON } else { KEEP_ALIVE_OFF };
     format!(
