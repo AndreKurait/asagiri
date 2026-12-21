@@ -27,6 +27,8 @@ use super::network::{ip_str, parse_ip};
 
 mod block;
 pub use block::block;
+mod cidr_base;
+use cidr_base::cidr_base;
 mod private_base;
 use private_base::private_base;
 
@@ -77,8 +79,8 @@ pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
     if !bits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
-    let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
+    let bits: u8 = bits.parse().ok()?;
+    let base = cidr_base(u32::from_be_bytes(ip), bits)?.to_be_bytes();
     Some((base, bits))
 }
 
@@ -230,9 +232,9 @@ pub fn read_list(v: &Value) -> Vec<HostNet> {
             if !bits.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
+            let bits: u8 = bits.parse().ok()?;
             let ip = parse_ip(ip)?;
-            let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
+            let base = cidr_base(u32::from_be_bytes(ip), bits)?.to_be_bytes();
             let name: String = n["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(128).collect();
             Some(HostNet { name, net: (base, bits) })
         })
