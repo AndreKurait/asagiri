@@ -2,7 +2,7 @@
 //! Proved for every input by proofs/asagiri-ingest-room-left.rs.
 
 /// Free space a write must leave on the data disk.
-pub const FREE_FLOOR: u64 = 1 << 30;
+const FREE_FLOOR: u64 = 1 << 30;
 
 /// `free` is what the disk has free (`None`: unknown, which does not refuse);
 /// a write of `more` bytes must leave `FREE_FLOOR` of it.

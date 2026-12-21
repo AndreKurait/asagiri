@@ -46,7 +46,6 @@ mod room_left;
 mod sweep_verdict;
 mod write_admission;
 use hex_digits::hex_digits;
-pub use room_left::FREE_FLOOR;
 use room_left::room_left;
 use sweep_verdict::{SweepVerdict, sweep_verdict};
 use write_admission::{WriteAdmission, write_admission};
