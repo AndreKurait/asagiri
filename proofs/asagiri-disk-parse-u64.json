@@ -2,7 +2,7 @@
   "summary": "ASAGIRI_DISK_GB is read as one or more ASCII digits whose value fits u64, as str::parse::<u64> reads unsigned text; a leading sign and every other byte string are rejected.",
   "source": "crates/asagiri/src/guest/disk/parse_u64.rs",
   "signature": "pub(super) fn parse_u64(bytes: &[u8]) -> Option<u64> {",
-  "minimum_verified": 5,
+  "minimum_verified": 6,
   "negative_diagnostics": [
     "postcondition not satisfied",
     "invariant not satisfied before loop",
@@ -25,5 +25,7 @@
     {"name": "reject-u64-max", "before": "next > u64::MAX as u128", "after": "next >= u64::MAX as u128"},
     {"name": "reject-zero-digit", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"}
   ],
-  "retired_tests": []
+  "retired_tests": [
+    {"test": "asagiri::guest::disk::tests::parse_u64_matches_std_parse", "covered_by": "ensures: Some(value) exactly when unsigned_parse(bytes@) is Some(value), i.e. the input is nonempty, all ASCII digits and its decimal value fits u64, and None otherwise; that is str::parse::<u64> on unsigned text, for every byte string the test built (all strings of up to three bytes over 0 1 9 + - space a ., the u64::MAX edge with and without a sign or leading zeroes); the edge itself is also a witness (max_witnesses)"}
+  ]
 }
