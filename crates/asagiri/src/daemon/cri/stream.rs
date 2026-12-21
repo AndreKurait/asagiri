@@ -25,11 +25,13 @@ use super::{containers, store, ws, NS};
 use crate::daemon::containerd::{tasks, Ctx};
 
 mod flags_problem;
+mod forward_admit;
 mod pending_error_fits;
 mod resize_dims;
 mod take_line;
 
 use flags_problem::{flags_problem, FlagProblem};
+use forward_admit::{forward_admit, Admit};
 use pending_error_fits::{pending_error_fits, MAX_PENDING_ERRORS};
 use resize_dims::resize_dims;
 use take_line::take_line;
@@ -839,11 +841,6 @@ fn error_stream_fits(errors: &HashMap<String, u32>, rid: &str) -> bool {
     pending_error_fits(rid.len(), errors.contains_key(rid), errors.len())
 }
 
-/// Per-stream outbound write buffer cap for port-forward (4 MiB): large enough
-/// for fast localhost bursts without false drops, bounded so a stalled backend
-/// never grows memory without bound or blocks other SPDY streams.
-const MAX_FORWARD_WRITE_BYTES: usize = 4 * 1024 * 1024;
-
 enum ForwardChunk {
     Data(Vec<u8>),
     Fin,
@@ -917,11 +914,9 @@ impl ForwardWriter {
     fn enqueue(&self, data: Vec<u8>, fin: bool) -> Result<(), ()> {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if q.closed {
-            return Err(());
-        }
-        if !data.is_empty() {
-            if q.queued_bytes.saturating_add(data.len()) > MAX_FORWARD_WRITE_BYTES {
+        match forward_admit(q.queued_bytes, data.len(), q.closed) {
+            Admit::Closed => return Err(()),
+            Admit::Overflow => {
                 q.closed = true;
                 q.chunks.clear();
                 q.queued_bytes = 0;
@@ -931,8 +926,12 @@ impl ForwardWriter {
                 unsafe { libc::shutdown(std::os::fd::AsRawFd::as_raw_fd(&*self.file), libc::SHUT_RDWR) };
                 return Err(());
             }
-            q.queued_bytes += data.len();
-            q.chunks.push_back(ForwardChunk::Data(data));
+            Admit::Queue(queued) => {
+                q.queued_bytes = queued;
+                if !data.is_empty() {
+                    q.chunks.push_back(ForwardChunk::Data(data));
+                }
+            }
         }
         if fin {
             q.chunks.push_back(ForwardChunk::Fin);
@@ -1338,7 +1337,7 @@ mod tests {
 
         let t0 = Instant::now();
         let mut overflowed = false;
-        // Blast 64 KiB chunks well past TCP buffer + MAX_FORWARD_WRITE_BYTES:
+        // Blast 64 KiB chunks well past TCP buffer + forward_admit::MAX_FORWARD_WRITE_BYTES:
         // enqueue must stay non-blocking and return Err(()) once capped.
         for _ in 0..256 {
             if fw.enqueue(vec![0x55; 64 * 1024], false).is_err() {
