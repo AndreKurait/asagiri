@@ -20,6 +20,7 @@ mod is_token;
 mod mux_header;
 mod percent_decode_bytes;
 mod version_prefix_len;
+mod version_range;
 use adds_connection_close::adds_connection_close;
 use chunk_size_line::{ChunkLine, chunk_size_line};
 use compare_versions::compare_versions;
@@ -30,6 +31,7 @@ use is_token::is_token;
 use mux_header::mux_header;
 use percent_decode_bytes::percent_decode_bytes;
 use version_prefix_len::version_prefix_len;
+use version_range::{VersionRange, version_range};
 
 /// API version this daemon speaks. The Docker CLI negotiates down to it.
 pub const API_VERSION: &str = "1.48";
@@ -223,14 +225,11 @@ impl Request {
     }
 
     pub fn version_error(&self) -> Option<String> {
-        use std::cmp::Ordering::{Greater, Less};
         let version = self.api_version.as_deref()?;
-        if compare_versions(version, MIN_API_VERSION) == Less {
-            Some(format!("client version {version} is too old. Minimum supported API version is {MIN_API_VERSION}, please upgrade your client to a newer version"))
-        } else if compare_versions(version, API_VERSION) == Greater {
-            Some(format!("client version {version} is too new. Maximum supported API version is {API_VERSION}"))
-        } else {
-            None
+        match version_range(version, MIN_API_VERSION, API_VERSION, compare_versions) {
+            VersionRange::TooOld => Some(format!("client version {version} is too old. Minimum supported API version is {MIN_API_VERSION}, please upgrade your client to a newer version")),
+            VersionRange::TooNew => Some(format!("client version {version} is too new. Maximum supported API version is {API_VERSION}")),
+            VersionRange::Supported => None,
         }
     }
 

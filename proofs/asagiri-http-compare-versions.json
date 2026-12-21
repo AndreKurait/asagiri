@@ -1,8 +1,18 @@
 {
-  "summary": "Two API versions compare as their dot-separated numbers do, first difference deciding, a missing or empty number reading as 0 and a number that str::parse::<u64> refuses (or that overflows) as u64::MAX, for every pair of strings; swapping them reverses the order.",
-  "source": "crates/asagiri/src/daemon/http/compare_versions.rs",
-  "signature": "pub(super) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {",
-  "minimum_verified": 29,
+  "summary": "Two API versions compare as their dot-separated numbers do, first difference deciding, a missing or empty number reading as 0 and a number that str::parse::<u64> refuses (or that overflows) as u64::MAX, for every pair of strings; swapping them reverses the order; a requested version is too old exactly when it orders below the minimum, too new exactly when it is not too old and orders above the maximum, and supported otherwise.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs",
+      "signature": "pub(super) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {",
+      "marker": "compare"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/http/version_range.rs",
+      "signature": "pub(super) fn version_range(version: &str, min: &str, max: &str, compare: impl Fn(&str, &str) -> std::cmp::Ordering) -> VersionRange {",
+      "marker": "range"
+    }
+  ],
+  "minimum_verified": 41,
   "negative_diagnostics": [
     "assertion failed",
     "postcondition not satisfied",
@@ -16,76 +26,116 @@
   "annotations": [
     {
       "anchor": "    let (mut i, mut j) = (Some(0usize), Some(0usize));",
-      "file": "proofs/asagiri-http-compare-versions-ghost.txt"
+      "file": "proofs/asagiri-http-compare-versions-ghost.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "anchor": "    while i.is_some() || j.is_some() {",
-      "file": "proofs/asagiri-http-compare-versions-loop.txt"
+      "file": "proofs/asagiri-http-compare-versions-loop.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "anchor": "            while end < a.len() && a[end] != b'.' {",
-      "file": "proofs/asagiri-http-compare-versions-dot-a.txt"
+      "file": "proofs/asagiri-http-compare-versions-dot-a.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "anchor": "                while k < end {",
-      "file": "proofs/asagiri-http-compare-versions-digits-a.txt"
+      "file": "proofs/asagiri-http-compare-versions-digits-a.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "anchor": "                        x = u64::MAX;",
-      "file": "proofs/asagiri-http-compare-versions-reject-a.txt"
+      "file": "proofs/asagiri-http-compare-versions-reject-a.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "anchor": "            while end < b.len() && b[end] != b'.' {",
-      "file": "proofs/asagiri-http-compare-versions-dot-b.txt"
+      "file": "proofs/asagiri-http-compare-versions-dot-b.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "anchor": "                while l < end {",
-      "file": "proofs/asagiri-http-compare-versions-digits-b.txt"
+      "file": "proofs/asagiri-http-compare-versions-digits-b.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "anchor": "                        y = u64::MAX;",
-      "file": "proofs/asagiri-http-compare-versions-reject-b.txt"
+      "file": "proofs/asagiri-http-compare-versions-reject-b.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "anchor": "        if x != y {",
-      "file": "proofs/asagiri-http-compare-versions-bounds.txt"
+      "file": "proofs/asagiri-http-compare-versions-bounds.txt",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     }
   ],
   "mutants": [
     {
       "name": "empty-number-is-max",
       "before": "x = if k == end { u64::MAX } else { 0 };",
-      "after": "x = if k == end { 0 } else { 0 };"
+      "after": "x = if k == end { 0 } else { 0 };",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "name": "overflow-wraps",
       "before": "x = if x > (u64::MAX - d) / 10 { u64::MAX } else { x * 10 + d };",
-      "after": "x = if x > (u64::MAX - d) / 10 { x } else { x * 10 + d };"
+      "after": "x = if x > (u64::MAX - d) / 10 { x } else { x * 10 + d };",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "name": "non-digit-ignored",
       "before": "                        x = u64::MAX;\n                        k = end;",
-      "after": "                        x = u64::MAX;\n                        k = end;\n                        x = 0;"
+      "after": "                        x = u64::MAX;\n                        k = end;\n                        x = 0;",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "name": "plus-refused",
       "before": "let mut l = if b[start] == b'+' { start + 1 } else { start };",
-      "after": "let mut l = start;"
+      "after": "let mut l = start;",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "name": "missing-number-is-max",
       "before": "        let mut y = 0u64;",
-      "after": "        let mut y = u64::MAX;"
+      "after": "        let mut y = u64::MAX;",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "name": "trailing-dot-ignored",
       "before": "j = if end < b.len() { Some(end + 1) } else { None };",
-      "after": "j = if end + 1 < b.len() { Some(end + 1) } else { None };"
+      "after": "j = if end + 1 < b.len() { Some(end + 1) } else { None };",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
     },
     {
       "name": "order-reversed",
       "before": "return if x < y { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };",
-      "after": "return if x < y { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };"
+      "after": "return if x < y { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
+    },
+    {
+      "name": "minimum-excluded",
+      "before": "if matches!(compare(version, min), std::cmp::Ordering::Less) {",
+      "after": "if !matches!(compare(version, min), std::cmp::Ordering::Greater) {",
+      "source": "crates/asagiri/src/daemon/http/version_range.rs"
+    },
+    {
+      "name": "maximum-excluded",
+      "before": "} else if matches!(compare(version, max), std::cmp::Ordering::Greater) {",
+      "after": "} else if !matches!(compare(version, max), std::cmp::Ordering::Less) {",
+      "source": "crates/asagiri/src/daemon/http/version_range.rs"
+    },
+    {
+      "name": "maximum-checked-against-minimum",
+      "before": "compare(version, max)",
+      "after": "compare(version, min)",
+      "source": "crates/asagiri/src/daemon/http/version_range.rs"
+    },
+    {
+      "name": "too-new-accepted",
+      "before": "        VersionRange::TooNew\n",
+      "after": "        VersionRange::Supported\n",
+      "source": "crates/asagiri/src/daemon/http/version_range.rs"
     }
   ],
   "retired_tests": [

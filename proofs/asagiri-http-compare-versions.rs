@@ -2,7 +2,9 @@ use vstd::prelude::*;
 
 verus! {
 
-/* EXECUTABLE_ITEMS */
+/* EXECUTABLE_ITEMS:compare */
+
+/* EXECUTABLE_ITEMS:range */
 
 spec fn utf8(s: &str) -> Seq<u8> {
     vstd::utf8::encode_utf8(s@)
@@ -165,7 +167,7 @@ fn compare_versions(a: &str, b: &str) -> (result: std::cmp::Ordering)
         result == reverse(order_from(utf8(b), utf8(a), 0)),
         utf8(a) == utf8(b) ==> result == std::cmp::Ordering::Equal,
 {
-/* EXECUTABLE_BODY */
+/* EXECUTABLE_BODY:compare */
 }
 
 /// `1.47` against `1.47`.
@@ -437,6 +439,217 @@ proof fn witness_20()
     assert(utf8("0") =~= seq![0x30u8]);
     assert(order_from(Seq::<u8>::empty(), seq![0x30u8], 0) == std::cmp::Ordering::Equal) by (compute_only);
 }
+
+/// Where a version falls between `min` and `max`, both included, for every
+/// version, given a `compare` that is `compare_versions`.
+fn version_range(version: &str, min: &str, max: &str, compare: impl Fn(&str, &str) -> std::cmp::Ordering) -> (result: VersionRange)
+    requires
+        forall|x: &str, y: &str| compare.requires((x, y)),
+        forall|x: &str, y: &str, r: std::cmp::Ordering| #[trigger] compare.ensures((x, y), r) ==> r == order_from(utf8(x), utf8(y), 0),
+    ensures
+        order_from(utf8(version), utf8(min), 0) == std::cmp::Ordering::Less ==> result == VersionRange::TooOld,
+        order_from(utf8(version), utf8(min), 0) != std::cmp::Ordering::Less
+            && order_from(utf8(version), utf8(max), 0) == std::cmp::Ordering::Greater ==> result == VersionRange::TooNew,
+        order_from(utf8(version), utf8(min), 0) != std::cmp::Ordering::Less
+            && order_from(utf8(version), utf8(max), 0) != std::cmp::Ordering::Greater ==> result == VersionRange::Supported,
+{
+/* EXECUTABLE_BODY:range */
+}
+
+/// `1.23` against the range 1.24 to 1.48.
+proof fn range_witness_0()
+    ensures
+        order_from(utf8("1.23"), utf8("1.24"), 0) == std::cmp::Ordering::Less,
+{
+    reveal_strlit("1.23");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.23"@);
+    assert(utf8("1.23") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x33u8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x32u8, 0x33u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Less) by (compute_only);
+}
+
+/// `1.24` against the range 1.24 to 1.48.
+proof fn range_witness_1()
+    ensures
+        order_from(utf8("1.24"), utf8("1.24"), 0) == std::cmp::Ordering::Equal,
+        order_from(utf8("1.24"), utf8("1.48"), 0) == std::cmp::Ordering::Less,
+{
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Equal) by (compute_only);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], 0) == std::cmp::Ordering::Less) by (compute_only);
+}
+
+/// `1.24.0` against the range 1.24 to 1.48.
+proof fn range_witness_2()
+    ensures
+        order_from(utf8("1.24.0"), utf8("1.24"), 0) == std::cmp::Ordering::Equal,
+        order_from(utf8("1.24.0"), utf8("1.48"), 0) == std::cmp::Ordering::Less,
+{
+    reveal_strlit("1.24.0");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24.0"@);
+    assert(utf8("1.24.0") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8, 0x2eu8, 0x30u8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8, 0x2eu8, 0x30u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Equal) by (compute_only);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8, 0x2eu8, 0x30u8], seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], 0) == std::cmp::Ordering::Less) by (compute_only);
+}
+
+/// `1.47.0` against the range 1.24 to 1.48.
+proof fn range_witness_3()
+    ensures
+        order_from(utf8("1.47.0"), utf8("1.24"), 0) == std::cmp::Ordering::Greater,
+        order_from(utf8("1.47.0"), utf8("1.48"), 0) == std::cmp::Ordering::Less,
+{
+    reveal_strlit("1.47.0");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.47.0"@);
+    assert(utf8("1.47.0") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x37u8, 0x2eu8, 0x30u8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x34u8, 0x37u8, 0x2eu8, 0x30u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Greater) by (compute_only);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x34u8, 0x37u8, 0x2eu8, 0x30u8], seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], 0) == std::cmp::Ordering::Less) by (compute_only);
+}
+
+/// `1.48` against the range 1.24 to 1.48.
+proof fn range_witness_4()
+    ensures
+        order_from(utf8("1.48"), utf8("1.24"), 0) == std::cmp::Ordering::Greater,
+        order_from(utf8("1.48"), utf8("1.48"), 0) == std::cmp::Ordering::Equal,
+{
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Greater) by (compute_only);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], 0) == std::cmp::Ordering::Equal) by (compute_only);
+}
+
+/// `1.48.1` against the range 1.24 to 1.48.
+proof fn range_witness_5()
+    ensures
+        order_from(utf8("1.48.1"), utf8("1.24"), 0) == std::cmp::Ordering::Greater,
+        order_from(utf8("1.48.1"), utf8("1.48"), 0) == std::cmp::Ordering::Greater,
+{
+    reveal_strlit("1.48.1");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48.1"@);
+    assert(utf8("1.48.1") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8, 0x2eu8, 0x31u8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8, 0x2eu8, 0x31u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Greater) by (compute_only);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8, 0x2eu8, 0x31u8], seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], 0) == std::cmp::Ordering::Greater) by (compute_only);
+}
+
+/// `1.` against the range 1.24 to 1.48.
+proof fn range_witness_6()
+    ensures
+        order_from(utf8("1."), utf8("1.24"), 0) == std::cmp::Ordering::Less,
+{
+    reveal_strlit("1.");
+    vstd::utf8::is_ascii_chars_encode_utf8("1."@);
+    assert(utf8("1.") =~= seq![0x31u8, 0x2eu8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x31u8, 0x2eu8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Less) by (compute_only);
+}
+
+/// `1` against the range 1.24 to 1.48.
+proof fn range_witness_7()
+    ensures
+        order_from(utf8("1"), utf8("1.24"), 0) == std::cmp::Ordering::Less,
+{
+    reveal_strlit("1");
+    vstd::utf8::is_ascii_chars_encode_utf8("1"@);
+    assert(utf8("1") =~= seq![0x31u8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x31u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Less) by (compute_only);
+}
+
+/// `2` against the range 1.24 to 1.48.
+proof fn range_witness_8()
+    ensures
+        order_from(utf8("2"), utf8("1.24"), 0) == std::cmp::Ordering::Greater,
+        order_from(utf8("2"), utf8("1.48"), 0) == std::cmp::Ordering::Greater,
+{
+    reveal_strlit("2");
+    vstd::utf8::is_ascii_chars_encode_utf8("2"@);
+    assert(utf8("2") =~= seq![0x32u8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x32u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Greater) by (compute_only);
+    assert(order_from(seq![0x32u8], seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], 0) == std::cmp::Ordering::Greater) by (compute_only);
+}
+
+/// `1.99999999999999999999` against the range 1.24 to 1.48.
+proof fn range_witness_9()
+    ensures
+        order_from(utf8("1.99999999999999999999"), utf8("1.24"), 0) == std::cmp::Ordering::Greater,
+        order_from(utf8("1.99999999999999999999"), utf8("1.48"), 0) == std::cmp::Ordering::Greater,
+{
+    reveal_strlit("1.99999999999999999999");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.99999999999999999999"@);
+    assert(utf8("1.99999999999999999999") =~= seq![0x31u8, 0x2eu8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8]);
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8], seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Greater) by (compute_only);
+    assert(order_from(seq![0x31u8, 0x2eu8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8, 0x39u8], seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8], 0) == std::cmp::Ordering::Greater) by (compute_only);
+}
+
+/// `` against the range 1.24 to 1.48.
+proof fn range_witness_10()
+    ensures
+        order_from(utf8(""), utf8("1.24"), 0) == std::cmp::Ordering::Less,
+{
+    reveal_strlit("");
+    vstd::utf8::is_ascii_chars_encode_utf8(""@);
+    assert(utf8("") =~= Seq::<u8>::empty());
+    reveal_strlit("1.24");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.24"@);
+    assert(utf8("1.24") =~= seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8]);
+    reveal_strlit("1.48");
+    vstd::utf8::is_ascii_chars_encode_utf8("1.48"@);
+    assert(utf8("1.48") =~= seq![0x31u8, 0x2eu8, 0x34u8, 0x38u8]);
+    assert(order_from(Seq::<u8>::empty(), seq![0x31u8, 0x2eu8, 0x32u8, 0x34u8], 0) == std::cmp::Ordering::Less) by (compute_only);
+}
 #[verifier::spinoff_prover]
 fn main() {
     let r = compare_versions("1.47", "1.47");
@@ -502,6 +715,39 @@ fn main() {
     let r = compare_versions("", "0");
     proof { witness_20(); }
     assert(r == std::cmp::Ordering::Equal);
+    let r = version_range("1.23", "1.24", "1.48", compare_versions);
+    proof { range_witness_0(); }
+    assert(r == VersionRange::TooOld);
+    let r = version_range("1.24", "1.24", "1.48", compare_versions);
+    proof { range_witness_1(); }
+    assert(r == VersionRange::Supported);
+    let r = version_range("1.24.0", "1.24", "1.48", compare_versions);
+    proof { range_witness_2(); }
+    assert(r == VersionRange::Supported);
+    let r = version_range("1.47.0", "1.24", "1.48", compare_versions);
+    proof { range_witness_3(); }
+    assert(r == VersionRange::Supported);
+    let r = version_range("1.48", "1.24", "1.48", compare_versions);
+    proof { range_witness_4(); }
+    assert(r == VersionRange::Supported);
+    let r = version_range("1.48.1", "1.24", "1.48", compare_versions);
+    proof { range_witness_5(); }
+    assert(r == VersionRange::TooNew);
+    let r = version_range("1.", "1.24", "1.48", compare_versions);
+    proof { range_witness_6(); }
+    assert(r == VersionRange::TooOld);
+    let r = version_range("1", "1.24", "1.48", compare_versions);
+    proof { range_witness_7(); }
+    assert(r == VersionRange::TooOld);
+    let r = version_range("2", "1.24", "1.48", compare_versions);
+    proof { range_witness_8(); }
+    assert(r == VersionRange::TooNew);
+    let r = version_range("1.99999999999999999999", "1.24", "1.48", compare_versions);
+    proof { range_witness_9(); }
+    assert(r == VersionRange::TooNew);
+    let r = version_range("", "1.24", "1.48", compare_versions);
+    proof { range_witness_10(); }
+    assert(r == VersionRange::TooOld);
 }
 
 }
