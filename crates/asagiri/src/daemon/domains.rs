@@ -6,6 +6,7 @@
 //! the wildcard address, so serving needs no root. Only connections from
 //! this Mac are served.
 
+mod html_escaped;
 mod listened_port;
 mod start_ports;
 
@@ -17,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::engine::Engine;
+use html_escaped::html_escaped;
 use listened_port::listened_port;
 use start_ports::start_ports;
 
@@ -889,8 +891,11 @@ fn local_host(host: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost") || name.ends_with(".asagiri.local") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// `s` with `&`, `<`, `>` and `"` as entities. Only ASCII bytes change,
+/// into ASCII, so the bytes stay UTF-8 and the lossy conversion never
+/// replaces anything.
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    String::from_utf8_lossy(&html_escaped(s.as_bytes())).into_owned()
 }
 
 #[cfg(test)]

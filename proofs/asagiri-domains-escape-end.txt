@@ -1,0 +1,9 @@
+    }
+    proof {
+        assert(s@.subrange(0, s@.len() as int) =~= s@);
+        lemma_no_markup(s@);
+        if forall|j: int| 0 <= j < s@.len() ==> s@[j] != 38u8 && s@[j] != 60u8 && s@[j] != 62u8 && s@[j] != 34u8 {
+            lemma_plain(s@);
+        }
+    }
+    out
