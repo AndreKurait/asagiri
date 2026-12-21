@@ -482,7 +482,11 @@ The builder's `ADD <url>` downloads, What's new pictures and the native builder'
   while ICMP still goes out `eth0` instead of the tunnel. On some macOS 15+
   configurations, `InternetSharing` also drops guest ICMP echo packets even
   when TCP and DNS work. Use TCP or HTTP probes for reachability checks inside
-  macOS containers for now (Kiri #1413).
+  macOS containers, or set `ASAGIRI_EGRESS_ICMP=on` for the engine: it then
+  relays containers' outbound echo requests over the Mac's own network (an
+  unprivileged ICMP socket; the Mac's loopback, link-local and the VM's own
+  subnet are refused) and the replies come back to the container. It is off by
+  default, and off, ping goes through NAT as before (Kiri #1413).
 
 - **Linux: a stale user fontconfig cache (`~/.cache/fontconfig`) can stall
   WebKit2GTK on first window launch.** On some Ubuntu-based desktops, stale
