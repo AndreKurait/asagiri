@@ -1,0 +1,72 @@
+{
+  "summary": "asagiri-init accepts a TZ zone name exactly when it is 1 to 255 bytes of ASCII letters, digits and _+-./ whose '/'-separated components are all nonempty and neither '.' nor '..', so it can never be absolute or climb out of the zoneinfo directory.",
+  "source": "crates/asagiri-init/src/linux/localtime/valid_tz_name.rs",
+  "signature": "pub fn valid_tz_name(tz: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index <= bytes.len() {",
+      "file": "proofs/init-localtime-valid-tz-name-loop.txt"
+    },
+    {
+      "anchor": "            let n = index - start;",
+      "file": "proofs/init-localtime-valid-tz-name-component.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-256-bytes",
+      "before": "bytes.len() > 255",
+      "after": "bytes.len() > 256"
+    },
+    {
+      "name": "accept-dot-dot",
+      "before": "n <= 2 && ",
+      "after": "n <= 1 && "
+    },
+    {
+      "name": "accept-empty-component",
+      "before": "if n == 0 || (",
+      "after": "if n == 9 || ("
+    },
+    {
+      "name": "accept-backslash",
+      "before": "b'_' | b'+'",
+      "after": "b'_' | b'\\\\' | b'+'"
+    },
+    {
+      "name": "skip-last-component",
+      "before": "if index == bytes.len() || bytes[index] == b'/' {",
+      "after": "if index < bytes.len() && bytes[index] == b'/' {"
+    },
+    {
+      "name": "refuse-plus",
+      "before": "b'_' | b'+' | b'-'",
+      "after": "b'_' | b'-'"
+    },
+    {
+      "name": "refuse-three-dots",
+      "before": "(n <= 2 && bytes[start] == b'.'",
+      "after": "(n <= 3 && bytes[start] == b'.'"
+    },
+    {
+      "name": "refuse-dot-prefix",
+      "before": "bytes[start] == b'.' && bytes[index - 1] == b'.')",
+      "after": "bytes[start] == b'.')"
+    },
+    {
+      "name": "accept-non-ascii",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'9' | 0x80..=0xff"
+    }
+  ],
+  "retired_tests": []
+}
