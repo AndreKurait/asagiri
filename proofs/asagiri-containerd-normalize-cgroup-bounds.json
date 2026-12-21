@@ -1,0 +1,74 @@
+{
+  "summary": "A registered cgroup v2 path is normalized, for every byte string, to the offsets after one leading /sys/fs/cgroup (only when it ends there or before a '/') and before every trailing '/', and refused when a byte is a control byte, when what is left is not '/' and more, or when a '/'-separated segment after that '/' is empty, '.' or '..'.",
+  "source": "crates/asagiri/src/daemon/containerd/normalize_cgroup_bounds.rs",
+  "signature": "pub(super) fn normalize_cgroup_bounds(raw: &[u8]) -> Option<(usize, usize)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < n {",
+      "file": "proofs/asagiri-containerd-normalize-cgroup-bounds-ctrl.txt"
+    },
+    {
+      "anchor": "        if raw[index] < 0x20",
+      "file": "proofs/asagiri-containerd-normalize-cgroup-bounds-ctrlif.txt"
+    },
+    {
+      "anchor": "    while end > start && raw[end - 1] == b'/' {",
+      "file": "proofs/asagiri-containerd-normalize-cgroup-bounds-trim.txt"
+    },
+    {
+      "anchor": "    while i <= end {",
+      "file": "proofs/asagiri-containerd-normalize-cgroup-bounds-seg.txt"
+    },
+    {
+      "anchor": "            let len = i - seg;",
+      "file": "proofs/asagiri-containerd-normalize-cgroup-bounds-bad.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "del-allowed",
+      "before": " || raw[index] == 0x7f",
+      "after": ""
+    },
+    {
+      "name": "sysfs-prefix-of-sibling-stripped",
+      "before": "&& (n == 14 || raw[14] == b'/')",
+      "after": ""
+    },
+    {
+      "name": "one-letter-path-refused",
+      "before": "if end - start <= 1 || raw[start] != b'/' {",
+      "after": "if end - start <= 2 || raw[start] != b'/' {"
+    },
+    {
+      "name": "relative-accepted",
+      "before": "if end - start <= 1 || raw[start] != b'/' {",
+      "after": "if end - start <= 1 {"
+    },
+    {
+      "name": "empty-segment-accepted",
+      "before": "            if len == 0 || (len == 1",
+      "after": "            if (len == 1"
+    },
+    {
+      "name": "dot-dot-accepted",
+      "before": "|| (len == 2 && raw[seg] == b'.' && raw[seg + 1] == b'.')",
+      "after": "|| (len == 2 && raw[seg] == b'.' && raw[seg + 1] == b'/')"
+    },
+    {
+      "name": "one-trailing-slash-kept",
+      "before": "        end -= 1;\n",
+      "after": "        end -= 1;\n        break;\n"
+    }
+  ],
+  "retired_tests": []
+}

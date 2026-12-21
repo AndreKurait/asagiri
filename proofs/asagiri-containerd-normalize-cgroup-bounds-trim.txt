@@ -1,0 +1,15 @@
+    proof {
+        assert(start as int == start_of(raw@));
+        assert(forall|i: int| 0 <= i < raw@.len() ==> !is_ctrl(#[trigger] raw@[i]));
+        assert(!(exists|i: int| 0 <= i < raw@.len() && #[trigger] is_ctrl(raw@[i])));
+        lemma_trim(raw@, start as int, n as int);
+    }
+    while end > start && raw[end - 1] == b'/'
+        invariant
+            n == raw@.len(),
+            n <= isize::MAX,
+            start <= end <= n,
+            start as int == start_of(raw@),
+            trim(raw@, start as int, end as int) == trim(raw@, start as int, n as int),
+        decreases end,
+    {

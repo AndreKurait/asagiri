@@ -46,6 +46,8 @@ mod introspection;
 mod leases;
 pub mod moby;
 mod namespaces;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod normalize_cgroup_bounds;
 pub mod snapshots;
 pub mod streaming;
 pub mod tasks;
@@ -55,6 +57,7 @@ mod unified_cgroup_line;
 pub mod version;
 
 use cgroup_path_len::cgroup_path_len;
+use normalize_cgroup_bounds::normalize_cgroup_bounds;
 use unified_cgroup_line::unified_cgroup_line;
 
 use std::collections::HashMap;
@@ -517,21 +520,10 @@ fn engine_peer(p: Peer) -> Result<Peer, &'static str> {
 /// and control characters.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn normalize_cgroup(raw: &str) -> Option<String> {
-    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return None;
-    }
-    let rel = match raw.strip_prefix("/sys/fs/cgroup") {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
-        _ => raw,
-    };
-    let rel = rel.trim_end_matches('/');
-    if !rel.starts_with('/') || rel.len() <= 1 {
-        return None;
-    }
-    if rel[1..].split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
-        return None;
-    }
-    Some(rel.to_owned())
+    // Both offsets sit beside ASCII bytes (after `/sys/fs/cgroup`, before a
+    // `/`) or at an end, so the slice is on char boundaries.
+    let (start, end) = normalize_cgroup_bounds(raw.as_bytes())?;
+    Some(raw[start..end].to_owned())
 }
 
 /// The unified cgroup v2 path (`0::...`) from a `/proc/<pid>/cgroup` snapshot.
