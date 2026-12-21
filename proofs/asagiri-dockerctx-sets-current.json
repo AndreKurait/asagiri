@@ -1,0 +1,55 @@
+{
+  "summary": "The Windows docker-config repair sets currentContext to Asagiri's only with --use, or for setup when it names a context that is gone or is empty while Docker Desktop is not installed; the repair at every start never changes it, never rewrites ours, and looks for meta.json only for a valid name of another context.",
+  "source": "crates/asagiri/src/dockerctx/sets_current.rs",
+  "signature": "pub(super) fn sets_current(force_use: bool, set_current_if_empty: bool, cur: &str, ours: &str, desktop_installed: bool, name_valid: bool, meta_exists: impl FnOnce() -> bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let want_ours =",
+      "file": "proofs/asagiri-dockerctx-sets-current-default.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "background-repair-changes",
+      "before": "(set_current_if_empty && (dangling",
+      "after": "(true && (dangling"
+    },
+    {
+      "name": "rewrite-ours",
+      "before": "want_ours && cur != ours",
+      "after": "want_ours"
+    },
+    {
+      "name": "meta-ignored",
+      "before": "!name_valid || !meta_exists() ||",
+      "after": "!name_valid ||"
+    },
+    {
+      "name": "empty-with-desktop",
+      "before": "(cur.is_empty() && !desktop_installed)",
+      "after": "cur.is_empty()"
+    },
+    {
+      "name": "desktop-always-dangling",
+      "before": "(cur == \"desktop-linux\" && !desktop_installed)",
+      "after": "cur == \"desktop-linux\""
+    },
+    {
+      "name": "dangling-ignored",
+      "before": "(dangling ||",
+      "after": "(false ||"
+    },
+    {
+      "name": "desktop-name-wrong",
+      "before": "(cur == \"desktop-linux\"",
+      "after": "(cur == \"desktop\""
+    }
+  ],
+  "retired_tests": []
+}
