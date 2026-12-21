@@ -115,5 +115,10 @@
       "after": "MAX_SEEN: usize = 255"
     }
   ],
-  "retired_tests": []
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::mirror::tests::a_full_memory_still_takes_the_stores_registries",
+      "covered_by": "views(final(seen)@) == evicted(added(views(old(seen)@), views(now@), now@.len() as int), views(now@)) fixes every memory after each call (length MAX_SEEN, the oldest absent entry evicted, no docker.io); views(result@) == seq![hub()] + views(final(seen)@) with the clause that every entry of now except Docker Hub stays gives the answer's new registry and its single docker.io"
+    }
+  ]
 }
