@@ -29,6 +29,16 @@
       "name": "bit-inverted",
       "before": "q[2] & 0x01 != 0",
       "after": "q[2] & 0x01 == 0"
+    },
+    {
+      "name": "review-two-byte-message-read",
+      "before": "q.len() > 2",
+      "after": "q.len() >= 2"
+    },
+    {
+      "name": "review-z-bit-counts",
+      "before": "0x01 != 0",
+      "after": "0x03 != 0"
     }
   ],
   "retired_tests": [

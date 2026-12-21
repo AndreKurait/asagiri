@@ -17,7 +17,9 @@
     {"name": "udp-told", "before": "if has_own || over_tcp {", "after": "if true {"},
     {"name": "larger-total", "before": "MAX_PENDING: usize = 1024;", "after": "MAX_PENDING: usize = 2048;"},
     {"name": "larger-client-share", "before": "MAX_PER_CLIENT: usize = 256;", "after": "MAX_PER_CLIENT: usize = 257;"},
-    {"name": "own-share-as-large", "before": "MAX_OWN_PER_CLIENT: usize = 16;", "after": "MAX_OWN_PER_CLIENT: usize = 256;"}
+    {"name": "own-share-as-large", "before": "MAX_OWN_PER_CLIENT: usize = 16;", "after": "MAX_OWN_PER_CLIENT: usize = 256;"},
+    {"name": "review-wrong-counter", "before": "mine >= MAX_PER_CLIENT", "after": "mine_own >= MAX_PER_CLIENT"},
+    {"name": "review-udp-refusal-takes-slot", "before": "return Admission::Drop;", "after": "return Admission::Take;"}
   ],
   "retired_tests": []
 }

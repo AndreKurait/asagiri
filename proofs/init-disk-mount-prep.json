@@ -17,7 +17,9 @@
     {"name": "error-state-skipped", "before": "(true, false) => MountPrep::Repair,", "after": "(true, false) => MountPrep::Ready,"},
     {"name": "repair-forgotten-when-growing", "before": "(true, true) => MountPrep::RepairAndGrow(target_blocks),", "after": "(true, true) => MountPrep::Grow(target_blocks),"},
     {"name": "clean-disk-checked", "before": "(false, false) => MountPrep::Ready,", "after": "(false, false) => MountPrep::Repair,"},
-    {"name": "grow-to-current-size", "before": "(true, true) => MountPrep::RepairAndGrow(target_blocks),", "after": "(true, true) => MountPrep::RepairAndGrow(blocks),"}
+    {"name": "grow-to-current-size", "before": "(true, true) => MountPrep::RepairAndGrow(target_blocks),", "after": "(true, true) => MountPrep::RepairAndGrow(blocks),"},
+    {"name": "review-grow-marks-repair", "before": "(false, true) => MountPrep::Grow(target_blocks),", "after": "(false, true) => MountPrep::RepairAndGrow(target_blocks),"},
+    {"name": "review-bytes-compared-to-blocks", "before": "let needs_grow = target_blocks > blocks;", "after": "let needs_grow = bytes > blocks;"}
   ],
   "retired_tests": []
 }

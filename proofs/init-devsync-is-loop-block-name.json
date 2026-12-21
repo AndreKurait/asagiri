@@ -172,6 +172,18 @@
       "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
       "before": "while end < packet.len() && packet[end] != 0 {",
       "after": "while end + 1 < packet.len() && packet[end] != 0 {"
+    },
+    {
+      "name": "review-devname-only-after-subsystem",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "} else if field.len() >= DEVNAME.len() {",
+      "after": "} else if is_block && field.len() >= DEVNAME.len() {"
+    },
+    {
+      "name": "review-devname-as-suffix",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "let head = &field[..DEVNAME.len()];",
+      "after": "let head = &field[field.len() - DEVNAME.len()..];"
     }
   ],
   "retired_tests": [
