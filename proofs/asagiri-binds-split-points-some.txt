@@ -1,0 +1,12 @@
+    proof {
+        assert forall|i: int, j: int| #[trigger] first_colon(spec@, skip as int, i) && #[trigger] first_colon(spec@, i + 1, j)
+            implies no_colon(spec@, j + 1, spec@.len() as int) by {
+            first_colon_unique(spec@, skip as int, i, source_end as int);
+            if target_end < spec@.len() {
+                first_colon_unique(spec@, source_end + 1, j, target_end as int);
+            } else {
+                assert(spec@[j] == b':');
+            }
+        }
+    }
+    Some((source_end, target_end))

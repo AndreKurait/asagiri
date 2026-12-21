@@ -14,10 +14,12 @@ use crate::wsl_paths::WSL_ASAGIRI_DIR;
 mod clean_bytes;
 mod drive_prefix;
 mod is_wsl_drive_path;
+mod split_points;
 
 use clean_bytes::clean_bytes;
 use drive_prefix::drive_prefix;
 pub use is_wsl_drive_path::is_wsl_drive_path;
+use split_points::split_points;
 
 fn wsl_roots_dir() -> String {
     format!("{}/roots", wsl_asagiri_dir())
@@ -200,19 +202,15 @@ pub fn split(spec: &str, wsl: Option<&Wsl>) -> Result<(String, String, String), 
 /// [`split`], translating Linux paths from an integrated WSL distro
 /// (`wsl_distro = Some("<NAME>")`) into `/mnt/wsl/asagiri/roots/<NAME>/…`.
 pub fn split_for(spec: &str, wsl: Option<&Wsl>, wsl_distro: Option<&str>, windows_compose: bool) -> Result<(String, String, String), Error> {
-    let bad = || Error::BadRequest(format!("invalid volume specification: {spec}"));
     // `c:/app` is the volume `c` at /app, as in moby's Windows parser: a
     // drive is the source only when an absolute target follows it.
-    let has_drive = (wsl.is_some() || wsl_distro.is_some())
-        && spec[drive_prefix(spec)..].split(':').nth(1).is_some_and(|d| d.starts_with('/'));
-    let skip = if has_drive { drive_prefix(spec) } else { 0 };
-    let Some(i) = spec[skip..].find(':').map(|i| skip + i) else { return Err(bad()) };
-    let (src, rest) = (&spec[..i], &spec[i + 1..]);
-    let (dst, opts) = match rest.split(':').collect::<Vec<_>>().as_slice() {
-        [d] => (*d, ""),
-        [d, o] => (*d, *o),
-        _ => return Err(bad()),
+    let drive = if wsl.is_some() || wsl_distro.is_some() { drive_prefix(spec) } else { 0 };
+    let Some((i, j)) = split_points(spec.as_bytes(), drive) else {
+        return Err(Error::BadRequest(format!("invalid volume specification: {spec}")));
     };
+    // `i` and `j` are at a `:` (or `j` at the end): both are char boundaries.
+    let (src, dst) = (&spec[..i], &spec[i + 1..j]);
+    let opts = if j < spec.len() { &spec[j + 1..] } else { "" };
     let src = if src.starts_with('/') || looks_windows(src) {
         mount_source(src, wsl, wsl_distro, windows_compose)?
     } else {

@@ -1,0 +1,91 @@
+{
+  "summary": "A bind spec splits at the first ':' from the start, or from after the drive prefix when the first ':' after the drive is followed by '/', with the target running to the next ':' or the end and options after it; no ':' for the source or a third ':' refuses the spec.",
+  "source": "crates/asagiri/src/daemon/binds/split_points.rs",
+  "signature": "pub(super) fn split_points(spec: &[u8], drive: usize) -> Option<(usize, usize)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while colon < spec.len() && spec[colon] != b':' {",
+      "file": "proofs/asagiri-binds-split-points-colon.txt"
+    },
+    {
+      "anchor": "    let mut source_end = skip;",
+      "file": "proofs/asagiri-binds-split-points-skip.txt"
+    },
+    {
+      "anchor": "    while source_end < spec.len() && spec[source_end] != b':' {",
+      "file": "proofs/asagiri-binds-split-points-source.txt"
+    },
+    {
+      "anchor": "    if source_end >= spec.len() {",
+      "file": "proofs/asagiri-binds-split-points-none.txt"
+    },
+    {
+      "anchor": "    while target_end < spec.len() && spec[target_end] != b':' {",
+      "file": "proofs/asagiri-binds-split-points-target.txt"
+    },
+    {
+      "anchor": "        while rest < spec.len() {",
+      "file": "proofs/asagiri-binds-split-points-rest.txt"
+    },
+    {
+      "anchor": "            if spec[rest] == b':' {",
+      "file": "proofs/asagiri-binds-split-points-many.txt"
+    },
+    {
+      "anchor": "    Some((source_end, target_end))",
+      "file": "proofs/asagiri-binds-split-points-some.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "drive-always-source",
+      "before": "spec[colon + 1] == b'/' { drive }",
+      "after": "spec[colon + 1] != 0 { drive }"
+    },
+    {
+      "name": "drive-without-target-check",
+      "before": "drive > 0 && colon < spec.len() && colon + 1 < spec.len() && spec[colon + 1] == b'/'",
+      "after": "drive > 0 && colon < spec.len()"
+    },
+    {
+      "name": "drive-ignored",
+      "before": "{ drive } else { 0 }",
+      "after": "{ 0 } else { 0 }"
+    },
+    {
+      "name": "source-colon-kept",
+      "before": "let mut target_end = source_end + 1;",
+      "after": "let mut target_end = source_end;"
+    },
+    {
+      "name": "third-colon-allowed",
+      "before": "                return None;",
+      "after": "                return Some((source_end, target_end));"
+    },
+    {
+      "name": "options-scan-skips-bytes",
+      "before": "            rest += 1;",
+      "after": "            rest += 2;"
+    },
+    {
+      "name": "no-colon-accepted",
+      "before": "        return None;\n    }\n    let mut target_end",
+      "after": "        return Some((source_end, source_end));\n    }\n    let mut target_end"
+    },
+    {
+      "name": "options-colon-skipped",
+      "before": "let mut rest = target_end + 1;",
+      "after": "let mut rest = target_end + 2;"
+    }
+  ],
+  "retired_tests": []
+}
