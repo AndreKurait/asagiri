@@ -1,0 +1,169 @@
+{
+  "summary": "A certificate's issuer, subject and public key are read exactly when it is one DER SEQUENCE filling the input whose content starts with a SEQUENCE tbsCertificate holding, after an optional [0] version, two elements of any tag (serial, signature algorithm), a SEQUENCE issuer, one element (validity), a SEQUENCE subject and a SEQUENCE spki; each is returned as its complete element, and every element read takes a short length below 0x80 or 1 to 4 big-endian length bytes and must fit in its input.",
+  "sources": [
+    {
+      "source": "crates/asagiri-image/src/roots/der_element.rs",
+      "signature": "pub(super) fn der_element(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {",
+      "marker": "element"
+    },
+    {
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "signature": "pub(super) fn identity_of(der: &[u8], element: impl Fn(&[u8]) -> Option<(u8, &[u8], &[u8])>) -> Option<(&[u8], &[u8], &[u8])> {",
+      "marker": "identity"
+    }
+  ],
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    if b.len() < 2 {",
+      "file": "proofs/image-roots-identity-start.txt",
+      "source": "crates/asagiri-image/src/roots/der_element.rs"
+    },
+    {
+      "anchor": "        let n = (first & 0x7f) as usize;",
+      "file": "proofs/image-roots-identity-mask.txt",
+      "source": "crates/asagiri-image/src/roots/der_element.rs"
+    },
+    {
+      "anchor": "        while index < n {",
+      "file": "proofs/image-roots-identity-loop.txt",
+      "source": "crates/asagiri-image/src/roots/der_element.rs"
+    },
+    {
+      "anchor": "        (first as usize, rest)",
+      "file": "proofs/image-roots-identity-short.txt",
+      "source": "crates/asagiri-image/src/roots/der_element.rs"
+    },
+    {
+      "anchor": "        (len, &rest[n..])",
+      "file": "proofs/image-roots-identity-long.txt",
+      "source": "crates/asagiri-image/src/roots/der_element.rs"
+    },
+    {
+      "anchor": "    Some((tag, &rest[..len], &rest[len..]))",
+      "file": "proofs/image-roots-identity-split.txt",
+      "source": "crates/asagiri-image/src/roots/der_element.rs"
+    },
+    {
+      "anchor": "    let (cert_tag, cert, tail) = element(der)?;",
+      "file": "proofs/image-roots-identity-cert.txt",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs"
+    },
+    {
+      "anchor": "    let (issuer_tag, _, after_issuer) = element(after_signature)?;",
+      "file": "proofs/image-roots-identity-issuer.txt",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs"
+    },
+    {
+      "anchor": "    let (subject_tag, _, after_subject) = element(after_validity)?;",
+      "file": "proofs/image-roots-identity-subject.txt",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs"
+    },
+    {
+      "anchor": "    let (spki_tag, _, after_spki) = element(after_subject)?;",
+      "file": "proofs/image-roots-identity-spki.txt",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs"
+    },
+    {
+      "anchor": "    Some((issuer, subject, spki))",
+      "file": "proofs/image-roots-identity-fields.txt",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "short-form-includes-0x80",
+      "source": "crates/asagiri-image/src/roots/der_element.rs",
+      "before": "if first < 0x80 {",
+      "after": "if first <= 0x80 {"
+    },
+    {
+      "name": "five-length-bytes",
+      "source": "crates/asagiri-image/src/roots/der_element.rs",
+      "before": "n > 4",
+      "after": "n > 5"
+    },
+    {
+      "name": "indefinite-length-accepted",
+      "source": "crates/asagiri-image/src/roots/der_element.rs",
+      "before": "n == 0 || ",
+      "after": ""
+    },
+    {
+      "name": "little-endian-length",
+      "source": "crates/asagiri-image/src/roots/der_element.rs",
+      "before": "len = len * 256 + rest[index] as usize;",
+      "after": "len = len + (rest[index] as usize) * 256;"
+    },
+    {
+      "name": "content-overruns",
+      "source": "crates/asagiri-image/src/roots/der_element.rs",
+      "before": "if rest.len() < len {",
+      "after": "if rest.len() + 1 < len {"
+    },
+    {
+      "name": "tag-from-length-byte",
+      "source": "crates/asagiri-image/src/roots/der_element.rs",
+      "before": "let tag = b[0];",
+      "after": "let tag = b[1];"
+    },
+    {
+      "name": "trailing-bytes-accepted",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "cert_tag != 0x30 || !tail.is_empty()",
+      "after": "cert_tag != 0x30"
+    },
+    {
+      "name": "outer-tag-unchecked",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "cert_tag != 0x30 || ",
+      "after": ""
+    },
+    {
+      "name": "tbs-tag-unchecked",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "if tbs_tag != 0x30 {",
+      "after": "if tbs_tag == 0 {"
+    },
+    {
+      "name": "version-not-skipped",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "rest = after_ver;",
+      "after": "rest = tbs;"
+    },
+    {
+      "name": "signature-not-skipped",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "let after_signature = element(after_serial)?.2;",
+      "after": "let after_signature = after_serial;"
+    },
+    {
+      "name": "subject-tag-unchecked",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "if subject_tag != 0x30 {",
+      "after": "if subject_tag == 0 {"
+    },
+    {
+      "name": "subject-runs-to-the-end",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "let subject = &after_validity[..after_validity.len() - after_subject.len()];",
+      "after": "let subject = &after_validity[..after_validity.len()];"
+    },
+    {
+      "name": "spki-tag-unchecked",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "if spki_tag != 0x30 {",
+      "after": "if spki_tag == 0 {"
+    }
+  ],
+  "retired_tests": []
+}
