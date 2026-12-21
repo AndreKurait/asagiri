@@ -10638,8 +10638,14 @@ mod tests {
         assert_eq!(signal("BOGUS"), 15);
     }
 
+    /// It runs alone in a process of its own: a test beside it that starts
+    /// a process can fork while `client` is open, and the copy the child
+    /// holds until it executes keeps the socket open after the drop.
     #[test]
     fn disconnected_distinguishes_half_close_from_full_close() {
+        if !crate::alone::rerun("daemon::api::tests::disconnected_distinguishes_half_close_from_full_close") {
+            return;
+        }
         let (server, client) = UnixStream::pair().unwrap();
         assert!(!disconnected(&server));
         client.shutdown(std::net::Shutdown::Write).unwrap();

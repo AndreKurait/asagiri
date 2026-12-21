@@ -5,6 +5,8 @@
 
 use std::process::ExitCode;
 
+#[cfg(all(test, unix))]
+mod alone;
 #[cfg(target_os = "macos")]
 mod bench;
 #[cfg(target_os = "macos")]

@@ -1767,8 +1767,14 @@ mod tests {
     /// closes while body frames still arrive, `101 UPGRADED` streams, mid-stream
     /// `CLOSE` aborts, `CLOSE` while `connect()` is in flight, and unreachable
     /// sockets must leave zero entries in `Conns` and leak zero descriptors.
+    ///
+    /// It counts the process's open descriptors, so it runs alone in a
+    /// process of its own: the tests beside it open and close theirs.
     #[test]
     fn half_close_keepalive_errors_upgrades_and_aborts_leak_zero_fds_or_entries() {
+        if !crate::alone::rerun("bridge::tests::half_close_keepalive_errors_upgrades_and_aborts_leak_zero_fds_or_entries") {
+            return;
+        }
         crate::daemon::raise_open_files();
         let dir = temp("no-fd-leak-1049");
         let sock = dir.join("d.sock");
