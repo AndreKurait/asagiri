@@ -3598,21 +3598,22 @@ fn cgroup_mounts_under(mountinfo: &str, target: &Path) -> Vec<MountInfoEntry> {
 /// Translates mountinfo per-mount option words into `mount(2)` flags so locked
 /// flags in a user namespace are preserved during `MS_BIND | MS_REMOUNT`.
 fn mount_opts_flags(opts: &str) -> libc::c_ulong {
-    let mut f = 0 as libc::c_ulong;
-    for w in opts.split(',') {
-        match w {
-            "nosuid" => f |= libc::MS_NOSUID,
-            "nodev" => f |= libc::MS_NODEV,
-            "noexec" => f |= libc::MS_NOEXEC,
-            "noatime" => f |= libc::MS_NOATIME,
-            "nodiratime" => f |= libc::MS_NODIRATIME,
-            "relatime" => f |= libc::MS_RELATIME,
-            "strictatime" => f |= libc::MS_STRICTATIME,
-            _ => {}
-        }
-    }
-    f
+    // Proved: proofs/init-container-mount-opts-flags.rs.
+    mount_opts_bits(opts.as_bytes()) as libc::c_ulong
 }
+
+mod mount_opts_bits;
+use mount_opts_bits::mount_opts_bits;
+
+const _: () = {
+    assert!(mount_opts_bits::MS_NOSUID == libc::MS_NOSUID as u64);
+    assert!(mount_opts_bits::MS_NODEV == libc::MS_NODEV as u64);
+    assert!(mount_opts_bits::MS_NOEXEC == libc::MS_NOEXEC as u64);
+    assert!(mount_opts_bits::MS_NOATIME == libc::MS_NOATIME as u64);
+    assert!(mount_opts_bits::MS_NODIRATIME == libc::MS_NODIRATIME as u64);
+    assert!(mount_opts_bits::MS_RELATIME == libc::MS_RELATIME as u64);
+    assert!(mount_opts_bits::MS_STRICTATIME == libc::MS_STRICTATIME as u64);
+};
 
 fn remount_single(target: &CStr, extra_flags: libc::c_ulong, mountinfo_opts: Option<&str>) -> io::Result<()> {
     let mut flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | extra_flags;

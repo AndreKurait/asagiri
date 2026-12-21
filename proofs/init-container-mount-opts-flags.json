@@ -1,0 +1,69 @@
+{
+  "summary": "The mount(2) flags of a mountinfo option string, for every byte string: the OR of MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_NOATIME, MS_NODIRATIME, MS_RELATIME and MS_STRICTATIME for exactly the comma-separated words that are nosuid, nodev, noexec, noatime, nodiratime, relatime and strictatime, so every other word (rw, ro, a prefix or a longer word) adds nothing and no other bit is ever set.",
+  "source": "crates/asagiri-init/src/linux/container/mount_opts_bits.rs",
+  "signature": "pub(super) fn mount_opts_bits(opts: &[u8]) -> u64 {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut start = 0usize;",
+      "file": "proofs/init-container-mount-opts-flags-start.txt"
+    },
+    {
+      "anchor": "    loop {",
+      "file": "proofs/init-container-mount-opts-flags-loop.txt"
+    },
+    {
+      "anchor": "        while end < opts.len() && opts[end] != b',' {",
+      "file": "proofs/init-container-mount-opts-flags-word.txt"
+    },
+    {
+      "anchor": "        let w = &opts[start..end];",
+      "file": "proofs/init-container-mount-opts-flags-old.txt"
+    },
+    {
+      "anchor": "        if end == opts.len() {",
+      "file": "proofs/init-container-mount-opts-flags-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "relatime-is-strictatime",
+      "before": "MS_RELATIME: u64 = 0x20_0000;",
+      "after": "MS_RELATIME: u64 = 0x100_0000;"
+    },
+    {
+      "name": "nodev-sets-nosuid",
+      "before": "            f |= MS_NODEV;",
+      "after": "            f |= MS_NOSUID;"
+    },
+    {
+      "name": "noexec-dropped",
+      "before": "            f |= MS_NOEXEC;",
+      "after": "            f |= 0;"
+    },
+    {
+      "name": "word-flags-replace",
+      "before": "            f |= MS_NOATIME;",
+      "after": "            f = MS_NOATIME;"
+    },
+    {
+      "name": "byte-after-comma-skipped",
+      "before": "        start = end + 1;",
+      "after": "        start = end + 2;"
+    },
+    {
+      "name": "starts-relatime",
+      "before": "    let mut f = 0;",
+      "after": "    let mut f = MS_RELATIME;"
+    }
+  ],
+  "retired_tests": []
+}
