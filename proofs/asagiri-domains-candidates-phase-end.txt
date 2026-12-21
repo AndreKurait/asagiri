@@ -1,0 +1,10 @@
+        proof {
+            if phase == 0 {
+                npub = out@.len() as int;
+                assert(out@.subrange(0, npub) =~= out@.subrange(start, out@.len() as int));
+            } else {
+                assert(out@.subrange(0, npub) =~= before);
+                assert(before.subrange(0, npub) =~= before);
+            }
+        }
+        if phase == 0 {

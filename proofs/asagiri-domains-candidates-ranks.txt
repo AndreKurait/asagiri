@@ -1,0 +1,9 @@
+        while at < list.len()
+            invariant
+                0 <= at <= list@.len(),
+                ranks@.len() == at,
+                forall|k: int| 0 <= k < at ==> ranks@[k] as int == rank_of(list@[k]),
+                forall|p: u16| rank.requires((p,)),
+                forall|p: u16, r: usize| rank.ensures((p,), r) ==> r as int == rank_of(p),
+            decreases list@.len() - at,
+        {

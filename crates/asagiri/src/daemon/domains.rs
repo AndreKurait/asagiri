@@ -9,6 +9,8 @@
 mod checked_ports;
 mod html_escaped;
 mod listened_port;
+mod port_rank;
+mod ranked_candidates;
 mod start_ports;
 
 use std::io::{self, Read, Write};
@@ -22,6 +24,8 @@ use super::engine::Engine;
 use checked_ports::{PortRefusal, checked_ports};
 use html_escaped::html_escaped;
 use listened_port::listened_port;
+use port_rank::port_rank;
+use ranked_candidates::ranked_candidates;
 use start_ports::start_ports;
 
 /// Largest request head read before routing.
@@ -691,30 +695,12 @@ pub struct Target {
     pub exposed: Vec<u16>,
 }
 
-/// Ports web servers usually listen on, most likely first.
-const WEB_PORTS: [u16; 14] = [80, 8080, 3000, 8000, 5000, 5173, 4200, 8888, 9000, 8081, 4000, 3001, 15672, 8443];
-/// Ports that are surely not a web page: databases, queues, caches.
-const NOT_WEB: [u16; 12] = [5432, 3306, 6379, 27017, 5672, 4369, 25672, 9042, 11211, 1433, 1521, 2181];
-
 /// The ports that could be the web port, best first, and whether the first
 /// is certain (the label, or the only port published): published ports
 /// before ports only declared, and within each, common web ports first and
 /// database and queue ports last.
 fn candidates(t: &Target) -> (Vec<u16>, bool) {
-    if let Some(p) = t.label {
-        return (vec![p], true);
-    }
-    let rank = |p: &u16| WEB_PORTS.iter().position(|w| w == p).unwrap_or(if NOT_WEB.contains(p) { usize::MAX } else { WEB_PORTS.len() });
-    let sorted = |v: &[u16]| {
-        let mut v = v.to_vec();
-        v.sort_unstable_by_key(|p| (rank(p), *p));
-        v.dedup();
-        v
-    };
-    let mut out = sorted(&t.published);
-    let sure = out.len() == 1;
-    out.extend(sorted(&t.exposed).into_iter().filter(|p| !t.published.contains(p)));
-    (out, sure)
+    ranked_candidates(t.label, &t.published, &t.exposed, port_rank)
 }
 
 /// Of the candidates, the first the container listens on; with none

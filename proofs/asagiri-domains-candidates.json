@@ -1,0 +1,174 @@
+{
+  "summary": "A container's candidate web ports for every label and port lists: the label alone and certain; otherwise each published port once, then each port only declared and not published once, each group strictly ordered by port_rank (WEB_PORTS order, unknown ports, NOT_WEB ports last) and then by number, certain exactly when one distinct port is published.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs",
+      "signature": "pub(super) fn port_rank(p: u16) -> usize {",
+      "marker": "rank"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "signature": "pub(super) fn ranked_candidates(label: Option<u16>, published: &[u16], exposed: &[u16], rank: impl Fn(u16) -> usize) -> (Vec<u16>, bool) {",
+      "marker": "cands"
+    }
+  ],
+  "minimum_verified": 10,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < WEB_PORTS.len() {",
+      "file": "proofs/asagiri-domains-candidates-rank-web.txt",
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs"
+    },
+    {
+      "anchor": "    while index < NOT_WEB.len() {",
+      "file": "proofs/asagiri-domains-candidates-rank-not-web.txt",
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs"
+    },
+    {
+      "anchor": "        return (out, true);",
+      "file": "proofs/asagiri-domains-candidates-label.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "    let mut phase = 0;",
+      "file": "proofs/asagiri-domains-candidates-phase.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "    while phase < 2 {",
+      "file": "proofs/asagiri-domains-candidates-outer.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "        while at < list.len() {",
+      "file": "proofs/asagiri-domains-candidates-ranks.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "        let mut last: Option<(usize, u16)> = None;",
+      "file": "proofs/asagiri-domains-candidates-start.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "        loop {",
+      "file": "proofs/asagiri-domains-candidates-select.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "            while index < list.len() {",
+      "file": "proofs/asagiri-domains-candidates-scan.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "            match best {",
+      "file": "proofs/asagiri-domains-candidates-match.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "            last = best;",
+      "file": "proofs/asagiri-domains-candidates-taken.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "        if phase == 0 {",
+      "file": "proofs/asagiri-domains-candidates-phase-end.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    },
+    {
+      "anchor": "    (out, sure)",
+      "file": "proofs/asagiri-domains-candidates-end.txt",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "label-pushed-twice",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "    if let Some(p) = label {\n        out.push(p);",
+      "after": "    if let Some(p) = label {\n        out.push(p);\n        out.push(p);"
+    },
+    {
+      "name": "repeats-kept",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "Some((lr, lp)) => r > lr || (r == lr && p > lp),",
+      "after": "Some((lr, lp)) => r > lr || (r == lr && p >= lp),"
+    },
+    {
+      "name": "number-order-reversed",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "Some((br, bp)) => r < br || (r == br && p < bp),",
+      "after": "Some((br, bp)) => r < br || (r == br && p > bp),"
+    },
+    {
+      "name": "published-declared-twice",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "(phase == 0 || !published.contains(&p))",
+      "after": "(phase == 0 || !exposed.contains(&p))"
+    },
+    {
+      "name": "rank-ignored",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "Some((br, bp)) => r < br || (r == br && p < bp),",
+      "after": "Some((br, bp)) => p < bp,"
+    },
+    {
+      "name": "databases-not-last",
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs",
+      "before": "return usize::MAX;",
+      "after": "return WEB_PORTS.len();"
+    },
+    {
+      "name": "certain-with-several-published",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "sure = out.len() == 1;",
+      "after": "sure = out.len() >= 1;"
+    },
+    {
+      "name": "unknown-ranked-last",
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs",
+      "before": "    WEB_PORTS.len()\n}",
+      "after": "    usize::MAX\n}"
+    },
+    {
+      "name": "last-web-port-missed",
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs",
+      "before": "if WEB_PORTS[index] == p {",
+      "after": "if WEB_PORTS[index] == p && index < 13 {"
+    },
+    {
+      "name": "rank-off-by-one",
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs",
+      "before": "            return index;",
+      "after": "            return index + 1;"
+    },
+    {
+      "name": "https-alt-port-dropped",
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs",
+      "before": "15672, 8443];",
+      "after": "15672, 8444];"
+    },
+    {
+      "name": "postgres-dropped",
+      "source": "crates/asagiri/src/daemon/domains/port_rank.rs",
+      "before": "[5432, 3306,",
+      "after": "[5433, 3306,"
+    },
+    {
+      "name": "ranks-shifted",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "let r = ranks[index];",
+      "after": "let r = ranks[0];"
+    }
+  ],
+  "retired_tests": []
+}

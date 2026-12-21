@@ -1,0 +1,40 @@
+            proof {
+                let b = best->Some_0.1;
+                lemma_key(b, b);
+                if last is Some {
+                    lemma_key(last->Some_0.1, b);
+                }
+                assert(out@ =~= old_out.push(b));
+                assert(out@.subrange(0, start) =~= old_out.subrange(0, start));
+                assert(out@.subrange(start, out@.len() as int) =~= old_out.subrange(start, old_out.len() as int).push(b));
+                assert forall|i: int, j: int| start <= i < j < out@.len() implies less(out@[i], out@[j]) by {
+                    if j == out@.len() - 1 {
+                        if let Some(l) = last {
+                            if i < j - 1 {
+                                assert(less(old_out[i], old_out[old_out.len() - 1]));
+                            }
+                        }
+                    } else {
+                        assert(less(old_out[i], old_out[j]));
+                    }
+                }
+                assert forall|x: u16| list@.contains(x) && !skip.contains(x) && !less(b, x) implies out@.subrange(start, out@.len() as int).contains(x) by {
+                    let k = choose|k: int| 0 <= k < list@.len() && list@[k] == x;
+                    lemma_key(x, b);
+                    if let Some(l) = last {
+                        lemma_key(l.1, x);
+                        if !less(l.1, x) {
+                            let s = old_out.subrange(start, old_out.len() as int);
+                            let m = choose|m: int| 0 <= m < s.len() && s[m] == x;
+                            assert(out@.subrange(start, out@.len() as int)[m] == x);
+                        } else {
+                            assert(x == b);
+                            assert(out@.subrange(start, out@.len() as int)[out@.len() - 1 - start] == x);
+                        }
+                    } else {
+                        assert(x == b);
+                        assert(out@.subrange(start, out@.len() as int)[out@.len() - 1 - start] == x);
+                    }
+                }
+            }
+            last = best;
