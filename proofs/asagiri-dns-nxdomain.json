@@ -1,0 +1,89 @@
+{
+  "summary": "NXDOMAIN for every query of at least 12 bytes: the query's id and question (as question_end finds it, or the header alone) are copied, QR and RA are set, opcode and RD are kept, AA and TC cleared, RCODE is 3, QDCOUNT is exactly 1 with a question and 0 without, and every other count is zero.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/dns/question_end.rs",
+      "signature": "pub(super) fn question_end(q: &[u8]) -> Option<usize> {",
+      "marker": "question_end"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "signature": "pub(super) fn nxdomain_reply(query: &[u8], question_end: impl Fn(&[u8]) -> Option<usize>) -> Vec<u8> {",
+      "marker": "nxdomain_reply"
+    }
+  ],
+  "minimum_verified": 9,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    loop {",
+      "file": "proofs/asagiri-dns-question-end-loop.txt",
+      "source": "crates/asagiri/src/daemon/dns/question_end.rs"
+    },
+    {
+      "anchor": "    let mut r = Vec::new();",
+      "file": "proofs/asagiri-dns-nxdomain-bounds.txt",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "servfail-instead",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": "0x80 | 3;",
+      "after": "0x80 | 2;"
+    },
+    {
+      "name": "truncation-bit-kept",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": "(query[2] & 0x79)",
+      "after": "(query[2] & 0x7b)"
+    },
+    {
+      "name": "question-count-high-byte-kept",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": "        r[4] = 0;\n        r[5] = 1;",
+      "after": "        r[4] = query[4];\n        r[5] = 1;"
+    },
+    {
+      "name": "header-only-claims-a-question",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": "if end > 12 {",
+      "after": "if end >= 12 {"
+    },
+    {
+      "name": "nothing-copied-without-a-question",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": ".unwrap_or(12)",
+      "after": ".unwrap_or(0)"
+    },
+    {
+      "name": "question-cut",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": ".min(query.len())",
+      "after": ".min(query.len() - 1)"
+    },
+    {
+      "name": "additional-count-kept",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": "    r[11] = 0;\n",
+      "after": "    r[11] = query[11];\n"
+    },
+    {
+      "name": "answer-count-low-byte-kept",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": "    r[7] = 0;\n",
+      "after": "    r[6] = 0;\n"
+    }
+  ],
+  "retired_tests": []
+}

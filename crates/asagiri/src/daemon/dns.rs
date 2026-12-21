@@ -8,10 +8,12 @@
 //! (`serve_relay`): the guest agent sends them here over vsock, and they're
 //! asked of the Mac's own resolvers.
 
+mod nxdomain_reply;
 mod question_end;
 mod servfail_reply;
 mod standard_query;
 
+use nxdomain_reply::nxdomain_reply;
 use question_end::question_end;
 use servfail_reply::servfail_reply;
 use standard_query::standard_query;
@@ -354,18 +356,7 @@ fn servfail(query: &[u8]) -> Vec<u8> {
 /// NXDOMAIN for `query`: a DoH/DoT `Supplemental` resolver confirmed neither
 /// `A` nor `AAAA` records exist for the queried name (#1145).
 fn nxdomain(query: &[u8]) -> Vec<u8> {
-    let end = question_end(query).unwrap_or(12).min(query.len());
-    let mut r = query[..end].to_vec();
-    r[2] = 0x80 | (query[2] & 0x79); // QR, opcode and RD kept
-    r[3] = 0x80 | 3; // RA, NXDOMAIN
-    r[6..12].fill(0);
-    if end > 12 {
-        r[4] = 0;
-        r[5] = 1;
-    } else {
-        r[4..6].fill(0);
-    }
-    r
+    nxdomain_reply(query, question_end)
 }
 
 /// The first question's name, lowercase, without the trailing dot.
