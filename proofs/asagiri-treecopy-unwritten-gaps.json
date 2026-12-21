@@ -1,0 +1,75 @@
+{
+  "summary": "The holes a sparse copy punches are, for every input, the walk over its written ranges with a covered-up-to cursor, never empty, and for sorted ranges inside the file they lie inside it in order, share no byte with a written range, and together with the written ranges cover every byte of the file.",
+  "source": "crates/asagiri/src/daemon/treecopy/unwritten_gaps.rs",
+  "signature": "pub(super) fn unwritten_gaps(len: u64, written: &[(u64, u64)]) -> Vec<(u64, u64)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < written.len() {",
+      "file": "proofs/asagiri-treecopy-unwritten-gaps-loop.txt"
+    },
+    {
+      "anchor": "        let (start, end) = written[i];",
+      "file": "proofs/asagiri-treecopy-unwritten-gaps-ghost.txt"
+    },
+    {
+      "anchor": "        i += 1;",
+      "file": "proofs/asagiri-treecopy-unwritten-gaps-step.txt"
+    },
+    {
+      "anchor": "    if len ",
+      "file": "proofs/asagiri-treecopy-unwritten-gaps-end.txt"
+    },
+    {
+      "anchor": "    }\n    gaps",
+      "file": "proofs/asagiri-treecopy-unwritten-gaps-tail.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-gap-punched",
+      "before": "if start > cursor {",
+      "after": "if start >= cursor {"
+    },
+    {
+      "name": "cursor-lags-start",
+      "before": "cursor = cursor.max(end);",
+      "after": "cursor = cursor.max(start);"
+    },
+    {
+      "name": "gap-one-short",
+      "before": "gaps.push((cursor, start - cursor));",
+      "after": "gaps.push((cursor, start - cursor - 1));"
+    },
+    {
+      "name": "tail-left-written",
+      "before": "if len > cursor {",
+      "after": "if len > u64::MAX {"
+    },
+    {
+      "name": "empty-tail-punched",
+      "before": "if len > cursor {",
+      "after": "if len >= cursor {"
+    },
+    {
+      "name": "tail-past-end",
+      "before": "gaps.push((cursor, len - cursor));",
+      "after": "gaps.push((cursor, len));"
+    },
+    {
+      "name": "gap-from-zero",
+      "before": "gaps.push((cursor, start - cursor));",
+      "after": "gaps.push((0, start));"
+    }
+  ],
+  "retired_tests": []
+}

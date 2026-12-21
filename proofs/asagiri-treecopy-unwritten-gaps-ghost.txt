@@ -1,0 +1,3 @@
+        let ghost old_gaps = gaps@;
+        let ghost old_cursor = cursor;
+        let (start, end) = written[i];
