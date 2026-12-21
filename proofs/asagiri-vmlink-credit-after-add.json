@@ -33,6 +33,16 @@
       "name": "unchecked-sum",
       "before": "credit.saturating_add(n)",
       "after": "(credit + n)"
+    },
+    {
+      "name": "review2-credit-replaced",
+      "before": "credit.saturating_add(n).min(window)",
+      "after": "n.min(window)"
+    },
+    {
+      "name": "review2-credit-lowered",
+      "before": "credit.saturating_add(n)",
+      "after": "credit.saturating_sub(n)"
     }
   ],
   "retired_tests": []

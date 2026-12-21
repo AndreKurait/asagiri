@@ -49,6 +49,16 @@
       "name": "one-byte-header-short",
       "before": "Some(3 + der[2] as usize)",
       "after": "Some(2 + der[2] as usize)"
+    },
+    {
+      "name": "review2-one-byte-wrong-index",
+      "before": "Some(3 + der[2] as usize)",
+      "after": "Some(3 + der[3] as usize)"
+    },
+    {
+      "name": "review2-four-byte-form-accepted",
+      "before": "n == 0x83 && der.len() >= 5",
+      "after": "n >= 0x83 && der.len() >= 5"
     }
   ],
   "retired_tests": []

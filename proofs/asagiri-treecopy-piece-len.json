@@ -39,6 +39,16 @@
       "name": "whole-read",
       "before": "(BLOCK - (file_off % BLOCK as u64) as usize).min(left)",
       "after": "(BLOCK - (file_off % BLOCK as u64) as usize).min(left).max(left)"
+    },
+    {
+      "name": "review2-block-4k",
+      "before": "(file_off % BLOCK as u64)",
+      "after": "(file_off % 4096)"
+    },
+    {
+      "name": "review2-half-the-room",
+      "before": "(file_off % BLOCK as u64) as usize)",
+      "after": "(file_off % BLOCK as u64) as usize / 2)"
     }
   ],
   "retired_tests": []

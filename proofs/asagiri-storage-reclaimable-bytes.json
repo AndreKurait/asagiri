@@ -43,6 +43,16 @@
       "name": "review-small-excess-one",
       "before": "else { 0 }",
       "after": "else { 1 }"
+    },
+    {
+      "name": "review2-threshold-raised-by-one",
+      "before": "diff > RECLAIM_THRESHOLD",
+      "after": "diff > RECLAIM_THRESHOLD + 1"
+    },
+    {
+      "name": "review2-excess-rounded-even",
+      "before": "{ diff } else",
+      "after": "{ diff / 2 * 2 } else"
     }
   ],
   "retired_tests": []

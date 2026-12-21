@@ -69,6 +69,16 @@
       "name": "gap-from-zero",
       "before": "gaps.push((cursor, start - cursor));",
       "after": "gaps.push((0, start));"
+    },
+    {
+      "name": "review2-cursor-goes-back",
+      "before": "cursor = cursor.max(end);",
+      "after": "cursor = end;"
+    },
+    {
+      "name": "review2-first-range-skipped",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
     }
   ],
   "retired_tests": []

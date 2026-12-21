@@ -34,6 +34,16 @@
       "name": "counts-twice",
       "before": "p + 1",
       "after": "p + 2"
+    },
+    {
+      "name": "review2-known-device-restarts",
+      "before": "(Some(p), true) => p + 1,",
+      "after": "(Some(_), true) => 1,"
+    },
+    {
+      "name": "review2-never-let-go",
+      "before": "return None;",
+      "after": "return Some(count);"
     }
   ],
   "retired_tests": []

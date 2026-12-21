@@ -109,6 +109,24 @@
       "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
       "before": "None => saved,",
       "after": "None => 0,"
+    },
+    {
+      "name": "review2-saturates-one-short",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "raw.saturating_add(overhead)",
+      "after": "raw.saturating_add(overhead).min(u64::MAX - 1)"
+    },
+    {
+      "name": "review2-reports-old-floor",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "if overhead < saved => Some(overhead)",
+      "after": "if overhead < saved => Some(saved)"
+    },
+    {
+      "name": "review2-unknown-host-bound-dropped",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "None => ext4_meta,",
+      "after": "None => 0,"
     }
   ],
   "retired_tests": []
