@@ -47,6 +47,16 @@
       "name": "wrong-code",
       "before": "    if matches!(running, Some(false)) || stopped {\n        return Some(exit_code);",
       "after": "    if matches!(running, Some(false)) || stopped {\n        return Some(1);"
+    },
+    {
+      "name": "review-unknown-status-stops",
+      "before": "None => false,",
+      "after": "None => true,"
+    },
+    {
+      "name": "review-fewer-restarts-crash",
+      "before": "if cur > base",
+      "after": "if cur != base"
     }
   ],
   "retired_tests": []

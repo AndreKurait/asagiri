@@ -52,6 +52,16 @@
       "name": "none-is-root",
       "before": "    path.len()\n}",
       "after": "    0\n}"
+    },
+    {
+      "name": "review-capital-r-service",
+      "before": "path[end - 5] == b'r'",
+      "after": "(path[end - 5] == b'r' || path[end - 5] == b'R')"
+    },
+    {
+      "name": "review-keep-child-path",
+      "before": "            return end;",
+      "after": "            return path.len();"
     }
   ],
   "retired_tests": []
