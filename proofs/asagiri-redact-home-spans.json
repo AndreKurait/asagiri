@@ -82,6 +82,16 @@
       "name": "digits-continue-no-name",
       "before": "| b'0'..=b'9' | b'_'",
       "after": "| b'1'..=b'9' | b'_'"
+    },
+    {
+      "name": "review-pushes-end-not-start",
+      "before": "out.push(i);",
+      "after": "out.push(end);"
+    },
+    {
+      "name": "review-fold-any-byte",
+      "before": " && matches!(home[k] | 0x20, b'a'..=b'z')))",
+      "after": "))"
     }
   ],
   "retired_tests": []

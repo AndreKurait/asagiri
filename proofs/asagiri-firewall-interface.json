@@ -12,15 +12,52 @@
     "precondition not met: index in bounds for this access"
   ],
   "annotations": [
-    {"anchor": "    while i < bytes.len() {", "file": "proofs/asagiri-firewall-interface-loop.txt"}
+    {
+      "anchor": "    while i < bytes.len() {",
+      "file": "proofs/asagiri-firewall-interface-loop.txt"
+    }
   ],
   "mutants": [
-    {"name": "sixteen-bytes-accepted", "before": "bytes.len() >= 16 ||", "after": "bytes.len() > 16 ||"},
-    {"name": "option-looking-accepted", "before": "|| bytes[0] == b'-' {", "after": "|| bytes[0] == b'+' {"},
-    {"name": "semicolon-allowed", "before": "| b'_' | b'.' | b'-')", "after": "| b'_' | b'.' | b'-' | b';')"},
-    {"name": "last-letter-refused", "before": "b'a'..=b'z'", "after": "b'a'..=b'y'"},
-    {"name": "empty-accepted", "before": "if bytes.is_empty() ||", "after": "if false ||"},
-    {"name": "first-byte-unchecked", "before": "let mut i = 0;", "after": "let mut i = 1;"}
+    {
+      "name": "sixteen-bytes-accepted",
+      "before": "bytes.len() >= 16 ||",
+      "after": "bytes.len() > 16 ||"
+    },
+    {
+      "name": "option-looking-accepted",
+      "before": "|| bytes[0] == b'-' {",
+      "after": "|| bytes[0] == b'+' {"
+    },
+    {
+      "name": "semicolon-allowed",
+      "before": "| b'_' | b'.' | b'-')",
+      "after": "| b'_' | b'.' | b'-' | b';')"
+    },
+    {
+      "name": "last-letter-refused",
+      "before": "b'a'..=b'z'",
+      "after": "b'a'..=b'y'"
+    },
+    {
+      "name": "empty-accepted",
+      "before": "if bytes.is_empty() ||",
+      "after": "if false ||"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "review-last-byte-not-first-checked",
+      "before": "|| bytes[0] == b'-' {",
+      "after": "|| bytes[bytes.len() - 1] == b'-' {"
+    },
+    {
+      "name": "review-space-allowed",
+      "before": "b'0'..=b'9' | b'_'",
+      "after": "b'0'..=b'9' | b' ' | b'_'"
+    }
   ],
   "retired_tests": []
 }

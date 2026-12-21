@@ -85,6 +85,16 @@
       "name": "name-length-low-byte-repeated",
       "before": "(b[at + 3] as u32)) as usize;",
       "after": "(b[at + 2] as u32)) as usize;"
+    },
+    {
+      "name": "review-value-checked-against-name-length",
+      "before": "if b.len() - value < value_len {",
+      "after": "if b.len() - value < key_len {"
+    },
+    {
+      "name": "review-name-length-field-three-bytes",
+      "before": "if b.len() - at < 4 {",
+      "after": "if b.len() - at < 3 {"
     }
   ],
   "retired_tests": []

@@ -9,12 +9,46 @@
     "assertion failed"
   ],
   "mutants": [
-    {"name": "cap-reached-is-overflow", "before": "> MAX_FORWARD_WRITE_BYTES {", "after": ">= MAX_FORWARD_WRITE_BYTES {"},
-    {"name": "stopped-writer-takes-chunks", "before": "if closed {", "after": "if false {"},
-    {"name": "count-not-grown", "before": "Admit::Queue(queued + len)", "after": "Admit::Queue(queued)"},
-    {"name": "wrapping-sum", "before": "queued.saturating_add(len) >", "after": "queued.wrapping_add(len) >"},
-    {"name": "empty-chunk-checked-against-cap", "before": "if len == 0 {", "after": "if false {"},
-    {"name": "cap-doubled", "before": "4 * 1024 * 1024;", "after": "8 * 1024 * 1024;"}
+    {
+      "name": "cap-reached-is-overflow",
+      "before": "> MAX_FORWARD_WRITE_BYTES {",
+      "after": ">= MAX_FORWARD_WRITE_BYTES {"
+    },
+    {
+      "name": "stopped-writer-takes-chunks",
+      "before": "if closed {",
+      "after": "if false {"
+    },
+    {
+      "name": "count-not-grown",
+      "before": "Admit::Queue(queued + len)",
+      "after": "Admit::Queue(queued)"
+    },
+    {
+      "name": "wrapping-sum",
+      "before": "queued.saturating_add(len) >",
+      "after": "queued.wrapping_add(len) >"
+    },
+    {
+      "name": "empty-chunk-checked-against-cap",
+      "before": "if len == 0 {",
+      "after": "if false {"
+    },
+    {
+      "name": "cap-doubled",
+      "before": "4 * 1024 * 1024;",
+      "after": "8 * 1024 * 1024;"
+    },
+    {
+      "name": "review-stopped-writer-overflows",
+      "before": "return Admit::Closed;",
+      "after": "return Admit::Overflow;"
+    },
+    {
+      "name": "review-one-byte-chunk-dropped",
+      "before": "if len == 0 {",
+      "after": "if len <= 1 {"
+    }
   ],
   "retired_tests": []
 }

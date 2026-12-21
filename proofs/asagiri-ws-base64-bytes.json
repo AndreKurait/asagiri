@@ -76,6 +76,16 @@
       "name": "third-digit-five-bits",
       "before": "(n >> 6) as usize & 63",
       "after": "(n >> 6) as usize & 31"
+    },
+    {
+      "name": "review-digits-three-four-swapped",
+      "before": "b'3', b'4'",
+      "after": "b'4', b'3'"
+    },
+    {
+      "name": "review-first-byte-shifted",
+      "before": "(bytes[i] as u32) << 16",
+      "after": "(bytes[i] as u32) << 17"
     }
   ],
   "retired_tests": []

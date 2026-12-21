@@ -109,6 +109,18 @@
       "source": "crates/asagiri/src/daemon/cri/ws/base64_value.rs",
       "before": "b'+' => Some(62),",
       "after": "b'-' => Some(62),"
+    },
+    {
+      "name": "review-last-byte-shifted",
+      "before": "out.push(n as u8);",
+      "after": "out.push((n >> 1) as u8);",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs"
+    },
+    {
+      "name": "review-capital-z-refused",
+      "before": "b'A'..=b'Z' =>",
+      "after": "b'A'..=b'Y' =>",
+      "source": "crates/asagiri/src/daemon/cri/ws/base64_value.rs"
     }
   ],
   "retired_tests": []

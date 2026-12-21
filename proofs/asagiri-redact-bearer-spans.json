@@ -87,6 +87,16 @@
       "name": "space-not-blank",
       "before": "(b[j] == b' ' ||",
       "after": "(b[j] == b'_' ||"
+    },
+    {
+      "name": "review-range-end-one-short",
+      "before": "out.push((start, j));",
+      "after": "out.push((start, j - 1));"
+    },
+    {
+      "name": "review-third-letter-fold-too-wide",
+      "before": "(b[i + 2] | 0x20) == b'a'",
+      "after": "(b[i + 2] | 0x21) == b'a'"
     }
   ],
   "retired_tests": []
