@@ -35,6 +35,7 @@ use std::sync::Arc;
 use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 
+mod decrement;
 mod frame_len;
 mod left_pad;
 mod put_mpint;
@@ -46,6 +47,7 @@ mod spec_id;
 mod split_string;
 mod trim_zeros;
 
+use decrement::decrement;
 use frame_len::frame_len;
 #[cfg(test)]
 use frame_len::MAX_MESSAGE;
@@ -581,17 +583,10 @@ fn fixed(v: &[u8], n: usize) -> Option<Vec<u8>> {
     left_pad(trim_zeros(v), n)
 }
 
-/// `v - 1` for a big-endian `v > 0`.
+/// `v - 1` for a big-endian `v > 0`. Both steps are proved for every input:
+/// proofs/asagiri-sshfwd-decrement.rs and proofs/asagiri-sshfwd-trim-zeros.rs.
 fn minus_one(v: &[u8]) -> Vec<u8> {
-    let mut out = v.to_vec();
-    for b in out.iter_mut().rev() {
-        let (x, borrow) = b.overflowing_sub(1);
-        *b = x;
-        if !borrow {
-            break;
-        }
-    }
-    trim_zeros(&out).to_vec()
+    trim_zeros(&decrement(v)).to_vec()
 }
 
 /// `a mod m` for big-endian numbers, a bit at a time (a few thousand

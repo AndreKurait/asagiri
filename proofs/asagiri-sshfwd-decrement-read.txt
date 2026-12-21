@@ -1,0 +1,4 @@
+        let b = out[i];
+        proof {
+            assert(out@[i as int] == v@[i as int]);
+        }
