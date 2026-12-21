@@ -49,6 +49,14 @@ mod decode_frame_header;
 use decode_frame_header::decode_frame_header;
 use encode_frame_header::encode_frame_header;
 
+// Whether a /proc cmdline is `asagiri hostrelay`'s (proved for every input).
+#[path = "hostrelay/is_hostrelay_cmdline.rs"]
+mod is_hostrelay_cmdline;
+
+// Only Linux's hostrelay_pid_matches (and the unix tests) call it.
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+use is_hostrelay_cmdline::is_hostrelay_cmdline;
+
 /// WSL → Windows: a connection to the proxy or host-gateway on the port in the data (u16 BE).
 pub const OPEN: u8 = 1;
 pub const DATA: u8 = 2;
@@ -95,14 +103,6 @@ const HOST_LOCK_FILE: &str = "/run/asagiri-hostrelay.lock";
 #[cfg(unix)]
 const HOST_PID_FILE: &str = "/run/asagiri-hostrelay.pid";
 
-/// Checks whether a Linux `/proc/<pid>/cmdline` (NUL-separated argv) belongs
-/// to `asagiri hostrelay` (empty cmdline also excludes unreaped zombies).
-fn is_hostrelay_cmdline(cmdline: &[u8]) -> bool {
-    let mut args = cmdline.split(|&b| b == 0);
-    let Some(argv0) = args.next() else { return false };
-    let Some(argv1) = args.next() else { return false };
-    !argv0.is_empty() && argv1 == b"hostrelay"
-}
 
 #[cfg(unix)]
 fn read_pid_file(path: &std::path::Path) -> Option<u32> {
@@ -1694,7 +1694,7 @@ mod tests {
     }
 
     #[test]
-    fn host_gateway_liveness_detects_live_and_dead_pids_and_cmdline() {
+    fn host_gateway_liveness_detects_live_and_dead_pids() {
         let dir = std::env::temp_dir().join(format!("asagiri-hostrelay-live-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1719,13 +1719,8 @@ mod tests {
         write_pid_file(&pid_path, dead_pid).unwrap();
         assert!(!pid_file_alive(&pid_path, |_| true), "dead PID must be treated as inactive");
 
-        // Cmdline matching: accepts `asagiri hostrelay`, rejects zombies and reused PIDs.
-        assert!(is_hostrelay_cmdline(b"/usr/local/bin/asagiri\0hostrelay\0"));
-        assert!(is_hostrelay_cmdline(b"asagiri\0hostrelay"));
-        assert!(!is_hostrelay_cmdline(b"/usr/local/bin/asagiri\0daemon\0"));
-        assert!(!is_hostrelay_cmdline(b"/bin/sh\0-c\0hostrelay\0"));
-        assert!(!is_hostrelay_cmdline(b""));
-        assert!(!is_hostrelay_cmdline(b"\0hostrelay\0"));
+        // Which cmdlines are `asagiri hostrelay`'s is proved for every input
+        // by proofs/asagiri-hostrelay-is-hostrelay-cmdline.rs.
 
         let _ = std::fs::remove_dir_all(&dir);
     }

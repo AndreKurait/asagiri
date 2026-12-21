@@ -1,0 +1,9 @@
+    while end1 < cmdline.len() && cmdline[end1] != 0
+        invariant
+            0 < end0 < cmdline@.len(),
+            start1 == end0 + 1,
+            field_end(cmdline@, 0) == end0,
+            start1 <= end1 <= cmdline@.len(),
+            field_end(cmdline@, start1 as int) == field_end(cmdline@, end1 as int),
+        decreases cmdline@.len() - end1,
+    {
