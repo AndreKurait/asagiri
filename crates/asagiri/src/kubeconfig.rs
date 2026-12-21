@@ -45,6 +45,12 @@ mod valid_scalar_ident;
 
 use valid_scalar_ident::valid_scalar_ident;
 
+// Inline certificate and key data: canonical standard base64.
+#[path = "kubeconfig/validate_base64.rs"]
+mod validate_base64;
+
+use validate_base64::validate_base64;
+
 /// The lists a context lives in.
 const LISTS: [&str; 3] = ["clusters", "contexts", "users"];
 
@@ -696,45 +702,6 @@ fn unquote_scalar(v: &str) -> Result<String, &'static str> {
         return Err("unquoted scalar must be a single token without quotes");
     }
     Ok(v.to_owned())
-}
-
-fn validate_base64(s: &str) -> Result<(), &'static str> {
-    if s.is_empty() || !s.len().is_multiple_of(4) {
-        return Err("must be non-empty standard base64");
-    }
-    let eq_pos = s.find('=').unwrap_or(s.len());
-    let pad = s.len() - eq_pos;
-    if pad > 2 || !s[eq_pos..].bytes().all(|b| b == b'=') {
-        return Err("invalid base64 padding");
-    }
-    let b64_val = |b: u8| -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    for &b in &s.as_bytes()[..eq_pos] {
-        if b64_val(b).is_none() {
-            return Err("invalid base64 character");
-        }
-    }
-    // Check canonical zero padding bits on trailing quantum so mutated padding cannot slip by.
-    if pad == 1 {
-        let last = b64_val(s.as_bytes()[eq_pos - 1]).unwrap();
-        if last & 0b0011 != 0 {
-            return Err("non-canonical base64 padding bits");
-        }
-    } else if pad == 2 {
-        let last = b64_val(s.as_bytes()[eq_pos - 1]).unwrap();
-        if last & 0b1111 != 0 {
-            return Err("non-canonical base64 padding bits");
-        }
-    }
-    Ok(())
 }
 
 /// `ours`' cluster, user and context called `name` put into the file at
