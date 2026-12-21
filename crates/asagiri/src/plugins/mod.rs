@@ -12,8 +12,10 @@ pub mod runtime;
 pub mod wasm;
 
 mod job_timeout;
+mod share_is_stale;
 
 use job_timeout::job_timeout_ms;
+use share_is_stale::share_is_stale;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
@@ -934,10 +936,7 @@ impl Plugins {
                     let before = inst.shares.len();
                     inst.shares.retain(|k, _| {
                         let key = k.trim().trim_start_matches('/');
-                        let hex_prefix = key.len() >= 12 && key.bytes().all(|b| b.is_ascii_hexdigit());
-                        let match_id = !cid.is_empty() && (key == cid || (hex_prefix && cid.starts_with(key)));
-                        let match_name = !cname.is_empty() && key == cname;
-                        !(match_id || match_name)
+                        !share_is_stale(key.as_bytes(), cid.as_bytes(), cname.as_bytes())
                     });
                     if inst.shares.len() != before {
                         changed = true;
