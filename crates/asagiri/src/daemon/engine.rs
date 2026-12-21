@@ -38,6 +38,7 @@ mod parse_bool_word;
 mod policy_comes_back;
 mod port_forward_target_for;
 mod pressure_is_shortage;
+mod record_ifnum;
 mod refuse_after_wait;
 mod restart_backoff_ms;
 mod restart_next_count;
@@ -66,6 +67,7 @@ use parse_bool_word::parse_bool_word;
 use policy_comes_back::policy_comes_back;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
+use record_ifnum::record_ifnum;
 use refuse_after_wait::refuse_after_wait;
 use restart_backoff_ms::restart_backoff_ms;
 use restart_next_count::restart_next_count;
@@ -10559,9 +10561,7 @@ fn take_network_address<T>(addresses: &mut Vec<(String, T)>, network: &str) -> O
 
 /// Takes the lowest free interface number for `network`.
 fn take_ifnum(taken: &mut Vec<(String, u32)>, network: &str) -> u32 {
-    let n = free_ifnum(taken);
-    taken.push((network.to_owned(), n));
-    n
+    record_ifnum(taken, network, free_ifnum)
 }
 
 /// Keep explicit host mappings and links in order. A mapped host name must

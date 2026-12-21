@@ -1,8 +1,18 @@
 {
-  "summary": "For every list of fewer than u32::MAX networks, the interface number picked is at least 1, held by no network, and every number from 1 below it is held, so it is the lowest free one; the search never overflows.",
-  "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs",
-  "signature": "pub(super) fn free_ifnum(taken: &[(String, u32)]) -> u32 {",
-  "minimum_verified": 3,
+  "summary": "For every list of fewer than u32::MAX networks, the interface number picked is at least 1, held by no network, and every number from 1 below it is held, so it is the lowest free one; the search never overflows; recording it appends exactly (network, number) and keeps every earlier entry.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs",
+      "signature": "pub(super) fn free_ifnum(taken: &[(String, u32)]) -> u32 {",
+      "marker": "free"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/engine/record_ifnum.rs",
+      "signature": "pub(super) fn record_ifnum(taken: &mut Vec<(String, u32)>, network: &str, free: impl Fn(&[(String, u32)]) -> u32) -> u32 {",
+      "marker": "take"
+    }
+  ],
+  "minimum_verified": 4,
   "negative_diagnostics": [
     "postcondition not satisfied",
     "possible arithmetic underflow/overflow",
@@ -14,40 +24,81 @@
   "annotations": [
     {
       "anchor": "    loop {",
-      "file": "proofs/asagiri-engine-free-ifnum-outer.txt"
+      "file": "proofs/asagiri-engine-free-ifnum-outer.txt",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
     },
     {
       "anchor": "        while index < taken.len() && taken[index].1 != n {",
-      "file": "proofs/asagiri-engine-free-ifnum-inner.txt"
+      "file": "proofs/asagiri-engine-free-ifnum-inner.txt",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
     },
     {
       "anchor": "            return n;\n        }\n",
-      "file": "proofs/asagiri-engine-free-ifnum-step.txt"
+      "file": "proofs/asagiri-engine-free-ifnum-step.txt",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
     }
   ],
   "mutants": [
     {
       "name": "start-at-zero",
       "before": "let mut n = 1u32;",
-      "after": "let mut n = 0u32;"
+      "after": "let mut n = 0u32;",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
     },
     {
       "name": "skip-a-number",
       "before": "n.checked_add(1)",
-      "after": "n.checked_add(2)"
+      "after": "n.checked_add(2)",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
     },
     {
       "name": "last-entry-unchecked",
       "before": "        if index == taken.len() {",
-      "after": "        if index + 1 >= taken.len() {"
+      "after": "        if index + 1 >= taken.len() {",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
     },
     {
       "name": "start-at-two",
       "before": "let mut n = 1u32;",
-      "after": "let mut n = 2u32;"
+      "after": "let mut n = 2u32;",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
     },
-    {"name": "review-first-entry-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
-    {"name": "review-skip-entries", "before": "index += 1;", "after": "index += 2;"}
+    {
+      "name": "review-first-entry-unchecked",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
+    },
+    {
+      "name": "review-skip-entries",
+      "before": "index += 1;",
+      "after": "index += 2;",
+      "source": "crates/asagiri/src/daemon/engine/free_ifnum.rs"
+    },
+    {
+      "name": "record-records-old-number",
+      "source": "crates/asagiri/src/daemon/engine/record_ifnum.rs",
+      "before": "taken.push((network.to_owned(), n));",
+      "after": "taken.push((network.to_owned(), n + 1));"
+    },
+    {
+      "name": "record-returns-next",
+      "source": "crates/asagiri/src/daemon/engine/record_ifnum.rs",
+      "before": "    n\n}",
+      "after": "    n + 1\n}"
+    },
+    {
+      "name": "record-records-nothing",
+      "source": "crates/asagiri/src/daemon/engine/record_ifnum.rs",
+      "before": "    taken.push((network.to_owned(), n));\n",
+      "after": ""
+    },
+    {
+      "name": "record-records-no-name",
+      "source": "crates/asagiri/src/daemon/engine/record_ifnum.rs",
+      "before": "network.to_owned()",
+      "after": "String::new()"
+    }
   ],
   "retired_tests": [
     {
