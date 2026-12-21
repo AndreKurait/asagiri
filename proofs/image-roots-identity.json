@@ -163,6 +163,24 @@
       "source": "crates/asagiri-image/src/roots/identity_of.rs",
       "before": "if spki_tag != 0x30 {",
       "after": "if spki_tag == 0 {"
+    },
+    {
+      "name": "length-bytes-must-leave-content",
+      "source": "crates/asagiri-image/src/roots/der_element.rs",
+      "before": "rest.len() < n {",
+      "after": "rest.len() <= n {"
+    },
+    {
+      "name": "version-skipped-whatever-tag",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "if let Some((0xa0, _, after_ver)) = element(rest) {",
+      "after": "if let Some((_, _, after_ver)) = element(rest) {"
+    },
+    {
+      "name": "spki-loses-last-byte",
+      "source": "crates/asagiri-image/src/roots/identity_of.rs",
+      "before": "let spki = &after_subject[..after_subject.len() - after_spki.len()];",
+      "after": "let spki = &after_subject[..after_subject.len() - after_spki.len() - 1];"
     }
   ],
   "retired_tests": []

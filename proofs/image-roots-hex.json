@@ -72,6 +72,16 @@
       "name": "digits-pushed-low-first",
       "before": "        out.push(if high < 10 { b'0' + high } else { b'a' + high - 10 });\n        out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 });\n",
       "after": "        out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 });\n        out.push(if high < 10 { b'0' + high } else { b'a' + high - 10 });\n"
+    },
+    {
+      "name": "low-digit-loses-top-bit",
+      "before": "{ b'0' + low }",
+      "after": "{ b'0' + (low & 7) }"
+    },
+    {
+      "name": "ten-as-digit",
+      "before": "if high < 10 { b'0' + high }",
+      "after": "if high <= 10 { b'0' + high }"
     }
   ],
   "retired_tests": []
