@@ -70,7 +70,9 @@
       "name": "review-skips-a-byte-after-slash",
       "before": "        start = end + 1;",
       "after": "        start = end + 2;"
-    }
+    },
+    {"name": "review-first-byte-unchecked", "before": "    let mut index = 0usize;", "after": "    let mut index = 1usize;"},
+    {"name": "review-root-itself-refused", "before": "            return true;", "after": "            return depth > 0;"}
   ],
   "retired_tests": []
 }

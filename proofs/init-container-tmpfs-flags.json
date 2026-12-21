@@ -60,7 +60,9 @@
       "name": "atime-never-clears",
       "before": "} else if w == \"atime\" {",
       "after": "} else if w == \"noatime\" {"
-    }
+    },
+    {"name": "review-unknown-word-sets-noatime", "before": "            f &= !MS_NOATIME;\n        }", "after": "            f &= !MS_NOATIME;\n        } else {\n            f |= MS_NOATIME;\n        }"},
+    {"name": "review-rw-also-clears-noexec", "before": "            f &= !MS_RDONLY;", "after": "            f &= !(MS_RDONLY | MS_NOEXEC);"}
   ],
   "retired_tests": []
 }

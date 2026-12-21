@@ -127,7 +127,9 @@
       "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
       "before": "words.len() > key.len() &&",
       "after": "words.len() + 1 > key.len() &&"
-    }
+    },
+    {"name": "review-value-needs-two-bytes", "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs", "before": "words.len() > key.len() &&", "after": "words.len() > key.len() + 1 &&"},
+    {"name": "review-tab-separates-key", "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs", "before": "&& words[key.len()] == b' '", "after": "&& (words[key.len()] == b' ' || words[key.len()] == b'\\t')"}
   ],
   "retired_tests": []
 }

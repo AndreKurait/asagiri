@@ -63,7 +63,9 @@
       "name": "starts-relatime",
       "before": "    let mut f = 0;",
       "after": "    let mut f = MS_RELATIME;"
-    }
+    },
+    {"name": "review-nosuid-by-ends", "before": "if w == [b'n', b'o', b's', b'u', b'i', b'd'] {", "after": "if w.len() == 6 && w[0] == b'n' && w[5] == b'd' {"},
+    {"name": "review-last-word-nodev-dropped", "before": "            return f;", "after": "            return f & !MS_NODEV;"}
   ],
   "retired_tests": []
 }

@@ -3441,11 +3441,11 @@ mod tmpfs_word_flags;
 use tmpfs_word_flags::tmpfs_word_flags;
 
 const _: () = {
-    assert!(tmpfs_word_flags::MS_RDONLY == libc::MS_RDONLY as u64);
-    assert!(tmpfs_word_flags::MS_NOSUID == libc::MS_NOSUID as u64);
-    assert!(tmpfs_word_flags::MS_NODEV == libc::MS_NODEV as u64);
-    assert!(tmpfs_word_flags::MS_NOEXEC == libc::MS_NOEXEC as u64);
-    assert!(tmpfs_word_flags::MS_NOATIME == libc::MS_NOATIME as u64);
+    assert!(tmpfs_word_flags::MS_RDONLY == libc::MS_RDONLY);
+    assert!(tmpfs_word_flags::MS_NOSUID == libc::MS_NOSUID);
+    assert!(tmpfs_word_flags::MS_NODEV == libc::MS_NODEV);
+    assert!(tmpfs_word_flags::MS_NOEXEC == libc::MS_NOEXEC);
+    assert!(tmpfs_word_flags::MS_NOATIME == libc::MS_NOATIME);
 };
 
 const CGROUP_RO_ATTRS: u64 = sys::MOUNT_ATTR_RDONLY | sys::MOUNT_ATTR_NOSUID | sys::MOUNT_ATTR_NODEV | sys::MOUNT_ATTR_NOEXEC;
@@ -3617,13 +3617,13 @@ mod mount_opts_bits;
 use mount_opts_bits::mount_opts_bits;
 
 const _: () = {
-    assert!(mount_opts_bits::MS_NOSUID == libc::MS_NOSUID as u64);
-    assert!(mount_opts_bits::MS_NODEV == libc::MS_NODEV as u64);
-    assert!(mount_opts_bits::MS_NOEXEC == libc::MS_NOEXEC as u64);
-    assert!(mount_opts_bits::MS_NOATIME == libc::MS_NOATIME as u64);
-    assert!(mount_opts_bits::MS_NODIRATIME == libc::MS_NODIRATIME as u64);
-    assert!(mount_opts_bits::MS_RELATIME == libc::MS_RELATIME as u64);
-    assert!(mount_opts_bits::MS_STRICTATIME == libc::MS_STRICTATIME as u64);
+    assert!(mount_opts_bits::MS_NOSUID == libc::MS_NOSUID);
+    assert!(mount_opts_bits::MS_NODEV == libc::MS_NODEV);
+    assert!(mount_opts_bits::MS_NOEXEC == libc::MS_NOEXEC);
+    assert!(mount_opts_bits::MS_NOATIME == libc::MS_NOATIME);
+    assert!(mount_opts_bits::MS_NODIRATIME == libc::MS_NODIRATIME);
+    assert!(mount_opts_bits::MS_RELATIME == libc::MS_RELATIME);
+    assert!(mount_opts_bits::MS_STRICTATIME == libc::MS_STRICTATIME);
 };
 
 fn remount_single(target: &CStr, extra_flags: libc::c_ulong, mountinfo_opts: Option<&str>) -> io::Result<()> {

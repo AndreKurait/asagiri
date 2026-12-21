@@ -17,7 +17,9 @@
     {"name": "zero-mask-is-none", "before": "if caps == 0 { default_caps } else { caps }", "after": "if caps == 0 { 0 } else { caps }"},
     {"name": "no-seccomp-is-bit-six", "before": "NO_SECCOMP: u32 = 128;", "after": "NO_SECCOMP: u32 = 64;"},
     {"name": "privileged-flag-moved", "before": "PRIVILEGED: u32 = 64;", "after": "PRIVILEGED: u32 = 32;"},
-    {"name": "no-new-privs-inverted", "before": "flags & NO_NEW_PRIVS != 0", "after": "flags & NO_NEW_PRIVS == 0"}
+    {"name": "no-new-privs-inverted", "before": "flags & NO_NEW_PRIVS != 0", "after": "flags & NO_NEW_PRIVS == 0"},
+    {"name": "review-high-bits-privileged", "before": "privileged: flags & PRIVILEGED != 0,", "after": "privileged: flags & PRIVILEGED != 0 || flags > 0xffff,"},
+    {"name": "review-privileged-forces-nnp", "before": "no_new_privs: flags & NO_NEW_PRIVS != 0,", "after": "no_new_privs: flags & (NO_NEW_PRIVS | PRIVILEGED) != 0,"}
   ],
   "retired_tests": []
 }
