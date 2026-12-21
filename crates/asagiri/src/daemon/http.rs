@@ -1432,6 +1432,25 @@ mod tests {
         }
     }
 
+    /// The proof of adds_connection_close scans the bytes for a line that
+    /// starts with a Connection name and a `:`; this checks that scan against
+    /// `str::lines`, `split_once(':')` and `eq_ignore_ascii_case` themselves,
+    /// for every text of up to four pieces from a small set.
+    #[test]
+    fn connection_lines_read_as_str_lines_reads_them() {
+        let names = |extra: &str| extra.lines().any(|line| line.split_once(':').is_some_and(|(key, _)| key.eq_ignore_ascii_case("Connection")));
+        let pieces = ["Connection", "connection:", "CONNECTION", "Connectio", ":", "\r\n", "\n", "\r", "x", " "];
+        let mut texts = vec![String::new()];
+        let mut longest = vec![String::new()];
+        for _ in 0..4 {
+            longest = longest.iter().flat_map(|t| pieces.iter().map(move |p| format!("{t}{p}"))).collect();
+            texts.extend(longest.iter().cloned());
+        }
+        for extra in &texts {
+            assert_eq!(adds_connection_close(200, true, extra.as_bytes()), !names(extra), "{extra:?}");
+        }
+    }
+
     /// The proof of compare_versions reads each number as its contract's
     /// `number` does; this checks that reading against `str::split` and
     /// `str::parse::<u64>` themselves, for every version of up to five
