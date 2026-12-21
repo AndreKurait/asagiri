@@ -22,11 +22,19 @@ spec fn text_start(pos: int, wide: bool) -> int {
 /// The length the buffer gives, once the length bytes are inside it.
 spec fn text_size(buf: Seq<u8>, pos: int, le: bool, wide: bool) -> int {
     if wide {
-        let a = aligned4(pos);
-        if le { le_value(buf[a], buf[a + 1], buf[a + 2], buf[a + 3]) } else { le_value(buf[a + 3], buf[a + 2], buf[a + 1], buf[a]) }
+        wide_length(buf, pos, le) as int
     } else {
         buf[pos] as int
     }
+}
+
+/// The 32-bit length of a string (never negative, so the `as nat` changes nothing).
+/// Opaque: the body relates it to the word it reads once, in
+/// asagiri-systemd-text-span-words.txt; elsewhere only its sign matters.
+#[verifier::opaque]
+spec fn wide_length(buf: Seq<u8>, pos: int, le: bool) -> nat {
+    let a = aligned4(pos);
+    if le { le_value(buf[a], buf[a + 1], buf[a + 2], buf[a + 3]) as nat } else { le_value(buf[a + 3], buf[a + 2], buf[a + 1], buf[a]) as nat }
 }
 
 proof fn lemma_words(b0: u8, b1: u8, b2: u8, b3: u8)
@@ -73,6 +81,9 @@ fn text_span(buf: &[u8], pos: usize, le: bool, wide: bool) -> (result: Result<(u
 }
 
 fn main() {
+    proof {
+        reveal(wide_length);
+    }
     // "ab" as a string at offset 1 (length aligned to 4), little- and big-endian.
     let little: [u8; 11] = [9, 0, 0, 0, 2, 0, 0, 0, 97, 98, 0];
     let read = text_span(&little, 1, true, true);
