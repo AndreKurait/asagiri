@@ -7,7 +7,6 @@
 //! `webkit.messageHandlers.asagiri.postMessage('{"cmd":"start"}')`, and the
 //! engine thread pushes JSON events back with `asagiri.on({...})`.
 
-use std::fmt::Write as _;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -89,6 +88,10 @@ use queue_or_pass::queue_or_pass;
 // status by proofs/asagiri-ui-done-status.rs.
 mod done_status;
 use done_status::done_status;
+// A JSON string literal for the page's events (json_str), proved for every
+// input by proofs/asagiri-ui-json-str.rs.
+mod json_str_bytes;
+use json_str_bytes::json_str_bytes;
 // A name escaped for the engine's API paths (path_escape), proved for every
 // input by proofs/asagiri-ui-path-escape.rs.
 mod path_escape_bytes;
@@ -360,21 +363,12 @@ fn state(name: &str, error: Option<&str>) -> String {
     s
 }
 
-/// Appends `v` as a JSON string literal.
+/// Appends `v` as a JSON string literal: json_str_bytes's, proved to decode
+/// back to exactly `v` for every input. It replaces only ASCII bytes, by
+/// ASCII escapes, so the result is still the UTF-8 it was given and the
+/// lossy conversion never replaces anything.
 fn json_str(out: &mut String, v: &str) {
-    out.push('"');
-    for c in v.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    out.push_str(&String::from_utf8_lossy(&json_str_bytes(v.as_bytes())));
 }
 
 fn spawn_op(f: impl FnOnce() + Send + 'static) {

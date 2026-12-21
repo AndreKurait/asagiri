@@ -1,0 +1,11 @@
+    out.push(b'"');
+    proof {
+        let body = escape(v@);
+        assert(out@.subrange(1, out@.len() - 1) =~= body);
+        assert forall|i: int| 0 <= i < out@.len() implies #[trigger] out@[i] >= 0x20 by {
+            if 0 < i < out@.len() - 1 {
+                assert(out@[i] == body[i - 1]);
+            }
+        }
+    }
+    out
