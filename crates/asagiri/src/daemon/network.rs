@@ -24,10 +24,12 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+mod host_bounds;
 mod in_subnet;
 mod in_subnet6_with;
 mod mask6;
 mod network_or_broadcast;
+use host_bounds::host_bounds;
 pub use in_subnet::in_subnet;
 use in_subnet6_with::in_subnet6_with;
 use mask6::mask6;
@@ -288,26 +290,9 @@ impl Network {
     /// The next free address, skipping the network, broadcast, gateway and
     /// auxiliary addresses and `avoid`; only from `--ip-range` when one is set.
     fn allocate_avoiding(&mut self, avoid: &[[u8; 4]]) -> Option<[u8; 4]> {
-        let base = u32::from_be_bytes(self.subnet) as u64;
-        // In `u64`, with the size clamped, because `networks.json` holds plain
-        // bytes: a prefix past /32 (or the /0 the request path refuses) must
-        // not panic the shift, and a subnet too small for host parts must run
-        // out of addresses, not underflow. The request path already checks
-        // both (`parse_ipam`, /8..=/30).
-        let size = 1u64 << (32 - self.prefix.min(32) as u32);
-        let max_host = size.saturating_sub(2).min((u32::MAX as u64).saturating_sub(base));
-        let (first, last) = match self.ip_range {
-            Some((r, p)) => {
-                let start = (u32::from_be_bytes(r).wrapping_sub(base as u32)) as u64;
-                (start.max(1), (start + (1u64 << (32 - p.min(32) as u32)) - 1).min(max_host))
-            }
-            None => (1, max_host),
-        };
-        if first > last {
-            return None;
-        }
-        // `last <= max_host`: every host part, and `base` plus it, fits in u32.
-        let (base, first, last) = (base as u32, first as u32, last as u32);
+        // Every host part from `first` to `last`, and `base` plus it, fits in
+        // u32, for every saved prefix byte and range (host_bounds.rs).
+        let (base, first, last) = host_bounds(self.subnet, self.prefix, self.ip_range)?;
         let fast_last = first.saturating_add(15).min(last);
         let fast = (first..=fast_last).find(|h| !self.used.contains(h) && !self.reserved((base + h).to_be_bytes()) && !avoid.contains(&(base + h).to_be_bytes()));
         let host = match fast {
