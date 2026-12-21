@@ -25,12 +25,14 @@ mod key_within;
 mod local_drive_path;
 mod path_key;
 mod reclaimable_bytes;
+mod refused_fs_name;
 use compact_wanted::compact_wanted;
 use effective_vhdx_in_use::effective_vhdx_in_use;
 use key_within::key_within;
 use local_drive_path::local_drive_path;
 use path_key::path_key;
 use reclaimable_bytes::reclaimable_bytes;
+use refused_fs_name::refused_fs_name;
 
 /// The settings file, under `%LOCALAPPDATA%\Asagiri`.
 pub const FILE: &str = "storage.json";
@@ -169,10 +171,10 @@ pub fn is_local_windows_path(raw: &str) -> bool {
     local_drive_path(raw.trim().as_bytes())
 }
 
-/// Filesystems that cannot reliably hold a WSL 2 `ext4.vhdx`.
+/// Filesystems that cannot reliably hold a WSL 2 `ext4.vhdx`
+/// (refused_fs_name.rs, after trimming).
 pub fn refused_fs(name: &str) -> bool {
-    let n = name.trim().to_ascii_lowercase();
-    matches!(n.as_str(), "fat" | "fat32" | "exfat" | "msdos" | "vfat")
+    refused_fs_name(name.trim().as_bytes())
 }
 
 /// Margin kept free beside the data: 10% plus 1 GB.

@@ -1,0 +1,73 @@
+{
+  "summary": "A WSL distro is offered as a terminal shell exactly when its name, in any ASCII case, starts with neither asagiri nor docker-desktop and every byte is an ASCII letter, a digit, '.', '_' or '-'.",
+  "source": "crates/asagiri-win/src/term/listable_distro.rs",
+  "signature": "pub(super) fn listable_distro(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/win-term-listable-distro-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "space-allowed",
+      "before": "b'.' | b'_' | b'-')",
+      "after": "b'.' | b'_' | b'-' | b' ')"
+    },
+    {
+      "name": "digits-off-by-one",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "case-sensitive",
+      "before": "{ b + 32 } else",
+      "after": "{ b } else"
+    },
+    {
+      "name": "asagiri-offered",
+      "before": "    !ours && !docker\n",
+      "after": "    !docker\n"
+    },
+    {
+      "name": "docker-offered",
+      "before": "    !ours && !docker\n",
+      "after": "    !ours\n"
+    },
+    {
+      "name": "prefix-last-byte-unread",
+      "before": "if index < ASAGIRI.len() && low",
+      "after": "if index + 1 < ASAGIRI.len() && low"
+    },
+    {
+      "name": "prefix-renamed",
+      "before": "[b'a', b's', b'a', b'g', b'i', b'r', b'i']",
+      "after": "[b'a', b's', b'a', b'g', b'i', b'r', b'y']"
+    },
+    {
+      "name": "short-names-are-ours",
+      "before": "let mut ours = name.len() >= ASAGIRI.len();",
+      "after": "let mut ours = name.len() + 1 >= ASAGIRI.len();"
+    },
+    {
+      "name": "review-underscore-refused",
+      "before": "b'.' | b'_' | b'-')",
+      "after": "b'.' | b'-')"
+    },
+    {
+      "name": "review-docker-case-sensitive",
+      "before": "&& low != DOCKER_DESKTOP[index]",
+      "after": "&& b != DOCKER_DESKTOP[index]"
+    }
+  ],
+  "retired_tests": []
+}
