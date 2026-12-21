@@ -26,7 +26,9 @@
     {"name": "next-item-at-body", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "        pos = end;\n", "after": "        pos = body;\n"},
     {"name": "top-byte-shift", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "((buf[pos + 3] as u32) << 24)", "after": "((buf[pos + 3] as u32) << 16)"},
     {"name": "check-includes-length", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "if !valid(body, end) {", "after": "if !valid(pos, end) {"},
-    {"name": "check-skipped", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "if !valid(body, end) {", "after": "if !valid(body, end) && false {"}
+    {"name": "check-skipped", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "if !valid(body, end) {", "after": "if !valid(body, end) && false {"},
+    {"name": "stop-after-one-item", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "        left -= 1;", "after": "        left = 0;"},
+    {"name": "refuse-empty-item", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "if buf.len() - body < n {", "after": "if buf.len() - body < n || n == 0 {"}
   ],
   "retired_tests": []
 }

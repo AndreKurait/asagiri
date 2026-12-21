@@ -12,7 +12,9 @@
     {"name": "fixed-part-saturates", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.saturating_sub(fixed).checked_sub(len)"},
     {"name": "one-byte-short", "before": "?.checked_sub(len)", "after": "?.checked_sub(len)?.checked_sub(1)"},
     {"name": "sum-may-wrap", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.checked_sub(fixed.wrapping_add(len))"},
-    {"name": "fixed-part-ignored", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.checked_sub(len)"}
+    {"name": "fixed-part-ignored", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.checked_sub(len)"},
+    {"name": "unchecked-subtraction", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "Some(remaining - fixed - len)"},
+    {"name": "length-taken-modulo", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.checked_sub(fixed)?.checked_sub(len % 4096)"}
   ],
   "retired_tests": []
 }

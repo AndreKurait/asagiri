@@ -28,7 +28,9 @@
     {"name": "decimal-digits", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "field[i] = b'0' + (v % 8) as u8;", "after": "field[i] = b'0' + (v % 10) as u8;"},
     {"name": "digit-in-two-byte-field-end", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "if i == 0 { b'0' } else { 0 }", "after": "if i <= 1 { b'0' } else { 0 }"},
     {"name": "nul-in-one-byte-field", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "if i == 0 { b'0' } else { 0 }", "after": "if i == 0 { 0 } else { 0 }"},
-    {"name": "digits-start-at-one", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "field[i] = b'0' + (v % 8) as u8;", "after": "field[i] = b'1' + (v % 8) as u8 % 7;"}
+    {"name": "digits-start-at-one", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "field[i] = b'0' + (v % 8) as u8;", "after": "field[i] = b'1' + (v % 8) as u8 % 7;"},
+    {"name": "fits-asked-about-half", "source": "crates/asagiri-proto/src/layertar/put_octal.rs", "before": "fits(field.len(), x)", "after": "fits(field.len(), x / 2)"},
+    {"name": "widest-field-one-bit-short", "source": "crates/asagiri-proto/src/layertar/fits_octal.rs", "before": "((width - 1) * 3)", "after": "((width - 1) * 3 - width / 22)"}
   ],
   "retired_tests": []
 }

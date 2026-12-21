@@ -21,7 +21,9 @@
     {"name": "cut-one-slash-only", "before": "        field[kept] = 0;", "after": "        field[field.len() - 1] = 0;"},
     {"name": "cut-two-at-a-time", "before": "            kept -= 1;", "after": "            kept -= 1 + kept % 2;"},
     {"name": "cut-equal-length", "before": "    if s.len() > field.len() && field[field.len() - 1] == b'/' {", "after": "    if s.len() >= field.len() && field[field.len() - 1] == b'/' {"},
-    {"name": "copy-one-short", "before": "    field[..n].copy_from_slice(&s[..n]);", "after": "    field[..n / 2 * 2].copy_from_slice(&s[..n / 2 * 2]);"}
+    {"name": "copy-one-short", "before": "    field[..n].copy_from_slice(&s[..n]);", "after": "    field[..n / 2 * 2].copy_from_slice(&s[..n / 2 * 2]);"},
+    {"name": "space-terminator", "before": "field[s.len()] = 0;", "after": "field[s.len()] = b' ';"},
+    {"name": "cut-tests-first-byte", "before": "field[field.len() - 1] == b'/'", "after": "field[0] == b'/'"}
   ],
   "retired_tests": []
 }

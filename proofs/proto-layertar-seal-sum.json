@@ -21,7 +21,9 @@
     {"name": "wrong-version", "before": "&[b'0', b'0']", "after": "&[b'0', b' ']"},
     {"name": "sum-skips-the-first-byte", "before": "    let mut i = 0;", "after": "    let mut i = 1;"},
     {"name": "sum-in-sixteen-bits", "before": "        sum += u32::from(b[i]);", "after": "        sum = (sum + u32::from(b[i])) % 65536;"},
-    {"name": "byte-counted-twice", "before": "        sum += u32::from(b[i]);", "after": "        sum += u32::from(b[i]) * 2;"}
+    {"name": "byte-counted-twice", "before": "        sum += u32::from(b[i]);", "after": "        sum += u32::from(b[i]) * 2;"},
+    {"name": "magic-one-byte-early", "before": "b[257..263]", "after": "b[256..262]"},
+    {"name": "sum-every-other-byte", "before": "        i += 1;", "after": "        i += 2;"}
   ],
   "retired_tests": []
 }
