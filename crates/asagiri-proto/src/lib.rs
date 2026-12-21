@@ -3034,7 +3034,7 @@ mod tests {
         for (i, a) in ports.iter().enumerate() {
             assert!(ports[i + 1..].iter().all(|b| b != a), "vsock port {a} is used twice");
         }
-        assert!(EGRESS_ICMP_MIN_FRAME <= EGRESS_ICMP_MAX_FRAME);
+        const { assert!(EGRESS_ICMP_MIN_FRAME <= EGRESS_ICMP_MAX_FRAME) };
     }
 
     #[test]

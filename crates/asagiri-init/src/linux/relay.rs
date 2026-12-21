@@ -1293,6 +1293,7 @@ pub fn start_vm_relays(host_addr: [u8; 4], host_port: u16, egress_port: u16) -> 
     Ok(worker)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn start_vm_relays_with(
     host_listener: OwnedFd,

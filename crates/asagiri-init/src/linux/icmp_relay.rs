@@ -296,9 +296,13 @@ pub fn parse_nfq_packets(buf: &[u8]) -> Vec<NfqPacket> {
     out
 }
 
+/// `(ip_a, ip_b, ttl, icmp_slice)`: two IPv4 addresses, a TTL and the ICMP
+/// bytes, as parsed from a packet or a relay frame.
+type IcmpParts<'a> = ([u8; 4], [u8; 4], u8, &'a [u8]);
+
 /// Extracts `(src_ip, dst_ip, ttl, icmp_slice)` from a non-fragmented IPv4
 /// ICMP Echo Request (`type == 8`, `code == 0`) packet.
-pub fn parse_ipv4_icmp_echo(pkt: &[u8]) -> Option<([u8; 4], [u8; 4], u8, &[u8])> {
+pub fn parse_ipv4_icmp_echo(pkt: &[u8]) -> Option<IcmpParts<'_>> {
     if pkt.len() < 28 || (pkt[0] >> 4) != 4 {
         return None;
     }
@@ -354,7 +358,7 @@ pub fn encode_icmp_frame(ip_a: [u8; 4], ip_b: [u8; 4], ttl: u8, icmp: &[u8]) -> 
 }
 
 /// Decodes one ICMP relay frame body (after the 2-byte length prefix).
-pub fn decode_icmp_frame(body: &[u8]) -> Option<([u8; 4], [u8; 4], u8, &[u8])> {
+pub fn decode_icmp_frame(body: &[u8]) -> Option<IcmpParts<'_>> {
     if !(asagiri_proto::EGRESS_ICMP_MIN_FRAME..=asagiri_proto::EGRESS_ICMP_MAX_FRAME).contains(&body.len()) {
         return None;
     }
@@ -367,8 +371,8 @@ pub fn decode_icmp_frame(body: &[u8]) -> Option<([u8; 4], [u8; 4], u8, &[u8])> {
 
 fn ipv4_header_checksum(hdr: &[u8; 20]) -> u16 {
     let mut sum: u32 = 0;
-    for chunk in hdr.chunks_exact(2) {
-        sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+    for chunk in hdr.as_chunks::<2>().0 {
+        sum += u16::from_be_bytes(*chunk) as u32;
     }
     while (sum >> 16) != 0 {
         sum = (sum & 0xffff) + (sum >> 16);

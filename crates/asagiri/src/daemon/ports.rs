@@ -3005,11 +3005,11 @@ fn global_icmp_quota() -> &'static Arc<Mutex<IcmpGlobalQuota>> {
 
 fn icmp_checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = 0;
-    let mut chunks = data.chunks_exact(2);
-    for c in &mut chunks {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
+    let (chunks, remainder) = data.as_chunks::<2>();
+    for c in chunks {
+        sum += u16::from_be_bytes(*c) as u32;
     }
-    if let Some(&b) = chunks.remainder().first() {
+    if let Some(&b) = remainder.first() {
         sum += (b as u32) << 8;
     }
     while (sum >> 16) != 0 {
@@ -3019,7 +3019,7 @@ fn icmp_checksum(data: &[u8]) -> u16 {
 }
 
 fn csum_replace_u16(old_csum: u16, old_val: u16, new_val: u16) -> u16 {
-    let mut sum = (!old_csum as u32) + (!old_val as u16 as u32) + (new_val as u32);
+    let mut sum = (!old_csum as u32) + (!old_val as u32) + (new_val as u32);
     while (sum >> 16) != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
@@ -3041,7 +3041,10 @@ fn encode_icmp_frame(ip_a: [u8; 4], ip_b: [u8; 4], ttl: u8, icmp: &[u8]) -> Opti
     Some(out)
 }
 
-fn decode_icmp_frame(body: &[u8]) -> Option<([u8; 4], [u8; 4], u8, &[u8])> {
+/// One decoded ICMP relay frame: `(ip_a, ip_b, ttl, icmp)`.
+type IcmpFrame<'a> = ([u8; 4], [u8; 4], u8, &'a [u8]);
+
+fn decode_icmp_frame(body: &[u8]) -> Option<IcmpFrame<'_>> {
     if !(asagiri_proto::EGRESS_ICMP_MIN_FRAME..=asagiri_proto::EGRESS_ICMP_MAX_FRAME).contains(&body.len()) {
         return None;
     }
@@ -3051,6 +3054,9 @@ fn decode_icmp_frame(body: &[u8]) -> Option<([u8; 4], [u8; 4], u8, &[u8])> {
     let icmp = &body[ICMP_FRAME_HDR_LEN..];
     Some((ip_a, ip_b, ttl, icmp))
 }
+
+/// A correlated echo reply: `(reply_src, guest_src, ttl, rewritten_icmp)`.
+type IcmpReply = ([u8; 4], [u8; 4], u8, Vec<u8>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct IcmpFlowKey {
@@ -3143,7 +3149,7 @@ impl IcmpFlowTable {
         peer_ip: [u8; 4],
         now: Instant,
         bsd_quoted_ip_len: bool,
-    ) -> Option<([u8; 4], [u8; 4], u8, Vec<u8>)> {
+    ) -> Option<IcmpReply> {
         // On Darwin/XNU, SOCK_DGRAM/IPPROTO_ICMP returns the IPv4 header +
         // ICMP payload with ip_len converted to host byte order (payload len),
         // never big-endian total length; use recvfrom's exact byte count.

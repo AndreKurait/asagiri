@@ -2458,26 +2458,29 @@ fn leftover_pid(name: &str) -> Option<u32> {
 
     if let Some(rest) = name.strip_prefix("ingest.") {
         let parts: Vec<&str> = rest.split('.').collect();
-        if (parts.len() == 2 && is_digits(parts[1])) || (parts.len() == 3 && is_digits(parts[1]) && is_digits(parts[2])) {
-            if let Some(p) = parse_known_pid(parts[0]) {
-                return Some(p);
-            }
+        if ((parts.len() == 2 && is_digits(parts[1])) || (parts.len() == 3 && is_digits(parts[1]) && is_digits(parts[2])))
+            && let Some(p) = parse_known_pid(parts[0])
+        {
+            return Some(p);
         }
     }
     if let Some(rest) = name.strip_prefix("layertar.") {
         let parts: Vec<&str> = rest.split('.').collect();
-        if parts.len() == 3 && is_hex64(parts[0]) && is_digits(parts[2]) {
-            if let Some(p) = parse_known_pid(parts[1]) {
-                return Some(p);
-            }
+        if parts.len() == 3
+            && is_hex64(parts[0])
+            && is_digits(parts[2])
+            && let Some(p) = parse_known_pid(parts[1])
+        {
+            return Some(p);
         }
     }
     if let Some(rest) = name.strip_prefix("scan-") {
         let parts: Vec<&str> = rest.split('-').collect();
-        if parts.len() == 2 && is_hex(parts[1]) {
-            if let Some(p) = parse_known_pid(parts[0]) {
-                return Some(p);
-            }
+        if parts.len() == 2
+            && is_hex(parts[1])
+            && let Some(p) = parse_known_pid(parts[0])
+        {
+            return Some(p);
         }
     }
     if let Some(stem) = name.strip_suffix(".tmp") {
@@ -2492,10 +2495,12 @@ fn leftover_pid(name: &str) -> Option<u32> {
         }
     }
     let parts: Vec<&str> = name.split('.').collect();
-    if parts.len() == 3 && is_hex64(parts[0]) && is_digits(parts[2]) {
-        if let Some(p) = parse_known_pid(parts[1]) {
-            return Some(p);
-        }
+    if parts.len() == 3
+        && is_hex64(parts[0])
+        && is_digits(parts[2])
+        && let Some(p) = parse_known_pid(parts[1])
+    {
+        return Some(p);
     }
     // Otherwise the first number is the id, never the counter after an id
     // of 0 or 1 (then the name carries none and its age decides).
@@ -4565,7 +4570,7 @@ mod integ_tests {
 
             // Local load holds a pin until after its image is published to images.json.
             let local_pin = store.pin(&blob.0);
-            let mut local = image(&store, "local-loaded:1", &[blob.clone()]);
+            let mut local = image(&store, "local-loaded:1", std::slice::from_ref(&blob));
             local.digest = local.config_digest.clone();
             local.layers[0].source = None;
 
