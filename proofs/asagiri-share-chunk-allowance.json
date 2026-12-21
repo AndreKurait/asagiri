@@ -9,9 +9,31 @@
     "possible arithmetic underflow/overflow"
   ],
   "mutants": [
-    {"name": "credit-ignored", "before": "std::cmp::min(credit as usize, max_chunk)", "after": "max_chunk"},
-    {"name": "remaining-ignored", "before": "std::cmp::min(std::cmp::min(credit as usize, max_chunk), remaining)", "after": "std::cmp::min(credit as usize, max_chunk)"},
-    {"name": "largest-instead", "before": "std::cmp::min(std::cmp::min(credit as usize, max_chunk), remaining)", "after": "std::cmp::max(std::cmp::min(credit as usize, max_chunk), remaining)"}
+    {
+      "name": "credit-ignored",
+      "before": "std::cmp::min(credit as usize, max_chunk)",
+      "after": "max_chunk"
+    },
+    {
+      "name": "remaining-ignored",
+      "before": "std::cmp::min(std::cmp::min(credit as usize, max_chunk), remaining)",
+      "after": "std::cmp::min(credit as usize, max_chunk)"
+    },
+    {
+      "name": "largest-instead",
+      "before": "std::cmp::min(std::cmp::min(credit as usize, max_chunk), remaining)",
+      "after": "std::cmp::max(std::cmp::min(credit as usize, max_chunk), remaining)"
+    },
+    {
+      "name": "review-credit-truncated-to-u16",
+      "before": "credit as usize",
+      "after": "credit as u16 as usize"
+    },
+    {
+      "name": "review-half-remaining",
+      "before": "), remaining)",
+      "after": "), remaining / 2)"
+    }
   ],
   "retired_tests": []
 }

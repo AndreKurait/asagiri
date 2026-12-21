@@ -10,15 +10,51 @@
     "invariant not satisfied at end of loop body"
   ],
   "annotations": [
-    {"anchor": "    for c in s.chars() {", "file": "proofs/asagiri-setup-agent-plist-text-loop.txt"},
-    {"anchor": "    }\n    out", "file": "proofs/asagiri-setup-agent-plist-text-end.txt"}
+    {
+      "anchor": "    for c in s.chars() {",
+      "file": "proofs/asagiri-setup-agent-plist-text-loop.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/asagiri-setup-agent-plist-text-end.txt"
+    }
   ],
   "mutants": [
-    {"name": "ampersand-kept", "before": "out.push_str(\"&amp;\");", "after": "out.push('&');"},
-    {"name": "less-than-kept", "before": "out.push_str(\"&lt;\");", "after": "out.push('<');"},
-    {"name": "less-than-not-escaped", "before": "} else if c == '<' {", "after": "} else if false {"},
-    {"name": "entity-without-semicolon", "before": "out.push_str(\"&lt;\");", "after": "out.push_str(\"&lt\");"},
-    {"name": "other-characters-dropped", "before": "            out.push(c);", "after": "            out.push(' ');"}
+    {
+      "name": "ampersand-kept",
+      "before": "out.push_str(\"&amp;\");",
+      "after": "out.push('&');"
+    },
+    {
+      "name": "less-than-kept",
+      "before": "out.push_str(\"&lt;\");",
+      "after": "out.push('<');"
+    },
+    {
+      "name": "less-than-not-escaped",
+      "before": "} else if c == '<' {",
+      "after": "} else if false {"
+    },
+    {
+      "name": "entity-without-semicolon",
+      "before": "out.push_str(\"&lt;\");",
+      "after": "out.push_str(\"&lt\");"
+    },
+    {
+      "name": "other-characters-dropped",
+      "before": "            out.push(c);",
+      "after": "            out.push(' ');"
+    },
+    {
+      "name": "review-greater-than-as-lt",
+      "before": "} else if c == '<' {",
+      "after": "} else if c == '<' || c == '>' {"
+    },
+    {
+      "name": "review-ampersand-twice",
+      "before": "out.push_str(\"&amp;\");",
+      "after": "out.push_str(\"&amp;amp;\");"
+    }
   ],
   "retired_tests": []
 }

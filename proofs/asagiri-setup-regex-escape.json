@@ -10,15 +10,51 @@
     "invariant not satisfied at end of loop body"
   ],
   "annotations": [
-    {"anchor": "    for c in s.chars() {", "file": "proofs/asagiri-setup-regex-escape-loop.txt"},
-    {"anchor": "    }\n    out", "file": "proofs/asagiri-setup-regex-escape-end.txt"}
+    {
+      "anchor": "    for c in s.chars() {",
+      "file": "proofs/asagiri-setup-regex-escape-loop.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/asagiri-setup-regex-escape-end.txt"
+    }
   ],
   "mutants": [
-    {"name": "backslash-not-escaped", "before": "matches!(c, '\\\\' | '.'", "after": "matches!(c, '.'"},
-    {"name": "dot-not-escaped", "before": "'\\\\' | '.' | '^'", "after": "'\\\\' | '^'"},
-    {"name": "brace-not-escaped", "before": "| '{' | '}')", "after": "| '{')"},
-    {"name": "wrong-escape-character", "before": "out.push('\\\\');", "after": "out.push('/');"},
-    {"name": "character-dropped-after-escape", "before": "        }\n        out.push(c);", "after": "        } else {\n        out.push(c);\n        }"}
+    {
+      "name": "backslash-not-escaped",
+      "before": "matches!(c, '\\\\' | '.'",
+      "after": "matches!(c, '.'"
+    },
+    {
+      "name": "dot-not-escaped",
+      "before": "'\\\\' | '.' | '^'",
+      "after": "'\\\\' | '^'"
+    },
+    {
+      "name": "brace-not-escaped",
+      "before": "| '{' | '}')",
+      "after": "| '{')"
+    },
+    {
+      "name": "wrong-escape-character",
+      "before": "out.push('\\\\');",
+      "after": "out.push('/');"
+    },
+    {
+      "name": "character-dropped-after-escape",
+      "before": "        }\n        out.push(c);",
+      "after": "        } else {\n        out.push(c);\n        }"
+    },
+    {
+      "name": "review-hyphen-escaped",
+      "before": "| '{' | '}')",
+      "after": "| '{' | '}' | '-')"
+    },
+    {
+      "name": "review-double-backslash",
+      "before": "out.push('\\\\');",
+      "after": "out.push_str(\"\\\\\\\\\");"
+    }
   ],
   "retired_tests": []
 }

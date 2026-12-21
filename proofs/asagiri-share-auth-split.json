@@ -50,6 +50,16 @@
       "name": "every-other-byte-checked-for-control",
       "before": "        i += 1;",
       "after": "        i += 2;"
+    },
+    {
+      "name": "review-first-byte-not-checked-for-control",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "review-leading-colon-skipped",
+      "before": "let mut colon = 0;",
+      "after": "let mut colon = 1;"
     }
   ],
   "retired_tests": []

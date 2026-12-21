@@ -47,6 +47,16 @@
       "name": "next-line-starts-at-lf",
       "before": "start = i + 2;",
       "after": "start = i + 1;"
+    },
+    {
+      "name": "review-next-line-first-byte-unchecked",
+      "before": "i += 2;",
+      "after": "i += 3;"
+    },
+    {
+      "name": "review-last-line-loses-a-byte",
+      "before": "out.push((start, head.len()));",
+      "after": "out.push((start, head.len() - 1));"
     }
   ],
   "retired_tests": []
