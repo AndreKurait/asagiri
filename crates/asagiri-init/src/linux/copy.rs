@@ -107,10 +107,14 @@ struct MountAccess {
     tmpfs: bool,
 }
 
+mod mount_target_bytes;
+use mount_target_bytes::mount_target_bytes;
+
 /// Normalizes an absolute mount target path (`"/data/"` → `"/data"`, `"/"` stays `"/"`).
+/// The bytes are `mount_target_bytes` (proved: proofs/init-copy-mount-target-bytes.rs).
 fn clean_mount_target(target: &str) -> String {
-    let parts: Vec<&str> = target.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
-    format!("/{}", parts.join("/"))
+    // Whole names of a str joined by `/` are UTF-8: nothing is replaced.
+    String::from_utf8_lossy(&mount_target_bytes(target.as_bytes())).into_owned()
 }
 
 /// Pure parsing of `CopySpec::mounts` (no filesystem I/O): validates each line

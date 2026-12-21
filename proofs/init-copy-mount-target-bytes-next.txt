@@ -1,0 +1,12 @@
+        // The next name starts after the slash.
+        proof {
+            if !skipped(name) {
+                assert(cleaned@ =~= render(kept.push(name)));
+                assert forall|k: int| 0 <= k < kept.push(name).len() implies #[trigger] kept.push(name)[k].len() > 0 by {
+                    if k < kept.len() {
+                        assert(kept.push(name)[k] == kept[k]);
+                    }
+                }
+            }
+            kept = step(kept, name);
+        }
