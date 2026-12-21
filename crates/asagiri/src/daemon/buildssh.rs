@@ -534,4 +534,12 @@ mod tests {
         drop(held);
         assert!(connect(&step.token).is_some());
     }
+
+    /// `valid_id` passes sshfwd's MAX_ID to the proved `id_ok`
+    /// (asagiri-buildssh-id-ok): an id of MAX_ID bytes is one, a longer one not.
+    #[test]
+    fn an_id_is_at_most_max_id_bytes() {
+        assert!(valid_id(&"a".repeat(crate::sshfwd::MAX_ID)));
+        assert!(!valid_id(&"a".repeat(crate::sshfwd::MAX_ID + 1)));
+    }
 }
