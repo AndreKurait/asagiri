@@ -1,0 +1,7 @@
+    proof {
+        if i >= n {
+            assert(minor_of(ver@) == 0);
+        }
+        assert(minor as int == minor_of(ver@));
+    }
+    major > min_major

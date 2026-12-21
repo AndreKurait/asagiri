@@ -1,0 +1,7 @@
+    while i < cg.len()
+        invariant
+            cg@.len() <= peer@.len(),
+            0 <= i <= cg@.len(),
+            forall|k: int| 0 <= k < i ==> peer@[k] == cg@[k],
+        decreases cg@.len() - i,
+    {

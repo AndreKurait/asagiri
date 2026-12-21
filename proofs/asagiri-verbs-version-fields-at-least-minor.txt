@@ -1,0 +1,21 @@
+        proof {
+            lemma_dot_end(ver@, start as int);
+        }
+        while j < n && ver[j] != b'.'
+            invariant
+                n == ver@.len(),
+                n <= isize::MAX,
+                i as int == dot_end(ver@, 0),
+                i < n,
+                start == i + 1,
+                major as int == major_of(ver@),
+                start <= j <= dot_end(ver@, start as int) <= n,
+                forall|k: int| start <= k < dot_end(ver@, start as int) ==> ver@[k] != b'.',
+                dot_end(ver@, start as int) == n || ver@[dot_end(ver@, start as int)] == b'.',
+                minor_digits <= j - start,
+                minor_ok ==> prefix(ver@, if j > start && ver@[start as int] == b'+' { start + 1 } else { start as int }, j as int) == Some(minor as int),
+                minor_ok ==> minor_digits as int == j as int - (if j > start && ver@[start as int] == b'+' { start + 1 } else { start as int }),
+                !minor_ok ==> prefix(ver@, if j > start && ver@[start as int] == b'+' { start + 1 } else { start as int }, j as int) is None,
+                j == start ==> minor_ok && minor == 0,
+            decreases n - j,
+        {

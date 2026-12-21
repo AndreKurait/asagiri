@@ -1,0 +1,91 @@
+{
+  "summary": "A host directory is, for every pair of byte strings, under a root exactly when std's Path reads it so on Unix: the directory is absolute with no '..' component, the root is absolute or empty, and the root's components (the '/'-separated parts that are neither empty nor '.') are the first components of the directory, whole components only.",
+  "source": "crates/asagiri/src/daemon/containerd/transfer/host_dir_under.rs",
+  "signature": "pub(super) fn host_dir_under(dir: &[u8], root: &[u8]) -> bool {",
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i <= dir.len() {",
+      "file": "proofs/asagiri-transfer-host-dir-under-dotdot.txt"
+    },
+    {
+      "anchor": "        if i == dir.len() || dir[i] == b'/' {",
+      "file": "proofs/asagiri-transfer-host-dir-under-dotdot-step.txt"
+    },
+    {
+      "anchor": "    while r <= root.len() {",
+      "file": "proofs/asagiri-transfer-host-dir-under-walk.txt"
+    },
+    {
+      "anchor": "                loop {",
+      "file": "proofs/asagiri-transfer-host-dir-under-inner.txt"
+    },
+    {
+      "anchor": "                    if de == dir.len() || dir[de] == b'/' {",
+      "file": "proofs/asagiri-transfer-host-dir-under-inner-step.txt"
+    },
+    {
+      "anchor": "                let rpart = &root[rs..r];",
+      "file": "proofs/asagiri-transfer-host-dir-under-compare.txt"
+    },
+    {
+      "anchor": "                d = de + 1;",
+      "file": "proofs/asagiri-transfer-host-dir-under-matched.txt"
+    },
+    {
+      "anchor": "    true",
+      "file": "proofs/asagiri-transfer-host-dir-under-done.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "dotdot-allowed",
+      "before": "if i - seg == 2 && dir[seg] == b'.'",
+      "after": "if i - seg == 3 && dir[seg] == b'.'"
+    },
+    {
+      "name": "string-prefix-match",
+      "before": "let dpart = &dir[ds..de];",
+      "after": "let dpart = if de - ds > r - rs { &dir[ds..ds + (r - rs)] } else { &dir[ds..de] };"
+    },
+    {
+      "name": "shorter-dir-accepted",
+      "before": "if de > dir.len() {\n                        return false;",
+      "after": "if de > dir.len() {\n                        return true;"
+    },
+    {
+      "name": "relative-root-accepted",
+      "before": " || (!root.is_empty() && root[0] != b'/')",
+      "after": ""
+    },
+    {
+      "name": "root-dot-counted",
+      "before": "(r - rs == 1 && root[rs] != b'.')",
+      "after": "(r - rs == 1)"
+    },
+    {
+      "name": "relative-dir-accepted",
+      "before": "dir.is_empty() || dir[0] != b'/'",
+      "after": "dir.is_empty()"
+    },
+    {
+      "name": "review-parts-compared-by-length",
+      "before": "if dpart != rpart {",
+      "after": "if dpart.len() != rpart.len() {"
+    },
+    {
+      "name": "review-dot-x-taken-for-dotdot",
+      "before": "dir[seg + 1] == b'.'",
+      "after": "dir[seg + 1] != b'/'"
+    }
+  ],
+  "retired_tests": []
+}

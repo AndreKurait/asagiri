@@ -1,0 +1,5 @@
+    proof {
+        assert(groups(val as nat) == seq![val as u8]);
+        assert(out@.push(val as u8) =~= out@ + groups(val as nat));
+    }
+    out.push(val as u8

@@ -19,6 +19,9 @@ use super::exec::{Command, ExecError, Invocation, Output, Runner};
 use super::result::{CniError, RawResult};
 use super::Network;
 
+mod version_fields_at_least;
+use version_fields_at_least::version_fields_at_least;
+
 pub const DEFAULT_IFNAME: &str = "eth0";
 pub const STATUS_NOT_READY: i32 = 50;
 pub const STATUS_NOT_READY_LIMITED: i32 = 51;
@@ -161,10 +164,7 @@ impl Coordinator {
 }
 
 fn version_at_least(ver: &str, min_major: u32, min_minor: u32) -> bool {
-    let mut parts = ver.split('.');
-    let major = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-    (major, minor) >= (min_major, min_minor)
+    version_fields_at_least(ver.as_bytes(), min_major, min_minor)
 }
 
 /// Build the per-plugin stdin JSON bytes for a plugin in a conflist:
