@@ -128,9 +128,11 @@ pub mod update {
     use std::sync::atomic::AtomicBool;
 
     const BY_APT: &str = "on Linux, Asagiri updates with your other packages (apt or dnf)";
-    /// Linux's package manager or an explicit AppImage replacement owns updates.
+    /// Linux's package manager or an explicit AppImage replacement owns
+    /// updates; the window only reports a newer release, and only from the
+    /// feed the user set in ASAGIRI_UPDATE_URL (there is no default feed).
     pub fn configured() -> bool {
-        false
+        crate::update::configured()
     }
 
     fn update_note() -> io::Error {
@@ -139,16 +141,7 @@ pub mod update {
         } else { BY_APT })
     }
 
-    #[derive(serde::Serialize)]
-    pub struct Release {
-        pub version: String,
-    }
-
-    pub use crate::update::{is_test_build, newer};
-
-    pub fn latest() -> io::Result<Release> {
-        Err(update_note())
-    }
+    pub use crate::update::{Release, UpdateClient, is_test_build, latest_with_role, newer};
 
     pub fn download(_: &Release, _: &mut dyn FnMut(u64, Option<u64>), _: &AtomicBool) -> io::Result<()> {
         Err(update_note())
@@ -186,10 +179,28 @@ pub mod update {
                 std::thread::sleep(remaining.min(std::time::Duration::from_millis(250)));
             }
         }
-        Err(io::Error::other(match last {
+        Err(io::Error::other(restart_mismatch_message(
+            last.as_deref(),
+            expect,
+            etc_unit_overrides_package(std::path::Path::new("/")),
+        )))
+    }
+
+    pub(super) fn etc_unit_overrides_package(root: &std::path::Path) -> bool {
+        let pkg_exists = ["lib/systemd/system/asagiri.service", "usr/lib/systemd/system/asagiri.service"]
+            .iter()
+            .any(|p| root.join(p).exists());
+        pkg_exists && root.join("etc/systemd/system/asagiri.service").exists()
+    }
+
+    pub(super) fn restart_mismatch_message(last: Option<&str>, expect: &str, etc_overrides: bool) -> String {
+        match last {
+            Some(v) if etc_overrides => format!(
+                "the engine came back on {v}, not {expect}: /etc/systemd/system/asagiri.service overrides the packaged service (remove it and run sudo systemctl daemon-reload && sudo systemctl restart asagiri)"
+            ),
             Some(v) => format!("the engine came back on {v}, not {expect}: is the asagiri package upgraded?"),
             None => "the engine did not come back: journalctl -u asagiri says why".to_owned(),
-        }))
+        }
     }
 
     /// Never called: the window doesn't start Linux's engine (systemd does).
@@ -522,5 +533,13 @@ mod tests {
         let (prog, args) = super::onboarding::host_access_command_args(false, Some(appimage), false, asagiri, &[], "alice");
         assert_eq!(prog, PathBuf::from(asagiri));
         assert_eq!(args, vec![OsString::from("host-access"), OsString::from("alice")]);
+    }
+
+    #[test]
+    fn restart_mismatch_warns_when_etc_systemd_overrides_package() {
+        let msg = super::update::restart_mismatch_message(Some("0.0.0"), "0.3.4", true);
+        assert!(msg.contains("/etc/systemd/system/asagiri.service"), "got: {msg}");
+        let plain = super::update::restart_mismatch_message(Some("0.3.2"), "0.3.4", false);
+        assert!(plain.contains("is the asagiri package upgraded?"), "got: {plain}");
     }
 }

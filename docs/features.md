@@ -378,10 +378,20 @@ The builder's `ADD <url>` downloads, What's new pictures and the native builder'
   Asagiri refuses them with an error that says so; set them there with
   `sysctl -w` instead. As with Docker, they are refused with `--network host`.
 
-- **`host-gateway` requires the built-in Docker driver.** Use
-  `asagiri build --add-host name:host-gateway .` after setup, or explicitly
-  select the Asagiri context's Docker builder. Buildx still rejects this
-  special value for an explicitly selected docker-container builder.
+- **`docker build --add-host name:host-gateway` fails on a docker-container
+  builder** with `host-gateway is not supported by the docker-container
+  driver`. buildx refuses `host-gateway` for every builder except one using
+  the docker driver, and a builder made with `--driver docker-container`
+  is not one, so the build stops before Asagiri sees it (Docker's own
+  docker-container builders do the same). Asagiri's built-in builder, the
+  docker driver on Asagiri's socket, supports it: Asagiri adds the worker label
+  buildx reads (`org.mobyproject.buildkit.worker.moby.host-gateway-ip`) to
+  BuildKit's `ListWorkers` reply. On a docker-container builder, use the
+  address itself (`--add-host name:172.18.0.1` on Windows and Linux, the
+  default bridge's gateway; `198.19.248.254` on a Mac) or
+  `DOCKER_BUILDKIT=0`, where Asagiri maps `host-gateway` itself. After
+  setup, `asagiri build --add-host name:host-gateway .` uses the built-in
+  builder, or select the Asagiri context's Docker builder explicitly.
 
 - **Multi-platform image loading is not supported.** Build and load each
   platform separately with `--platform`. Multi-platform file exports require

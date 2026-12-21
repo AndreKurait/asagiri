@@ -726,6 +726,7 @@
   "{dev} is available natively on this host for containers started with {flag}.": "{dev} on natiivisti käytettävissä tällä koneella konteille, jotka käynnistetään valitsimella {flag}.",
   "Enable {opt} in {file} and restart WSL to expose {dev}.": "Ota {opt} käyttöön tiedostossa {file} ja käynnistä WSL uudelleen, jotta {dev} tulee käyttöön.",
   "Unavailable on this host ({dev} not found).": "Ei käytettävissä tällä koneella ({dev} ei löytynyt).",
+  "Userspace NAT is enabled ({source}). Turn it off to choose macOS NAT or Host relay.": "Userspace NAT on käytössä ({source}). Poista se käytöstä valitaksesi macOS NATin tai isäntävälityksen.",
   "Networks": "Verkot",
   "Networks you create with <code>docker network create</code> show up here.": "Komennolla <code>docker network create</code> luomasi verkot näkyvät täällä.",
   "Networks you have keep their addresses.": "Nykyiset verkkosi pitävät osoitteensa.",

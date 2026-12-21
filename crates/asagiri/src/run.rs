@@ -300,8 +300,8 @@ mod tests {
             layer_size,
             "application/vnd.oci.image.layer.v1.tar".into(),
         );
-        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
-        layer.source = Some("registry.invalid/base".into());
+        // Pulled: only a layer a registry can give back is evicted (Kiri-1478).
+        layer.source = Some("registry.example/test".into());
         let img = asagiri_image::archive::from_config("raw-staging:1".into(), &cfg_digest, &cfg, vec![layer]);
         store.put_image(img.clone()).unwrap();
 

@@ -52,6 +52,14 @@ pub struct Config {
     /// Attach a NAT network card (`eth0` in the guest) with this MAC address
     /// (`aa:bb:cc:dd:ee:ff`). A stable address keeps the DHCP lease stable.
     pub nat_mac: Option<String>,
+    /// Put that card behind Asagiri's own userspace NAT ([`crate::usernet`]) on
+    /// a `VZFileHandleNetworkDeviceAttachment`, instead of macOS shared NAT
+    /// (InternetSharing) (Kiri-1467). The hvf backend always uses the userspace
+    /// NAT and ignores this.
+    pub nat_userspace: bool,
+    /// Whether userspace NAT forwards non-DNS traffic sent to the VM gateway
+    /// (`192.168.64.1`) to this Mac's `127.0.0.1` (`ASAGIRI_HOST_LOOPBACK`, Kiri-1527).
+    pub host_loopback: bool,
     /// Enable nested virtualization (EL2 / `/dev/kvm` in the guest) on Apple
     /// Silicon M3+ / macOS 15+ (#1437).
     pub nested_virtualization: bool,
@@ -118,6 +126,9 @@ struct VzVm {
     closing: Arc<AtomicBool>,
     connection: Option<Arc<ConnectionOwner>>,
     stop_reason: Arc<std::sync::Mutex<Option<String>>>,
+    /// The userspace NAT behind the VM's network card, if it has one. A
+    /// field drops after `Drop for VzVm` has stopped the VM.
+    _nat: Option<crate::usernet::SocketNat>,
 }
 
 /// Virtualization.framework objects, kept alive for as long as the VM runs.
@@ -341,6 +352,8 @@ impl VzVm {
                 emulator: cfg.emulator.clone(),
                 rosetta_tag: cfg.rosetta_tag.clone(),
                 nat_mac: cfg.nat_mac.clone(),
+                nat_userspace: cfg.nat_userspace,
+                host_loopback: cfg.host_loopback,
                 nested_virtualization: cfg.nested_virtualization,
             };
             match Self::start_once(attempt_cfg) {
@@ -360,6 +373,14 @@ impl VzVm {
         let (tx, events) = mpsc::channel();
         let (started_tx, started_rx) = mpsc::sync_channel::<Result<(), String>>(1);
         let stop_reason = Arc::new(std::sync::Mutex::new(None));
+        // The userspace NAT runs before the VM, and stops with it.
+        let (nat, nat_fd) = match (&cfg.nat_mac, cfg.nat_userspace) {
+            (Some(mac), true) => {
+                let (nat, fd) = crate::usernet::SocketNat::start(mac, cfg.host_loopback)?;
+                (Some(nat), Some(fd))
+            }
+            _ => (None, None),
+        };
 
         let mut built: Option<io::Result<OnQueue<Inner>>> = None;
         let slot = OnQueue(&mut built);
@@ -367,7 +388,7 @@ impl VzVm {
         let sr = stop_reason.clone();
         queue.exec_sync(move || {
             let slot = slot;
-            *slot.0 = Some(build(cfg, &q, tx, sr).map(OnQueue));
+            *slot.0 = Some(build(cfg, nat_fd, &q, tx, sr).map(OnQueue));
             if let Some(Ok(inner)) = slot.0.as_ref() {
                 let started_tx = started_tx.clone();
                 let done = RcBlock::new(move |err: *mut NSError| {
@@ -381,7 +402,7 @@ impl VzVm {
         });
         let inner = built.expect("build ran synchronously")?;
         let connection = Arc::new(ConnectionOwner { queue: queue.clone(), vm: RwLock::new(Some(OnQueue(inner.0.vm.clone()))) });
-        let vm = VzVm { queue, inner: Some(inner), events, closing: Arc::new(AtomicBool::new(false)), connection: Some(connection), stop_reason };
+        let vm = VzVm { queue, inner: Some(inner), events, closing: Arc::new(AtomicBool::new(false)), connection: Some(connection), stop_reason, _nat: nat };
         match started_rx.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(())) => Ok(vm),
             Ok(Err(e)) => Err(io::Error::other(format!("VM failed to start: {e}"))),
@@ -741,6 +762,7 @@ fn url(path: &std::path::Path) -> io::Result<Retained<NSURL>> {
 /// Runs on the VM's queue.
 fn build(
     cfg: Config,
+    nat_fd: Option<OwnedFd>,
     queue: &DispatchQueue,
     events: Sender<Event>,
     stop_reason: Arc<std::sync::Mutex<Option<String>>>,
@@ -859,7 +881,15 @@ fn build(
 
         if let Some(mac) = &cfg.nat_mac {
             let net = VZVirtioNetworkDeviceConfiguration::new();
-            net.setAttachment(Some(&VZNATNetworkDeviceAttachment::new()));
+            match nat_fd {
+                // Asagiri's userspace NAT: one Ethernet frame per datagram.
+                Some(fd) => {
+                    let handle = NSFileHandle::initWithFileDescriptor_closeOnDealloc(NSFileHandle::alloc(), fd.into_raw_fd(), true);
+                    let attachment = VZFileHandleNetworkDeviceAttachment::initWithFileHandle(VZFileHandleNetworkDeviceAttachment::alloc(), &handle);
+                    net.setAttachment(Some(&attachment));
+                }
+                None => net.setAttachment(Some(&VZNATNetworkDeviceAttachment::new())),
+            }
             let parsed = VZMACAddress::initWithString(VZMACAddress::alloc(), &NSString::from_str(mac))
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC address {mac}")))?;
             net.setMACAddress(&parsed);

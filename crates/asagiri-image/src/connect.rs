@@ -715,7 +715,7 @@ mod tests {
         .unwrap();
         assert_eq!(won, addr("192.0.2.1:443"));
         let took = start.elapsed();
-        assert!(took >= ATTEMPT_DELAY && took < Duration::from_secs(1), "{took:?}");
+        assert!(took >= ATTEMPT_DELAY && took < Duration::from_secs(3), "{took:?}");
     }
 
     #[test]

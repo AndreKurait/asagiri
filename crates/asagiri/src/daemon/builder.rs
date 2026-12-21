@@ -332,6 +332,7 @@ fn ensure_image(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<asagiri_im
     if pulled.name != name {
         let _ = engine.store.remove_image(&pulled.name);
     }
+    crate::diag::info!("builder image pulled", image = IMAGE);
     engine.emit_image("pull", &pulled.config_digest, &name);
     engine
         .image(IMAGE)?
@@ -2413,7 +2414,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let engine = super::super::engine::boot_without_vm(&dir);
         let cfg = json!({
-            "created": "2026-11-16T00:00:00Z", "architecture": "arm64", "os": "linux",
+            "created": "2026-11-16T00:00:00Z", "architecture": asagiri_image::Platform::host_linux().architecture, "os": "linux",
             "config": {"Cmd": ["buildkitd"]},
             "rootfs": {"type": "layers", "diff_ids": []},
         });

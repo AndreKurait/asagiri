@@ -711,6 +711,9 @@ fn install_nat(nat: Nat) -> io::Result<()> {
         let redirect = nat.redirect;
         *NAT.lock().unwrap_or_else(|e| e.into_inner()) = Some(nat);
         if redirect {
+            if let Err(e) = netlink::install_icmp_bridge_mark(has_active_egress(&egress)) {
+                eprintln!("asagiri-init: bridge ICMP ingress mark unavailable: {e}");
+            }
             install_tproxy_routing();
         }
         if redirect || !internal.is_empty() {
@@ -731,7 +734,7 @@ fn install_tproxy_routing() {
     if TPROXY_ROUTING.load(std::sync::atomic::Ordering::Relaxed) || !netlink::host_udp_taken() {
         return;
     }
-    match netlink::install_tproxy_routing() {
+    match netlink::install_tproxy_routing(HOST_ADDR) {
         Ok(()) => TPROXY_ROUTING.store(true, std::sync::atomic::Ordering::Relaxed),
         Err(e) => eprintln!("asagiri-init: no local route for the datagrams the tproxy rule marks; UDP to the host's address goes unanswered: {e}"),
     }
@@ -1698,6 +1701,16 @@ fn attach_with_ns(
             return Err(e);
         }
     }
+    if !no_ipv4 && !internal && !super::transport::is_host_process()
+        && let Ok(veth_idx) = netlink::index_of(host_ifname)
+    {
+        // A veth on an Asagiri bridge (`internal` covers macvlan and ipvlan
+        // links): its index and address for the ICMP egress relay
+        // (Kiri-1413), which runs in the VM only; a Linux host gets no
+        // /run/asagiri-icmp-peers. `retire` takes it out again if the setup
+        // below fails.
+        super::icmp_relay::register_peer(host_ifname, veth_idx as u32, parent as u32, ip);
+    }
     let link = plug.own_link().then(|| Macvlan { netns: netns.clone(), ifname: ifname.clone() });
     let set = (|| -> io::Result<()> {
         // Enter the container's network namespace once to resolve the peer
@@ -1777,6 +1790,9 @@ pub fn retire(veths: &[String]) {
     if veths.is_empty() {
         return;
     }
+    for v in veths {
+        super::icmp_relay::unregister_peer(v);
+    }
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(veths);
     HAS_RETIRED.store(true, std::sync::atomic::Ordering::Release);
 }
@@ -1800,6 +1816,7 @@ pub fn unplug(link: &Macvlan) -> io::Result<()> {
 
 /// Unplugs a container's extra network by its host-side veth.
 pub fn detach(host_ifname: &str) -> io::Result<()> {
+    super::icmp_relay::unregister_peer(host_ifname);
     let mut host = Netlink::open(libc::NETLINK_ROUTE)?;
     netlink::delete_link(&mut host, host_ifname)
 }

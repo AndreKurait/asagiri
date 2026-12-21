@@ -146,15 +146,50 @@ fi
 if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
   nmcli general reload conf >/dev/null 2>&1 || :
 fi
+# If an AppImage previously installed its unit under /etc/systemd/system/asagiri.service
+# pointing at /usr/local/bin/asagiri (with standard asagiri group, not a custom WSL unit),
+# remove that shadow unit and the AppImage-managed /usr/local copies so the packaged
+# unit and /usr/bin/asagiri take over cleanly.
+APPIMAGE_REPLACED=0
+APPIMAGE_REENABLE=0
+if [ -f /etc/systemd/system/asagiri.service ] \
+   && grep -qx 'ExecStart=/usr/local/bin/asagiri daemon' /etc/systemd/system/asagiri.service 2>/dev/null \
+   && grep -qx 'Environment=ASAGIRI_SOCKET_GROUP=asagiri' /etc/systemd/system/asagiri.service 2>/dev/null; then
+  echo "Asagiri: replacing AppImage service (/etc/systemd/system/asagiri.service) with packaged service."
+  if [ "$(readlink /etc/systemd/system/multi-user.target.wants/asagiri.service 2>/dev/null)" = /etc/systemd/system/asagiri.service ]; then
+    APPIMAGE_REENABLE=1
+  fi
+  rm -f /etc/systemd/system/asagiri.service
+  rm -f /usr/local/bin/asagiri /usr/local/bin/asagiri-init
+  if [ "$(readlink /usr/local/bin/asagiri-forge 2>/dev/null)" = asagiri ] \
+     || { [ -f /usr/bin/asagiri-forge ] && cmp -s /usr/local/bin/asagiri-forge /usr/bin/asagiri-forge 2>/dev/null; }; then
+    rm -f /usr/local/bin/asagiri-forge
+  fi
+%if 0%{?with_cli}
+  for l in /usr/local/bin/docker /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-buildx; do
+    case "$(readlink "$l" 2>/dev/null)" in /usr/local/lib/asagiri/cli/*) rm -f "$l" ;; esac
+  done
+  rm -rf /usr/local/lib/asagiri/cli
+  rmdir /usr/local/lib/asagiri 2>/dev/null || :
+%endif
+  if [ -f /usr/lib/NetworkManager/conf.d/asagiri.conf ] && [ -f /etc/NetworkManager/conf.d/asagiri.conf ]; then
+    rm -f /etc/NetworkManager/conf.d/asagiri.conf
+  fi
+  APPIMAGE_REPLACED=1
+fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
+  if [ "$APPIMAGE_REENABLE" = 1 ]; then
+    systemctl reenable asagiri.service >/dev/null 2>&1 || :
+  fi
   # Not started or enabled: it starts when someone sets Asagiri up (the window's
-  # Allow access, or `asagiri host-access`). An upgrade ($1 >= 2) leaves a
-  # running engine alone: it keeps the old binary until it restarts, which
-  # stops its containers. In node mode, check keeper protocols too: with the
-  # same protocol a restart keeps running pods in their keepers; after a
-  # protocol bump, print drain steps instead (design.md K11 / Piece 3p).
-  if [ "$1" -ge 2 ] && systemctl is-active -q asagiri.service; then
+  # Allow access, or `asagiri host-access`). An upgrade ($1 >= 2) or an
+  # AppImage takeover leaves a running engine alone: it keeps the old binary
+  # until it restarts, which stops its containers. In node mode, check keeper
+  # protocols too: with the same protocol a restart keeps running pods in their
+  # keepers; after a protocol bump, print drain steps instead (design.md K11 /
+  # Piece 3p).
+  if { [ "$1" -ge 2 ] || [ "$APPIMAGE_REPLACED" = 1 ]; } && systemctl is-active -q asagiri.service; then
     if grep -Eq '^[[:space:]]*node[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)' /etc/asagiri/cri.toml 2>/dev/null; then
       if /usr/bin/asagiri keeper check >/dev/null 2>&1; then
         rm -f /run/asagiri-keeper/upgrade-pending 2>/dev/null || :

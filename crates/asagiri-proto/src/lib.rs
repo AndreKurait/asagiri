@@ -125,8 +125,11 @@ pub const ROOT_CLEANUP_PENDING: &str = "container root cleanup is pending";
 /// agent raises for the whole VM (Kiri issue 1288), and the host's UDP relay
 /// for `host.docker.internal` on [`HOST_UDP_PORT`] (Kiri PR 1329): an older
 /// agent refuses a `vm` option as a bad host option.
+/// 23 adds the host's ICMP echo relay for host egress on
+/// [`EGRESS_ICMP_PORT`] (Kiri-1413) and its frame bounds: an older host
+/// never listens there, and an older agent never dials it.
 /// Upgrade host and guest together.
-pub const PROTOCOL: u16 = 22;
+pub const PROTOCOL: u16 = 23;
 
 /// Wire/record version for per-pod keepers (`/run/asagiri-keeper/<pod-id>/keeper`).
 pub const KEEPER_PROTOCOL: u16 = 1;
@@ -723,6 +726,20 @@ pub const DNS_RELAY_PORT: u32 = 1037;
 /// for a connection redirected from a container, and the host dials it and
 /// relays bytes both ways.
 pub const EGRESS_TCP_PORT: u32 = 1038;
+
+/// vsock port of the host's outbound ICMP echo relay (VM only). Framed stream:
+/// each frame is `u16 BE len | ip_a[4] | ip_b[4] | ttl u8 | flags u8 | icmp[..]`.
+/// Guest -> host carries an Echo Request (`ip_a` = guest/container src,
+/// `ip_b` = target dst); host -> guest carries Echo Reply / Unreachable / Time
+/// Exceeded (`ip_a` = responder src, `ip_b` = guest/container dst). The
+/// daemon listens on it only on macOS with `ASAGIRI_EGRESS_ICMP=on` (off by
+/// default). Kiri has the same number; it is free in Asagiri.
+pub const EGRESS_ICMP_PORT: u32 = 1039;
+
+/// Maximum ICMP relay frame body size (`10`-byte header + ICMP payload).
+pub const EGRESS_ICMP_MAX_FRAME: usize = 1600;
+/// Minimum ICMP relay frame body size (`10`-byte header + `8`-byte ICMP header).
+pub const EGRESS_ICMP_MIN_FRAME: usize = 18;
 
 /// vsock port of the guest's USB passthrough: one connection per device,
 /// `speed u32 | devid u32` then USB/IP (crates/asagiri-init/src/linux/usb.rs).
@@ -2994,6 +3011,19 @@ mod tests {
         for (i, a) in ports.iter().enumerate() {
             assert!(ports[i + 1..].iter().all(|b| b != a), "vsock port {a} is used twice");
         }
+    }
+
+    #[test]
+    fn the_protocol_version_covers_the_icmp_egress_relay() {
+        // A host from before the ICMP echo relay (Asagiri 22) never listens
+        // on EGRESS_ICMP_PORT.
+        const { assert!(PROTOCOL >= 23) };
+        let ports = [HOST_PORT, COPY_PORT, DNS_RELAY_PORT, EGRESS_TCP_PORT, EGRESS_ICMP_PORT, USB_PORT, LAYER_PORT, BUILDKIT_PORT, BUILD_SSH_PORT, CONTAINERD_API_PORT, HOST_UDP_PORT];
+        assert_eq!(EGRESS_ICMP_PORT, 1039);
+        for (i, a) in ports.iter().enumerate() {
+            assert!(ports[i + 1..].iter().all(|b| b != a), "vsock port {a} is used twice");
+        }
+        assert!(EGRESS_ICMP_MIN_FRAME <= EGRESS_ICMP_MAX_FRAME);
     }
 
     #[test]

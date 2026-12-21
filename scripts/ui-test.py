@@ -357,8 +357,9 @@ def run(test, os_name=None):
                      '<script>addEventListener("message", (e) => { const p = document.createElement("pre"); p.id = "results"; p.textContent = e.data; document.body.append(p); });</script></body>')
         load = fr.name
     try:
+        # Motion on whatever this computer's own setting is: some tests check the animations.
         with tempfile.TemporaryDirectory(prefix="asagiri-ui-chrome-") as profile:
-            dom = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
+            dom = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--force-prefers-no-reduced-motion", "--no-first-run",
                                   "--no-default-browser-check", f"--user-data-dir={profile}",
                                   "--virtual-time-budget=3000", "--window-size=1400,1000",
                                   "--dump-dom", f"file://{load}"],

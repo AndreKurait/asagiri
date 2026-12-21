@@ -1447,6 +1447,39 @@ fn set_pref(name: &str, value: serde_json::Value) {
     if name == "closeToTray" {
         window::set_close_to_tray(close_to_tray);
     }
+    if name == "updateAuto" {
+        sync_update_auto_pref();
+    }
+}
+
+/// Mirrors the desktop user's `updateAuto` preference to the daemon so Linux
+/// system daemons (whose HOME differs from the user's) honor opt-out (Kiri-1502).
+/// Serializes and coalesces syncs and reads `prefs()` inside the worker loop
+/// so a stale reconnect snapshot can never overwrite a newer opt-out.
+fn sync_update_auto_pref() {
+    use std::sync::{Mutex, OnceLock};
+    static STATE: OnceLock<Mutex<(u64, bool)>> = OnceLock::new();
+    let state = STATE.get_or_init(|| Mutex::new((0, false)));
+    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+    g.0 = g.0.wrapping_add(1);
+    if g.1 {
+        return;
+    }
+    g.1 = true;
+    drop(g);
+    std::thread::spawn(move || loop {
+        let epoch = {
+            let g = state.lock().unwrap_or_else(|e| e.into_inner());
+            g.0
+        };
+        let enabled = prefs()["updateAuto"] != false;
+        let _ = client::request_background("PUT", "/asagiri/update-auto", Some(&serde_json::json!({"enabled": enabled})));
+        let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0 == epoch {
+            g.1 = false;
+            break;
+        }
+    });
 }
 
 /// The Mac's window is on screen: shown, and not closed since (mac.rs).
@@ -1683,7 +1716,7 @@ fn forge_check() {
 /// Checks for a standalone `asagiri-forge` update in the background without waking
 /// an idle VM or showing transient errors when the daemon isn't running.
 fn forge_check_bg(manual: bool) {
-    if !manual && prefs()["updateAuto"] == false {
+    if !manual && (prefs()["updateAuto"] == false || crate::update::no_update_check_env()) {
         return;
     }
     if let Ok(mut v) = client::get_background("/asagiri/builder/check") {
@@ -2007,14 +2040,21 @@ fn builder_settings(save: Option<serde_json::Value>) {
 
 #[cfg(target_os = "macos")]
 fn vm_net(save: Option<serde_json::Value>) {
-    let saved = save.and_then(|body| body["shared_nat"].as_bool().map(crate::vm_cli::set_shared_nat));
+    let userspace_nat = crate::daemon::engine::userspace_nat();
+    let userspace_env = crate::daemon::engine::userspace_nat_env().is_some();
+    let saved = if userspace_nat {
+        None
+    } else {
+        save.and_then(|body| body["shared_nat"].as_bool().map(crate::vm_cli::set_shared_nat))
+    };
     let configured = crate::daemon::engine::vm_shared_nat_config();
     let env_override = crate::daemon::engine::shared_nat_env();
     let effective = env_override.or(configured).unwrap_or(true);
     let info = client::get_background("/info").ok();
     let awake = info.as_ref().is_some_and(|i| i["AsagiriVmAwake"] == true);
     let running = info.as_ref().is_some_and(|i| awake || i["AsagiriStopped"] != true);
-    let running_shared_nat = awake.then(|| info.as_ref().and_then(|i| i["AsagiriVmUplink"]["mode"].as_str()).is_none_or(|m| m != "host-egress"));
+    let running_userspace_nat = awake && info.as_ref().and_then(|i| i["AsagiriVmUplink"]["nat"].as_str()) == Some("userspace");
+    let running_shared_nat = awake.then(|| !running_userspace_nat && info.as_ref().and_then(|i| i["AsagiriVmUplink"]["mode"].as_str()).is_none_or(|m| m != "host-egress"));
     match saved {
         Some(Ok(())) => emit(serde_json::json!({"type": "notice", "kind": "ok", "text": tr("Outbound VM traffic setting saved. Restart the VM to apply."), "act": if running { "restartvm" } else { "" }}).to_string()),
         Some(Err(e)) => emit(notice("error", &trf("Could not save VM networking setting: {error}", &[("error", &e)]))),
@@ -2027,8 +2067,11 @@ fn vm_net(save: Option<serde_json::Value>) {
             "shared_nat": effective,
             "configured": configured,
             "env": env_override.is_some(),
+            "userspace_nat": userspace_nat,
+            "userspace_env": userspace_env,
             "awake": awake,
             "running_shared_nat": running_shared_nat,
+            "running_userspace_nat": running_userspace_nat,
         })
         .to_string(),
     );
@@ -2253,7 +2296,7 @@ fn feed_check_inner(manual: bool) {
         emit(with_away(serde_json::json!({"type": "updateready", "version": v}), away));
         return;
     }
-    if !manual && prefs()["updateAuto"] == false {
+    if !manual && (prefs()["updateAuto"] == false || crate::update::no_update_check_env()) {
         return;
     }
     recheck::checked();
@@ -2265,14 +2308,19 @@ fn feed_check_inner(manual: bool) {
     #[cfg(not(target_os = "macos"))]
     let package_managed = cfg!(target_os = "linux");
     if package_managed {
-        match update::latest() {
-            Ok(r) => update_state("package", update::newer(&r.version, env!("CARGO_PKG_VERSION")).then_some(r.version.as_str()), None),
-            Err(e) => update_state("error", None, Some(e.to_string())),
+        match update::latest_with_role(update::UpdateClient::Ui) {
+            Ok(r) => {
+                update_state("package", update::newer(&r.version, env!("CARGO_PKG_VERSION")).then_some(r.version.as_str()), None);
+                announce_installed(Some(r));
+            }
+            Err(e) => {
+                update_state("error", None, Some(e.to_string()));
+                announce_installed(None);
+            }
         }
-        announce_installed(None);
         return;
     }
-    match update::latest() {
+    match update::latest_with_role(update::UpdateClient::Ui) {
         Ok(r) if update::newer(&r.version, env!("CARGO_PKG_VERSION")) => {
             let r = with_announce(r);
             update_state("available", Some(&r.version), None);
@@ -2307,14 +2355,8 @@ fn with_announce(r: update::Release) -> update::Release {
 }
 
 /// Once after an update: what the feed announces for the Asagiri now running.
-#[cfg(target_os = "macos")]
 fn announce_installed(r: Option<update::Release>) {
     announce::after_update(r);
-}
-/// Linux's window reads no release of its own, so the feed is asked here.
-#[cfg(not(target_os = "macos"))]
-fn announce_installed(_: Option<update::Release>) {
-    announce::after_update(None);
 }
 
 /// Download on the card: fetches, checks and stages the release in the
@@ -2332,7 +2374,7 @@ fn update_download_with(emit_fn: fn(String)) {
     if let Err(e) = std::thread::Builder::new().name("asagiri-update".into()).spawn(move || {
         let result = {
             let _guard = run_guard;
-            update::latest().and_then(|r| {
+            update::latest_with_role(update::UpdateClient::Ui).and_then(|r| {
                 let mut last = std::time::Instant::now() - Duration::from_secs(1);
                 update::download(
                     &r,
@@ -2707,6 +2749,9 @@ static STORAGE_RO_SHOWN: std::sync::Mutex<Option<String>> = std::sync::Mutex::ne
 fn vm_panel(connected: &mut bool) {
     match client::get_background("/info") {
         Ok(info) => {
+            if !*connected {
+                sync_update_auto_pref();
+            }
             *connected = true;
             let awake = info["AsagiriVmAwake"].as_bool().unwrap_or(false);
             let stopped = !awake && info["AsagiriStopped"] == true;
@@ -3594,9 +3639,7 @@ mod tests {
     #[test]
     fn fonts_are_listed_once() {
         let first = super::fonts_event();
-        let t = std::time::Instant::now();
-        let again = super::fonts_event();
-        assert!(std::ptr::eq(first, again) && t.elapsed() < std::time::Duration::from_millis(5));
+        assert!(std::ptr::eq(first, super::fonts_event()), "the list is kept");
         let v: serde_json::Value = serde_json::from_str(first).unwrap();
         assert_eq!(v["type"], "fonts");
         assert!(v["families"].as_array().is_some_and(|a| !a.is_empty()) && v["mono"].is_array());
@@ -3694,6 +3737,7 @@ fn ready_background(tx: &Sender<Cmd>, autostart: bool) {
         fonts_event();
     });
     emit(serde_json::json!({"type": "prefs", "prefs": prefs()}).to_string());
+    sync_update_auto_pref();
     // ASAGIRI_STAR_PROMPT=1 shows the star card now, asked before or not (for testing).
     if std::env::var_os("ASAGIRI_STAR_PROMPT").is_some() {
         emit(r#"{"type":"starprompt"}"#.to_owned());

@@ -176,7 +176,7 @@ fn first_step(name: &str) -> io::Result<()> {
     match name {
         "context" => crate::daemon::socket_path().map_err(step("finding the engine's socket")).and_then(|s| context(&s).map_err(step("adding the asagiri docker context"))),
         "commands" => bundle_contents().map_or(Ok(()), |c| bundled_cli(&c).map_err(step("setting up the asagiri and docker commands"))),
-        "login" => agent().map(drop).map_err(step("starting the engine at login")),
+        "login" => agent_with_default(false).map(drop).map_err(step("starting the engine at login")),
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("no setup step {name}"))),
     }
 }
@@ -1824,9 +1824,11 @@ pub(crate) fn agent_plist_xml(exe: &Path, log: &Path, run_at_load: bool) -> Stri
 
 /// The LaunchAgent plist to write for `exe`: it keeps `RunAtLoad` from the
 /// plist already on disk (`existing`), so setting the login step up again does
-/// not undo a person's Off, and starts at sign-in when there is none to keep.
-pub(crate) fn agent_plist_for(exe: &Path, log: &Path, existing: Option<&str>) -> String {
-    let run_at_load = existing.and_then(plist_run_at_load).unwrap_or(true);
+/// not undo a person's choice, and uses `default_run_at_load` when there is no
+/// readable plist yet (`false` on first launch so closing before the welcome
+/// choice never enables sign-in startup, `true` for explicit `asagiri setup`).
+pub(crate) fn agent_plist_for(exe: &Path, log: &Path, existing: Option<&str>, default_run_at_load: bool) -> String {
+    let run_at_load = existing.and_then(plist_run_at_load).unwrap_or(default_run_at_load);
     agent_plist_xml(exe, log, run_at_load)
 }
 
@@ -2052,14 +2054,19 @@ fn kickstart_or_bootstrap(job: &str, plist_path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The LaunchAgent plist `agent()` writes, keeping the RunAtLoad of the one at `path`.
-fn agent_plist_from_disk(exe: &Path, log: &Path, path: &Path) -> String {
-    agent_plist_for(exe, log, std::fs::read_to_string(path).ok().as_deref())
+/// The LaunchAgent plist `agent()` writes, keeping the RunAtLoad of the one
+/// at `path`, else `default_run_at_load`.
+fn agent_plist_from_disk(exe: &Path, log: &Path, path: &Path, default_run_at_load: bool) -> String {
+    agent_plist_for(exe, log, std::fs::read_to_string(path).ok().as_deref(), default_run_at_load)
 }
 
 /// A LaunchAgent for `asagiri daemon`: started at login unless the person
 /// chose Off, restarted if it crashes, never restarted after a clean exit.
 fn agent() -> io::Result<PathBuf> {
+    agent_with_default(true)
+}
+
+fn agent_with_default(default_run_at_load: bool) -> io::Result<PathBuf> {
     let h = home()?;
     let exe = persisted_exe()?;
     if let AgentSelection::Homebrew(brew_plist) = select_login_agent(&h, &exe, dev(), launchctl_job_loaded) {
@@ -2080,7 +2087,7 @@ fn agent() -> io::Result<PathBuf> {
     let log = h.join(crate::flavor::STATE.get()).join("daemon.log");
     let path = agent_plist()?;
     // Keep a person's choice: an existing plist's RunAtLoad survives this rewrite.
-    let plist = agent_plist_from_disk(&exe, &log, &path);
+    let plist = agent_plist_from_disk(&exe, &log, &path, default_run_at_load);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -2708,14 +2715,17 @@ mod tests {
         let log = std::path::Path::new("/tmp/asagiri-daemon.log");
         let off = super::agent_plist_xml(exe, log, false);
         let moved = std::path::Path::new("/Users/x/Asagiri.app/Contents/MacOS/asagiri");
-        let again = super::agent_plist_for(moved, log, Some(&off));
+        let again = super::agent_plist_for(moved, log, Some(&off), true);
         assert_eq!(super::plist_run_at_load(&again), Some(false), "{again}");
         assert!(again.contains("/Users/x/Asagiri.app/Contents/MacOS/asagiri"), "the new path is written: {again}");
         let on = super::agent_plist_xml(exe, log, true);
-        assert_eq!(super::plist_run_at_load(&super::agent_plist_for(exe, log, Some(&on))), Some(true));
-        // No plist yet, or one without a readable RunAtLoad: on, as a first run has it.
-        assert_eq!(super::plist_run_at_load(&super::agent_plist_for(exe, log, None)), Some(true));
-        assert_eq!(super::plist_run_at_load(&super::agent_plist_for(exe, log, Some("garbage"))), Some(true));
+        assert_eq!(super::plist_run_at_load(&super::agent_plist_for(exe, log, Some(&on), false)), Some(true));
+        // First launch (default_run_at_load = false) leaves sign-in Off until chosen.
+        assert_eq!(super::plist_run_at_load(&super::agent_plist_for(exe, log, None, false)), Some(false));
+        assert_eq!(super::plist_run_at_load(&super::agent_plist_for(exe, log, Some("garbage"), false)), Some(false));
+        // Explicit `asagiri setup` (default_run_at_load = true) starts at sign-in when no plist exists.
+        assert_eq!(super::plist_run_at_load(&super::agent_plist_for(exe, log, None, true)), Some(true));
+        assert_eq!(super::plist_run_at_load(&super::agent_plist_for(exe, log, Some("garbage"), true)), Some(true));
     }
 
     /// Kiri-1055: launchd.plist(5) says KeepAlive `SuccessfulExit` implies RunAtLoad
@@ -2770,12 +2780,12 @@ mod tests {
     fn rewriting_the_launch_agent_converts_an_old_off_plist() {
         let exe = std::path::Path::new("/Applications/Asagiri.app/Contents/MacOS/asagiri");
         let log = std::path::Path::new("/tmp/asagiri-daemon.log");
-        let again = super::agent_plist_for(exe, log, Some(OLD_OFF_PLIST));
+        let again = super::agent_plist_for(exe, log, Some(OLD_OFF_PLIST), true);
         assert_eq!(super::plist_run_at_load(&again), Some(false), "{again}");
         assert!(!again.contains("SuccessfulExit"), "{again}");
         assert!(again.contains("<key>Crashed</key><true/>"), "{again}");
         let off = super::agent_plist_xml(exe, log, false);
-        let kept = super::agent_plist_for(exe, log, Some(&off));
+        let kept = super::agent_plist_for(exe, log, Some(&off), true);
         assert_eq!(kept, off);
     }
 
@@ -2824,12 +2834,15 @@ mod tests {
         let exe = std::path::Path::new("/Applications/Asagiri.app/Contents/MacOS/asagiri");
         let log = std::path::Path::new("/tmp/asagiri-daemon.log");
         let path = d.join("dev.asagiri.daemon.plist");
-        // No file: on, as a first run.
-        let fresh = super::agent_plist_from_disk(exe, log, &path);
-        assert_eq!(super::plist_run_at_load(&fresh), Some(true));
+        // No file on first launch: Off until chosen in welcome.
+        let fresh_first = super::agent_plist_from_disk(exe, log, &path, false);
+        assert_eq!(super::plist_run_at_load(&fresh_first), Some(false));
+        // No file under explicit `asagiri setup`: On.
+        let fresh_cli = super::agent_plist_from_disk(exe, log, &path, true);
+        assert_eq!(super::plist_run_at_load(&fresh_cli), Some(true));
         // Old-style Off on disk: stays Off, with the KeepAlive that honours it.
         std::fs::write(&path, OLD_OFF_PLIST).unwrap();
-        let kept = super::agent_plist_from_disk(exe, log, &path);
+        let kept = super::agent_plist_from_disk(exe, log, &path, true);
         assert_eq!(kept, super::agent_plist_xml(exe, log, false));
         let _ = std::fs::remove_dir_all(&d);
     }
