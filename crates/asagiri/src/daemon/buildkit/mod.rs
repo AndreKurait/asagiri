@@ -6,6 +6,7 @@
 //! local-image export is received here and streamed into the image store.
 
 mod transport;
+mod valid_session_id;
 mod wire;
 
 use std::collections::HashMap;
@@ -26,6 +27,7 @@ use super::api::Next;
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
 use transport::{MAX_DATA_MESSAGE, Prefixed, error};
+use valid_session_id::valid_session_id;
 
 const SOLVE: &str = "/moby.buildkit.v1.Control/Solve";
 const WORKERS: &str = "/moby.buildkit.v1.Control/ListWorkers";
@@ -59,7 +61,7 @@ impl Drop for SessionConnection {
 fn register(metadata: &HeaderMap) -> io::Result<SessionConnection> {
     let mut ids = metadata.get_all(SESSION_ID).iter();
     let id = ids.next().and_then(|id| id.to_str().ok()).unwrap_or_default();
-    if ids.next().is_some() || id.is_empty() || id.len() > 256 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) {
+    if ids.next().is_some() || !valid_session_id(id) {
         return Err(error("invalid BuildKit session ID"));
     }
     let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
