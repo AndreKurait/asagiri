@@ -1,0 +1,6 @@
+    while index < candidates.len()
+        invariant
+            0 <= index <= candidates@.len(),
+            skip@ == skip_after(candidates@, index as int),
+        decreases candidates@.len() - index,
+    {

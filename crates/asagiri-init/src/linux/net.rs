@@ -11,12 +11,14 @@ use super::netlink::{self, Netlink};
 use super::sys;
 
 mod bridge_plan;
+mod egress_skip;
 mod full_tunnel_egress;
 mod masq4_subnets;
 mod preferred_way_out;
 mod valid_uplink;
 mod way_out_gateways;
 use bridge_plan::{BridgePlan, bridge_plan};
+use egress_skip::egress_skip;
 use full_tunnel_egress::full_tunnel_egress;
 use masq4_subnets::{BridgeRecord, masq4_subnets};
 pub use preferred_way_out::WayOut;
@@ -503,18 +505,8 @@ fn internal_bridges_of(records: &[BridgeRecord]) -> Vec<netlink::InternalBridge>
 }
 
 fn egress_skip_from(uplink: Option<([u8; 4], u8)>, records: &[BridgeRecord]) -> Vec<([u8; 4], u8)> {
-    let mut skip = vec![([127, 0, 0, 0], 8), ([169, 254, 0, 0], 16), ([224, 0, 0, 0], 3)];
-    if let Some(up) = uplink
-        && !skip.contains(&up)
-    {
-        skip.push(up);
-    }
-    for sub in records.iter().filter_map(|r| r.subnet4) {
-        if !skip.contains(&sub) {
-            skip.push(sub);
-        }
-    }
-    skip
+    let candidates: Vec<Option<([u8; 4], u8)>> = std::iter::once(uplink).chain(records.iter().map(|r| r.subnet4)).collect();
+    egress_skip(&candidates)
 }
 
 pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
