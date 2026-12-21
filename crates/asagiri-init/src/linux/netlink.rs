@@ -3384,6 +3384,8 @@ mod tests {
         assert_eq!(u16::from_ne_bytes([m.buf[4], m.buf[5]]), RTM_NEWROUTE);
         // family, /32 host route, host scope, local
         assert_eq!((m.buf[16], m.buf[17], m.buf[22], m.buf[23]), (libc::AF_INET as u8, 32, libc::RT_SCOPE_HOST, libc::RTN_LOCAL));
+        let types = attrs(&m.buf[28..]).into_iter().map(|(ty, _)| ty).collect::<Vec<_>>();
+        assert_eq!(types, [RTA_DST, RTA_TABLE, RTA_OIF], "nothing but the host, the table and lo");
         let a = attrs(&m.buf[28..]);
         assert_eq!(get(&a, RTA_DST), &host);
         assert_eq!(get(&a, RTA_TABLE), &TPROXY_TABLE.to_ne_bytes());

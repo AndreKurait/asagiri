@@ -2833,9 +2833,11 @@ mod tests {
         // The incident in the guest: hundreds of FIN_WAIT2 peers never send
         // their FIN, and the worker's 1024 descriptors are all held by them.
         // Verify POLLHUP directly on both peer ends so parallel tests never race
-        // on process-wide /proc/self/fd counts (150 * 4 = 600 fds fits inside a
-        // 1024 soft RLIMIT_NOFILE).
-        let mut pairs: Vec<_> = (0..150).map(|_| stalled_relay()).collect();
+        // on process-wide /proc/self/fd counts. 300 relays, as before, and
+        // their peers: 1200 descriptors, past a 1024 soft RLIMIT_NOFILE, so
+        // the limit is raised as the worker raises its own.
+        super::raise_nofile();
+        let mut pairs: Vec<_> = (0..300).map(|_| stalled_relay()).collect();
         let mut relays: Vec<_> = pairs.iter_mut().map(|(_, _, r)| r).collect();
 
         let stale = Instant::now() - super::HALF_CLOSED_IDLE - Duration::from_secs(1);

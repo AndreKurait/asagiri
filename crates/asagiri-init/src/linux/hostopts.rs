@@ -943,7 +943,10 @@ mod tests {
         // PID 1 a process limit from the memory (32142 in an 8 GiB VM) and a
         // soft core size of 0.
         const INF: u64 = u64::MAX;
-        assert_eq!(agent_rlimits()[..2], [(libc::RLIMIT_NPROC as u32, INF, INF), (libc::RLIMIT_CORE as u32, INF, INF)]);
+        assert_eq!(
+            agent_rlimits(),
+            [(libc::RLIMIT_NPROC as u32, INF, INF), (libc::RLIMIT_CORE as u32, INF, INF), (libc::RLIMIT_NOFILE as u32, 1_048_576, 1_048_576)]
+        );
     }
 
     #[test]

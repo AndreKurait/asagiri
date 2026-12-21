@@ -1664,7 +1664,8 @@ resolver #1
         err_upstreams.join().unwrap();
         assert_eq!(r_sf[3] & 0x0f, 0);
         assert_eq!(&r_sf[r_sf.len() - 4..], &[8, 8, 8, 8]);
-        assert!(t0.elapsed() < stagger, "SERVFAIL/REFUSED failover must not wait the stagger out");
+        // Immediate: well under any stagger, and the 10 s one is never waited out.
+        assert!(t0.elapsed() < Duration::from_millis(350), "SERVFAIL/REFUSED failover must be immediate");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

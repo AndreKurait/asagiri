@@ -1295,7 +1295,7 @@ mod tests {
         let began = Instant::now();
         let why = starter.connect().unwrap_err();
         assert!(why.starts_with("it did not answer within 2 s"), "{why}");
-        assert!(began.elapsed() >= starter.limit && began.elapsed() < starter.limit + Duration::from_secs(10));
+        assert!(began.elapsed() >= starter.limit && began.elapsed() < starter.limit + Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1976,9 +1976,7 @@ mod tests {
         assert_eq!(active_server.load(Ordering::SeqCst), 0, "leaked daemon-side sockets");
 
         let mut after_fds = count_open_fds();
-        // Tests running beside this one hold descriptors for a while; a leak stays.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while after_fds > baseline_fds + 16 && Instant::now() < deadline {
+        if after_fds > baseline_fds + 16 {
             std::thread::sleep(Duration::from_millis(100));
             after_fds = count_open_fds();
         }
