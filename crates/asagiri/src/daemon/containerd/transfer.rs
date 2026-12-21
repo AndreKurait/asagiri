@@ -28,6 +28,9 @@ use asagiri_image::{Credentials, Reference};
 use prost_types::Any;
 use tonic::{Request, Response, Status};
 
+mod host_dir_under;
+use host_dir_under::host_dir_under;
+
 use super::streaming::{self, Stream};
 use super::{lease, required, status, Ctx};
 use crate::daemon::events::MOBY;
@@ -146,8 +149,7 @@ fn check_host_dir(dir: &str) -> Result<(), Status> {
     }
     let home = std::env::var("HOME").unwrap_or_default();
     let allowed = [format!("{home}/{}/certs.d", crate::flavor::STATE.get()), "/etc/asagiri/certs.d".to_owned()];
-    let p = std::path::Path::new(dir);
-    let ok = p.is_absolute() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir)) && allowed.iter().any(|a| p.starts_with(a));
+    let ok = allowed.iter().any(|a| host_dir_under(dir.as_bytes(), a.as_bytes()));
     if ok { Ok(()) } else { Err(Status::permission_denied(format!("host_dir {dir:?}: only {} may be used", allowed.join(" or ")))) }
 }
 

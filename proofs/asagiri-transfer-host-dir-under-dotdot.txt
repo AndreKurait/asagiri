@@ -1,0 +1,11 @@
+    while i <= dir.len()
+        invariant
+            dir@.len() <= isize::MAX,
+            root@.len() <= isize::MAX,
+            dir@.len() > 0 && dir@[0] == 47u8,
+            root@.len() == 0 || root@[0] == 47u8,
+            seg <= i <= dir@.len() + 1,
+            i == dir@.len() + 1 ==> seg == i,
+            no_dotdot(comps(dir@)) == no_dotdot(comps_acc(dir@, seg as int, i as int)),
+        decreases dir@.len() + 1 - i,
+    {

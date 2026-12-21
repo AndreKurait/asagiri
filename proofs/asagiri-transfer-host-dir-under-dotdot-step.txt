@@ -1,0 +1,12 @@
+        proof {
+            if i == dir@.len() || dir@[i as int] == 47u8 {
+                lemma_comp_at(dir@, seg as int, i as int);
+                lemma_no_dotdot_concat(emit(dir@.subrange(seg as int, i as int)), comps_acc(dir@, i + 1, i + 1));
+                let c = dir@.subrange(seg as int, i as int);
+                if c.len() == 2 && c[0] == 46u8 && c[1] == 46u8 {
+                    assert(c =~= dotdot());
+                    assert(emit(c)[0] == dotdot());
+                }
+            }
+        }
+        if i == dir.len() || dir[i] == b'/' {

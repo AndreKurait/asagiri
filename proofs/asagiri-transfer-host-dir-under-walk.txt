@@ -1,0 +1,28 @@
+    while r <= root.len()
+        invariant
+            dir@.len() <= isize::MAX,
+            root@.len() <= isize::MAX,
+            dir@.len() > 0 && dir@[0] == 47u8,
+            root@.len() == 0 || root@[0] == 47u8,
+            no_dotdot(comps(dir@)),
+            rs <= r <= root@.len() + 1,
+            r == root@.len() + 1 ==> rs == r,
+            d <= dir@.len() + 1,
+            is_prefix(comps(root@), comps(dir@))
+                == is_prefix(comps_acc(root@, rs as int, r as int), comps_acc(dir@, d as int, d as int)),
+        decreases root@.len() + 1 - r,
+    {
+        proof {
+            if r == root@.len() || root@[r as int] == 47u8 {
+                lemma_comp_at(root@, rs as int, r as int);
+                lemma_empty_concat(comps_acc(root@, r + 1, r + 1));
+                let c = root@.subrange(rs as int, r as int);
+                if r - rs > 1 || (r - rs == 1 && root@[rs as int] != 46u8) {
+                    assert(emit(c) == seq![c]);
+                } else {
+                    assert(emit(c) == Seq::<Seq<u8>>::empty());
+                }
+            } else {
+                assert(comps_acc(root@, rs as int, r as int) == comps_acc(root@, rs as int, r + 1));
+            }
+        }
