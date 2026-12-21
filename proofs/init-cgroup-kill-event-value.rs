@@ -7,6 +7,9 @@ verus! {
 // The length of the Unicode whitespace character (other than a newline) that
 // starts at `i`, or 0: U+0009, U+000B to U+000D, U+0020, U+0085, U+00A0,
 // U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 in UTF-8.
+// Opaque: revealed only where a byte is classified, so that the loop over the
+// words does not unfold it at every position it mentions.
+#[verifier::opaque]
 spec fn space_len(s: Seq<u8>, i: int) -> int {
     if i < 0 || i >= s.len() {
         0
@@ -37,6 +40,9 @@ spec fn word_byte(s: Seq<u8>, k: int) -> bool {
 }
 
 // The words of `s[a..i]`: its maximal runs of word bytes, in order.
+// Opaque: the loop over a line uses it through lemma_word_step and
+// lemma_skip_space, one byte at a time.
+#[verifier::opaque]
 spec fn split_words(s: Seq<u8>, a: int, i: int) -> Seq<Seq<u8>>
     decreases i - a,
 {
@@ -117,9 +123,30 @@ proof fn lemma_words_len(s: Seq<u8>, a: int, i: int)
         (i > a && word_byte(s, i - 1)) ==> split_words(s, a, i).len() >= 1,
     decreases i - a,
 {
+    reveal(split_words);
     if i > a {
         lemma_words_len(s, a, i - 1);
     }
+}
+
+// One more word byte: it starts a word after a non-word byte (or at `a`),
+// and extends the last word otherwise. Stated for the first two words, the
+// ones the loop keeps.
+proof fn lemma_word_step(s: Seq<u8>, a: int, i: int)
+    requires
+        a <= i,
+        word_byte(s, i),
+    ensures ({
+        let w = split_words(s, a, i);
+        let next = split_words(s, a, i + 1);
+        let more = i > a && word_byte(s, i - 1);
+        &&& next.len() == if more { w.len() } else { w.len() + 1 }
+        &&& next.len() >= 1 ==> next[0] == if more && w.len() == 1 { w[0].push(s[i]) } else if !more && w.len() == 0 { seq![s[i]] } else { w[0] }
+        &&& next.len() >= 2 ==> next[1] == if more && w.len() == 2 { w[1].push(s[i]) } else if !more && w.len() == 1 { seq![s[i]] } else { w[1] }
+    }),
+{
+    reveal(split_words);
+    lemma_words_len(s, a, i);
 }
 
 proof fn lemma_skip_space(s: Seq<u8>, a: int, i: int)
@@ -129,7 +156,12 @@ proof fn lemma_skip_space(s: Seq<u8>, a: int, i: int)
     ensures
         split_words(s, a, i + space_len(s, i)) == split_words(s, a, i),
         !inside(s, i + space_len(s, i)),
+        i + space_len(s, i) <= s.len(),
+        space_len(s, i) >= 2 ==> s[i + 1] != b'\n',
+        space_len(s, i) == 3 ==> s[i + 2] != b'\n',
 {
+    reveal(space_len);
+    reveal(split_words);
     assert(split_words(s, a, i + 1) == split_words(s, a, i));
     if space_len(s, i) >= 2 {
         assert(inside(s, i + 1));
@@ -139,6 +171,19 @@ proof fn lemma_skip_space(s: Seq<u8>, a: int, i: int)
         assert(inside(s, i + 2));
         assert(split_words(s, a, i + 3) == split_words(s, a, i + 2));
     }
+}
+
+// No whitespace character runs into the start of a line.
+proof fn lemma_line_start(s: Seq<u8>, i: int)
+    requires
+        0 <= i <= s.len(),
+        i == 0 || s[i - 1] == b'\n',
+    ensures
+        !inside(s, i),
+        split_words(s, i, i).len() == 0,
+{
+    reveal(space_len);
+    reveal(split_words);
 }
 
 fn event_value(text: &[u8], key: &[u8]) -> (result: Result<bool, EventError>)

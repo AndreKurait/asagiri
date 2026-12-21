@@ -84,6 +84,9 @@ fn detach_sequence(value: &[u8]) -> (result: Option<Vec<u8>>)
 /* EXECUTABLE_BODY */
 }
 
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     let one = [b'a'];
     let r = detach_sequence(&one);

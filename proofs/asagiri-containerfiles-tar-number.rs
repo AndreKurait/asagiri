@@ -98,6 +98,120 @@ fn tar_number(f: &[u8]) -> (result: Option<u64>)
 /* EXECUTABLE_BODY */
 }
 
+// The witnesses' values, one digit at a time (instead of unfolding octal and base256 12 deep
+// in main, which ran out of the solver's resource limit at 30% of the default budget on x86-64 Linux).
+proof fn witness_three(f: Seq<u8>)
+    requires f == seq![48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 51u8, 0u8],
+    ensures
+        trimmed(f, 0, 11),
+        octal(f, 0, 11) == Some(3int),
+{
+    assert(octal(f, 0, 0) == Some(0int));
+    assert(octal(f, 0, 1) == Some(0int));
+    assert(octal(f, 0, 2) == Some(0int));
+    assert(octal(f, 0, 3) == Some(0int));
+    assert(octal(f, 0, 4) == Some(0int));
+    assert(octal(f, 0, 5) == Some(0int));
+    assert(octal(f, 0, 6) == Some(0int));
+    assert(octal(f, 0, 7) == Some(0int));
+    assert(octal(f, 0, 8) == Some(0int));
+    assert(octal(f, 0, 9) == Some(0int));
+    assert(octal(f, 0, 10) == Some(0int));
+    assert(octal(f, 0, 11) == Some(3int));
+}
+
+proof fn witness_fifteen(f: Seq<u8>)
+    requires f == seq![32u8, 32u8, 32u8, 32u8, 32u8, 49u8, 55u8, 32u8, 0u8, 0u8, 0u8, 0u8],
+    ensures
+        trimmed(f, 5, 7),
+        octal(f, 5, 7) == Some(15int),
+{
+    assert(octal(f, 5, 5) == Some(0int));
+    assert(octal(f, 5, 6) == Some(1int));
+    assert(octal(f, 5, 7) == Some(15int));
+}
+
+proof fn witness_nine(f: Seq<u8>)
+    requires f == seq![48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 57u8, 0u8, 0u8],
+    ensures
+        trimmed(f, 0, 10),
+        octal(f, 0, 10) is None,
+{
+    assert(octal(f, 0, 0) == Some(0int));
+    assert(octal(f, 0, 1) == Some(0int));
+    assert(octal(f, 0, 2) == Some(0int));
+    assert(octal(f, 0, 3) == Some(0int));
+    assert(octal(f, 0, 4) == Some(0int));
+    assert(octal(f, 0, 5) == Some(0int));
+    assert(octal(f, 0, 6) == Some(0int));
+    assert(octal(f, 0, 7) == Some(0int));
+    assert(octal(f, 0, 8) == Some(0int));
+    assert(octal(f, 0, 9) == Some(0int));
+    assert(octal(f, 0, 10) is None);
+}
+
+proof fn witness_plus(f: Seq<u8>)
+    requires f == seq![43u8, 49u8, 55u8, 0u8],
+    ensures
+        trimmed(f, 0, 3),
+        octal(f, 0, 3) is None,
+{
+    assert(octal(f, 0, 0) == Some(0int));
+    assert(octal(f, 0, 1) is None);
+    assert(octal(f, 0, 2) is None);
+    assert(octal(f, 0, 3) is None);
+}
+
+proof fn witness_inner(f: Seq<u8>)
+    requires f == seq![49u8, 32u8, 55u8],
+    ensures
+        trimmed(f, 0, 3),
+        octal(f, 0, 3) is None,
+{
+    assert(octal(f, 0, 0) == Some(0int));
+    assert(octal(f, 0, 1) == Some(1int));
+    assert(octal(f, 0, 2) is None);
+    assert(octal(f, 0, 3) is None);
+}
+
+proof fn witness_big(f: Seq<u8>)
+    requires f == seq![128u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 4u8, 0u8, 0u8, 0u8, 0u8],
+    ensures base256(f, 12) == Some(17179869184int),
+{
+    assert(0x80u8 & 0x7f == 0) by (bit_vector);
+    assert(base256(f, 1) == Some(0int));
+    assert(base256(f, 2) == Some(0int));
+    assert(base256(f, 3) == Some(0int));
+    assert(base256(f, 4) == Some(0int));
+    assert(base256(f, 5) == Some(0int));
+    assert(base256(f, 6) == Some(0int));
+    assert(base256(f, 7) == Some(0int));
+    assert(base256(f, 8) == Some(4int));
+    assert(base256(f, 9) == Some(1024int));
+    assert(base256(f, 10) == Some(262144int));
+    assert(base256(f, 11) == Some(67108864int));
+    assert(base256(f, 12) == Some(17179869184int));
+}
+
+proof fn witness_huge(f: Seq<u8>)
+    requires f == seq![129u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    ensures base256(f, 9) is None,
+{
+    assert(0x81u8 & 0x7f == 1) by (bit_vector);
+    assert(base256(f, 1) == Some(1int));
+    assert(base256(f, 2) == Some(256int));
+    assert(base256(f, 3) == Some(65536int));
+    assert(base256(f, 4) == Some(16777216int));
+    assert(base256(f, 5) == Some(4294967296int));
+    assert(base256(f, 6) == Some(1099511627776int));
+    assert(base256(f, 7) == Some(281474976710656int));
+    assert(base256(f, 8) == Some(72057594037927936int));
+    assert(base256(f, 9) is None);
+}
+
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     assert(48u8 & 0x80 == 0) by (bit_vector);
     assert(32u8 & 0x80 == 0) by (bit_vector);
@@ -106,15 +220,12 @@ fn main() {
     assert(49u8 & 0x80 == 0) by (bit_vector);
     let three: [u8; 12] = [48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 51, 0];
     let r = tar_number(&three);
-    assert(trimmed(three@, 0, 11));
-    reveal_with_fuel(octal, 12);
-    assert(octal(three@, 0, 11) == Some(3int));
+    proof { witness_three(three@); }
     assert(r == Some(3u64));
 
     let fifteen: [u8; 12] = [32, 32, 32, 32, 32, 49, 55, 32, 0, 0, 0, 0];
     let r = tar_number(&fifteen);
-    assert(trimmed(fifteen@, 5, 7));
-    assert(octal(fifteen@, 5, 7) == Some(15int));
+    proof { witness_fifteen(fifteen@); }
     assert(r == Some(15u64));
 
     let zero: [u8; 12] = [0; 12];
@@ -129,35 +240,29 @@ fn main() {
 
     let nine: [u8; 12] = [48, 48, 48, 48, 48, 48, 48, 48, 48, 57, 0, 0];
     let r = tar_number(&nine);
-    assert(trimmed(nine@, 0, 10));
-    assert(octal(nine@, 0, 10) is None);
+    proof { witness_nine(nine@); }
     assert(r is None);
 
     let plus: [u8; 4] = [43, 49, 55, 0];
     let r = tar_number(&plus);
-    assert(trimmed(plus@, 0, 3));
-    assert(octal(plus@, 0, 3) is None);
+    proof { witness_plus(plus@); }
     assert(r is None);
 
     let inner: [u8; 3] = [49, 32, 55];
     let r = tar_number(&inner);
-    assert(trimmed(inner@, 0, 3));
-    assert(octal(inner@, 0, 3) is None);
+    proof { witness_inner(inner@); }
     assert(r is None);
 
     let big: [u8; 12] = [0x80, 0, 0, 0, 0, 0, 0, 0x04, 0, 0, 0, 0];
     let r = tar_number(&big);
-    reveal_with_fuel(base256, 12);
-    assert(0x80u8 & 0x7f == 0) by (bit_vector);
     assert(0x80u8 & 0x80 != 0) by (bit_vector);
-    assert(base256(big@, 12) == Some(17_179_869_184int));
+    proof { witness_big(big@); }
     assert(r == Some(17_179_869_184u64));
 
     let huge: [u8; 9] = [0x81, 0, 0, 0, 0, 0, 0, 0, 0];
     let r = tar_number(&huge);
-    assert(0x81u8 & 0x7f == 1) by (bit_vector);
     assert(0x81u8 & 0x80 != 0) by (bit_vector);
-    assert(base256(huge@, 9) is None);
+    proof { witness_huge(huge@); }
     assert(r is None);
 }
 

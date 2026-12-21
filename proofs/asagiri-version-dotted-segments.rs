@@ -59,6 +59,9 @@ fn dotted_segments(s: &[u8], ident: bool) -> (result: bool)
 /* EXECUTABLE_BODY */
 }
 
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     let one: [u8; 1] = [b'1'];
     let r = dotted_segments(&one, false);

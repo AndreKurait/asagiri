@@ -126,6 +126,9 @@ fn parse_quirks() {
 }
 
 // Privileged and out of range: refused.
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn out_of_range() {
     reveal_with_fuel(number, 6);
     let http = valid_port("80");

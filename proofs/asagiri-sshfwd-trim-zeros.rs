@@ -2,11 +2,21 @@ use vstd::prelude::*;
 
 verus! {
 
-// A big-endian number without its leading zero bytes.
+// A big-endian number without its leading zero bytes. Opaque: the loop
+// unfolds it one byte at a time through lemma_trimmed_step.
+#[verifier::opaque]
 spec fn trimmed(v: Seq<u8>) -> Seq<u8>
     decreases v.len(),
 {
     if v.len() > 0 && v[0] == 0 { trimmed(v.subrange(1, v.len() as int)) } else { v }
+}
+
+proof fn lemma_trimmed_step(v: Seq<u8>)
+    ensures
+        v.len() > 0 && v[0] == 0 ==> trimmed(v) == trimmed(v.subrange(1, v.len() as int)),
+        v.len() == 0 || v[0] != 0 ==> trimmed(v) == v,
+{
+    reveal_with_fuel(trimmed, 1);
 }
 
 fn trim_zeros(v: &[u8]) -> (result: &[u8])
@@ -22,6 +32,9 @@ fn trim_zeros(v: &[u8]) -> (result: &[u8])
 fn main() {
     let empty: [u8; 0] = [];
     let r = trim_zeros(&empty);
+    proof {
+        lemma_trimmed_step(empty@);
+    }
     assert(r@.len() == 0);
     let zeros: [u8; 3] = [0, 0, 0];
     let r = trim_zeros(&zeros);

@@ -125,41 +125,258 @@ proof fn image_prefix(s: Seq<u8>, p: Seq<u8>)
     }
 }
 
+// Each reserved name and prefix on its own: one lemma each, so that no single proof has to
+// weigh all fourteen (one did, and ran out of its resource limit at 30% of the default
+// budget on x86-64 Linux).
+proof fn image_path(s: Seq<u8>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
+    ensures
+        upper_all(s) == seq![b'P', b'A', b'T', b'H'] <==> ({ let im = image(s); im[0] == b'P' && im[1] == b'A' && im[2] == b'T' && im[3] == b'H' && im[4] == 0 && im[5] == 0 && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 }),
+{
+    let p = seq![b'P', b'A', b'T', b'H'];
+    image_exact(s, p);
+    let im = image(s);
+    if im[0] == b'P' && im[1] == b'A' && im[2] == b'T' && im[3] == b'H' && im[4] == 0 && im[5] == 0 && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 {
+        assert forall|j: int| 0 <= j < 12 implies #[trigger] im[j] == if j < p.len() { p[j] } else { 0u8 } by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8 || j == 9 || j == 10 || j == 11);
+        }
+    }
+}
+
+proof fn image_home(s: Seq<u8>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
+    ensures
+        upper_all(s) == seq![b'H', b'O', b'M', b'E'] <==> ({ let im = image(s); im[0] == b'H' && im[1] == b'O' && im[2] == b'M' && im[3] == b'E' && im[4] == 0 && im[5] == 0 && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 }),
+{
+    let p = seq![b'H', b'O', b'M', b'E'];
+    image_exact(s, p);
+    let im = image(s);
+    if im[0] == b'H' && im[1] == b'O' && im[2] == b'M' && im[3] == b'E' && im[4] == 0 && im[5] == 0 && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 {
+        assert forall|j: int| 0 <= j < 12 implies #[trigger] im[j] == if j < p.len() { p[j] } else { 0u8 } by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8 || j == 9 || j == 10 || j == 11);
+        }
+    }
+}
+
+proof fn image_tmpdir(s: Seq<u8>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
+    ensures
+        upper_all(s) == seq![b'T', b'M', b'P', b'D', b'I', b'R'] <==> ({ let im = image(s); im[0] == b'T' && im[1] == b'M' && im[2] == b'P' && im[3] == b'D' && im[4] == b'I' && im[5] == b'R' && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 }),
+{
+    let p = seq![b'T', b'M', b'P', b'D', b'I', b'R'];
+    image_exact(s, p);
+    let im = image(s);
+    if im[0] == b'T' && im[1] == b'M' && im[2] == b'P' && im[3] == b'D' && im[4] == b'I' && im[5] == b'R' && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 {
+        assert forall|j: int| 0 <= j < 12 implies #[trigger] im[j] == if j < p.len() { p[j] } else { 0u8 } by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8 || j == 9 || j == 10 || j == 11);
+        }
+    }
+}
+
+proof fn image_wslenv(s: Seq<u8>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
+    ensures
+        upper_all(s) == seq![b'W', b'S', b'L', b'E', b'N', b'V'] <==> ({ let im = image(s); im[0] == b'W' && im[1] == b'S' && im[2] == b'L' && im[3] == b'E' && im[4] == b'N' && im[5] == b'V' && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 }),
+{
+    let p = seq![b'W', b'S', b'L', b'E', b'N', b'V'];
+    image_exact(s, p);
+    let im = image(s);
+    if im[0] == b'W' && im[1] == b'S' && im[2] == b'L' && im[3] == b'E' && im[4] == b'N' && im[5] == b'V' && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 {
+        assert forall|j: int| 0 <= j < 12 implies #[trigger] im[j] == if j < p.len() { p[j] } else { 0u8 } by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8 || j == 9 || j == 10 || j == 11);
+        }
+    }
+}
+
+proof fn image_userprofile(s: Seq<u8>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
+    ensures
+        upper_all(s) == seq![b'U', b'S', b'E', b'R', b'P', b'R', b'O', b'F', b'I', b'L', b'E'] <==> ({ let im = image(s); im[0] == b'U' && im[1] == b'S' && im[2] == b'E' && im[3] == b'R' && im[4] == b'P' && im[5] == b'R' && im[6] == b'O' && im[7] == b'F' && im[8] == b'I' && im[9] == b'L' && im[10] == b'E' && im[11] == 0 }),
+{
+    let p = seq![b'U', b'S', b'E', b'R', b'P', b'R', b'O', b'F', b'I', b'L', b'E'];
+    image_exact(s, p);
+    let im = image(s);
+    if im[0] == b'U' && im[1] == b'S' && im[2] == b'E' && im[3] == b'R' && im[4] == b'P' && im[5] == b'R' && im[6] == b'O' && im[7] == b'F' && im[8] == b'I' && im[9] == b'L' && im[10] == b'E' && im[11] == 0 {
+        assert forall|j: int| 0 <= j < 12 implies #[trigger] im[j] == if j < p.len() { p[j] } else { 0u8 } by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8 || j == 9 || j == 10 || j == 11);
+        }
+    }
+}
+
+proof fn image_systemroot(s: Seq<u8>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
+    ensures
+        upper_all(s) == seq![b'S', b'Y', b'S', b'T', b'E', b'M', b'R', b'O', b'O', b'T'] <==> ({ let im = image(s); im[0] == b'S' && im[1] == b'Y' && im[2] == b'S' && im[3] == b'T' && im[4] == b'E' && im[5] == b'M' && im[6] == b'R' && im[7] == b'O' && im[8] == b'O' && im[9] == b'T' && im[10] == 0 && im[11] == 0 }),
+{
+    let p = seq![b'S', b'Y', b'S', b'T', b'E', b'M', b'R', b'O', b'O', b'T'];
+    image_exact(s, p);
+    let im = image(s);
+    if im[0] == b'S' && im[1] == b'Y' && im[2] == b'S' && im[3] == b'T' && im[4] == b'E' && im[5] == b'M' && im[6] == b'R' && im[7] == b'O' && im[8] == b'O' && im[9] == b'T' && im[10] == 0 && im[11] == 0 {
+        assert forall|j: int| 0 <= j < 12 implies #[trigger] im[j] == if j < p.len() { p[j] } else { 0u8 } by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8 || j == 9 || j == 10 || j == 11);
+        }
+    }
+}
+
+proof fn image_comspec(s: Seq<u8>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
+    ensures
+        upper_all(s) == seq![b'C', b'O', b'M', b'S', b'P', b'E', b'C'] <==> ({ let im = image(s); im[0] == b'C' && im[1] == b'O' && im[2] == b'M' && im[3] == b'S' && im[4] == b'P' && im[5] == b'E' && im[6] == b'C' && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 }),
+{
+    let p = seq![b'C', b'O', b'M', b'S', b'P', b'E', b'C'];
+    image_exact(s, p);
+    let im = image(s);
+    if im[0] == b'C' && im[1] == b'O' && im[2] == b'M' && im[3] == b'S' && im[4] == b'P' && im[5] == b'E' && im[6] == b'C' && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 {
+        assert forall|j: int| 0 <= j < 12 implies #[trigger] im[j] == if j < p.len() { p[j] } else { 0u8 } by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8 || j == 9 || j == 10 || j == 11);
+        }
+    }
+}
+
+proof fn image_pathext(s: Seq<u8>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
+    ensures
+        upper_all(s) == seq![b'P', b'A', b'T', b'H', b'E', b'X', b'T'] <==> ({ let im = image(s); im[0] == b'P' && im[1] == b'A' && im[2] == b'T' && im[3] == b'H' && im[4] == b'E' && im[5] == b'X' && im[6] == b'T' && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 }),
+{
+    let p = seq![b'P', b'A', b'T', b'H', b'E', b'X', b'T'];
+    image_exact(s, p);
+    let im = image(s);
+    if im[0] == b'P' && im[1] == b'A' && im[2] == b'T' && im[3] == b'H' && im[4] == b'E' && im[5] == b'X' && im[6] == b'T' && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0 {
+        assert forall|j: int| 0 <= j < 12 implies #[trigger] im[j] == if j < p.len() { p[j] } else { 0u8 } by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8 || j == 9 || j == 10 || j == 11);
+        }
+    }
+}
+
+proof fn image_docker_prefix(s: Seq<u8>)
+    ensures
+        starts(upper_all(s), seq![b'D', b'O', b'C', b'K', b'E', b'R', b'_']) <==> ({ let im = image(s); im[0] == b'D' && im[1] == b'O' && im[2] == b'C' && im[3] == b'K' && im[4] == b'E' && im[5] == b'R' && im[6] == b'_' }),
+{
+    let p = seq![b'D', b'O', b'C', b'K', b'E', b'R', b'_'];
+    image_prefix(s, p);
+    let im = image(s);
+    if im[0] == b'D' && im[1] == b'O' && im[2] == b'C' && im[3] == b'K' && im[4] == b'E' && im[5] == b'R' && im[6] == b'_' {
+        assert forall|j: int| 0 <= j < p.len() implies #[trigger] im[j] == p[j] by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
+        }
+    }
+}
+
+proof fn image_compose_prefix(s: Seq<u8>)
+    ensures
+        starts(upper_all(s), seq![b'C', b'O', b'M', b'P', b'O', b'S', b'E', b'_']) <==> ({ let im = image(s); im[0] == b'C' && im[1] == b'O' && im[2] == b'M' && im[3] == b'P' && im[4] == b'O' && im[5] == b'S' && im[6] == b'E' && im[7] == b'_' }),
+{
+    let p = seq![b'C', b'O', b'M', b'P', b'O', b'S', b'E', b'_'];
+    image_prefix(s, p);
+    let im = image(s);
+    if im[0] == b'C' && im[1] == b'O' && im[2] == b'M' && im[3] == b'P' && im[4] == b'O' && im[5] == b'S' && im[6] == b'E' && im[7] == b'_' {
+        assert forall|j: int| 0 <= j < p.len() implies #[trigger] im[j] == p[j] by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7);
+        }
+    }
+}
+
+proof fn image_asagiri_prefix(s: Seq<u8>)
+    ensures
+        starts(upper_all(s), seq![b'A', b'S', b'A', b'G', b'I', b'R', b'I', b'_']) <==> ({ let im = image(s); im[0] == b'A' && im[1] == b'S' && im[2] == b'A' && im[3] == b'G' && im[4] == b'I' && im[5] == b'R' && im[6] == b'I' && im[7] == b'_' }),
+{
+    let p = seq![b'A', b'S', b'A', b'G', b'I', b'R', b'I', b'_'];
+    image_prefix(s, p);
+    let im = image(s);
+    if im[0] == b'A' && im[1] == b'S' && im[2] == b'A' && im[3] == b'G' && im[4] == b'I' && im[5] == b'R' && im[6] == b'I' && im[7] == b'_' {
+        assert forall|j: int| 0 <= j < p.len() implies #[trigger] im[j] == p[j] by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7);
+        }
+    }
+}
+
+proof fn image_buildkit_prefix(s: Seq<u8>)
+    ensures
+        starts(upper_all(s), seq![b'B', b'U', b'I', b'L', b'D', b'K', b'I', b'T', b'_']) <==> ({ let im = image(s); im[0] == b'B' && im[1] == b'U' && im[2] == b'I' && im[3] == b'L' && im[4] == b'D' && im[5] == b'K' && im[6] == b'I' && im[7] == b'T' && im[8] == b'_' }),
+{
+    let p = seq![b'B', b'U', b'I', b'L', b'D', b'K', b'I', b'T', b'_'];
+    image_prefix(s, p);
+    let im = image(s);
+    if im[0] == b'B' && im[1] == b'U' && im[2] == b'I' && im[3] == b'L' && im[4] == b'D' && im[5] == b'K' && im[6] == b'I' && im[7] == b'T' && im[8] == b'_' {
+        assert forall|j: int| 0 <= j < p.len() implies #[trigger] im[j] == p[j] by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j == 8);
+        }
+    }
+}
+
+proof fn image_ld_prefix(s: Seq<u8>)
+    ensures
+        starts(upper_all(s), seq![b'L', b'D', b'_']) <==> ({ let im = image(s); im[0] == b'L' && im[1] == b'D' && im[2] == b'_' }),
+{
+    let p = seq![b'L', b'D', b'_'];
+    image_prefix(s, p);
+    let im = image(s);
+    if im[0] == b'L' && im[1] == b'D' && im[2] == b'_' {
+        assert forall|j: int| 0 <= j < p.len() implies #[trigger] im[j] == p[j] by {
+            assert(j == 0 || j == 1 || j == 2);
+        }
+    }
+}
+
+proof fn image_dyld_prefix(s: Seq<u8>)
+    ensures
+        starts(upper_all(s), seq![b'D', b'Y', b'L', b'D', b'_']) <==> ({ let im = image(s); im[0] == b'D' && im[1] == b'Y' && im[2] == b'L' && im[3] == b'D' && im[4] == b'_' }),
+{
+    let p = seq![b'D', b'Y', b'L', b'D', b'_'];
+    image_prefix(s, p);
+    let im = image(s);
+    if im[0] == b'D' && im[1] == b'Y' && im[2] == b'L' && im[3] == b'D' && im[4] == b'_' {
+        assert forall|j: int| 0 <= j < p.len() implies #[trigger] im[j] == p[j] by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4);
+        }
+    }
+}
+
+// The reserved names, read off the image byte by byte (the form the match on it takes).
 proof fn image_names(s: Seq<u8>)
     requires
         forall|j: int| 0 <= j < s.len() ==> word_char(#[trigger] s[j]),
     ensures
-        reserved(s) <==> (
-            image(s) =~= seq![b'P', b'A', b'T', b'H', 0, 0, 0, 0, 0, 0, 0, 0]
-            || image(s) =~= seq![b'H', b'O', b'M', b'E', 0, 0, 0, 0, 0, 0, 0, 0]
-            || image(s) =~= seq![b'T', b'M', b'P', b'D', b'I', b'R', 0, 0, 0, 0, 0, 0]
-            || image(s) =~= seq![b'W', b'S', b'L', b'E', b'N', b'V', 0, 0, 0, 0, 0, 0]
-            || image(s) =~= seq![b'U', b'S', b'E', b'R', b'P', b'R', b'O', b'F', b'I', b'L', b'E', 0]
-            || image(s) =~= seq![b'S', b'Y', b'S', b'T', b'E', b'M', b'R', b'O', b'O', b'T', 0, 0]
-            || image(s) =~= seq![b'C', b'O', b'M', b'S', b'P', b'E', b'C', 0, 0, 0, 0, 0]
-            || image(s) =~= seq![b'P', b'A', b'T', b'H', b'E', b'X', b'T', 0, 0, 0, 0, 0]
-            || image(s).subrange(0, 7) =~= seq![b'D', b'O', b'C', b'K', b'E', b'R', b'_']
-            || image(s).subrange(0, 8) =~= seq![b'C', b'O', b'M', b'P', b'O', b'S', b'E', b'_']
-            || image(s).subrange(0, 8) =~= seq![b'A', b'S', b'A', b'G', b'I', b'R', b'I', b'_']
-            || image(s).subrange(0, 9) =~= seq![b'B', b'U', b'I', b'L', b'D', b'K', b'I', b'T', b'_']
-            || image(s).subrange(0, 3) =~= seq![b'L', b'D', b'_']
-            || image(s).subrange(0, 5) =~= seq![b'D', b'Y', b'L', b'D', b'_']
-        ),
+        reserved(s) <==> ({
+            let im = image(s);
+            (im[0] == b'P' && im[1] == b'A' && im[2] == b'T' && im[3] == b'H' && im[4] == 0 && im[5] == 0 && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0)
+            || (im[0] == b'H' && im[1] == b'O' && im[2] == b'M' && im[3] == b'E' && im[4] == 0 && im[5] == 0 && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0)
+            || (im[0] == b'T' && im[1] == b'M' && im[2] == b'P' && im[3] == b'D' && im[4] == b'I' && im[5] == b'R' && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0)
+            || (im[0] == b'W' && im[1] == b'S' && im[2] == b'L' && im[3] == b'E' && im[4] == b'N' && im[5] == b'V' && im[6] == 0 && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0)
+            || (im[0] == b'U' && im[1] == b'S' && im[2] == b'E' && im[3] == b'R' && im[4] == b'P' && im[5] == b'R' && im[6] == b'O' && im[7] == b'F' && im[8] == b'I' && im[9] == b'L' && im[10] == b'E' && im[11] == 0)
+            || (im[0] == b'S' && im[1] == b'Y' && im[2] == b'S' && im[3] == b'T' && im[4] == b'E' && im[5] == b'M' && im[6] == b'R' && im[7] == b'O' && im[8] == b'O' && im[9] == b'T' && im[10] == 0 && im[11] == 0)
+            || (im[0] == b'C' && im[1] == b'O' && im[2] == b'M' && im[3] == b'S' && im[4] == b'P' && im[5] == b'E' && im[6] == b'C' && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0)
+            || (im[0] == b'P' && im[1] == b'A' && im[2] == b'T' && im[3] == b'H' && im[4] == b'E' && im[5] == b'X' && im[6] == b'T' && im[7] == 0 && im[8] == 0 && im[9] == 0 && im[10] == 0 && im[11] == 0)
+            || (im[0] == b'D' && im[1] == b'O' && im[2] == b'C' && im[3] == b'K' && im[4] == b'E' && im[5] == b'R' && im[6] == b'_')
+            || (im[0] == b'C' && im[1] == b'O' && im[2] == b'M' && im[3] == b'P' && im[4] == b'O' && im[5] == b'S' && im[6] == b'E' && im[7] == b'_')
+            || (im[0] == b'A' && im[1] == b'S' && im[2] == b'A' && im[3] == b'G' && im[4] == b'I' && im[5] == b'R' && im[6] == b'I' && im[7] == b'_')
+            || (im[0] == b'B' && im[1] == b'U' && im[2] == b'I' && im[3] == b'L' && im[4] == b'D' && im[5] == b'K' && im[6] == b'I' && im[7] == b'T' && im[8] == b'_')
+            || (im[0] == b'L' && im[1] == b'D' && im[2] == b'_')
+            || (im[0] == b'D' && im[1] == b'Y' && im[2] == b'L' && im[3] == b'D' && im[4] == b'_')
+        }),
 {
-    image_exact(s, seq![b'P', b'A', b'T', b'H']);
-    image_exact(s, seq![b'H', b'O', b'M', b'E']);
-    image_exact(s, seq![b'T', b'M', b'P', b'D', b'I', b'R']);
-    image_exact(s, seq![b'W', b'S', b'L', b'E', b'N', b'V']);
-    image_exact(s, seq![b'U', b'S', b'E', b'R', b'P', b'R', b'O', b'F', b'I', b'L', b'E']);
-    image_exact(s, seq![b'S', b'Y', b'S', b'T', b'E', b'M', b'R', b'O', b'O', b'T']);
-    image_exact(s, seq![b'C', b'O', b'M', b'S', b'P', b'E', b'C']);
-    image_exact(s, seq![b'P', b'A', b'T', b'H', b'E', b'X', b'T']);
-    image_prefix(s, seq![b'D', b'O', b'C', b'K', b'E', b'R', b'_']);
-    image_prefix(s, seq![b'C', b'O', b'M', b'P', b'O', b'S', b'E', b'_']);
-    image_prefix(s, seq![b'A', b'S', b'A', b'G', b'I', b'R', b'I', b'_']);
-    image_prefix(s, seq![b'B', b'U', b'I', b'L', b'D', b'K', b'I', b'T', b'_']);
-    image_prefix(s, seq![b'L', b'D', b'_']);
-    image_prefix(s, seq![b'D', b'Y', b'L', b'D', b'_']);
+    image_path(s);
+    image_home(s);
+    image_tmpdir(s);
+    image_wslenv(s);
+    image_userprofile(s);
+    image_systemroot(s);
+    image_comspec(s);
+    image_pathext(s);
+    image_docker_prefix(s);
+    image_compose_prefix(s);
+    image_asagiri_prefix(s);
+    image_buildkit_prefix(s);
+    image_ld_prefix(s);
+    image_dyld_prefix(s);
 }
 
 fn var_ok(k: &str) -> (result: bool)

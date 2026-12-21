@@ -69,6 +69,35 @@ proof fn lemma_enc_append(s: Seq<u8>, b: u8)
     }
 }
 
+/// One more input byte adds its encoding at the end (the form the witnesses use).
+proof fn lemma_enc_prefix(s: Seq<u8>, k: int)
+    requires 0 <= k < s.len(),
+    ensures enc(s.subrange(0, k + 1)) == enc(s.subrange(0, k)) + enc_byte(s[k]),
+{
+    assert(s.subrange(0, k + 1) =~= s.subrange(0, k).push(s[k]));
+    lemma_enc_append(s.subrange(0, k), s[k]);
+}
+
+/// The encoding of two pieces is the two encodings, one after the other.
+proof fn lemma_enc_concat(a: Seq<u8>, b: Seq<u8>)
+    ensures enc(a + b) == enc(a) + enc(b),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+        assert(enc(b) =~= Seq::<u8>::empty());
+        assert(enc(a) + enc(b) =~= enc(a));
+    } else {
+        let c = b.drop_last();
+        lemma_enc_concat(a, c);
+        assert(a + b =~= (a + c).push(b.last()));
+        assert(b =~= c.push(b.last()));
+        lemma_enc_append(a + c, b.last());
+        lemma_enc_append(c, b.last());
+        assert(enc(a + b) =~= enc(a) + enc(b));
+    }
+}
+
 proof fn lemma_hex(n: int)
     requires 0 <= n < 16,
     ensures
@@ -134,12 +163,97 @@ fn percent_encode(s: &[u8]) -> (result: Vec<u8>)
 /* EXECUTABLE_BODY */
 }
 
+// The witnesses' encodings, one input byte at a time (instead of unfolding enc 15 deep in
+// main, which ran out of the solver's resource limit at 30% of the default budget on x86-64 Linux).
+proof fn witness_email_front(s: Seq<u8>)
+    requires s == seq![97u8, 100u8, 97u8, 43u8, 120u8, 64u8, 97u8],
+    ensures enc(s) == seq![97u8, 100u8, 97u8, 37u8, 50u8, 66u8, 120u8, 37u8, 52u8, 48u8, 97u8],
+{
+    assert(s.subrange(0, 0) =~= Seq::<u8>::empty());
+    lemma_enc_prefix(s, 0);
+    assert(enc(s.subrange(0, 1)) =~= seq![97u8]);
+    lemma_enc_prefix(s, 1);
+    assert(enc(s.subrange(0, 2)) =~= seq![97u8, 100u8]);
+    lemma_enc_prefix(s, 2);
+    assert(enc(s.subrange(0, 3)) =~= seq![97u8, 100u8, 97u8]);
+    lemma_enc_prefix(s, 3);
+    assert(enc(s.subrange(0, 4)) =~= seq![97u8, 100u8, 97u8, 37u8, 50u8, 66u8]);
+    lemma_enc_prefix(s, 4);
+    assert(enc(s.subrange(0, 5)) =~= seq![97u8, 100u8, 97u8, 37u8, 50u8, 66u8, 120u8]);
+    lemma_enc_prefix(s, 5);
+    assert(enc(s.subrange(0, 6)) =~= seq![97u8, 100u8, 97u8, 37u8, 50u8, 66u8, 120u8, 37u8, 52u8, 48u8]);
+    lemma_enc_prefix(s, 6);
+    assert(enc(s.subrange(0, 7)) =~= seq![97u8, 100u8, 97u8, 37u8, 50u8, 66u8, 120u8, 37u8, 52u8, 48u8, 97u8]);
+    assert(s.subrange(0, 7) =~= s);
+}
+
+proof fn witness_email_back(s: Seq<u8>)
+    requires s == seq![99u8, 109u8, 101u8, 46u8, 100u8, 101u8, 118u8],
+    ensures enc(s) == seq![99u8, 109u8, 101u8, 46u8, 100u8, 101u8, 118u8],
+{
+    assert(s.subrange(0, 0) =~= Seq::<u8>::empty());
+    lemma_enc_prefix(s, 0);
+    assert(enc(s.subrange(0, 1)) =~= seq![99u8]);
+    lemma_enc_prefix(s, 1);
+    assert(enc(s.subrange(0, 2)) =~= seq![99u8, 109u8]);
+    lemma_enc_prefix(s, 2);
+    assert(enc(s.subrange(0, 3)) =~= seq![99u8, 109u8, 101u8]);
+    lemma_enc_prefix(s, 3);
+    assert(enc(s.subrange(0, 4)) =~= seq![99u8, 109u8, 101u8, 46u8]);
+    lemma_enc_prefix(s, 4);
+    assert(enc(s.subrange(0, 5)) =~= seq![99u8, 109u8, 101u8, 46u8, 100u8]);
+    lemma_enc_prefix(s, 5);
+    assert(enc(s.subrange(0, 6)) =~= seq![99u8, 109u8, 101u8, 46u8, 100u8, 101u8]);
+    lemma_enc_prefix(s, 6);
+    assert(enc(s.subrange(0, 7)) =~= seq![99u8, 109u8, 101u8, 46u8, 100u8, 101u8, 118u8]);
+    assert(s.subrange(0, 7) =~= s);
+}
+
+proof fn witness_email(s: Seq<u8>)
+    requires s == seq![97u8, 100u8, 97u8, 43u8, 120u8, 64u8, 97u8, 99u8, 109u8, 101u8, 46u8, 100u8, 101u8, 118u8],
+    ensures enc(s) == seq![97u8, 100u8, 97u8, 37u8, 50u8, 66u8, 120u8, 37u8, 52u8, 48u8, 97u8, 99u8, 109u8, 101u8, 46u8, 100u8, 101u8, 118u8],
+{
+    let (a, b) = (s.subrange(0, 7), s.subrange(7, 14));
+    assert(a =~= seq![97u8, 100u8, 97u8, 43u8, 120u8, 64u8, 97u8]);
+    assert(b =~= seq![99u8, 109u8, 101u8, 46u8, 100u8, 101u8, 118u8]);
+    witness_email_front(a);
+    witness_email_back(b);
+    assert(s =~= a + b);
+    lemma_enc_concat(a, b);
+    assert(enc(a) + enc(b) =~= seq![97u8, 100u8, 97u8, 37u8, 50u8, 66u8, 120u8, 37u8, 52u8, 48u8, 97u8, 99u8, 109u8, 101u8, 46u8, 100u8, 101u8, 118u8]);
+}
+
+proof fn witness_edges(s: Seq<u8>)
+    requires s == seq![45u8, 95u8, 46u8, 126u8, 37u8, 0u8, 255u8],
+    ensures enc(s) == seq![45u8, 95u8, 46u8, 126u8, 37u8, 50u8, 53u8, 37u8, 48u8, 48u8, 37u8, 70u8, 70u8],
+{
+    assert(s.subrange(0, 0) =~= Seq::<u8>::empty());
+    lemma_enc_prefix(s, 0);
+    assert(enc(s.subrange(0, 1)) =~= seq![45u8]);
+    lemma_enc_prefix(s, 1);
+    assert(enc(s.subrange(0, 2)) =~= seq![45u8, 95u8]);
+    lemma_enc_prefix(s, 2);
+    assert(enc(s.subrange(0, 3)) =~= seq![45u8, 95u8, 46u8]);
+    lemma_enc_prefix(s, 3);
+    assert(enc(s.subrange(0, 4)) =~= seq![45u8, 95u8, 46u8, 126u8]);
+    lemma_enc_prefix(s, 4);
+    assert(enc(s.subrange(0, 5)) =~= seq![45u8, 95u8, 46u8, 126u8, 37u8, 50u8, 53u8]);
+    lemma_enc_prefix(s, 5);
+    assert(enc(s.subrange(0, 6)) =~= seq![45u8, 95u8, 46u8, 126u8, 37u8, 50u8, 53u8, 37u8, 48u8, 48u8]);
+    lemma_enc_prefix(s, 6);
+    assert(enc(s.subrange(0, 7)) =~= seq![45u8, 95u8, 46u8, 126u8, 37u8, 50u8, 53u8, 37u8, 48u8, 48u8, 37u8, 70u8, 70u8]);
+    assert(s.subrange(0, 7) =~= s);
+}
+
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     // ada+x@acme.dev -> ada%2Bx%40acme.dev
     let email: [u8; 14] = [97, 100, 97, 43, 120, 64, 97, 99, 109, 101, 46, 100, 101, 118];
     let r = percent_encode(&email);
     proof {
-        reveal_with_fuel(enc, 15);
+        witness_email(email@);
     }
     assert(r@ =~= seq![97u8, 100, 97, 37, 50, 66, 120, 37, 52, 48, 97, 99, 109, 101, 46, 100, 101, 118]);
     // The empty value.
@@ -150,7 +264,7 @@ fn main() {
     let edges: [u8; 7] = [45, 95, 46, 126, 37, 0, 255];
     let r = percent_encode(&edges);
     proof {
-        reveal_with_fuel(enc, 8);
+        witness_edges(edges@);
     }
     assert(r@ =~= seq![45u8, 95, 46, 126, 37, 50, 53, 37, 48, 48, 37, 70, 70]);
 }
