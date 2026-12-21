@@ -1,0 +1,26 @@
+{
+  "summary": "The hex text of a byte slice has two lowercase hex digits per byte, high nibble first, holds only 0-9a-f and decodes back to every byte; the empty slice gives no text.",
+  "source": "crates/asagiri/src/daemon/buildports/hex_digits.rs",
+  "signature": "pub(super) fn hex_digits(b: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < b.len() {", "file": "proofs/asagiri-buildports-hex-digits-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "nibbles-swapped", "before": "let high = b[index] / 16;", "after": "let high = b[index] % 16;"},
+    {"name": "upper-case", "before": "{ b'a' + (high - 10) }", "after": "{ b'A' + (high - 10) }"},
+    {"name": "ten-is-a-digit", "before": "if low < 10 { b'0' + low }", "after": "if low < 11 { b'0' + low }"},
+    {"name": "low-off-by-one", "before": "{ b'a' + (low - 10) }", "after": "{ b'a' + (low - 9) }"},
+    {"name": "one-digit-a-byte", "before": "        out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });\n", "after": ""},
+    {"name": "first-byte-skipped", "before": "let mut index = 0;", "after": "let mut index = 1;"}
+  ],
+  "retired_tests": []
+}
