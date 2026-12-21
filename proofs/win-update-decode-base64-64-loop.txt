@@ -1,0 +1,11 @@
+    while index < s.len()
+        invariant
+            0 < s@.len(),
+            0 <= index <= s@.len(),
+            forall|i: int| 0 <= i < index ==> sextet(#[trigger] s@[i]) >= 0,
+            bits == 0 || bits == 2 || bits == 4 || bits == 6,
+            out@.len() == 6 * index / 8,
+            bits == (6 * index) % 8,
+            number(values(s@.subrange(0, index as int)), 64) == bytes_number(out@) * p2(bits as int) + (acc as int) % p2(bits as int),
+        decreases s@.len() - index,
+    {

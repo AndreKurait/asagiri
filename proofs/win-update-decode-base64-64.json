@@ -1,0 +1,30 @@
+{
+  "summary": "Unpadded base64 text of the standard or URL-safe alphabet, mixed, decodes to exactly 6n/8 bytes for its n digits, whose big-endian value is the digits' base-64 value with the leftover low bits dropped; empty text or any other byte (an inner '=' too) gives None.",
+  "source": "crates/asagiri-win/src/update/base64_digits.rs",
+  "signature": "pub(super) fn base64_digits_bytes(s: &[u8]) -> Option<Vec<u8>> {",
+  "minimum_verified": 17,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {"anchor": "    while index < s.len() {", "file": "proofs/win-update-decode-base64-64-loop.txt"},
+    {"anchor": "        index += 1;", "file": "proofs/win-update-decode-base64-64-step.txt"},
+    {"anchor": "        acc = (acc << 6) | v as u32;", "file": "proofs/win-update-decode-base64-64-shift.txt"},
+    {"anchor": "        }\n    }\n    Some(out)", "file": "proofs/win-update-decode-base64-64-end.txt"}
+  ],
+  "mutants": [
+    {"name": "empty-accepted", "before": "        return None;\n    }\n    let mut out", "after": "        return Some(Vec::new());\n    }\n    let mut out"},
+    {"name": "lowercase-off-by-one", "before": "c - b'a' + 26", "after": "c - b'a' + 25"},
+    {"name": "url-safe-minus-refused", "before": "b'+' | b'-' => 62,", "after": "b'+' => 62,"},
+    {"name": "underscore-as-62", "before": "b'/' | b'_' => 63,", "after": "b'/' => 63,\n            b'_' => 62,"},
+    {"name": "byte-from-wrong-bits", "before": "((acc >> bits) & 0xff)", "after": "((acc >> (bits + 1)) & 0xff)"},
+    {"name": "seven-bit-mask", "before": "& 0xff) as u8", "after": "& 0x7f) as u8"},
+    {"name": "early-byte", "before": "if bits >= 8 {", "after": "if bits >= 6 {"},
+    {"name": "leftover-bits-reset", "before": "bits -= 8;", "after": "bits = 0;"}
+  ],
+  "retired_tests": []
+}

@@ -52,6 +52,7 @@ use crate::engine::{emit, notice, trf};
 
 #[path = "../../asagiri/src/update_feed.rs"]
 pub(crate) mod feed;
+mod base64_digits;
 mod feed_url;
 // The proved hex decoder (proofs/asagiri-forge-mgr-hex-bytes), shared with forge_mgr.rs.
 #[path = "../../asagiri/src/forge_mgr/hex_bytes.rs"]
@@ -62,6 +63,7 @@ mod platform_part;
 mod sha256_hex;
 mod wsl;
 
+use base64_digits::base64_digits_bytes;
 use feed_url::{FeedUrl, check_feed_url};
 use hex_bytes::hex_bytes;
 use msi_name::valid_msi_name;
@@ -193,33 +195,10 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
     hex_bytes(s.as_bytes())
 }
 
+/// The bytes of base64 text (either alphabet) after trimming it and cutting
+/// every trailing `=`.
 fn decode_base64_64(s: &str) -> Option<Vec<u8>> {
-    let s = s.trim().trim_end_matches('=');
-    if s.is_empty() {
-        return None;
-    }
-    let val = |b: u8| -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' | b'-' => Some(62),
-            b'/' | b'_' => Some(63),
-            _ => None,
-        }
-    };
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u32;
-    for &b in s.as_bytes() {
-        buf = (buf << 6) | u32::from(val(b)?);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
+    base64_digits_bytes(s.trim().trim_end_matches('=').as_bytes())
 }
 
 fn decode_signature_bytes(sig: &str) -> Option<Vec<u8>> {
