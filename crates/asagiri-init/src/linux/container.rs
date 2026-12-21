@@ -8330,11 +8330,11 @@ mod tests {
         });
     }
 
+    /// The six expected errnos are const-asserted equal to libc's and proved
+    /// accepted (init-container-mount-descriptor-fallback-expected); this checks
+    /// that libc's values of other errnos are not among them.
     #[test]
-    fn mount_descriptor_fallback_classifies_expected_vs_unexpected_errnos() {
-        for expected in [libc::ENOSYS, libc::EPERM, libc::EACCES, libc::EOPNOTSUPP, libc::ENOTDIR, libc::EISDIR] {
-            assert!(super::mount_descriptor_fallback_expected(expected), "errno {expected} should be expected");
-        }
+    fn mount_descriptor_fallback_logs_unexpected_errnos() {
         for unexpected in [libc::EINVAL, libc::EBUSY, libc::EXDEV, libc::ENOENT, libc::ENOMEM] {
             assert!(!super::mount_descriptor_fallback_expected(unexpected), "errno {unexpected} should be logged");
         }
