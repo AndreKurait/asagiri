@@ -1,0 +1,79 @@
+{
+  "summary": "A file beside a JSON list is a stale temporary file exactly when it starts with the list's name and a dot, ends with .tmp and holds no .corrupt- anywhere, so the list itself and its kept corrupt copies are never removed.",
+  "source": "crates/asagiri-image/src/jsonfile/is_stale_temp.rs",
+  "signature": "pub(super) fn is_stale_temp(file: &[u8], name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < n {",
+      "file": "proofs/image-jsonfile-is-stale-temp-name.txt"
+    },
+    {
+      "anchor": "    while CORRUPT.len() <= file.len() - start {",
+      "file": "proofs/image-jsonfile-is-stale-temp-scan.txt"
+    },
+    {
+      "anchor": "        while k < CORRUPT.len() && file[start + k] == CORRUPT[k] {",
+      "file": "proofs/image-jsonfile-is-stale-temp-mark.txt"
+    },
+    {
+      "anchor": "        if k == CORRUPT.len() {",
+      "file": "proofs/image-jsonfile-is-stale-temp-found.txt"
+    },
+    {
+      "anchor": "        start += 1;",
+      "file": "proofs/image-jsonfile-is-stale-temp-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "dot-after-name-unchecked",
+      "before": " || file[n] != b'.'",
+      "after": ""
+    },
+    {
+      "name": "list-file-itself",
+      "before": "file.len() <= n",
+      "after": "file.len() < n"
+    },
+    {
+      "name": "name-first-byte-unread",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "suffix-dot-unchecked",
+      "before": "file[end] != b'.' || ",
+      "after": ""
+    },
+    {
+      "name": "suffix-letter-misread",
+      "before": "file[end + 2] != b'm'",
+      "after": "file[end + 2] != b'n'"
+    },
+    {
+      "name": "corrupt-copy-removed",
+      "before": "        if k == CORRUPT.len() {\n            return false;",
+      "after": "        if k == CORRUPT.len() {\n            return true;"
+    },
+    {
+      "name": "corrupt-mark-at-start-missed",
+      "before": "let mut start = 0;",
+      "after": "let mut start = 1;"
+    },
+    {
+      "name": "corrupt-mark-shortened",
+      "before": "b't', b'-']",
+      "after": "b't', b'_']"
+    }
+  ],
+  "retired_tests": []
+}

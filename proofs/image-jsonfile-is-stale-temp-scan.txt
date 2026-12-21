@@ -1,0 +1,20 @@
+    proof {
+        assert(file@.subrange(0, n as int) =~= name@);
+        assert(file@.subrange(end as int, end + 4) =~= tmp());
+        assert(CORRUPT@ == corrupt());
+    }
+    while CORRUPT.len() <= file.len() - start
+        invariant
+            CORRUPT@ == corrupt(),
+            CORRUPT@.len() == 9,
+            0 <= start <= file@.len(),
+            file@.len() <= usize::MAX,
+            n == name@.len(),
+            n < file@.len(),
+            file@.len() >= 4,
+            file@.subrange(0, n as int) == name@,
+            file@[n as int] == 46u8,
+            occurs_at(file@, file@.len() - 4, tmp()),
+            forall|i: int| 0 <= i < start ==> !occurs_at(file@, i, corrupt()),
+        decreases file@.len() - start,
+    {

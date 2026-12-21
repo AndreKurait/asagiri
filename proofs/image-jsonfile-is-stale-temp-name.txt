@@ -1,0 +1,8 @@
+    while index < n
+        invariant
+            n == name@.len(),
+            n < file@.len(),
+            0 <= index <= n,
+            forall|j: int| 0 <= j < index ==> file@[j] == name@[j],
+        decreases n - index,
+    {
