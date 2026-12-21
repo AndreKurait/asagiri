@@ -18,10 +18,12 @@ use sha2::{Digest, Sha256};
 use crate::app::Handle;
 use crate::engine::{tr, trf};
 
+mod final_path_form;
 mod needs_setup;
 mod ready_step_for;
 mod restart_after_admin;
 mod wsl_step;
+use final_path_form::{FinalPath, final_path_form};
 use needs_setup::needs_setup;
 use ready_step_for::ready_step_for;
 use restart_after_admin::restart_after_admin;
@@ -256,15 +258,13 @@ fn is_disk_file(file: &std::fs::File) -> bool {
     unsafe { GetFileType(file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE) == FILE_TYPE_DISK }
 }
 
+/// The form is final_path_form's (setup/final_path_form.rs): its prefixes
+/// are ASCII, so the cuts below fall on character boundaries.
 fn normalize_final_path(raw: &str) -> PathBuf {
-    let normalized = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else if let Some(drive) = raw.strip_prefix(r"\\?\")
-        && matches!(drive.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..])
-    {
-        drive.to_owned()
-    } else {
-        raw.to_owned()
+    let normalized = match final_path_form(raw.as_bytes()) {
+        FinalPath::Unc => format!(r"\\{}", &raw[8..]),
+        FinalPath::Drive => raw[4..].to_owned(),
+        FinalPath::Keep => raw.to_owned(),
     };
     PathBuf::from(normalized)
 }
