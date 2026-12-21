@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+mod asagiri_bridge;
+mod interface;
+use asagiri_bridge::asagiri_bridge;
+use interface::interface;
+
 const LIMIT: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -243,16 +248,6 @@ fn inspect(mut query: impl FnMut(&str, &[&str]) -> io::Result<String>) -> (Strin
     (text, complete)
 }
 
-fn asagiri_bridge(name: &str) -> bool {
-    name.strip_prefix("asagiri").is_some_and(|suffix| !suffix.is_empty()
-        && suffix.bytes().all(|b| b.is_ascii_digit())) && name.len() < 16
-}
-
-fn interface(name: &str) -> bool {
-    !name.is_empty() && name.len() < 16 && !name.starts_with('-')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-}
-
 fn has_key(value: &Value, key: &str) -> bool {
     match value {
         Value::Object(object) => object.contains_key(key) || object.values().any(|value| has_key(value, key)),
@@ -330,8 +325,6 @@ mod tests {
             assert!(!text.contains("sudo iptables -I"));
             assert!(text.contains("No single default uplink"));
         }
-        assert!(!asagiri_bridge("asagiri+"));
-        assert!(!asagiri_bridge("asagiri2;id"));
     }
 
     #[test]

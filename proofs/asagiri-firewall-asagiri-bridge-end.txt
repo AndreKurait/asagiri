@@ -1,0 +1,9 @@
+    proof {
+        assert(bytes@.subrange(0, 7) =~= PREFIX@);
+        assert forall|k: int| 0 <= k < bytes@.len() implies (#[trigger] bytes@[k]) < 128 by {
+            if k < 7 {
+                assert(bytes@[k] == PREFIX@[k]);
+            }
+        }
+    }
+    true
