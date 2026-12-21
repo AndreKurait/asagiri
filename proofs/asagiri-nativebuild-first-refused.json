@@ -51,6 +51,16 @@
       "name": "skip-a-listed-one",
       "before": "listed += 1;",
       "after": "listed += 2;"
+    },
+    {
+      "name": "reviewer-start-at-second",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "reviewer-always-the-first-asked",
+      "before": "let e = asked[index].as_str();",
+      "after": "let e = asked[0].as_str();"
     }
   ],
   "retired_tests": []

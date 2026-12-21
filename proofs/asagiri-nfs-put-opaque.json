@@ -50,6 +50,16 @@
       "name": "pad-with-ones",
       "before": "        out.push(0);",
       "after": "        out.push(1);"
+    },
+    {
+      "name": "reviewer-low-length-byte-zero",
+      "before": "    out.push(n as u8);",
+      "after": "    out.push(0);"
+    },
+    {
+      "name": "reviewer-pad-counter-skips",
+      "before": "padded += 1;",
+      "after": "padded += 2;"
     }
   ],
   "retired_tests": []

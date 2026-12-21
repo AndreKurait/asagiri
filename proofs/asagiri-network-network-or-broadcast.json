@@ -40,6 +40,16 @@
       "name": "fourth-byte-ignored",
       "before": "| (ip[3] as u32);",
       "after": "| (ip[2] as u32);"
+    },
+    {
+      "name": "reviewer-host-subtracted-backwards",
+      "before": "address.wrapping_sub(network)",
+      "after": "network.wrapping_sub(address)"
+    },
+    {
+      "name": "reviewer-or-becomes-and",
+      "before": "host == 0 ||",
+      "after": "host == 0 &&"
     }
   ],
   "retired_tests": []

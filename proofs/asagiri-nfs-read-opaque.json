@@ -139,6 +139,18 @@
       "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
       "before": "Header::Call(xid, prog, vers, proc_, verifier_end)",
       "after": "Header::Call(xid, vers, prog, proc_, verifier_end)"
+    },
+    {
+      "name": "reviewer-xid-from-message-type",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "before": "let xid = ((record[0] as u32) << 24)",
+      "after": "let xid = ((record[4] as u32) << 24)"
+    },
+    {
+      "name": "reviewer-credential-end-unguarded",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "before": "credential_end > record.len() || ",
+      "after": ""
     }
   ],
   "retired_tests": []

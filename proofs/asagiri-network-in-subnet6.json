@@ -80,6 +80,18 @@
       "before": "index += 1;",
       "after": "index += 2;",
       "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
+    },
+    {
+      "name": "reviewer-low-bits-mask",
+      "before": "u128::MAX << (128 - prefix as u32)",
+      "after": "u128::MAX >> (prefix as u32 - 1)",
+      "source": "crates/asagiri/src/daemon/network/mask6.rs"
+    },
+    {
+      "name": "reviewer-half-prefix",
+      "before": "let mask = mask6(prefix);",
+      "after": "let mask = mask6(prefix / 2);",
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
     }
   ],
   "retired_tests": []
