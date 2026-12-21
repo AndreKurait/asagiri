@@ -22,6 +22,7 @@ use super::time;
 mod binfmt_runs_amd64_bytes;
 mod command_words;
 mod container_may;
+mod cpu_update_conflict;
 mod go_file_mode;
 mod host_only_control_label;
 mod image_reserved_label;
@@ -40,6 +41,7 @@ mod wsl_may;
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
 use command_words::command_words;
 use container_may::container_may;
+use cpu_update_conflict::cpu_update_conflict;
 use go_file_mode::go_file_mode;
 use host_only_control_label::host_only_control_label;
 use image_reserved_label::image_reserved_label;
@@ -4667,19 +4669,9 @@ pub(super) fn validate_limits(h: &Value, cpus: impl FnOnce() -> usize, update: b
 
 /// Why Docker refuses an update that mixes `--cpus` with a quota or period:
 /// each replaces the other in the kernel, so the saved one would be wrong.
+/// The decision is cpu_update_conflict.rs, proved for every value.
 pub(super) fn update_conflict(h: &Value, saved: &super::engine::Limits) -> Option<&'static str> {
-    let sets = |key: &str| h[key].as_i64().is_some_and(|v| v > 0);
-    if sets("NanoCpus") && saved.cpu_period > 0 {
-        Some("Nano CPUs cannot be updated as CPU Period has already been set")
-    } else if sets("NanoCpus") && saved.cpu_quota > 0 {
-        Some("Nano CPUs cannot be updated as CPU Quota has already been set")
-    } else if sets("CpuPeriod") && saved.nano_cpus > 0 {
-        Some("CPU Period cannot be updated as NanoCPUs has already been set")
-    } else if sets("CpuQuota") && saved.nano_cpus > 0 {
-        Some("CPU Quota cannot be updated as NanoCPUs has already been set")
-    } else {
-        None
-    }
+    cpu_update_conflict(h["NanoCpus"].as_i64(), h["CpuPeriod"].as_i64(), h["CpuQuota"].as_i64(), saved.cpu_period, saved.cpu_quota, saved.nano_cpus)
 }
 
 /// Docker's checks on a restart policy, in its order and with its messages.
