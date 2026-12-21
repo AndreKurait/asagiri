@@ -938,7 +938,7 @@ pub fn uplink() -> io::Result<Option<Dhcp>> {
     let _ = sys::write_file("/proc/sys/net/core/fb_tunnels_only_for_init_net", "1");
     // In the VM root netns, bypass L2 bridge-netfilter hooks and conntrack for
     // same-bridge container-to-container packets (such as Kong -> PostgREST on
-    // a user network), and raise `nf_conntrack_max` for sustained load (#509).
+    // a user network), and raise `nf_conntrack_max` for sustained load (Kiri-509).
     let _ = sys::write_file("/proc/sys/net/bridge/bridge-nf-call-iptables", "0");
     let _ = sys::write_file("/proc/sys/net/bridge/bridge-nf-call-ip6tables", "0");
     sys::raise_sysctl_min(std::path::Path::new("/proc/sys/net/netfilter/nf_conntrack_max"), 262_144);
