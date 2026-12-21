@@ -27,7 +27,9 @@
     {"name": "newline-as-r", "before": "out.push(b'n');", "after": "out.push(b'r');"},
     {"name": "tab-copied", "before": "        } else if b == b'\\t' {\n            out.push(b'\\\\');\n            out.push(b't');", "after": "        } else if b == b'\\t' {\n            out.push(b'\\t');\n            out.push(b't');"},
     {"name": "byte-skipped", "before": "            out.push(b);\n", "after": "            let _ = b;\n"},
-    {"name": "u-escape-short", "before": "            out.push(b'0');\n            out.push(b'0');\n", "after": "            out.push(b'0');\n"}
+    {"name": "u-escape-short", "before": "            out.push(b'0');\n            out.push(b'0');\n", "after": "            out.push(b'0');\n"},
+    {"name": "del-escaped", "before": "} else if b < 0x20 {", "after": "} else if b < 0x20 || b == 0x7f {"},
+    {"name": "first-byte-skipped", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"}
   ],
   "retired_tests": []
 }
