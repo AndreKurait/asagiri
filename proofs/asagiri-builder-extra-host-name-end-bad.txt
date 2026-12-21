@@ -1,0 +1,10 @@
+            proof {
+                assert forall|s: int| #[trigger] first_sep(h@, s) implies s == 0 || !clean_name(h@, s) by {
+                    if s <= sep {
+                        assert(!sep_byte(h@[s]));
+                    } else {
+                        assert(bad_name_byte(h@[sep as int]));
+                    }
+                }
+            }
+            return None;

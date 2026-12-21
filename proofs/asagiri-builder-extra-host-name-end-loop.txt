@@ -1,0 +1,7 @@
+    while sep < h.len() && h[sep] != b':' && h[sep] != b'='
+        invariant
+            0 <= sep <= h@.len(),
+            forall|k: int| 0 <= k < sep ==> !sep_byte(#[trigger] h@[k]),
+            clean_name(h@, sep as int),
+        decreases h@.len() - sep,
+    {

@@ -1,0 +1,11 @@
+    loop
+        invariant
+            0 <= start <= index <= p@.len(),
+            start == 0 || sep(p@[start - 1]),
+            no_sep(p@, start as int, index as int),
+            start == 0 ==> out@.len() == 0,
+            start > 0 ==> clean2(p@, start - 1, start - 1) == Some(out@),
+            forall|k: int| 0 <= k < out@.len() ==> #[trigger] out@[k] != 92u8,
+            out@.len() == 0 || (out@[0] != 47u8 && out@[out@.len() - 1] != 47u8),
+        decreases p@.len() - index,
+    {

@@ -1,5 +1,7 @@
     while matched < root.len()
         invariant
+            path@ == vstd::utf8::encode_utf8(path_text@),
+            root@ == vstd::utf8::encode_utf8(automount_root@),
             0 <= matched <= root@.len(),
             root@.len() <= path@.len(),
             root_ok(root@),

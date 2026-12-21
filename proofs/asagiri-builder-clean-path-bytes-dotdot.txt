@@ -1,0 +1,9 @@
+                proof {
+                    lemma_skip(p@, start as int, index as int, index as int);
+                    assert(dotdot(p@.subrange(start as int, index as int)));
+                    assert(clean2(p@, index as int, index as int) is None);
+                    if index < p@.len() {
+                        lemma_none(p@, index as int, p@.len() as int, p@.len() as int);
+                    }
+                }
+                return None;
