@@ -46,6 +46,16 @@
       "name": "empty-name-given",
       "before": "if start < end {",
       "after": "if start <= end {"
+    },
+    {
+      "name": "review-scan-from-the-end",
+      "before": "let mut start = end;",
+      "after": "let mut start = path.len();"
+    },
+    {
+      "name": "review-trailing-slashes-included",
+      "before": "Some((start, end))",
+      "after": "Some((start, path.len()))"
     }
   ],
   "retired_tests": []

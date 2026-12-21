@@ -37,6 +37,16 @@
       "name": "group-readable-mode",
       "before": "== 0o755",
       "after": "== 0o750"
+    },
+    {
+      "name": "review-file-type-bits-required",
+      "before": "mode & 0o7777 == 0o755",
+      "after": "mode & 0o177777 == 0o100755"
+    },
+    {
+      "name": "review-same-owner-and-group",
+      "before": "uid == 0 && gid == 0",
+      "after": "uid == gid"
     }
   ],
   "retired_tests": []

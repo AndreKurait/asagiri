@@ -13,20 +13,73 @@
     "precondition not satisfied"
   ],
   "annotations": [
-    {"anchor": "    let mut cleaned = vec![b'/'];", "file": "proofs/init-copy-mount-target-bytes-ghost.txt"},
-    {"anchor": "    while index < target.len() {", "file": "proofs/init-copy-mount-target-bytes-loop.txt"},
-    {"anchor": "        while index < target.len() && target[index] != b'/' {", "file": "proofs/init-copy-mount-target-bytes-name.txt"},
-    {"anchor": "        // The name `target[start..index]` is kept unless it is empty or \".\".", "file": "proofs/init-copy-mount-target-bytes-keep.txt"},
-    {"anchor": "        // The next name starts after the slash.", "file": "proofs/init-copy-mount-target-bytes-next.txt"}
+    {
+      "anchor": "    let mut cleaned = vec![b'/'];",
+      "file": "proofs/init-copy-mount-target-bytes-ghost.txt"
+    },
+    {
+      "anchor": "    while index < target.len() {",
+      "file": "proofs/init-copy-mount-target-bytes-loop.txt"
+    },
+    {
+      "anchor": "        while index < target.len() && target[index] != b'/' {",
+      "file": "proofs/init-copy-mount-target-bytes-name.txt"
+    },
+    {
+      "anchor": "        // The name `target[start..index]` is kept unless it is empty or \".\".",
+      "file": "proofs/init-copy-mount-target-bytes-keep.txt"
+    },
+    {
+      "anchor": "        // The next name starts after the slash.",
+      "file": "proofs/init-copy-mount-target-bytes-next.txt"
+    }
   ],
   "mutants": [
-    {"name": "dot-kept", "before": "(length != 1 || target[start] != b'.')", "after": "(length != 1 || target[start] != b'x')"},
-    {"name": "dot-names-dropped", "before": "(length != 1 || target[start] != b'.')", "after": "(target[start] != b'.')"},
-    {"name": "empty-name-kept", "before": "if length > 0 &&", "after": "if true &&"},
-    {"name": "slash-before-first-name", "before": "if cleaned.len() > 1 {", "after": "if cleaned.len() > 0 {"},
-    {"name": "names-run-together", "before": "                cleaned.push(b'/');", "after": "                cleaned.push(b'-');"},
-    {"name": "last-byte-of-name-dropped", "before": "&target[start..index]", "after": "&target[start..index - 1]"},
-    {"name": "byte-after-slash-skipped", "before": "            index += 1;\n        }\n    }", "after": "            index += 2;\n            if index > target.len() { index = target.len(); }\n        }\n    }"}
+    {
+      "name": "dot-kept",
+      "before": "(length != 1 || target[start] != b'.')",
+      "after": "(length != 1 || target[start] != b'x')"
+    },
+    {
+      "name": "dot-names-dropped",
+      "before": "(length != 1 || target[start] != b'.')",
+      "after": "(target[start] != b'.')"
+    },
+    {
+      "name": "empty-name-kept",
+      "before": "if length > 0 &&",
+      "after": "if true &&"
+    },
+    {
+      "name": "slash-before-first-name",
+      "before": "if cleaned.len() > 1 {",
+      "after": "if cleaned.len() > 0 {"
+    },
+    {
+      "name": "names-run-together",
+      "before": "                cleaned.push(b'/');",
+      "after": "                cleaned.push(b'-');"
+    },
+    {
+      "name": "last-byte-of-name-dropped",
+      "before": "&target[start..index]",
+      "after": "&target[start..index - 1]"
+    },
+    {
+      "name": "byte-after-slash-skipped",
+      "before": "            index += 1;\n        }\n    }",
+      "after": "            index += 2;\n            if index > target.len() { index = target.len(); }\n        }\n    }"
+    },
+    {
+      "name": "review-two-byte-dot-names-dropped",
+      "before": "(length != 1 || target[start] != b'.')",
+      "after": "(length != 2 || target[start] != b'.')"
+    },
+    {
+      "name": "review-second-name-joined-without-slash",
+      "before": "if cleaned.len() > 1 {",
+      "after": "if cleaned.len() > 2 {"
+    }
   ],
   "retired_tests": []
 }

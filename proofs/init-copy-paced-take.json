@@ -28,6 +28,16 @@
       "name": "bigger-chunks",
       "before": "64 * 1024;",
       "after": "128 * 1024;"
+    },
+    {
+      "name": "review-fill-ignored",
+      "before": "let room = PACED_CHUNK - filled;",
+      "after": "let room = PACED_CHUNK;"
+    },
+    {
+      "name": "review-empty-write-takes-a-byte",
+      "before": "len.min(room)",
+      "after": "if len > 0 { len.min(room) } else { 1 }"
     }
   ],
   "retired_tests": []
