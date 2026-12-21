@@ -1,0 +1,97 @@
+{
+  "summary": "Two API versions compare as their dot-separated numbers do, first difference deciding, a missing or empty number reading as 0 and a number that str::parse::<u64> refuses (or that overflows) as u64::MAX, for every pair of strings; swapping them reverses the order.",
+  "source": "crates/asagiri/src/daemon/http/compare_versions.rs",
+  "signature": "pub(super) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {",
+  "minimum_verified": 29,
+  "negative_diagnostics": [
+    "assertion failed",
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let (mut i, mut j) = (Some(0usize), Some(0usize));",
+      "file": "proofs/asagiri-http-compare-versions-ghost.txt"
+    },
+    {
+      "anchor": "    while i.is_some() || j.is_some() {",
+      "file": "proofs/asagiri-http-compare-versions-loop.txt"
+    },
+    {
+      "anchor": "            while end < a.len() && a[end] != b'.' {",
+      "file": "proofs/asagiri-http-compare-versions-dot-a.txt"
+    },
+    {
+      "anchor": "                while k < end {",
+      "file": "proofs/asagiri-http-compare-versions-digits-a.txt"
+    },
+    {
+      "anchor": "                        x = u64::MAX;",
+      "file": "proofs/asagiri-http-compare-versions-reject-a.txt"
+    },
+    {
+      "anchor": "            while end < b.len() && b[end] != b'.' {",
+      "file": "proofs/asagiri-http-compare-versions-dot-b.txt"
+    },
+    {
+      "anchor": "                while l < end {",
+      "file": "proofs/asagiri-http-compare-versions-digits-b.txt"
+    },
+    {
+      "anchor": "                        y = u64::MAX;",
+      "file": "proofs/asagiri-http-compare-versions-reject-b.txt"
+    },
+    {
+      "anchor": "        if x != y {",
+      "file": "proofs/asagiri-http-compare-versions-bounds.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-number-is-max",
+      "before": "x = if k == end { u64::MAX } else { 0 };",
+      "after": "x = if k == end { 0 } else { 0 };"
+    },
+    {
+      "name": "overflow-wraps",
+      "before": "x = if x > (u64::MAX - d) / 10 { u64::MAX } else { x * 10 + d };",
+      "after": "x = if x > (u64::MAX - d) / 10 { x } else { x * 10 + d };"
+    },
+    {
+      "name": "non-digit-ignored",
+      "before": "                        x = u64::MAX;\n                        k = end;",
+      "after": "                        x = u64::MAX;\n                        k = end;\n                        x = 0;"
+    },
+    {
+      "name": "plus-refused",
+      "before": "let mut l = if b[start] == b'+' { start + 1 } else { start };",
+      "after": "let mut l = start;"
+    },
+    {
+      "name": "missing-number-is-max",
+      "before": "        let mut y = 0u64;",
+      "after": "        let mut y = u64::MAX;"
+    },
+    {
+      "name": "trailing-dot-ignored",
+      "before": "j = if end < b.len() { Some(end + 1) } else { None };",
+      "after": "j = if end + 1 < b.len() { Some(end + 1) } else { None };"
+    },
+    {
+      "name": "order-reversed",
+      "before": "return if x < y { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };",
+      "after": "return if x < y { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::http::tests::versions_compare_number_by_number",
+      "covered_by": "ensures result == order_from(utf8(a), utf8(b), 0) with lemmas witness_0..witness_14 (the test's fifteen pairs, values computed), and ensures result == reverse(order_from(utf8(b), utf8(a), 0)) for each reversed assertion"
+    }
+  ]
+}

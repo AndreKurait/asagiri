@@ -12,6 +12,7 @@ use super::http_number::parse_number;
 
 mod adds_connection_close;
 mod chunk_size_line;
+mod compare_versions;
 mod escapes_are_valid;
 mod framing_verdict;
 mod is_ctl;
@@ -21,6 +22,7 @@ mod percent_decode_bytes;
 mod version_prefix_len;
 use adds_connection_close::adds_connection_close;
 use chunk_size_line::{ChunkLine, chunk_size_line};
+use compare_versions::compare_versions;
 use escapes_are_valid::escapes_are_valid;
 use framing_verdict::{Framing, framing_verdict};
 use is_ctl::is_ctl;
@@ -644,26 +646,6 @@ fn valid_authority(authority: &str) -> bool {
 /// so always on a character boundary.
 fn strip_version(path: &str) -> &str {
     &path[version_prefix_len(path.as_bytes())..]
-}
-
-/// Orders two versions the way Docker does: number by number between the
-/// dots, a missing or empty one counting as 0, so `1.47.0` is `1.47` and
-/// `1.` is `1.0`.
-fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    // A prefix holds digits and dots only: a number that does not fit is
-    // simply larger than any real version.
-    let number = |part: Option<&str>| part.filter(|p| !p.is_empty()).map_or(0, |p| p.parse::<u64>().unwrap_or(u64::MAX));
-    let (mut a, mut b) = (a.split('.'), b.split('.'));
-    loop {
-        let (x, y) = (a.next(), b.next());
-        if x.is_none() && y.is_none() {
-            return std::cmp::Ordering::Equal;
-        }
-        let order = number(x).cmp(&number(y));
-        if order.is_ne() {
-            return order;
-        }
-    }
 }
 
 /// Percent-decodes a path or (in form mode) a query key or value; bytes that
@@ -1451,28 +1433,41 @@ mod tests {
         }
     }
 
+    /// The proof of compare_versions reads each number as its contract's
+    /// `number` does; this checks that reading against `str::split` and
+    /// `str::parse::<u64>` themselves, for every version of up to five
+    /// characters from a small alphabet and the edges of u64.
     #[test]
-    fn versions_compare_number_by_number() {
-        use std::cmp::Ordering::{Equal, Greater, Less};
-        for (a, b, order) in [
-            ("1.47", "1.47", Equal),
-            ("1.47.0", "1.47", Equal),
-            ("1.047", "1.47", Equal),
-            ("01.47", "1.47", Equal),
-            ("1.47.1", "1.47", Greater),
-            ("1.100", "1.47", Greater),
-            ("2", "1.47", Greater),
-            ("1.99999999999999999999", "1.47", Greater),
-            ("99999999999999999999.1", "1.47", Greater),
-            ("1.9", "1.24", Less),
-            ("1", "1.24", Less),
-            ("1.", "1.24", Less),
-            (".47", "1.24", Less),
-            (".", "1.24", Less),
-            ("1..47", "1.24", Less),
-        ] {
-            assert_eq!(compare_versions(a, b), order, "{a} against {b}");
-            assert_eq!(compare_versions(b, a), order.reverse(), "{b} against {a}");
+    fn version_numbers_read_as_str_parse_reads_them() {
+        let reference = |a: &str, b: &str| {
+            let number = |part: Option<&str>| part.filter(|p| !p.is_empty()).map_or(0, |p| p.parse::<u64>().unwrap_or(u64::MAX));
+            let (mut a, mut b) = (a.split('.'), b.split('.'));
+            loop {
+                let (x, y) = (a.next(), b.next());
+                if x.is_none() && y.is_none() {
+                    return std::cmp::Ordering::Equal;
+                }
+                let order = number(x).cmp(&number(y));
+                if order.is_ne() {
+                    return order;
+                }
+            }
+        };
+        let alphabet = ["0", "1", "9", ".", "+", "-", "x", "é"];
+        let mut versions = vec![String::new()];
+        let mut longest = vec![String::new()];
+        for _ in 0..5 {
+            longest = longest.iter().flat_map(|v| alphabet.iter().map(move |c| format!("{v}{c}"))).collect();
+            versions.extend(longest.iter().cloned());
+        }
+        for edge in ["18446744073709551615", "18446744073709551616", "+18446744073709551615", "1.18446744073709551615.1", "99999999999999999999999", "1.24", "1.48"] {
+            versions.push(edge.to_owned());
+        }
+        for a in &versions {
+            for b in ["", "0", "1", "1.24", "1.48", "+1", ".", "18446744073709551615", "1.x"] {
+                assert_eq!(compare_versions(a, b), reference(a, b), "{a} against {b}");
+                assert_eq!(compare_versions(b, a), reference(b, a), "{b} against {a}");
+            }
         }
     }
 

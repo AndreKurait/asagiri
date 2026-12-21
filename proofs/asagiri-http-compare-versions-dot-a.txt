@@ -1,0 +1,6 @@
+            while end < a.len() && a[end] != b'.'
+                invariant
+                    start <= end <= a@.len(),
+                    dot(a@, start as int) == dot(a@, end as int),
+                decreases a@.len() - end,
+            {
