@@ -48,9 +48,7 @@ impl SingleFlight {
     pub fn try_enter(&self) -> Option<FlightGuard<'_>> {
         let mut cur = self.state.load(Ordering::Acquire);
         loop {
-            let Some((next, granted)) = transition(cur, Event::Enter) else {
-                return None;
-            };
+            let (next, granted) = transition(cur, Event::Enter)?;
             match self.state.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
                 Ok(_) if granted => {
                     return Some(FlightGuard {
