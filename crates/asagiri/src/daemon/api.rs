@@ -1082,20 +1082,11 @@ fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
         if !f.labels(&labels) {
             continue;
         }
-        // Digest-only images carry their digest reference in `RepoTags`
-        // on modern APIs so Docker 29 `docker images` and Asagiri's UI
-        // list them instead of hiding them as untagged (Kiri-1507); tagged
-        // images keep tags only (Kiri-1335). Before API 1.43 Docker wrote
-        // `<none>` placeholders for empty lists.
-        let tags = if !repo_tags.is_empty() {
-            repo_tags
-        } else if old_api {
-            vec!["<none>:<none>".to_owned()]
-        } else if !repo_digests.is_empty() {
-            repo_digests.clone()
-        } else {
-            Vec::new()
-        };
+        // Untagged (a digest-only pull too): no names, as Docker 28 answers
+        // and tests/image-digest-export.py checks (Kiri-1507's digest
+        // references in RepoTags are not taken); before API 1.43 Docker wrote
+        // `<none>` ones.
+        let tags = if repo_tags.is_empty() && old_api { vec!["<none>:<none>".to_owned()] } else { repo_tags };
         let digests = if repo_digests.is_empty() && untagged && old_api { vec!["<none>@<none>".to_owned()] } else { repo_digests };
         let pulled = recs.iter().map(|i| i.pulled_at).max().unwrap_or(first.pulled_at);
         rows.push(json!({
@@ -11029,10 +11020,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Kiri-1335 and Kiri-1507: `/images/json` merges records by image `Id`,
-    /// keeps `@sha256:` references out of `RepoTags` when an image has tags,
-    /// and exposes digest references in `RepoTags` for digest-only pulls on
-    /// modern APIs so `docker images` lists them.
+    /// Kiri-1335: `/images/json` must return one entry per image `Id` and
+    /// never place `@sha256:` digest references in `RepoTags`.
     #[test]
     fn images_json_merges_by_id_and_keeps_digests_out_of_repo_tags() {
         let root = std::env::temp_dir().join(format!("asagiri-images-dedup-{}", std::process::id()));
@@ -11082,7 +11071,7 @@ mod tests {
         assert_eq!(multi["RepoTags"], json!(["app:v1", "app:v2"]));
 
         let pin_row = arr.iter().find(|r| r["Id"] == pin_id).unwrap();
-        assert_eq!(pin_row["RepoTags"], json!([format!("busybox@{pin_digest}")]));
+        assert_eq!(pin_row["RepoTags"], json!([]));
         assert_eq!(pin_row["RepoDigests"], json!([format!("busybox@{pin_digest}")]));
 
         // API < 1.43 uses `<none>:<none>` for empty RepoTags while keeping RepoDigests.
@@ -11125,12 +11114,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Kiri-1507: `docker images` hides images whose `RepoTags` is empty, so
-    /// an image pulled only by digest (`repo@sha256:...`) must carry its digest
-    /// reference in `RepoTags` on modern APIs while keeping `image_inspect`'s
-    /// `RepoTags` empty and tagged images unchanged.
+    /// An image pulled only by digest (`repo@sha256:...`) lists no
+    /// `RepoTags` and its digest in `RepoDigests`, in the list and in inspect,
+    /// as Docker 28 does (tests/image-digest-export.py); Kiri-1507's digest
+    /// references in `RepoTags` are not taken.
     #[test]
-    fn images_json_lists_digest_pulled_image_in_repo_tags() {
+    fn images_json_lists_a_digest_pulled_image_without_repo_tags() {
         let root = std::env::temp_dir().join(format!("asagiri-images-digest-list-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -11147,7 +11136,7 @@ mod tests {
 
         let all = super::images(&Request::internal("GET", "/images/json", &[], Vec::new()), &engine).unwrap();
         let row = all.as_array().unwrap().iter().find(|r| r["Id"] == pin_id).unwrap();
-        assert_eq!(row["RepoTags"], json!([format!("alpine@{pin_digest}")]));
+        assert_eq!(row["RepoTags"], json!([]));
         assert_eq!(row["RepoDigests"], json!([format!("alpine@{pin_digest}")]));
 
         let dangling = super::images(&Request::internal("GET", "/images/json", &[("filters", r#"{"dangling":["true"]}"#)], Vec::new()), &engine).unwrap();
@@ -11155,7 +11144,7 @@ mod tests {
 
         let by_repo = super::images(&Request::internal("GET", "/images/json", &[("filters", r#"{"reference":["alpine"]}"#)], Vec::new()), &engine).unwrap();
         assert_eq!(by_repo.as_array().unwrap().len(), 1);
-        assert_eq!(by_repo[0]["RepoTags"], json!([format!("alpine@{pin_digest}")]));
+        assert_eq!(by_repo[0]["RepoTags"], json!([]));
 
         let inspected = super::image_inspect(&engine, &format!("alpine@{pin_digest}")).unwrap();
         assert_eq!(inspected["RepoTags"], json!([]));
