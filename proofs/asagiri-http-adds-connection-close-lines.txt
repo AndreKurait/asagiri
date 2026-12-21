@@ -1,0 +1,9 @@
+    while start < extra.len()
+        invariant
+            CONNECTION@ =~= connection(),
+            CONNECTION@.len() == 10,
+            status >= 200 && closing,
+            0 <= start <= extra@.len(),
+            forall|i: int| 0 <= i < start ==> !#[trigger] names_at(extra@, i),
+        decreases extra@.len() - start,
+    {

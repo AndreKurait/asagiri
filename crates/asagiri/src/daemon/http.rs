@@ -10,6 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
+mod adds_connection_close;
 mod chunk_size_line;
 mod escapes_are_valid;
 mod framing_verdict;
@@ -18,6 +19,7 @@ mod is_token;
 mod mux_header;
 mod percent_decode_bytes;
 mod version_prefix_len;
+use adds_connection_close::adds_connection_close;
 use chunk_size_line::{ChunkLine, chunk_size_line};
 use escapes_are_valid::escapes_are_valid;
 use framing_verdict::{Framing, framing_verdict};
@@ -761,12 +763,7 @@ fn head_and(w: &mut impl Write, status: u16, extra: &str, body: &[u8]) -> io::Re
     // A response that names its own Connection (an upgrade, `CLOSE`) keeps
     // it; an interim one (101) is not the response that ends the request.
     let closing = CLOSE_RESPONSE.with(|close| close.get()) || PENDING_CONTINUE.with(|pending| pending.get());
-    let close = if status >= 200 && closing
-        && !extra.lines().any(|line| line.split_once(':').is_some_and(|(key, _)| key.eq_ignore_ascii_case("Connection"))) {
-        CLOSE
-    } else {
-        ""
-    };
+    let close = if adds_connection_close(status, closing, extra.as_bytes()) { CLOSE } else { "" };
     let mut out = format!(
         "HTTP/1.1 {status} {}\r\nApi-Version: {API_VERSION}\r\nDocker-Experimental: false\r\nOstype: linux\r\nServer: Asagiri/{} (linux)\r\n{extra}{close}\r\n",
         reason(status),
