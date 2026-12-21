@@ -1,0 +1,34 @@
+{
+  "summary": "Step 1 ends at the restart exactly when Windows asked for one (3010), WSL does not answer, or its components still read as off; WSL is asked only without a 3010 and the components only for a WSL that answers.",
+  "source": "crates/asagiri-win/src/setup/restart_after_admin.rs",
+  "signature": "pub(super) fn restart_after_admin(code: i32, answers: impl FnOnce() -> bool, components_off: impl FnOnce() -> bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "restart-code-refused",
+      "before": "code == 3010 || !answers() || components_off()",
+      "after": "code != 3010 && (!answers() || components_off())"
+    },
+    {
+      "name": "silent-wsl-chooses",
+      "before": "!answers() || components_off()",
+      "after": "(answers() && components_off())"
+    },
+    {
+      "name": "components-ignored",
+      "before": "|| components_off()",
+      "after": "|| false"
+    },
+    {
+      "name": "on-means-restart",
+      "before": "|| components_off()",
+      "after": "|| !components_off()"
+    }
+  ],
+  "retired_tests": []
+}

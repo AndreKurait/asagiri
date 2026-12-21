@@ -19,8 +19,10 @@ use crate::app::Handle;
 use crate::engine::{tr, trf};
 
 mod needs_setup;
+mod restart_after_admin;
 mod wsl_step;
 use needs_setup::needs_setup;
+use restart_after_admin::restart_after_admin;
 use wsl_step::{Wsl, WslStep, wsl_step};
 
 /// A file setup downloads: what it is, from where, and what it must hash to.
@@ -859,14 +861,6 @@ fn admin_args(msi: Option<&str>) -> Vec<&str> {
     }
 }
 
-/// Whether step 1 ends at the restart rather than at Choose a Linux, once
-/// the elevated run succeeded: Windows asked for one (3010), WSL does not
-/// answer yet, or its optional components still read as off (they take
-/// effect at the restart).
-fn restart_after_admin(code: i32, answers: impl FnOnce() -> bool, components_off: impl FnOnce() -> bool) -> bool {
-    code == 3010 || !answers() || components_off()
-}
-
 /// Step 1: download WSL, then in one elevated run turn on WSL's optional
 /// components and install WSL; or, when WSL is installed already, turn on
 /// the components alone. Exit 3010 means a restart.
@@ -1681,7 +1675,7 @@ mod tests {
 
     #[test]
     fn step_one_turns_on_the_components_alone_for_an_installed_wsl() {
-        use super::{admin_args, restart_after_admin, step_from, Saved, Wsl, COMPONENTS_STILL_OFF};
+        use super::{admin_args, step_from, Saved, Wsl, COMPONENTS_STILL_OFF};
         assert_eq!(admin_args(None), ["-Components"]);
         assert_eq!(admin_args(Some(r"C:\wsl.msi")), ["-Wsl", "-Msi", r"C:\wsl.msi", "-Sha256", super::WSL_MSI.sha256]);
 
@@ -1702,13 +1696,8 @@ mod tests {
         assert_eq!(step_from(Wsl::There, &waiting, always, || false, ready), ("engine", None));
         // Silent: Choose a Linux, saying why.
         assert_eq!(step_from(Wsl::Silent("slow".into()), &fresh, always, || panic!("asked"), ready), ("choose", Some("slow".into())));
-
-        // After the elevated run: restart on 3010, on a WSL that does not
-        // answer, or when the components still read as off.
-        assert!(restart_after_admin(3010, || panic!("asked"), || panic!("asked")));
-        assert!(restart_after_admin(0, || false, || panic!("asked")));
-        assert!(restart_after_admin(0, || true, || true));
-        assert!(!restart_after_admin(0, || true, || false));
+        // After the elevated run, restart_after_admin decides the restart
+        // (proofs/win-setup-restart-after-admin.rs).
     }
 
     /// Kiri-297: the component setup turned on still reads as off after the
