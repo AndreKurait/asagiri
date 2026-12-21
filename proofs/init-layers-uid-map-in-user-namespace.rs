@@ -439,15 +439,67 @@ proof fn witness_bare_sign()
     reveal_with_fuel(dec, 2);
 }
 
+// The field ends and the value of the 20 digits are spelled out one step each: left to
+// unfold them 21 deep on its own, the solver ran out of its resource limit at 30% of the
+// default budget on x86-64 Linux.
 proof fn witness_overflow()
     ensures
         !in_user_namespace(seq![48u8, 32u8, 48u8, 32u8, 49u8, 56u8, 52u8, 52u8, 54u8, 55u8, 52u8, 52u8, 48u8, 55u8, 51u8, 55u8, 48u8, 57u8, 53u8, 53u8, 49u8, 54u8, 49u8, 54u8]),
 {
     reveal(ws);
     reveal_with_fuel(skip, 3);
-    reveal_with_fuel(token_end, 21);
+    reveal(token_end);
     reveal_with_fuel(field_start, 3);
-    reveal_with_fuel(dec, 21);
+    reveal(dec);
+    let s = seq![48u8, 32u8, 48u8, 32u8, 49u8, 56u8, 52u8, 52u8, 54u8, 55u8, 52u8, 52u8, 48u8, 55u8, 51u8, 55u8, 48u8, 57u8, 53u8, 53u8, 49u8, 54u8, 49u8, 54u8];
+    assert(token_end(s, 1) == 1);
+    assert(token_end(s, 0) == 1);
+    assert(token_end(s, 3) == 3);
+    assert(token_end(s, 2) == 3);
+    assert(field_start(s, 1) == 2);
+    assert(field_start(s, 2) == 4);
+    assert(token_end(s, 24) == 24);
+    assert(token_end(s, 23) == 24);
+    assert(token_end(s, 22) == 24);
+    assert(token_end(s, 21) == 24);
+    assert(token_end(s, 20) == 24);
+    assert(token_end(s, 19) == 24);
+    assert(token_end(s, 18) == 24);
+    assert(token_end(s, 17) == 24);
+    assert(token_end(s, 16) == 24);
+    assert(token_end(s, 15) == 24);
+    assert(token_end(s, 14) == 24);
+    assert(token_end(s, 13) == 24);
+    assert(token_end(s, 12) == 24);
+    assert(token_end(s, 11) == 24);
+    assert(token_end(s, 10) == 24);
+    assert(token_end(s, 9) == 24);
+    assert(token_end(s, 8) == 24);
+    assert(token_end(s, 7) == 24);
+    assert(token_end(s, 6) == 24);
+    assert(token_end(s, 5) == 24);
+    assert(token_end(s, 4) == 24);
+    assert(dec(s, 4, 4) == 0int);
+    assert(dec(s, 4, 5) == 1int);
+    assert(dec(s, 4, 6) == 18int);
+    assert(dec(s, 4, 7) == 184int);
+    assert(dec(s, 4, 8) == 1844int);
+    assert(dec(s, 4, 9) == 18446int);
+    assert(dec(s, 4, 10) == 184467int);
+    assert(dec(s, 4, 11) == 1844674int);
+    assert(dec(s, 4, 12) == 18446744int);
+    assert(dec(s, 4, 13) == 184467440int);
+    assert(dec(s, 4, 14) == 1844674407int);
+    assert(dec(s, 4, 15) == 18446744073int);
+    assert(dec(s, 4, 16) == 184467440737int);
+    assert(dec(s, 4, 17) == 1844674407370int);
+    assert(dec(s, 4, 18) == 18446744073709int);
+    assert(dec(s, 4, 19) == 184467440737095int);
+    assert(dec(s, 4, 20) == 1844674407370955int);
+    assert(dec(s, 4, 21) == 18446744073709551int);
+    assert(dec(s, 4, 22) == 184467440737095516int);
+    assert(dec(s, 4, 23) == 1844674407370955161int);
+    assert(dec(s, 4, 24) == 18446744073709551616int);
 }
 
 proof fn witness_unicode_space()

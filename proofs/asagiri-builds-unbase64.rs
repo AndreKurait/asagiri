@@ -184,9 +184,12 @@ proof fn lemma_nine_bytes(o: Seq<u8>)
     assert(o.subrange(0, 1).drop_last() =~= Seq::<u8>::empty());
 }
 
-// More solver budget than the default 10: a rejected variant of this body is searched for
-// further failures, and that search needed more than 5 on the CI platform, too close to the limit.
-#[verifier::rlimit(50)]
+// Three times the default solver budget of 10: a rejected variant of this body is searched for
+// further failures, and one such search (review-leftover-bits-reset) needs between 6 and 8 on
+// the CI platform, too close to 10. Not more: the search of another variant
+// (plus-and-slash-swapped) runs for the whole budget, 6 s at 10, 26 s at 30 and 75 s at 50 on a
+// fast x86-64 host, and the harness stops a prover call at 120 s.
+#[verifier::rlimit(30)]
 fn unbase64_bytes(s: &[u8]) -> (result: Vec<u8>)
     ensures
         result@.len() == 6 * sextets(s@).len() / 8,

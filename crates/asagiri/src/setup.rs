@@ -974,6 +974,13 @@ fn moved(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
 /// Repoints any symlinks in `docker_dir/cli-plugins` under `old` to `new`, and
 /// drops any legacy Asagiri `cliPluginsExtraDirs` entry left in `config.json`.
 fn relink_cli_plugins_in(docker_dir: &Path, old: &Path, new: &Path) -> io::Result<()> {
+    let system_dirs: Vec<&Path> = SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
+    relink_cli_plugins_with(docker_dir, old, new, &system_dirs)
+}
+
+/// [`relink_cli_plugins_in`] with the system plugin folders given, so that a
+/// test can pass folders of its own instead of the machine's.
+fn relink_cli_plugins_with(docker_dir: &Path, old: &Path, new: &Path, system_dirs: &[&Path]) -> io::Result<()> {
     let user_plugins_dir = docker_dir.join("cli-plugins");
     if let Ok(entries) = std::fs::read_dir(&user_plugins_dir) {
         for entry in entries.flatten() {
@@ -990,9 +997,8 @@ fn relink_cli_plugins_in(docker_dir: &Path, old: &Path, new: &Path) -> io::Resul
     let old_plugins = old.join("cli/cli-plugins");
     let new_plugins = new.join("cli/cli-plugins");
     if new_plugins.is_dir() {
-        let system_dirs: Vec<&Path> = SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
         let mut sink = io::sink();
-        setup_cli_plugins_in(docker_dir, &new_plugins, &[old_plugins, new_plugins.clone()], &system_dirs, &mut sink)?;
+        setup_cli_plugins_in(docker_dir, &new_plugins, &[old_plugins, new_plugins.clone()], system_dirs, &mut sink)?;
     } else {
         let _ = clean_asagiri_plugin_dirs_in_config(&docker_dir.join("config.json"), None, &[old_plugins, new_plugins])?;
     }
@@ -3577,7 +3583,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    // #1309: upstream docker/cli does not search Homebrew or NixOS plugin
+    // Kiri-1309: upstream docker/cli does not search Homebrew or NixOS plugin
     // paths unless listed in cliPluginsExtraDirs. Treating them as system
     // plugin dirs skipped linking Asagiri's plugins into ~/.docker/cli-plugins
     // while removing Asagiri's cliPluginsExtraDirs entry, breaking `docker compose`.
@@ -3616,7 +3622,10 @@ mod tests {
             }),
         )
         .unwrap();
-        let sys_dirs: Vec<&Path> = super::SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
+        // The system folders as this scratch root has them (none exists): a Docker plugin
+        // installed on the machine that runs the test must not decide the result.
+        let sys_owned: Vec<std::path::PathBuf> = super::SYSTEM_PLUGIN_DIRS.iter().map(|p| d.join(p.trim_start_matches('/'))).collect();
+        let sys_dirs: Vec<&Path> = sys_owned.iter().map(|p| p.as_path()).collect();
         let mut out_1 = Vec::new();
         super::setup_cli_plugins_in(&docker_1, &asagiri_plugins, &[], &sys_dirs, &mut out_1).unwrap();
         assert!(crate::dockerctx::read_json(&cfg_1).unwrap().get("cliPluginsExtraDirs").is_none());
@@ -3630,7 +3639,7 @@ mod tests {
         );
 
         // 2. When the user configured the Homebrew dir in cliPluginsExtraDirs, keep
-        //    that entry and do not shadow docker-compose in ~/.docker/cli-plugins (#1042).
+        //    that entry and do not shadow docker-compose in ~/.docker/cli-plugins (Kiri-1042).
         let docker_2 = d.join("configured/.docker");
         std::fs::create_dir_all(&docker_2).unwrap();
         let cfg_2 = docker_2.join("config.json");
@@ -3672,7 +3681,7 @@ mod tests {
             }),
         )
         .unwrap();
-        super::relink_cli_plugins_in(&docker_3, &old, &new).unwrap();
+        super::relink_cli_plugins_with(&docker_3, &old, &new, &sys_dirs).unwrap();
         assert!(crate::dockerctx::read_json(&cfg_3).unwrap().get("cliPluginsExtraDirs").is_none());
         assert_eq!(
             std::fs::read_link(docker_3.join("cli-plugins/docker-compose")).unwrap(),

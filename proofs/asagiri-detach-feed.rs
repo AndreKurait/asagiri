@@ -138,6 +138,9 @@ fn feed(sequence: &[u8], pending: &mut Vec<u8>, input: &[u8]) -> (result: (Vec<u
 /* EXECUTABLE_BODY */
 }
 
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     // An empty sequence passes the input through and never detaches.
     let none: [u8; 0] = [];

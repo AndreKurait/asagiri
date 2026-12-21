@@ -55,6 +55,9 @@ fn container_may(method: &str, path: &str) -> (result: bool)
 /* EXECUTABLE_BODY */
 }
 
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     proof {
         reveal_strlit("GET");

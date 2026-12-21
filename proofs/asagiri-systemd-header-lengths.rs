@@ -38,6 +38,29 @@ proof fn lemma_words(b0: u8, b1: u8, b2: u8, b3: u8)
         ((x0 << 24u32) | (x1 << 16u32) | (x2 << 8u32) | x3) == x3 + 256u32 * x2 + 65536u32 * x1 + 16777216u32 * x0) by (bit_vector);
 }
 
+// The body start the code computes for `fields` bytes of header fields: the
+// padded length, a multiple of 8 less than 8 past the fields. Stated apart
+// so that the body does not search for these facts about `%` itself.
+proof fn lemma_padded(fields: int)
+    requires
+        0 <= fields,
+    ensures
+        fields + (8 - fields % 8) % 8 == padded(fields),
+        (fields + (8 - fields % 8) % 8) % 8 == 0,
+        fields <= fields + (8 - fields % 8) % 8 < fields + 8,
+        fields <= 65536 ==> fields + (8 - fields % 8) % 8 <= 65536,
+{
+    let r = fields % 8;
+    assert(0 <= r < 8);
+    assert(fields == 8 * (fields / 8) + r);
+    if r == 0 {
+        assert((8 - r) % 8 == 0);
+    } else {
+        assert((8 - r) % 8 == 8 - r);
+        assert(fields + 8 - r == 8 * (fields / 8 + 1));
+    }
+}
+
 fn header_lengths(fixed: &[u8; 16]) -> (result: Result<(bool, usize, usize, usize), HeaderFault>)
     ensures
         // The byte order comes first; nothing else is read under an unknown one.
