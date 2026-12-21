@@ -9,6 +9,11 @@
 //! Patterns, not parsing: it runs over any text (log lines, panic
 //! messages, macOS crash reports), so it errs towards taking out too much.
 
+// By path, so that asagiri-win, which mounts this file by #[path], finds it too.
+#[path = "redact/bearer_spans.rs"]
+mod bearer_spans;
+use bearer_spans::bearer_spans;
+
 const MARK: &str = "[redacted]";
 
 #[derive(Debug, Default)]
@@ -219,25 +224,13 @@ fn replace_home(s: &str, home: &str, any_case: bool) -> String {
 
 /// `Bearer <token>` (any case) → `Bearer [redacted]`.
 fn bearer(s: &str) -> String {
-    let lower = s.to_ascii_lowercase();
-    let b = s.as_bytes();
-    let token_byte = |c: u8| c.is_ascii_alphanumeric() || b"-._~+/=".contains(&c);
-    let (mut out, mut last, mut from) = (String::with_capacity(s.len()), 0, 0);
-    while let Some(i) = lower[from..].find("bearer").map(|i| i + from) {
-        let mut j = i + 6;
-        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-            j += 1;
-        }
-        let start = j;
-        while j < b.len() && token_byte(b[j]) {
-            j += 1;
-        }
-        if (i == 0 || !is_word(b[i - 1])) && start > i + 6 && j - start >= 8 {
-            out.push_str(&s[last..start]);
-            out.push_str(MARK);
-            last = j;
-        }
-        from = j.max(i + 6);
+    // Every range starts after an ASCII blank and ends after ASCII token
+    // bytes, so both ends are char boundaries.
+    let (mut out, mut last) = (String::with_capacity(s.len()), 0);
+    for (start, end) in bearer_spans(s.as_bytes()) {
+        out.push_str(&s[last..start]);
+        out.push_str(MARK);
+        last = end;
     }
     out.push_str(&s[last..]);
     out

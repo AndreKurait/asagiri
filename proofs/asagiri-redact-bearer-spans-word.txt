@@ -1,0 +1,11 @@
+            proof {
+                lemma_fold(b@[i as int]);
+                lemma_fold(b@[i + 1]);
+                lemma_fold(b@[i + 2]);
+                lemma_fold(b@[i + 3]);
+                lemma_fold(b@[i + 4]);
+                lemma_fold(b@[i + 5]);
+                assert(word_at(b@, i as int));
+                lemma_blanks(b@, i + 6);
+            }
+            let mut j = i + 6;

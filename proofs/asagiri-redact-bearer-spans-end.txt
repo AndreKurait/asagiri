@@ -1,0 +1,4 @@
+    }
+    assert(spans(b@, i as int) == Seq::<(usize, usize)>::empty());
+    assert(out@ =~= spans(b@, 0));
+    out
