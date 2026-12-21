@@ -1,0 +1,8 @@
+        proof {
+            assert(seg_end(path@, end as int) == end as int);
+            let c = path@.subrange(start as int, end as int);
+            if end - start == 2 {
+                assert(c[0] == path@[start as int] && c[1] == path@[start + 1]);
+            }
+        }
+        if end - start == 2 && 

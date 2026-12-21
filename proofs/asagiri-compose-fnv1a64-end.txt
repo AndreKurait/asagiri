@@ -1,0 +1,5 @@
+    }
+    proof {
+        assert(bytes@.subrange(0, bytes@.len() as int) =~= bytes@);
+    }
+    h

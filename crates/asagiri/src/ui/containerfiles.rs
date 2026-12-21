@@ -7,19 +7,23 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use crate::client;
 
 mod container_name;
+mod container_path_bytes;
 mod escape_bytes;
+mod meta_len;
 mod padding;
 mod tar_number;
 
 use container_name::container_name;
+use container_path_bytes::container_path_bytes;
 use escape_bytes::escape_bytes;
+use meta_len::meta_len;
 use padding::padding;
 use tar_number::tar_number;
 
@@ -42,17 +46,10 @@ fn container(name: &str) -> io::Result<&str> {
 }
 
 /// A path inside the container as the page gives it, absolute and with
-/// plain components only (no `..`).
+/// plain components only (no `..`). The bytes are the input's whole
+/// components split at `/`, so they are UTF-8 whenever the input is.
 fn container_path(path: &str) -> io::Result<String> {
-    let rel = Path::new(path.trim_start_matches('/'));
-    let parts: Option<Vec<&str>> = rel
-        .components()
-        .map(|c| match c {
-            Component::Normal(p) => p.to_str(),
-            _ => None,
-        })
-        .collect();
-    parts.map(|p| format!("/{}", p.join("/"))).ok_or_else(|| io::Error::other("not a path in the container"))
+    container_path_bytes(path.as_bytes()).and_then(|p| String::from_utf8(p).ok()).ok_or_else(|| io::Error::other("not a path in the container"))
 }
 
 /// The folder's entries, folders first, as the Files tab shows them.
@@ -239,10 +236,6 @@ enum Entry {
     Other,
 }
 
-/// The largest PAX or GNU long-name record read, as a bad archive's size
-/// field must not make one allocate without bound.
-const MAX_META: u64 = 1 << 20;
-
 /// The archive's first real entry. PAX headers and GNU long names (a name,
 /// size, or link past 100 bytes) come before it and are read past; a PAX `size`
 /// or long link they give overrides the ustar header field.
@@ -259,10 +252,8 @@ fn entry(r: &mut impl Read) -> io::Result<Entry> {
         let size = tar_number(&h[124..136]).ok_or_else(|| bad("a bad archive header"))?;
         match h[156] {
             kind @ (b'x' | b'g' | b'L' | b'K') => {
-                if size > MAX_META {
-                    return Err(bad("a bad archive header"));
-                }
-                let mut meta = vec![0; size as usize + padding(size)];
+                let len = meta_len(size, padding).ok_or_else(|| bad("a bad archive header"))?;
+                let mut meta = vec![0; len];
                 r.read_exact(&mut meta)?;
                 meta.truncate(size as usize);
                 match kind {

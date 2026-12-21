@@ -1,0 +1,7 @@
+    while i < name.len()
+        invariant
+            0 <= i <= name@.len(),
+            name@.len() > 0 && name@[0] != 46u8,
+            forall|j: int| 0 <= j < i ==> name@[j] != 47u8,
+        decreases name@.len() - i,
+    {

@@ -1,0 +1,90 @@
+{
+  "summary": "A path inside the container reads, for every byte string, as Path::components reads it once its leading slashes are gone: refused when a component is .. or the first is ., otherwise / and the nonempty components other than . joined by /.",
+  "source": "crates/asagiri/src/ui/containerfiles/container_path_bytes.rs",
+  "signature": "pub(super) fn container_path_bytes(path: &[u8]) -> Option<Vec<u8>> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while start < path.len() && path[start] == b'/' {",
+      "file": "proofs/asagiri-containerfiles-container-path-lead.txt"
+    },
+    {
+      "anchor": "    while start < path.len() {",
+      "file": "proofs/asagiri-containerfiles-container-path-loop.txt"
+    },
+    {
+      "anchor": "        while end < path.len() && path[end] != b'/' {",
+      "file": "proofs/asagiri-containerfiles-container-path-seg.txt"
+    },
+    {
+      "anchor": "        let len = end - start;",
+      "file": "proofs/asagiri-containerfiles-container-path-len.txt"
+    },
+    {
+      "anchor": "        if end == path.len() {\n            break;\n        }",
+      "file": "proofs/asagiri-containerfiles-container-path-step.txt"
+    },
+    {
+      "anchor": "    if out.is_empty() {",
+      "file": "proofs/asagiri-containerfiles-container-path-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "leading-dot-accepted",
+      "before": "    if start < path.len() && path[start] == b'.' && (start + 1 == path.len() || path[start + 1] == b'/') {\n        return None;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "parent-accepted",
+      "before": "        if len == 2 && path[start] == b'.' && path[start + 1] == b'.' {\n            return None;\n        }\n",
+      "after": ""
+    },
+    {
+      "name": "dot-kept",
+      "before": "if len > 1 || (len == 1 && path[start] != b'.') {",
+      "after": "if len > 0 {"
+    },
+    {
+      "name": "empty-kept",
+      "before": "if len > 1 || (len == 1 && path[start] != b'.') {",
+      "after": "if len > 1 || len == 0 || path[start] != b'.' {"
+    },
+    {
+      "name": "root-not-slash",
+      "before": "        out.push(b'/');\n    }\n    Some(out)",
+      "after": "    }\n    Some(out)"
+    },
+    {
+      "name": "separator-dropped",
+      "before": "            out.push(b'/');\n            out.extend",
+      "after": "            out.extend"
+    },
+    {
+      "name": "dot-dir-prefix-accepted",
+      "before": "(start + 1 == path.len() || path[start + 1] == b'/')",
+      "after": "start + 1 == path.len()"
+    },
+    {
+      "name": "review-dotdot-prefix-refused",
+      "before": "len == 2 &&",
+      "after": "len >= 2 &&"
+    },
+    {
+      "name": "review-dot-check-at-byte-zero",
+      "before": "path[start] == b'.' && (",
+      "after": "path[0] == b'.' && ("
+    }
+  ],
+  "retired_tests": []
+}

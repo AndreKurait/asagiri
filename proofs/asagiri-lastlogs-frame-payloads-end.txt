@@ -1,0 +1,7 @@
+    }
+    proof {
+        assert(payloads(rest@) =~= Seq::<u8>::empty());
+        assert(text@ + Seq::<u8>::empty() =~= text@);
+        lemma_payloads_len(body@);
+    }
+    text
