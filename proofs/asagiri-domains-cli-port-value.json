@@ -1,0 +1,76 @@
+{
+  "summary": "A router port for asagiri domains set is accepted exactly when the text is decimal digits after at most one leading plus (as str::parse::<u16> reads it) and its value is from 1 to 65535, and then it is that value.",
+  "source": "crates/asagiri/src/domains_cli/port_value.rs",
+  "signature": "pub(super) fn port_value(v: &str) -> Option<u16> {",
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-domains-cli-port-value-loop.txt"
+    },
+    {
+      "anchor": "            // More digits cannot bring the value back under u16::MAX.",
+      "file": "proofs/asagiri-domains-cli-port-value-overflow.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-zero",
+      "before": "if value != 0 {",
+      "after": "if value != 1 {"
+    },
+    {
+      "name": "refuse-one",
+      "before": "if value != 0 {",
+      "after": "if value > 1 {"
+    },
+    {
+      "name": "wrap-above-max",
+      "before": "if value > 65535 {",
+      "after": "if value > 131071 {"
+    },
+    {
+      "name": "refuse-largest",
+      "before": "if value > 65535 {",
+      "after": "if value > 65534 {"
+    },
+    {
+      "name": "accept-colon",
+      "before": "b'0'..=b'9' =>",
+      "after": "b'0'..=b':' =>"
+    },
+    {
+      "name": "skip-any-first-byte",
+      "before": "bytes.len() > 1 && bytes[0] == b'+'",
+      "after": "bytes.len() > 1"
+    },
+    {
+      "name": "refuse-plus",
+      "before": "bytes.len() > 1 && bytes[0] == b'+'",
+      "after": "bytes.len() > 1 && bytes[0] == b'-'"
+    },
+    {
+      "name": "hex-base",
+      "before": "value * 10",
+      "after": "value * 16"
+    },
+    {
+      "name": "drop-a-digit",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "non-digit-as-zero",
+      "before": "_ => return None,",
+      "after": "_ => 0,"
+    }
+  ],
+  "retired_tests": []
+}
