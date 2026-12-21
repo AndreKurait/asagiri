@@ -1,0 +1,115 @@
+{
+  "summary": "decode_base64, with base64_value as its digit table, decodes every byte string exactly as four-digit groups of the standard alphabet with '=' only as the last group's fourth or third and fourth digit (unused bits before the padding ignored), empty input to empty, refuses everything else, and returns w for the canonical encoding of every nonempty w.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/cri/ws/base64_value.rs",
+      "signature": "pub(super) fn base64_value(b: u8) -> Option<u8> {",
+      "marker": "value"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs",
+      "signature": "pub(super) fn decode_base64(s: &[u8], value: impl Fn(u8) -> Option<u8>) -> Option<Vec<u8>> {",
+      "marker": "decode"
+    }
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    if s.is_empty() {",
+      "file": "proofs/asagiri-ws-decode-base64-start.txt",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs"
+    },
+    {
+      "anchor": "    while i < s.len() {",
+      "file": "proofs/asagiri-ws-decode-base64-loop.txt",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs"
+    },
+    {
+      "anchor": "        out.push((n >> 16) as u8);",
+      "file": "proofs/asagiri-ws-decode-base64-bits.txt",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs"
+    },
+    {
+      "anchor": "        i += 4;",
+      "file": "proofs/asagiri-ws-decode-base64-step.txt",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs"
+    },
+    {
+      "anchor": "    Some(out)",
+      "file": "proofs/asagiri-ws-decode-base64-end.txt",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "unpadded-length-accepted",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs",
+      "before": "if !s.len().is_multiple_of(4) {",
+      "after": "if s.len() < 4 {"
+    },
+    {
+      "name": "padding-mid-string",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs",
+      "before": "if (pad2 || pad3) && !last {",
+      "after": "if pad2 && !last {"
+    },
+    {
+      "name": "lone-third-pad",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs",
+      "before": "if pad2 && !pad3 {",
+      "after": "if pad2 && !pad3 && false {"
+    },
+    {
+      "name": "empty-refused",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs",
+      "before": "return Some(Vec::new());",
+      "after": "return None;"
+    },
+    {
+      "name": "third-byte-high-bits",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs",
+      "before": "((c as u32) << 6)",
+      "after": "((c as u32) << 5)"
+    },
+    {
+      "name": "second-byte-kept-on-two-pads",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs",
+      "before": "        if !pad2 {\n            out.push((n >> 8) as u8);",
+      "after": "        if !pad3 {\n            out.push((n >> 8) as u8);"
+    },
+    {
+      "name": "last-group-misjudged",
+      "source": "crates/asagiri/src/daemon/cri/ws/decode_base64.rs",
+      "before": "let last = i + 4 == s.len();",
+      "after": "let last = i + 8 >= s.len();"
+    },
+    {
+      "name": "slash-is-plus",
+      "source": "crates/asagiri/src/daemon/cri/ws/base64_value.rs",
+      "before": "b'/' => Some(63),",
+      "after": "b'/' => Some(62),"
+    },
+    {
+      "name": "digits-shifted",
+      "source": "crates/asagiri/src/daemon/cri/ws/base64_value.rs",
+      "before": "Some(b - b'0' + 52)",
+      "after": "Some(b - b'0' + 51)"
+    },
+    {
+      "name": "url-safe-minus",
+      "source": "crates/asagiri/src/daemon/cri/ws/base64_value.rs",
+      "before": "b'+' => Some(62),",
+      "after": "b'-' => Some(62),"
+    }
+  ],
+  "retired_tests": []
+}
