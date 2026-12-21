@@ -29,6 +29,8 @@ mod block;
 pub use block::block;
 mod cidr_base;
 use cidr_base::cidr_base;
+mod interface_net;
+use interface_net::interface_net;
 mod private_base;
 use private_base::private_base;
 
@@ -330,18 +332,15 @@ fn interfaces() -> Vec<(String, ([u8; 4], u8))> {
             continue;
         };
         let (addr, mask) = (u32::from_be(sin.sin_addr.s_addr), u32::from_be(sinm.sin_addr.s_addr));
-        let bits = mask.leading_ones() as u8;
-        let expected = u32::MAX.checked_shl(32 - u32::from(bits)).unwrap_or(0);
-        if bits == 0 || mask != expected {
+        let Some((net, bits)) = interface_net(addr, mask) else {
             continue;
-        }
+        };
         // SAFETY: ifa_name is a NUL-terminated string while the list lives.
         let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
-        let first = addr.to_be_bytes();
-        if first[0] == 127 || (first[0] == 169 && first[1] == 254) || name.starts_with("asagiri") {
+        if name.starts_with("asagiri") {
             continue;
         }
-        let net = ((addr & mask).to_be_bytes(), bits);
+        let net = (net.to_be_bytes(), bits);
         if !out.iter().any(|(_, n)| *n == net) {
             out.push((name, net));
         }

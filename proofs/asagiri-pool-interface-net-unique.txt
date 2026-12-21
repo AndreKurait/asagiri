@@ -1,0 +1,15 @@
+    proof {
+        assert(bits == 32 || !bit(mask, (31 - bits) as u8));
+        assert forall|k: u8| 1 <= k <= 32 && k != bits implies mask != #[trigger] prefix_mask(k) by {
+            if k < bits {
+                assert(bit(mask, (31 - k) as u8));
+                lemma_mask_bit((32 - k) as u8, (31 - k) as u8);
+            } else {
+                lemma_mask_bit((32 - k) as u8, (31 - bits) as u8);
+            }
+        }
+        if bits > 0 {
+            assert((u32::MAX << (32 - bits) as u8) == prefix_mask(bits));
+        }
+    }
+    if bits == 0 || 
