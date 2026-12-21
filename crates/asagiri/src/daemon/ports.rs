@@ -720,9 +720,6 @@ fn host_ip_cache_decision(
     explicit_bind: bool,
     now: Instant,
 ) -> Option<bool> {
-    if addr.is_loopback() {
-        return Some(true);
-    }
     let listed = ips.addresses.contains(&addr);
     let ttl = if explicit_bind {
         EXPLICIT_BIND_FRESH_TTL
@@ -732,31 +729,11 @@ fn host_ip_cache_decision(
     let is_fresh = ips
         .updated_at
         .is_some_and(|t| now.saturating_duration_since(t) < ttl);
-    if explicit_bind {
-        // Explicit `-p <IP>:port:cport` after Linux `bind()` returned EADDRNOTAVAIL:
-        // - Trust a hit without probing only when refreshed moments ago (e.g.
-        //   pushed by `asagiri-win`'s `before_container_op` or probed earlier in
-        //   the same `ports::start`).
-        // - On a miss, always run one fresh probe unless `ipconfig.exe` itself
-        //   just ran moments ago (`!ips.from_windows && is_fresh`), so a DHCP
-        //   or Wi-Fi change within `asagiri-win`'s background sync window never
-        //   fails `-p <new_ip>:port:cport` with EADDRNOTAVAIL.
-        if listed && is_fresh {
-            return Some(true);
-        }
-        if !listed && !ips.from_windows && is_fresh {
-            return Some(false);
-        }
-        None
-    } else if is_fresh {
-        // Internal `wsl_ipv4` mirrored-mode check (runs on `-p 8080:80` / `0.0.0.0`):
-        // while `asagiri-win` or a recent probe is within `LIVE_HOST_IPS_TTL`,
-        // answer both hits and NAT-mode misses immediately with zero spawns.
-        Some(listed)
-    } else {
-        None
-    }
+    cached_host_ip_answer(addr.is_loopback(), listed, ips.from_windows, is_fresh, explicit_bind)
 }
+
+mod cached_host_ip_answer;
+use cached_host_ip_answer::cached_host_ip_answer;
 
 fn lookup_host_ip(
     known: &Mutex<Option<KnownHostIps>>,
