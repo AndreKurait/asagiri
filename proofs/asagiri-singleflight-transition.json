@@ -8,12 +8,46 @@
     "assertion failed"
   ],
   "mutants": [
-    {"name": "second-guard-while-running", "before": "Some((RERUN, false))", "after": "Some((RERUN, true))"},
-    {"name": "rerun-dropped", "before": "Some((RUNNING, true))\n            } else if state == RUNNING {\n                Some((IDLE, false))", "after": "Some((IDLE, false))\n            } else if state == RUNNING {\n                Some((IDLE, false))"},
-    {"name": "finish-stays-running", "before": "Some((IDLE, false))", "after": "Some((RUNNING, false))"},
-    {"name": "rerun-queued-twice", "before": "            } else {\n                None\n            }\n        }\n        Event::Finish", "after": "            } else if state == RERUN {\n                Some((RUNNING, true))\n            } else {\n                None\n            }\n        }\n        Event::Finish"},
-    {"name": "unknown-state-entered", "before": "        Event::Enter => {\n            if state == IDLE {", "after": "        Event::Enter => {\n            if state == IDLE || state > RERUN {"},
-    {"name": "rerun-value-is-running", "before": "const RERUN: u8 = 2;", "after": "const RERUN: u8 = 1;"}
+    {
+      "name": "second-guard-while-running",
+      "before": "Some((RERUN, false))",
+      "after": "Some((RERUN, true))"
+    },
+    {
+      "name": "rerun-dropped",
+      "before": "Some((RUNNING, true))\n            } else if state == RUNNING {\n                Some((IDLE, false))",
+      "after": "Some((IDLE, false))\n            } else if state == RUNNING {\n                Some((IDLE, false))"
+    },
+    {
+      "name": "finish-stays-running",
+      "before": "Some((IDLE, false))",
+      "after": "Some((RUNNING, false))"
+    },
+    {
+      "name": "rerun-queued-twice",
+      "before": "            } else {\n                None\n            }\n        }\n        Event::Finish",
+      "after": "            } else if state == RERUN {\n                Some((RUNNING, true))\n            } else {\n                None\n            }\n        }\n        Event::Finish"
+    },
+    {
+      "name": "unknown-state-entered",
+      "before": "        Event::Enter => {\n            if state == IDLE {",
+      "after": "        Event::Enter => {\n            if state == IDLE || state > RERUN {"
+    },
+    {
+      "name": "rerun-value-is-running",
+      "before": "const RERUN: u8 = 2;",
+      "after": "const RERUN: u8 = 1;"
+    },
+    {
+      "name": "review-guard-withheld-from-idle",
+      "before": "            if state == IDLE {\n                Some((RUNNING, true))",
+      "after": "            if state == IDLE {\n                Some((RUNNING, false))"
+    },
+    {
+      "name": "review-idle-value-moved",
+      "before": "const IDLE: u8 = 0;",
+      "after": "const IDLE: u8 = 3;"
+    }
   ],
   "retired_tests": []
 }

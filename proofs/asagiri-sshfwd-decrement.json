@@ -45,6 +45,16 @@
       "name": "zero-byte-decremented",
       "before": "if b != 0 {",
       "after": "if b != 1 {"
+    },
+    {
+      "name": "review-empty-grows",
+      "before": "    out.extend_from_slice(v);\n",
+      "after": "    out.extend_from_slice(v);\n    if out.is_empty() {\n        out.push(0xff);\n    }\n"
+    },
+    {
+      "name": "review-higher-byte-clobbered-on-borrow",
+      "before": "        out[i] = 0xff;\n",
+      "after": "        out[i] = 0xff;\n        if i > 0 {\n            out[i - 1] = 0;\n        }\n"
     }
   ],
   "retired_tests": []

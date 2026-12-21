@@ -85,6 +85,16 @@
       "name": "trailing-word-ignored",
       "before": "            if phase == 3 {\n                break;",
       "after": "            if phase == 3 {\n                phase = 3;"
+    },
+    {
+      "name": "review-colon-read-as-word",
+      "before": "    let mut i = start + 4;",
+      "after": "    let mut i = start + 3;"
+    },
+    {
+      "name": "review-form-feed-not-space",
+      "before": "matches!(b, b'\\t'..=b'\\r' | b' ')",
+      "after": "matches!(b, b'\\t'..=b'\\n' | b' ')"
     }
   ],
   "retired_tests": []

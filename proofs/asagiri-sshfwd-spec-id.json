@@ -12,17 +12,61 @@
     "precondition not met: index in bounds for this access"
   ],
   "annotations": [
-    {"anchor": "    while end < spec.len() && spec[end] != b'=' {", "file": "proofs/asagiri-sshfwd-spec-id-end.txt"},
-    {"anchor": "    while index < end {", "file": "proofs/asagiri-sshfwd-spec-id-scan.txt"}
+    {
+      "anchor": "    while end < spec.len() && spec[end] != b'=' {",
+      "file": "proofs/asagiri-sshfwd-spec-id-end.txt"
+    },
+    {
+      "anchor": "    while index < end {",
+      "file": "proofs/asagiri-sshfwd-spec-id-scan.txt"
+    }
   ],
   "mutants": [
-    {"name": "empty-id-taken", "before": "    if end == 0 {\n        return SpecId::Missing;", "after": "    if end == 0 && end > 0 {\n        return SpecId::Missing;"},
-    {"name": "one-byte-too-long-taken", "before": "if end > MAX_ID {", "after": "if end > MAX_ID + 1 {"},
-    {"name": "limit-raised", "before": "MAX_ID: usize = 256;", "after": "MAX_ID: usize = 257;"},
-    {"name": "carriage-return-taken", "before": "b'\\n' | b'\\r' | 0", "after": "b'\\n' | 0"},
-    {"name": "nul-taken", "before": "b'\\n' | b'\\r' | 0", "after": "b'\\n' | b'\\r'"},
-    {"name": "id-one-short", "before": "    SpecId::Valid(end)\n}", "after": "    SpecId::Valid(end - 1)\n}"},
-    {"name": "valid-reported-invalid", "before": "    SpecId::Valid(end)\n}", "after": "    SpecId::Invalid(end)\n}"}
+    {
+      "name": "empty-id-taken",
+      "before": "    if end == 0 {\n        return SpecId::Missing;",
+      "after": "    if end == 0 && end > 0 {\n        return SpecId::Missing;"
+    },
+    {
+      "name": "one-byte-too-long-taken",
+      "before": "if end > MAX_ID {",
+      "after": "if end > MAX_ID + 1 {"
+    },
+    {
+      "name": "limit-raised",
+      "before": "MAX_ID: usize = 256;",
+      "after": "MAX_ID: usize = 257;"
+    },
+    {
+      "name": "carriage-return-taken",
+      "before": "b'\\n' | b'\\r' | 0",
+      "after": "b'\\n' | 0"
+    },
+    {
+      "name": "nul-taken",
+      "before": "b'\\n' | b'\\r' | 0",
+      "after": "b'\\n' | b'\\r'"
+    },
+    {
+      "name": "id-one-short",
+      "before": "    SpecId::Valid(end)\n}",
+      "after": "    SpecId::Valid(end - 1)\n}"
+    },
+    {
+      "name": "valid-reported-invalid",
+      "before": "    SpecId::Valid(end)\n}",
+      "after": "    SpecId::Invalid(end)\n}"
+    },
+    {
+      "name": "review-too-long-reported-missing",
+      "before": "    if end > MAX_ID {\n        return SpecId::Invalid(end);",
+      "after": "    if end > MAX_ID {\n        return SpecId::Missing;"
+    },
+    {
+      "name": "review-space-refused",
+      "before": "b'\\n' | b'\\r' | 0)",
+      "after": "b'\\n' | b'\\r' | 0 | b' ')"
+    }
   ],
   "retired_tests": []
 }
