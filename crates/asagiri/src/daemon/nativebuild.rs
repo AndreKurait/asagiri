@@ -26,8 +26,10 @@ use super::buildports::{Network, Platform, Ports, extra_platforms};
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
 
+mod first_refused;
 mod resolve_index;
 mod valid_build_id;
+use first_refused::first_refused;
 use resolve_index::resolve_index;
 pub use valid_build_id::valid_build_id;
 
@@ -167,18 +169,20 @@ fn engine_entitlements() -> Vec<String> {
     out
 }
 
+/// The asked entitlements, refusing the first one BuildKit does not know or
+/// the engine does not allow (first_refused.rs).
 fn granted(asked: &[String], allowed: &[String]) -> Result<BTreeSet<String>, Error> {
-    let mut out = BTreeSet::new();
-    for e in asked {
-        if !matches!(e.as_str(), "network.host" | "security.insecure") {
-            return Err(Error::BadRequest(format!("invalid entitlement: {e}")));
+    match first_refused(asked, allowed) {
+        Some((index, true)) => {
+            let e = &asked[index];
+            Err(Error::BadRequest(format!("invalid entitlement: {e}")))
         }
-        if !allowed.contains(e) {
-            return Err(Error::BadRequest(format!("granting entitlement {e} is not allowed by build daemon configuration")));
+        Some((index, false)) => {
+            let e = &asked[index];
+            Err(Error::BadRequest(format!("granting entitlement {e} is not allowed by build daemon configuration")))
         }
-        out.insert(e.clone());
+        None => Ok(asked.iter().cloned().collect()),
     }
-    Ok(out)
 }
 
 fn secrets(v: &Value) -> Result<BTreeMap<String, Vec<u8>>, Error> {

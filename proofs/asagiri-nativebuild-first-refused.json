@@ -1,0 +1,57 @@
+{
+  "summary": "A build may use exactly the asked entitlements when each is network.host or security.insecure and listed by the engine; otherwise the first that is not is refused, as unknown when it is neither name (even if listed) and as not allowed when only the listing is missing.",
+  "source": "crates/asagiri/src/daemon/nativebuild/first_refused.rs",
+  "signature": "pub(super) fn first_refused(asked: &[String], allowed: &[String]) -> Option<(usize, bool)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < asked.len() {",
+      "file": "proofs/asagiri-nativebuild-first-refused-asked.txt"
+    },
+    {
+      "anchor": "        while listed < allowed.len() && allowed[listed].as_str() != e {",
+      "file": "proofs/asagiri-nativebuild-first-refused-allowed.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-nativebuild-first-refused-found.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "listing-unchecked",
+      "before": "        if listed == allowed.len() {",
+      "after": "        if listed > allowed.len() {"
+    },
+    {
+      "name": "insecure-unknown",
+      "before": "&& e != \"security.insecure\" {",
+      "after": "&& e != \"security.insecure.\" {"
+    },
+    {
+      "name": "host-check-inverted",
+      "before": "if e != \"network.host\" &&",
+      "after": "if e == \"network.host\" &&"
+    },
+    {
+      "name": "listed-beats-known",
+      "before": "return Some((index, true));",
+      "after": "return Some((index, false));"
+    },
+    {
+      "name": "skip-a-listed-one",
+      "before": "listed += 1;",
+      "after": "listed += 2;"
+    }
+  ],
+  "retired_tests": []
+}
