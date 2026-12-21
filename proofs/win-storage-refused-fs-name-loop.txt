@@ -1,0 +1,8 @@
+    while index < n
+        invariant
+            n == name@.len(),
+            3 <= n <= 5,
+            0 <= index <= n,
+            forall|k: int| 0 <= k < index ==> low[k] == lower(name@[k]),
+        decreases n - index,
+    {
