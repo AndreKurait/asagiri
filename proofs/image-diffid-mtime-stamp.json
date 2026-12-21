@@ -1,0 +1,17 @@
+{
+  "summary": "A blob's modification time on either side of the Unix epoch becomes the diff-id cache's (seconds, nanoseconds) stamp with the seconds rounded down: the nanoseconds stay below one second, seconds times 10^9 plus nanoseconds is the exact signed distance, so different times never share a stamp, and None exactly when the seconds do not fit an i64.",
+  "source": "crates/asagiri-image/src/diffid/mtime_stamp.rs",
+  "signature": "pub(super) fn mtime_stamp(secs: u64, nanos: u32, before_epoch: bool) -> Option<(i64, u32)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "wrapping-seconds", "before": "if secs > i64::MAX as u64 {\n        return None;\n    }\n", "after": ""},
+    {"name": "before-epoch-not-negated", "before": "        return Some((whole, nanos));\n", "after": "        return Some((whole, nanos));\n    }\n    if before_epoch {\n        return Some((-whole, nanos));\n"},
+    {"name": "before-epoch-rounded-up", "before": "Some((-(whole + 1), 1_000_000_000 - nanos))", "after": "Some((-whole, nanos))"},
+    {"name": "before-epoch-nanos-kept", "before": "Some((-(whole + 1), 1_000_000_000 - nanos))", "after": "Some((-(whole + 1), nanos))"},
+    {"name": "whole-second-rounded-down", "before": "return Some((-whole, 0));", "after": "return Some((-whole - 1, 0));"},
+    {"name": "overflow-guard-dropped", "before": "    if whole == i64::MAX {\n        return None;\n    }\n", "after": ""},
+    {"name": "overflow-guard-too-early", "before": "whole == i64::MAX", "after": "whole >= i64::MAX - 1"}
+  ],
+  "retired_tests": []
+}
