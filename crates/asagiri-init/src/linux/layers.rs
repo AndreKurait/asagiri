@@ -2701,7 +2701,7 @@ mod tests {
         h.set_entry_type(tar::EntryType::Directory);
         b.append_data(&mut h, "./d", &b""[..]).unwrap();
         let bytes = b.into_inner().unwrap();
-        let dest = scratch("trusted");
+        let dest = scratch("trusted-dropped");
         untar(&bytes[..], &dest).unwrap();
         let p = sys::cstr(&dest.join("d")).unwrap();
         // SAFETY: valid path and name; a zero-length probe.
