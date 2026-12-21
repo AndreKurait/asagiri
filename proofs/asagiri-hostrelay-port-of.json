@@ -1,0 +1,20 @@
+{
+  "summary": "A frame's port at byte at is Some of the two bytes there read big-endian exactly when at + 2 fits in the data, and None otherwise (including every at near usize::MAX), without overflow or an out-of-bounds read.",
+  "source": "crates/asagiri/src/hostrelay/port_of.rs",
+  "signature": "pub(super) fn port_of(data: &[u8], at: usize) -> Option<u16> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {"name": "one-byte-enough", "before": "data.len() - at < 2", "after": "data.len() - at < 1"},
+    {"name": "need-three-bytes", "before": "data.len() - at < 2", "after": "data.len() - at < 3"},
+    {"name": "unchecked-offset", "before": "at > data.len() || ", "after": ""},
+    {"name": "little-endian", "before": "(data[at] as u16) * 256 + data[at + 1] as u16", "after": "(data[at + 1] as u16) * 256 + data[at] as u16"},
+    {"name": "wrong-radix", "before": "* 256", "after": "* 255"}
+  ],
+  "retired_tests": []
+}

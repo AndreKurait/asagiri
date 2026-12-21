@@ -57,6 +57,12 @@ mod is_hostrelay_cmdline;
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 use is_hostrelay_cmdline::is_hostrelay_cmdline;
 
+// The big-endian port in a frame's data (proved for every input).
+#[path = "hostrelay/port_of.rs"]
+mod port_of;
+
+use port_of::port_of;
+
 /// WSL → Windows: a connection to the proxy or host-gateway on the port in the data (u16 BE).
 pub const OPEN: u8 = 1;
 pub const DATA: u8 = 2;
@@ -205,10 +211,6 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)?;
     Ok(Some((kind, id, data)))
-}
-
-fn port_of(data: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
 }
 
 enum Op {
