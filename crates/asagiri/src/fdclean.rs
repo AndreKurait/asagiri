@@ -7,6 +7,9 @@ use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 
+mod sweep_to;
+use sweep_to::sweep_to;
+
 /// Snapshot of currently open descriptors `>= 3` in the calling process, taken
 /// in the parent before `fork` so `pre_exec` performs zero heap allocations or
 /// `opendir` calls.
@@ -35,13 +38,7 @@ fn snapshot_open_fds_above_stderr() -> Vec<RawFd> {
 /// `exec`, even if a descriptor in the parent was opened without `FD_CLOEXEC`.
 pub fn close_extra_fds(cmd: &mut Command) {
     let open_fds = snapshot_open_fds_above_stderr();
-    let sweep_to = open_fds
-        .iter()
-        .copied()
-        .max()
-        .unwrap_or(256)
-        .saturating_add(256)
-        .clamp(1024, 16_384);
+    let sweep_to = sweep_to(&open_fds);
 
     // SAFETY: runs between `fork` and `exec` using only async-signal-safe
     // syscalls (`SYS_close_range` with `CLOSE_RANGE_CLOEXEC` on Linux, falling
