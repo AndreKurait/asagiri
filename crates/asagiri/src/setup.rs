@@ -3577,7 +3577,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    // #1309: upstream docker/cli does not search Homebrew or NixOS plugin
+    // Kiri-1309: upstream docker/cli does not search Homebrew or NixOS plugin
     // paths unless listed in cliPluginsExtraDirs. Treating them as system
     // plugin dirs skipped linking Asagiri's plugins into ~/.docker/cli-plugins
     // while removing Asagiri's cliPluginsExtraDirs entry, breaking `docker compose`.
@@ -3616,7 +3616,10 @@ mod tests {
             }),
         )
         .unwrap();
-        let sys_dirs: Vec<&Path> = super::SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
+        // The system folders as this scratch root has them (none exists): a Docker plugin
+        // installed on the machine that runs the test must not decide the result.
+        let sys_owned: Vec<std::path::PathBuf> = super::SYSTEM_PLUGIN_DIRS.iter().map(|p| d.join(p.trim_start_matches('/'))).collect();
+        let sys_dirs: Vec<&Path> = sys_owned.iter().map(|p| p.as_path()).collect();
         let mut out_1 = Vec::new();
         super::setup_cli_plugins_in(&docker_1, &asagiri_plugins, &[], &sys_dirs, &mut out_1).unwrap();
         assert!(crate::dockerctx::read_json(&cfg_1).unwrap().get("cliPluginsExtraDirs").is_none());
@@ -3630,7 +3633,7 @@ mod tests {
         );
 
         // 2. When the user configured the Homebrew dir in cliPluginsExtraDirs, keep
-        //    that entry and do not shadow docker-compose in ~/.docker/cli-plugins (#1042).
+        //    that entry and do not shadow docker-compose in ~/.docker/cli-plugins (Kiri-1042).
         let docker_2 = d.join("configured/.docker");
         std::fs::create_dir_all(&docker_2).unwrap();
         let cfg_2 = docker_2.join("config.json");

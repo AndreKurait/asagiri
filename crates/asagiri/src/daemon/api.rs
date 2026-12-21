@@ -13654,7 +13654,8 @@ mod resources_disk_tests {
         let (sa, sb) = (sub_a.to_str().unwrap(), sub_b.to_str().unwrap());
 
         let engine = super::super::engine::boot_without_vm(&root);
-        let cfg = json!({"created": "2026-11-20T00:00:00Z", "architecture": std::env::consts::ARCH, "os": "linux", "config": {"Cmd": ["true"]}});
+        // Docker's name for this machine's architecture (amd64, not x86_64), as a pulled image has it.
+        let cfg = json!({"created": "2026-11-20T00:00:00Z", "architecture": go_arch(), "os": "linux", "config": {"Cmd": ["true"]}});
         let mut w = engine.store.ingest().unwrap();
         std::io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
         let (cfg_digest, _) = w.finish().unwrap();
