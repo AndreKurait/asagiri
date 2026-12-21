@@ -1,0 +1,7 @@
+            proof {
+                let a = actual@.subrange(a_start as int, a_end as int);
+                let e = expected@.subrange(e_start as int, e_end as int);
+                assert(a[index as int] != e[index as int]);
+                assert(a.subrange(0, e_len as int)[index as int] != e[index as int]);
+            }
+            return false;

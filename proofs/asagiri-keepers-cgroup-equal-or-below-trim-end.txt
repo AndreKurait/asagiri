@@ -1,0 +1,7 @@
+    proof {
+        let s = path@.subrange(start as int, end as int);
+        if s.len() > 0 {
+            assert(s.last() == path@[end - 1]);
+        }
+    }
+    (start, end)
