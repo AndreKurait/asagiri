@@ -1,0 +1,53 @@
+{
+  "summary": "The 33 bytes a guest's build ssh connection starts with are a step token exactly when the last is a newline and the first 32 are ASCII hex digits in either case, so the token's text is pure ASCII.",
+  "source": "crates/asagiri/src/daemon/buildssh/token_ok.rs",
+  "signature": "pub(super) fn token_ok(b: &[u8; 33]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < 32 {",
+      "file": "proofs/asagiri-buildssh-token-ok-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "newline-unchecked",
+      "before": "b[32] != b'\\n'",
+      "after": "b[32] == 0"
+    },
+    {
+      "name": "last-digit-unchecked",
+      "before": "    while index < 32 {\n        if",
+      "after": "    while index < 32 {\n        if index < 31 &&"
+    },
+    {
+      "name": "upper-g-allowed",
+      "before": "b'A'..=b'F'",
+      "after": "b'A'..=b'G'"
+    },
+    {
+      "name": "upper-case-refused",
+      "before": " | b'A'..=b'F'",
+      "after": ""
+    },
+    {
+      "name": "colon-allowed",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    }
+  ],
+  "retired_tests": []
+}

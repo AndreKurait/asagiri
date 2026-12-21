@@ -1,0 +1,58 @@
+{
+  "summary": "A build session's ssh id is accepted exactly when it has 1 to max bytes and no newline, carriage return or NUL, so an accepted id is always one protocol line.",
+  "source": "crates/asagiri/src/daemon/buildssh/id_ok.rs",
+  "signature": "pub(super) fn id_ok(id: &str, max: usize) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-buildssh-id-ok-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-accepted",
+      "before": "bytes.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "one-byte-over",
+      "before": "bytes.len() > max",
+      "after": "bytes.len() > max + 1"
+    },
+    {
+      "name": "exact-length-refused",
+      "before": "bytes.len() > max",
+      "after": "bytes.len() >= max"
+    },
+    {
+      "name": "carriage-return-allowed",
+      "before": "b'\\n' | b'\\r' | 0",
+      "after": "b'\\n' | 0"
+    },
+    {
+      "name": "nul-allowed",
+      "before": "b'\\n' | b'\\r' | 0",
+      "after": "b'\\n' | b'\\r'"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    }
+  ],
+  "retired_tests": []
+}
