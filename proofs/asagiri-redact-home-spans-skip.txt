@@ -1,0 +1,2 @@
+            assert(homes(s@, home@, any_case, i as int) == homes(s@, home@, any_case, i + 1));
+            i += 1;

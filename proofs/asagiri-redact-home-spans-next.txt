@@ -1,0 +1,11 @@
+            proof {
+                if border(s@, end as int) {
+                    assert(out@ == before.push(i));
+                    assert(homes(s@, home@, any_case, i as int) == seq![i] + homes(s@, home@, any_case, end as int));
+                    assert(out@ + homes(s@, home@, any_case, end as int) =~= before + homes(s@, home@, any_case, i as int));
+                } else {
+                    assert(out@ == before);
+                    assert(homes(s@, home@, any_case, i as int) == homes(s@, home@, any_case, end as int));
+                }
+            }
+            i = end;

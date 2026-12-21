@@ -1,0 +1,5 @@
+    proof {
+        assert(s@.len() == s.len());
+        lemma_good(s@, home@, any_case, 0);
+    }
+    let mut out = Vec::new();

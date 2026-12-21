@@ -12,7 +12,10 @@
 // By path, so that asagiri-win, which mounts this file by #[path], finds it too.
 #[path = "redact/bearer_spans.rs"]
 mod bearer_spans;
+#[path = "redact/home_spans.rs"]
+mod home_spans;
 use bearer_spans::bearer_spans;
+use home_spans::home_spans;
 
 const MARK: &str = "[redacted]";
 
@@ -203,20 +206,14 @@ fn authorization(s: &str) -> String {
 /// `/Users/ada/x` → `~/x`, but not `/Users/adam`. `any_case` matches
 /// `c:\users\ADA` too.
 fn replace_home(s: &str, home: &str, any_case: bool) -> String {
-    // ASCII lower-casing keeps every byte where it was.
-    let (hay, needle) = if any_case { (s.to_ascii_lowercase(), home.to_ascii_lowercase()) } else { (s.to_owned(), home.to_owned()) };
+    // Each occurrence starts and ends where `home`'s characters do, so both
+    // ends are char boundaries.
     let mut out = String::with_capacity(s.len());
     let mut last = 0;
-    let mut from = 0;
-    while let Some(i) = hay[from..].find(&needle).map(|i| i + from) {
-        let end = i + needle.len();
-        let whole = s.as_bytes().get(end).is_none_or(|&b| !(is_word(b) || b == b'-' || b == b'.'));
-        if whole {
-            out.push_str(&s[last..i]);
-            out.push('~');
-            last = end;
-        }
-        from = end;
+    for i in home_spans(s.as_bytes(), home.as_bytes(), any_case) {
+        out.push_str(&s[last..i]);
+        out.push('~');
+        last = i + home.len();
     }
     out.push_str(&s[last..]);
     out
