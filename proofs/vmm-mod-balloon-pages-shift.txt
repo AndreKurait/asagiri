@@ -1,0 +1,5 @@
+    proof {
+        let d = (ram_bytes - kept) as u64;
+        assert(d >> 12 == d / 4096) by (bit_vector);
+    }
+    std::cmp::min(

@@ -1,0 +1,45 @@
+{
+  "summary": "The balloon asks for exactly the RAM above the memory target in whole 4 KiB pages, capped at u32::MAX and zero for a target at or above the RAM, so it never asks for more than the guest was not granted, for every RAM size and target.",
+  "source": "crates/asagiri-vmm/src/hvf/balloon_pages.rs",
+  "signature": "pub(super) fn balloon_pages(ram_bytes: u64, target: u64) -> u32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    std::cmp::min(",
+      "file": "proofs/vmm-mod-balloon-pages-shift.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "target-not-clamped",
+      "before": "std::cmp::min(target, ram_bytes)",
+      "after": "target"
+    },
+    {
+      "name": "page-rounded-up",
+      "before": "(ram_bytes - kept) >> 12",
+      "after": "((ram_bytes - kept) + 4095) >> 12"
+    },
+    {
+      "name": "wrapping-cast",
+      "before": "u32::MAX as u64) as u32",
+      "after": "u64::MAX) as u32"
+    },
+    {
+      "name": "two-kib-pages",
+      "before": ">> 12",
+      "after": ">> 11"
+    },
+    {
+      "name": "kept-is-ram",
+      "before": "std::cmp::min(target, ram_bytes)",
+      "after": "std::cmp::max(target, ram_bytes)"
+    }
+  ],
+  "retired_tests": []
+}
