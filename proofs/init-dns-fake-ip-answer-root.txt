@@ -1,0 +1,6 @@
+                proof {
+                    assert(name_end(msg@, start as int) == Some(pos as int));
+                }
+                break;
+            }
+            if b &

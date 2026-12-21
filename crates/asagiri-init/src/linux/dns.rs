@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use super::sys;
 
 mod dns_name;
+mod fake_ip_answer;
 mod framed_reply;
 mod nodata;
 mod question_parts;
@@ -44,6 +45,7 @@ mod slot_admission;
 mod wait_ms;
 
 use dns_name::dns_name_bytes;
+use fake_ip_answer::fake_ip_answer;
 use framed_reply::framed_reply;
 use nodata::nodata;
 use question_parts::question_parts;
@@ -1633,32 +1635,10 @@ fn response_matches(msg: &[u8], pending: &Pending) -> bool {
 /// benchmarking space, used by macOS security network extensions as a
 /// synthetic Fake-IP range, #367), excluding `host.docker.internal`.
 fn answer_has_fake_ip(msg: &[u8]) -> bool {
-    let Some((_, _, mut pos)) = parse_question(msg) else { return false };
-    let ancount = u16::from_be_bytes([msg[6], msg[7]]) as usize;
-    for _ in 0..ancount {
-        loop {
-            let Some(&b) = msg.get(pos) else { return false };
-            if b == 0 {
-                pos += 1;
-                break;
-            }
-            if b & 0xc0 == 0xc0 {
-                pos += 2;
-                break;
-            }
-            pos += 1 + (b as usize);
-        }
-        let Some(hdr) = msg.get(pos..pos + 10) else { return false };
-        let rtype = u16::from_be_bytes([hdr[0], hdr[1]]);
-        let rdlen = u16::from_be_bytes([hdr[8], hdr[9]]) as usize;
-        pos += 10;
-        let Some(rdata) = msg.get(pos..pos + rdlen) else { return false };
-        if rtype == 1 && rdlen == 4 && rdata[0] == 198 && (rdata[1] & 0xfe) == 18 && rdata != super::net::HOST_ADDR {
-            return true;
-        }
-        pos += rdlen;
-    }
-    false
+    // The walk is proved: proofs/init-dns-fake-ip-answer.rs (question_parts
+    // gives 17 <= end <= msg.len(), so the header's ANCOUNT is there).
+    let Some((_, _, end)) = question_parts(msg) else { return false };
+    fake_ip_answer(msg, end, super::net::HOST_ADDR)
 }
 
 fn random_id() -> Option<u16> {
