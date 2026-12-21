@@ -23,6 +23,7 @@ use super::vmlink::{Event, LinkId, VmLink};
 mod asks_no_new_privileges;
 mod container_exec_caps;
 mod cpu_wire;
+mod dns_kept;
 mod drop_ifnum;
 mod exec_caps_within;
 mod free_ifnum;
@@ -48,6 +49,7 @@ mod vm_end;
 use asks_no_new_privileges::asks_no_new_privileges;
 use container_exec_caps::container_exec_caps;
 use cpu_wire::cpu_wire;
+use dns_kept::dns_kept;
 use drop_ifnum::drop_ifnum;
 use exec_caps_within::exec_caps_within;
 use free_ifnum::free_ifnum;
@@ -10684,9 +10686,6 @@ mod hosts_tests {
     }
 }
 
-/// The `--dns` servers a container uses, as with Docker.
-const MAX_DNS_SERVERS: usize = 3;
-
 /// A Docker event in Asagiri's log: containers and images coming and going,
 /// with name, image and exit code; never labels (they can hold anything).
 /// A BuildKit container's exec is a build session (`docker build`).
@@ -10704,20 +10703,15 @@ fn net_opts(spec: &Spec, joined: Option<&str>, domainname: &str) -> Vec<String> 
     // does: later IPv4 ones are left out. IPv6 ones (for resolv.conf, which
     // the embedded DNS doesn't ask) don't take an IPv4 server's place, and
     // are bounded to three as well.
-    let is_v4 = |d: &&String| d.parse::<std::net::Ipv4Addr>().is_ok();
-    let v4 = spec.dns.iter().filter(is_v4).count();
-    let other = spec.dns.len() - v4;
-    if v4 > MAX_DNS_SERVERS || other > MAX_DNS_SERVERS {
+    let v4: Vec<bool> = spec.dns.iter().map(|d| d.parse::<std::net::Ipv4Addr>().is_ok()).collect();
+    let kept = dns_kept(&v4);
+    if kept.contains(&false) {
         crate::diag::warn!("more than three IPv4 or other --dns servers: only the first three of each are used", given = spec.dns.len());
     }
-    let (mut kept4, mut kept_other) = (0, 0);
-    for d in &spec.dns {
-        let kept = if is_v4(&d) { &mut kept4 } else { &mut kept_other };
-        if *kept == MAX_DNS_SERVERS {
-            continue;
+    for (d, keep) in spec.dns.iter().zip(&kept) {
+        if *keep {
+            opts.push(format!("{}={d}", k::NAMESERVER));
         }
-        *kept += 1;
-        opts.push(format!("{}={d}", k::NAMESERVER));
     }
     opts.extend(spec.dns_search.iter().map(|d| format!("{}={d}", k::SEARCH)));
     opts.extend(spec.dns_options.iter().map(|d| format!("{}={d}", k::OPTION)));
