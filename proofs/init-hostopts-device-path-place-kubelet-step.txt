@@ -1,0 +1,8 @@
+        kubelet = bytes[at] == KUBELET[at];
+        proof {
+            if !kubelet {
+                if under(bytes@, kubelet_dir()) {
+                    assert(bytes@.subrange(0, 17)[at as int] == bytes@[at as int]);
+                }
+            }
+        }
