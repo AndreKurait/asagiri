@@ -52,10 +52,11 @@ fn norm_mount_path(p: &str) -> &str {
 }
 
 fn mount_covers(mp: &str, target: &str) -> bool {
-    let mp = norm_mount_path(mp);
-    let target = norm_mount_path(target);
-    mp == "/" || target == mp || (target.starts_with(mp) && target.as_bytes().get(mp.len()) == Some(&b'/'))
+    mount_covers_bytes(mp.as_bytes(), target.as_bytes())
 }
+
+mod mount_covers_bytes;
+use mount_covers_bytes::mount_covers_bytes;
 
 /// Parses comma-separated mount options (`rw,...,emergency_ro` or `ro,...`)
 /// into `ReadOnlyKind`, ignoring substrings such as `errors=remount-ro`.
