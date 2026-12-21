@@ -27,6 +27,7 @@ mod cpu_update_conflict;
 mod go_file_mode;
 mod host_only_control_label;
 mod image_reserved_label;
+mod image_volume_line_is;
 mod image_volume_line_ok;
 mod label_word;
 mod memory_refusal;
@@ -50,6 +51,7 @@ use cpu_update_conflict::cpu_update_conflict;
 use go_file_mode::go_file_mode;
 use host_only_control_label::host_only_control_label;
 use image_reserved_label::image_reserved_label;
+use image_volume_line_is::image_volume_line_is;
 use image_volume_line_ok::image_volume_line_ok;
 use label_word::label_word;
 use memory_refusal::memory_refusal;
@@ -2916,10 +2918,9 @@ fn fresh_bind_sources_with(guest: &[String], info: &[Value], engine_socket: impl
 }
 
 /// A guest mount line for a CRI image volume: three fields, the last with
-/// `image` among its flags.
+/// `image` among its flags (image_volume_line_is.rs, proved for every line).
 fn is_image_volume_line(line: &str) -> bool {
-    let f: Vec<&str> = line.split('\t').collect();
-    f.len() == 3 && f[2].split(',').any(|w| w == "image")
+    image_volume_line_is(line.as_bytes())
 }
 
 /// An image volume line is what the CRI service writes and nothing more:
