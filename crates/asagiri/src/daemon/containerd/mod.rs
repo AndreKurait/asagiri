@@ -33,6 +33,8 @@
 //! 4), and the CRI's RuntimeService and ImageService (`super::cri`, phase
 //! 5). What is not answers `Unimplemented`.
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod cgroup_covers;
 mod cgroup_path_len;
 pub mod containers;
 mod content;
@@ -56,6 +58,7 @@ pub mod transfer;
 mod unified_cgroup_line;
 pub mod version;
 
+use cgroup_covers::cgroup_covers;
 use cgroup_path_len::cgroup_path_len;
 use normalize_cgroup_bounds::normalize_cgroup_bounds;
 use unified_cgroup_line::unified_cgroup_line;
@@ -605,8 +608,7 @@ fn container_of_registered<'a>(
         .into_iter()
         .filter_map(|(id, raw_cg)| {
             let cg = normalize_cgroup(raw_cg)?;
-            let matched = peer_path == cg || peer_path.strip_prefix(&cg).is_some_and(|rest| rest.starts_with('/'));
-            matched.then_some((cg.len(), id))
+            cgroup_covers(peer_path.as_bytes(), cg.as_bytes()).then_some((cg.len(), id))
         })
         .max_by_key(|(len, _)| *len)
         .map(|(_, id)| id.to_owned())

@@ -1,0 +1,4 @@
+        if peer[i] != cg[i] {
+            proof {
+                assert(peer@.subrange(0, cg@.len() as int)[i as int] == peer@[i as int]);
+            }
