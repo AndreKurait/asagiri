@@ -50,6 +50,16 @@
       "name": "none-gets-floor",
       "before": "None => ceiling,",
       "after": "None => 500,"
+    },
+    {
+      "name": "checks-also-two-seconds",
+      "before": "matches!(kind, [b'c', b'h', b'e', b'c', b'k'])",
+      "after": "matches!(kind, [b'c', b'h', b'e', b'c', b'k'] | [b'c', b'h', b'e', b'c', b'k', b's'])"
+    },
+    {
+      "name": "given-value-shaved",
+      "before": "Some(ms) => ms,",
+      "after": "Some(ms) => ms - 1,"
     }
   ],
   "retired_tests": []

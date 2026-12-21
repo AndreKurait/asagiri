@@ -62,6 +62,16 @@
       "name": "name-ignored",
       "before": "let match_name = !cname",
       "after": "let match_name = false && !cname"
+    },
+    {
+      "name": "prefix-reversed",
+      "before": "cid.starts_with(key)",
+      "after": "key.starts_with(cid)"
+    },
+    {
+      "name": "name-compared-with-id",
+      "before": "key == cname;",
+      "after": "cid == cname;"
     }
   ],
   "retired_tests": []

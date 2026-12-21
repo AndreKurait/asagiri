@@ -107,6 +107,18 @@
       "before": "if gt == bytes.len() {",
       "after": "if gt + 1 == bytes.len() {",
       "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "name": "search-ignores-start",
+      "before": "let mut at = from;",
+      "after": "let mut at = 0;",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "name": "empty-script-close-skipped",
+      "before": "find(index, \"</script\", open)",
+      "after": "find(index, \"</script\", open + 1)",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
     }
   ],
   "retired_tests": []

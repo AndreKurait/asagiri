@@ -113,6 +113,16 @@
       "name": "first-path-byte-unchecked",
       "before": "    let mut i = h + 1;",
       "after": "    let mut i = h + 2;"
+    },
+    {
+      "name": "zero-width-space-trimmed-at-end",
+      "before": "f[end - 2] == 0x80 && matches!(f[end - 1], 0x80..=0x8a",
+      "after": "f[end - 2] == 0x80 && matches!(f[end - 1], 0x80..=0x8b"
+    },
+    {
+      "name": "nbsp-half-trimmed",
+      "before": "start += 2;",
+      "after": "start += 1;"
     }
   ],
   "retired_tests": [

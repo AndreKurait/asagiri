@@ -76,6 +76,16 @@
       "name": "third-digit-five-bits",
       "before": "(n >> 6) as usize & 63",
       "after": "(n >> 6) as usize & 31"
+    },
+    {
+      "name": "first-byte-low",
+      "before": "((bytes[i] as u32) << 16)",
+      "after": "((bytes[i] as u32) << 15)"
+    },
+    {
+      "name": "missing-byte-filled-with-one",
+      "before": "bytes[i + 2] as u32 } else { 0 })",
+      "after": "bytes[i + 2] as u32 } else { 1 })"
     }
   ],
   "retired_tests": []
