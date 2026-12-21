@@ -10,8 +10,10 @@ use super::firewall;
 use super::netlink::{self, Netlink};
 use super::sys;
 
+mod bridge_plan;
 mod valid_uplink;
 mod way_out_gateways;
+use bridge_plan::{BridgePlan, bridge_plan};
 use valid_uplink::valid_uplink;
 use way_out_gateways::way_out_gateways;
 
@@ -1233,20 +1235,6 @@ pub struct Bridges {
     route: Option<Netlink>,
 }
 
-/// What `Bridges::ensure` needs to do for a bridge given its cached state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BridgePlan {
-    /// Already up with everything asked for.
-    Reuse(i32),
-    /// Already up with the same IPv4 gateway/prefix; add IPv6 in place so
-    /// existing sockets and containers on the bridge are not disrupted.
-    AddV6(i32),
-    /// A different subnet or internal flag took the bridge name: tear down and recreate.
-    Recreate,
-    /// Not created yet.
-    Create,
-}
-
 #[allow(clippy::type_complexity)]
 fn nat6_inputs(made: &HashMap<String, (i32, Option<[u8; 4]>, u8, Bridge6, bool)>) -> (Vec<([u8; 16], u8)>, Vec<String>) {
     let mut subnets: Vec<([u8; 16], u8)> = Vec::new();
@@ -1277,19 +1265,7 @@ impl Bridges {
     }
 
     fn plan(&self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, want6: Bridge6, internal: bool) -> BridgePlan {
-        match self.made.get(name) {
-            Some(&(i, g, p, b6, int)) if (g, p, int) == (gateway, prefix, internal) => match (b6, want6) {
-                (None, None) => BridgePlan::Reuse(i),
-                (None, Some(_)) => BridgePlan::AddV6(i),
-                // Already has IPv6 (e.g. a later container with IPv6 disabled,
-                // or a host-network caller that only needs IPv4): keep it.
-                (Some(_), None) => BridgePlan::Reuse(i),
-                (Some(a), Some(b)) if a == b => BridgePlan::Reuse(i),
-                (Some(_), Some(_)) => BridgePlan::Recreate,
-            },
-            Some(_) => BridgePlan::Recreate,
-            None => BridgePlan::Create,
-        }
+        bridge_plan(self.made.get(name).copied(), gateway, prefix, want6, internal)
     }
 
     pub fn ensure(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>) -> io::Result<i32> {
