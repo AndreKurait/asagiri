@@ -57,6 +57,16 @@
       "name": "start-past-the-first-byte",
       "before": "let mut i = 0usize;",
       "after": "let mut i = 1usize;"
+    },
+    {
+      "name": "one-trailing-byte",
+      "before": "(s.len() - i == 4 ||",
+      "after": "(s.len() - i <= 5 ||"
+    },
+    {
+      "name": "dot-eee",
+      "before": "matches!(s[i + 2], b'x' | b'X')",
+      "after": "matches!(s[i + 2], b'x' | b'X' | b'e')"
     }
   ],
   "retired_tests": []

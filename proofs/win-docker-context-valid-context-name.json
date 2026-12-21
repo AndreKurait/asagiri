@@ -62,6 +62,16 @@
       "name": "bad-byte-accepts",
       "before": "            return false;\n        }\n        index += 1;",
       "after": "            return true;\n        }\n        index += 1;"
+    },
+    {
+      "name": "dash-checked-at-the-end",
+      "before": "|| name[0] == b'-'",
+      "after": "|| name[name.len() - 1] == b'-'"
+    },
+    {
+      "name": "every-other-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
     }
   ],
   "retired_tests": []

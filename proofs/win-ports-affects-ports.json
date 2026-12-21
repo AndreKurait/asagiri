@@ -99,6 +99,18 @@
       "source": "crates/asagiri-win/src/ports/affects_ports.rs",
       "before": "        || (path.len() == WAKE.len() && at(path, 0, WAKE.as_slice()));",
       "after": ";"
+    },
+    {
+      "name": "method-prefix-only",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "let post = method.len() == POST.len() && ",
+      "after": "let post = "
+    },
+    {
+      "name": "word-at-start-missed",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "let mut i = 0usize;",
+      "after": "let mut i = 1usize;"
     }
   ],
   "retired_tests": []

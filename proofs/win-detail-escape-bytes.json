@@ -11,22 +11,84 @@
     "invariant not satisfied at end of loop body"
   ],
   "annotations": [
-    {"anchor": "    while index < s.len() {", "file": "proofs/win-detail-escape-bytes-loop.txt"},
-    {"anchor": "            let low = b & 15;", "file": "proofs/win-detail-escape-bytes-digits.txt"},
-    {"anchor": "        index += 1;", "file": "proofs/win-detail-escape-bytes-step.txt"},
-    {"anchor": "    }\n    out", "file": "proofs/win-detail-escape-bytes-end.txt"}
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/win-detail-escape-bytes-loop.txt"
+    },
+    {
+      "anchor": "            let low = b & 15;",
+      "file": "proofs/win-detail-escape-bytes-digits.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/win-detail-escape-bytes-step.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/win-detail-escape-bytes-end.txt"
+    }
   ],
   "mutants": [
-    {"name": "keep-ampersand", "before": "b'~' | b'/')", "after": "b'~' | b'/' | b'&')"},
-    {"name": "keep-colon", "before": "b'~' | b'/')", "after": "b'~' | b'/' | b':')"},
-    {"name": "escape-slash", "before": " | b'/')", "after": ")"},
-    {"name": "lowercase-hex", "before": "{ b'A' + low - 10 }", "after": "{ b'a' + low - 10 }"},
-    {"name": "digits-swapped", "before": "let high = b >> 4;", "after": "let high = b & 15;"},
-    {"name": "hex-off-by-one", "before": "if high < 10 { b'0' + high }", "after": "if high < 9 { b'0' + high }"},
-    {"name": "wrong-escape-mark", "before": "out.push(b'%');", "after": "out.push(b'#');"},
-    {"name": "digit-range-keeps-semicolon", "before": "b'0'..=b'9'", "after": "b'0'..=b';'"},
-    {"name": "kept-byte-dropped", "before": "            out.push(b);\n", "after": "            let _ = b;\n"},
-    {"name": "high-letter-off-by-one", "before": "b'A' + high - 10", "after": "b'A' + high - 9"}
+    {
+      "name": "keep-ampersand",
+      "before": "b'~' | b'/')",
+      "after": "b'~' | b'/' | b'&')"
+    },
+    {
+      "name": "keep-colon",
+      "before": "b'~' | b'/')",
+      "after": "b'~' | b'/' | b':')"
+    },
+    {
+      "name": "escape-slash",
+      "before": " | b'/')",
+      "after": ")"
+    },
+    {
+      "name": "lowercase-hex",
+      "before": "{ b'A' + low - 10 }",
+      "after": "{ b'a' + low - 10 }"
+    },
+    {
+      "name": "digits-swapped",
+      "before": "let high = b >> 4;",
+      "after": "let high = b & 15;"
+    },
+    {
+      "name": "hex-off-by-one",
+      "before": "if high < 10 { b'0' + high }",
+      "after": "if high < 9 { b'0' + high }"
+    },
+    {
+      "name": "wrong-escape-mark",
+      "before": "out.push(b'%');",
+      "after": "out.push(b'#');"
+    },
+    {
+      "name": "digit-range-keeps-semicolon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b';'"
+    },
+    {
+      "name": "kept-byte-dropped",
+      "before": "            out.push(b);\n",
+      "after": "            let _ = b;\n"
+    },
+    {
+      "name": "high-letter-off-by-one",
+      "before": "b'A' + high - 10",
+      "after": "b'A' + high - 9"
+    },
+    {
+      "name": "high-nibble-shift-3",
+      "before": "let high = b >> 4;",
+      "after": "let high = b >> 3;"
+    },
+    {
+      "name": "high-digit-dropped",
+      "before": "            out.push(if high < 10 { b'0' + high } else { b'A' + high - 10 });\n",
+      "after": ""
+    }
   ],
   "retired_tests": []
 }
