@@ -1,0 +1,18 @@
+{
+  "summary": "A connection pool of limit admits one more connection exactly when fewer than limit are open, the new count being one more and never above limit, with no overflow even at usize::MAX.",
+  "source": "crates/asagiri/src/daemon/next_open.rs",
+  "signature": "pub(super) fn next_open(open: usize, limit: usize) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "one-past-the-limit", "before": "if open < limit", "after": "if open <= limit"},
+    {"name": "count-two", "before": "Some(open + 1)", "after": "Some(open + 2)"},
+    {"name": "count-not-raised", "before": "Some(open + 1)", "after": "Some(open)"},
+    {"name": "one-slot-short", "before": "if open < limit", "after": "if open + 1 < limit"}
+  ],
+  "retired_tests": []
+}

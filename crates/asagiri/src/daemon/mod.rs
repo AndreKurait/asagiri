@@ -18,6 +18,7 @@ mod buildports;
 mod buildssh;
 mod caller;
 mod connection_limit_value;
+mod next_open;
 #[cfg(target_os = "linux")]
 mod wsl_sockets;
 mod builder;
@@ -102,6 +103,7 @@ use std::time::{Duration, Instant};
 
 use crate::diag;
 use connection_limit_value::connection_limit_value;
+use next_open::next_open;
 
 /// `~/.asagiri` (`~/.asagiri-dev` for Asagiri Dev): the daemon's state (the CA key, proxy settings). Always under
 /// HOME: `ASAGIRI_SOCKET` may point the socket anywhere, but it must not move
@@ -780,7 +782,7 @@ impl ConnCap {
             .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
-                |n| (n < self.limit).then_some(n + 1),
+                |n| next_open(n, self.limit),
             )
             .ok()
             .map(|_| ConnPermit(self.clone()))
