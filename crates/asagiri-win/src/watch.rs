@@ -26,6 +26,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+mod under_dir;
+
+use under_dir::under_dir;
+
 /// At most this many coalesced lines per `POST /asagiri/fs-events` request.
 pub const BATCH: usize = 512;
 /// Maximum distinct coalesced paths buffered across a bind-mount file storm
@@ -482,21 +486,7 @@ fn collapse_specs(specs: Vec<WatchSpec>) -> Vec<WatchSpec> {
     dirs.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
 
     let covered_by_dir = |path: &str, exclude_self: bool| -> bool {
-        dirs.iter().any(|parent| {
-            if exclude_self && parent.eq_ignore_ascii_case(path) {
-                return false;
-            }
-            if path.len() < parent.len() {
-                return false;
-            }
-            let (Some(head), Some(rest)) = (path.get(..parent.len()), path.get(parent.len()..)) else {
-                return false;
-            };
-            if !head.eq_ignore_ascii_case(parent) {
-                return false;
-            }
-            parent.ends_with('\\') || rest.is_empty() || rest.starts_with('\\')
-        })
+        dirs.iter().any(|parent| under_dir(parent.as_bytes(), path.as_bytes(), exclude_self))
     };
 
     let mut seen: HashSet<String> = HashSet::new();

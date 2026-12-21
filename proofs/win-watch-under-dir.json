@@ -1,0 +1,52 @@
+{
+  "summary": "A recursive watch of a Windows directory covers a path exactly when the path starts with the directory up to ASCII case and continues with a backslash, ends there (unless the directory itself is excluded) or the directory ends in one.",
+  "source": "crates/asagiri-win/src/watch/under_dir.rs",
+  "signature": "pub(super) fn under_dir(parent: &[u8], path: &[u8], exclude_self: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < plen {",
+      "file": "proofs/win-watch-under-dir-loop.txt"
+    },
+    {
+      "anchor": "        if a != b {",
+      "file": "proofs/win-watch-under-dir-differ.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-component-boundary",
+      "before": "|| path[plen] == b'\\\\'",
+      "after": "|| path[plen] != 0"
+    },
+    {
+      "name": "self-not-excluded",
+      "before": "if exclude_self && path.len() == plen {",
+      "after": "if exclude_self && path.len() == plen + 1 {"
+    },
+    {
+      "name": "case-sensitive-parent",
+      "before": "        let b = match parent[index] {\n            c @ b'A'..=b'Z' => c + 32,",
+      "after": "        let b = match parent[index] {\n            c @ b'A'..=b'Y' => c + 32,"
+    },
+    {
+      "name": "later-mismatch-accepted",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return index > 0;\n        }\n        index += 1;"
+    },
+    {
+      "name": "trailing-backslash-ignored",
+      "before": "(plen > 0 && parent[plen - 1] == b'\\\\')",
+      "after": "(plen > 1 && parent[plen - 2] == b'\\\\')"
+    }
+  ],
+  "retired_tests": []
+}
