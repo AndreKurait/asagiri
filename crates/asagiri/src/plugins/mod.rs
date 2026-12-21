@@ -11,9 +11,11 @@ pub mod share_cli;
 pub mod runtime;
 pub mod wasm;
 
+mod b64_bytes;
 mod job_timeout;
 mod share_is_stale;
 
+use b64_bytes::b64_bytes;
 use job_timeout::job_timeout_ms;
 use share_is_stale::share_is_stale;
 
@@ -1945,20 +1947,10 @@ fn load_screenshots(dir: &Path, names: &[String]) -> Vec<String> {
     out
 }
 
+/// `input` in standard base64 with padding (proved in b64_bytes.rs, whose
+/// every output byte is ASCII, so the conversion never falls back).
 pub(crate) fn b64_encode(input: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(T[((n >> 18) & 63) as usize] as char);
-        out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
-    }
-    out
+    String::from_utf8(b64_bytes(input)).unwrap_or_default()
 }
 
 #[cfg(test)]
