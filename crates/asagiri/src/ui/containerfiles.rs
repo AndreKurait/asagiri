@@ -7,19 +7,21 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use crate::client;
 
 mod container_name;
+mod container_path_bytes;
 mod escape_bytes;
 mod meta_len;
 mod padding;
 mod tar_number;
 
 use container_name::container_name;
+use container_path_bytes::container_path_bytes;
 use escape_bytes::escape_bytes;
 use meta_len::meta_len;
 use padding::padding;
@@ -44,17 +46,10 @@ fn container(name: &str) -> io::Result<&str> {
 }
 
 /// A path inside the container as the page gives it, absolute and with
-/// plain components only (no `..`).
+/// plain components only (no `..`). The bytes are the input's whole
+/// components split at `/`, so they are UTF-8 whenever the input is.
 fn container_path(path: &str) -> io::Result<String> {
-    let rel = Path::new(path.trim_start_matches('/'));
-    let parts: Option<Vec<&str>> = rel
-        .components()
-        .map(|c| match c {
-            Component::Normal(p) => p.to_str(),
-            _ => None,
-        })
-        .collect();
-    parts.map(|p| format!("/{}", p.join("/"))).ok_or_else(|| io::Error::other("not a path in the container"))
+    container_path_bytes(path.as_bytes()).and_then(|p| String::from_utf8(p).ok()).ok_or_else(|| io::Error::other("not a path in the container"))
 }
 
 /// The folder's entries, folders first, as the Files tab shows them.
