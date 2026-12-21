@@ -1,0 +1,6 @@
+                proof {
+                    assert(label_len(host@, index + 1) == 64);
+                }
+                return false;
+            }
+            run += 1;

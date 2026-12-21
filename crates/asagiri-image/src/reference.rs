@@ -2,9 +2,12 @@
 
 use std::fmt;
 
+mod valid_host_port;
 mod valid_path_component;
 mod valid_tag;
 
+// Proved by Verus (proofs/image-reference-valid-host-port.json).
+use valid_host_port::valid_host_port;
 use valid_path_component::valid_path_component;
 use valid_tag::valid_tag;
 
@@ -170,8 +173,7 @@ fn valid_host(h: &str) -> bool {
             None => (h, "0"),
         }
     };
-    let label = |l: &str| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !l.starts_with('-') && !l.ends_with('-');
-    !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && host.split('.').all(label)
+    valid_host_port(host.as_bytes(), port.as_bytes())
 }
 
 /// `localhost:5000`, `127.0.0.1:5000`, `[::1]:5000`: this machine by address
