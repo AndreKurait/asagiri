@@ -36,6 +36,9 @@ mod length_code;
 use length_code::{LENGTH_BASE, LENGTH_EXTRA_BITS, length_code};
 mod offset_code;
 use offset_code::{OFFSET_BASE, OFFSET_EXTRA_BITS, offset_code};
+// hash4 (with HASH_BITS) is proved by proofs/image-goflate-hash4.json.
+mod hash4;
+use hash4::{HASH_BITS, hash4};
 
 const OFFSET_MASK: u32 = (1 << LENGTH_SHIFT) - 1;
 
@@ -624,12 +627,10 @@ const MAX_MATCH_LENGTH: i64 = 258;
 const BASE_MATCH_OFFSET: i64 = 1;
 const MAX_FLATE_BLOCK_TOKENS: usize = 1 << 14;
 const MAX_STORE_BLOCK_SIZE: usize = 65535;
-const HASH_BITS: u32 = 17;
 const HASH_SIZE: usize = 1 << HASH_BITS;
 const HASH_MASK: u32 = (1 << HASH_BITS) - 1;
 const MAX_HASH_OFFSET: i64 = 1 << 24;
 const SKIP_NEVER: i64 = i32::MAX as i64;
-const HASHMUL: u32 = 0x1e35a7bd;
 
 #[derive(Clone, Copy)]
 struct Level {
@@ -652,10 +653,6 @@ fn level_params(level: u32) -> Level {
         _ => (32, 258, 258, 4096, SKIP_NEVER),
     };
     Level { good, lazy, nice, chain, fast_skip_hashing }
-}
-
-fn hash4(b: &[u8]) -> u32 {
-    (u32::from(b[3]) | u32::from(b[2]) << 8 | u32::from(b[1]) << 16 | u32::from(b[0]) << 24).wrapping_mul(HASHMUL) >> (32 - HASH_BITS)
 }
 
 fn match_len(a: &[u8], b: &[u8], max: usize) -> usize {
