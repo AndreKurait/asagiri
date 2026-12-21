@@ -34,7 +34,9 @@
     {"name": "name-empty-accepted", "before": "if name.is_empty() || name.len() > 128 {\n        return false;", "after": "if name.is_empty() || name.len() > 128 {\n        return name.is_empty();", "source": "crates/asagiri/src/daemon/cri/cdi/device_name_ok.rs"},
     {"name": "name-colon-first", "before": "!matches!(name[0], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9')", "after": "!matches!(name[0], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b':')", "source": "crates/asagiri/src/daemon/cri/cdi/device_name_ok.rs"},
     {"name": "name-equals-byte", "before": "b'-' | b':') {", "after": "b'-' | b':' | b'=') {", "source": "crates/asagiri/src/daemon/cri/cdi/device_name_ok.rs"},
-    {"name": "name-129-bytes", "before": "name.len() > 128", "after": "name.len() >= 130", "source": "crates/asagiri/src/daemon/cri/cdi/device_name_ok.rs"}
+    {"name": "name-129-bytes", "before": "name.len() > 128", "after": "name.len() >= 130", "source": "crates/asagiri/src/daemon/cri/cdi/device_name_ok.rs"},
+    {"name": "review-vendor-last-byte-not-checked", "before": "s[s.len() - 1]", "after": "s[0]", "source": "crates/asagiri/src/daemon/cri/cdi/vendor_or_class_ok.rs"},
+    {"name": "review-name-upper-case-refused", "before": "b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b':'", "after": "b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b':'", "source": "crates/asagiri/src/daemon/cri/cdi/device_name_ok.rs"}
   ],
   "retired_tests": []
 }

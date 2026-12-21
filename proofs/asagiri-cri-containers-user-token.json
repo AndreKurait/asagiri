@@ -23,7 +23,9 @@
     {"name": "lone-sign-refused", "before": "    if start == tok.len() {\n        return UserToken::Name;", "after": "    if start == tok.len() {\n        return UserToken::OutOfRange;"},
     {"name": "name-with-digits-refused", "before": "        if !matches!(tok[index], b'0'..=b'9') {\n            return UserToken::Name;", "after": "        if !matches!(tok[index], b'0'..=b'9') {\n            return UserToken::OutOfRange;"},
     {"name": "sign-not-skipped", "before": "let start = if signed { 1 } else { 0 };", "after": "let start = if signed { 0 } else { 0 };"},
-    {"name": "drop-a-digit", "before": "value = value * 10 + (tok[index] - b'0') as u64;", "after": "value = value * 10;"}
+    {"name": "drop-a-digit", "before": "value = value * 10 + (tok[index] - b'0') as u64;", "after": "value = value * 10;"},
+    {"name": "review-sign-read-as-digit", "before": "let mut index = start;", "after": "let mut index = 0;"},
+    {"name": "review-accumulation-stops-early", "before": "        if value < ID_LIMIT {\n", "after": "        if value < 100 {\n"}
   ],
   "retired_tests": []
 }

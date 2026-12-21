@@ -19,7 +19,9 @@
     {"name": "x-accepted", "before": "byte == b'm' && !m", "after": "(byte == b'm' || byte == b'x') && !m"},
     {"name": "refuse-all", "before": "    true\n}", "after": "    index == 0\n}"},
     {"name": "w-repeat-flag-not-set", "before": "            w = true;", "after": "            w = false;"},
-    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"}
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-upper-case-folded", "before": "let byte = raw[index];", "after": "let byte = raw[index] | 0x20;"},
+    {"name": "review-m-only-early", "before": "byte == b'm' && !m", "after": "byte == b'm' && !m && index < 2"}
   ],
   "retired_tests": []
 }

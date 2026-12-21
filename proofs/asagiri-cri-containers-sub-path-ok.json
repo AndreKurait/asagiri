@@ -21,7 +21,9 @@
     {"name": "trailing-dotdot-missed", "before": "(index + 2 == p.len() || p[index + 2] == b'/')", "after": "(index + 2 < p.len() && p[index + 2] == b'/')"},
     {"name": "dotdot-prefix-refused", "before": "(index + 2 == p.len() || p[index + 2] == b'/')", "after": "(index + 2 <= p.len())"},
     {"name": "single-dot-refused", "before": "&& index + 1 < p.len() && p[index + 1] == b'.' &&", "after": "&& index + 1 <= p.len() &&"},
-    {"name": "nul-accepted", "before": "b'\\n' | 0)", "after": "b'\\n')"}
+    {"name": "nul-accepted", "before": "b'\\n' | 0)", "after": "b'\\n')"},
+    {"name": "review-cr-refused", "before": "b',' | b'\\t' | b'\\n' | 0)", "after": "b',' | b'\\t' | b'\\n' | b'\\r' | 0)"},
+    {"name": "review-dot-name-refused", "before": "p[index + 1] == b'.'", "after": "p[index + 1] != b'/'"}
   ],
   "retired_tests": []
 }
