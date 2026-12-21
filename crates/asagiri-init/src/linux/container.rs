@@ -2150,6 +2150,15 @@ fn missing_dirs(cwd: &CStr) -> Vec<CString> {
     out
 }
 
+mod confinement;
+use confinement::confinement;
+
+const _: () = {
+    assert!(confinement::PRIVILEGED == run_flags::PRIVILEGED);
+    assert!(confinement::NO_SECCOMP == run_flags::NO_SECCOMP);
+    assert!(confinement::NO_NEW_PRIVS == run_flags::NO_NEW_PRIVS);
+};
+
 fn prepare(argv: StrList<'_>, env: StrList<'_>, cwd: &str, user: &str, hostname: Option<&str>, flags: u32, caps: u64) -> io::Result<Prepared> {
     let c = |s: &str| CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "argument contains NUL"));
     let argv = argv.iter().map(c).collect::<io::Result<Vec<_>>>()?;
@@ -2167,6 +2176,8 @@ fn prepare(argv: StrList<'_>, env: StrList<'_>, cwd: &str, user: &str, hostname:
     if tty && !env.iter().any(|e| e.starts_with("TERM=")) {
         envp.push(c("TERM=xterm")?);
     }
+    // Proved: proofs/init-container-confinement.rs.
+    let confined = confinement(flags, caps, default_caps());
     Ok(Prepared {
         argv,
         envp,
@@ -2191,11 +2202,11 @@ fn prepare(argv: StrList<'_>, env: StrList<'_>, cwd: &str, user: &str, hostname:
         net_none: flags & run_flags::NET_NONE != 0,
         tty,
         stdin: flags & run_flags::STDIN != 0,
-        privileged: flags & run_flags::PRIVILEGED != 0,
-        caps: if caps == 0 { default_caps() } else { caps },
+        privileged: confined.privileged,
+        caps: confined.caps,
         custom_seccomp: None,
-        seccomp: flags & (run_flags::PRIVILEGED | run_flags::NO_SECCOMP) == 0,
-        no_new_privs: flags & run_flags::NO_NEW_PRIVS != 0,
+        seccomp: confined.seccomp,
+        no_new_privs: confined.no_new_privs,
         readonly_rootfs: flags & run_flags::READONLY_ROOTFS != 0,
         shm_size: 64 << 20,
         shm: ShmMount::Private,

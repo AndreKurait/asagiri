@@ -1,0 +1,23 @@
+{
+  "summary": "A container's or exec's confinement, for every flag word and mask: privileged exactly when run_flags::PRIVILEGED (bit 6) is set, the seccomp filter exactly when neither PRIVILEGED nor NO_SECCOMP (bit 7) is, so never for a privileged process, no-new-privileges exactly when NO_NEW_PRIVS (bit 8) is, and the capabilities Docker's default set for a zero mask and otherwise the mask unchanged.",
+  "source": "crates/asagiri-init/src/linux/container/confinement.rs",
+  "signature": "pub(super) fn confinement(flags: u32, caps: u64, default_caps: u64) -> Confinement {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "    Confinement {", "file": "proofs/init-container-confinement-body.txt"}
+  ],
+  "mutants": [
+    {"name": "privileged-keeps-seccomp", "before": "flags & (PRIVILEGED | NO_SECCOMP) == 0", "after": "flags & NO_SECCOMP == 0"},
+    {"name": "no-seccomp-ignored", "before": "flags & (PRIVILEGED | NO_SECCOMP) == 0", "after": "flags & PRIVILEGED == 0"},
+    {"name": "explicit-mask-replaced", "before": "if caps == 0 { default_caps } else { caps }", "after": "if caps != u64::MAX { default_caps } else { caps }"},
+    {"name": "zero-mask-is-none", "before": "if caps == 0 { default_caps } else { caps }", "after": "if caps == 0 { 0 } else { caps }"},
+    {"name": "no-seccomp-is-bit-six", "before": "NO_SECCOMP: u32 = 128;", "after": "NO_SECCOMP: u32 = 64;"},
+    {"name": "privileged-flag-moved", "before": "PRIVILEGED: u32 = 64;", "after": "PRIVILEGED: u32 = 32;"},
+    {"name": "no-new-privs-inverted", "before": "flags & NO_NEW_PRIVS != 0", "after": "flags & NO_NEW_PRIVS == 0"}
+  ],
+  "retired_tests": []
+}
