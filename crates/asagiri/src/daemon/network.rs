@@ -817,7 +817,7 @@ pub fn parse_ipam_both(v: &serde_json::Value) -> Result<(Option<Ipam>, Option<Ip
         if out.is_some() {
             return Err("Asagiri supports one IPv4 subnet per network".into());
         }
-        if prefix > 30 || prefix < 8 {
+        if !(8..=30).contains(&prefix) {
             return Err(format!("invalid subnet {subnet}: Asagiri supports prefixes from /8 to /30"));
         }
         let inside = |ip: [u8; 4]| in_subnet(ip, net, prefix);
