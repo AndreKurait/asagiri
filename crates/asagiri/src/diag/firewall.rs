@@ -182,9 +182,8 @@ fn inspect(mut query: impl FnMut(&str, &[&str]) -> io::Result<String>) -> (Strin
     if let Ok(routes) = routes {
         match routes.as_array() {
             Some(items) => for route in items {
-                if let Some(dev) = route["dev"].as_str().filter(|name| interface(name)) {
-                    if !uplinks.iter().any(|old| old == dev) { uplinks.push(dev.to_owned()); }
-                }
+                if let Some(dev) = route["dev"].as_str().filter(|name| interface(name))
+                    && !uplinks.iter().any(|old| old == dev) { uplinks.push(dev.to_owned()); }
             },
             None => { complete = false; text.push_str("UNKNOWN default routes: expected an iproute2 array\n"); }
         }
