@@ -85,6 +85,18 @@
       "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
       "before": "        | head[12] as u64;",
       "after": "        | 0;"
+    },
+    {
+      "name": "review-stream-zero-refused",
+      "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
+      "before": "if n < 9 || n > max {",
+      "after": "if n < 9 || n > max || head[4] == 0 {"
+    },
+    {
+      "name": "review-length-truncated-to-u16",
+      "source": "crates/asagiri/src/daemon/logfile/record_frame.rs",
+      "before": "let len = (9 + data.len()) as u32;",
+      "after": "let len = (9 + data.len()) as u16 as u32;"
     }
   ],
   "retired_tests": []

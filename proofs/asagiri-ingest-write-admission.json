@@ -15,7 +15,9 @@
     {"name": "accept-a-negative-offset", "before": "offset < 0 || end", "after": "offset < -1 || end"},
     {"name": "refuse-exactly-the-limit", "before": "end > max_blob as i128", "after": "end >= max_blob as i128"},
     {"name": "drop-the-length", "before": "let end = offset as i128 + len as i128;", "after": "let end = offset as i128;"},
-    {"name": "limit-before-total", "before": "return WriteAdmission::PastTotal;", "after": "return WriteAdmission::TooLarge;"}
+    {"name": "limit-before-total", "before": "return WriteAdmission::PastTotal;", "after": "return WriteAdmission::TooLarge;"},
+    {"name": "review-negative-offset-needs-a-long-end", "before": "offset < 0 || end", "after": "offset < 0 && end"},
+    {"name": "review-limit-read-as-i64", "before": "end > max_blob as i128", "after": "end > max_blob as i64 as i128"}
   ],
   "retired_tests": []
 }

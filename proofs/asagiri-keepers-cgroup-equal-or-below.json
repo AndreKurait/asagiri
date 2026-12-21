@@ -118,6 +118,18 @@
       "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
       "before": "e_len == 0 || a_len < e_len",
       "after": "e_len == 0 || a_len + 1 < e_len"
+    },
+    {
+      "name": "review-dot-taken-as-separator",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "actual[a_start + e_len] == b'/'",
+      "after": "(actual[a_start + e_len] == b'/' || actual[a_start + e_len] == b'.')"
+    },
+    {
+      "name": "review-expected-not-normalized",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "let (e_start, e_end) = rel(expected);",
+      "after": "let (e_start, e_end) = (0usize, expected.len());"
     }
   ],
   "retired_tests": []

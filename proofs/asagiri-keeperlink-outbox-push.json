@@ -13,7 +13,9 @@
     {"name": "wrapping-sum", "before": "queued.saturating_add(frame)", "after": "queued.wrapping_add(frame)"},
     {"name": "ignore-the-queue", "before": "queued.saturating_add(frame)", "after": "frame"},
     {"name": "push-into-a-closed-link", "before": "if closed {", "after": "if false {"},
-    {"name": "full-reported-as-closed", "before": "return OutboxPush::Full;", "after": "return OutboxPush::Closed;"}
+    {"name": "full-reported-as-closed", "before": "return OutboxPush::Full;", "after": "return OutboxPush::Closed;"},
+    {"name": "review-closed-takes-into-empty-outbox", "before": "if closed {", "after": "if closed && queued > 0 {"},
+    {"name": "review-one-byte-over-taken", "before": "queued.saturating_add(frame) > budget", "after": "queued.saturating_add(frame).saturating_sub(1) > budget"}
   ],
   "retired_tests": []
 }

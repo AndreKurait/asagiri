@@ -12,7 +12,9 @@
     {"name": "one-past-the-limit", "before": "if open < limit", "after": "if open <= limit"},
     {"name": "count-two", "before": "Some(open + 1)", "after": "Some(open + 2)"},
     {"name": "count-not-raised", "before": "Some(open + 1)", "after": "Some(open)"},
-    {"name": "one-slot-short", "before": "if open < limit", "after": "if open + 1 < limit"}
+    {"name": "one-slot-short", "before": "if open < limit", "after": "if open + 1 < limit"},
+    {"name": "review-full-pool-reports-limit", "before": "} else { None }", "after": "} else { Some(limit) }"},
+    {"name": "review-last-slot-refused-at-max", "before": "if open < limit {", "after": "if open < limit && limit < usize::MAX {"}
   ],
   "retired_tests": []
 }

@@ -305,6 +305,18 @@
       "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
       "before": "let hex_from = if len == 64 {",
       "after": "let hex_from = if len == 63 {"
+    },
+    {
+      "name": "review-only-first-segment-checked",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "if (seg == start || cg[seg - 1] == b'/')",
+      "after": "if (seg == start)"
+    },
+    {
+      "name": "review-longer-scope-name-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "before": "} else if len == 78 {",
+      "after": "} else if len >= 78 {"
     }
   ],
   "retired_tests": []

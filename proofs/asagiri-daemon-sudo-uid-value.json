@@ -65,6 +65,16 @@
       "name": "drop-a-digit",
       "before": "uid as u64 * 10 +",
       "after": "uid as u64 +"
+    },
+    {
+      "name": "review-value-low-bit-set",
+      "before": "uid = next as u32;",
+      "after": "uid = (next as u32) | 1;"
+    },
+    {
+      "name": "review-overflow-on-last-digit-wraps",
+      "before": "if next > u32::MAX as u64 {",
+      "after": "if next > u32::MAX as u64 && index + 1 < raw.len() {"
     }
   ],
   "retired_tests": []

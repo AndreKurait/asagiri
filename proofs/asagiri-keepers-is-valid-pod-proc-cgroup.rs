@@ -132,6 +132,9 @@ fn pod_cgroup_leaf(s: &[u8], from: usize, to: usize) -> (result: bool)
 /* EXECUTABLE_BODY:leaf */
 }
 
+// Its own solver: on x86-64 Linux this body ran out of budget in a mutant
+// run that changed only pod_cgroup_leaf, so it must not share solver state.
+#[verifier::spinoff_prover]
 fn pod_proc_cgroup(cg: &[u8], parent: &[u8], rel: impl Fn(&[u8]) -> (usize, usize), leaf: impl Fn(&[u8], usize, usize) -> bool) -> (result: bool)
     requires
         forall|s: &[u8]| rel.requires((s,)),

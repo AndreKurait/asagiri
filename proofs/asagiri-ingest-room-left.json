@@ -13,7 +13,9 @@
     {"name": "refuse-exactly-enough", "before": "free >= more", "after": "free > more"},
     {"name": "wrapping-sum", "before": "more.saturating_add(FREE_FLOOR)", "after": "more.wrapping_add(FREE_FLOOR)"},
     {"name": "unknown-refuses", "before": "None => true,", "after": "None => false,"},
-    {"name": "ignore-the-write", "before": "more.saturating_add(FREE_FLOOR)", "after": "FREE_FLOOR"}
+    {"name": "ignore-the-write", "before": "more.saturating_add(FREE_FLOOR)", "after": "FREE_FLOOR"},
+    {"name": "review-subtract-instead-of-add", "before": "free >= more.saturating_add(FREE_FLOOR)", "after": "free.saturating_sub(more) >= FREE_FLOOR"},
+    {"name": "review-floor-one-short-at-saturation", "before": "free >= more.saturating_add(FREE_FLOOR)", "after": "free > more.saturating_add(FREE_FLOOR - 1)"}
   ],
   "retired_tests": []
 }
