@@ -25,7 +25,9 @@
     {"name": "skip-a-letter", "before": "        k += 1;", "after": "        k += 2;"},
     {"name": "argv1-from-the-nul", "before": "let start1 = end0 + 1;", "after": "let start1 = end0;"},
     {"name": "wrong-word", "before": "b'l', b'a', b'y'", "after": "b'l', b'a', b'x'"},
-    {"name": "accept-on-mismatch", "before": "            return false;\n        }\n        k += 1;", "after": "            return true;\n        }\n        k += 1;"}
+    {"name": "accept-on-mismatch", "before": "            return false;\n        }\n        k += 1;", "after": "            return true;\n        }\n        k += 1;"},
+    {"name": "reviewer-skip-first-letter", "before": "let mut k = 0;", "after": "let mut k = 1;"},
+    {"name": "reviewer-longer-last-arg", "before": "if end1 - start1 != HOSTRELAY.len() {", "after": "if end1 - start1 != HOSTRELAY.len() && end1 < cmdline.len() {"}
   ],
   "retired_tests": []
 }

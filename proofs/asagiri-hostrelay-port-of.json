@@ -14,7 +14,9 @@
     {"name": "need-three-bytes", "before": "data.len() - at < 2", "after": "data.len() - at < 3"},
     {"name": "unchecked-offset", "before": "at > data.len() || ", "after": ""},
     {"name": "little-endian", "before": "(data[at] as u16) * 256 + data[at + 1] as u16", "after": "(data[at + 1] as u16) * 256 + data[at] as u16"},
-    {"name": "wrong-radix", "before": "* 256", "after": "* 255"}
+    {"name": "wrong-radix", "before": "* 256", "after": "* 255"},
+    {"name": "reviewer-zero-port-not-none", "before": "return None;", "after": "return Some(0);"},
+    {"name": "reviewer-high-byte-only", "before": "+ data[at + 1] as u16", "after": "+ 0"}
   ],
   "retired_tests": []
 }

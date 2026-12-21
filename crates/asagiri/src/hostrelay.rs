@@ -53,7 +53,7 @@ use encode_frame_header::encode_frame_header;
 #[path = "hostrelay/is_hostrelay_cmdline.rs"]
 mod is_hostrelay_cmdline;
 
-// Only Linux's hostrelay_pid_matches (and the unix tests) call it.
+// Only Linux's hostrelay_pid_matches calls it.
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 use is_hostrelay_cmdline::is_hostrelay_cmdline;
 
@@ -112,7 +112,6 @@ pub fn is_wsl() -> bool {
 const HOST_LOCK_FILE: &str = "/run/asagiri-hostrelay.lock";
 #[cfg(unix)]
 const HOST_PID_FILE: &str = "/run/asagiri-hostrelay.pid";
-
 
 #[cfg(unix)]
 fn read_pid_file(path: &std::path::Path) -> Option<u32> {

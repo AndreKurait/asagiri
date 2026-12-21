@@ -20,7 +20,9 @@
     {"name": "accept-dash", "before": "b'0'..=b'9'", "after": "b'-'..=b'9'"},
     {"name": "drop-zero", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"},
     {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
-    {"name": "accept-anything", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"}
+    {"name": "accept-anything", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"},
+    {"name": "reviewer-check-last-byte-only", "before": "matches!(f[index]", "after": "matches!(f[f.len() - 1]"},
+    {"name": "reviewer-refuse-one-byte-id", "before": "if f.is_empty() {", "after": "if f.len() == 1 {"}
   ],
   "retired_tests": []
 }

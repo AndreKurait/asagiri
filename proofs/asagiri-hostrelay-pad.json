@@ -17,7 +17,9 @@
   "mutants": [
     {"name": "nonzero-padding", "before": "buf.push(0);", "after": "buf.push(1);"},
     {"name": "no-padding", "before": "        buf.push(0);\n", "after": ""},
-    {"name": "pad-twice", "before": "buf.push(0);", "after": "buf.push(0);\n        buf.push(0);"}
+    {"name": "pad-twice", "before": "buf.push(0);", "after": "buf.push(0);\n        buf.push(0);"},
+    {"name": "reviewer-overwrite-last-byte", "before": "buf.push(0);", "after": "buf.pop();\n        buf.push(0);\n        buf.push(0);"},
+    {"name": "reviewer-insert-at-front", "before": "buf.push(0);", "after": "buf.insert(0, 0);"}
   ],
   "retired_tests": []
 }

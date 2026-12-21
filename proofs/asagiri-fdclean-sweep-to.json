@@ -50,6 +50,16 @@
       "name": "skip-first-fd",
       "before": "let mut index = 0;",
       "after": "let mut index = 1;"
+    },
+    {
+      "name": "reviewer-empty-default-high",
+      "before": "unwrap_or(256)",
+      "after": "unwrap_or(16_200)"
+    },
+    {
+      "name": "reviewer-saturate-to-zero",
+      "before": "{ i32::MAX }",
+      "after": "{ 0 }"
     }
   ],
   "retired_tests": []
