@@ -29,8 +29,10 @@ use super::engine::{Engine, Error, ExecConfig, Status};
 use super::http::{self, Request};
 
 mod clean_path_bytes;
+mod extra_host_name_end;
 
 use clean_path_bytes::clean_path_bytes;
+use extra_host_name_end::extra_host_name_end;
 
 /// The image buildx's docker-container driver runs, by the tag it uses.
 pub const IMAGE: &str = "moby/buildkit:buildx-stable-1";
@@ -1115,15 +1117,12 @@ fn clean_path(p: &str) -> Result<String, Error> {
 }
 
 fn parse_extra_host(h: &str) -> Result<String, Error> {
-    let sep = match (h.find(':'), h.find('=')) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => return Err(Error::BadRequest(format!("invalid extra host {h}"))),
+    // `sep` is at a `:` or `=`: a char boundary.
+    let Some(sep) = extra_host_name_end(h.as_bytes()) else {
+        return Err(Error::BadRequest(format!("invalid extra host {h}")));
     };
     let (name, ip) = (&h[..sep], &h[sep + 1..]);
-    let valid_name = !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control() || matches!(b, b'=' | b',' | b' ' | b'\t'));
-    let valid_ip = ip == "host-gateway" || ip.parse::<std::net::IpAddr>().is_ok();
-    if !valid_name || !valid_ip {
+    if ip != "host-gateway" && ip.parse::<std::net::IpAddr>().is_err() {
         return Err(Error::BadRequest(format!("invalid extra host {h}")));
     }
     let ip = if ip == "host-gateway" { super::ports::HOST_ADDR } else { ip };

@@ -1,0 +1,66 @@
+{
+  "summary": "An --add-host entry's name ends at its first ':' or '=' exactly when that separator exists, the name before it is not empty and has no ASCII control byte, ',' or space, so a valid name never holds a comma, newline or separator.",
+  "source": "crates/asagiri/src/daemon/builder/extra_host_name_end.rs",
+  "signature": "pub(super) fn extra_host_name_end(h: &[u8]) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while sep < h.len() && h[sep] != b':' && h[sep] != b'=' {",
+      "file": "proofs/asagiri-builder-extra-host-name-end-loop.txt"
+    },
+    {
+      "anchor": "            return None;",
+      "file": "proofs/asagiri-builder-extra-host-name-end-bad.txt"
+    },
+    {
+      "anchor": "    if sep",
+      "file": "proofs/asagiri-builder-extra-host-name-end-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "comma-allowed",
+      "before": "0x7f | b',' | b' '",
+      "after": "0x7f | b' '"
+    },
+    {
+      "name": "space-allowed",
+      "before": "0x7f | b',' | b' '",
+      "after": "0x7f | b','"
+    },
+    {
+      "name": "delete-allowed",
+      "before": "0x7f | b',' | b' '",
+      "after": "b',' | b' '"
+    },
+    {
+      "name": "unit-separator-allowed",
+      "before": "h[sep] < 0x20",
+      "after": "h[sep] < 0x1f"
+    },
+    {
+      "name": "empty-name-accepted",
+      "before": "sep == 0 || sep == h.len()",
+      "after": "sep == h.len()"
+    },
+    {
+      "name": "no-separator-accepted",
+      "before": "sep == 0 || sep == h.len()",
+      "after": "sep == 0"
+    },
+    {
+      "name": "separator-included",
+      "before": "    Some(sep)\n",
+      "after": "    Some(sep + 1)\n"
+    }
+  ],
+  "retired_tests": []
+}
