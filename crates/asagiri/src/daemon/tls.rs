@@ -25,8 +25,10 @@ pub const CA_NAME: &str = "Asagiri Local Certificate Authority";
 const SUFFIXES: [&str; 2] = ["asagiri.local", "asagiri.localhost"];
 
 mod civil;
+mod der_total_len;
 mod ours_bytes;
 use civil::civil;
+use der_total_len::der_total_len;
 use ours_bytes::ours_bytes;
 
 pub fn dir() -> Option<PathBuf> {
@@ -67,16 +69,7 @@ fn err(e: rcgen::Error) -> io::Error {
 }
 
 fn valid_ca_der(der: &[u8], key: &KeyPair) -> bool {
-    if der.len() < 4 || der[0] != 0x30 {
-        return false;
-    }
-    let total = match der[1] {
-        n if n < 0x80 => 2 + n as usize,
-        0x81 => 3 + *der.get(2).unwrap_or(&0) as usize,
-        0x82 if der.len() >= 4 => 4 + u16::from_be_bytes([der[2], der[3]]) as usize,
-        0x83 if der.len() >= 5 => 5 + u32::from_be_bytes([0, der[2], der[3], der[4]]) as usize,
-        _ => return false,
-    };
+    let Some(total) = der_total_len(der) else { return false };
     let Some(spki) = pem_to_der(&key.public_key_pem()) else { return false };
     total == der.len() && !spki.is_empty() && der.windows(spki.len()).any(|w| w == &*spki)
 }

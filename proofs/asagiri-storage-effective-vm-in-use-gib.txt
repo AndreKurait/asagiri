@@ -1,0 +1,4 @@
+            proof {
+                assert((1u64 << 30u64) == 1073741824u64) by (bit_vector);
+            }
+            if raw 

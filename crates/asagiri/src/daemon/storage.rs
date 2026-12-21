@@ -49,6 +49,18 @@ mod statvfs_bytes_from_counts;
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 use statvfs_bytes_from_counts::statvfs_bytes_from_counts;
 
+#[cfg(any(target_os = "macos", test))]
+mod reclaimable_bytes;
+#[cfg(any(target_os = "macos", test))]
+use reclaimable_bytes::reclaimable_bytes;
+
+// Only macOS's report calls them outside the tests.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+mod max_ext4_overhead;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+mod effective_vm_in_use;
+use max_ext4_overhead::max_ext4_overhead;
+
 /// On a Linux host, where the agent keeps layers, containers and volumes
 /// while the data folder is the default one.
 #[cfg(target_os = "linux")]
@@ -435,19 +447,6 @@ static RECLAIMING: AtomicBool = AtomicBool::new(false);
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 const DISK_OVERHEAD_FILE: &str = "vm/disk-overhead";
 
-/// Reclaimable bytes under this threshold (64 MiB) are reported as 0 so
-/// filesystem metadata slack does not prompt pointless trims.
-#[cfg(any(target_os = "macos", test))]
-pub const RECLAIM_THRESHOLD: u64 = 64 << 20;
-
-/// Reclaimable bytes from host-allocated disk size vs in-use bytes inside the
-/// VM, applying [`RECLAIM_THRESHOLD`].
-#[cfg(any(target_os = "macos", test))]
-pub fn reclaimable_bytes(disk_host: Option<u64>, disk_in_use: Option<u64>) -> Option<u64> {
-    let diff = disk_host?.saturating_sub(disk_in_use?);
-    Some(if diff > RECLAIM_THRESHOLD { diff } else { 0 })
-}
-
 /// Allocated bytes (`st_blocks * 512`) and logical byte length (`st_size`) of
 /// `<root>/vm/data.img`, if present.
 #[cfg(any(target_os = "macos", test))]
@@ -461,19 +460,6 @@ pub fn data_img_stats(root: &Path) -> Option<(u64, u64)> {
 #[cfg(any(target_os = "macos", test))]
 pub fn data_img_allocated(root: &Path) -> Option<u64> {
     data_img_stats(root).map(|(alloc, _)| alloc)
-}
-
-/// Upper bound on ext4's static metadata overhead (`logical_len - capacity`:
-/// superblocks, group descriptors, bitmaps, journal, and inode tables), capped
-/// to 1/16th of `capacity` + 512 MiB so an online-grown `data.img` whose guest
-/// filesystem has not resized yet never treats the unmounted tail as overhead.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-fn max_ext4_overhead(logical_len: u64, capacity: u64) -> u64 {
-    if capacity == 0 || logical_len <= capacity {
-        return 0;
-    }
-    let cap = (capacity >> 4).saturating_add(512 << 20);
-    logical_len.saturating_sub(capacity).min(cap)
 }
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -494,10 +480,8 @@ fn write_disk_overhead(root: &Path, bytes: u64) {
     }
 }
 
-/// Effective bytes in use inside `data.img`, combining occupied filesystem
-/// data blocks (`raw_in_use`) with allocated non-trimmable ext4 metadata so
-/// `reclaimable_bytes(disk_host, effective_in_use)` matches what `FITRIM` can
-/// actually return to macOS.
+/// Effective bytes in use inside `data.img` (effective_vm_in_use.rs, with
+/// [`max_ext4_overhead()`]).
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 fn effective_vm_in_use(
     disk_host: Option<u64>,
@@ -506,38 +490,7 @@ fn effective_vm_in_use(
     capacity: Option<u64>,
     recorded_overhead: Option<u64>,
 ) -> (Option<u64>, Option<u64>) {
-    let Some(raw) = raw_in_use else {
-        return (None, None);
-    };
-    let ext4_meta = match (logical_len, capacity) {
-        (Some(len), Some(cap)) => max_ext4_overhead(len, cap),
-        _ => 0,
-    };
-    let overhead = match recorded_overhead {
-        Some(saved) => match disk_host {
-            // If host allocation minus used data shrank below the saved floor
-            // (e.g. newly written files reused previously-allocated blocks),
-            // clamp downward and update the saved floor.
-            Some(host) => saved.min(host.saturating_sub(raw)),
-            None => saved,
-        },
-        None => {
-            // Before the first explicit reclaim records an exact post-FITRIM
-            // floor: a fresh disk (< 1 GiB of files) has near-zero initialized
-            // inode tables, whereas a mature populated disk (>= 1 GiB of files)
-            // has already completed `ext4lazyinit` across its block groups.
-            if raw >= (1 << 30) {
-                match disk_host {
-                    Some(host) => ext4_meta.min(host.saturating_sub(raw)),
-                    None => ext4_meta,
-                }
-            } else {
-                0
-            }
-        }
-    };
-    let clamped_update = recorded_overhead.filter(|&saved| overhead < saved).map(|_| overhead);
-    (Some(raw.saturating_add(overhead)), clamped_update)
+    effective_vm_in_use::effective_vm_in_use(disk_host, logical_len, raw_in_use, capacity, recorded_overhead, max_ext4_overhead)
 }
 
 #[cfg(target_os = "linux")]
@@ -1636,15 +1589,8 @@ mod tests {
     }
 
     #[test]
-    fn reclaimable_threshold_and_data_img_allocated_bytes() {
-        assert_eq!(reclaimable_bytes(None, Some(100)), None);
-        assert_eq!(reclaimable_bytes(Some(100), None), None);
-        assert_eq!(reclaimable_bytes(Some(100), Some(200)), Some(0));
-        assert_eq!(reclaimable_bytes(Some(100 + RECLAIM_THRESHOLD), Some(100)), Some(0));
-        assert_eq!(
-            reclaimable_bytes(Some(100 + RECLAIM_THRESHOLD + 1), Some(100)),
-            Some(RECLAIM_THRESHOLD + 1)
-        );
+    fn data_img_allocated_bytes_and_reclaimable_status() {
+        // The threshold itself is proved by asagiri-storage-reclaimable-bytes.
         let d = scratch("reclaim-alloc");
         assert_eq!(data_img_allocated(&d), None);
         data(&d);
@@ -1716,8 +1662,6 @@ mod tests {
         assert_eq!(fresh_used, Some(20_000_000));
         assert_eq!(reclaimable_bytes(Some(2_020_000_000), fresh_used), Some(2_000_000_000));
 
-        // Online-grown un-resized disk (`logical >> capacity`) caps static overhead safely.
-        assert!(max_ext4_overhead(256 << 30, 64 << 30) <= (4 << 30) + (512 << 20));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -18,6 +18,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use asagiri_proto::{HEADER, LayerBegin, Msg, Stats, Stream};
 use asagiri_vmm::Vm;
 
+mod credit_after_add;
+use credit_after_add::credit_after_add;
+
 /// A reply to one request.
 #[derive(Debug)]
 pub enum Reply {
@@ -424,7 +427,7 @@ impl Windows {
     }
     fn add(&self, id: &str, n: usize) {
         if let Some(c) = self.lock().by_id.get_mut(id) {
-            *c = (*c + n).min(asagiri_proto::INPUT_WINDOW);
+            *c = credit_after_add(*c, n, asagiri_proto::INPUT_WINDOW);
         }
         self.changed.notify_all();
     }
@@ -1691,6 +1694,22 @@ fn note_left_out_routes(logged: &std::sync::atomic::AtomicUsize, left_out: usize
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
+
+    /// `Windows::add` passes `INPUT_WINDOW` to credit_after_add (whose
+    /// arithmetic is proved by asagiri-vmlink-credit-after-add) and only
+    /// changes an open process's credit.
+    #[test]
+    fn consumed_input_refills_the_credit_up_to_the_window() {
+        let windows = Windows::default();
+        windows.open("p");
+        assert!(windows.take("p", 1000).unwrap());
+        windows.add("p", 400);
+        assert_eq!(windows.lock().by_id["p"], asagiri_proto::INPUT_WINDOW - 600);
+        windows.add("p", u32::MAX as usize);
+        assert_eq!(windows.lock().by_id["p"], asagiri_proto::INPUT_WINDOW);
+        windows.add("gone", 5);
+        assert!(!windows.lock().by_id.contains_key("gone"));
+    }
 
     #[test]
     fn egress_routes_left_out_are_logged_once_with_the_count() {

@@ -1,0 +1,49 @@
+{
+  "summary": "A process's stdin credit after the guest reports consumed bytes is, for every credit, count and window, the credit plus the count held at the window, without overflow, so an over-reporting guest can never raise the bytes in flight past INPUT_WINDOW and a report never lowers a credit within it.",
+  "source": "crates/asagiri/src/daemon/vmlink/credit_after_add.rs",
+  "signature": "pub(super) fn credit_after_add(credit: usize, n: usize, window: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "not-capped",
+      "before": "credit.saturating_add(n).min(window)",
+      "after": "credit.saturating_add(n)"
+    },
+    {
+      "name": "wraps",
+      "before": "credit.saturating_add(n)",
+      "after": "credit.wrapping_add(n)"
+    },
+    {
+      "name": "report-ignored",
+      "before": "credit.saturating_add(n).min(window)",
+      "after": "credit.min(window)"
+    },
+    {
+      "name": "cap-raises",
+      "before": ".min(window)",
+      "after": ".max(window)"
+    },
+    {
+      "name": "unchecked-sum",
+      "before": "credit.saturating_add(n)",
+      "after": "(credit + n)"
+    },
+    {
+      "name": "review2-credit-replaced",
+      "before": "credit.saturating_add(n).min(window)",
+      "after": "n.min(window)"
+    },
+    {
+      "name": "review2-credit-lowered",
+      "before": "credit.saturating_add(n)",
+      "after": "credit.saturating_sub(n)"
+    }
+  ],
+  "retired_tests": []
+}

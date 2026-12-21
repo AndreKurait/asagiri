@@ -29,7 +29,9 @@ use super::api::{Next, error, reply};
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
 
+mod quick_count;
 mod same_device;
+use quick_count::quick_count;
 use same_device::same_device;
 
 struct Session {
@@ -350,7 +352,6 @@ impl Wanted {
 }
 
 const QUICK: Duration = Duration::from_secs(5);
-const MAX_QUICK: u32 = 5;
 /// Attaches that fail in a row before Asagiri leaves the device to the Mac.
 const MAX_FAILURES: u32 = 5;
 
@@ -386,24 +387,22 @@ fn left(ident: Ident, name: &str, lasted: Duration) {
 /// Records a device that left. False when it has left too often right
 /// after being attached, and is no longer waited for.
 fn note_left(w: &mut Vec<Wanted>, ident: Ident, name: &str, lasted: Duration) -> bool {
-    let quick = u32::from(lasted < QUICK);
     let rejoin = NEXT_REJOIN.fetch_add(1, Ordering::Relaxed);
-    let i = match w.iter().position(|x| x.ident.same(&ident)) {
+    let at = w.iter().position(|x| x.ident.same(&ident));
+    let Some(quick) = quick_count(at.map(|i| w[i].quick), lasted < QUICK) else {
+        if let Some(i) = at {
+            w.remove(i);
+        }
+        return false;
+    };
+    match at {
         Some(i) => {
             let x = &mut w[i];
-            x.quick = if quick == 1 { x.quick + 1 } else { 0 };
+            x.quick = quick;
             (x.failures, x.next, x.ident, x.back) = (0, Instant::now(), ident, false);
             x.rejoin = rejoin;
-            i
         }
-        None => {
-            w.push(Wanted { ident, rejoin, name: name.to_owned(), back: false, quick, failures: 0, next: Instant::now() });
-            w.len() - 1
-        }
-    };
-    if w[i].quick >= MAX_QUICK {
-        w.remove(i);
-        return false;
+        None => w.push(Wanted { ident, rejoin, name: name.to_owned(), back: false, quick, failures: 0, next: Instant::now() }),
     }
     true
 }
@@ -502,6 +501,7 @@ fn set_timeout(fd: &OwnedFd, t: Option<Duration>) {
 
 #[cfg(test)]
 mod tests {
+    use super::quick_count::MAX_QUICK;
     use super::*;
 
     #[test]

@@ -1,0 +1,50 @@
+{
+  "summary": "A USB device's quick-leave count is, for every count the wait list can hold, one more after a session shorter than QUICK (1 for a first sighting) and 0 after a longer one, and the device is let go exactly when that reaches MAX_QUICK (5), so four quick drops in a row are waited for and the fifth is not.",
+  "source": "crates/asagiri/src/daemon/usb/quick_count.rs",
+  "signature": "pub(super) fn quick_count(prev: Option<u32>, quick: bool) -> Option<u32> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "mutants": [
+    {
+      "name": "one-more-drop",
+      "before": "if count >= MAX_QUICK {",
+      "after": "if count > MAX_QUICK {"
+    },
+    {
+      "name": "long-session-counted",
+      "before": "(_, false) => 0,",
+      "after": "(_, false) => 1,"
+    },
+    {
+      "name": "first-sighting-not-counted",
+      "before": "(None, true) => 1,",
+      "after": "(None, true) => 0,"
+    },
+    {
+      "name": "limit-six",
+      "before": "MAX_QUICK: u32 = 5;",
+      "after": "MAX_QUICK: u32 = 6;"
+    },
+    {
+      "name": "counts-twice",
+      "before": "p + 1",
+      "after": "p + 2"
+    },
+    {
+      "name": "review2-known-device-restarts",
+      "before": "(Some(p), true) => p + 1,",
+      "after": "(Some(_), true) => 1,"
+    },
+    {
+      "name": "review2-never-let-go",
+      "before": "return None;",
+      "after": "return Some(count);"
+    }
+  ],
+  "retired_tests": []
+}
