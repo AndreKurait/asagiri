@@ -1,0 +1,24 @@
+{
+  "summary": "A report section longer than its budget is cut at the largest index at most the budget that is 0 or not a UTF-8 continuation byte, so the kept part never exceeds the budget and never ends inside a character; a section that fits is kept whole.",
+  "source": "crates/asagiri/src/diag/report/first_cut.rs",
+  "signature": "pub(super) fn first_cut(text: &[u8], max: usize) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "{\n        to -= 1;", "file": "proofs/asagiri-report-first-cut-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "cut-text-that-fits", "before": "text.len() <= max", "after": "text.len() < max"},
+    {"name": "byte-one-never-cut-to", "before": "while to > 0 &&", "after": "while to > 1 &&"},
+    {"name": "lead-byte-taken-as-continuation", "before": "0x80..=0xbf", "after": "0x80..=0xc2"},
+    {"name": "one-byte-short", "before": "    Some(to)\n}", "after": "    Some(to.saturating_sub(1))\n}"}
+  ],
+  "retired_tests": []
+}

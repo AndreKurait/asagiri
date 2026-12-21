@@ -1,0 +1,7 @@
+    while from < text.len() && matches!(text[from], 0x80..=0xbf)
+        invariant
+            text@.len() > max,
+            text@.len() - max <= from <= text@.len(),
+            start_at_or_above(text@, from as int) == start_at_or_above(text@, text@.len() - max),
+        decreases text@.len() - from,
+    {
