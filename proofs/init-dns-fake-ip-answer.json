@@ -1,0 +1,36 @@
+{
+  "summary": "A DNS reply's answers carry a Fake-IP address exactly when, walking its ANCOUNT records from the end of its question (names ended by a root label or a 2-byte pointer), one of them, before any record is cut short, is an A record with 4 bytes of data in 198.18.0.0/15 other than the host's address; no message is read out of bounds.",
+  "source": "crates/asagiri-init/src/linux/dns/fake_ip_answer.rs",
+  "signature": "pub(super) fn fake_ip_answer(msg: &[u8], question_end: usize, host: [u8; 4]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while left > 0 {", "file": "proofs/init-dns-fake-ip-answer-records.txt"},
+    {"anchor": "        loop {", "file": "proofs/init-dns-fake-ip-answer-name.txt"},
+    {"anchor": "                break;\n            }\n            if b &", "file": "proofs/init-dns-fake-ip-answer-root.txt"},
+    {"anchor": "                break;\n            }\n            pos +=", "file": "proofs/init-dns-fake-ip-answer-pointer.txt"}
+  ],
+  "mutants": [
+    {"name": "pointer-one-byte", "before": "pos += 2;", "after": "pos += 1;"},
+    {"name": "label-length-off-by-one", "before": "pos += 1 + (b as usize);", "after": "pos += b as usize;"},
+    {"name": "header-cut-allowed", "before": "if pos + 10 > msg.len() {", "after": "if pos + 9 > msg.len() {"},
+    {"name": "data-cut-allowed", "before": "if pos + rdlen > msg.len() {", "after": "if pos + rdlen > msg.len() + 1 {"},
+    {"name": "any-type", "before": "if rtype == 1\n", "after": "if rtype != 28\n"},
+    {"name": "only-198-18", "before": "(msg[pos + 1] & 0xfe) == 18", "after": "msg[pos + 1] == 18"},
+    {"name": "host-not-excluded", "before": "&& msg[pos + 3] == host[3])", "after": "&& msg[pos + 3] == host[3] && false)"},
+    {"name": "question-count-read", "before": "msg[6] as usize * 256 + msg[7] as usize", "after": "msg[4] as usize * 256 + msg[5] as usize"},
+    {"name": "class-read-as-length", "before": "msg[pos + 8] as usize * 256 + msg[pos + 9] as usize", "after": "msg[pos + 2] as usize * 256 + msg[pos + 3] as usize"},
+    {"name": "next-record-skips-data", "before": "        pos += rdlen;\n", "after": "        pos += 0;\n"},
+    {"name": "review-any-high-bit-is-pointer", "before": "if b & 0xc0 == 0xc0 {", "after": "if b & 0xc0 != 0 {"},
+    {"name": "review-long-a-data", "before": "rdlen == 4", "after": "rdlen >= 4"}
+  ],
+  "retired_tests": []
+}

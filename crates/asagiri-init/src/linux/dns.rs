@@ -33,21 +33,27 @@ use std::time::{Duration, Instant};
 use super::sys;
 
 mod dns_name;
+mod fake_ip_answer;
 mod framed_reply;
 mod nodata;
 mod question_parts;
+mod rd;
 mod refused;
 mod response_matches;
 mod servfail;
+mod slot_admission;
 mod wait_ms;
 
 use dns_name::dns_name_bytes;
+use fake_ip_answer::fake_ip_answer;
 use framed_reply::framed_reply;
 use nodata::nodata;
 use question_parts::question_parts;
+use rd::rd;
 use refused::refused;
 use response_matches::response_matches_question;
 use servfail::servfail;
+use slot_admission::{Admission, MAX_OWN_PER_CLIENT, MAX_PER_CLIENT, slot_admission};
 use wait_ms::wait_ms_nanos;
 
 const TTL: u32 = 600;
@@ -64,14 +70,6 @@ fn dns_name(n: &str) -> bool {
 const HOST_NAMES: &[&str] = &["host.docker.internal", "host.asagiri.internal", "gateway.docker.internal"];
 /// Forwarded queries not answered within this are dropped.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
-/// At most this many forwarded queries in flight (each has its own socket);
-/// more are dropped, and the client asks again.
-const MAX_PENDING: usize = 1024;
-/// At most this many of them from one container (or one address on a
-/// bridge), so a container flooding lookups can't take DNS from the rest,
-/// while large parallel package managers (`npm ci`, `pnpm`, `go mod`) never
-/// drop concurrent bursts.
-const MAX_PER_CLIENT: usize = 256;
 /// How long the agent's loop may wait for the host to take a relayed
 /// lookup's connection.
 const RELAY_CONNECT: Duration = Duration::from_millis(250);
@@ -90,10 +88,6 @@ pub const MAX_OWN_SERVERS: usize = 3;
 const OWN_WAIT: Duration = Duration::from_secs(4);
 /// The most a query to a container's own servers lives: each server's wait.
 const OWN_DEADLINE: Duration = Duration::from_secs(4 * MAX_OWN_SERVERS as u64);
-/// Queries with its own `--dns` servers one container may have in flight:
-/// they can live `OWN_DEADLINE`, so they get a smaller share of the slots
-/// than `MAX_PER_CLIENT`. One more is answered SERVFAIL at once.
-const MAX_OWN_PER_CLIENT: usize = 16;
 const _: () = assert!(MAX_OWN_PER_CLIENT < MAX_PER_CLIENT);
 /// Largest reply the host relay or a TCP upstream may send (a DNS over TCP frame's limit).
 const MAX_RELAYED: usize = 2 + 65_535;
@@ -866,14 +860,15 @@ impl Dns {
             mine += 1;
             mine_own += usize::from(p.own.is_some());
         }
-        if self.pending.len() >= MAX_PENDING || mine >= MAX_PER_CLIENT || (own.is_some() && mine_own >= MAX_OWN_PER_CLIENT) {
-            // With its own servers (or over TCP) the client is told at once;
-            // else UDP asks again.
-            if own.is_some() || tcp_client.is_some() {
+        // Proved: proofs/init-dns-slot-admission.rs.
+        match slot_admission(self.pending.len(), mine, mine_own, own.is_some(), tcp_client.is_some()) {
+            Admission::Take => {}
+            Admission::Servfail => {
                 let fail = servfail(id_of(q), rd(q), &q[12..end]);
                 self.reply_now(server, client, tcp_client, &fail);
+                return;
             }
-            return;
+            Admission::Drop => return,
         }
         let Some(our) = random_id() else { return };
         let mut msg = q.to_vec();
@@ -1461,11 +1456,6 @@ fn id_of(q: &[u8]) -> u16 {
     u16::from_be_bytes([q[0], q[1]])
 }
 
-/// Whether query `q` asked for recursion (RD), which a reply copies.
-fn rd(q: &[u8]) -> bool {
-    q.get(2).is_some_and(|f| f & 0x01 != 0)
-}
-
 /// A UDP socket connected to `dest`:53 with `msg` sent on it, or None if
 /// it couldn't be sent (no route, the network down).
 fn ask(dest: [u8; 4], msg: &[u8]) -> Option<OwnedFd> {
@@ -1645,32 +1635,10 @@ fn response_matches(msg: &[u8], pending: &Pending) -> bool {
 /// benchmarking space, used by macOS security network extensions as a
 /// synthetic Fake-IP range, #367), excluding `host.docker.internal`.
 fn answer_has_fake_ip(msg: &[u8]) -> bool {
-    let Some((_, _, mut pos)) = parse_question(msg) else { return false };
-    let ancount = u16::from_be_bytes([msg[6], msg[7]]) as usize;
-    for _ in 0..ancount {
-        loop {
-            let Some(&b) = msg.get(pos) else { return false };
-            if b == 0 {
-                pos += 1;
-                break;
-            }
-            if b & 0xc0 == 0xc0 {
-                pos += 2;
-                break;
-            }
-            pos += 1 + (b as usize);
-        }
-        let Some(hdr) = msg.get(pos..pos + 10) else { return false };
-        let rtype = u16::from_be_bytes([hdr[0], hdr[1]]);
-        let rdlen = u16::from_be_bytes([hdr[8], hdr[9]]) as usize;
-        pos += 10;
-        let Some(rdata) = msg.get(pos..pos + rdlen) else { return false };
-        if rtype == 1 && rdlen == 4 && rdata[0] == 198 && (rdata[1] & 0xfe) == 18 && rdata != super::net::HOST_ADDR {
-            return true;
-        }
-        pos += rdlen;
-    }
-    false
+    // The walk is proved: proofs/init-dns-fake-ip-answer.rs (question_parts
+    // gives 17 <= end <= msg.len(), so the header's ANCOUNT is there).
+    let Some((_, _, end)) = question_parts(msg) else { return false };
+    fake_ip_answer(msg, end, super::net::HOST_ADDR)
 }
 
 fn random_id() -> Option<u16> {
@@ -2709,16 +2677,6 @@ mod tests {
         assert_eq!(dns.pending[0].query, sent, "untouched with no server left");
     }
 
-    /// SERVFAIL copies the query's recursion-desired flag.
-    #[test]
-    fn servfail_copies_recursion_desired() {
-        let mut q = query("example.com", 1);
-        assert!(super::rd(&q));
-        assert_eq!(super::servfail(7, super::rd(&q), &q[12..])[2], 0x81);
-        q[2] &= !0x01;
-        assert_eq!(super::servfail(7, super::rd(&q), &q[12..])[2..4], [0x80, 0x82]);
-        assert!(!super::rd(&[]));
-    }
     use std::time::Instant;
 
     /// A query for `name` of `qtype`, as a resolver sends it.
