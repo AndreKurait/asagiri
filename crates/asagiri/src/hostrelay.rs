@@ -63,6 +63,10 @@ mod port_of;
 
 use port_of::port_of;
 
+// Netlink's 4-byte padding, for host_net (proved for every buffer).
+#[path = "hostrelay/pad.rs"]
+mod pad;
+
 /// WSL → Windows: a connection to the proxy or host-gateway on the port in the data (u16 BE).
 pub const OPEN: u8 = 1;
 pub const DATA: u8 = 2;
@@ -731,6 +735,7 @@ fn start_host_gateway(addr: [u8; 4], conns: &Arc<Conns>, out: &Out, next: &Arc<A
 /// WSL distros with neither `ip` nor `nft` binaries).
 #[cfg(target_os = "linux")]
 mod host_net {
+    use super::pad::pad;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -764,12 +769,6 @@ mod host_net {
     pub struct Msg {
         pub buf: Vec<u8>,
         nests: Vec<usize>,
-    }
-
-    fn pad(buf: &mut Vec<u8>) {
-        while buf.len() % 4 != 0 {
-            buf.push(0);
-        }
     }
 
     impl Msg {
