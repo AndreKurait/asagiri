@@ -1,0 +1,19 @@
+{
+  "summary": "A daemon ID read back from engine-id is accepted exactly when it is 1 to 128 bytes and every byte is an ASCII letter or digit, '-' or ':'.",
+  "source": "crates/asagiri/src/daemon/identity/valid_daemon_id.rs",
+  "signature": "pub(super) fn valid_daemon_id(id: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied at end of loop body", "invariant not satisfied before loop"],
+  "annotations": [
+    {"anchor": "    while index < id.len() {", "file": "proofs/asagiri-identity-valid-daemon-id-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "if id.is_empty() || id.len() > 128 {", "after": "if id.len() > 128 {"},
+    {"name": "accept-129-bytes", "before": "id.len() > 128", "after": "id.len() > 129"},
+    {"name": "refuse-128-bytes", "before": "id.len() > 128", "after": "id.len() >= 128"},
+    {"name": "accept-a-dot", "before": "b'-' | b':'", "after": "b'-' | b':' | b'.'"},
+    {"name": "refuse-a-colon", "before": "b'-' | b':'", "after": "b'-'"},
+    {"name": "skip-every-other-byte", "before": "index += 1;", "after": "index += 2;"}
+  ],
+  "retired_tests": []
+}
