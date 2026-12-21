@@ -1265,7 +1265,11 @@ mod tests {
             let dir = f.parent().unwrap();
             assert_eq!(dir.parent().unwrap(), base);
             let name = dir.file_name().unwrap().to_str().unwrap();
-            assert!(!name.contains(&std::process::id().to_string()) && name.len() >= "asagiri-build-".len() + 32, "{name}");
+            // 32 hex digits from 16 random bytes, nothing else: not the
+            // process id (looking for the id's digits inside random hex
+            // found them by chance when the id was short, as in a container).
+            let random = name.strip_prefix("asagiri-build-").unwrap_or_default();
+            assert!(random.len() == 32 && random.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{name}");
             assert_eq!(std::fs::symlink_metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
             assert!(std::fs::symlink_metadata(f).unwrap().is_file());
             assert_eq!(std::fs::metadata(f).unwrap().len(), 0);
