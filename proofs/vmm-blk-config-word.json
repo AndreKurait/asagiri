@@ -1,0 +1,66 @@
+{
+  "summary": "A virtio config-space read returns, byte for byte, the min(size, 8) config bytes from the offset in little-endian order with bytes past the end reading as zero, for every config, offset and size, without overflow or an out-of-bounds index.",
+  "source": "crates/asagiri-vmm/src/hvf/blk/config_word.rs",
+  "signature": "pub(crate) fn config_word(config: &[u8], offset: u64, size: usize) -> u64 {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "        return 0;",
+      "file": "proofs/vmm-blk-config-word-zero.txt"
+    },
+    {
+      "anchor": "    let mut i = 0;",
+      "file": "proofs/vmm-blk-config-word-start.txt"
+    },
+    {
+      "anchor": "    while i < count {",
+      "file": "proofs/vmm-blk-config-word-loop.txt"
+    },
+    {
+      "anchor": "        i += 1;",
+      "file": "proofs/vmm-blk-config-word-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-end-guard",
+      "before": "if off >= config.len() {",
+      "after": "if false {"
+    },
+    {
+      "name": "nine-bytes",
+      "before": "std::cmp::min(size, 8)",
+      "after": "std::cmp::min(size, 9)"
+    },
+    {
+      "name": "big-endian-shift",
+      "before": "<< (i * 8)",
+      "after": "<< ((7 - i) * 8)"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "config[off + i]",
+      "after": "config[off + i + 1]"
+    },
+    {
+      "name": "size-ignored",
+      "before": "std::cmp::min(size, 8)",
+      "after": "std::cmp::min(8, 8)"
+    },
+    {
+      "name": "one-byte-short",
+      "before": "config.len() - off);",
+      "after": "config.len() - off - 1);"
+    }
+  ],
+  "retired_tests": []
+}
