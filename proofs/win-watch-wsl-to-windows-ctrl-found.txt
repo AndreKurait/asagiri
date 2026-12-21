@@ -1,0 +1,8 @@
+            proof {
+                assert(ctrl(wsl_path@[index as int]));
+            }
+            return None;
+        }
+        index += 1;
+    }
+    if len <= root_len {

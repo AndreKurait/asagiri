@@ -1,0 +1,34 @@
+    proof {
+        assert(pre(wsl_path@, automount_root@));
+        assert(out@ =~= header(wsl_path@, root_len as int));
+        assert(wsl_path@.subrange(root_len + 2, index as int) =~= Seq::<u8>::empty());
+    }
+    while index < len
+        invariant
+            len == wsl_path@.len(),
+            root_len == automount_root@.len(),
+            pre(wsl_path@, automount_root@),
+            root_len + 2 <= start <= index <= len,
+            out@ == header(wsl_path@, root_len as int) + norm(wsl_path@.subrange(root_len + 2, index as int)),
+            (start == index) <==> (index == root_len + 2 || wsl_path@[index - 1] == 47),
+            forall|j: int| start <= j < index ==> #[trigger] wsl_path@[j] != 47,
+            start == root_len + 2 || wsl_path@[start - 1] == 47,
+            forall|j: int| root_len + 2 <= j < index ==> !bad(#[trigger] wsl_path@[j]),
+            forall|i: int| 0 <= i < start - (root_len + 2) ==> !#[trigger] dot_comp(wsl_path@.subrange(root_len + 2, len as int), i),
+            out@.len() >= 3,
+            65 <= out@[0] <= 90 && out@[1] == 58 && out@[2] == 92,
+            forall|j: int| 3 <= j < out@.len() ==> #[trigger] out@[j] != 58 && out@[j] != 47 && !ctrl(out@[j]),
+        decreases len - index,
+    {
+        let c = wsl_path[index];
+        let ghost t = wsl_path@.subrange(root_len + 2, index as int);
+        let ghost whole = wsl_path@.subrange(root_len + 2, len as int);
+        let ghost old_out = out@;
+        let ghost old_start = start;
+        proof {
+            assert(!ctrl(wsl_path@[index as int]));
+            assert(whole[index - (root_len + 2)] == c);
+            assert(wsl_path@.subrange(root_len + 2, index + 1) =~= t.push(c));
+            lemma_norm_step(t, c);
+            assert(t.len() == 0 || t.last() == wsl_path@[index - 1]);
+        }

@@ -1,0 +1,100 @@
+{
+  "summary": "A WSL automount path maps to the Windows path made of its upper-cased drive letter, ':\\' and its non-empty components joined with '\\' exactly when the root starts and ends in '/', the path has no newline, carriage return, NUL or tab, lies under the root at a one-letter drive, and no component is '.' or '..' or holds '\\' or ':'; otherwise None.",
+  "source": "crates/asagiri-win/src/watch/wsl_windows_path.rs",
+  "signature": "pub(super) fn wsl_windows_path(wsl_path: &[u8], automount_root: &[u8]) -> Option<Vec<u8>> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 0usize;\n    while index < len {",
+      "file": "proofs/win-watch-wsl-to-windows-ctrl.txt"
+    },
+    {
+      "anchor": "            return None;\n        }\n        index += 1;\n    }\n    if len <= root_len {",
+      "file": "proofs/win-watch-wsl-to-windows-ctrl-found.txt"
+    },
+    {
+      "anchor": "    while index < root_len {\n        if wsl_path[index] != automount_root[index] {",
+      "file": "proofs/win-watch-wsl-to-windows-prefix.txt"
+    },
+    {
+      "anchor": "    let drive = match wsl_path[root_len] {",
+      "file": "proofs/win-watch-wsl-to-windows-drive.txt"
+    },
+    {
+      "anchor": "    while index < len {\n        let c = wsl_path[index];",
+      "file": "proofs/win-watch-wsl-to-windows-parts.txt"
+    },
+    {
+      "anchor": "                return None;\n            }\n            start = index + 1;",
+      "file": "proofs/win-watch-wsl-to-windows-dot-found.txt"
+    },
+    {
+      "anchor": "                return None;\n            }\n            if index == start",
+      "file": "proofs/win-watch-wsl-to-windows-bad-found.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }\n    let n = len - start;",
+      "file": "proofs/win-watch-wsl-to-windows-step.txt"
+    },
+    {
+      "anchor": "        return None;\n    }\n    Some(out)",
+      "file": "proofs/win-watch-wsl-to-windows-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "tab-allowed",
+      "before": "b'\\n' | b'\\r' | 0 | b'\\t'",
+      "after": "b'\\n' | b'\\r' | 0"
+    },
+    {
+      "name": "root-trailing-slash-unchecked",
+      "before": "|| automount_root[root_len - 1] != b'/'",
+      "after": "|| automount_root[root_len - 1] == 0"
+    },
+    {
+      "name": "drive-not-upper-cased",
+      "before": "c @ b'a'..=b'z' => c - 32,",
+      "after": "c @ b'a'..=b'z' => c,"
+    },
+    {
+      "name": "dotdot-allowed",
+      "before": "            if (n == 1 && wsl_path[start] == b'.') || (n == 2 && wsl_path[start] == b'.' && wsl_path[start + 1] == b'.') {\n                return None;\n            }\n            start",
+      "after": "            if n == 1 && wsl_path[start] == b'.' {\n                return None;\n            }\n            start"
+    },
+    {
+      "name": "last-dot-allowed",
+      "before": "    let n = len - start;\n    if (n == 1 && wsl_path[start] == b'.')",
+      "after": "    let n = len - start;\n    if (n == 1 && wsl_path[start] == b'?')"
+    },
+    {
+      "name": "colon-allowed",
+      "before": "if c == b'\\\\' || c == b':' {",
+      "after": "if c == b'\\\\' {"
+    },
+    {
+      "name": "no-separator",
+      "before": "            if index == start && out.len() > 3 {",
+      "after": "            if index == start && out.len() > 300 {"
+    },
+    {
+      "name": "leading-separator",
+      "before": "            if index == start && out.len() > 3 {",
+      "after": "            if index == start && out.len() >= 3 {"
+    },
+    {
+      "name": "second-letter-mount",
+      "before": "    if wsl_path[root_len + 1] != b'/' {",
+      "after": "    if wsl_path[root_len + 1] == 0 {"
+    }
+  ],
+  "retired_tests": []
+}

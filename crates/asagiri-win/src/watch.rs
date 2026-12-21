@@ -26,9 +26,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+// Proved for every input by proofs/win-watch-under-dir and
+// proofs/win-watch-wsl-to-windows.
 mod under_dir;
+mod wsl_windows_path;
 
 use under_dir::under_dir;
+use wsl_windows_path::wsl_windows_path;
 
 /// At most this many coalesced lines per `POST /asagiri/fs-events` request.
 pub const BATCH: usize = 512;
@@ -104,39 +108,9 @@ pub fn save_enabled(enabled: bool) -> io::Result<()> {
 /// (`C:\Users\me\app`). Rejects paths outside `automount_root`, non-drive
 /// entries (like `/mnt/mac/...`), control characters, and `..` traversal.
 pub fn wsl_to_windows(wsl_path: &str, automount_root: &str) -> Option<String> {
-    if !automount_root.starts_with('/') || !automount_root.ends_with('/') {
-        return None;
-    }
-    if wsl_path.contains(['\n', '\r', '\0', '\t']) {
-        return None;
-    }
-    let rest = wsl_path.strip_prefix(automount_root)?;
-    let bytes = rest.as_bytes();
-    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
-        return None;
-    }
-    let drive = (bytes[0] as char).to_ascii_uppercase();
-    if bytes.len() == 1 {
-        return Some(format!("{drive}:\\"));
-    }
-    if bytes[1] != b'/' {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for part in rest[2..].split('/') {
-        if part.is_empty() {
-            continue;
-        }
-        if part == "." || part == ".." || part.contains(['\\', ':']) {
-            return None;
-        }
-        parts.push(part);
-    }
-    if parts.is_empty() {
-        Some(format!("{drive}:\\"))
-    } else {
-        Some(format!("{drive}:\\{}", parts.join("\\")))
-    }
+    // The bytes are the drive letter, `:\` and pieces of `wsl_path` cut at
+    // ASCII `/`, so always UTF-8.
+    String::from_utf8(wsl_windows_path(wsl_path.as_bytes(), automount_root.as_bytes())?).ok()
 }
 
 /// Translates a watched Windows root (`C:\Users\me\app`) plus a relative path
