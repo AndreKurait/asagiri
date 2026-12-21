@@ -1,0 +1,10 @@
+    proof {
+        let r = cg@.subrange(start as int, end as int);
+        let np = parent@.subrange(0, p_len as int);
+        assert forall|i: int| 0 <= i < p_len implies #[trigger] r.subrange(0, p_len as int)[i] == np[i] by {
+            assert(r.subrange(0, p_len as int)[i] == cg@[start + i]);
+            assert(np[i] == parent@[i]);
+        }
+        assert(r.subrange(0, p_len as int) =~= np);
+    }
+    let mut tail = start + p_len + 1;

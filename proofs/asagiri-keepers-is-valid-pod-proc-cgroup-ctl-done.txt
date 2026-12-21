@@ -1,0 +1,4 @@
+    proof {
+        reveal(printable);
+    }
+    // The parent without its trailing `/` must be absolute and hold no `..`

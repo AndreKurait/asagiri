@@ -1,0 +1,9 @@
+    proof {
+        reveal(below_ok);
+        let rest = cg@.subrange(start as int, end as int).subrange(p_len as int + 1, (end - start) as int);
+        assert(cg@.subrange(start + p_len + 1, end as int) =~= rest);
+        assert forall|i: int| 0 <= i < rest.len() implies #[trigger] rest[i] != 0x2fu8 by {
+            assert(rest[i] == cg@[start + p_len + 1 + i]);
+        }
+    }
+    leaf(cg, start + p_len + 1, end)

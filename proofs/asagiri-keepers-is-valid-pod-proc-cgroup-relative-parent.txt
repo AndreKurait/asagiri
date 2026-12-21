@@ -1,0 +1,12 @@
+        // Empty or relative.
+        proof {
+            let s = parent@.subrange(0, p_len as int);
+            if s.len() > 0 {
+                assert(s.last() == parent@[p_len - 1]);
+            }
+            assert(trimmed(s) == s);
+            trimmed_end(parent@);
+        }
+        proof {
+            reveal(parent_ok);
+        }
