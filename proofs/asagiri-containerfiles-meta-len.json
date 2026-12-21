@@ -1,0 +1,46 @@
+{
+  "summary": "A PAX or GNU long-name record of a given u64 size takes its size plus the padding to the next 512-byte block, a whole number of blocks of at most MAX_META (1 MiB) bytes, and a size past MAX_META is refused, with no overflow, for every size.",
+  "source": "crates/asagiri/src/ui/containerfiles/meta_len.rs",
+  "signature": "pub(super) fn meta_len(size: u64, pad: impl Fn(u64) -> usize) -> Option<usize> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "mutants": [
+    {
+      "name": "one-past-limit-allocated",
+      "before": "if size > MAX_META {",
+      "after": "if size > MAX_META + 1 {"
+    },
+    {
+      "name": "limit-refused",
+      "before": "if size > MAX_META {",
+      "after": "if size >= MAX_META {"
+    },
+    {
+      "name": "limit-raised",
+      "before": "MAX_META: u64 = 1 << 20;",
+      "after": "MAX_META: u64 = 1 << 21;"
+    },
+    {
+      "name": "no-limit",
+      "before": "if size > MAX_META {",
+      "after": "if false {"
+    },
+    {
+      "name": "padding-dropped",
+      "before": "size as usize + pad(size)",
+      "after": "size as usize"
+    }
+  ],
+  "retired_tests": [],
+  "annotations": [
+    {
+      "anchor": "    Some(",
+      "file": "proofs/asagiri-containerfiles-meta-len-sum.txt"
+    }
+  ]
+}
