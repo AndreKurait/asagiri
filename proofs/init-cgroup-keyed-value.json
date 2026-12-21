@@ -1,0 +1,133 @@
+{
+  "summary": "A cgroup keyed counter, for every text and key: the value on the first line (split at newlines) that starts with the key and a space, trimmed and read as str::parse::<u64> reads it, so a longer key sharing the prefix never matches, a first matching line that does not read is None without trying later ones, and None when no line has the key.",
+  "sources": [
+    {
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
+      "signature": "pub(super) fn keyed_value(text: &[u8], key: &[u8], trim: impl Fn(&[u8]) -> &[u8], parse: impl Fn(&[u8]) -> Option<u64>) -> Option<u64> {",
+      "marker": "keyed"
+    },
+    {
+      "source": "crates/asagiri-init/src/linux/str_trim.rs",
+      "signature": "pub(super) fn str_trim(bytes: &[u8]) -> &[u8] {",
+      "marker": "trim"
+    },
+    {
+      "source": "crates/asagiri-init/src/linux/decimal_u64.rs",
+      "signature": "pub(super) fn decimal_u64(bytes: &[u8]) -> Option<u64> {",
+      "marker": "decimal"
+    }
+  ],
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "assertion failed",
+    "decreases not satisfied at end of loop",
+    "invariant not satisfied at end of loop body",
+    "invariant not satisfied before loop",
+    "possible arithmetic underflow/overflow",
+    "postcondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while line < text.len() {",
+      "file": "proofs/init-cgroup-keyed-value-lines.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs"
+    },
+    {
+      "anchor": "        while end < text.len() && text[end] != b'\\n' {",
+      "file": "proofs/init-cgroup-keyed-value-line-end.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs"
+    },
+    {
+      "anchor": "        // A line's `\\r` before its `\\n`, which `str::lines` drops, cannot end",
+      "file": "proofs/init-cgroup-keyed-value-line.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs"
+    },
+    {
+      "anchor": "        let words = &text[line..end];",
+      "file": "proofs/init-cgroup-keyed-value-words.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs"
+    },
+    {
+      "anchor": "        // Past the line's `\\n`, or at the end of the text.",
+      "file": "proofs/init-cgroup-keyed-value-next.txt",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs"
+    },
+    {
+      "anchor": "    while more && start < end {",
+      "file": "proofs/init-mod-str-trim-front.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    },
+    {
+      "anchor": "    while more && stop > start {",
+      "file": "proofs/init-mod-str-trim-back.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    },
+    {
+      "anchor": "    &bytes[start..stop]",
+      "file": "proofs/init-mod-str-trim-end.txt",
+      "source": "crates/asagiri-init/src/linux/str_trim.rs"
+    },
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/init-mod-decimal-u64-loop.txt",
+      "source": "crates/asagiri-init/src/linux/decimal_u64.rs"
+    },
+    {
+      "anchor": "            // A non-digit anywhere refuses the number.",
+      "file": "proofs/init-mod-decimal-u64-invalid.txt",
+      "source": "crates/asagiri-init/src/linux/decimal_u64.rs"
+    },
+    {
+      "anchor": "            // A later digit cannot make an overflowing prefix representable.",
+      "file": "proofs/init-mod-decimal-u64-overflow.txt",
+      "source": "crates/asagiri-init/src/linux/decimal_u64.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "later-line-wins",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
+      "before": "            return parse(trim(&words[key.len() + 1..]));",
+      "after": "            if parse(trim(&words[key.len() + 1..])).is_some() {\n                return parse(trim(&words[key.len() + 1..]));\n            }"
+    },
+    {
+      "name": "longer-key-matches",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
+      "before": "&& words[key.len()] == b' '",
+      "after": "&& words[key.len()] != b'\\n'"
+    },
+    {
+      "name": "space-kept-in-value",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
+      "before": "&words[key.len() + 1..]",
+      "after": "&words[key.len()..]"
+    },
+    {
+      "name": "not-trimmed",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
+      "before": "return parse(trim(&words[key.len() + 1..]));",
+      "after": "return parse(&words[key.len() + 1..]);"
+    },
+    {
+      "name": "line-skipped",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
+      "before": "{ end + 1 } else { end }",
+      "after": "{ end + 2 } else { end }"
+    },
+    {
+      "name": "missing-key-is-zero",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
+      "before": "    None\n}",
+      "after": "    Some(0)\n}"
+    },
+    {
+      "name": "key-only-line-read",
+      "source": "crates/asagiri-init/src/linux/cgroup/keyed_value.rs",
+      "before": "words.len() > key.len() &&",
+      "after": "words.len() + 1 > key.len() &&"
+    }
+  ],
+  "retired_tests": []
+}

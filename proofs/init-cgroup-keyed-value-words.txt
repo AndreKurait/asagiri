@@ -1,0 +1,9 @@
+        let words = &text[line..end];
+        proof {
+            assert(words@ =~= text@.subrange(line as int, end as int));
+            if words@.len() > key@.len() {
+                assert(words@.subrange(0, key@.len() as int) =~= text@.subrange(line as int, line as int + key@.len()));
+                assert(words@[key@.len() as int] == text@[line as int + key@.len()]);
+                assert(words@.subrange(key@.len() as int + 1, words@.len() as int) =~= text@.subrange(line as int + key@.len() + 1, end as int));
+            }
+        }
