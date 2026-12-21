@@ -13,11 +13,14 @@
 //! Windows serves the assembled document directly from memory. Each launch
 //! includes the requested language. The host sends other translations on demand.
 
-// The path is spelled out: asagiri-win includes this file with #[path], and
+// The paths are spelled out: asagiri-win includes this file with #[path], and
 // its children are then looked for beside it, not in assemble/.
+#[path = "assemble/b64_bytes.rs"]
+mod b64_bytes;
 #[path = "assemble/find_tag.rs"]
 mod find_tag;
 
+use b64_bytes::b64_bytes;
 use find_tag::find_tag;
 
 const ICONS_JS: &str = include_str!("icons.js");
@@ -78,16 +81,10 @@ fn script_hash(text: &str) -> String {
     format!("'sha256-{}'", base64(&Sha256::digest(text.as_bytes())))
 }
 
+/// `bytes` in standard base64 with padding (proved in assemble/b64_bytes.rs,
+/// whose every output byte is ASCII, so the conversion never falls back).
 fn base64(bytes: &[u8]) -> String {
-    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
+    String::from_utf8(b64_bytes(bytes)).unwrap_or_default()
 }
 
 /// Where the page's own stylesheet is: its plain `<style>` (one with
