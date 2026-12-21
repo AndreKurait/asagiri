@@ -113,6 +113,11 @@ jobs:
             ${{ runner.temp }}/cargo-target
             ${{ runner.temp }}/cargo-registry
           key: linux-musl-v2-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'scripts/ci/images.json', 'scripts/ci/build-linux.sh') }}
+          # A pull request whose Cargo inputs changed starts from main's newest
+          # dependencies instead of compiling every crate again; the scripts
+          # rebuild the workspace crates either way. Main keeps the exact key,
+          # so what it saves never carries another lock file's crates.
+          restore-keys: ${{ github.event_name == 'pull_request' && format('linux-musl-v2-{0}-{1}-', runner.arch, env.RUSTUP_TOOLCHAIN) || '' }}
       - name: Test and build
         run: |
           python3 tests/ci-runtime-probes.py
@@ -203,6 +208,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/appimage-cache
           key: appimage-native-v2-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'packaging/linux/appimage-build.json', 'packaging/linux/native-build.json') }}
+          # Pull requests fall back to main's newest dependencies, as above.
+          restore-keys: ${{ github.event_name == 'pull_request' && format('appimage-native-v2-{0}-', runner.arch) || '' }}
       - name: Build the native GNU engine and verify real NSS admission
         run: bash scripts/ci/build-linux-native.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/native-bin" "$RUNNER_TEMP/appimage-cache" tests
       - name: Preserve native GNU binaries and NSS evidence
@@ -336,6 +343,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/appimage-cache
           key: appimage-native-v2-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'packaging/linux/appimage-build.json', 'packaging/linux/native-build.json') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('appimage-native-v2-{0}-', runner.arch) || '' }}
       - name: Build and inspect the native AppImage
         run: bash scripts/ci/appimage.sh "$RUNNER_TEMP/native-bin" "$RUNNER_TEMP/appimage" "$RUNNER_TEMP/appimage-cache"
       - name: Preserve AppImage and packaging diagnostics
@@ -591,6 +599,7 @@ jobs:
             ${{ runner.temp }}/cargo-target
             ${{ runner.temp }}/cargo-registry
           key: linux-musl-v2-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'scripts/ci/images.json', 'scripts/ci/build-linux.sh') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('linux-musl-v2-{0}-{1}-', runner.arch, env.RUSTUP_TOOLCHAIN) || '' }}
       - name: Test and build the ARM portable inputs
         run: sh scripts/ci/build-linux.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/cargo-target" "$RUNNER_TEMP/cargo-registry" tests
       - name: Verify native ARM Kubernetes DNS and pod OOM isolation
@@ -601,6 +610,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/appimage-cache
           key: appimage-native-v2-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'packaging/linux/appimage-build.json', 'packaging/linux/native-build.json') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('appimage-native-v2-{0}-', runner.arch) || '' }}
       - name: Build the native GNU engine and verify real NSS admission
         run: bash scripts/ci/build-linux-native.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/native-bin" "$RUNNER_TEMP/appimage-cache" tests
       - name: Preserve native GNU binaries and NSS evidence
