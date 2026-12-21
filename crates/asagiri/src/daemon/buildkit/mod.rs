@@ -5,6 +5,7 @@
 //! RPC. Proxy its context/auth/secret/SSH services unchanged; only a Moby
 //! local-image export is received here and streamed into the image store.
 
+mod escaped_bytes;
 mod transport;
 mod valid_session_id;
 mod wire;
@@ -26,6 +27,7 @@ use tokio::sync::{Semaphore, mpsc};
 use super::api::Next;
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
+use escaped_bytes::escaped_bytes;
 use transport::{MAX_DATA_MESSAGE, Prefixed, error};
 use valid_session_id::valid_session_id;
 
@@ -333,16 +335,7 @@ where C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 }
 
 fn escaped(message: &str) -> String {
-    let mut output = String::new();
-    for byte in message.bytes().take(1024) {
-        if (32..127).contains(&byte) && byte != b'%' {
-            output.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut output, "%{byte:02X}");
-        }
-    }
-    output
+    escaped_bytes(message).into_iter().map(char::from).collect()
 }
 
 fn status(respond: &mut SendResponse<Bytes>, code: u8, message: &str) -> io::Result<()> {

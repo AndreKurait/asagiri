@@ -1,0 +1,74 @@
+{
+  "summary": "The grpc-message encoding of a status message is exactly its first min(len, 1024) bytes with each printable ASCII byte other than % kept and every other byte written as % and two uppercase hex digits, so it is printable ASCII and at most three bytes per input byte.",
+  "source": "crates/asagiri/src/daemon/buildkit/escaped_bytes.rs",
+  "signature": "pub(super) fn escaped_bytes(message: &str) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < end {",
+      "file": "proofs/asagiri-buildkit-escaped-bytes-loop.txt"
+    },
+    {
+      "anchor": "        let byte = bytes[index];",
+      "file": "proofs/asagiri-buildkit-escaped-bytes-byte.txt"
+    },
+    {
+      "anchor": "            let (high, low) = (byte >> 4, byte & 15);",
+      "file": "proofs/asagiri-buildkit-escaped-bytes-nibbles.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-buildkit-escaped-bytes-step.txt"
+    },
+    {
+      "anchor": "    }\n    output",
+      "file": "proofs/asagiri-buildkit-escaped-bytes-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "keep-delete-byte",
+      "before": "32..=126",
+      "after": "32..=127"
+    },
+    {
+      "name": "keep-percent",
+      "before": "&& byte != b'%'",
+      "after": "&& true"
+    },
+    {
+      "name": "lowercase-hex",
+      "before": "b'A' + (high - 10)",
+      "after": "b'a' + (high - 10)"
+    },
+    {
+      "name": "digit-ten",
+      "before": "if low < 10",
+      "after": "if low <= 10"
+    },
+    {
+      "name": "keep-1025-bytes",
+      "before": "bytes.len(), 1024)",
+      "after": "bytes.len(), 1025)"
+    },
+    {
+      "name": "nibbles-swapped",
+      "before": "b'0' + low",
+      "after": "b'0' + high"
+    },
+    {
+      "name": "no-percent-sign",
+      "before": "output.push(b'%');",
+      "after": "output.push(b'#');"
+    }
+  ],
+  "retired_tests": []
+}
