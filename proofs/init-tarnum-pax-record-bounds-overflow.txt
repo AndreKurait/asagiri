@@ -1,0 +1,4 @@
+        // A number too large for a usize is malformed, as parse refuses it.
+        proof {
+            lemma_dec_grows(rest@, (j + 1) as int, sp as int);
+        }

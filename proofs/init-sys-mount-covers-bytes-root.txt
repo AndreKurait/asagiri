@@ -1,0 +1,5 @@
+    // `/` covers every path.
+    proof {
+        lemma_strip_len(mp@, m as int);
+        lemma_strip_len_bounds(target@);
+    }

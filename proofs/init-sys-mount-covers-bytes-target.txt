@@ -1,0 +1,8 @@
+    while t > 0 && target[t - 1] == b'/'
+        invariant
+            1 <= m <= mp@.len(),
+            m == strip_len(mp@),
+            t <= target@.len(),
+            forall|j: int| t <= j < target@.len() ==> target@[j] == 47u8,
+        decreases t,
+    {

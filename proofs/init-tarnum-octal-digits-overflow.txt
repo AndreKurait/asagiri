@@ -1,0 +1,4 @@
+        // Too large for a u64 is no number, as from_str_radix says.
+        proof {
+            lemma_oct_upto(text@, start(text@), (i + 1) as int);
+        }
