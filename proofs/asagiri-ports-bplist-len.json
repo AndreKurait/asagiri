@@ -93,6 +93,18 @@
       "source": "crates/asagiri/src/daemon/ports/bplist_len.rs",
       "before": "read(&buf[pos + 1..end])",
       "after": "read(&buf[pos..end - 1])"
+    },
+    {
+      "name": "review-first-byte-skipped",
+      "source": "crates/asagiri/src/daemon/ports/read_be_uint.rs",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "review-nibble-zero-marker",
+      "source": "crates/asagiri/src/daemon/ports/bplist_len.rs",
+      "before": "(marker >> 4) != 0x1",
+      "after": "(marker >> 5) != 0x0"
     }
   ],
   "retired_tests": []

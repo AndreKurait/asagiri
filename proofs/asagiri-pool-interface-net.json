@@ -3,18 +3,64 @@
   "source": "crates/asagiri/src/daemon/pool/interface_net.rs",
   "signature": "pub(super) fn interface_net(addr: u32, mask: u32) -> Option<(u32, u8)> {",
   "minimum_verified": 3,
-  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body"],
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
   "annotations": [
-    {"anchor": " {\n        bits += 1;", "file": "proofs/asagiri-pool-interface-net-loop.txt"},
-    {"anchor": "    if bits == 0 || ", "file": "proofs/asagiri-pool-interface-net-unique.txt"}
+    {
+      "anchor": " {\n        bits += 1;",
+      "file": "proofs/asagiri-pool-interface-net-loop.txt"
+    },
+    {
+      "anchor": "    if bits == 0 || ",
+      "file": "proofs/asagiri-pool-interface-net-unique.txt"
+    }
   ],
   "mutants": [
-    {"name": "loopback-kept", "before": "addr >> 24 == 127", "after": "addr >> 24 == 126"},
-    {"name": "link-local-kept", "before": "0xa9fe", "after": "0xa9ff"},
-    {"name": "gap-in-mask-accepted", "before": "mask != u32::MAX << (32 - bits)", "after": "false"},
-    {"name": "unmasked-network", "before": "Some((addr & mask, bits))", "after": "Some((addr, bits))"},
-    {"name": "slash-32-missed", "before": "while bits < 32 &&", "after": "while bits < 31 &&"},
-    {"name": "only-172-link-local", "before": "addr >> 16 == 0xa9fe", "after": "addr >> 16 == 0xa9fe && addr >> 8 == 0"}
+    {
+      "name": "loopback-kept",
+      "before": "addr >> 24 == 127",
+      "after": "addr >> 24 == 126"
+    },
+    {
+      "name": "link-local-kept",
+      "before": "0xa9fe",
+      "after": "0xa9ff"
+    },
+    {
+      "name": "gap-in-mask-accepted",
+      "before": "mask != u32::MAX << (32 - bits)",
+      "after": "false"
+    },
+    {
+      "name": "unmasked-network",
+      "before": "Some((addr & mask, bits))",
+      "after": "Some((addr, bits))"
+    },
+    {
+      "name": "slash-32-missed",
+      "before": "while bits < 32 &&",
+      "after": "while bits < 31 &&"
+    },
+    {
+      "name": "only-172-link-local",
+      "before": "addr >> 16 == 0xa9fe",
+      "after": "addr >> 16 == 0xa9fe && addr >> 8 == 0"
+    },
+    {
+      "name": "review-126-as-loopback",
+      "before": "addr >> 24 == 127",
+      "after": "addr >> 25 == 63"
+    },
+    {
+      "name": "review-ten-net-refused",
+      "before": "addr >> 16 == 0xa9fe",
+      "after": "addr >> 16 == 0xa9fe || addr >> 24 == 10"
+    }
   ],
   "retired_tests": []
 }

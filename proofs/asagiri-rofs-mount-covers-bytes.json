@@ -77,6 +77,16 @@
       "name": "equal-length-refused",
       "before": "t == m || target",
       "after": "false || target"
+    },
+    {
+      "name": "review-backslash-separator",
+      "before": "target[m] == b'/'",
+      "after": "target[m] == b'/' || target[m] == b'\\\\'"
+    },
+    {
+      "name": "review-one-short-target",
+      "before": "    if t < m {",
+      "after": "    if t + 1 < m {"
     }
   ],
   "retired_tests": []
