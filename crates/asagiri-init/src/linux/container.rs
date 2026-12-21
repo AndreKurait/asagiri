@@ -2883,25 +2883,15 @@ pub(super) fn validate_subpath(subpath: &str) -> io::Result<()> {
             format!("invalid subpath {subpath:?}: subpath must be relative and within the volume"),
         )
     };
-    if subpath.is_empty()
-        || subpath.starts_with('/')
-        || subpath.bytes().any(|b| matches!(b, b'\\' | b'\0' | b'\t' | b'\n' | b'\r'))
-    {
+    // Proved: proofs/init-container-subpath-within.rs.
+    if !subpath_within(subpath.as_bytes()) {
         return Err(bad());
-    }
-    let mut depth = 0usize;
-    for seg in subpath.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return Err(bad()),
-            },
-            _ => depth += 1,
-        }
     }
     Ok(())
 }
+
+mod subpath_within;
+use subpath_within::subpath_within;
 
 /// Resolves `subpath` strictly confined within `vol_root` (the mounted volume's
 /// `_data` directory) using `fsview::open_in` (`openat2` with
