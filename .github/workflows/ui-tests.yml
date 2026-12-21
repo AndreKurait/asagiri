@@ -48,6 +48,9 @@ jobs:
           git show HEAD^1:scripts/ci/page-scan.py > "$RUNNER_TEMP/page-scan.py" 2>/dev/null || cp scripts/ci/page-scan.py "$RUNNER_TEMP/page-scan.py"
           python3 -I "$RUNNER_TEMP/page-scan.py" HEAD^1 HEAD
       - name: Run the page tests in headless Chrome
+        env:
+          # One Chrome per test file, one per vCPU of the hosted runner.
+          ASAGIRI_UI_JOBS: "4"
         run: |
           # The runner's Chrome, without the sandbox: it needs user
           # namespaces the runner doesn't allow.
