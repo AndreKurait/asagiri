@@ -1,0 +1,26 @@
+{
+  "summary": "The way out that takes over a family's default route at startup, for every list of ways out and both families: the earliest one with the highest priority among those with a gateway of that family, and only when it is strictly higher than the first one's (the route already installed); otherwise none.",
+  "source": "crates/asagiri-init/src/linux/net/preferred_way_out.rs",
+  "signature": "pub(super) fn preferred_way_out(ways: &[WayOut], v6: bool) -> Option<usize> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {"anchor": "    while index < ways.len() {", "file": "proofs/init-net-preferred-way-out-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "ties-take-the-latest", "before": "if ways[index].priority > ways[best].priority {", "after": "if ways[index].priority >= ways[best].priority {"},
+    {"name": "equal-replaces-installed", "before": "Some(first) if ways[best].priority > ways[first].priority => Some(best),", "after": "Some(first) if ways[best].priority >= ways[first].priority => Some(best),"},
+    {"name": "families-swapped", "before": "let eligible = if v6 { ways[index].gateway6.is_some() } else { ways[index].gateway.is_some() };", "after": "let eligible = if v6 { ways[index].gateway.is_some() } else { ways[index].gateway6.is_some() };"},
+    {"name": "every-way-counts", "before": "        if eligible {\n", "after": "        if eligible || true {\n"},
+    {"name": "last-eligible-is-first", "before": "                    first = Some(index);\n                    best = index;\n                }\n                Some(_) => {", "after": "                    first = Some(index);\n                    best = index;\n                }\n                Some(_) => {\n                    first = Some(index);"}
+  ],
+  "retired_tests": []
+}

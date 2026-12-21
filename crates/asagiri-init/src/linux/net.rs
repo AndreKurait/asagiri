@@ -12,10 +12,13 @@ use super::sys;
 
 mod bridge_plan;
 mod masq4_subnets;
+mod preferred_way_out;
 mod valid_uplink;
 mod way_out_gateways;
 use bridge_plan::{BridgePlan, bridge_plan};
 use masq4_subnets::{BridgeRecord, masq4_subnets};
+pub use preferred_way_out::WayOut;
+use preferred_way_out::preferred_way_out;
 use valid_uplink::valid_uplink;
 use way_out_gateways::way_out_gateways;
 
@@ -1773,16 +1776,6 @@ pub fn extra_veth(id: &str, n: u32) -> String {
     format!("kx{}{n}", &id[..id.len().min(9)])
 }
 
-/// An extra network of a container that has a way out: its interface in
-/// the container and its gateways.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WayOut {
-    pub priority: i64,
-    pub ifname: String,
-    pub gateway: Option<[u8; 4]>,
-    pub gateway6: Option<[u8; 16]>,
-}
-
 impl WayOut {
     /// None for a network that gives no default route (see `attach`).
     pub fn of(ifname: &str, gateway: [u8; 4], v6: Option<Ip6>, plug: Plug) -> Option<WayOut> {
@@ -1794,13 +1787,8 @@ impl WayOut {
 /// During setup the first available gateway is already installed for each family.
 /// Replace it only when a later endpoint has strictly higher priority.
 pub fn prioritize_startup_routes(pid: libc::pid_t, ways: &[WayOut]) -> io::Result<()> {
-    fn preferred<'a>(mut eligible: impl Iterator<Item = &'a WayOut>) -> Option<&'a WayOut> {
-        let first = eligible.next()?;
-        let best = eligible.fold(first, |best, next| if next.priority > best.priority { next } else { best });
-        (best.priority > first.priority).then_some(best)
-    }
-    let ipv4 = preferred(ways.iter().filter(|way| way.gateway.is_some()));
-    let ipv6 = preferred(ways.iter().filter(|way| way.gateway6.is_some()));
+    let ipv4 = preferred_way_out(ways, false).map(|i| &ways[i]);
+    let ipv6 = preferred_way_out(ways, true).map(|i| &ways[i]);
     replace_preferred_routes(pid, ipv4, ipv6)
 }
 
