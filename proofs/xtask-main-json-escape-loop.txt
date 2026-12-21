@@ -1,0 +1,6 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            out@ == escape(s@.subrange(0, index as int)),
+        decreases s@.len() - index,
+    {
