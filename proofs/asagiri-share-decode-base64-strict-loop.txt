@@ -10,3 +10,6 @@
             dec(bytes@) is None ==> !canonical(bytes@),
         decreases bytes@.len() - i,
     {
+        proof {
+            lemma_dec_first(bytes@.subrange(i as int, bytes@.len() as int));
+        }

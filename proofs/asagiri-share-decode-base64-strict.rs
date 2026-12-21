@@ -78,7 +78,9 @@ spec fn byte3(c: u8, d: u8) -> u8 {
     ((c % 4) * 64 + d) as u8
 }
 
-/// Decoding four digits at a time, as the parser reads them.
+/// Decoding four digits at a time, as the parser reads them. Opaque: the
+/// parser's loop reads it one group at a time through lemma_dec_first.
+#[verifier::opaque]
 spec fn dec(s: Seq<u8>) -> Option<Seq<u8>>
     decreases s.len(),
 {
@@ -116,6 +118,40 @@ spec fn prepend(p: Seq<u8>, o: Option<Seq<u8>>) -> Option<Seq<u8>> {
     match o {
         Some(r) => Some(p + r),
         None => None,
+    }
+}
+
+/// The first group of four digits of s, the way the parser reads it: the
+/// decoded group prepended to the rest, or no decoding at all.
+proof fn lemma_dec_first(s: Seq<u8>)
+    requires
+        s.len() >= 4,
+    ensures ({
+        let rest = s.subrange(4, s.len() as int);
+        let (a, b, c, d) = (digit_value(s[0]), digit_value(s[1]), digit_value(s[2]), digit_value(s[3]));
+        &&& (a is None || b is None) ==> dec(s) is None
+        &&& (a is Some && b is Some && s[2] == 61) ==> if s.len() == 4 && s[3] == 61 && b.unwrap() % 16 == 0 {
+            dec(s) == prepend(seq![byte1(a.unwrap(), b.unwrap())], dec(rest))
+        } else {
+            dec(s) is None
+        }
+        &&& (a is Some && b is Some && s[2] != 61 && s[3] == 61) ==> if s.len() == 4 && c is Some && c.unwrap() % 4 == 0 {
+            dec(s) == prepend(seq![byte1(a.unwrap(), b.unwrap()), byte2(b.unwrap(), c.unwrap())], dec(rest))
+        } else {
+            dec(s) is None
+        }
+        &&& (a is Some && b is Some && s[2] != 61 && s[3] != 61) ==> if c is Some && d is Some {
+            dec(s) == prepend(seq![byte1(a.unwrap(), b.unwrap()), byte2(b.unwrap(), c.unwrap()), byte3(c.unwrap(), d.unwrap())], dec(rest))
+        } else {
+            dec(s) is None
+        }
+    }),
+{
+    reveal_with_fuel(dec, 2);
+    let rest = s.subrange(4, s.len() as int);
+    if s.len() == 4 {
+        assert(rest =~= Seq::<u8>::empty());
+        assert forall|g: Seq<u8>| g + Seq::<u8>::empty() =~= g by {}
     }
 }
 
@@ -172,6 +208,7 @@ proof fn lemma_dec_sound(s: Seq<u8>, v: Seq<u8>)
     ensures v.len() > 0, encode(v) == s,
     decreases s.len(),
 {
+    reveal(dec);
     let a = digit_value(s[0]).unwrap();
     let b = digit_value(s[1]).unwrap();
     lemma_digit_value(s[0]);
@@ -232,6 +269,7 @@ proof fn lemma_dec_complete(v: Seq<u8>)
     ensures dec(encode(v)) == Some(v),
     decreases v.len(),
 {
+    reveal(dec);
     let s = encode(v);
     let x = v[0] as int;
     let a = (x / 4) as u8;
@@ -298,6 +336,7 @@ proof fn lemma_dec_len(s: Seq<u8>)
     ensures dec(s) is None,
     decreases s.len(),
 {
+    reveal(dec);
     if s.len() >= 4 {
         lemma_dec_len(s.subrange(4, s.len() as int));
     }
@@ -330,6 +369,9 @@ fn main() {
     assert(r == Some(63u8));
     let r = base64_value(61);
     assert(r == None::<u8>);
+    proof {
+        reveal(dec);
+    }
     // "YWI=" is "ab".
     let ab: [u8; 4] = [89, 87, 73, 61];
     let r = decode_base64_strict(&ab, base64_value);
