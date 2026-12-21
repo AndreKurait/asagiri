@@ -39,6 +39,30 @@ mod valid_context_name;
 
 use valid_context_name::valid_context_name;
 
+// A plain scalar name: letters, digits and - _ . :.
+#[path = "kubeconfig/valid_scalar_ident.rs"]
+mod valid_scalar_ident;
+
+use valid_scalar_ident::valid_scalar_ident;
+
+// Inline certificate and key data: canonical standard base64.
+#[path = "kubeconfig/validate_base64.rs"]
+mod validate_base64;
+
+use validate_base64::validate_base64;
+
+// Where a k3s.yaml line's comment starts, quotes considered.
+#[path = "kubeconfig/k3s_comment_start.rs"]
+mod k3s_comment_start;
+
+use k3s_comment_start::k3s_comment_start;
+
+// The first control character an untrusted k3s.yaml may not hold.
+#[path = "kubeconfig/first_offender.rs"]
+mod first_offender;
+
+use first_offender::{Offender, first_offender};
+
 /// The lists a context lives in.
 const LISTS: [&str; 3] = ["clusters", "contexts", "users"];
 
@@ -82,20 +106,15 @@ pub fn from_k3s_named(raw: &str, name: &str, port: u16) -> Result<String, String
     }
     // Reject tabs, NUL, DEL, and all ASCII/Unicode control characters except LF and CR,
     // and reject bare CR not followed by LF.
-    let bytes = raw.as_bytes();
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'\t' {
-            return Err(format!("tab character at byte {idx} is not allowed in k3s kubeconfig"));
-        }
-        if b == b'\r' && bytes.get(idx + 1) != Some(&b'\n') {
-            return Err(format!("bare CR at byte {idx} is not allowed in k3s kubeconfig"));
-        }
-        if (b < 0x20 && b != b'\n' && b != b'\r') || b == 0x7f {
+    match first_offender(raw.as_bytes()) {
+        Some((idx, Offender::Tab)) => return Err(format!("tab character at byte {idx} is not allowed in k3s kubeconfig")),
+        Some((idx, Offender::BareCr)) => return Err(format!("bare CR at byte {idx} is not allowed in k3s kubeconfig")),
+        Some((idx, Offender::Control)) => {
+            let b = raw.as_bytes()[idx];
             return Err(format!("control character 0x{b:02x} is not allowed in k3s kubeconfig"));
         }
-    }
-    if raw.chars().any(|c| c != '\n' && c != '\r' && c.is_control()) {
-        return Err("control characters are not allowed in k3s kubeconfig".into());
+        Some((_, Offender::UnicodeControl)) => return Err("control characters are not allowed in k3s kubeconfig".into()),
+        None => {}
     }
 
     #[derive(Default)]
@@ -614,40 +633,8 @@ fn valid_dns_label(s: &str) -> bool {
     valid_context_name(s)
 }
 
-fn valid_scalar_ident(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 253
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
-}
-
 fn strip_k3s_comment(line: &str) -> Result<&str, &'static str> {
-    let bytes = line.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' && q == b'"' {
-                return Err("backslash escapes in double-quoted strings are not allowed");
-            }
-            if b == q {
-                if q == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-        } else if b == b'\'' || b == b'"' {
-            quote = Some(b);
-        } else if b == b'#' && (i == 0 || bytes[i - 1] == b' ') {
-            return Ok(&line[..i]);
-        }
-        i += 1;
-    }
-    if quote.is_some() {
-        return Err("unclosed quote");
-    }
-    Ok(line)
+    k3s_comment_start(line.as_bytes()).map(|end| &line[..end])
 }
 
 fn strip_list_dash(after_indent: &str) -> Option<&str> {
@@ -696,45 +683,6 @@ fn unquote_scalar(v: &str) -> Result<String, &'static str> {
         return Err("unquoted scalar must be a single token without quotes");
     }
     Ok(v.to_owned())
-}
-
-fn validate_base64(s: &str) -> Result<(), &'static str> {
-    if s.is_empty() || !s.len().is_multiple_of(4) {
-        return Err("must be non-empty standard base64");
-    }
-    let eq_pos = s.find('=').unwrap_or(s.len());
-    let pad = s.len() - eq_pos;
-    if pad > 2 || !s[eq_pos..].bytes().all(|b| b == b'=') {
-        return Err("invalid base64 padding");
-    }
-    let b64_val = |b: u8| -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    for &b in &s.as_bytes()[..eq_pos] {
-        if b64_val(b).is_none() {
-            return Err("invalid base64 character");
-        }
-    }
-    // Check canonical zero padding bits on trailing quantum so mutated padding cannot slip by.
-    if pad == 1 {
-        let last = b64_val(s.as_bytes()[eq_pos - 1]).unwrap();
-        if last & 0b0011 != 0 {
-            return Err("non-canonical base64 padding bits");
-        }
-    } else if pad == 2 {
-        let last = b64_val(s.as_bytes()[eq_pos - 1]).unwrap();
-        if last & 0b1111 != 0 {
-            return Err("non-canonical base64 padding bits");
-        }
-    }
-    Ok(())
 }
 
 /// `ours`' cluster, user and context called `name` put into the file at
@@ -1366,6 +1314,18 @@ users:
         // No temporary files left beside it.
         assert_eq!(std::fs::read_dir(dir.join(".kube")).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_c1_byte_scan_finds_exactly_the_non_ascii_controls() {
+        // first_offender reads Unicode controls as the UTF-8 bytes C2 80..=C2 9F
+        // (proofs/asagiri-kubeconfig-first-offender.json); over every char that is
+        // exactly the non-ASCII `char::is_control` the prescan used to ask.
+        for c in (0..=0x10_ffff).filter_map(char::from_u32) {
+            let text = c.to_string();
+            let found = first_offender(text.as_bytes()) == Some((0, Offender::UnicodeControl));
+            assert_eq!(found, c.is_control() && !c.is_ascii(), "{c:?}");
+        }
     }
 
     #[test]
