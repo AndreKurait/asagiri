@@ -1,0 +1,29 @@
+{
+  "summary": "Releasing one holder of a loop-mounted volume leaves held - 1 holders while more than one held it and none (unmount) when one, none or no entry held it, so of k acquires only the k-th release unmounts.",
+  "source": "crates/asagiri-init/src/linux/volmount/holders_after_release.rs",
+  "signature": "pub(super) fn holders_after_release(held: usize) -> Option<usize> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "last-holder-kept",
+      "before": "held > 1",
+      "after": "held > 0"
+    },
+    {
+      "name": "second-holder-dropped",
+      "before": "held > 1",
+      "after": "held > 2"
+    },
+    {
+      "name": "count-not-lowered",
+      "before": "Some(held - 1)",
+      "after": "Some(held)"
+    }
+  ],
+  "retired_tests": []
+}
