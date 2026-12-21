@@ -1,0 +1,78 @@
+{
+  "summary": "Of the nameservers a resolv.conf lists, dns_servers keeps each one once at its first appearance, in order, and a 127/8 one only when loopback servers are allowed.",
+  "source": "crates/asagiri-init/src/linux/transport/distinct_servers.rs",
+  "signature": "pub(super) fn distinct_servers(found: &[[u8; 4]], allow_loopback: bool) -> Vec<[u8; 4]> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while j < found.len() {",
+      "file": "proofs/init-transport-distinct-servers-outer.txt"
+    },
+    {
+      "anchor": "        while k < out.len() && !skip {",
+      "file": "proofs/init-transport-distinct-servers-find.txt"
+    },
+    {
+      "anchor": "            k += 1;",
+      "file": "proofs/init-transport-distinct-servers-same.txt"
+    },
+    {
+      "anchor": "        if !skip {",
+      "file": "proofs/init-transport-distinct-servers-push.txt"
+    },
+    {
+      "anchor": "        j += 1;",
+      "file": "proofs/init-transport-distinct-servers-next.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/init-transport-distinct-servers-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "loopback-always-kept",
+      "before": "let mut skip = !allow_loopback && ip[0] == 127;",
+      "after": "let mut skip = false;"
+    },
+    {
+      "name": "loopback-test-wrong-octet",
+      "before": "ip[0] == 127;",
+      "after": "ip[3] == 127;"
+    },
+    {
+      "name": "duplicates-kept",
+      "before": "skip = out[k][0] == ip[0]",
+      "after": "skip = false && out[k][0] == ip[0]"
+    },
+    {
+      "name": "last-octet-ignored",
+      "before": " && out[k][3] == ip[3]",
+      "after": ""
+    },
+    {
+      "name": "first-kept-never-compared",
+      "before": "let mut k = 0usize;",
+      "after": "let mut k = 1usize;"
+    },
+    {
+      "name": "first-server-skipped",
+      "before": "let mut j = 0usize;",
+      "after": "let mut j = 1usize;"
+    },
+    {
+      "name": "allowed-loopback-dropped",
+      "before": "!allow_loopback && ip[0]",
+      "after": "allow_loopback && ip[0]"
+    }
+  ],
+  "retired_tests": []
+}
