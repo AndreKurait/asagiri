@@ -1,6 +1,7 @@
 //! Whether an integrated WSL distro (`Caller::Wsl`) may make a request.
 //! Refuses the changes to `/asagiri/plugins` and everything under it (reads
-//! stay open), host-level engine administration and store migration.
+//! stay open), host-level engine administration, store migration and the
+//! automatic-update setting.
 
 /// `/asagiri/plugins/`, byte by byte.
 #[allow(clippy::byte_char_slices)]
@@ -37,7 +38,11 @@ pub(super) fn wsl_may(method: &str, path: &str) -> bool {
             || path == "/asagiri/win-ports"
             || path == "/asagiri/wsl"
             || path == "/asagiri/keeper/stop"))
-        || (put && (path == "/asagiri/proxy/system" || path == "/asagiri/addresses" || path == "/asagiri/roots/host"))
+        || (put
+            && (path == "/asagiri/proxy/system"
+                || path == "/asagiri/addresses"
+                || path == "/asagiri/roots/host"
+                || path == "/asagiri/update-auto"))
         || (delete && (path == "/asagiri/storage/old" || path == "/asagiri/domains"));
     !host_only
 }

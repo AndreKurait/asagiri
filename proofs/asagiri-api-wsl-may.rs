@@ -41,6 +41,7 @@ spec fn host_only(m: Seq<char>, p: Seq<char>) -> bool {
     || (m == "POST"@ && p == "/asagiri/fs-events"@)
     || (m == "POST"@ && p == "/asagiri/win-ports"@)
     || (m == "PUT"@ && p == "/asagiri/roots/host"@)
+    || (m == "PUT"@ && p == "/asagiri/update-auto"@)
     || (m == "POST"@ && p == "/asagiri/wsl"@)
     || (m == "POST"@ && p == "/asagiri/keeper/stop"@)
 }
@@ -125,6 +126,19 @@ fn main() {
     }
     assert(encode_utf8("/asagiri/domains"@)[9] != encode_utf8("/asagiri/plugins/"@)[9]);
     let r = wsl_may("PUT", "/asagiri/domains");
+    assert(r);
+    // The automatic-update setting: changed on the host only, its PUT is
+    // refused; the other methods on the path are not.
+    proof {
+        reveal_strlit("/asagiri/update-auto");
+        is_ascii_chars_encode_utf8("/asagiri/update-auto"@);
+    }
+    let r = wsl_may("PUT", "/asagiri/update-auto");
+    assert(!r);
+    let r = wsl_may("GET", "/asagiri/update-auto");
+    assert(r);
+    assert(encode_utf8("/asagiri/update-auto"@)[9] != encode_utf8("/asagiri/plugins/"@)[9]);
+    let r = wsl_may("POST", "/asagiri/update-auto");
     assert(r);
 }
 

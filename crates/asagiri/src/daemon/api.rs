@@ -13886,6 +13886,7 @@ mod resources_disk_tests {
             "PUT /asagiri/addresses",
             "POST /asagiri/wsl",
             "POST /asagiri/keeper/stop",
+            "PUT /asagiri/update-auto",
         ] {
             let (m, p) = req_line.split_once(' ').unwrap();
             assert!(!wsl_may(m, p), "{req_line} must be denied for Caller::Wsl");
