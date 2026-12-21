@@ -1,0 +1,54 @@
+{
+  "summary": "A request's memory limits are refused, with Docker's message for the first rule broken, exactly when the memory limit is nonzero and under 6 MiB, a positive swap limit is under a positive memory limit, a create sets a positive swap limit with no memory limit, a positive reservation is under 6 MiB, or a reservation exceeds a positive memory limit.",
+  "source": "crates/asagiri/src/daemon/api/memory_refusal.rs",
+  "signature": "pub(super) fn memory_refusal(memory: i64, swap: i64, reservation: i64, update: bool) -> Option<&'static str> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "six-mib-refused",
+      "before": "memory != 0 && memory < MIN_MEMORY",
+      "after": "memory != 0 && memory <= MIN_MEMORY"
+    },
+    {
+      "name": "negative-memory-taken",
+      "before": "memory != 0 && memory < MIN_MEMORY",
+      "after": "memory > 0 && memory < MIN_MEMORY"
+    },
+    {
+      "name": "swap-equal-refused",
+      "before": "swap > 0 && swap < memory",
+      "after": "swap > 0 && swap <= memory"
+    },
+    {
+      "name": "update-swap-alone-refused",
+      "before": "memory == 0 && swap > 0 && !update",
+      "after": "memory == 0 && swap > 0"
+    },
+    {
+      "name": "reservation-minimum-dropped",
+      "before": "if reservation > 0 && reservation < MIN_MEMORY {",
+      "after": "if false {"
+    },
+    {
+      "name": "reservation-above-memory-taken",
+      "before": "memory > 0 && reservation > memory",
+      "after": "memory > 0 && reservation > memory + 1"
+    },
+    {
+      "name": "minimum-five-mib",
+      "before": "const MIN_MEMORY: i64 = 6 * 1024 * 1024;",
+      "after": "const MIN_MEMORY: i64 = 5 * 1024 * 1024;"
+    },
+    {
+      "name": "reservation-message-for-memory",
+      "before": "return Some(\"Minimum memory reservation allowed is 6MB\");",
+      "after": "return Some(\"Minimum memory limit allowed is 6MB\");"
+    }
+  ],
+  "retired_tests": []
+}

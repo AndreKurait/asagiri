@@ -1,0 +1,79 @@
+{
+  "summary": "A request's PID and CPU limits are refused for the first of Docker's rules broken: PidsLimit above u32::MAX, positive NanoCpus with a positive CpuPeriod or CpuQuota, nonzero NanoCpus outside 0 to the counted CPUs times 10^9 (the CPUs counted only then), negative CpuShares, a nonzero CpuPeriod outside 1000 to 1000000, or a positive CpuQuota under 1000; with no overflow for any input.",
+  "source": "crates/asagiri/src/daemon/api/cpu_refusal.rs",
+  "signature": "pub(super) fn cpu_refusal(nano: i64, quota: i64, period: i64, shares: i64, pids: i64, cpus: impl FnOnce() -> usize) -> Option<CpuRefusal> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    if nano != 0 {",
+      "file": "proofs/asagiri-api-cpu-refusal-ghost.txt"
+    },
+    {
+      "anchor": "        let count = cpus();",
+      "file": "proofs/asagiri-api-cpu-refusal-count.txt"
+    },
+    {
+      "anchor": "    if shares < 0 {",
+      "file": "proofs/asagiri-api-cpu-refusal-after.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "pids-max-refused",
+      "before": "if pids > PIDS_MAX {",
+      "after": "if pids >= PIDS_MAX {"
+    },
+    {
+      "name": "pids-limit-of-i32",
+      "before": "const PIDS_MAX: i64 = 4_294_967_295;",
+      "after": "const PIDS_MAX: i64 = 2_147_483_647;"
+    },
+    {
+      "name": "zero-period-conflicts",
+      "before": "if nano > 0 && period > 0 {",
+      "after": "if nano > 0 && period >= 0 {"
+    },
+    {
+      "name": "quota-conflict-dropped",
+      "before": "if nano > 0 && quota > 0 {",
+      "after": "if false {"
+    },
+    {
+      "name": "last-nano-refused",
+      "before": "nano as u128 > count as u128 * 1_000_000_000",
+      "after": "nano as u128 >= count as u128 * 1_000_000_000"
+    },
+    {
+      "name": "nano-in-millions",
+      "before": "count as u128 * 1_000_000_000",
+      "after": "count as u128 * 1_000_000"
+    },
+    {
+      "name": "negative-shares-taken",
+      "before": "return Some(CpuRefusal::NegativeShares);",
+      "after": "return None;"
+    },
+    {
+      "name": "one-ms-period-refused",
+      "before": "matches!(period, 1000..=1_000_000)",
+      "after": "matches!(period, 1001..=1_000_000)"
+    },
+    {
+      "name": "one-s-period-refused",
+      "before": "matches!(period, 1000..=1_000_000)",
+      "after": "matches!(period, 1000..=999_999)"
+    },
+    {
+      "name": "quota-minimum-off-by-one",
+      "before": "quota > 0 && quota < 1000",
+      "after": "quota > 0 && quota <= 1000"
+    }
+  ],
+  "retired_tests": []
+}

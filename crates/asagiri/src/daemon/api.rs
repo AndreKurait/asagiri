@@ -22,11 +22,13 @@ use super::time;
 mod binfmt_runs_amd64_bytes;
 mod command_words;
 mod container_may;
+mod cpu_refusal;
 mod cpu_update_conflict;
 mod go_file_mode;
 mod host_only_control_label;
 mod image_reserved_label;
 mod label_word;
+mod memory_refusal;
 mod parse_link_bounds;
 mod path_within;
 mod proc_magic_path;
@@ -42,11 +44,13 @@ mod wsl_may;
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
 use command_words::command_words;
 use container_may::container_may;
+use cpu_refusal::{CpuRefusal, cpu_refusal};
 use cpu_update_conflict::cpu_update_conflict;
 use go_file_mode::go_file_mode;
 use host_only_control_label::host_only_control_label;
 use image_reserved_label::image_reserved_label;
 use label_word::label_word;
+use memory_refusal::memory_refusal;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
 use proc_magic_path::proc_magic_path;
@@ -4573,7 +4577,6 @@ fn cpuset_list(value: &str) -> Result<(), String> {
 /// request that sets NanoCpus: the answer costs system calls. An update may
 /// name MemorySwap alone: the container's Memory stands.
 pub(super) fn validate_limits(h: &Value, cpus: impl FnOnce() -> usize, update: bool) -> Result<Vec<&'static str>, Error> {
-    const MIN_MEMORY: i64 = 6 << 20;
     let int = |key: &str| match &h[key] {
         Value::Null => Ok(0),
         v => v.as_i64().ok_or_else(|| Error::BadRequest(format!("{key} must be a signed integer"))),
@@ -4581,20 +4584,9 @@ pub(super) fn validate_limits(h: &Value, cpus: impl FnOnce() -> usize, update: b
     let (memory, swap, reservation) = (int("Memory")?, int("MemorySwap")?, int("MemoryReservation")?);
     let (nano, quota, period, shares, pids) = (int("NanoCpus")?, int("CpuQuota")?, int("CpuPeriod")?, int("CpuShares")?, int("PidsLimit")?);
     let bad = |message: &str| Err(Error::BadRequest(message.to_owned()));
-    if memory != 0 && memory < MIN_MEMORY {
-        return bad("Minimum memory limit allowed is 6MB");
-    }
-    if memory > 0 && swap > 0 && swap < memory {
-        return bad("Minimum memoryswap limit should be larger than memory limit, see usage");
-    }
-    if memory == 0 && swap > 0 && !update {
-        return bad("You should always set the Memory limit when using Memoryswap limit, see usage");
-    }
-    if reservation > 0 && reservation < MIN_MEMORY {
-        return bad("Minimum memory reservation allowed is 6MB");
-    }
-    if memory > 0 && reservation > memory {
-        return bad("Minimum memory limit can not be less than memory reservation limit, see usage");
+    // The memory rules are memory_refusal.rs, proved for every value.
+    if let Some(message) = memory_refusal(memory, swap, reservation, update) {
+        return bad(message);
     }
     let mut warnings = super::hostopts::resource_warnings(h).map_err(Error::BadRequest)?;
     // A create applies OomScoreAdj in the guest (Kiri's CRI work); an update
@@ -4609,30 +4601,18 @@ pub(super) fn validate_limits(h: &Value, cpus: impl FnOnce() -> usize, update: b
         Value::Bool(true) => warnings.push("Your kernel does not support OomKillDisable. OomKillDisable discarded."),
         _ => return bad("OomKillDisable must be a boolean"),
     }
-    // pids.max cannot hold more; non-positive values mean no limit.
-    if pids > i64::from(u32::MAX) {
-        return bad(&format!("invalid PidsLimit: {pids}"));
-    }
-    if nano > 0 && period > 0 {
-        return bad("Conflicting options: Nano CPUs and CPU Period cannot both be set");
-    }
-    if nano > 0 && quota > 0 {
-        return bad("Conflicting options: Nano CPUs and CPU Quota cannot both be set");
-    }
-    if nano != 0 {
-        let cpus = cpus();
-        if nano < 0 || nano as u128 > cpus as u128 * 1_000_000_000 {
-            return bad(&format!("range of CPUs is from 0.01 to {cpus}.00, as there are only {cpus} CPUs available"));
-        }
-    }
-    if shares < 0 {
-        return bad(&format!("invalid CPU shares ({shares}): value must be a positive integer"));
-    }
-    if period != 0 && !(1000..=1_000_000).contains(&period) {
-        return bad("CPU cfs period can not be less than 1ms (i.e. 1000) or larger than 1s (i.e. 1000000)");
-    }
-    if quota > 0 && quota < 1000 {
-        return bad("CPU cfs quota can not be less than 1ms (i.e. 1000)");
+    // pids.max cannot hold more; non-positive values mean no limit. The
+    // PID and CPU rules are cpu_refusal.rs, proved for every value; these
+    // are Docker's messages for them.
+    match cpu_refusal(nano, quota, period, shares, pids, cpus) {
+        None => {}
+        Some(CpuRefusal::PidsTooLarge) => return bad(&format!("invalid PidsLimit: {pids}")),
+        Some(CpuRefusal::NanoAndPeriod) => return bad("Conflicting options: Nano CPUs and CPU Period cannot both be set"),
+        Some(CpuRefusal::NanoAndQuota) => return bad("Conflicting options: Nano CPUs and CPU Quota cannot both be set"),
+        Some(CpuRefusal::NanoRange(cpus)) => return bad(&format!("range of CPUs is from 0.01 to {cpus}.00, as there are only {cpus} CPUs available")),
+        Some(CpuRefusal::NegativeShares) => return bad(&format!("invalid CPU shares ({shares}): value must be a positive integer")),
+        Some(CpuRefusal::PeriodRange) => return bad("CPU cfs period can not be less than 1ms (i.e. 1000) or larger than 1s (i.e. 1000000)"),
+        Some(CpuRefusal::QuotaTooSmall) => return bad("CPU cfs quota can not be less than 1ms (i.e. 1000)"),
     }
     for (key, what) in [("CpusetCpus", "cpus"), ("CpusetMems", "mems")] {
         let value = match &h[key] {
