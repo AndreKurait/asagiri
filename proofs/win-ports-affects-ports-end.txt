@@ -1,0 +1,10 @@
+    proof {
+        assert(CONNECT@ =~= connect_w());
+        assert(DISCONNECT@ =~= disconnect_w());
+        assert(STOP@ =~= stop_w());
+        assert(SLEEP@ =~= sleep_w());
+        assert(WAKE@ =~= wake_w());
+        assert(containers == occurs(path@, containers_w()));
+        assert(networks == occurs(path@, networks_w()));
+    }
+    let control = 

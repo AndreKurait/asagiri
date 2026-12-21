@@ -1,0 +1,105 @@
+{
+  "summary": "A request can change published ports exactly when it is POST or DELETE with /containers in its path, POST to a /networks/ path ending in /connect or /disconnect, or POST or DELETE to exactly /asagiri/stop, /asagiri/sleep or /asagiri/wake.",
+  "sources": [
+    {
+      "source": "crates/asagiri-win/src/ports/bytes_at.rs",
+      "signature": "pub(super) fn bytes_at(s: &[u8], at: usize, pat: &[u8]) -> bool {",
+      "marker": "at"
+    },
+    {
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "signature": "pub(super) fn affects_ports(method: &[u8], path: &[u8], at: impl Fn(&[u8], usize, &[u8]) -> bool) -> bool {",
+      "marker": "affects"
+    }
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while k < pat.len() {",
+      "file": "proofs/win-ports-affects-ports-at.txt",
+      "source": "crates/asagiri-win/src/ports/bytes_at.rs"
+    },
+    {
+      "anchor": "    while i < path.len() {",
+      "file": "proofs/win-ports-affects-ports-scan.txt",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs"
+    },
+    {
+      "anchor": "    let control = ",
+      "file": "proofs/win-ports-affects-ports-end.txt",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "short-pattern-at-the-end",
+      "source": "crates/asagiri-win/src/ports/bytes_at.rs",
+      "before": "s.len() - at < pat.len()",
+      "after": "s.len() - at < pat.len() - 1"
+    },
+    {
+      "name": "last-byte-unchecked",
+      "source": "crates/asagiri-win/src/ports/bytes_at.rs",
+      "before": "        if s[at + k] != pat[k] {",
+      "after": "        if s[at + k] != pat[k] && k + 1 < pat.len() {"
+    },
+    {
+      "name": "no-delete",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "    if !post && !delete {",
+      "after": "    if !post {"
+    },
+    {
+      "name": "any-method",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "    if !post && !delete {",
+      "after": "    if false {"
+    },
+    {
+      "name": "delete-may-connect",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "(post && networks && link)",
+      "after": "(networks && link)"
+    },
+    {
+      "name": "network-create",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "(post && networks && link)",
+      "after": "(post && networks)"
+    },
+    {
+      "name": "container-word-typo",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "b'e', b'r', b's'];",
+      "after": "b'e', b'r', b'z'];"
+    },
+    {
+      "name": "connect-anywhere",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "at(path, path.len() - CONNECT.len(), CONNECT.as_slice())",
+      "after": "at(path, 0, CONNECT.as_slice())"
+    },
+    {
+      "name": "stop-prefix",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "(path.len() == STOP.len() && at(path, 0, STOP.as_slice()))",
+      "after": "(path.len() >= STOP.len() && at(path, 0, STOP.as_slice()))"
+    },
+    {
+      "name": "no-wake",
+      "source": "crates/asagiri-win/src/ports/affects_ports.rs",
+      "before": "        || (path.len() == WAKE.len() && at(path, 0, WAKE.as_slice()));",
+      "after": ";"
+    }
+  ],
+  "retired_tests": []
+}

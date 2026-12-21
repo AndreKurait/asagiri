@@ -22,6 +22,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod affects_ports;
+mod bytes_at;
+use affects_ports::affects_ports;
+use bytes_at::bytes_at;
+
 /// WinSock `WSAEACCES` (`os error 10013`), returned on unprivileged ports when
 /// Windows / Hyper-V `winnat` reserves an excluded port range.
 const WSAEACCES_CODE: i32 = 10013;
@@ -207,15 +212,8 @@ pub fn is_port_affecting_request(head: &[u8]) -> bool {
     let Some(path) = parts.next() else {
         return false;
     };
-    if !matches!(method, "POST" | "DELETE") {
-        return false;
-    }
     let path = path.split('?').next().unwrap_or(path);
-    path.contains("/containers")
-        || (method == "POST"
-            && path.contains("/networks/")
-            && (path.ends_with("/connect") || path.ends_with("/disconnect")))
-        || matches!(path, "/asagiri/stop" | "/asagiri/sleep" | "/asagiri/wake")
+    affects_ports(method.as_bytes(), path.as_bytes(), bytes_at)
 }
 
 fn wake_connect_addr(bound: SocketAddr) -> SocketAddr {

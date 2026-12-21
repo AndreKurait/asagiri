@@ -1,0 +1,10 @@
+    while k < pat.len()
+        invariant
+            at <= s@.len(),
+            s@.len() <= usize::MAX,
+            s@.len() - at >= pat@.len(),
+            at + pat@.len() <= s@.len(),
+            0 <= k <= pat@.len(),
+            forall|j: int| 0 <= j < k ==> #[trigger] s@[at + j] == pat@[j],
+        decreases pat@.len() - k,
+    {
