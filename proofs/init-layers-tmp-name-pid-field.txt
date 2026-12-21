@@ -1,0 +1,12 @@
+        while end < len && bytes[end] != b'-'
+            invariant
+                bytes@ == utf8(name),
+                len == bytes@.len(),
+                tmp_prefix(bytes@),
+                !mark_prefix(bytes@),
+                6 <= start <= end <= len,
+                bytes@[start - 1] == b'-',
+                dash_free(bytes@, 5, start - 1),
+                dash_free(bytes@, start as int, end as int),
+            decreases len - end,
+        {

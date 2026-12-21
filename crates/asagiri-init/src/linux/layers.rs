@@ -22,6 +22,7 @@ mod digest_hex_start;
 mod is_recorded_diff_id;
 mod same_mount;
 mod sha256_hex;
+mod tmp_name_pid;
 mod uid_map_in_user_namespace;
 mod whiteout_kind;
 mod xattr_from_input;
@@ -29,6 +30,7 @@ use digest_hex_start::digest_hex_start;
 use is_recorded_diff_id::is_recorded_diff_id;
 use same_mount::same_mount;
 use sha256_hex::sha256_hex;
+use tmp_name_pid::tmp_name_pid;
 use uid_map_in_user_namespace::uid_map_in_user_namespace;
 use whiteout_kind::{Whiteout, whiteout_kind};
 pub use xattr_from_input::xattr_from_input;
@@ -854,16 +856,7 @@ fn sync_fs(path: &Path) -> io::Result<()> {
 /// or PID 1 (always alive across reboots) are never in-flight concurrently with
 /// `retain` and must be swept so aborted uploads cannot leak disk space forever.
 fn tmp_owner_alive(name: &str, my_pid: libc::pid_t) -> bool {
-    let pid_str = if let Some(rest) = name.strip_prefix(".tmp-mark-") {
-        rest.rsplit_once('-').map(|(_, p)| p)
-    } else if let Some(rest) = name.strip_prefix(".tmp-") {
-        let mut parts = rest.split('-');
-        let _hex = parts.next();
-        parts.next()
-    } else {
-        None
-    };
-    let Some(pid) = pid_str.and_then(|s| s.parse::<libc::pid_t>().ok()).filter(|&p| p > 1 && p != my_pid) else {
+    let Some(pid) = tmp_name_pid(name, my_pid) else {
         return false;
     };
     // SAFETY: `kill(pid, 0)` only probes process existence.
