@@ -27,6 +27,7 @@ mod cpu_update_conflict;
 mod go_file_mode;
 mod host_only_control_label;
 mod image_reserved_label;
+mod image_volume_line_ok;
 mod label_word;
 mod memory_refusal;
 mod parse_link_bounds;
@@ -49,6 +50,7 @@ use cpu_update_conflict::cpu_update_conflict;
 use go_file_mode::go_file_mode;
 use host_only_control_label::host_only_control_label;
 use image_reserved_label::image_reserved_label;
+use image_volume_line_ok::image_volume_line_ok;
 use label_word::label_word;
 use memory_refusal::memory_refusal;
 use parse_link_bounds::parse_link_bounds;
@@ -2922,38 +2924,13 @@ fn is_image_volume_line(line: &str) -> bool {
 
 /// An image volume line is what the CRI service writes and nothing more:
 /// layer digests, an absolute target, and only `image`, `ro` and a relative
-/// `sub=` path as flags.
+/// `sub=` path as flags (image_volume_line_ok.rs, proved for every line).
 fn check_image_volume_line(line: &str) -> Result<(), Error> {
-    let bad = || Error::BadRequest(format!("invalid image volume mount line {line:?}"));
-    if line.bytes().any(|b| matches!(b, b'\n' | b'\r' | 0)) {
-        return Err(bad());
+    if image_volume_line_ok(line.as_bytes()) {
+        Ok(())
+    } else {
+        Err(Error::BadRequest(format!("invalid image volume mount line {line:?}")))
     }
-    let f: Vec<&str> = line.split('\t').collect();
-    let [layers, dst, flags] = f[..] else { return Err(bad()) };
-    let digest = |d: &str| d.strip_prefix("sha256:").is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-    if layers.is_empty() || !layers.split(',').all(digest) {
-        return Err(bad());
-    }
-    if !dst.starts_with('/') || dst.split('/').any(|c| c == "..") {
-        return Err(bad());
-    }
-    let mut ro = false;
-    for w in flags.split(',') {
-        match w {
-            "image" => {}
-            "ro" => ro = true,
-            _ => {
-                let Some(sub) = w.strip_prefix("sub=") else { return Err(bad()) };
-                if sub.is_empty() || sub.starts_with('/') || sub.split('/').any(|c| c == "..") {
-                    return Err(bad());
-                }
-            }
-        }
-    }
-    if !ro {
-        return Err(bad());
-    }
-    Ok(())
 }
 
 /// Revalidates stored `spec.mounts` and `spec.mount_info` at container `start`

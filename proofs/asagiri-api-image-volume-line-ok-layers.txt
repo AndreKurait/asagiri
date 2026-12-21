@@ -1,0 +1,8 @@
+    let mut start = 0usize;
+    loop
+        invariant
+            start <= first,
+            first < second < n,
+            image_volume_line(line@) == (digests(line@, start as int, first as int) && after_layers(line@, first as int, second as int)),
+        decreases first - start,
+    {

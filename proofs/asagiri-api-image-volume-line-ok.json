@@ -1,0 +1,128 @@
+{
+  "summary": "A CRI image volume mount line is accepted exactly when it has no LF, CR or NUL, exactly three tab-separated fields, every comma item of the first is sha256: and 64 lowercase hex digits, the second is absolute with no .. component, and every comma item of the third is image, ro or sub= and a nonempty relative path with no .. component, with ro among them.",
+  "source": "crates/asagiri/src/daemon/api/image_volume_line_ok.rs",
+  "signature": "pub(super) fn image_volume_line_ok(line: &[u8]) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let n = line.len();",
+      "file": "proofs/asagiri-api-image-volume-line-ok-start.txt"
+    },
+    {
+      "anchor": "    while i < n {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-clean.txt"
+    },
+    {
+      "anchor": "    while first < n && line[first] != b'\\t' {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-first.txt"
+    },
+    {
+      "anchor": "    while second < n && line[second] != b'\\t' {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-second.txt"
+    },
+    {
+      "anchor": "    while third < n && line[third] != b'\\t' {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-third.txt"
+    },
+    {
+      "anchor": "    let mut start = 0usize;\n    loop {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-layers.txt"
+    },
+    {
+      "anchor": "        while end < first && line[end] != b',' {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-digest.txt"
+    },
+    {
+      "anchor": "    while k + 1 < second {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-target.txt"
+    },
+    {
+      "anchor": "    let mut start = second + 1;\n    loop {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-flags.txt"
+    },
+    {
+      "anchor": "        while end < n && line[end] != b',' {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-item.txt"
+    },
+    {
+      "anchor": "        let w = &line[start..end];",
+      "file": "proofs/asagiri-api-image-volume-line-ok-word.txt"
+    },
+    {
+      "anchor": "            while k + 1 < end {",
+      "file": "proofs/asagiri-api-image-volume-line-ok-sub.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "uppercase-hex-taken",
+      "before": "b'0'..=b'9' | b'a'..=b'f'",
+      "after": "b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'"
+    },
+    {
+      "name": "short-digest-taken",
+      "before": "end - start != SHA256.len() + 64",
+      "after": "end - start != SHA256.len() + 63"
+    },
+    {
+      "name": "ro-not-required",
+      "before": "    ro\n}",
+      "after": "    true\n}"
+    },
+    {
+      "name": "relative-target-taken",
+      "before": "second == first + 1 || line[first + 1] != b'/'",
+      "after": "second == first + 1"
+    },
+    {
+      "name": "inner-dotdot-missed",
+      "before": "(k + 2 == second || line[k + 2] == b'/')",
+      "after": "(k + 2 == second)"
+    },
+    {
+      "name": "absolute-sub-taken",
+      "before": " || w[SUB.len()] == b'/' {",
+      "after": " {"
+    },
+    {
+      "name": "nul-taken",
+      "before": " || line[i] == 0 {",
+      "after": " {"
+    },
+    {
+      "name": "four-fields-taken",
+      "before": "if third != n {",
+      "after": "if false {"
+    },
+    {
+      "name": "leading-sub-dotdot-missed",
+      "before": "(k == start + SUB.len() || line[k - 1] == b'/')",
+      "after": "line[k - 1] == b'/'"
+    },
+    {
+      "name": "image-flag-refused",
+      "before": "} else if w != IMAGE.as_slice() {",
+      "after": "} else if true {"
+    },
+    {
+      "name": "sha1-prefix",
+      "before": "const SHA256: [u8; 7] = [b's', b'h', b'a', b'2', b'5', b'6', b':'];",
+      "after": "const SHA256: [u8; 7] = [b's', b'h', b'a', b'1', b'5', b'6', b':'];"
+    },
+    {
+      "name": "empty-sub-taken",
+      "before": "if w.len() <= SUB.len() ||",
+      "after": "if w.len() < SUB.len() ||"
+    }
+  ],
+  "retired_tests": []
+}
