@@ -90,6 +90,16 @@
       "name": "kubelet-is-dev",
       "before": "if kubelet { DevicePlace::Kubelet }",
       "after": "if kubelet { DevicePlace::Dev }"
+    },
+    {
+      "name": "review-dev-is-kubelet",
+      "before": "return DevicePlace::Dev;",
+      "after": "return DevicePlace::Kubelet;"
+    },
+    {
+      "name": "review-hidden-name-is-parent",
+      "before": "&& bytes[index + 1] == b'.'",
+      "after": "&& bytes[index + 1] != b'/'"
     }
   ],
   "retired_tests": []

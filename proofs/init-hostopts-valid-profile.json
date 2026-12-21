@@ -47,6 +47,16 @@
       "name": "every-other-byte",
       "before": "        index += 1;",
       "after": "        index += 2;"
+    },
+    {
+      "name": "review-one-byte-refused",
+      "before": "    true\n}",
+      "after": "    bytes.len() != 1\n}"
+    },
+    {
+      "name": "review-non-ascii-accepted",
+      "before": "0x21..=0x7e",
+      "after": "0x21..=0x7e | 0x80..=0xff"
     }
   ],
   "retired_tests": []

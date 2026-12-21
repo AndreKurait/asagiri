@@ -64,6 +64,16 @@
       "name": "mac-line-discarded",
       "before": "            return Admit::Expire;",
       "after": "            return Admit::Discard;"
+    },
+    {
+      "name": "review-mac-case-changed",
+      "before": "bytes[index + 6] == b'm'",
+      "after": "bytes[index + 6] == b'M'"
+    },
+    {
+      "name": "review-room-expires",
+      "before": "return Admit::Queue;",
+      "after": "return Admit::Expire;"
     }
   ],
   "retired_tests": []

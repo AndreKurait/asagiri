@@ -65,6 +65,16 @@
       "name": "slashes-only-accepted",
       "before": "    has_segment\n}",
       "after": "    true\n}"
+    },
+    {
+      "name": "review-dots-only-name-refused",
+      "before": "has_segment = true;",
+      "after": "has_segment = b != b'.';"
+    },
+    {
+      "name": "review-non-ascii-refused",
+      "before": "b < 0x20 || b == 0x7f",
+      "after": "b < 0x20 || b >= 0x7f"
     }
   ],
   "retired_tests": []
