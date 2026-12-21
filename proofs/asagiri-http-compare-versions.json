@@ -132,6 +132,18 @@
       "source": "crates/asagiri/src/daemon/http/version_range.rs"
     },
     {
+      "name": "saturates-one-early",
+      "before": "x = if x > (u64::MAX - d) / 10 { u64::MAX }",
+      "after": "x = if x >= (u64::MAX - d) / 10 { u64::MAX }",
+      "source": "crates/asagiri/src/daemon/http/compare_versions.rs"
+    },
+    {
+      "name": "minimum-compared-backwards",
+      "before": "compare(version, min)",
+      "after": "compare(min, version)",
+      "source": "crates/asagiri/src/daemon/http/version_range.rs"
+    },
+    {
       "name": "too-new-accepted",
       "before": "        VersionRange::TooNew\n",
       "after": "        VersionRange::Supported\n",

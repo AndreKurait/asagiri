@@ -23,7 +23,9 @@
     {"name": "name-prefix-is-enough", "before": "extra[start + CONNECTION.len()] == b':'", "after": "extra[start + CONNECTION.len()] != b'\\n'"},
     {"name": "first-line-only", "before": "        start += 1;", "after": "        start += extra.len();"},
     {"name": "name-of-nine-letters", "before": "if k == CONNECTION.len() {", "after": "if k + 1 >= CONNECTION.len() {"},
-    {"name": "misspelt-name", "before": "b'c', b'o', b'n', b'n', b'e'", "after": "b'c', b'o', b'n', b'e', b'e'"}
+    {"name": "misspelt-name", "before": "b'c', b'o', b'n', b'n', b'e'", "after": "b'c', b'o', b'n', b'e', b'e'"},
+    {"name": "status-200-not-final", "before": "if status < 200 || !closing {", "after": "if status <= 200 || !closing {"},
+    {"name": "first-line-skipped", "before": "let mut start = 0usize;", "after": "let mut start = 1usize;"}
   ],
   "retired_tests": []
 }

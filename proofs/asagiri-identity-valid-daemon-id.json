@@ -13,7 +13,9 @@
     {"name": "refuse-128-bytes", "before": "id.len() > 128", "after": "id.len() >= 128"},
     {"name": "accept-a-dot", "before": "b'-' | b':'", "after": "b'-' | b':' | b'.'"},
     {"name": "refuse-a-colon", "before": "b'-' | b':'", "after": "b'-'"},
-    {"name": "skip-every-other-byte", "before": "index += 1;", "after": "index += 2;"}
+    {"name": "skip-every-other-byte", "before": "index += 1;", "after": "index += 2;"},
+    {"name": "accept-non-ascii", "before": "b'A'..=b'Z'", "after": "b'A'..=b'Z' | 0x80..=0xff"},
+    {"name": "first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"}
   ],
   "retired_tests": []
 }

@@ -41,7 +41,9 @@
     {"name": "size-checked-as-extension", "before": "let mut index = size_end + 1;", "after": "let mut index = 0;", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
     {"name": "size-takes-the-extensions", "before": "&line[..size_end]", "after": "&line[..end]", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
     {"name": "decimal-size", "before": "&line[..size_end], true)", "after": "&line[..size_end], false)", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
-    {"name": "bad-size-as-last-chunk", "before": "None => ChunkLine::BadSize,", "after": "None => ChunkLine::Size(0),", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"}
+    {"name": "bad-size-as-last-chunk", "before": "None => ChunkLine::BadSize,", "after": "None => ChunkLine::Size(0),", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "bad-size-reported-as-extension", "before": "None => ChunkLine::BadSize,", "after": "None => ChunkLine::BadExtension,", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "del-allowed-by-is-ctl", "before": "|| b == 0x7f", "after": "|| b == 0x7e", "source": "crates/asagiri/src/daemon/http/is_ctl.rs"}
   ],
   "retired_tests": []
 }
