@@ -25,5 +25,10 @@
     {"name": "review-first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
     {"name": "review-every-later-dot-refused", "before": "bytes[index - 1] == b'.'", "after": "true"}
   ],
-  "retired_tests": []
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::notes_url_tests::only_asagiri_releases_open",
+      "covered_by": "ensures result == notes_ok(encode_utf8(url@)); each of the test's two accepted and eleven refused addresses is a witness in main asserting that exact result of notes_url_ok"
+    }
+  ]
 }

@@ -4774,28 +4774,8 @@ mod update_guard_tests {
 
 #[cfg(test)]
 mod notes_url_tests {
-    use super::notes_url_ok;
-
-    #[test]
-    fn only_asagiri_releases_open() {
-        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/tag/v0.1.18"));
-        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/"));
-        for bad in [
-            "https://github.com/other/repo",
-            "https://github.com/AndreKurait/asagiri/issues/1",
-            "https://github.com/AndreKurait/asagiri-other/releases/x",
-            "https://github.com/AndreKurait/asagiri/releases/../../../other/repo",
-            "https://github.com.evil.example/AndreKurait/asagiri/releases/",
-            "http://github.com/AndreKurait/asagiri/releases/x",
-            "https://github.com/AndreKurait/asagiri/releases/x?y",
-            "https://github.com/AndreKurait/asagiri/releases/@x",
-            "https://runkiri.com/blog/asagiri-0-3-0/",
-            "https://github.com/libracoder/kiri/releases/tag/v0.3.0",
-            "https://github.com/libracoder/kiri-forge",
-        ] {
-            assert!(!notes_url_ok(bad), "{bad}");
-        }
-    }
+    // Which addresses What's new opens is proved for every address by the
+    // asagiri-ui-notes-url-ok contract.
 }
 
 #[cfg(test)]
