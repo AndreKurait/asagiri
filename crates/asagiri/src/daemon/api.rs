@@ -29,6 +29,7 @@ mod image_reserved_label;
 mod label_word;
 mod parse_link_bounds;
 mod path_within;
+mod proc_magic_path;
 mod streams_body;
 mod unpack_cap_want;
 mod upload_compression;
@@ -48,6 +49,7 @@ use image_reserved_label::image_reserved_label;
 use label_word::label_word;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
+use proc_magic_path::proc_magic_path;
 use streams_body::streams_body;
 use unpack_cap_want::unpack_cap_want;
 use upload_compression::{Upload, upload_compression};
@@ -3384,29 +3386,6 @@ fn volumes_from_mounts(guest: &[String], info: &[Value], ro: bool) -> Vec<(Strin
         .collect()
 }
 
-/// Whether a lexically normalized `/proc/...` path is `/proc` itself or
-/// traverses `/proc/<pid|self|thread-self>` magic links (`root`, `cwd`, `fd`,
-/// `fdinfo`, `map_files`, or `task/<tid>/...`).
-fn is_proc_magic_path(clean: &str) -> bool {
-    if clean == "/proc" {
-        return true;
-    }
-    let Some(rest) = clean.strip_prefix("/proc/") else { return false };
-    let parts: Vec<&str> = rest.split('/').collect();
-    let is_pid = |s: &str| matches!(s, "self" | "thread-self") || (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-    if !parts.first().is_some_and(|p| is_pid(p)) {
-        return false;
-    }
-    if parts.len() == 1 || matches!(parts[1], "root" | "cwd" | "fd" | "fdinfo" | "map_files") {
-        return true;
-    }
-    if parts[1] == "task" {
-        return parts.len() <= 3
-            || (is_pid(parts[2]) && matches!(parts[3], "root" | "cwd" | "fd" | "fdinfo" | "map_files"));
-    }
-    false
-}
-
 /// Whether `src` names the mount point the guest keeps the Mac's folders at,
 /// an ancestor of it (`/` or `/mnt`), or a `/proc/<pid>/root` traversal that
 /// could reach it inside the VM.
@@ -3423,7 +3402,7 @@ fn guest_share_path(src: &str, root: &str) -> bool {
     path_within(clean.as_bytes(), r.as_bytes())
         || clean == "/"
         || path_within(r.as_bytes(), clean.as_bytes())
-        || is_proc_magic_path(&clean)
+        || proc_magic_path(&clean)
 }
 
 /// An absolute path with empty and `.` components dropped and `..` applied.
