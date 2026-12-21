@@ -1,0 +1,8 @@
+    while index < max
+        invariant
+            0 <= index <= max,
+            max <= a@.len(),
+            max <= b@.len(),
+            forall|j: int| 0 <= j < index ==> a@[j] == b@[j],
+        decreases max - index,
+    {

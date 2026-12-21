@@ -1,0 +1,96 @@
+{
+  "summary": "A registry's host and port are valid exactly when the port is 1 to 5 ASCII digits and every dot-separated label of the host has 1 to 63 bytes, only ASCII letters, digits and '-', and no '-' at either end.",
+  "source": "crates/asagiri-image/src/reference/valid_host_port.rs",
+  "signature": "pub(super) fn valid_host_port(host: &[u8], port: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < port.len() {",
+      "file": "proofs/image-reference-valid-host-port-port.txt"
+    },
+    {
+      "anchor": "    while index < host.len() {",
+      "file": "proofs/image-reference-valid-host-port-host.txt"
+    },
+    {
+      "anchor": "                return false;\n            }\n            run += 1;",
+      "file": "proofs/image-reference-valid-host-port-long.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "six-digit-port",
+      "before": "port.len() > 5",
+      "after": "port.len() > 6"
+    },
+    {
+      "name": "empty-port",
+      "before": "port.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "port-colon-accepted",
+      "before": "b'0'..=b'9') {",
+      "after": "b'0'..=b':') {"
+    },
+    {
+      "name": "empty-label",
+      "before": "if run == 0 || host[index - 1] == b'-' {",
+      "after": "if index > 0 && host[index - 1] == b'-' {"
+    },
+    {
+      "name": "dash-before-dot",
+      "before": "run == 0 || host[index - 1] == b'-'",
+      "after": "run == 0"
+    },
+    {
+      "name": "leading-dash",
+      "before": "(b == b'-' && run > 0)",
+      "after": "b == b'-'"
+    },
+    {
+      "name": "underscore-accepted",
+      "before": "(b == b'-' && run > 0)",
+      "after": "((b == b'-' || b == b'_') && run > 0)"
+    },
+    {
+      "name": "sixty-four-byte-label",
+      "before": "if run == 63 {",
+      "after": "if run == 64 {"
+    },
+    {
+      "name": "trailing-dash",
+      "before": " && host[host.len() - 1] != b'-'",
+      "after": ""
+    },
+    {
+      "name": "empty-last-label",
+      "before": "    run > 0 && host",
+      "after": "    host.len() > 0 && host"
+    },
+    {
+      "name": "upper-z-refused",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'Y'"
+    },
+    {
+      "name": "dot-leaves-run-at-one",
+      "before": "            run = 0;",
+      "after": "            run = 1;"
+    },
+    {
+      "name": "first-byte-checked-for-dash",
+      "before": "host[host.len() - 1] != b'-'",
+      "after": "host[0] != b'-'"
+    }
+  ],
+  "retired_tests": []
+}

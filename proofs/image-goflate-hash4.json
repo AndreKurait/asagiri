@@ -1,0 +1,51 @@
+{
+  "summary": "The hash of four flate window bytes is their big-endian value times 0x1e35a7bd modulo 2^32, shifted right by 15, so it is always below 2^17 and indexes the hash table.",
+  "source": "crates/asagiri-image/src/goflate/hash4.rs",
+  "signature": "pub(super) fn hash4(b: &[u8]) -> u32 {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    (",
+      "file": "proofs/image-goflate-hash4-bits.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "keeps-too-many-bits",
+      "before": ">> (32 - HASH_BITS)",
+      "after": ">> (31 - HASH_BITS)"
+    },
+    {
+      "name": "wider-table",
+      "before": "HASH_BITS: u32 = 17",
+      "after": "HASH_BITS: u32 = 16"
+    },
+    {
+      "name": "top-byte-dropped",
+      "before": " | u32::from(b[0]) << 24",
+      "after": ""
+    },
+    {
+      "name": "low-byte-dropped",
+      "before": "u32::from(b[3]) | ",
+      "after": ""
+    },
+    {
+      "name": "reads-past-the-window",
+      "before": "u32::from(b[3])",
+      "after": "u32::from(b[4])"
+    },
+    {
+      "name": "low-bit-forced",
+      "before": ">> (32 - HASH_BITS)",
+      "after": ">> (32 - HASH_BITS) | 1"
+    }
+  ],
+  "retired_tests": []
+}
