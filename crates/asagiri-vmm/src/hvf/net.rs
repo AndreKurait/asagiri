@@ -15,11 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::blk::config_word;
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VirtQueue, VirtioDevice, VirtioMmio};
 
+mod ack_progress;
 mod remote_for;
 mod remote_refused;
+use ack_progress::ack_progress;
 pub use remote_refused::GW_IP;
 use remote_refused::remote_refused;
 
@@ -753,23 +756,13 @@ impl NetState {
 
         if flags & TCP_ACK != 0 {
             flow.guest_win = (win as usize) << flow.guest_wscale;
-            let acked = ack.wrapping_sub(flow.host_ack_from_guest) as i32;
-            if acked > 0 {
-                let mut rem = acked as usize;
-                let drain = rem.min(flow.unacked.len());
-                flow.unacked.drain(..drain);
-                rem -= drain;
-                flow.host_ack_from_guest = flow.host_ack_from_guest.wrapping_add(drain as u32);
-                // Consume FIN sequence number if guest ACKed our FIN.
-                if let Some(fin_seq) = flow.host_fin_seq
-                    && rem > 0
-                    && flow.host_ack_from_guest == fin_seq
-                {
-                    flow.host_ack_from_guest = flow.host_ack_from_guest.wrapping_add(1);
-                    if flow.guest_fin {
-                        flow.state = TcpState::Closed;
-                    }
-                }
+            // proofs/vmm-net-ack-progress.rs: the released bytes, the new base, and the close.
+            let (drain, base, closed) =
+                ack_progress(ack, flow.host_ack_from_guest, flow.unacked.len(), flow.host_fin_seq, flow.guest_fin);
+            flow.unacked.drain(..drain);
+            flow.host_ack_from_guest = base;
+            if closed {
+                flow.state = TcpState::Closed;
             }
         }
 
@@ -922,14 +915,7 @@ impl VirtioDevice for VirtioNet {
         let mut cfg = [0u8; 8];
         cfg[0..6].copy_from_slice(&self.mac);
         cfg[6..8].copy_from_slice(&VIRTIO_NET_S_LINK_UP.to_le_bytes());
-        let off = offset as usize;
-        let mut val = 0u64;
-        for i in 0..size.min(8) {
-            if let Some(&b) = cfg.get(off + i) {
-                val |= (b as u64) << (i * 8);
-            }
-        }
-        val
+        config_word(&cfg, offset, size)
     }
 
     fn handle_queue(&mut self, queue_idx: usize, q: &mut VirtQueue, mem: &GuestMemory) -> bool {

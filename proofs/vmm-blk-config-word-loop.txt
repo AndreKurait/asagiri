@@ -1,0 +1,11 @@
+    while i < count
+        invariant
+            off < config@.len(),
+            count <= 8,
+            count as int == spec_count(config@.len() as int, off as int, size as int),
+            i <= count,
+            i == 0 ==> val == 0,
+            forall|j: u64| j < 8 ==> #[trigger] byte_of(val, j) == (if j < i { config@[off as int + j as int] as u64 } else { 0u64 }),
+        decreases count - i,
+    {
+        let ghost old_val = val;

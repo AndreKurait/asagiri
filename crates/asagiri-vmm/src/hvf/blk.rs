@@ -12,8 +12,10 @@ use std::path::Path;
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
 
+mod config_word;
 mod hole_range;
 mod past_capacity;
+pub(super) use config_word::config_word;
 use hole_range::{APFS_BLOCK_SIZE, hole_range};
 use past_capacity::{SECTOR_SIZE, past_capacity};
 
@@ -146,17 +148,7 @@ impl VirtioDevice for VirtioBlk {
     }
 
     fn read_config(&self, offset: u64, size: usize) -> u64 {
-        let off = offset as usize;
-        if off >= self.config.len() {
-            return 0;
-        }
-        let mut val = 0u64;
-        for i in 0..size.min(8) {
-            if let Some(&b) = self.config.get(off + i) {
-                val |= (b as u64) << (i * 8);
-            }
-        }
-        val
+        config_word(&self.config, offset, size)
     }
 
     fn handle_queue(&mut self, queue_idx: usize, q: &mut VirtQueue, mem: &GuestMemory) -> bool {
