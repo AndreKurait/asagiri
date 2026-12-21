@@ -15,6 +15,10 @@ use sha2::{Digest, Sha256};
 
 use crate::update::Release;
 
+mod mime;
+
+use mime::mime;
+
 /// The biggest picture accepted.
 const MAX_IMAGE: u64 = 1 << 20;
 /// The last picture fetched and checked, by its SHA-256: the 6-hourly check
@@ -45,22 +49,6 @@ fn src_ok(src: &str, feed: Option<&str>) -> bool {
     let path_ok = |rest: &str| !rest.is_empty() && !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b));
     let under = |base: Option<String>| base.is_some_and(|base| src.strip_prefix(base.as_str()).is_some_and(path_ok));
     under(feed_base(feed)) || under(loopback_base(feed))
-}
-
-/// What kind of picture the bytes are, from how they start.
-fn mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if bytes.starts_with(b"\xff\xd8\xff") {
-        return Some("image/jpeg");
-    }
-    if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
-    let head = head.trim_start_matches('\u{feff}').trim_start();
-    (head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg"))).then_some("image/svg+xml")
 }
 
 /// The picture as a `data:` address, when it is the one the feed promised.
@@ -237,12 +225,18 @@ mod tests {
         assert_eq!(blocks[0]["data"], "data:image/svg+xml;base64,PHN2Zy8+");
     }
 
+    /// The SVG check skips byte order marks and then white space by their
+    /// UTF-8 bytes (the Verus contract lists them); this ties that list to
+    /// char::is_whitespace, which the check used to call.
     #[test]
-    fn kinds_are_told_from_the_bytes() {
-        assert_eq!(mime(PNG), Some("image/png"));
-        assert_eq!(mime(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
-        assert_eq!(mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
-        assert_eq!(mime(b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some("image/svg+xml"));
-        assert_eq!(mime(b"<html><svg/></html>"), None);
+    fn the_white_space_before_an_svg_is_what_char_is_whitespace_says() {
+        let mut text = String::new();
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            text.clear();
+            text.push(c);
+            text.push_str("<svg/>");
+            let want = c.is_whitespace() || c == '\u{feff}';
+            assert_eq!(mime(text.as_bytes()).is_some(), want, "U+{:04X}", c as u32);
+        }
     }
 }

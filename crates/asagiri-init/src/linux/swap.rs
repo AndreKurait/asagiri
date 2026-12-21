@@ -12,6 +12,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
+// mkswap's header, version 1: the page count at 1028 and the magic at the
+// end of the first page.
+mod header;
+use header::header;
+
+// The size the host asked for, in MiB, from the kernel command line. None
+// when it said nothing (an older host): the file is then left as it is
+// (proofs/init-swap-requested.json).
+mod requested;
+use requested::requested;
+
 /// Where the swap file lives: the data disk's top, beside `layers` and
 /// `containers`, so nothing that sweeps those touches it.
 pub(super) const FILE: &str = "/var/lib/asagiri/swapfile";
@@ -22,12 +33,6 @@ const SWAP_FLAG_DISCARD: libc::c_int = 0x10000;
 
 /// Lets zswap write cold pages out to the swap file under memory pressure.
 const ZSWAP_SHRINKER: &str = "/sys/module/zswap/parameters/shrinker_enabled";
-
-/// The size the host asked for, in MiB, from the kernel command line. None
-/// when it said nothing (an older host): the file is then left as it is.
-pub(super) fn requested(cmdline: &str) -> Option<u64> {
-    cmdline.split_ascii_whitespace().filter_map(|a| a.strip_prefix("asagiri.swap=")).next_back().and_then(|v| v.parse().ok())
-}
 
 /// Reads the command line and keeps the swap file as asked; only says why
 /// on the console if it can't, since the VM runs without swap all the same.
@@ -78,7 +83,9 @@ pub(super) fn ensure(path: &Path, mib: u64, page: usize) -> io::Result<bool> {
             _ => Ok(false),
         };
     }
-    let len = mib.checked_shl(20).ok_or_else(|| io::Error::from_raw_os_error(libc::EFBIG))?;
+    // A size whose bytes do not fit in 64 bits is too big (a shift would
+    // drop its high bits and make a smaller file).
+    let len = mib.checked_mul(1 << 20).ok_or_else(|| io::Error::from_raw_os_error(libc::EFBIG))?;
     if len < (page as u64).saturating_mul(10) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "swap file smaller than kernel minimum (10 pages)"));
     }
@@ -101,17 +108,6 @@ pub(super) fn ensure(path: &Path, mib: u64, page: usize) -> io::Result<bool> {
     write_header(&f, len, page)?;
     f.sync_all()?;
     Ok(true)
-}
-
-/// mkswap's header, version 1: the page count at 1028 and the magic at the
-/// end of the first page.
-pub(super) fn header(len: u64, page: usize) -> Vec<u8> {
-    let mut h = vec![0u8; page];
-    let last_page = u32::try_from((len / page as u64).saturating_sub(1)).unwrap_or(u32::MAX);
-    h[1024..1028].copy_from_slice(&1u32.to_ne_bytes());
-    h[1028..1032].copy_from_slice(&last_page.to_ne_bytes());
-    h[page - 10..].copy_from_slice(b"SWAPSPACE2");
-    h
 }
 
 fn write_header(mut f: &File, len: u64, page: usize) -> io::Result<()> {
@@ -153,25 +149,28 @@ pub(super) fn stop() {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_size_comes_from_the_kernel_command_line() {
-        assert_eq!(requested("console=hvc0 rdinit=/init asagiri.swap=1024 quiet"), Some(1024));
-        assert_eq!(requested("asagiri.swap=0"), Some(0));
-        assert_eq!(requested("asagiri.swap=512 asagiri.swap=2048"), Some(2048), "the last one counts, as for the kernel's own");
-        assert_eq!(requested("console=hvc0 quiet"), None, "an older host says nothing");
-        assert_eq!(requested("asagiri.swap=lots"), None);
-        assert_eq!(requested("asagiri.swapfile=1"), None);
-    }
-
+    /// The header's numbers are in this machine's byte order, as mkswap
+    /// writes them; the rest of the header is proved for every length and
+    /// page size (proofs/init-swap-header.json).
     #[test]
     fn the_header_is_mkswaps() {
         for page in [4096, 16384] {
             let h = header(1 << 30, page);
-            assert_eq!(h.len(), page);
             assert_eq!(&h[1024..1028], &1u32.to_ne_bytes(), "version 1");
             assert_eq!(u32::from_ne_bytes(h[1028..1032].try_into().unwrap()) as u64, (1u64 << 30) / page as u64 - 1, "last page");
-            assert_eq!(&h[1032..1036], &[0; 4], "no bad pages");
-            assert_eq!(&h[page - 10..], b"SWAPSPACE2");
+        }
+    }
+
+    /// `asagiri.swap=17592186045440` (2^44 + 1024 MiB) is refused as too
+    /// big, never wrapped to a 1 GiB file, and nothing is made.
+    #[test]
+    fn a_size_past_64_bits_of_bytes_is_too_big() {
+        let path = std::env::temp_dir().join(format!("asagiri-swap-big-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        for mib in [1u64 << 44, (1 << 44) + 1024, u64::MAX] {
+            let e = ensure(&path, mib, 4096).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::EFBIG), "{mib}");
+            assert!(!path.exists(), "{mib}");
         }
     }
 

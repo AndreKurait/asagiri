@@ -60,71 +60,10 @@ const FORBIDDEN_RELABEL_PATHS: &[&str] = &[
     "/var/run",
 ];
 
-fn valid_ident(val: &str) -> bool {
-    !val.is_empty()
-        && val.len() <= 128
-        && val.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
+mod valid_context;
 
-fn valid_cat(tok: &str) -> bool {
-    let parse_one = |s: &str| -> Option<u16> {
-        let digits = s.strip_prefix('c')?;
-        if digits.is_empty() || digits.len() > 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let n: u16 = digits.parse().ok()?;
-        (n < 1024).then_some(n)
-    };
-    match tok.split_once('.') {
-        None => parse_one(tok).is_some(),
-        Some((a, b)) => match (parse_one(a), parse_one(b)) {
-            (Some(lo), Some(hi)) => lo <= hi,
-            _ => false,
-        },
-    }
-}
-
-fn valid_mls_half(half: &str) -> bool {
-    let (sens, cats) = match half.split_once(':') {
-        Some((s, c)) => (s, Some(c)),
-        None => (half, None),
-    };
-    let Some(s_digits) = sens.strip_prefix('s') else { return false };
-    if s_digits.is_empty() || s_digits.len() > 5 || !s_digits.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    match cats {
-        None => true,
-        Some(c) if c.is_empty() => false,
-        Some(c) => c.split(',').all(valid_cat),
-    }
-}
-
-fn valid_level(val: &str) -> bool {
-    if val.is_empty() || val.len() > 128 {
-        return false;
-    }
-    match val.split_once('-') {
-        None => valid_mls_half(val),
-        Some((lo, hi)) => !hi.contains('-') && valid_mls_half(lo) && valid_mls_half(hi),
-    }
-}
-
-/// Validates a full four-field SELinux context (`user:role:type:level`) before
-/// writing it to procfs or embedding it inside `context="<label>"`.
-/// Quotes, `=`, whitespace, slashes, and NUL/control bytes are strictly rejected.
-pub fn valid_context(raw: &str) -> bool {
-    if raw.is_empty() || raw.len() > 255 {
-        return false;
-    }
-    let mut parts = raw.splitn(4, ':');
-    let (Some(user), Some(role), Some(kind), Some(level)) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    valid_ident(user) && valid_ident(role) && valid_ident(kind) && valid_level(level)
-}
+// The full four-field context check, proved for every input (proofs/init-selinux-valid-context).
+pub use valid_context::valid_context;
 
 /// Appends `,context="<label>"` (or `context="<label>"` when `opts` is empty)
 /// unless `label` is `None` or `opts` already carries an explicit SELinux mount
@@ -604,29 +543,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
-    fn context_validation_and_mount_option_formatting() {
-        assert!(valid_context("system_u:system_r:container_t:s0"));
-        assert!(valid_context("system_u:object_r:container_file_t:s0:c12,c34"));
-        assert!(valid_context("unconfined_u:object_r:spc_t:s0-s0:c0.c1023"));
-
-        for bad in [
-            "",
-            "container_t",
-            "system_u:system_r:container_t",
-            "system_u:system_r:container_t:s0\",ro",
-            "system_u:system_r:container_t:s0,uid=0",
-            "system_u:system_r:container_t,evil:s0",
-            "system_u:system_r:container/t:s0",
-            "system_u:system_r:container t:s0",
-            "system_u:system_r:container_t:s0\n",
-            "system_u:system_r:container_t:s0,",
-            "system_u:system_r:svirt_lxc_net_t:s0,c4,c5",
-            "system_u:system_r:container_t:s0:c2000",
-            "system_u:system_r:container_t:s0:c10.c2",
-        ] {
-            assert!(!valid_context(bad), "{bad:?} must be rejected");
-        }
-
+    fn mount_option_formatting_and_label_requests() {
         assert_eq!(
             append_context("mode=755,size=65536k", Some("system_u:object_r:container_file_t:s0:c1,c2")),
             "mode=755,size=65536k,context=\"system_u:object_r:container_file_t:s0:c1,c2\""

@@ -1,0 +1,9 @@
+    while index < len
+        invariant
+            len == name@.len(),
+            8 <= len <= 128,
+            0 <= index <= len,
+            forall|i: int| 0 <= i < index ==> name_byte(#[trigger] name@[i]),
+            forall|i: int| 0 < i < index ==> !(name@[i - 1] == b'.' && #[trigger] name@[i] == b'.'),
+        decreases len - index,
+    {

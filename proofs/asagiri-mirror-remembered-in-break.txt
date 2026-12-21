@@ -1,0 +1,4 @@
+        if !found {
+            proof {
+                absent_facts(views(seen@), views(now@), 0);
+            }

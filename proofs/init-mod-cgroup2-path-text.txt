@@ -1,0 +1,7 @@
+        let text = &s[line..end];
+        proof {
+            assert(text@ =~= s@.subrange(line as int, end as int));
+            if text@.len() >= 3 {
+                assert(text@.subrange(3, text@.len() as int) =~= s@.subrange(line as int + 3, end as int));
+            }
+        }

@@ -1,0 +1,78 @@
+{
+  "summary": "Bytes become lowercase hex text of exactly twice their length: byte i gives the digits 0-9a-f of its high and then its low half at positions 2i and 2i+1, so the text decodes back to the bytes and holds no other character.",
+  "source": "crates/asagiri-image/src/store/hex_bytes.rs",
+  "signature": "pub(super) fn hex_bytes(bytes: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/image-store-hex-loop.txt"
+    },
+    {
+      "anchor": "        let b = bytes[index];",
+      "file": "proofs/image-store-hex-ghost.txt"
+    },
+    {
+      "anchor": "        let low = b & 15;",
+      "file": "proofs/image-store-hex-digits.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/image-store-hex-step.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/image-store-hex-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "uppercase-letters",
+      "before": "{ b'a' + low - 10 }",
+      "after": "{ b'A' + low - 10 }"
+    },
+    {
+      "name": "halves-swapped",
+      "before": "let high = b >> 4;",
+      "after": "let high = b & 15;"
+    },
+    {
+      "name": "nine-as-letter",
+      "before": "if high < 10 { b'0' + high }",
+      "after": "if high < 9 { b'0' + high }"
+    },
+    {
+      "name": "letter-off-by-one",
+      "before": "{ b'a' + high - 10 }",
+      "after": "{ b'a' + high - 9 }"
+    },
+    {
+      "name": "low-half-dropped",
+      "before": "        out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 });\n",
+      "after": ""
+    },
+    {
+      "name": "first-byte-skipped",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "high-letter-from-low",
+      "before": "{ b'a' + high - 10 }",
+      "after": "{ b'a' + low - 10 }"
+    },
+    {
+      "name": "digits-pushed-low-first",
+      "before": "        out.push(if high < 10 { b'0' + high } else { b'a' + high - 10 });\n        out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 });\n",
+      "after": "        out.push(if low < 10 { b'0' + low } else { b'a' + low - 10 });\n        out.push(if high < 10 { b'0' + high } else { b'a' + high - 10 });\n"
+    }
+  ],
+  "retired_tests": []
+}

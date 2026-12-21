@@ -1,0 +1,5 @@
+<< 32);
+    proof {
+        fields(code, dst, src, off as u16, imm as u32, word);
+    }
+    word

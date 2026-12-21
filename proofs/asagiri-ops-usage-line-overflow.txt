@@ -1,0 +1,5 @@
+            // Past u64::MAX: no later digit brings it back.
+            proof {
+                assert(decimal(line@, start, index as int + 1) is None);
+                lemma_rejected_stays(line@, start, index as int + 1, line@.len() as int);
+            }

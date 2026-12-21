@@ -12,6 +12,11 @@ use std::path::Path;
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
 
+mod hole_range;
+mod past_capacity;
+use hole_range::{APFS_BLOCK_SIZE, hole_range};
+use past_capacity::{SECTOR_SIZE, past_capacity};
+
 const VIRTIO_BLK_F_BLK_SIZE: u64 = 1 << 6;
 const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 const VIRTIO_BLK_F_DISCARD: u64 = 1 << 13;
@@ -26,8 +31,10 @@ const VIRTIO_BLK_S_OK: u8 = 0;
 const VIRTIO_BLK_S_IOERR: u8 = 1;
 const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 
-const SECTOR_SIZE: u64 = 512;
-const APFS_BLOCK_SIZE: u64 = 4096;
+/// Discard segments per request advertised in `max_discard_seg`.
+const MAX_DISCARD_SEG: u32 = 128;
+/// Bytes of one `virtio_blk_discard_write_zeroes` segment.
+const DISCARD_SEG_BYTES: u64 = 16;
 
 #[repr(C)]
 struct Fpunchhole {
@@ -56,7 +63,7 @@ impl VirtioBlk {
         // 0x24: max_discard_sectors (u32 LE) = 1 GiB
         config[0x24..0x28].copy_from_slice(&(0x0020_0000u32).to_le_bytes());
         // 0x28: max_discard_seg (u32 LE) = 128
-        config[0x28..0x2c].copy_from_slice(&128u32.to_le_bytes());
+        config[0x28..0x2c].copy_from_slice(&MAX_DISCARD_SEG.to_le_bytes());
         // 0x2c: discard_sector_alignment (u32 LE) = 8 sectors (4096 bytes)
         config[0x2c..0x30].copy_from_slice(&((APFS_BLOCK_SIZE / SECTOR_SIZE) as u32).to_le_bytes());
         Ok(Self { file, capacity_sectors, config })
@@ -108,16 +115,15 @@ impl VirtioBlk {
     }
 
     fn punch_hole(&self, byte_off: u64, byte_len: u64) {
-        let start = (byte_off + APFS_BLOCK_SIZE - 1) & !(APFS_BLOCK_SIZE - 1);
-        let end = byte_off.saturating_add(byte_len) & !(APFS_BLOCK_SIZE - 1);
-        if end <= start {
+        // `hole_range` keeps both values within `off_t` (proofs/vmm-blk-hole-range.rs).
+        let Some((start, len)) = hole_range(byte_off, byte_len) else {
             return;
-        }
+        };
         let mut arg = Fpunchhole {
             fp_flags: 0,
             reserved: 0,
             fp_offset: start as libc::off_t,
-            fp_length: (end - start) as libc::off_t,
+            fp_length: len as libc::off_t,
         };
         // SAFETY: `F_PUNCHHOLE` takes `*mut Fpunchhole` on macOS.
         unsafe {
@@ -186,7 +192,7 @@ impl VirtioDevice for VirtioBlk {
                                 break;
                             }
                             let len = d.len as usize;
-                            if off.saturating_add(len as u64) > self.capacity_sectors.saturating_mul(SECTOR_SIZE) {
+                            if past_capacity(off, len as u64, self.capacity_sectors) {
                                 ok = false;
                                 break;
                             }
@@ -205,7 +211,7 @@ impl VirtioDevice for VirtioBlk {
                         let mut ok = true;
                         for d in data_descs {
                             let len = d.len as usize;
-                            if off.saturating_add(len as u64) > self.capacity_sectors.saturating_mul(SECTOR_SIZE) {
+                            if past_capacity(off, len as u64, self.capacity_sectors) {
                                 ok = false;
                                 break;
                             }
@@ -237,8 +243,16 @@ impl VirtioDevice for VirtioBlk {
                     }
                     VIRTIO_BLK_T_DISCARD => {
                         let mut ok = true;
+                        // The payload is at most `max_discard_seg` segments; refuse a
+                        // longer guest descriptor before allocating its length.
+                        let mut payload = 0u64;
                         for d in data_descs {
                             let len = d.len as usize;
+                            payload = payload.saturating_add(len as u64);
+                            if payload > MAX_DISCARD_SEG as u64 * DISCARD_SEG_BYTES {
+                                ok = false;
+                                break;
+                            }
                             let mut buf = vec![0u8; len];
                             if mem.read_bytes(d.addr, &mut buf).is_err() {
                                 ok = false;

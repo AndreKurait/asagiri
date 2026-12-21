@@ -396,16 +396,18 @@ fn other_engine_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// `'…'` for sh.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+// `'…'` for sh.
+mod sh_quote;
+use sh_quote::sh_quote;
+
+mod plist_path_text_ok;
+use plist_path_text_ok::plist_path_text_ok;
 
 fn validate_plist_path_arg<'a>(path: &'a Path, what: &str) -> io::Result<&'a str> {
     let Some(s) = path.to_str() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is not valid UTF-8")));
     };
-    if s.is_empty() || !path.is_absolute() || s.contains(['\0', '\n', '\r', '\'', '"']) {
+    if !plist_path_text_ok(s.as_bytes()) || !path.is_absolute() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} contains unsupported characters or is not absolute")));
     }
     Ok(s)
@@ -471,6 +473,9 @@ fn sha256_file_hex(path: &Path) -> io::Result<String> {
     Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
+mod is_team_id;
+use is_team_id::is_team_id;
+
 fn parse_codesign_team_id(stderr: &str) -> Option<String> {
     let team = stderr
         .lines()
@@ -479,8 +484,7 @@ fn parse_codesign_team_id(stderr: &str) -> Option<String> {
     if team.is_empty() || team == "not set" {
         return None;
     }
-    (team.len() == 10 && team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
-        .then(|| team.to_owned())
+    is_team_id(team.as_bytes()).then(|| team.to_owned())
 }
 
 fn exe_team_identifier(exe: &Path) -> Option<String> {
@@ -497,7 +501,7 @@ fn helper_codesign_requirement(team_id: Option<&str>) -> io::Result<Option<Strin
     let Some(team) = team_id else {
         return Ok(None);
     };
-    if team.len() != 10 || !team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+    if !is_team_id(team.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid Apple TeamIdentifier"));
     }
     Ok(Some(format!(
@@ -910,14 +914,12 @@ pub(crate) fn as_admin(command: &str, why: &str) -> io::Result<()> {
     result.unwrap_or_else(|| Err(io::Error::other("the password prompt did not run")))
 }
 
+mod apple_script_text;
+use apple_script_text::apple_script_text;
+
 fn apple_script_source(command: &str, why: &str) -> io::Result<String> {
-    if command.contains(['\0', '\r', '\n']) || why.contains(['\0', '\r', '\n']) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "AppleScript command or prompt contains control line breaks or NUL"));
-    }
-    // Escape `\` BEFORE `"` so a trailing backslash before a quote (`\"`)
-    // becomes `\\\"` instead of `\\"`, which would close the AppleScript string.
-    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    Ok(format!("do shell script \"{}\" with prompt \"{}\" with administrator privileges", esc(command), esc(why)))
+    apple_script_text(command, why)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "AppleScript command or prompt contains control line breaks or NUL"))
 }
 
 fn apple_script(source: &str) -> io::Result<()> {
@@ -2461,11 +2463,6 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn quotes_for_sh() {
-        assert_eq!(super::sh_quote("/Users/o'neil/.asagiri"), r"'/Users/o'\''neil/.asagiri'");
     }
 
     // #250: a profile that is a link to nowhere (a dotfiles folder that

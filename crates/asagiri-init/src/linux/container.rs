@@ -19,24 +19,6 @@ use super::layers;
 use super::net::{self, Bridges};
 use super::sys::{self, CLONE_INTO_CGROUP, CloneArgs, Received, child_fail};
 
-/// Capabilities a container keeps; Docker's default set. All others are
-/// dropped from the bounding set before exec.
-const KEEP_CAPS: [u32; 14] = [
-    0,  // CHOWN
-    1,  // DAC_OVERRIDE
-    3,  // FOWNER
-    4,  // FSETID
-    5,  // KILL
-    6,  // SETGID
-    7,  // SETUID
-    8,  // SETPCAP
-    10, // NET_BIND_SERVICE
-    13, // NET_RAW
-    18, // SYS_CHROOT
-    27, // MKNOD
-    29, // AUDIT_WRITE
-    31, // SETFCAP
-];
 const LAST_CAP: u32 = 40;
 
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -328,10 +310,8 @@ struct HostApplied {
     selinux_shared: Option<String>,
 }
 
-/// Docker's default capability set as a mask.
-fn default_caps() -> u64 {
-    KEEP_CAPS.iter().fold(0, |m, c| m | 1 << c)
-}
+mod default_caps;
+use default_caps::default_caps;
 
 /// The child's ends of its standard streams.
 enum ChildStdio {
@@ -2146,8 +2126,11 @@ pub fn retain(paths: &Paths, keep: StrList<'_>, running: &[&str]) {
     }
 }
 
+mod valid_id_bytes;
+use valid_id_bytes::valid_id_bytes;
+
 pub(super) fn valid_id(id: &str) -> io::Result<()> {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !valid_id_bytes(id.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad id"));
     }
     Ok(())
@@ -2330,20 +2313,16 @@ fn write_etc_files(spec: &RunSpec<'_>, base: &std::path::Path, upstream: &[[u8; 
 /// Returns `None` in the macOS VM (keep `198.19.248.254`) and for `--network none`
 /// on a plain Linux host.
 fn host_etc_target(host_process: bool, wsl_relay_active: bool, host_net: bool, gateway: [u8; 4]) -> Option<String> {
-    if !host_process {
-        return None;
-    }
-    if wsl_relay_active {
-        return Some(net::ip_str(net::WSL_HOST_ADDR));
-    }
-    if host_net {
-        Some("127.0.0.1".to_owned())
-    } else if gateway != [0; 4] {
-        Some(net::ip_str(gateway))
-    } else {
-        None
+    match host_etc_choice(host_process, wsl_relay_active, host_net, gateway) {
+        HostEtcTarget::Keep => None,
+        HostEtcTarget::WslRelay => Some(net::ip_str(net::WSL_HOST_ADDR)),
+        HostEtcTarget::Loopback => Some("127.0.0.1".to_owned()),
+        HostEtcTarget::Gateway => Some(net::ip_str(gateway)),
     }
 }
+
+mod host_etc_choice;
+use host_etc_choice::{HostEtcTarget, host_etc_choice};
 
 /// The container's resolv.conf. On a user-defined network the embedded DNS
 /// at 127.0.0.11 is the only nameserver, as with Docker (it forwards to
@@ -2630,34 +2609,29 @@ struct ImageVolume {
     sub: PathBuf,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Propagation {
-    RPrivate,
-    Private,
-    RSlave,
-    Slave,
-    RShared,
-    Shared,
-}
+mod propagation_word;
+mod rootfs_propagation_of;
+use propagation_word::propagation_word;
+use rootfs_propagation_of::{Propagation, rootfs_propagation_of};
 
 impl Propagation {
     fn parse(flags: &[&str]) -> io::Result<Option<Self>> {
-        let mut found = None;
-        for &f in flags {
-            let p = match f {
-                "rprivate" => Self::RPrivate,
-                "private" => Self::Private,
-                "rslave" => Self::RSlave,
-                "slave" => Self::Slave,
-                "rshared" => Self::RShared,
-                "shared" => Self::Shared,
-                _ => continue,
-            };
-            if found.replace(p).is_some_and(|prev| prev != p) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("conflicting mount propagation flag {f:?}")));
+        // At the indices `propagation_word` gives each word.
+        const BY_WORD: [Propagation; 6] = [
+            Propagation::RPrivate,
+            Propagation::Private,
+            Propagation::RSlave,
+            Propagation::Slave,
+            Propagation::RShared,
+            Propagation::Shared,
+        ];
+        match propagation_word(flags) {
+            Ok(found) => Ok(found.map(|word| BY_WORD[word])),
+            Err(index) => {
+                let f = flags[index];
+                Err(io::Error::new(io::ErrorKind::InvalidInput, format!("conflicting mount propagation flag {f:?}")))
             }
         }
-        Ok(found)
     }
 
     fn mount_flags(self) -> libc::c_ulong {
@@ -2691,13 +2665,8 @@ impl Propagation {
 /// Rootfs propagation needed by `mounts`: `RShared` if any bind is shared,
 /// `RSlave` if any bind is slave, or `None` to keep today's recursive private `/`.
 fn rootfs_propagation(mounts: &[Mount]) -> Option<Propagation> {
-    if mounts.iter().filter_map(|m| m.propagation).any(Propagation::is_shared) {
-        Some(Propagation::RShared)
-    } else if mounts.iter().filter_map(|m| m.propagation).any(Propagation::is_propagating) {
-        Some(Propagation::RSlave)
-    } else {
-        None
-    }
+    let props: Vec<Option<Propagation>> = mounts.iter().map(|m| m.propagation).collect();
+    rootfs_propagation_of(&props)
 }
 
 /// Deepest active mountpoint in `mountinfo` containing `rootfs`'s parent directory.
@@ -3042,7 +3011,8 @@ fn parse_mount_lines_opts<'a>(
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount target {given_target}")));
             }
             let rel = given_target.trim_start_matches('/');
-            if rel.is_empty() {
+            // `/.` and `/./` name the root as `/` does (Docker cleans them to it).
+            if rel.split('/').all(|c| c.is_empty() || c == ".") {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad mount target {given_target}: cannot mount on /")));
             }
             let target = CString::new(rel)?;
@@ -3397,11 +3367,14 @@ mod mount_and_etc_security_tests {
     }
 }
 
-/// How deep a mount target is: `.` is 0, `app` 1, `app/node_modules` 2.
+/// How deep a mount target is: `.` is 0, `app` 1, `app/node_modules` 2;
+/// a `.` component does not count, so `app/./x` sorts with `app/x`.
 fn depth(target: &CStr) -> usize {
-    let t = target.to_bytes();
-    if t == b"." { 0 } else { t.split(|&b| b == b'/').filter(|c| !c.is_empty()).count() }
+    mount_depth(target.to_bytes())
 }
+
+mod mount_depth;
+use mount_depth::mount_depth;
 
 /// An image volume's layers (each unpacked, the first the top) and the
 /// directory inside the image to mount. `staging` is made for an overlay;
@@ -4029,15 +4002,18 @@ fn bind_read_only_opts(
     Ok(None)
 }
 
-/// Whether `errno` from `open_tree`/`move_mount` is an expected reason to fall
-/// back to legacy `mount(2)` silently (pre-5.2 kernel, restricted seccomp or
-/// user namespace, unsupported filesystem, or file/dir type mismatch).
-fn mount_descriptor_fallback_expected(errno: i32) -> bool {
-    matches!(
-        errno,
-        libc::ENOSYS | libc::EPERM | libc::EACCES | libc::EOPNOTSUPP | libc::ENOTDIR | libc::EISDIR
-    )
-}
+mod mount_descriptor_fallback_expected;
+use mount_descriptor_fallback_expected::mount_descriptor_fallback_expected;
+
+// The errno values the proved fallback check uses are the ones `libc` compiles.
+const _: () = {
+    assert!(mount_descriptor_fallback_expected::ENOSYS == libc::ENOSYS);
+    assert!(mount_descriptor_fallback_expected::EPERM == libc::EPERM);
+    assert!(mount_descriptor_fallback_expected::EACCES == libc::EACCES);
+    assert!(mount_descriptor_fallback_expected::EOPNOTSUPP == libc::EOPNOTSUPP);
+    assert!(mount_descriptor_fallback_expected::ENOTDIR == libc::ENOTDIR);
+    assert!(mount_descriptor_fallback_expected::EISDIR == libc::EISDIR);
+};
 
 /// Logs unexpected `open_tree`/`move_mount` failures to `asagiri-init`'s stderr
 /// (before container stdio `dup2`) so host or LSM regressions are not masked
@@ -5557,11 +5533,6 @@ fn mount_container_filesystems(
     Ok(())
 }
 
-/// The default `nofile` soft and hard limit the daemon sends when a run sets
-/// no `--ulimit nofile=...` of its own (`1024:1048576` for build `RUN` steps,
-/// `1048576:1048576` for containers).
-const DEFAULT_NOFILE: u64 = 1_048_576;
-const STEP_DEFAULT_NOFILE_SOFT: u64 = 1024;
 const DEFAULT_PING_MAX: u64 = 2_147_483_647;
 
 /// The highest group id in the `/proc/self/gid_map` extent that maps 0,
@@ -5581,29 +5552,11 @@ fn ping_group_max(gid_map: &str) -> u64 {
     DEFAULT_PING_MAX
 }
 
-/// Caps the default `nofile` limit (`1048576:1048576`) to `rlim_max` when the
-/// engine's own hard limit is lower (as in a user namespace or a nested
-/// container with a `524288` ceiling, where raising past it is refused). An
-/// explicit `--ulimit nofile=...` is left as given, so a lower value applies
-/// and one above `rlim_max` still fails with the kernel's error.
-fn cap_default_nofile(rlimits: &mut [(u32, u64, u64)], rlim_max: u64) -> bool {
-    let mut capped = false;
-    if rlim_max > 0 && rlim_max < DEFAULT_NOFILE {
-        for (res, soft, hard) in rlimits {
-            if *res == libc::RLIMIT_NOFILE as u32
-                && *hard == DEFAULT_NOFILE
-                && (*soft == DEFAULT_NOFILE || *soft == STEP_DEFAULT_NOFILE_SOFT)
-            {
-                *hard = rlim_max;
-                if *soft > rlim_max {
-                    *soft = rlim_max;
-                }
-                capped = true;
-            }
-        }
-    }
-    capped
-}
+mod cap_default_nofile;
+use cap_default_nofile::cap_default_nofile;
+
+// The resource number the proved nofile cap uses is the one `libc` compiles.
+const _: () = assert!(cap_default_nofile::RLIMIT_NOFILE == libc::RLIMIT_NOFILE as u32);
 
 /// Applies resource limits, falling back to the engine's own hard `nofile`
 /// limit if the default `1048576` is refused with `EPERM` (Kiri-597).
@@ -6019,10 +5972,20 @@ fn needs_owner(fd: RawFd, uid: libc::uid_t) -> io::Result<bool> {
     }
 }
 
+mod chown_errno_refused;
+use chown_errno_refused::chown_errno_refused;
+
+// The errno values the proved chown check uses are the ones `libc` compiles.
+const _: () = {
+    assert!(chown_errno_refused::EINVAL == libc::EINVAL);
+    assert!(chown_errno_refused::EPERM == libc::EPERM);
+    assert!(chown_errno_refused::EROFS == libc::EROFS);
+};
+
 /// The `fchown` errors runc lets a start through with: EINVAL (the group
 /// isn't mapped), EPERM (the owner isn't mapped), EROFS (read-only).
 fn chown_refused(e: &io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(libc::EINVAL | libc::EPERM | libc::EROFS))
+    chown_errno_refused(e.raw_os_error())
 }
 
 /// A USER that names no entry, worded as Docker and BuildKit's executor
@@ -6049,6 +6012,9 @@ pub(super) fn resolve_user(user: &str) -> io::Result<(libc::uid_t, libc::gid_t)>
     resolve_user_in(user, &passwd, &group)
 }
 
+mod numeric_id_refused;
+use numeric_id_refused::numeric_id_refused;
+
 fn resolve_user_in(user: &str, passwd: &str, group: &str) -> io::Result<(libc::uid_t, libc::gid_t)> {
     let (u, g) = user.split_once(':').map_or((user, None), |(u, g)| (u, Some(g)));
     // A number is an id, never a name to look up: one that is signed (`-1`,
@@ -6056,13 +6022,8 @@ fn resolve_user_in(user: &str, passwd: &str, group: &str) -> io::Result<(libc::u
     // refused (CVE-2024-40635, CVE-2026-46680, GHSA-fqw6-gf59-qr4w), never
     // looked up as a username in the image's /etc/passwd.
     for id in [Some(u), g].into_iter().flatten() {
-        let rest = id.strip_prefix(['+', '-']).unwrap_or(id);
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-            let valid = id.bytes().all(|b| b.is_ascii_digit())
-                && id.parse::<u32>().is_ok_and(|v| v < u32::MAX);
-            if !valid {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("user {user}: {id} is out of range for an id")));
-            }
+        if numeric_id_refused(id.as_bytes()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("user {user}: {id} is out of range for an id")));
         }
     }
     let lookup_passwd = |name: &str| -> io::Result<Option<(u32, u32)>> {
@@ -7447,6 +7408,11 @@ mod tests {
         assert_eq!(super::net::mac_for([172, 17, 0, 2]), [2, 0x42, 0xac, 0x11, 0, 2]);
         assert_eq!(super::net::parse_mac("02:42:ac:11:00"), None);
         assert_eq!(super::net::parse_mac("02:42:ac:11:00:02:03"), None);
+        // The engine refuses these, so the guest does too.
+        assert_eq!(super::net::parse_mac("+2:42:ac:11:00:02"), None);
+        assert_eq!(super::net::parse_mac("2:42:ac:11:00:02"), None);
+        assert_eq!(super::net::parse_mac("002:42:ac:11:00:02"), None);
+        assert_eq!(super::net::parse_mac("aa:bb:cc:dd:ee:ff"), Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]));
     }
 
     #[test]
@@ -7523,6 +7489,27 @@ mod tests {
         assert!(mounts[0].ro);
         assert_eq!(mounts[0].target.to_bytes(), b"scratch");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A target of only `.` components is the container's root, refused as
+    /// `/` is, never a mount over the root.
+    #[test]
+    fn a_dot_target_is_the_root_and_is_refused() {
+        for target in ["/.", "/./", "//.", "/./."] {
+            let line = format!("tmpfs\t{target}\ttmpfs");
+            let e = super::parse_mount_lines(std::iter::once(line.as_str())).err().expect("a mount on the root is refused");
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{target}");
+            assert!(e.to_string().contains("cannot mount on /"), "{target}: {e}");
+        }
+    }
+
+    /// A `.` component does not make a mount deeper: `/a/./b` is `/a/b`, so
+    /// it is mounted before `/a/b/c`, which it would otherwise hide.
+    #[test]
+    fn a_dot_component_does_not_make_a_mount_deeper() {
+        let parsed = super::parse_mount_lines(["tmpfs\t/a/b/c\ttmpfs", "tmpfs\t/a/./b\ttmpfs"].into_iter()).unwrap();
+        let order: Vec<&[u8]> = parsed.iter().map(|m| m.target.to_bytes()).collect();
+        assert_eq!(order, [&b"a/./b"[..], &b"a/b/c"[..]]);
     }
 
     #[test]
@@ -7644,38 +7631,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// In a user namespace or nested container whose hard `nofile` limit is
-    /// below the default `1048576` (Kiri-597), only the default `nofile` entry is
-    /// clamped to `rlim_max`; explicit `--ulimit nofile=...` values and other
-    /// resources stay untouched.
+    /// The ping group range ends at the last gid of the root mapping, at most
+    /// the default, and is the default when nothing maps root. (The nofile cap of Kiri-597 is proved
+    /// for every input: proofs/init-container-cap-default-nofile.json.)
     #[test]
-    fn cap_default_nofile_clamps_only_the_default_nofile_limit() {
-        let nofile = libc::RLIMIT_NOFILE as u32;
-        let nproc = libc::RLIMIT_NPROC as u32;
-        let mut lims = vec![(nproc, 100, 200), (nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)];
-        assert!(super::cap_default_nofile(&mut lims, 524_288));
-        assert_eq!(lims, [(nproc, 100, 200), (nofile, 524_288, 524_288)]);
-
-        let mut step_lims = vec![(nofile, super::STEP_DEFAULT_NOFILE_SOFT, super::DEFAULT_NOFILE)];
-        assert!(super::cap_default_nofile(&mut step_lims, 524_288));
-        assert_eq!(step_lims, [(nofile, super::STEP_DEFAULT_NOFILE_SOFT, 524_288)]);
-
-        let mut tiny_host = vec![(nofile, super::STEP_DEFAULT_NOFILE_SOFT, super::DEFAULT_NOFILE)];
-        assert!(super::cap_default_nofile(&mut tiny_host, 512));
-        assert_eq!(tiny_host, [(nofile, 512, 512)]);
-
-        let mut high_host = vec![(nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)];
-        assert!(!super::cap_default_nofile(&mut high_host, super::DEFAULT_NOFILE));
-        assert!(!super::cap_default_nofile(&mut high_host, 2_097_152));
-        assert!(!super::cap_default_nofile(&mut high_host, 0));
-        assert_eq!(high_host, [(nofile, super::DEFAULT_NOFILE, super::DEFAULT_NOFILE)]);
-
-        let mut explicit = vec![(nofile, 65_536, 65_536), (nofile, 600_000, 600_000), (nofile, 65_536, super::DEFAULT_NOFILE)];
-        assert!(!super::cap_default_nofile(&mut explicit, 524_288));
-        assert_eq!(
-            explicit,
-            [(nofile, 65_536, 65_536), (nofile, 600_000, 600_000), (nofile, 65_536, super::DEFAULT_NOFILE)]
-        );
+    fn ping_group_max_reads_the_root_gid_mapping() {
         assert_eq!(super::ping_group_max("         0          0 4294967295\n"), super::DEFAULT_PING_MAX);
         assert_eq!(super::ping_group_max("         0          0      65536\n"), 65_535);
         assert_eq!(super::ping_group_max("         0       1000          1\n         1     100000      65536\n"), 0);
@@ -8378,6 +8338,27 @@ mod tests {
         for unexpected in [libc::EINVAL, libc::EBUSY, libc::EXDEV, libc::ENOENT, libc::ENOMEM] {
             assert!(!super::mount_descriptor_fallback_expected(unexpected), "errno {unexpected} should be logged");
         }
+    }
+
+    /// Each propagation word parses to its own variant: the table beside the
+    /// proved `propagation_word`, and the word named in a conflict.
+    #[test]
+    fn each_propagation_word_parses_to_its_variant() {
+        use super::Propagation as P;
+        for (word, expected) in [
+            ("rprivate", P::RPrivate),
+            ("private", P::Private),
+            ("rslave", P::RSlave),
+            ("slave", P::Slave),
+            ("rshared", P::RShared),
+            ("shared", P::Shared),
+        ] {
+            assert_eq!(P::parse(&["ro", word, word]).unwrap(), Some(expected), "{word}");
+        }
+        assert_eq!(P::parse(&["ro", "bind"]).unwrap(), None);
+        let e = P::parse(&["rslave", "ro", "rshared"]).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("\"rshared\""), "{e}");
     }
 
     #[test]

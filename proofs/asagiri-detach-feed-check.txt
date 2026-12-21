@@ -1,0 +1,4 @@
+            proof {
+                lemma_settled(old(pending)@ + input@.subrange(0, index as int), sequence@, pending@);
+            }
+            if pending.as_slice()

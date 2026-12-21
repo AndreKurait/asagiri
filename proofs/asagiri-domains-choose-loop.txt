@@ -1,0 +1,8 @@
+    while index < cands.len()
+        invariant
+            0 <= index <= cands@.len(),
+            on@.len() > 0,
+            listening == Some(on),
+            first_listened(cands@, on@, 0) == first_listened(cands@, on@, index as int),
+        decreases cands@.len() - index,
+    {

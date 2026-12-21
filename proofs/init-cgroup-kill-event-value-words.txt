@@ -1,0 +1,21 @@
+        while at < end
+            invariant
+                line <= at <= end <= text@.len(),
+                line < text@.len(),
+                forall|k: int| line <= k < end ==> #[trigger] text@[k] != b'\n',
+                end == text@.len() || text@[end as int] == b'\n',
+                decide(text@, key@, line as int, found) == decide(text@, key@, 0, None),
+                line == 0 || text@[line - 1] == b'\n',
+                !inside(text@, at as int),
+                in_word == (at > line && word_byte(text@, at - 1)),
+                words as int == (if split_words(text@, line as int, at as int).len() < 3 { split_words(text@, line as int, at as int).len() as int } else { 3 }),
+                first_len <= at - line,
+                value_len <= at - line,
+                split_words(text@, line as int, at as int).len() == 0 ==> first_len == 0 && keyed,
+                split_words(text@, line as int, at as int).len() >= 1 ==> first_len == split_words(text@, line as int, at as int)[0].len()
+                    && keyed == (first_len <= key@.len() && split_words(text@, line as int, at as int)[0] == key@.subrange(0, first_len as int)),
+                split_words(text@, line as int, at as int).len() < 2 ==> value_len == 0,
+                split_words(text@, line as int, at as int).len() >= 2 ==> value_len == split_words(text@, line as int, at as int)[1].len()
+                    && value == split_words(text@, line as int, at as int)[1][0],
+            decreases end - at,
+        {

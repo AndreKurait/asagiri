@@ -20,8 +20,15 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-/// Where volumes live; nothing outside it is ever mounted over.
-const ROOT: &str = "/var/lib/asagiri/volumes/";
+mod has_wire_sep;
+mod in_volume_store;
+mod is_dev_path;
+mod mount_verdict;
+
+use has_wire_sep::has_wire_sep;
+use in_volume_store::in_volume_store;
+use is_dev_path::is_dev_path;
+use mount_verdict::{MountVerdict, mount_verdict};
 
 /// Data directory of Asagiri's Kubernetes (`k3s`) named volume.
 pub const K8S_VOLUME_DATA: &str = "/var/lib/asagiri/volumes/asagiri-k8s/_data";
@@ -390,69 +397,22 @@ pub fn ensure_k8s_ext4(data_path: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-fn has_wire_sep(s: &str) -> bool {
-    s.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r' | 0))
-}
-
-fn is_dev_path(device: &str) -> bool {
-    if device == "/dev" || device.starts_with("/dev/") {
-        return true;
-    }
-    if device.starts_with('/') {
-        let mut parts: Vec<&str> = Vec::new();
-        for c in device.split('/') {
-            match c {
-                "" | "." => {}
-                ".." => {
-                    parts.pop();
-                }
-                c => parts.push(c),
-            }
-        }
-        return parts.first() == Some(&"dev");
-    }
-    false
-}
-
 /// Validates volume mount parameters against the strict driver allowlist before
-/// invoking `mount(2)`.
+/// invoking `mount(2)`: `mount_verdict` decides, a bind's source is then checked
+/// like every other VM mount source.
 fn validate_volume_mount(kind: &str, device: &str, flags: libc::c_ulong, data: &str) -> io::Result<()> {
-    if has_wire_sep(kind) || has_wire_sep(device) || has_wire_sep(data) {
-        return Err(invalid("volume option contains control character"));
+    let forged = has_wire_sep(kind.as_bytes()) || has_wire_sep(device.as_bytes()) || has_wire_sep(data.as_bytes());
+    match mount_verdict(kind.as_bytes(), device.as_bytes(), flags, forged, is_dev_path(device.as_bytes())) {
+        MountVerdict::ControlChar => Err(invalid("volume option contains control character")),
+        MountVerdict::Remount => Err(invalid("remount is not allowed for volumes")),
+        MountVerdict::Flags => Err(invalid("unsupported volume mount flags")),
+        MountVerdict::BindVirtiofs => Err(invalid("unsupported volume filesystem type: virtiofs")),
+        MountVerdict::BindRelative => Err(invalid("volume bind device must be an absolute path")),
+        MountVerdict::Bind => super::container::check_vm_mount_source(device),
+        MountVerdict::BadDevice => Err(invalid(&format!("invalid {kind} volume device: {device}"))),
+        MountVerdict::Kind => Err(invalid(&format!("unsupported volume filesystem type: {kind}"))),
+        MountVerdict::Allowed => Ok(()),
     }
-    if flags & libc::MS_REMOUNT != 0 {
-        return Err(invalid("remount is not allowed for volumes"));
-    }
-    let bind = flags & libc::MS_BIND != 0;
-    if bind {
-        if kind.eq_ignore_ascii_case("virtiofs") {
-            return Err(invalid("unsupported volume filesystem type: virtiofs"));
-        }
-        if !device.starts_with('/') {
-            return Err(invalid("volume bind device must be an absolute path"));
-        }
-        super::container::check_vm_mount_source(device)?;
-        return Ok(());
-    }
-    match kind {
-        "tmpfs" => {
-            if device.is_empty() || is_dev_path(device) {
-                return Err(invalid(&format!("invalid tmpfs volume device: {device}")));
-            }
-        }
-        "nfs" | "nfs4" => {
-            if !device.contains(':') || is_dev_path(device) {
-                return Err(invalid(&format!("invalid {kind} volume device: {device}")));
-            }
-        }
-        "cifs" | "smb3" => {
-            if !device.starts_with("//") || device.len() <= 2 || device[2..].starts_with('/') {
-                return Err(invalid(&format!("invalid {kind} volume device: {device}")));
-            }
-        }
-        _ => return Err(invalid(&format!("unsupported volume filesystem type: {kind}"))),
-    }
-    Ok(())
 }
 
 /// A validated network-filesystem volume mount (`nfs`, `nfs4`, `cifs`, `smb3`)
@@ -518,8 +478,12 @@ pub fn prepare_or_ensure(
     data: &str,
     defer_network: bool,
 ) -> io::Result<Option<DeferredMount>> {
-    if !path.starts_with(ROOT) || path.split('/').any(|c| c == "..") || has_wire_sep(path) {
+    if !in_volume_store(path) {
         return Err(invalid("volume mount outside the volume store"));
+    }
+    // Hex digits only: from_str_radix alone would also take a sign (`+1`).
+    if flags_hex.is_empty() || !flags_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("bad volume mount flags"));
     }
     let flags = u64::from_str_radix(flags_hex, 16).map_err(|_| invalid("bad volume mount flags"))? as libc::c_ulong;
     validate_volume_mount(kind, device, flags, data)?;
@@ -660,6 +624,60 @@ mod tests {
     fn only_inside_the_volume_store() {
         assert!(ensure("/etc", "tmpfs", "tmpfs", "0", "").is_err());
         assert!(ensure("/var/lib/asagiri/volumes/../../etc/_data", "tmpfs", "tmpfs", "0", "").is_err());
+        // The store root, however it is spelled, would cover every volume.
+        for root in ["/var/lib/asagiri/volumes/", "/var/lib/asagiri/volumes/./", "/var/lib/asagiri/volumes//x", "/var/lib/asagiri/volumes/.x/_data"] {
+            assert!(!in_volume_store(root), "{root}");
+            assert!(ensure(root, "tmpfs", "tmpfs", "0", "").is_err(), "{root}");
+        }
+        assert!(in_volume_store("/var/lib/asagiri/volumes/v1/_data"));
+    }
+
+    #[test]
+    fn only_the_daemons_mount_flags_pass() {
+        // Every bit of the daemon's MOUNT_FLAGS table except remount
+        // (crates/asagiri/src/daemon/volumes.rs) still passes.
+        for bit in [1, 2, 4, 8, 16, 64, 128, 1024, 2048, 1 << 21, 1 << 24] {
+            assert!(validate_volume_mount("tmpfs", "tmpfs", bit, "").is_ok(), "{bit:#x}");
+        }
+        // bind and rbind reach the bind checks, past the flag check.
+        for bind in [libc::MS_BIND, libc::MS_BIND | libc::MS_REC] {
+            let err = validate_volume_mount("tmpfs", "relative", bind, "").unwrap_err();
+            assert_eq!(err.to_string(), "volume bind device must be an absolute path");
+        }
+        // No option the daemon sends sets these.
+        for bit in [libc::MS_MOVE, libc::MS_SHARED, libc::MS_PRIVATE, libc::MS_SLAVE, libc::MS_UNBINDABLE, 1 << 30] {
+            let err = validate_volume_mount("tmpfs", "tmpfs", bit, "").unwrap_err();
+            assert_eq!(err.to_string(), "unsupported volume mount flags", "{bit:#x}");
+        }
+        assert_eq!(validate_volume_mount("tmpfs", "tmpfs", libc::MS_REMOUNT, "").unwrap_err().to_string(), "remount is not allowed for volumes");
+        // The flag word is hex digits only: no sign, never empty.
+        let p = "/var/lib/asagiri/volumes/v1/_data";
+        for flags_hex in ["+1", "-1", "", " 1", "0x1"] {
+            let err = ensure(p, "tmpfs", "tmpfs", flags_hex, "").unwrap_err();
+            assert_eq!(err.to_string(), "bad volume mount flags", "{flags_hex:?}");
+        }
+    }
+
+    #[test]
+    fn the_verdicts_flag_bits_are_libcs() {
+        // mount_verdict spells its flag bits as numbers so that the proof
+        // sees them; they must stay the daemon's MOUNT_FLAGS table minus remount.
+        let table = libc::MS_RDONLY
+            | libc::MS_NOSUID
+            | libc::MS_NODEV
+            | libc::MS_NOEXEC
+            | libc::MS_SYNCHRONOUS
+            | libc::MS_MANDLOCK
+            | libc::MS_DIRSYNC
+            | libc::MS_NOATIME
+            | libc::MS_NODIRATIME
+            | libc::MS_BIND
+            | libc::MS_REC
+            | libc::MS_RELATIME
+            | libc::MS_STRICTATIME;
+        assert_eq!(mount_verdict::VOLUME_MOUNT_FLAGS, table);
+        assert_eq!(mount_verdict::MS_REMOUNT, libc::MS_REMOUNT);
+        assert_eq!(mount_verdict::MS_BIND, libc::MS_BIND);
     }
 
     #[test]

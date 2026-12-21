@@ -1,0 +1,75 @@
+{
+  "summary": "Static uplink settings are accepted exactly when the prefix is 1 to 30 and the address and gateway are different, not 0.0.0.0, loopback or 224.0.0.0 and up, on the same network and neither that network's own nor its broadcast address; the shift and masks are exact for every input.",
+  "source": "crates/asagiri-init/src/linux/net/valid_uplink.rs",
+  "signature": "pub(super) fn valid_uplink(ip: [u8; 4], prefix: u8, gateway: [u8; 4]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "        return false;\n    }\n    if ip[0] == 127",
+      "file": "proofs/init-net-valid-uplink-same.txt"
+    },
+    {
+      "anchor": "    let gw_u = (u32::from(gateway[0]) << 24) | (u32::from(gateway[1]) << 16) | (u32::from(gateway[2]) << 8) | u32::from(gateway[3]);",
+      "file": "proofs/init-net-valid-uplink-masks.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "prefix-30-refused",
+      "before": "(1..=30).contains(&prefix)",
+      "after": "(1..=29).contains(&prefix)"
+    },
+    {
+      "name": "same-address-allowed",
+      "before": " || ip == gateway {",
+      "after": " {"
+    },
+    {
+      "name": "loopback-gateway-allowed",
+      "before": "gateway[0] == 127",
+      "after": "gateway[0] == 126"
+    },
+    {
+      "name": "class-e-224-allowed",
+      "before": "ip[0] >= 224",
+      "after": "ip[0] > 224"
+    },
+    {
+      "name": "broadcast-gateway-allowed",
+      "before": "(gw_u & !mask) != !mask",
+      "after": "true"
+    },
+    {
+      "name": "network-address-allowed",
+      "before": "(ip_u & !mask) != 0",
+      "after": "true"
+    },
+    {
+      "name": "other-network-allowed",
+      "before": "(ip_u & mask) == (gw_u & mask)",
+      "after": "(ip_u & mask) >= (gw_u & mask)"
+    },
+    {
+      "name": "octets-misplaced",
+      "before": "(u32::from(ip[2]) << 8)",
+      "after": "(u32::from(ip[2]) << 7)"
+    },
+    {
+      "name": "review-mask-one-bit-short",
+      "before": "u32::MAX << (32 - u32::from(prefix))",
+      "after": "u32::MAX << (31 - u32::from(prefix))"
+    },
+    {
+      "name": "review-gateway-host-one-refused",
+      "before": "(gw_u & !mask) != 0",
+      "after": "(gw_u & !mask) != 1"
+    }
+  ],
+  "retired_tests": []
+}

@@ -309,14 +309,18 @@ impl Throttled {
     fn due(&self, now: Instant) -> Option<usize> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let (last, skipped) = &mut *state;
-        if last.is_some_and(|t| now.saturating_duration_since(t) < WARN_EVERY) {
-            *skipped += 1;
-            return None;
+        let elapsed_ns = last.map(|t| now.saturating_duration_since(t).as_nanos());
+        let (due, next_skipped) = throttle_step(elapsed_ns, WARN_EVERY.as_nanos(), *skipped);
+        *skipped = next_skipped;
+        if due.is_some() {
+            *last = Some(now);
         }
-        *last = Some(now);
-        Some(std::mem::take(skipped))
+        due
     }
 }
+
+mod throttle_step;
+use throttle_step::throttle_step;
 
 static NO_PERMIT: Throttled = Throttled::new();
 static RELAY_FAILED: Throttled = Throttled::new();
@@ -1632,16 +1636,13 @@ fn vm_published_ports<'a>(bound: impl Iterator<Item = (u16, &'a str, u16)>) -> V
             "127.0.0.1" => [127, 0, 0, 1],
             _ => continue,
         };
-        if let Some(existing) = out.iter_mut().find(|(_, _, p)| *p == port) {
-            if host_ip == [0, 0, 0, 0] {
-                existing.0 = [0, 0, 0, 0];
-            }
-        } else {
-            out.push((host_ip, container_port, port));
-        }
+        add_vm_published_port(&mut out, host_ip, container_port, port);
     }
     out
 }
+
+mod add_vm_published_port;
+use add_vm_published_port::add_vm_published_port;
 
 /// The TCP ports (container port, port bound on the Mac) that are on the
 /// Mac's loopback: bound on 127.0.0.1 or on every IPv4 address, once each.
@@ -2438,8 +2439,11 @@ pub(super) const fn guest_dials_host_relays() -> bool {
 
 /// `ASAGIRI_HOST_UDP`'s value: only an explicit on turns it on.
 fn host_udp_relay_from(v: Option<&str>) -> bool {
-    v.map(str::trim).is_some_and(|v| ["on", "1", "true", "yes"].iter().any(|o| v.eq_ignore_ascii_case(o)))
+    v.map(str::trim).is_some_and(|v| switch_word(v.as_bytes()) == Some(true))
 }
+
+mod switch_word;
+use switch_word::switch_word;
 
 fn host_udp(stream: asagiri_vmm::VsockStream) -> io::Result<()> {
     // The image mirror Asagiri keeps reachable with the loopback off is a
@@ -2666,7 +2670,7 @@ pub fn host_loopback() -> bool {
 /// `ASAGIRI_HOST_LOOPBACK`'s value: only an explicit off turns it off, so a
 /// typo leaves Asagiri as it was.
 fn host_loopback_from(v: Option<&str>) -> bool {
-    !v.map(str::trim).is_some_and(|v| ["off", "0", "false", "no"].iter().any(|o| v.eq_ignore_ascii_case(o)))
+    !v.map(str::trim).is_some_and(|v| switch_word(v.as_bytes()) == Some(false))
 }
 
 static LOOPBACK_REFUSAL_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2682,8 +2686,11 @@ fn loopback_relayed(on: bool, port: u16, asagiris_own: impl Fn(u16) -> bool) -> 
 /// a guest process speaking the protocol itself. A router's port is refused
 /// too: it serves this Mac, and would take a container to any container.
 fn host_bound_allowed(ip: std::net::Ipv4Addr, port: u16, router: impl Fn(u16) -> bool) -> bool {
-    ip == std::net::Ipv4Addr::LOCALHOST && !router(port)
+    host_bound_ip_allowed(ip.octets(), port, router)
 }
+
+mod host_bound_ip_allowed;
+use host_bound_ip_allowed::host_bound_ip_allowed;
 
 /// How long an outbound host-dialed TCP connection waits to connect.
 const EGRESS_CONNECT: Duration = Duration::from_secs(10);
@@ -2698,10 +2705,8 @@ pub const VM_UPLINK_PREFIX: u8 = 24;
 /// uplink), via `set_vm_subnet`.
 static VM_SUBNETS: Mutex<Vec<([u8; 4], u8)>> = Mutex::new(Vec::new());
 
-pub fn ipv4_mask(prefix: u8) -> u32 {
-    let p = prefix.min(32);
-    if p == 0 { 0 } else { u32::MAX << (32 - p) }
-}
+mod ipv4_mask;
+pub use ipv4_mask::ipv4_mask;
 
 pub fn mask_ipv4(ip: [u8; 4], prefix: u8) -> [u8; 4] {
     (u32::from_be_bytes(ip) & ipv4_mask(prefix)).to_be_bytes()
@@ -2720,12 +2725,7 @@ pub fn cidr_contains(net: [u8; 4], prefix: u8, ip: [u8; 4]) -> bool {
 /// subnet in `vm_subnets`).
 pub fn egress_allowed(ip: std::net::Ipv4Addr, port: u16, vm_subnets: &[([u8; 4], u8)]) -> bool {
     let o = ip.octets();
-    if port == 0
-        || o[0] == 0
-        || o[0] == 127
-        || (o[0] == 169 && o[1] == 254)
-        || o[0] >= 224
-        || o == [198, 19, 248, 254]
+    if egress_fixed_refused(o, port)
         || cidr_contains(DEFAULT_VM_SUBNET.0, DEFAULT_VM_SUBNET.1, o)
         || vm_subnets.iter().any(|&(net, prefix)| cidr_contains(net, prefix, o))
     {
@@ -2733,6 +2733,9 @@ pub fn egress_allowed(ip: std::net::Ipv4Addr, port: u16, vm_subnets: &[([u8; 4],
     }
     true
 }
+
+mod egress_fixed_refused;
+use egress_fixed_refused::egress_fixed_refused;
 
 /// Records the VM's NAT uplink subnet, learned from the agent's `Uplink`
 /// (its gateway is the Mac's side of the NAT network), so the host egress
@@ -2998,10 +3001,12 @@ pub fn parse_macos_egress_plan(
             continue;
         }
         let Some(dst_ip) = dst else { continue };
+        // No RTA_NETMASK means the radix tree holds the key alone, a host
+        // route, even when RTF_HOST is not set: never read it as a default.
         let prefix = if flags & RTF_HOST != 0 {
             32
         } else {
-            mask_prefix.unwrap_or(0)
+            mask_prefix.unwrap_or(32)
         };
         let Some(ifname) = ifname_of(ifindex).filter(|s| !s.is_empty()) else { continue };
         let net = mask_ipv4(dst_ip, prefix);
@@ -5680,6 +5685,21 @@ mod tests {
                 ([10, 0, 5, 0], 24),
             ]
         );
+    }
+
+    #[test]
+    fn macos_net_rt_dump_route_without_netmask_is_a_host_route_not_a_default() {
+        const RTF_UP: i32 = 0x1;
+        const RTF_STATIC: i32 = 0x800;
+
+        // A tunnel route with no RTA_NETMASK and no RTF_HOST: the kernel
+        // matches it as a host route, so it must not become 0.0.0.0/0.
+        let dump = bsd_rtm(2, RTF_UP | RTF_STATIC, [10, 7, 0, 9], None);
+        let ifname = |idx: u16| match idx {
+            2 => Some("utun4".into()),
+            _ => None,
+        };
+        assert_eq!(super::parse_macos_routes(&dump, ifname), vec![([10, 7, 0, 9], 32)]);
     }
 
     #[test]

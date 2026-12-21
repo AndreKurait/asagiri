@@ -1,0 +1,43 @@
+{
+  "summary": "A CRI user namespace mode is, for every input, the host's users exactly for NODE with no uid and no gid mappings, the pod's own namespace exactly for POD without hostPID and hostIPC, refused for NODE with mappings, for POD with hostPID or hostIPC, and for every other mode.",
+  "source": "crates/asagiri/src/daemon/cri/pods/userns_mode.rs",
+  "signature": "pub(super) fn userns_mode(ask: UsernsAsk, uids_empty: bool, gids_empty: bool, host_pid: bool, host_ipc: bool) -> UsernsMode {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "node-gids-ignored",
+      "before": "if !uids_empty || !gids_empty =>",
+      "after": "if !uids_empty =>"
+    },
+    {
+      "name": "pod-host-ipc-allowed",
+      "before": "if host_pid || host_ipc =>",
+      "after": "if host_pid =>"
+    },
+    {
+      "name": "other-mode-is-host",
+      "before": "UsernsAsk::Other => UsernsMode::BadMode",
+      "after": "UsernsAsk::Other => UsernsMode::Host"
+    },
+    {
+      "name": "node-is-own-namespace",
+      "before": "UsernsAsk::Node => UsernsMode::Host,",
+      "after": "UsernsAsk::Node => UsernsMode::OwnNamespace,"
+    },
+    {
+      "name": "pod-gets-host-users",
+      "before": "UsernsAsk::Pod => UsernsMode::OwnNamespace,",
+      "after": "UsernsAsk::Pod => UsernsMode::Host,"
+    },
+    {
+      "name": "node-mappings-need-both",
+      "before": "!uids_empty || !gids_empty",
+      "after": "!uids_empty && !gids_empty"
+    }
+  ],
+  "retired_tests": []
+}

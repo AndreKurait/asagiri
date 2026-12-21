@@ -1,0 +1,6 @@
+                suffix_copy += 1;
+            }
+            proof {
+                assert(suffix_bytes().subrange(0, 6) =~= suffix_bytes());
+                assert(path@ =~= expand(stem_of(slice@), end as int) + component(stem_of(slice@), end as int));
+            }

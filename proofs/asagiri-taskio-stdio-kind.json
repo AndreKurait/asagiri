@@ -1,0 +1,68 @@
+{
+  "summary": "A containerd stdio string's bytes are, for every input, no stream when empty, refused when they start with binary:// or binary-v2:// (checked first) or hold a NUL, a file:// log only with an absolute path, a Windows pipe for \\\\.\\pipe\\ or //./pipe/ in any ASCII case, and otherwise an absolute FIFO path after an optional fifo://, never a relative one.",
+  "source": "crates/asagiri/src/daemon/containerd/taskio/stdio_kind.rs",
+  "signature": "pub(super) fn stdio_kind(s: &[u8]) -> StdioKind {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < n {",
+      "file": "proofs/asagiri-taskio-stdio-kind-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "nul-not-checked",
+      "before": "        if s[index] == 0 {",
+      "after": "        if s[index] == 0 && index > n {"
+    },
+    {
+      "name": "relative-log-accepted",
+      "before": "        if n > 7 && s[7] == b'/' {",
+      "after": "        if n > 7 {"
+    },
+    {
+      "name": "pipe-case-sensitive",
+      "before": "(s[5] == b'i' || s[5] == b'I')",
+      "after": "(s[5] == b'i')"
+    },
+    {
+      "name": "binary-v2-not-refused",
+      "before": "            && s[8] == b'2'",
+      "after": "            && s[8] == b'3'"
+    },
+    {
+      "name": "fifo-prefix-kept",
+      "before": "        7\n    } else {",
+      "after": "        0\n    } else {"
+    },
+    {
+      "name": "relative-fifo-accepted",
+      "before": "    if at < n && s[at] == b'/' {",
+      "after": "    if at < n {"
+    },
+    {
+      "name": "binary-short-prefix",
+      "before": "    if (n >= 9",
+      "after": "    if (n >= 8"
+    },
+    {
+      "name": "pipe-no-trailing-separator",
+      "before": "&& s[3] == b'\\\\' && s[8] == b'\\\\')",
+      "after": "&& s[3] == b'\\\\')"
+    },
+    {
+      "name": "log-offset-zero",
+      "before": "return StdioKind::Log(7);",
+      "after": "return StdioKind::Log(0);"
+    }
+  ],
+  "retired_tests": []
+}

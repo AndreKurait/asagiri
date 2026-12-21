@@ -1,0 +1,92 @@
+{
+  "summary": "A Kubernetes name from the page reaches kubectl exactly when it is 1 to 253 bytes, begins with a lowercase ASCII letter or digit, and holds only those, '-' and '.', so it can never be read as a flag.",
+  "source": "crates/asagiri/src/ui/k8s_items/valid_name.rs",
+  "signature": "pub(crate) fn valid(name: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-k8s-items-valid-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "if bytes.is_empty() || bytes.len() > 253 || !matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9') {",
+      "after": "if bytes.len() > 253 || (!bytes.is_empty() && !matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')) {"
+    },
+    {
+      "name": "length-off-by-one",
+      "before": "bytes.len() > 253",
+      "after": "bytes.len() > 254"
+    },
+    {
+      "name": "refuse-longest",
+      "before": "bytes.len() > 253",
+      "after": "bytes.len() >= 253"
+    },
+    {
+      "name": "dash-may-lead",
+      "before": "!matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')",
+      "after": "!matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9' | b'-')"
+    },
+    {
+      "name": "no-first-byte-check",
+      "before": " || !matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9') {",
+      "after": " {"
+    },
+    {
+      "name": "accept-uppercase",
+      "before": "b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' =>",
+      "after": "b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' =>"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'0'..=b'9' | b'-' | b'.' =>",
+      "after": "b'0'..=b'9' | b'-' | b'.' | b'/' =>"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "=> index += 1,",
+      "after": "=> index += 2,"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "_ => return false,",
+      "after": "_ => return true,"
+    },
+    {
+      "name": "refuse-dot",
+      "before": "| b'-' | b'.' =>",
+      "after": "| b'-' =>"
+    },
+    {
+      "name": "accept-underscore",
+      "before": "| b'-' | b'.' =>",
+      "after": "| b'-' | b'.' | b'_' =>"
+    },
+    {
+      "name": "refuse-z-inside",
+      "before": "b'a'..=b'z' | b'0'..=b'9' | b'-'",
+      "after": "b'a'..=b'y' | b'0'..=b'9' | b'-'"
+    },
+    {
+      "name": "refuse-zero-inside",
+      "before": "b'0'..=b'9' | b'-'",
+      "after": "b'1'..=b'9' | b'-'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::k8s_items::tests::only_kubernetes_names_reach_kubectl",
+      "covered_by": "ensures result == k8s_name(utf8(name)) for valid, which k8s_items re-exports unchanged: web-5fc9f4bf66-cdl9f, kube-system and a.b are 1 to 253 bytes of lowercase letters, digits, '-' and '.' starting with a letter (true); empty, --all (leading '-'), Web (uppercase first byte), a b (space) and a/b (slash) are not (false)"
+    }
+  ]
+}

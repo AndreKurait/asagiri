@@ -1,0 +1,118 @@
+{
+  "summary": "A driver-option volume mount is decided for every type, device and flag word in this order: a forged field, remount, any bit outside the daemon's flag table, then for a bind virtiofs in any ASCII case or a relative device are refused and anything else is a bind; otherwise tmpfs needs a non-empty non-/dev device, nfs and nfs4 a colon and no /dev path, cifs and smb3 //server, and every other type is refused.",
+  "source": "crates/asagiri-init/src/linux/volmount/mount_verdict.rs",
+  "signature": "pub(super) fn mount_verdict(kind: &[u8], device: &[u8], flags: u64, forged: bool, dev: bool) -> MountVerdict {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "        while same && index < name.len() {",
+      "file": "proofs/init-volmount-mount-verdict-name-loop.txt"
+    },
+    {
+      "anchor": "            index += 1;\n        }\n        if same {",
+      "file": "proofs/init-volmount-mount-verdict-name-step.txt"
+    },
+    {
+      "anchor": "        while !colon && index < device.len() {",
+      "file": "proofs/init-volmount-mount-verdict-colon-loop.txt"
+    },
+    {
+      "anchor": "    if kind == \"tmpfs\".as_bytes() {",
+      "file": "proofs/init-volmount-mount-verdict-kinds.txt"
+    },
+    {
+      "anchor": "        let mut colon = false;",
+      "file": "proofs/init-volmount-mount-verdict-nfs.txt"
+    },
+    {
+      "anchor": "        if device.len() <= 2 || device[0]",
+      "file": "proofs/init-volmount-mount-verdict-cifs.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "forged-ignored",
+      "before": "    if forged {",
+      "after": "    if false {"
+    },
+    {
+      "name": "remount-allowed",
+      "before": "flags & MS_REMOUNT != 0",
+      "after": "false"
+    },
+    {
+      "name": "move-allowed",
+      "before": "0x0120_5cdf",
+      "after": "0x0120_7cdf"
+    },
+    {
+      "name": "rec-refused",
+      "before": "0x0120_5cdf",
+      "after": "0x0120_1cdf"
+    },
+    {
+      "name": "virtiofs-case-sensitive",
+      "before": "(kind[index] | 0x20) == name[index]",
+      "after": "kind[index] == name[index]"
+    },
+    {
+      "name": "virtiofs-prefix",
+      "before": "let mut same = kind.len() == name.len();",
+      "after": "let mut same = kind.len() >= name.len();"
+    },
+    {
+      "name": "bind-relative-allowed",
+      "before": "device.is_empty() || device[0] != b'/'",
+      "after": "device.is_empty()"
+    },
+    {
+      "name": "tmpfs-dev-allowed",
+      "before": "if device.is_empty() || dev {",
+      "after": "if device.is_empty() {"
+    },
+    {
+      "name": "nfs-dev-allowed",
+      "before": "if !colon || dev {",
+      "after": "if !colon {"
+    },
+    {
+      "name": "nfs-colon-unchecked",
+      "before": "colon = device[index] == b':';",
+      "after": "colon = true;"
+    },
+    {
+      "name": "cifs-empty-server",
+      "before": " || device[2] == b'/' {",
+      "after": " {"
+    },
+    {
+      "name": "unknown-kind-allowed",
+      "before": "        return MountVerdict::Kind;",
+      "after": "        return MountVerdict::Allowed;"
+    },
+    {
+      "name": "smb3-unknown",
+      "before": "kind == \"cifs\".as_bytes() || kind == \"smb3\".as_bytes()",
+      "after": "kind == b\"cifs\""
+    },
+    {
+      "name": "bind-bit-is-rec",
+      "before": "pub(super) const MS_BIND: u64 = 0x1000;",
+      "after": "pub(super) const MS_BIND: u64 = 0x4000;"
+    },
+    {
+      "name": "flag-mask-inverted",
+      "before": "flags & !VOLUME_MOUNT_FLAGS != 0",
+      "after": "flags & VOLUME_MOUNT_FLAGS == 0"
+    }
+  ],
+  "retired_tests": []
+}

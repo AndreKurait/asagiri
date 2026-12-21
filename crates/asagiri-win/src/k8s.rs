@@ -32,6 +32,18 @@ use items::{summarize, valid};
 // kubectl's own file, as the Mac's `asagiri k8s` writes it.
 #[path = "../../asagiri/src/kubeconfig.rs"]
 mod kubeconfig;
+// The port window a start searches, proved for every input.
+mod first_available;
+use first_available::first_available;
+
+mod drives_root;
+use drives_root::drives_root_len;
+
+// The same tag rule as the engine's, proved there for every tag
+// (proofs/asagiri-k8s-valid-version.json).
+#[path = "../../asagiri/src/k8s/valid_version.rs"]
+mod valid_version;
+use valid_version::valid_version;
 
 const IMAGE: (&str, &str) = ("rancher/k3s", "v1.37.1-k3s1");
 const DEFAULT_IMAGE: &str = "rancher/k3s:v1.37.1-k3s1";
@@ -178,15 +190,6 @@ impl Config {
     }
 }
 
-fn valid_version(tag: &str) -> bool {
-    !tag.is_empty()
-        && tag.len() <= 128
-        && !tag.eq_ignore_ascii_case("default")
-        && !tag.contains("..")
-        && tag.as_bytes()[0].is_ascii_alphanumeric()
-        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
 fn valid_k3s_arg(arg: &str) -> bool {
     !arg.trim().is_empty()
         && arg.len() <= MAX_K3S_ARG_LEN
@@ -266,10 +269,10 @@ fn drives() -> Option<String> {
 
 /// The drives' folder from `wslpath -a C:/` (`/mnt/c/` → `/mnt`); none
 /// when drives sit at the top (`/c/`), which isn't a folder to bind.
+/// Proved for every text in k8s/drives_root.rs.
 fn drives_root(c: &str) -> Option<String> {
-    let c = c.trim().trim_end_matches('/');
-    let (root, letter) = c.rsplit_once('/')?;
-    (letter.eq_ignore_ascii_case("c") && root.starts_with('/') && root.len() > 1 && !root.contains(['\\', ':'])).then(|| root.to_owned())
+    let c = c.trim();
+    drives_root_len(c.as_bytes()).and_then(|end| c.get(..end)).map(str::to_owned)
 }
 
 /// The node's binds: its state, then the drives' folder.
@@ -303,21 +306,22 @@ fn pick_port(want: u16, lan: bool) -> io::Result<u16> {
     first_free_port(want, |port| port_free(port, lan))
 }
 
-fn first_free_port(want: u16, mut available: impl FnMut(u16) -> bool) -> io::Result<u16> {
-    let last = want.saturating_add(PORT_TRIES);
-    (want..=last).find(|&p| available(p)).ok_or_else(|| {
+fn first_free_port(want: u16, available: impl Fn(u16) -> bool) -> io::Result<u16> {
+    first_available(want, PORT_TRIES, available).ok_or_else(|| {
+        let last = want.saturating_add(PORT_TRIES);
         io::Error::other(format!(
             "ports {want}–{last} are all in use on this PC, so the cluster's API server has none to take. Choose another in Settings → Kubernetes, or stop what holds them, such as another Kubernetes"
         ))
     })
 }
 
-/// An extra certificate name: an IP address or a DNS name (`*.` allowed).
+/// An extra certificate name: an IP address or a DNS name (one leading `*.`
+/// allowed: a wildcard is only ever the whole left-most label).
 fn valid_san(name: &str) -> bool {
     name.parse::<std::net::IpAddr>().is_ok()
         || (!name.is_empty()
             && name.len() <= 253
-            && name.trim_start_matches("*.").split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
+            && name.strip_prefix("*.").unwrap_or(name).split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
 }
 
 // --- the engine, as the window's background requests ---------------------------------
@@ -1044,16 +1048,21 @@ mod tests {
         for ok in ["192.168.1.20", "::1", "my-pc.local", "*.example.com", "k8s"] {
             assert!(super::valid_san(ok), "{ok}");
         }
-        for bad in ["", "a b", "-x.com", "a..b", "x/y", "--flag"] {
+        for bad in ["", "a b", "-x.com", "a..b", "x/y", "--flag", "x-.com", "a.b-"] {
+            assert!(!super::valid_san(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_certificate_wildcard_is_only_the_left_most_label() {
+        assert!(super::valid_san("*.example.com"));
+        for bad in ["*.*.example.com", "*.*.*.k8s", "a.*.example.com", "*"] {
             assert!(!super::valid_san(bad), "{bad}");
         }
     }
 
     #[test]
     fn custom_k3s_version_and_args_are_validated_and_applied() {
-        assert!(super::valid_version("v1.31.4-k3s1"));
-        assert!(!super::valid_version("default"));
-        assert!(!super::valid_version("rancher/k3s:v1.31.4-k3s1"));
         assert!(super::valid_k3s_arg("--flannel-backend=none"));
         assert!(!super::valid_k3s_arg(""));
         assert!(!super::valid_k3s_arg("--bad\0arg"));

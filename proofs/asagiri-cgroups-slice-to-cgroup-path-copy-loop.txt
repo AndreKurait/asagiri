@@ -1,0 +1,9 @@
+            while copy_index < end
+                invariant
+                    0 <= copy_index <= end,
+                    end <= stem_len,
+                    stem_len == slice@.len() - 6,
+                    path@ == expand(stem_of(slice@), end as int) + seq![b'/']
+                        + stem_of(slice@).subrange(0, copy_index as int),
+                decreases end - copy_index,
+            {

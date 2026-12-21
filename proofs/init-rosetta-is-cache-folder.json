@@ -1,0 +1,66 @@
+{
+  "summary": "A layer path is Rosetta's cache folder exactly when it is .cache/rosetta itself or ends in /.cache/rosetta; a longer last part (rosetta2) or a name glued to .cache (x.cache) is not.",
+  "source": "crates/asagiri-init/src/linux/rosetta/is_cache_folder.rs",
+  "signature": "pub fn is_cache_folder(rel: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < 14 {",
+      "file": "proofs/init-rosetta-is-cache-folder-loop.txt"
+    },
+    {
+      "anchor": "        if rel[start + index] != SUFFIX[1 + index] {",
+      "file": "proofs/init-rosetta-is-cache-folder-differ.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }",
+      "file": "proofs/init-rosetta-is-cache-folder-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-slash-needed",
+      "before": "start > 0 && rel[start - 1] != b'/'",
+      "after": "false"
+    },
+    {
+      "name": "bare-name-refused",
+      "before": "start > 0 && rel",
+      "after": "start >= 0 && rel"
+    },
+    {
+      "name": "bare-name-length",
+      "before": "rel.len() < 14",
+      "after": "rel.len() < 15"
+    },
+    {
+      "name": "other-folder",
+      "before": "b't', b't', b'a'];",
+      "after": "b't', b't', b'b'];"
+    },
+    {
+      "name": "inner-separator",
+      "before": "b'e', b'/', b'r'",
+      "after": "b'e', b'_', b'r'"
+    },
+    {
+      "name": "review-dot-glue-only",
+      "before": "start > 0 && rel[start - 1] != b'/'",
+      "after": "start > 0 && rel[start - 1] == b'.'"
+    },
+    {
+      "name": "review-short-accepted",
+      "before": "if rel.len() < 14 {\n        return false;",
+      "after": "if rel.len() < 14 {\n        return true;"
+    }
+  ],
+  "retired_tests": []
+}

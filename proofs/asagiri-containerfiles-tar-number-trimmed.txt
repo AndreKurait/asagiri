@@ -1,0 +1,17 @@
+    let mut n: u64 = 0;
+    proof {
+        assert forall|s: int, e: int| #[trigger] trimmed(f@, s, e) implies s == start && e == end by {
+            if s < start {
+                assert(pad(f@[s]));
+            }
+            if s > start {
+                assert(pad(f@[start as int]));
+            }
+            if s == start && e < end {
+                assert(pad(f@[end - 1]));
+            }
+            if s == start && e > end {
+                assert(pad(f@[e - 1]));
+            }
+        }
+    }

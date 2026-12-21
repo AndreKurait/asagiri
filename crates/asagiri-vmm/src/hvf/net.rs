@@ -18,6 +18,11 @@ use std::time::{Duration, Instant};
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VirtQueue, VirtioDevice, VirtioMmio};
 
+mod remote_for;
+mod remote_refused;
+pub use remote_refused::GW_IP;
+use remote_refused::remote_refused;
+
 const VIRTIO_NET_F_MAC: u64 = 1 << 5;
 const VIRTIO_NET_F_STATUS: u64 = 1 << 16;
 const VIRTIO_NET_S_LINK_UP: u16 = 1;
@@ -37,7 +42,6 @@ const TCP_RST: u8 = 0x04;
 const TCP_PSH: u8 = 0x08;
 const TCP_ACK: u8 = 0x10;
 
-pub const GW_IP: [u8; 4] = [192, 168, 64, 1];
 pub const GUEST_IP: [u8; 4] = [192, 168, 64, 2];
 const SUBNET_MASK: [u8; 4] = [255, 255, 255, 0];
 const GW_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x01];
@@ -56,6 +60,11 @@ pub fn parse_mac(s: &str) -> io::Result<[u8; 6]> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC address: {s}")));
     }
     for (i, p) in parts.iter().enumerate() {
+        // One or two hex digits, as daemon/vmnet.rs reads the same vm/mac
+        // file: from_str_radix alone would also take a sign (`+2`).
+        if p.is_empty() || p.len() > 2 || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC octet: {p}")));
+        }
         mac[i] = u8::from_str_radix(p, 16)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("bad MAC octet: {p}")))?;
     }
@@ -99,31 +108,13 @@ pub fn set_gateway_port_refused(refused: fn(u16) -> bool) {
     let _ = GATEWAY_PORT_REFUSED.set(refused);
 }
 
-/// Addresses the NAT never dials from the Mac on the guest's behalf, the
-/// fixed part of the daemon's `ports::egress_allowed` denylist: this host
-/// (`0.0.0.0/8`, `127.0.0.0/8`), link-local and the cloud metadata address
-/// (`169.254.0.0/16`), multicast, reserved and broadcast (`224.0.0.0/4` and
-/// up), `host.docker.internal` (`198.19.248.254`) and the VM's own subnet.
-fn remote_refused(ip: [u8; 4]) -> bool {
-    ip[0] == 0
-        || ip[0] == 127
-        || (ip[0] == 169 && ip[1] == 254)
-        || ip[0] >= 224
-        || ip == [198, 19, 248, 254]
-        || (ip[..3] == GW_IP[..3] && ip != GW_IP)
-}
-
 /// Where a guest TCP or UDP flow to `dst_ip:dst_port` goes on the Mac, or
-/// `None` when it is refused. The gateway is this Mac's 127.0.0.1, only while
-/// host loopback is on and never for a refused port.
+/// `None` when it is refused (proofs/vmm-net-remote-for.rs). The gateway is
+/// this Mac's 127.0.0.1, only while host loopback is on and never for a
+/// refused port; any other address only when `remote_refused` allows it
+/// (proofs/vmm-net-remote-refused.rs).
 fn remote_for(dst_ip: [u8; 4], dst_port: u16, loopback_on: bool, port_refused: impl Fn(u16) -> bool) -> Option<[u8; 4]> {
-    if dst_port == 0 {
-        return None;
-    }
-    if dst_ip == GW_IP {
-        return (loopback_on && !port_refused(dst_port)).then_some([127, 0, 0, 1]);
-    }
-    (!remote_refused(dst_ip)).then_some(dst_ip)
+    remote_for::remote_for(dst_ip, dst_port, loopback_on, port_refused, GW_IP, remote_refused)
 }
 
 fn gateway_remote(dst_ip: [u8; 4], dst_port: u16) -> Option<[u8; 4]> {
@@ -1373,6 +1364,12 @@ mod tests {
         let mac = parse_mac("aa:bb:cc:dd:ee:ff").unwrap();
         assert_eq!(mac, [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
         assert!(parse_mac("bad").is_err());
+        assert!(parse_mac("+2:42:ac:11:00:02").is_err(), "a sign is refused");
+        assert!(parse_mac("002:42:ac:11:00:02").is_err(), "three digits are refused");
+        assert!(parse_mac("02::ac:11:00:02").is_err(), "an empty octet is refused");
+        assert!(parse_mac("aa:bb:cc:dd:ee:fff").is_err());
+        assert!(parse_mac("aa:bb:cc:dd:ee:").is_err());
+        assert_eq!(parse_mac("00:0A:0b:c0:FF:01").unwrap(), [0x00, 0x0a, 0x0b, 0xc0, 0xff, 0x01]);
 
         let mut st = NetState {
             guest_mac: mac,
@@ -1455,7 +1452,6 @@ mod tests {
         let none = |_: u16| false;
         for ip in [[127, 0, 0, 1], [0, 0, 0, 0], [169, 254, 169, 254], [224, 0, 0, 1], [255, 255, 255, 255], [198, 19, 248, 254], [192, 168, 64, 7]] {
             assert_eq!(remote_for(ip, 80, true, none), None, "{ip:?}");
-            assert!(remote_refused(ip), "{ip:?}");
         }
         assert_eq!(remote_for([93, 184, 216, 34], 443, false, none), Some([93, 184, 216, 34]));
         assert_eq!(remote_for([10, 1, 2, 3], 80, true, none), Some([10, 1, 2, 3]));

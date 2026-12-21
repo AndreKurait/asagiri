@@ -1,0 +1,3 @@
+    let want = name.as_bytes();
+    let ghost t = lower;
+    let ghost w = want;

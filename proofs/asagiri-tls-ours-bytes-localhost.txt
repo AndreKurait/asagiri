@@ -1,0 +1,13 @@
+    while localhost && j < LOCALHOST.len()
+        invariant
+            LOCALHOST@ =~= localhost_suffix(),
+            n == name_len(host@),
+            1 <= n <= 253,
+            n <= host@.len(),
+            local == ends_ci(host@, n as int, local_suffix()),
+            0 <= j <= 18,
+            localhost ==> 18 <= n,
+            localhost ==> forall|t: int| 0 <= t < j ==> lower(host@[n - 18 + t]) == #[trigger] localhost_suffix()[t],
+            !localhost ==> !ends_ci(host@, n as int, localhost_suffix()),
+        decreases 18 - j,
+    {

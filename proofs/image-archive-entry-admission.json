@@ -1,0 +1,19 @@
+{
+  "summary": "An archive entry's declared size is admitted exactly when it and the running total stay within the limit, the new total is their exact sum, and a sum past u64::MAX is refused rather than wrapped.",
+  "source": "crates/asagiri-image/src/archive/entry_admission.rs",
+  "signature": "pub(super) fn entry_admission(declared: u64, total: u64, limit: u64) -> Admission {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "entry-one-over-allowed", "before": "declared > limit", "after": "declared > limit && declared - 1 > limit"},
+    {"name": "total-one-over-allowed", "before": "sum <= limit", "after": "sum <= limit || sum - 1 == limit"},
+    {"name": "wrapping-total", "before": "match total.checked_add(declared) {", "after": "match Some(total.wrapping_add(declared)) {"},
+    {"name": "total-check-dropped", "before": "Some(sum) if sum <= limit", "after": "Some(sum) if true"},
+    {"name": "total-not-advanced", "before": "Admission::Admitted(sum)", "after": "Admission::Admitted(total)"},
+    {"name": "review-error-kinds-swapped", "before": "return Admission::EntryTooBig;", "after": "return Admission::TotalTooBig;"},
+    {"name": "review-exact-total-refused", "before": "Some(sum) if sum <= limit", "after": "Some(sum) if sum < limit"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_image::archive::tests::an_entry_larger_than_the_image_ceiling_is_refused", "covered_by": "declared <= limit && total + declared <= limit ==> result == Admission::Admitted(..) (declared == limit, total 0) and declared > limit ==> result == Admission::EntryTooBig (declared == limit + 1); the helper it called, entry_size_ok, is gone"}
+  ]
+}

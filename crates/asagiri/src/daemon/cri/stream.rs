@@ -24,6 +24,16 @@ use super::spdy::{self, Frame};
 use super::{containers, store, ws, NS};
 use crate::daemon::containerd::{tasks, Ctx};
 
+mod flags_problem;
+mod pending_error_fits;
+mod resize_dims;
+mod take_line;
+
+use flags_problem::{flags_problem, FlagProblem};
+use pending_error_fits::{pending_error_fits, MAX_PENDING_ERRORS};
+use resize_dims::resize_dims;
+use take_line::take_line;
+
 const MAX_TOKENS: usize = 1000;
 const TOKEN_TTL: Duration = Duration::from_secs(60);
 /// Connections at once, and port-forward streams in one connection.
@@ -113,13 +123,11 @@ fn url(ctx: &Ctx, kind: &str, req: Req) -> Result<String, Status> {
 }
 
 fn check_flags(stdin: bool, stdout: bool, stderr: bool, tty: bool) -> Result<(), Status> {
-    if !(stdin || stdout || stderr) {
-        return Err(Status::invalid_argument("one of stdin, stdout, or stderr must be set"));
+    match flags_problem(stdin, stdout, stderr, tty) {
+        Some(FlagProblem::NoStream) => Err(Status::invalid_argument("one of stdin, stdout, or stderr must be set")),
+        Some(FlagProblem::TtyAndStderr) => Err(Status::invalid_argument("tty and stderr cannot both be true")),
+        None => Ok(()),
     }
-    if tty && stderr {
-        return Err(Status::invalid_argument("tty and stderr cannot both be true"));
-    }
-    Ok(())
 }
 
 fn running_container(ctx: &Ctx, id: &str) -> Result<String, Status> {
@@ -249,13 +257,9 @@ fn head_line(r: &mut io::BufReader<TcpStream>, line: &mut Vec<u8>, deadline: Ins
         if buf.is_empty() {
             return Ok(line.len());
         }
-        let (n, done) = match buf.iter().position(|&b| b == b'\n') {
-            Some(i) => (i + 1, true),
-            None => (buf.len(), false),
-        };
-        if line.len() + n > room {
+        let Some((n, done)) = take_line(buf, line.len(), room) else {
             return Err(bad());
-        }
+        };
         line.extend_from_slice(&buf[..n]);
         r.consume(n);
         if done {
@@ -414,7 +418,7 @@ trait Wire: Send + Sync {
 
 fn parse_resize(b: &[u8]) -> Option<(u16, u16)> {
     let v: serde_json::Value = serde_json::from_slice(b).ok()?;
-    Some((v["Height"].as_u64()? as u16, v["Width"].as_u64()? as u16))
+    resize_dims(v["Height"].as_u64()?, v["Width"].as_u64()?)
 }
 
 fn success() -> serde_json::Value {
@@ -654,8 +658,9 @@ fn ws_remote(ctx: &Arc<Ctx>, req: Req, mut r: io::BufReader<TcpStream>, w: TcpSt
     let gone_w = client_gone.clone();
     let pong = wire.clone();
     let reader = std::thread::Builder::new().name("asagiri-cri-ws".into()).spawn(move || {
+        let mut partial = ws::Partial::default();
         loop {
-            match ws::read_msg(&mut r) {
+            match ws::read_msg(&mut r, &mut partial) {
                 Ok(ws::Msg::Binary(m)) | Ok(ws::Msg::Text(m)) => {
                     let Some((ch, d)) = decode_ws_in(proto, &m) else { continue };
                     let ev = match ch {
@@ -826,14 +831,12 @@ fn spdy_remote(ctx: &Arc<Ctx>, req: Req, mut r: Box<dyn Read + Send>, w: Box<dyn
     Ok(())
 }
 
-/// Error streams waiting for their data stream, at most, per connection.
-const MAX_PENDING_ERRORS: usize = 2 * MAX_FORWARDS;
-/// The longest port-forward `requestid` kept.
-const MAX_REQUEST_ID: usize = 64;
+// At most two error streams wait per port-forward stream of a connection.
+const _: () = assert!(MAX_PENDING_ERRORS == 2 * MAX_FORWARDS);
 
 /// Whether an error stream for `rid` may be kept waiting.
 fn error_stream_fits(errors: &HashMap<String, u32>, rid: &str) -> bool {
-    rid.len() <= MAX_REQUEST_ID && (errors.contains_key(rid) || errors.len() < MAX_PENDING_ERRORS)
+    pending_error_fits(rid.len(), errors.contains_key(rid), errors.len())
 }
 
 /// Per-stream outbound write buffer cap for port-forward (4 MiB): large enough
@@ -1120,7 +1123,7 @@ fn fail_forward(out: &SpdyOut, err_id: Option<u32>, data_id: u32, msg: &str) {
 /// write as a message.
 fn ws_tunnel(r: io::BufReader<TcpStream>, w: TcpStream) -> (WsWriter, WsReader) {
     let w = Arc::new(Mutex::new(w));
-    (WsWriter(w.clone()), WsReader { r, buf: Vec::new(), at: 0, w })
+    (WsWriter(w.clone()), WsReader { r, partial: ws::Partial::default(), buf: Vec::new(), at: 0, w })
 }
 
 struct WsWriter(Arc<Mutex<TcpStream>>);
@@ -1137,6 +1140,7 @@ impl Write for WsWriter {
 
 struct WsReader {
     r: io::BufReader<TcpStream>,
+    partial: ws::Partial,
     buf: Vec<u8>,
     at: usize,
     w: Arc<Mutex<TcpStream>>,
@@ -1145,7 +1149,7 @@ struct WsReader {
 impl Read for WsReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         while self.at >= self.buf.len() {
-            match ws::read_msg(&mut self.r)? {
+            match ws::read_msg(&mut self.r, &mut self.partial)? {
                 ws::Msg::Binary(b) | ws::Msg::Text(b) => {
                     self.buf = b;
                     self.at = 0;
@@ -1176,7 +1180,7 @@ mod tests {
         }
         assert!(!error_stream_fits(&errors, "one-more"), "the errors map grows without bound");
         assert!(error_stream_fits(&errors, "0"), "a known request id is replaced, not refused");
-        assert!(!error_stream_fits(&HashMap::new(), &"r".repeat(MAX_REQUEST_ID + 1)));
+        assert!(!error_stream_fits(&HashMap::new(), &"r".repeat(pending_error_fits::MAX_REQUEST_ID + 1)));
     }
 
     #[test]
@@ -1311,6 +1315,14 @@ mod tests {
     fn resize_json() {
         assert_eq!(parse_resize(br#"{"Width":80,"Height":24}"#), Some((24, 80)));
         assert_eq!(parse_resize(b"x"), None);
+    }
+
+    #[test]
+    fn resize_beyond_u16_is_ignored() {
+        // 65560 used to be truncated to 24 rows.
+        assert_eq!(parse_resize(br#"{"Width":80,"Height":65560}"#), None);
+        assert_eq!(parse_resize(br#"{"Width":65536,"Height":24}"#), None);
+        assert_eq!(parse_resize(br#"{"Width":65535,"Height":65535}"#), Some((65535, 65535)));
     }
 
     #[test]

@@ -1,0 +1,5 @@
+    proof {
+        lemma_join(fh[0] as u64, fh[1] as u64, fh[2] as u64, fh[3] as u64, fh[4] as u64, fh[5] as u64, fh[6] as u64, fh[7] as u64, generation);
+        lemma_join(fh[8] as u64, fh[9] as u64, fh[10] as u64, fh[11] as u64, fh[12] as u64, fh[13] as u64, fh[14] as u64, fh[15] as u64, i);
+    }
+    Some((generation, i))

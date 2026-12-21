@@ -1,0 +1,17 @@
+        // The address's leading `bits` bits are the network's.
+        proof {
+            let (a0, a1, a2, a3) = (ip[0] as u32, ip[1] as u32, ip[2] as u32, ip[3] as u32);
+            let (n0, n1) = (net[0] as u32, net[1] as u32);
+            assert(bits == 16);
+            assert(mask == 0xffff_0000u32) by (bit_vector)
+                requires mask == u32::MAX << (32u32 - 16u32);
+            assert(network == (n0 << 24) | (n1 << 16)) by (bit_vector)
+                requires
+                    network == (n0 << 24) | (n1 << 16) | (0u32 << 8) | 0u32;
+            assert(((addr & mask) == network) <==> (a0 == n0 && a1 == n1)) by (bit_vector)
+                requires
+                    a0 < 256, a1 < 256, a2 < 256, a3 < 256, n0 < 256, n1 < 256,
+                    addr == (a0 << 24) | (a1 << 16) | (a2 << 8) | a3,
+                    mask == 0xffff_0000u32,
+                    network == (n0 << 24) | (n1 << 16);
+        }

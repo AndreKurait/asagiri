@@ -1,0 +1,8 @@
+    proof {
+        assert forall|i: int|
+            0 <= i < v@.len() && (97 <= #[trigger] (v@[i] | 0x20u8) <= 122 || 97 <= lower(v@[i]) <= 122)
+            implies (v@[i] | 0x20u8) == lower(v@[i]) by {
+            lemma_or_lowers(v@[i]);
+        }
+    }
+    match v.len() {

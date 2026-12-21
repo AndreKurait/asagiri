@@ -662,30 +662,15 @@ fn archived(path: &str) -> String {
     if fs::symlink_metadata(&cleaned).is_ok() { cleaned } else { path.to_owned() }
 }
 
+mod clean_bytes;
+use clean_bytes::clean_bytes;
+
 /// `path` from the root, with "." and ".." resolved by name. A final "." (a
 /// directory's contents) and a trailing "/" (a link's directory) are kept.
+/// The bytes are `clean_bytes` (proved: proofs/init-copy-clean-bytes.rs).
 fn clean(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            name => parts.push(name),
-        }
-    }
-    let mut cleaned = format!("/{}", parts.join("/"));
-    if base(path) == "." {
-        if !cleaned.ends_with('/') {
-            cleaned.push('/');
-        }
-        cleaned.push('.');
-    }
-    if path.ends_with('/') && !cleaned.ends_with('/') {
-        cleaned.push('/');
-    }
-    cleaned
+    // Whole names of a str joined by `/` are UTF-8: nothing is replaced.
+    String::from_utf8_lossy(&clean_bytes(path.as_bytes())).into_owned()
 }
 
 /// Like `append_dir_all`, but sockets (which tar cannot hold) are skipped,
@@ -1113,10 +1098,9 @@ fn strip_overlay_xattrs(root: &Path) -> io::Result<()> {
 }
 
 /// Whether an extended attribute is one overlayfs reads in an upper dir,
-/// other than the opaque mark.
-fn overlay_own(name: &[u8]) -> bool {
-    name.starts_with(b"trusted.overlay.") && name != b"trusted.overlay.opaque"
-}
+/// other than the opaque mark (proved: proofs/init-copy-overlay-own.rs).
+mod overlay_own;
+use overlay_own::overlay_own;
 
 /// A build step's layer (`copy_op::STEP_LAYER`), from its upper folder.
 /// The layers below are seen as one tree: the layer itself when there is
@@ -1331,7 +1315,11 @@ fn set_layer_xattrs<'a>(dir: &std::path::Path, lines: impl Iterator<Item = &'a s
         let (Some(rel), Some(name), Some(hex)) = (f.next(), f.next(), f.next()) else {
             return Err("bad xattr line".into());
         };
-        let value: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+        // Two hex digits per byte; from_str_radix alone would also take "+1".
+        let value: Option<Vec<u8>> = (0..hex.len())
+            .step_by(2)
+            .map(|i| hex.get(i..i + 2).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .collect();
         let (Some(value), Ok(cname)) = (value, std::ffi::CString::new(name)) else {
             return Err("bad xattr line".into());
         };
@@ -1528,7 +1516,7 @@ fn pack_layer_dir(root: &Path, mut out: impl Write) -> io::Result<()> {
         let pax_mtime = format_pax_mtime(meta.mtime(), meta.mtime_nsec());
         let mut records: Vec<(&str, &[u8])> = Vec::with_capacity(xattrs.len() + usize::from(pax_mtime.is_some()));
         if let Some(ref mt) = pax_mtime {
-            records.push(("mtime", mt.as_bytes()));
+            records.push(("mtime", mt.as_slice()));
         }
         for (k, v) in &xattrs {
             records.push((k.as_str(), v.as_slice()));
@@ -1600,31 +1588,10 @@ fn push_sorted_children(dir: &Path, rel: &[u8], stack: &mut Vec<(PathBuf, Vec<u8
     Ok(())
 }
 
-fn whiteout_rel(rel: &[u8]) -> Vec<u8> {
-    match rel.iter().rposition(|b| *b == b'/') {
-        Some(i) => [&rel[..=i], b".wh.", &rel[i + 1..]].concat(),
-        None => [b".wh.", rel].concat(),
-    }
-}
-
-fn format_pax_mtime(sec: i64, nsec: i64) -> Option<String> {
-    let nsec = nsec.clamp(0, 999_999_999);
-    if nsec == 0 {
-        return None;
-    }
-    let total = i128::from(sec) * 1_000_000_000 + i128::from(nsec);
-    let neg = total < 0;
-    let abs = total.unsigned_abs();
-    let whole = abs / 1_000_000_000;
-    let frac = (abs % 1_000_000_000) as u32;
-    let frac_full = format!("{frac:09}");
-    let frac_trimmed = frac_full.trim_end_matches('0');
-    if neg {
-        Some(format!("-{whole}.{frac_trimmed}"))
-    } else {
-        Some(format!("{whole}.{frac_trimmed}"))
-    }
-}
+mod format_pax_mtime;
+mod whiteout_rel;
+use format_pax_mtime::format_pax_mtime;
+use whiteout_rel::whiteout_rel;
 
 fn collect_layer_xattrs(path: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
     let c = sys::cstr(path)?;
@@ -1902,17 +1869,6 @@ mod tests {
         assert_eq!(got, [(0o6751, tar::EntryType::Regular), (0o1750, tar::EntryType::Directory), (0o777, tar::EntryType::Symlink)]);
     }
 
-    #[test]
-    fn only_overlayfs_own_attributes_but_the_opaque_mark_are_stripped() {
-        assert!(overlay_own(b"trusted.overlay.redirect"));
-        assert!(overlay_own(b"trusted.overlay.metacopy"));
-        assert!(overlay_own(b"trusted.overlay.origin"));
-        assert!(!overlay_own(b"trusted.overlay.opaque"));
-        assert!(!overlay_own(b"security.capability"));
-        assert!(!overlay_own(b"user.overlay.redirect"));
-        assert!(!overlay_own(b"trusted.overlayx"));
-    }
-
     /// `asagiri import` (#410): a writable layer from another engine becomes
     /// the container's `upper`, whiteouts and opaque marks as overlayfs reads
     /// them, owners and links kept, overlayfs's own attributes gone, marked
@@ -2133,6 +2089,20 @@ mod tests {
         assert_eq!(get("dir", c"trusted.overlay.redirect"), None);
         assert_eq!(get("f", c"trusted.overlay.metacopy"), None);
         assert_eq!(get("f", c"user.kept"), Some(b"1".to_vec()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// An xattr value is two hex digits per byte, nothing else: a sign that
+    /// `u8::from_str_radix` would take ("+1" as 0x01) is a bad line.
+    #[test]
+    fn layer_xattr_values_are_only_hex_digits() {
+        let d = std::env::temp_dir().join(format!("asagiri-copy-xattr-hex-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("f"), "").unwrap();
+        for line in ["f\tuser.x\t+1", "f\tuser.x\t+f", "f\tuser.x\t31+1", "f\tuser.x\t-1", "f\tuser.x\t3"] {
+            assert_eq!(set_layer_xattrs(&d, std::iter::once(line)), Err("bad xattr line".to_string()), "{line}");
+        }
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -2430,21 +2400,6 @@ mod tests {
         t.join().unwrap();
         assert_eq!(sizes, vec![PACED_CHUNK, 1234]);
         assert_eq!(received, expected);
-    }
-
-    #[test]
-    fn pack_layer_helpers_format_pax_mtime_and_whiteouts() {
-        assert_eq!(whiteout_rel(b"gone"), b".wh.gone");
-        assert_eq!(whiteout_rel(b"etc/gone"), b"etc/.wh.gone");
-        assert_eq!(whiteout_rel(b"a/b/c"), b"a/b/.wh.c");
-
-        assert_eq!(format_pax_mtime(0, 0), None);
-        assert_eq!(format_pax_mtime(1_700_000_000, 0), None);
-        assert_eq!(format_pax_mtime(-5, 0), None);
-        assert_eq!(format_pax_mtime(0, 1), Some("0.000000001".to_owned()));
-        assert_eq!(format_pax_mtime(1_700_000_000, 123_456_000), Some("1700000000.123456".to_owned()));
-        assert_eq!(format_pax_mtime(-1, 750_000_000), Some("-0.25".to_owned()));
-        assert_eq!(format_pax_mtime(-2, 250_000_000), Some("-1.75".to_owned()));
     }
 
     #[test]

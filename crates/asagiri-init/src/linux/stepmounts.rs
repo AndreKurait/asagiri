@@ -43,6 +43,11 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{inroot, layers, sys};
 
+mod unhex_bytes;
+use unhex_bytes::unhex_bytes;
+mod hexs;
+use hexs::hexs;
+
 /// `source=` as BuildKit takes it: cleaned as a path from the stage's root
 /// (`a/../b` is `b`, `..` at the root stays there) before any link is
 /// followed.
@@ -119,12 +124,7 @@ fn wipe(b: &mut [u8]) {
 /// Hex digits to bytes, on the bytes of the text: any other character, a
 /// multi-byte one included, is an error, never a slice inside a character.
 fn unhex(s: &str) -> io::Result<Vec<u8>> {
-    let digit = |b: u8| (b as char).to_digit(16).filter(|_| b.is_ascii()).map(|d| d as u8);
-    let b = s.as_bytes();
-    if !b.len().is_multiple_of(2) {
-        return Err(bad("bad secret"));
-    }
-    b.chunks_exact(2).map(|p| digit(p[0]).zip(digit(p[1])).map(|(h, l)| h << 4 | l).ok_or_else(|| bad("bad secret"))).collect()
+    unhex_bytes(s.as_bytes()).ok_or_else(|| bad("bad secret"))
 }
 
 /// The lock of the cache folder `dir`: `<dir>.lock` beside it, held (flock,
@@ -333,10 +333,6 @@ fn prepare_lines(lines: impl Iterator<Item = String>, base: &Path, layer_root: &
         }
     }
     Ok(out)
-}
-
-fn hexs(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Unmounts whatever `prepare` mounted for the step at `base`.
@@ -552,15 +548,14 @@ mod tests {
         }
     }
 
-    /// Hex from a request that is not hex (a multi-byte character where a
-    /// digit pair would be, an odd length) is an error, never a panic.
+    /// Hex from a request is decoded on the bytes of its text, and one that
+    /// is not hex (a multi-byte character where a digit pair would be) is a
+    /// bad secret, never a panic. Which texts decode, and to what, is proved
+    /// for every input (proofs/init-stepmounts-unhex-bytes.json).
     #[test]
     fn unhex_takes_any_text() {
         assert_eq!(unhex("00ff7A").unwrap(), [0, 255, 0x7a]);
-        assert_eq!(unhex("").unwrap(), b"");
-        for bad in ["€0", "0€", "a", "zz", "0x", "+1", "é"] {
-            assert!(unhex(bad).is_err(), "{bad}");
-        }
+        assert_eq!(unhex("€0").unwrap_err().to_string(), "bad secret");
     }
 
     /// A cache another step is preparing (its lock held) is not pruned

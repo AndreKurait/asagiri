@@ -1,0 +1,7 @@
+    while index < digits.len()
+        invariant
+            0 <= index <= digits@.len(),
+            digits@.len() > 0,
+            decimal(digits@, index as int) == Some(n as int),
+        decreases digits@.len() - index,
+    {

@@ -15,6 +15,12 @@ use sha2::{Digest, Sha256};
 
 use crate::update::Release;
 
+mod b64;
+mod mime;
+
+use b64::b64_bytes;
+use mime::mime;
+
 /// The biggest picture accepted.
 const MAX_IMAGE: u64 = 1 << 20;
 /// The last picture fetched and checked, by its SHA-256: the 6-hourly check
@@ -47,22 +53,6 @@ fn src_ok(src: &str, feed: Option<&str>) -> bool {
     under(feed_base(feed)) || under(loopback_base(feed))
 }
 
-/// What kind of picture the bytes are, from how they start.
-fn mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if bytes.starts_with(b"\xff\xd8\xff") {
-        return Some("image/jpeg");
-    }
-    if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
-    let head = head.trim_start_matches('\u{feff}').trim_start();
-    (head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg"))).then_some("image/svg+xml")
-}
-
 /// The picture as a `data:` address, when it is the one the feed promised.
 fn data_url(bytes: &[u8], sha256: &str) -> Option<String> {
     let sum: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
@@ -72,17 +62,10 @@ fn data_url(bytes: &[u8], sha256: &str) -> Option<String> {
     Some(format!("data:{};base64,{}", mime(bytes)?, b64(bytes)))
 }
 
+/// `bytes` in standard base64 with padding (proved in b64.rs).
 fn b64(bytes: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
-        out.push(A[(n >> 18) as usize & 63] as char);
-        out.push(A[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' });
-    }
-    out
+    // Every digit is ASCII (proved), so the fallback is never taken.
+    String::from_utf8(b64_bytes(bytes)).unwrap_or_default()
 }
 
 /// The picture at `src` as a `data:` address: from an allowed place, and the
@@ -232,16 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn base64_pads_every_length() {
-        assert_eq!((b64(b""), b64(b"f"), b64(b"fo"), b64(b"foo"), b64(b"foob")), (String::new(), "Zg==".into(), "Zm8=".into(), "Zm9v".into(), "Zm9vYg==".into()));
-    }
-
-    #[test]
-    fn kinds_are_told_from_the_bytes() {
-        assert_eq!(mime(PNG), Some("image/png"));
-        assert_eq!(mime(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
-        assert_eq!(mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
-        assert_eq!(mime(b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some("image/svg+xml"));
-        assert_eq!(mime(b"<html><svg/></html>"), None);
+    fn base64_text_is_the_proved_digits() {
+        assert_eq!(b64(b"foob"), "Zm9vYg==");
     }
 }

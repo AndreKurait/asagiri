@@ -1,0 +1,9 @@
+    let doe = z - era * 146_097;
+    proof {
+        assert(era as int == (z as int) / 146097);
+        assert(0 <= doe < 146097);
+        assert(-6852 <= era <= 6852);
+        let e = doe as int;
+        let y = (e - e / 1460 + e / 36524 - e / 146096) / 365;
+        assert(0 <= y <= 399);
+    }

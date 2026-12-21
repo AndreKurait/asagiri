@@ -1,0 +1,5 @@
+    let mut out = Vec::new();
+    proof {
+        assert(WHITEOUT@ =~= wh());
+        assert(last_component_at(rel@, split as int));
+    }

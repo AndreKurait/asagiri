@@ -13,20 +13,21 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+mod valid_name_bytes;
+// Read by the bridge, which is built for Linux (and for Unix tests) only.
+#[allow(unused_imports)]
+pub use valid_name_bytes::MAX_NAME;
+use valid_name_bytes::valid_name_bytes;
+
 /// Where the bridge takes dial requests.
 pub fn socket_path() -> io::Result<PathBuf> {
     Ok(super::containerd::socket_path()?.with_file_name("pipe-dial.sock"))
 }
 
-/// The longest pipe name accepted (Windows' own limit is 256 characters).
-pub const MAX_NAME: usize = 256;
-
 /// Whether `name` is a local named pipe's name: `\\.\pipe\` and a plain
 /// rest (no line breaks, no NUL, not empty).
 pub fn valid_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix(r"\\.\pipe\") else { return false };
-    !rest.is_empty() && name.len() <= MAX_NAME && !name.bytes().any(|b| b == b'\n' || b == b'\r' || b == 0)
+    valid_name_bytes(name.as_bytes())
 }
 
 /// Connects to a client's named pipe through asagiri-win.
@@ -61,10 +62,10 @@ mod tests {
 
     #[test]
     fn pipe_names() {
-        assert!(valid_name(r"\\.\pipe\ctr-abc-stdout"));
+        // Which bytes pass is proved for every input
+        // (proofs/asagiri-pipedial-valid-name-bytes.rs); this checks that
+        // the name reaches that check whole.
         assert!(valid_name(r"\\.\PIPE\x"));
-        for bad in [r"\\.\pipe\", r"\\server\pipe\x", r"C:\x", "/tmp/fifo", "\\\\.\\pipe\\a\nb", &format!(r"\\.\pipe\{}", "x".repeat(300))] {
-            assert!(!valid_name(bad), "{bad}");
-        }
+        assert!(!valid_name("\\\\.\\pipe\\a\nb"));
     }
 }

@@ -61,28 +61,19 @@ pub fn is_stop_request(request: &[u8]) -> bool {
     matches_post_endpoint(request, "/asagiri/stop")
 }
 
-/// Returns `Some(d)` only when `distro` is Asagiri's dedicated bundled distro
-/// (`asagiri_distro`, i.e. `"asagiri"`). Never returns a shared user distro such as
-/// Ubuntu so explicit Stop / Stop-on-quit never kills unrelated WSL shells.
-pub fn terminate_target<'a>(distro: Option<&'a str>, asagiri_distro: &str) -> Option<&'a str> {
-    distro.filter(|&d| d == asagiri_distro)
-}
+// Which distro `wsl --terminate` may stop: only Asagiri's own, proved for
+// every input in refuse/terminate.rs. Only engine.rs (Windows) calls it.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod terminate;
 
-/// Action the Windows pipe server should take for an incoming connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GateDecision {
-    /// Engine is not stopped: forward normally.
-    Forward,
-    /// Engine was stopped and the request is `POST /asagiri/wake` (or `/v*/asagiri/wake`):
-    /// gate and marker are now cleared; forward the already-read request bytes.
-    Wake,
-    /// Engine is already stopped and the request is `POST /asagiri/stop`: reply
-    /// HTTP 204 No Content immediately without spawning `wsl.exe`.
-    AlreadyStopped,
-    /// Engine is stopped and the request is not a wake: reply HTTP 503 with
-    /// [`STOPPED`] without spawning `wsl.exe`.
-    Refuse,
-}
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use terminate::terminate_target;
+
+// What the gate does with a connection's first request, proved for every
+// input in refuse/gate_decision.rs.
+mod gate_decision;
+use gate_decision::gate_decision;
+pub use gate_decision::GateDecision;
 
 /// Windows-side stopped gate (`AtomicBool`) mirrored on disk at
 /// `%LOCALAPPDATA%\Asagiri\stopped` so `asagiri-win.exe` keeps WSL off after an
@@ -128,17 +119,11 @@ impl StoppedGate {
     /// Decides what to do with `first_request` when the pipe server saw
     /// `is_stopped()`. Clears the gate and marker on `POST /asagiri/wake`.
     pub fn inspect_request(&self, first_request: &[u8], marker: Option<&Path>) -> GateDecision {
-        if !self.is_stopped() {
-            return GateDecision::Forward;
-        }
-        if is_wake_request(first_request) {
+        let decision = gate_decision(self.is_stopped(), is_wake_request(first_request), is_stop_request(first_request));
+        if decision == GateDecision::Wake {
             self.set(false, marker);
-            GateDecision::Wake
-        } else if is_stop_request(first_request) {
-            GateDecision::AlreadyStopped
-        } else {
-            GateDecision::Refuse
         }
+        decision
     }
 }
 
@@ -406,18 +391,6 @@ mod tests {
         assert!(marker.is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn terminate_target_only_allows_asagiri_distro() {
-        assert_eq!(terminate_target(Some("asagiri"), "asagiri"), Some("asagiri"));
-        assert_eq!(terminate_target(Some("Ubuntu"), "asagiri"), None);
-        assert_eq!(terminate_target(Some("Ubuntu-26.04"), "asagiri"), None);
-        assert_eq!(terminate_target(Some("Debian"), "asagiri"), None);
-        assert_eq!(terminate_target(Some("asagiri-linux"), "asagiri"), None);
-        assert_eq!(terminate_target(Some("Asagiri"), "asagiri"), None);
-        assert_eq!(terminate_target(Some(""), "asagiri"), None);
-        assert_eq!(terminate_target(None, "asagiri"), None);
     }
 
     #[test]

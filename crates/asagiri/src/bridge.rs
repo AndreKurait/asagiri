@@ -593,6 +593,9 @@ fn writer(
     pump(id, Some(s), conns, rx, queued, out, credit, &halves);
 }
 
+mod after_data;
+use after_data::after_data;
+
 /// Writes one connection's input to the daemon's side `s`, acknowledging
 /// it to asagiri-win (with `credit`) as it goes; see [`writer`].
 #[allow(clippy::too_many_arguments)]
@@ -623,14 +626,13 @@ fn pump(
                     conns.drop_stream(id);
                 }
                 queued.fetch_sub(d.len(), Ordering::SeqCst);
-                done += d.len();
+                let (waiting, ack) = after_data(done, d.len(), broken, acks.is_some(), ACK_EVERY);
+                done = waiting;
                 if let Some(out) = acks
-                    && (done >= ACK_EVERY || broken)
+                    && let Some(n) = ack
+                    && send(out, ACK, id, &n.to_be_bytes()).is_err()
                 {
-                    if send(out, ACK, id, &(done as u32).to_be_bytes()).is_err() {
-                        break;
-                    }
-                    done = 0;
+                    break;
                 }
             }
             Op::Eof => {
@@ -964,6 +966,9 @@ fn start_engine(until: Instant) -> Result<StartOutcome, String> {
     Err(said.lines().map(str::trim).rfind(|l| !l.is_empty()).map_or_else(|| format!("{what} failed ({status})"), str::to_owned))
 }
 
+mod take_step;
+use take_step::{TakeStep, take_step};
+
 /// The credit one way on one connection: bytes sent and not yet acknowledged.
 #[derive(Default)]
 struct Window {
@@ -976,14 +981,16 @@ impl Window {
     /// false once the connection has closed.
     fn take(&self, n: usize) -> bool {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while s.0 >= WINDOW && !s.1 {
-            s = self.cv.wait(s).unwrap_or_else(|e| e.into_inner());
+        loop {
+            match take_step(s.0, s.1, n, WINDOW) {
+                TakeStep::Wait => s = self.cv.wait(s).unwrap_or_else(|e| e.into_inner()),
+                TakeStep::Closed => return false,
+                TakeStep::Granted(used) => {
+                    s.0 = used;
+                    return true;
+                }
+            }
         }
-        if s.1 {
-            return false;
-        }
-        s.0 += n;
-        true
     }
 
     fn ack(&self, n: usize) {
@@ -998,9 +1005,8 @@ impl Window {
     }
 }
 
-fn ack_count(data: &[u8]) -> Option<usize> {
-    Some(u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize)
-}
+mod ack_count;
+use ack_count::ack_count;
 
 fn send(out: &Out, kind: u8, id: u32, data: &[u8]) -> io::Result<()> {
     let mut w = out.lock().unwrap_or_else(|e| e.into_inner());

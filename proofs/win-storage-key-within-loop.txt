@@ -1,0 +1,8 @@
+    while index < n
+        invariant
+            n == parent@.len(),
+            n <= child@.len(),
+            0 <= index <= n,
+            forall|k: int| 0 <= k < index ==> child@[k] == parent@[k],
+        decreases n - index,
+    {

@@ -1,0 +1,126 @@
+{
+  "summary": "A label key is image-reserved exactly when, in ASCII lower case, it is dev.asagiri, asagiri.plugin or com.docker.compose or begins with one of them and a '.', host-only exactly when the same holds for dev.asagiri.k8s, dev.asagiri.machine, dev.asagiri.builder or asagiri.plugin, and every host-only key is image-reserved.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/api/label_word.rs",
+      "signature": "pub(super) fn label_word(key: &[u8], word: &[u8]) -> bool {",
+      "marker": "word"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/api/image_reserved_label.rs",
+      "signature": "pub(super) fn image_reserved_label(key: &[u8], word: impl Fn(&[u8], &[u8]) -> bool) -> bool {",
+      "marker": "image"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/api/host_only_control_label.rs",
+      "signature": "pub(super) fn host_only_control_label(key: &[u8], word: impl Fn(&[u8], &[u8]) -> bool) -> bool {",
+      "marker": "host"
+    }
+  ],
+  "minimum_verified": 16,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < word.len() {",
+      "file": "proofs/asagiri-api-label-word-loop.txt",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs"
+    },
+    {
+      "anchor": "        if lower != word[index] {\n            return false;",
+      "file": "proofs/asagiri-api-label-word-differ.txt",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs"
+    },
+    {
+      "anchor": "        index += 1;\n    }",
+      "file": "proofs/asagiri-api-label-word-matched.txt",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs"
+    },
+    {
+      "anchor": "    word(key, DEV_ASAGIRI.as_slice())",
+      "file": "proofs/asagiri-api-label-word-image.txt",
+      "source": "crates/asagiri/src/daemon/api/image_reserved_label.rs"
+    },
+    {
+      "anchor": "    word(key, K8S.as_slice())",
+      "file": "proofs/asagiri-api-label-word-host.txt",
+      "source": "crates/asagiri/src/daemon/api/host_only_control_label.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "prefix-without-dot",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs",
+      "before": "key.len() == word.len() || key[word.len()] == b'.'",
+      "after": "true"
+    },
+    {
+      "name": "case-sensitive",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs",
+      "before": "{ b + 32 } else { b }",
+      "after": "{ b } else { b }"
+    },
+    {
+      "name": "last-upper-letter-kept",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'Y'"
+    },
+    {
+      "name": "skip-first-byte",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "compose-dropped",
+      "source": "crates/asagiri/src/daemon/api/image_reserved_label.rs",
+      "before": " || word(key, COM_DOCKER_COMPOSE.as_slice())",
+      "after": ""
+    },
+    {
+      "name": "plugin-word-typo",
+      "source": "crates/asagiri/src/daemon/api/image_reserved_label.rs",
+      "before": "b'.', b'p', b'l', b'u', b'g', b'i', b'n'];",
+      "after": "b'.', b'p', b'l', b'u', b'g', b'i', b'm'];"
+    },
+    {
+      "name": "builder-dropped",
+      "source": "crates/asagiri/src/daemon/api/host_only_control_label.rs",
+      "before": " || word(key, BUILDER.as_slice())",
+      "after": ""
+    },
+    {
+      "name": "k8s-widened",
+      "source": "crates/asagiri/src/daemon/api/host_only_control_label.rs",
+      "before": "const K8S: [u8; 15] = [b'd', b'e', b'v', b'.', b'a', b's', b'a', b'g', b'i', b'r', b'i', b'.', b'k', b'8', b's'];",
+      "after": "const K8S: [u8; 15] = [b'd', b'e', b'v', b'.', b'a', b's', b'a', b'g', b'i', b'r', b'i', b'.', b'k', b'8', b'z'];"
+    },
+    {
+      "name": "review-dash-separator",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs",
+      "before": "key[word.len()] == b'.'",
+      "after": "key[word.len()] == b'-'"
+    },
+    {
+      "name": "review-machine-read-as-builder",
+      "source": "crates/asagiri/src/daemon/api/host_only_control_label.rs",
+      "before": "word(key, MACHINE.as_slice())",
+      "after": "word(key, BUILDER.as_slice())"
+    },
+    {
+      "name": "review-exact-word-refused",
+      "source": "crates/asagiri/src/daemon/api/label_word.rs",
+      "before": "if key.len() < word.len() {",
+      "after": "if key.len() <= word.len() {"
+    }
+  ],
+  "retired_tests": []
+}

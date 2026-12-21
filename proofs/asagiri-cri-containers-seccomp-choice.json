@@ -1,0 +1,60 @@
+{
+  "summary": "A CRI container's seccomp choice is, for every input: the default filter when privileged (no profile read); otherwise a structured profile alone decides (a localhost_ref with any non-Localhost type refused, RuntimeDefault the default filter, Unconfined allow-all, Localhost refused, an unknown type refused), else the deprecated path is the default for empty, runtime/default and docker/default, allow-all for unconfined, refused for localhost/... and for anything else; a Localhost request never gets the default filter or allow-all instead.",
+  "source": "crates/asagiri/src/daemon/cri/containers/seccomp_choice.rs",
+  "signature": "pub(super) fn seccomp_choice(profile: Option<(SeccompType, &[u8])>, path: &[u8], privileged: bool) -> SeccompChoice {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "localhost-gets-default",
+      "before": "Some((SeccompType::Localhost, _)) => SeccompChoice::RefuseLocalhost(0)",
+      "after": "Some((SeccompType::Localhost, _)) => SeccompChoice::Default"
+    },
+    {
+      "name": "legacy-localhost-unknown-path-default",
+      "before": "                SeccompChoice::RefuseLocalhost(10)",
+      "after": "                SeccompChoice::Unconfined"
+    },
+    {
+      "name": "ref-mismatch-allowed",
+      "before": "if !localhost_ref.is_empty() && !matches!",
+      "after": "if localhost_ref.is_empty() && !matches!"
+    },
+    {
+      "name": "privileged-reads-profile",
+      "before": "    if privileged {",
+      "after": "    if privileged && path.is_empty() {"
+    },
+    {
+      "name": "unknown-path-default",
+      "before": "                SeccompChoice::RefuseUnknownPath",
+      "after": "                SeccompChoice::Default"
+    },
+    {
+      "name": "unconfined-typo-accepted",
+      "before": "                && path[9] == b'd';\n            let localhost",
+      "after": "                && path[9] == b'x';\n            let localhost"
+    },
+    {
+      "name": "unknown-type-default",
+      "before": "Some((SeccompType::Unknown, _)) => SeccompChoice::RefuseUnknownType",
+      "after": "Some((SeccompType::Unknown, _)) => SeccompChoice::Default"
+    },
+    {
+      "name": "privileged-allow-all",
+      "before": "        return SeccompChoice::Default;",
+      "after": "        return SeccompChoice::Unconfined;"
+    },
+    {
+      "name": "docker-default-prefix",
+      "before": "let docker_default = path.len() == 14",
+      "after": "let docker_default = path.len() >= 14"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,20 @@
+{
+  "summary": "A request's framing is sound exactly when it has no transfer coding or a single chunked one, its lengths agree, it does not carry both a length and a coding, an HTTP/1.0 request has no coding and any length is a valid number; otherwise the verdict names the first fault in the order coding (501), ambiguity, HTTP/1.0 coding, invalid length.",
+  "source": "crates/asagiri/src/daemon/http/framing_verdict.rs",
+  "signature": "pub(super) fn framing_verdict(lengths: usize, lengths_agree: bool, first_length_valid: bool, codings: usize, first_coding_chunked: bool, http10: bool) -> Framing {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "accept-repeated-chunked", "before": "codings > 1 ||", "after": "codings > 2 ||"},
+    {"name": "accept-other-coding", "before": " || (codings > 0 && !first_coding_chunked)", "after": ""},
+    {"name": "accept-length-beside-coding", "before": " || (lengths > 0 && codings > 0)", "after": ""},
+    {"name": "accept-differing-lengths", "before": "if !lengths_agree ||", "after": "if false ||"},
+    {"name": "accept-coding-in-http10", "before": "if http10 && codings > 0 {", "after": "if http10 && codings > 1 {"},
+    {"name": "accept-invalid-length", "before": "if lengths > 0 && !first_length_valid {", "after": "if lengths > 1 && !first_length_valid {"},
+    {"name": "ambiguity-before-coding", "before": "        return Framing::Coding;", "after": "        return Framing::Ambiguous;"},
+    {"name": "http10-as-ambiguous", "before": "        return Framing::CodingInHttp10;", "after": "        return Framing::Ambiguous;"},
+    {"name": "refuse-http10-always", "before": "if http10 && codings > 0 {", "after": "if http10 {"},
+    {"name": "invalid-length-as-sound", "before": "        return Framing::InvalidLength;", "after": "        return Framing::Sound;"}
+  ],
+  "retired_tests": []
+}

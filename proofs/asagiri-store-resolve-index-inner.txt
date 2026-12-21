@@ -1,0 +1,7 @@
+            while at < id.len() && key[at] == id[at]
+                invariant
+                    0 <= at <= id@.len(),
+                    id@.len() <= key@.len(),
+                    forall|t: int| 0 <= t < at ==> key@[t] == id@[t],
+                decreases id@.len() - at,
+            {

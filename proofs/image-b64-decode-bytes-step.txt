@@ -1,0 +1,4 @@
+            proof {
+                lemma_step(n, kept@, start as int, i as int, value as u32, (18 - 6 * (i - start)) as usize);
+            }
+            n |= (value as u32) << (18 - 6 * (i - start));

@@ -34,8 +34,15 @@ use tonic::Status;
 use crate::daemon::engine::Engine;
 use crate::daemon::peer::{Kind, Peer};
 
+mod stdio_kind;
+use stdio_kind::{stdio_kind, StdioKind};
+
 /// Output held for one stream before it is dropped.
 const QUEUE_BYTES: usize = 8 << 20;
+/// A queued chunk shorter than this takes the next output into itself, so
+/// a stream holds at most `QUEUE_BYTES / COALESCE_BYTES + 1` chunks however
+/// small the pieces its output arrives in.
+const COALESCE_BYTES: usize = 64 << 10;
 /// After the exit, how long a stream may make no progress (a client that
 /// stopped reading, or never opened its FIFO) before its output is dropped.
 const DRAIN_STALL: Duration = Duration::from_secs(5);
@@ -112,30 +119,17 @@ pub enum Target {
 /// Parses one stdio string. `None` for no stream.
 #[allow(clippy::result_large_err)]
 pub fn parse(s: &str) -> Result<Option<Target>, Status> {
-    if s.is_empty() {
-        return Ok(None);
+    match stdio_kind(s.as_bytes()) {
+        StdioKind::Absent => Ok(None),
+        StdioKind::Binary => Err(Status::invalid_argument("binary:// log drivers run programs on the runtime host; Asagiri does not run them")),
+        StdioKind::Nul => Err(Status::invalid_argument("stdio path contains NUL")),
+        StdioKind::RelativeLog => Err(Status::invalid_argument(format!("{s}: a file:// log needs an absolute path"))),
+        // The offset follows an ASCII prefix (or is 0), so it is a char boundary.
+        StdioKind::Log(at) => Ok(Some(Target::Log(s[at..].to_owned()))),
+        StdioKind::Pipe => Ok(Some(Target::Pipe(s.replace('/', "\\")))),
+        StdioKind::RelativeFifo => Err(Status::invalid_argument(format!("{s}: stdio must be an absolute FIFO path, file://, or empty"))),
+        StdioKind::Fifo(at) => Ok(Some(Target::Fifo(s[at..].to_owned()))),
     }
-    if s.starts_with("binary://") || s.starts_with("binary-v2://") {
-        return Err(Status::invalid_argument("binary:// log drivers run programs on the runtime host; Asagiri does not run them"));
-    }
-    if s.contains('\0') {
-        return Err(Status::invalid_argument("stdio path contains NUL"));
-    }
-    if let Some(p) = s.strip_prefix("file://") {
-        if !p.starts_with('/') {
-            return Err(Status::invalid_argument(format!("{s}: a file:// log needs an absolute path")));
-        }
-        return Ok(Some(Target::Log(p.to_owned())));
-    }
-    let lower = s.to_ascii_lowercase();
-    if lower.starts_with(r"\\.\pipe\") || lower.starts_with("//./pipe/") {
-        return Ok(Some(Target::Pipe(s.replace('/', "\\"))));
-    }
-    let p = s.strip_prefix("fifo://").unwrap_or(s);
-    if !p.starts_with('/') {
-        return Err(Status::invalid_argument(format!("{s}: stdio must be an absolute FIFO path, file://, or empty")));
-    }
-    Ok(Some(Target::Fifo(p.to_owned())))
 }
 
 /// An opened stream: a FIFO or file, or a connection that carries one's
@@ -423,7 +417,10 @@ impl Queue {
             return;
         }
         q.bytes += data.len();
-        q.chunks.push_back(data.to_vec());
+        match q.chunks.back_mut() {
+            Some(last) if last.len() < COALESCE_BYTES => last.extend_from_slice(data),
+            _ => q.chunks.push_back(data.to_vec()),
+        }
         drop(q);
         self.cv.notify_all();
     }
@@ -884,6 +881,22 @@ mod tests {
         q.end();
         q.push(b"late");
         assert_eq!(q.lock().chunks.len(), 1);
+    }
+
+    #[test]
+    fn small_writes_do_not_multiply_queued_chunks() {
+        let q = Queue::default();
+        for _ in 0..100_000 {
+            q.push(b"x");
+        }
+        for _ in 0..1_000 {
+            q.push(b"");
+        }
+        let s = q.lock();
+        assert_eq!(s.bytes, 100_000);
+        assert_eq!(s.chunks.iter().map(Vec::len).sum::<usize>(), s.bytes);
+        assert!(s.chunks.len() <= 1 + s.bytes / COALESCE_BYTES, "{} chunks hold {} bytes", s.chunks.len(), s.bytes);
+        assert!(s.chunks.iter().all(|c| c.iter().all(|&b| b == b'x')));
     }
 
     #[test]

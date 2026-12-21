@@ -1,0 +1,27 @@
+{
+  "summary": "A mount-line field is refused exactly when it holds a tab, LF, CR or NUL, and the byte named is the first such byte in the text.",
+  "source": "crates/asagiri/src/daemon/api/wire_separator.rs",
+  "signature": "pub(super) fn wire_separator(s: &[u8]) -> Option<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < s.len() {", "file": "proofs/asagiri-api-wire-separator-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "nul-accepted", "before": "b'\\r' | 0)", "after": "b'\\r')"},
+    {"name": "cr-accepted", "before": "b'\\n' | b'\\r' | 0", "after": "b'\\n' | 0"},
+    {"name": "vertical-tab-refused", "before": "b'\\t' | b'\\n'", "after": "b'\\t' | 0x0b | b'\\n'"},
+    {"name": "names-the-next-byte", "before": "return Some(s[index]);", "after": "return Some(s[s.len() - 1]);"},
+    {"name": "first-byte-skipped", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "review-every-other-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-clean-text-named-a-tab", "before": "    None\n}", "after": "    Some(b'\\t')\n}"}
+  ],
+  "retired_tests": []
+}

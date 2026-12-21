@@ -1,0 +1,6 @@
+                proof {
+                    assert(dotdot_at(bytes@, start as int));
+                }
+                return false;
+            }
+            start

@@ -55,6 +55,19 @@ pub(crate) fn wants_help(args: &[String]) -> bool {
     args[..scan_end].iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
 }
 
+/// The name start, stop, restart, delete and shell take: missing (or a flag),
+/// or not the letters, digits and dashes `create_with` allows, it is refused
+/// before it is put into a request path.
+fn check_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || name.starts_with('-') {
+        Err(io::Error::other("name a machine"))
+    } else if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        Err(io::Error::other("a machine name is letters, digits and dashes"))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn run(args: &[String]) -> io::Result<()> {
     if wants_help(args) {
         println!("{USAGE}");
@@ -67,7 +80,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         return Err(io::Error::other("asagiri daemon is not running: open Asagiri.app or run `asagiri daemon`"));
     }
     let name = args.get(1).map(String::as_str).unwrap_or_default();
-    let need_name = || if name.is_empty() || name.starts_with('-') { Err(io::Error::other("name a machine")) } else { Ok(()) };
+    let need_name = || check_name(name);
     match args.first().map(String::as_str) {
         Some("create") => {
             need_name()?;
@@ -162,30 +175,38 @@ fn percent_encode_image_ref(reference: &str) -> String {
     urlish(reference)
 }
 
-fn parse_machine_image(pick: &str) -> MachineImage {
+fn parse_machine_image(pick: &str) -> io::Result<MachineImage> {
     let image = DISTROS.iter().find(|(d, _)| *d == pick).map_or(pick, |(_, i)| *i);
+    // `ubuntu:` (or `ubuntu:@sha256:...`) names no tag; Docker refuses it too.
+    let empty_tag = || io::Error::new(io::ErrorKind::InvalidInput, "invalid reference format: empty tag");
     if let Some((repo, digest)) = image.split_once('@').filter(|(_, d)| d.starts_with("sha256:")) {
+        if repo.ends_with(':') {
+            return Err(empty_tag());
+        }
         // Strip an optional `:tag` label before `@sha256:...` for `fromImage`,
         // keeping any registry `:port` before the last `/`.
         let from_image = match repo.rsplit_once(':') {
             Some((r, t)) if !t.contains('/') && !t.is_empty() => r,
             _ => repo,
         };
-        return MachineImage {
+        return Ok(MachineImage {
             full: image.to_owned(),
             from_image: from_image.to_owned(),
             tag: digest.to_owned(),
-        };
+        });
+    }
+    if image.ends_with(':') {
+        return Err(empty_tag());
     }
     let (repo, tag) = match image.rsplit_once(':') {
         Some((r, t)) if !t.contains('/') && !t.is_empty() => (r, t),
         _ => (image, "latest"),
     };
-    MachineImage {
+    Ok(MachineImage {
         full: format!("{repo}:{tag}"),
         from_image: repo.to_owned(),
         tag: tag.to_owned(),
-    }
+    })
 }
 
 /// Ensures `image` is present in the daemon's image store, matching
@@ -300,7 +321,7 @@ where
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || name.starts_with('-') {
         return Err(io::Error::other("a machine name is letters, digits and dashes"));
     }
-    let image = parse_machine_image(pick);
+    let image = parse_machine_image(pick)?;
     ensure_machine_image_with(&image, &mut req, on_pull)?;
     let body = create_body_for(name, &image.full, user, uid, gid, (systemd, local));
     ok(req("POST", &format!("/containers/create?name={}", container(name)), Some(&body)))?;
@@ -456,7 +477,7 @@ mod tests {
             ),
         ];
         for (pick, full, from, tag, inspect, pull) in cases {
-            let parsed = parse_machine_image(pick);
+            let parsed = parse_machine_image(pick).unwrap();
             assert_eq!(parsed.full, full, "{pick}");
             assert_eq!(parsed.from_image, from, "{pick}");
             assert_eq!(parsed.tag, tag, "{pick}");
@@ -472,7 +493,7 @@ mod tests {
             (format!("localhost:5000/org/box@{digest}"), "localhost:5000/org/box"),
         ];
         for (pick, expected_from) in digest_cases {
-            let parsed = parse_machine_image(&pick);
+            let parsed = parse_machine_image(&pick).unwrap();
             assert_eq!(parsed.full, pick);
             assert_eq!(parsed.from_image, expected_from);
             assert_eq!(parsed.tag, digest);
@@ -482,6 +503,16 @@ mod tests {
             // Matches daemon/api.rs `pull()` reconstruction for `sha256:` tags.
             let daemon_pull_name = format!("{}@{}", parsed.from_image, parsed.tag);
             assert!(asagiri_image::Reference::parse(&daemon_pull_name).is_ok(), "{daemon_pull_name}");
+        }
+    }
+
+    #[test]
+    fn parse_machine_image_refuses_an_empty_tag() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        for pick in ["ubuntu:".to_owned(), "localhost:5000/pmb:".to_owned(), format!("ubuntu:@{digest}")] {
+            let err = parse_machine_image(&pick).err().unwrap_or_else(|| panic!("{pick} was accepted"));
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{pick}");
+            assert_eq!(err.to_string(), "invalid reference format: empty tag", "{pick}");
         }
     }
 
@@ -537,7 +568,7 @@ mod tests {
     #[test]
     fn missing_image_pulls_on_404_and_surfaces_errors() {
         // 1. 404 -> pulls via POST /images/create and creates container.
-        let image = parse_machine_image("ghcr.io/org/devbox:1");
+        let image = parse_machine_image("ghcr.io/org/devbox:1").unwrap();
         let mut calls = Vec::new();
         let mut pulled_notices = Vec::new();
         let pulled = ensure_machine_image_with(
@@ -767,6 +798,17 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.to_string(), "a machine name is letters, digits and dashes");
         }
+    }
+
+    #[test]
+    fn machine_commands_refuse_names_that_create_refuses() {
+        for bad in ["dev?force=0", "a/b", "a#b", "with space", "../x"] {
+            assert_eq!(check_name(bad).unwrap_err().to_string(), "a machine name is letters, digits and dashes", "{bad:?}");
+        }
+        for missing in ["", "-f"] {
+            assert_eq!(check_name(missing).unwrap_err().to_string(), "name a machine", "{missing:?}");
+        }
+        assert!(check_name("dev-1").is_ok());
     }
 
     #[test]

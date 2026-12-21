@@ -1,0 +1,10 @@
+        proof {
+            let label = q@.subrange(i + 1, i + 1 + len);
+            assert(q@.subrange(i + 1, (i + 1 + len) as int) == label);
+            if old.len() == 0 {
+                assert(name@ =~= label);
+            } else {
+                assert(name@ =~= old + seq![46u8] + label);
+            }
+        }
+        i += 1 + len;

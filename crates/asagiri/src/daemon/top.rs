@@ -173,6 +173,9 @@ fn validate(ps_args: &str) -> Result<(), Error> {
         }
         let word = &ps_args[k0..end];
         let mut found = None;
+        // Where the match ends: the scan goes on from there, as Go's
+        // FindAll does (a title taken by one match starts no other).
+        let mut next = end;
         for (at, _) in word.match_indices('=').collect::<Vec<_>>().into_iter().rev() {
             let after = &ps_args[k0 + at + 1..];
             let v0 = after.len() - after.trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
@@ -180,6 +183,7 @@ fn validate(ps_args: &str) -> Result<(), Error> {
             if v.starts_with("PID") {
                 let vend = v.find(|c: char| c.is_ascii_whitespace()).unwrap_or(v.len());
                 found = Some((&word[..at], &v[..vend]));
+                next = k0 + at + 1 + v0 + vend;
                 break;
             }
         }
@@ -188,7 +192,7 @@ fn validate(ps_args: &str) -> Result<(), Error> {
         {
             return Err(Error::Io(io::Error::other(format!("specifying \"{k}={v}\" is not allowed"))));
         }
-        i = end;
+        i = next;
     }
     Ok(())
 }
@@ -735,6 +739,14 @@ mod tests {
         assert_eq!(ok("-o pid,ppid=Parent")["Titles"], json!(["PID", "Parent"]));
         // moby needs whitespace before the name.
         assert!(validate("-oppid=PID").is_ok());
+    }
+
+    /// A title one match took is not read again as the start of another:
+    /// moby's single match here is `pid=PID=PID`.
+    #[test]
+    fn a_pid_title_taken_by_one_match_starts_no_other() {
+        assert!(validate("-o pid= PID=PID").is_ok());
+        assert_eq!(err("-o pid= PID=PID x=PID"), "500 specifying \"x=PID\" is not allowed");
     }
 
     #[test]

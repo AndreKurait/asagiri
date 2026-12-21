@@ -1,0 +1,9 @@
+
+        invariant
+            0 <= start <= end <= h@.len(),
+            forall|j: int| 0 <= j < start ==> ws(#[trigger] h@[j]),
+            start == h@.len() || !ws(h@[start as int]),
+            forall|j: int| end <= j < h@.len() ==> ws(#[trigger] h@[j]),
+        decreases end - start,
+    {
+        end -= 1;

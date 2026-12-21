@@ -18,6 +18,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+mod bytes_free;
+use bytes_free::bytes_free;
+
 /// How much is read at a time.
 const CHUNK: usize = 1 << 20;
 /// Zeros are skipped in runs of this size, at this alignment: what is left
@@ -360,7 +363,7 @@ pub fn sha256(path: &Path) -> io::Result<String> {
 pub fn allocated(dir: &Path, skip: &[&str]) -> u64 {
     fn walk(dir: &Path, skip: &[&str], dev: u64, seen: &mut std::collections::HashSet<(u64, u64)>) -> u64 {
         let Ok(entries) = fs::read_dir(dir) else { return 0 };
-        let mut total = 0;
+        let mut total: u64 = 0;
         for entry in entries.flatten() {
             if skip.iter().any(|s| entry.file_name() == *s) {
                 continue;
@@ -369,9 +372,9 @@ pub fn allocated(dir: &Path, skip: &[&str]) -> u64 {
             if m.nlink() > 1 && !m.is_dir() && !seen.insert((m.dev(), m.ino())) {
                 continue;
             }
-            total += m.blocks() * 512;
+            total = total.saturating_add(m.blocks().saturating_mul(512));
             if m.is_dir() && m.dev() == dev {
-                total += walk(&entry.path(), &[], dev, seen);
+                total = total.saturating_add(walk(&entry.path(), &[], dev, seen));
             }
         }
         total
@@ -441,7 +444,9 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(s.f_bavail as u64 * s.f_frsize as u64)
+    // Saturating: a filesystem reporting more than u64 holds must not wrap
+    // to a small number and be refused as full.
+    Ok(bytes_free(s.f_bavail as u64, s.f_frsize as u64))
 }
 
 /// The device a path is on.

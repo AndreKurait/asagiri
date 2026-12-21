@@ -1,0 +1,6 @@
+    proof {
+        assert forall|s: int| trims_to_code(word@, s) implies s == start && s + 9 == end by {
+            only_candidate(word@, start as int, end as int, s);
+        }
+    }
+    if end - start 

@@ -1,0 +1,19 @@
+{
+  "summary": "Every Darwin errno maps to the Linux errno of the same meaning for the listed values and 1..=34 (EDEADLK included), and everything else to EIO, never to 0.",
+  "source": "crates/asagiri-vmm/src/hvf/fs/macos_to_linux_errno.rs",
+  "signature": "pub(super) fn macos_to_linux_errno(e: i32) -> i32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "old-edeadlk-as-eagain", "before": "        MACOS_EDEADLK => LINUX_EDEADLK,\n", "after": ""},
+    {"name": "old-eilseq-as-eio", "before": "        MACOS_EILSEQ => LINUX_EILSEQ,\n", "after": ""},
+    {"name": "pass-zero-through", "before": "other > 0 && other <= 34", "after": "other >= 0 && other <= 34"},
+    {"name": "pass-36-through", "before": "other > 0 && other <= 34", "after": "other > 0 && other <= 36"},
+    {"name": "drop-eopnotsupp", "before": "MACOS_ENOTSUP | MACOS_EOPNOTSUPP =>", "after": "MACOS_ENOTSUP =>"},
+    {"name": "wrong-darwin-eagain", "before": "MACOS_EAGAIN: i32 = 35", "after": "MACOS_EAGAIN: i32 = 36"},
+    {"name": "wrong-linux-enodata", "before": "LINUX_ENODATA: i32 = 61", "after": "LINUX_ENODATA: i32 = 62"},
+    {"name": "review-pass-unknown-through", "before": "_ => LINUX_EIO,", "after": "_ => e,"},
+    {"name": "review-enoattr-as-eio", "before": "MACOS_ENOATTR => LINUX_ENODATA,", "after": "MACOS_ENOATTR => LINUX_EIO,"}
+  ],
+  "retired_tests": []
+}

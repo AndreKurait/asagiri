@@ -1,0 +1,54 @@
+{
+  "summary": "The ingest collector keeps an ingest that a writer holds or that was written to within IDLE (a clock that went backwards counts as no quiet time), aborts one quiet for longer than LEASED_IDLE, and in between aborts it only when no lease holds it.",
+  "source": "crates/asagiri/src/daemon/ingest/sweep_verdict.rs",
+  "signature": "pub(super) fn sweep_verdict(locked: bool, now: u64, updated: u64, idle: u64, leased_idle: u64) -> SweepVerdict {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "sweep-at-exactly-idle",
+      "before": "quiet <= idle",
+      "after": "quiet < idle"
+    },
+    {
+      "name": "lease-ignored-at-exactly-leased-idle",
+      "before": "quiet > leased_idle",
+      "after": "quiet >= leased_idle"
+    },
+    {
+      "name": "sweep-locked",
+      "before": "if locked || quiet",
+      "after": "if false || quiet"
+    },
+    {
+      "name": "clock-backwards-wraps",
+      "before": "now.saturating_sub(updated)",
+      "after": "now.wrapping_sub(updated)"
+    },
+    {
+      "name": "leases-always-hold",
+      "before": "        SweepVerdict::Abort\n",
+      "after": "        SweepVerdict::UnlessLeased\n"
+    },
+    {
+      "name": "leases-never-hold",
+      "before": "        SweepVerdict::UnlessLeased\n    }",
+      "after": "        SweepVerdict::Abort\n    }"
+    },
+    {
+      "name": "reviewer-quiet-reversed",
+      "before": "now.saturating_sub(updated)",
+      "after": "updated.saturating_sub(now)"
+    },
+    {
+      "name": "reviewer-lock-and-idle",
+      "before": "if locked || quiet <= idle",
+      "after": "if locked && quiet <= idle"
+    }
+  ],
+  "retired_tests": []
+}

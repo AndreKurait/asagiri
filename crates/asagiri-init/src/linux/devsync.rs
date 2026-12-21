@@ -35,29 +35,19 @@ const TMPFS_MAGIC: u64 = 0x0102_1994;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Matches `^loop[0-9]+(p[0-9]+)?$` (bounded to 32 bytes, no slashes or NULs).
-pub fn is_loop_block_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("loop") else {
-        return false;
-    };
-    if rest.is_empty() || name.len() > 32 {
-        return false;
-    }
-    match rest.split_once('p') {
-        None => rest.bytes().all(|b| b.is_ascii_digit()),
-        Some((disk, part)) => {
-            !disk.is_empty()
-                && !part.is_empty()
-                && disk.bytes().all(|b| b.is_ascii_digit())
-                && part.bytes().all(|b| b.is_ascii_digit())
-        }
-    }
-}
+/// Matches `^loop[0-9]+(p[0-9]+)?$` (bounded to 32 bytes, no slashes or NULs;
+/// proved: proofs/init-devsync-is-loop-block-name.rs).
+mod is_loop_block_name;
+use is_loop_block_name::is_loop_block_name;
+
+/// `major:minor` over bytes, as `split_once(':')` and `u32::from_str` read it
+/// (proved: proofs/init-devsync-parse-major-minor-bytes.rs).
+mod parse_major_minor_bytes;
+use parse_major_minor_bytes::parse_major_minor_bytes;
 
 /// Parses `major:minor` from `/sys/class/block/<name>/dev`.
 pub fn parse_major_minor(text: &str) -> Option<(u32, u32)> {
-    let (maj, min) = text.trim().split_once(':')?;
-    Some((maj.parse().ok()?, min.parse().ok()?))
+    parse_major_minor_bytes(text.trim().as_bytes())
 }
 
 /// True when a NUL-separated kernel `NETLINK_KOBJECT_UEVENT` datagram reports a
@@ -521,32 +511,6 @@ fn sync_one_machine(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn loop_block_name_filter_accepts_only_loop_and_partitions() {
-        for ok in ["loop0", "loop1", "loop12", "loop0p1", "loop0p2", "loop15p12"] {
-            assert!(is_loop_block_name(ok), "{ok}");
-        }
-        for bad in [
-            "",
-            "loop",
-            "loop-control",
-            "loop0p",
-            "loopp1",
-            "loop0p1p2",
-            "loopx",
-            "loop0px",
-            "sda",
-            "sda1",
-            "vda",
-            "dm-0",
-            "../loop0",
-            "loop0/p1",
-            &format!("loop{}", "9".repeat(40)),
-        ] {
-            assert!(!is_loop_block_name(bad), "{bad}");
-        }
-    }
 
     #[test]
     fn parses_sysfs_major_minor_and_uevents() {

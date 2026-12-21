@@ -1,0 +1,25 @@
+{
+  "summary": "A host-relayed DNS reply framed as a big-endian u16 length and the reply is returned exactly (got[2..2+len], trailing bytes ignored) once all of it is there, and is None while the length or any reply byte is missing.",
+  "source": "crates/asagiri-init/src/linux/dns/framed_reply.rs",
+  "signature": "pub(super) fn framed_reply(got: &[u8]) -> Option<&[u8]> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "mutants": [
+    {"name": "one-length-byte-is-enough", "before": "if got.len() < 2 {", "after": "if got.len() < 1 {"},
+    {"name": "little-endian-length", "before": "got[0] as usize * 256 + got[1] as usize", "after": "got[1] as usize * 256 + got[0] as usize"},
+    {"name": "partial-reply-returned", "before": "if got.len() - 2 < len {", "after": "if got.len() - 2 < len - 1 {"},
+    {"name": "reply-includes-length", "before": "Some(&got[2..2 + len])", "after": "Some(&got[0..len])"},
+    {"name": "reply-one-short", "before": "Some(&got[2..2 + len])", "after": "Some(&got[2..1 + len])"},
+    {"name": "review-trailing-bytes-returned", "before": "Some(&got[2..2 + len])", "after": "Some(&got[2..got.len()])"},
+    {"name": "review-high-byte-weight-255", "before": "got[0] as usize * 256", "after": "got[0] as usize * 255"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_init::linux::dns::tests::a_relayed_reply_is_whole_only_once_its_length_is_there", "covered_by": "ensures got.len() < 2 ==> None ([] and [0]); got.len() < 2 + announced ==> None ([0,3,1,2]); otherwise Some(got[2..2+announced]) ([0,3,1,2,3] gives [1,2,3], [0,0] gives empty)"}
+  ]
+}

@@ -1,0 +1,16 @@
+    while start == digits.len() || whole > 0
+        invariant
+            abs <= 9_223_372_036_854_775_808_999_999_999u128,
+            start <= 20,
+            digits@.len() == 20,
+            start == 20 ==> whole == abs / 1_000_000_000,
+            start < 20 ==> dec((abs / 1_000_000_000) as nat) == decz(whole as nat) + digits@.subrange(start as int, 20),
+            dec((abs / 1_000_000_000) as nat).len() <= 19,
+            out@ == sign(neg),
+        decreases start,
+    {
+        proof {
+            if start < 20 && whole > 0 {
+                assert(decz(whole as nat).len() >= 1);
+            }
+        }

@@ -27,6 +27,11 @@ use std::time::Duration;
 
 use crate::flavor::Name;
 
+mod sh_quote;
+use sh_quote::sh_quote;
+mod valid_location;
+use valid_location::valid_location;
+
 /// The LaunchDaemon's label, and the name of everything it installs.
 pub const LABEL: Name = Name("dev.asagiri.usb", "dev.asagiri.usb.dev");
 
@@ -91,7 +96,7 @@ fn install_script(me: &Path, bin: &Path, src: &Path, plist: &Path, label: &str, 
     if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid helper SHA-256 digest"));
     }
-    if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+    if label.is_empty() || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid helper label"));
     }
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -219,7 +224,7 @@ pub fn serve(label: &str, uid: &str) -> io::Result<()> {
         return Err(io::Error::other("the USB helper runs as root, under launchd"));
     }
     let uid: libc::uid_t = uid.parse().map_err(|_| io::Error::other("bad uid"))?;
-    if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+    if label.is_empty() || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
         return Err(io::Error::other("bad label"));
     }
     let path = PathBuf::from(format!("/var/run/{label}.sock"));
@@ -259,8 +264,9 @@ fn request(conn: &UnixStream, uid: libc::uid_t, exe: &Path, sessions: &Arc<Atomi
     let line = String::from_utf8_lossy(&line).into_owned();
     let Some(location) = line.trim_end().strip_prefix("attach ") else { return Err(io::Error::other("unknown request")) };
     let Some(fd) = fd else { return Err(io::Error::other("no connection came with the request")) };
-    let valid = location.strip_prefix("0x").is_some_and(|h| !h.is_empty() && h.len() <= 8 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    if !valid {
+    // `0x` and 1 to 8 hex digits, proved for every input:
+    // proofs/asagiri-helper-valid-location.rs.
+    if !valid_location(location.as_bytes()) {
         return Err(io::Error::other(format!("bad location {location:?}")));
     }
     // The connection must be a socket: the server speaks USB/IP over it.
@@ -398,10 +404,6 @@ fn recv_fd(sock: &UnixStream) -> io::Result<(Vec<u8>, Option<OwnedFd>)> {
     Ok((buf, fd))
 }
 
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +452,21 @@ mod tests {
         let mv_bin_idx = cmd.find("mv -f '/Library/PrivilegedHelperTools/dev.asagiri.usb.new' '/Library/PrivilegedHelperTools/dev.asagiri.usb'").unwrap();
         assert!(install_idx < shasum_idx && shasum_idx < codesign_idx && codesign_idx < mv_bin_idx, "{cmd}");
         assert!(cmd.contains("'/Library/LaunchDaemons/dev.asagiri.usb.plist.new'"), "{cmd}");
+    }
+
+    #[test]
+    fn install_script_refuses_an_empty_label() {
+        let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let err = install_script(
+            Path::new("/Applications/Asagiri.app/Contents/MacOS/asagiri"),
+            Path::new("/Library/PrivilegedHelperTools/dev.asagiri.usb"),
+            Path::new("/Library/PrivilegedHelperTools/dev.asagiri.usb.source"),
+            Path::new("/Library/LaunchDaemons/dev.asagiri.usb.plist"),
+            "",
+            501,
+            sum,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }

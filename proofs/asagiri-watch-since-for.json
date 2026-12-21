@@ -1,0 +1,18 @@
+{
+  "summary": "A new FSEvents stream resumes exactly at the last delivered event id, and starts from now (SINCE_NOW = u64::MAX) only when none was delivered (id 0).",
+  "source": "crates/asagiri/src/daemon/watch/since_for.rs",
+  "signature": "pub(super) fn since_for(last: u64) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "always-now", "before": "} else { last }", "after": "} else { SINCE_NOW }"},
+    {"name": "replay-history", "before": "if last == 0 { SINCE_NOW }", "after": "if last == 0 { 0 }"},
+    {"name": "skip-one", "before": "} else { last }", "after": "} else { last + 1 }"},
+    {"name": "wrong-sentinel", "before": "SINCE_NOW: u64 = u64::MAX;", "after": "SINCE_NOW: u64 = u64::MAX - 1;"},
+    {"name": "first-id-treated-as-none", "before": "if last == 0", "after": "if last <= 1"},
+    {"name": "zero-passed-through", "before": "{ SINCE_NOW } else", "after": "{ last } else"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri::daemon::watch::tests::a_new_stream_starts_where_the_old_one_stopped", "covered_by": "last == 0 ==> result == u64::MAX (SINCE_NOW is u64::MAX, bound from the source) and last != 0 ==> result == last (12345)"}
+  ]
+}

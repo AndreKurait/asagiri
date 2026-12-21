@@ -1,0 +1,24 @@
+{
+  "summary": "The ext4 data.img template check decodes the little-endian magic, state and compat fields and returns the first failing rule (magic 0xEF53, no error state, no sparse_super2, resize_inode present), or none, for every superblock.",
+  "source": "xtask/src/ext4_template_flaw.rs",
+  "signature": "pub(super) fn ext4_template_flaw(sb: &[u8; 1024]) -> Option<Ext4Flaw> {",
+  "minimum_verified": 6,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "annotations": [
+    {"anchor": "    let magic =", "file": "proofs/xtask-main-ext4-template-flaw-lemmas.txt"}
+  ],
+  "mutants": [
+    {"name": "big-endian-magic", "before": "((sb[0x39] as u16) << 8)", "after": "((sb[0x39] as u16) << 0)"},
+    {"name": "byte-swapped-magic", "before": "magic != 0xEF53", "after": "magic != 0x53EF"},
+    {"name": "wrong-state-bit", "before": "state & 0x0002 != 0", "after": "state & 0x0001 != 0"},
+    {"name": "state-from-wrong-offset", "before": "(sb[0x3a] as u16)", "after": "(sb[0x3c] as u16)"},
+    {"name": "allow-sparse-super2", "before": "compat & 0x0200 != 0", "after": "false"},
+    {"name": "inverted-resize-check", "before": "compat & 0x0010 == 0", "after": "compat & 0x0010 != 0"},
+    {"name": "drop-top-compat-byte", "before": "((sb[0x5f] as u32) << 24)", "after": "((sb[0x5f] as u32) << 16)"},
+    {"name": "misreport-sparse-as-resize", "before": "Some(Ext4Flaw::SparseSuper2(compat))", "after": "Some(Ext4Flaw::NoResizeInode(compat))"},
+    {"name": "bad-magic-reports-zero", "before": "Some(Ext4Flaw::BadMagic(magic))", "after": "Some(Ext4Flaw::BadMagic(0))"},
+    {"name": "resize-mask-widened", "before": "compat & 0x0010 == 0", "after": "compat & 0x0030 == 0"},
+    {"name": "clean-template-refused", "before": "    None\n}", "after": "    Some(Ext4Flaw::NoResizeInode(compat))\n}"}
+  ],
+  "retired_tests": []
+}

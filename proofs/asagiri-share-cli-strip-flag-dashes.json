@@ -1,0 +1,17 @@
+{
+  "summary": "For every command-line word, asagiri share strips two dashes from --x and one from -x where x is nonempty and does not start with a dash, and finds no flag in every other word (-, --, ---x, web).",
+  "source": "crates/asagiri/src/plugins/share_cli/flag_dashes.rs",
+  "signature": "pub(super) fn flag_dashes(a: &[u8]) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "precondition not met: index in bounds for this access", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "empty-body-accepted", "before": "a.len() > dashes && ", "after": "a.len() >= dashes && "},
+    {"name": "triple-dash-accepted", "before": "a[dashes] != b'-'", "after": "a[dashes - 1] == b'-'"},
+    {"name": "one-dash-only", "before": "        2\n    } else if", "after": "        1\n    } else if"},
+    {"name": "no-dash-is-a-flag", "before": "        return None;\n    };", "after": "        0\n    };"},
+    {"name": "long-before-short-dropped", "before": "a.len() >= 2 && a[0] == b'-' && a[1] == b'-'", "after": "false"},
+    {"name": "review-short-flag-one-letter", "before": "!a.is_empty() && a[0] == b'-'", "after": "a.len() == 2 && a[0] == b'-'"},
+    {"name": "review-second-dash-only", "before": "a.len() >= 2 && a[0] == b'-' && a[1] == b'-'", "after": "a.len() >= 2 && a[1] == b'-'"}
+  ],
+  "retired_tests": []
+}

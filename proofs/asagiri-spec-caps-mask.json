@@ -1,0 +1,43 @@
+{
+  "summary": "A lowered OCI spec's capability mask is 0 (the default-set encoding) exactly when privileged, the 1 << 63 no-capabilities mark when unprivileged with nothing kept, and otherwise exactly the kept set.",
+  "source": "crates/asagiri/src/daemon/spec/caps_mask.rs",
+  "signature": "pub(super) fn caps_mask(privileged: bool, keep: u64) -> u64 {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "nothing-kept-means-default-set",
+      "before": "if keep == 0 { 1u64 << 63 }",
+      "after": "if keep == 0 { 0 }"
+    },
+    {
+      "name": "privileged-keeps-only-its-set",
+      "before": "if privileged { 0 }",
+      "after": "if privileged { keep }"
+    },
+    {
+      "name": "wrong-mark-bit",
+      "before": "1u64 << 63",
+      "after": "1u64 << 62"
+    },
+    {
+      "name": "kept-set-widened",
+      "before": "} else { keep }",
+      "after": "} else { keep | 1 }"
+    },
+    {
+      "name": "privileged-empty-gets-mark",
+      "before": "if privileged { 0 } else if",
+      "after": "if privileged && keep != 0 { 0 } else if"
+    },
+    {
+      "name": "lowest-cap-alone-means-none",
+      "before": "keep == 0",
+      "after": "keep < 2"
+    }
+  ],
+  "retired_tests": []
+}

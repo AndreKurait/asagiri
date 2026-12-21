@@ -1,0 +1,24 @@
+{
+  "summary": "A Windows ROOT certificate with Server Authentication disabled is listed as distrusted exactly when no enabled ROOT certificate matches it and a bundled root does, in its original order.",
+  "source": "crates/asagiri-image/src/roots/disallowed_matching.rs",
+  "signature": "pub(super) fn disallowed_matching<'a, T>(disallowed_for_tls: &'a [T], allowed_in_root: &[T], bundled: &[T], same: impl Fn(&T, &T) -> bool, out: &mut Vec<&'a T>) {",
+  "minimum_verified": 5,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    while index < disallowed_for_tls.len() {", "file": "proofs/image-roots-windows-root-disallowed-outer.txt"},
+    {"anchor": "        while j < allowed_in_root.len() && !allowed {", "file": "proofs/image-roots-windows-root-disallowed-allowed.txt"},
+    {"anchor": "        while !allowed && k < bundled.len() && !in_bundle {", "file": "proofs/image-roots-windows-root-disallowed-bundled.txt"}
+  ],
+  "mutants": [
+    {"name": "skip-every-other-enabled-root", "before": "j += 1;", "after": "j += 2;"},
+    {"name": "skip-every-other-bundled-root", "before": "k += 1;", "after": "k += 2;"},
+    {"name": "list-non-tls-roots", "before": "if !allowed && in_bundle {", "after": "if !allowed {"},
+    {"name": "swap-allowed-arguments", "before": "same(&allowed_in_root[j], &disallowed_for_tls[index])", "after": "same(&disallowed_for_tls[index], &allowed_in_root[j])"},
+    {"name": "swap-bundled-arguments", "before": "same(&bundled[k], &disallowed_for_tls[index])", "after": "same(&disallowed_for_tls[index], &bundled[k])"},
+    {"name": "skip-the-first-enabled-root", "before": "let mut j = 0usize;", "after": "let mut j = 1usize;"},
+    {"name": "push-the-wrong-certificate", "before": "out.push(&disallowed_for_tls[index]);", "after": "out.push(&disallowed_for_tls[0]);"},
+    {"name": "listed-twice", "before": "out.push(&disallowed_for_tls[index]);", "after": "out.push(&disallowed_for_tls[index]);\n            out.push(&disallowed_for_tls[index]);"},
+    {"name": "nothing-enabled-means-bundled", "before": "let mut in_bundle = false;", "after": "let mut in_bundle = allowed_in_root.len() == 0;"}
+  ],
+  "retired_tests": []
+}

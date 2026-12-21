@@ -1,0 +1,9 @@
+    while suffix_index < 6
+        invariant
+            0 <= suffix_index <= 6,
+            slice@.len() >= 6,
+            stem_len == slice@.len() - 6,
+            suffix@ == suffix_bytes(),
+            forall|k: int| 0 <= k < suffix_index ==> slice@[stem_len + k] == suffix_bytes()[k],
+        decreases 6 - suffix_index,
+    {

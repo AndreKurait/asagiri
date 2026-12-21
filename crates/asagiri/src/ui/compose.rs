@@ -29,6 +29,13 @@ use serde_json::{Value, json};
 use super::composetech as tech;
 use crate::client;
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in compose/.
+#[path = "compose/var_ok.rs"]
+mod var_ok;
+
+use var_ok::var_ok;
+
 /// A docker CLI command that reaches Asagiri: the shell makes it (DOCKER_HOST
 /// on the Mac and Linux; the Asagiri context and no console window on Windows).
 pub type Cli = fn() -> io::Result<Command>;
@@ -73,28 +80,6 @@ pub struct Project {
 /// dropped on another.
 pub fn is_compose_cmd(cmd: &str) -> bool {
     matches!(cmd, "composecreate" | "composeprojects" | "composefile" | "composeplan" | "composeapply" | "composelogs" | "composeforget" | "composecancel" | "composerestore" | "composeaction" | "composevars")
-}
-
-/// A name the person may set for a project. The rest belong to the CLI, the
-/// engine or the OS: a UI value over one of them would break the connection
-/// (`DOCKER_HOST`) or change what every child process sees.
-fn var_ok(k: &str) -> bool {
-    let reserved = |k: &str| {
-        let u = k.to_ascii_uppercase();
-        matches!(
-            u.as_str(),
-            "PATH" | "HOME" | "TMPDIR" | "WSLENV" | "USERPROFILE" | "SYSTEMROOT" | "COMSPEC" | "PATHEXT"
-        ) || u.starts_with("DOCKER_")
-            || u.starts_with("COMPOSE_")
-            || u.starts_with("ASAGIRI_")
-            || u.starts_with("BUILDKIT_")
-            || u.starts_with("LD_")
-            || u.starts_with("DYLD_")
-    };
-    !k.is_empty()
-        && !reserved(k)
-        && k.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-        && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// The page's `KEY=VALUE`s, checked before any is written or handed to a
@@ -3810,7 +3795,7 @@ pub fn error_line(text: &str) -> Option<u64> {
         let digits = rest.chars().take_while(char::is_ascii_digit).count();
         let boundary = i == 0 || !text.as_bytes()[i - 1].is_ascii_alphanumeric();
         if boundary && digits > 0 && rest[digits..].starts_with(".C") {
-            last = num(rest);
+            last = num(rest).or(last);
         }
     }
     let yaml = text.match_indices("line ").filter_map(|(i, _)| {
@@ -4988,7 +4973,7 @@ fn demux_logs(body: &[u8], tty: bool) -> String {
     let mut rest = body;
     while rest.len() >= 8 {
         let len = u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-        let end = (8 + len).min(rest.len());
+        let end = len.saturating_add(8).min(rest.len());
         text.extend_from_slice(&rest[8..end]);
         rest = &rest[end..];
     }
@@ -6773,6 +6758,11 @@ mod tests {
         let old = json!({"services": {"w": {"image": "a", "restart": "no"}}});
         let new = json!({"services": {"w": {"image": "a", "restart": "always"}}});
         assert_eq!(plan(&old, &new)[0].what, ["settings"]);
+    }
+
+    #[test]
+    fn an_overflowing_position_keeps_the_earlier_line() {
+        assert_eq!(error_line("at L2.C3-L99999999999999999999.C4"), Some(2));
     }
 
     #[test]

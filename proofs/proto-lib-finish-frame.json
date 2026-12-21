@@ -1,0 +1,27 @@
+{
+  "summary": "Finishing a frame whose 6 header bytes were reserved at start writes, for every buffer and kind, the little-endian u32 of the bytes after the length field (exact below 4 GiB, mod 2^32 otherwise) and the little-endian kind, and changes no other byte and not the length.",
+  "source": "crates/asagiri-proto/src/finish_frame.rs",
+  "signature": "pub(super) fn finish_frame(out: &mut [u8], start: usize, kind: u16) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "    out[start + 4] = kind as u8;\n", "file": "proofs/proto-lib-finish-frame-bytes.txt"}
+  ],
+  "mutants": [
+    {"name": "length-counts-header", "before": "(out.len() - start - 4) as u32", "after": "(out.len() - start) as u32"},
+    {"name": "length-misses-kind", "before": "(out.len() - start - 4) as u32", "after": "(out.len() - start - 6) as u32"},
+    {"name": "big-endian-length", "before": "out[start] = len as u8;", "after": "out[start] = (len >> 24) as u8;"},
+    {"name": "kind-high-byte-dropped", "before": "out[start + 5] = (kind >> 8) as u8;", "after": "out[start + 5] = 0;"},
+    {"name": "kind-over-body", "before": "out[start + 5] = (kind >> 8) as u8;", "after": "out[start + 6] = (kind >> 8) as u8;"},
+    {"name": "third-length-byte-shift", "before": "(len >> 16) as u8", "after": "(len >> 15) as u8"},
+    {"name": "review-fourth-length-byte", "before": "out[start + 3] = (len >> 24) as u8;", "after": "out[start + 3] = (len >> 16) as u8;"},
+    {"name": "review-stray-write-before-header", "before": "    out[start] = len as u8;\n", "after": "    out[start] = len as u8;\n    if start > 0 { out[start - 1] = 0; }\n"}
+  ],
+  "retired_tests": []
+}

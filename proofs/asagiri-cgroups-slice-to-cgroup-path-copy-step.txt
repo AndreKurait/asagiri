@@ -1,0 +1,5 @@
+                path.push(slice[copy_index]);
+                proof {
+                    assert(stem_of(slice@).subrange(0, copy_index as int + 1)
+                        =~= stem_of(slice@).subrange(0, copy_index as int) + seq![slice@[copy_index as int]]);
+                }

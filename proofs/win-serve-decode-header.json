@@ -1,0 +1,64 @@
+{
+  "summary": "A frame header reads back the kind byte and the big-endian connection id and length that header writes, for every 9 bytes, and a length over MAX_FRAME (1 MiB) is refused with that length before anything is allocated; exactly 1 MiB is accepted.",
+  "source": "crates/asagiri-win/src/serve/decode_header.rs",
+  "signature": "pub(super) fn decode_header(h: [u8; 9]) -> Result<(u8, u32, usize), usize> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let len = (",
+      "file": "proofs/win-serve-decode-header-limit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "exact-max-refused",
+      "before": "if len > MAX_FRAME {",
+      "after": "if len >= MAX_FRAME {"
+    },
+    {
+      "name": "no-bound",
+      "before": "if len > MAX_FRAME {",
+      "after": "if false {"
+    },
+    {
+      "name": "raise-limit",
+      "before": "MAX_FRAME: usize = 1 << 20;",
+      "after": "MAX_FRAME: usize = 1 << 21;"
+    },
+    {
+      "name": "little-endian-id",
+      "before": "let id = h[1] as u32 * 0x100_0000 + h[2] as u32 * 0x1_0000 + h[3] as u32 * 0x100 + h[4] as u32;",
+      "after": "let id = h[4] as u32 * 0x100_0000 + h[3] as u32 * 0x1_0000 + h[2] as u32 * 0x100 + h[1] as u32;"
+    },
+    {
+      "name": "length-byte-skipped",
+      "before": "h[7] as u32 * 0x100 + h[8] as u32) as usize",
+      "after": "h[7] as u32 * 0x100 + h[7] as u32) as usize"
+    },
+    {
+      "name": "kind-from-id",
+      "before": "Ok((h[0], id, len))",
+      "after": "Ok((h[1], id, len))"
+    },
+    {
+      "name": "wrong-error-length",
+      "before": "return Err(len);",
+      "after": "return Err(MAX_FRAME);"
+    },
+    {
+      "name": "review-kind-zero-refused",
+      "before": "if len > MAX_FRAME {",
+      "after": "if len > MAX_FRAME || h[0] == 0 {"
+    },
+    {
+      "name": "review-id-from-length",
+      "before": "let id = h[1] as u32 * 0x100_0000 + h[2]",
+      "after": "let id = h[5] as u32 * 0x100_0000 + h[2]"
+    }
+  ],
+  "retired_tests": []
+}

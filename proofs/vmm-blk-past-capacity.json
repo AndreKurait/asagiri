@@ -1,0 +1,17 @@
+{
+  "summary": "A virtio-blk read or write segment is refused exactly when its end, offset + length in unbounded arithmetic, lies past the image's whole sectors, for every u64 offset (a saturated sector included) and length, so no access touches bytes past the image end and the running offset cannot overflow.",
+  "source": "crates/asagiri-vmm/src/hvf/blk/past_capacity.rs",
+  "signature": "pub(super) fn past_capacity(off: u64, len: u64, capacity_sectors: u64) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "last-byte-refused", "before": "off.saturating_add(len) > capacity_sectors", "after": "off.saturating_add(len) >= capacity_sectors"},
+    {"name": "wrapping-end", "before": "off.saturating_add(len)", "after": "off.wrapping_add(len)"},
+    {"name": "length-ignored", "before": "off.saturating_add(len) >", "after": "off.saturating_add(0) >"},
+    {"name": "wrapping-capacity", "before": "capacity_sectors.saturating_mul(SECTOR_SIZE)", "after": "capacity_sectors.wrapping_mul(SECTOR_SIZE)"},
+    {"name": "sector-size", "before": "SECTOR_SIZE: u64 = 512", "after": "SECTOR_SIZE: u64 = 4096"},
+    {"name": "review-capacity-one-sector-more", "before": "capacity_sectors.saturating_mul(SECTOR_SIZE)", "after": "capacity_sectors.saturating_add(1).saturating_mul(SECTOR_SIZE)"},
+    {"name": "review-offset-ignored", "before": "off.saturating_add(len)", "after": "len"}
+  ],
+  "retired_tests": []
+}

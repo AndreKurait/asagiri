@@ -1,0 +1,69 @@
+{
+  "summary": "An upload is sniffed as gzip, zstd, refused bzip2 or xz exactly when it begins with that format's magic bytes, and as tar in every other case, including the empty and too-short slices.",
+  "source": "crates/asagiri/src/daemon/api/upload_compression.rs",
+  "signature": "pub(super) fn upload_compression(head: &[u8]) -> Upload {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "gzip-one-byte",
+      "before": "head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b",
+      "after": "head.len() >= 1 && head[0] == 0x1f"
+    },
+    {
+      "name": "bzip2-without-h",
+      "before": " && head[2] == b'h'",
+      "after": ""
+    },
+    {
+      "name": "xz-without-nul",
+      "before": " && head[5] == 0 {",
+      "after": " {"
+    },
+    {
+      "name": "xz-five-bytes",
+      "before": "head.len() >= 6",
+      "after": "head.len() >= 5"
+    },
+    {
+      "name": "zstd-wrong-magic",
+      "before": "head[3] == 0xfd {",
+      "after": "head[3] == 0xfe {"
+    },
+    {
+      "name": "zstd-as-tar",
+      "before": "        Upload::Zstd\n",
+      "after": "        Upload::Tar\n"
+    },
+    {
+      "name": "xz-named-bzip2",
+      "before": "Upload::Unsupported(\"xz\")",
+      "after": "Upload::Unsupported(\"bzip2\")"
+    },
+    {
+      "name": "default-gzip",
+      "before": "    } else {\n        Upload::Tar",
+      "after": "    } else {\n        Upload::Gzip"
+    },
+    {
+      "name": "bzip2-only-when-short",
+      "before": "head.len() >= 3 && head[0] == b'B'",
+      "after": "head.len() >= 3 && head.len() < 64 && head[0] == b'B'"
+    },
+    {
+      "name": "bare-gzip-magic-as-tar",
+      "before": "        Upload::Gzip\n",
+      "after": "        if head.len() == 2 { Upload::Tar } else { Upload::Gzip }\n"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::api::tests::archive_uploads_are_sniffed",
+      "covered_by": "ensures gzip(head) ==> Gzip, bzip2(head) ==> Unsupported(\"bzip2\"), xz(head) ==> Unsupported(\"xz\"), zstd(head) ==> Zstd, and no magic ==> Tar (with len < 2 ==> Tar for the empty slice): all six sniffs of the test"
+    }
+  ]
+}

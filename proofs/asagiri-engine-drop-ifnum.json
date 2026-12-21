@@ -1,0 +1,57 @@
+{
+  "summary": "Giving back an interface number removes exactly the entries with both that network's name and that number and keeps every other entry in its order, so a network that joined again under another number keeps it.",
+  "source": "crates/asagiri/src/daemon/engine/drop_ifnum.rs",
+  "signature": "pub(super) fn drop_ifnum(taken: &mut Vec<(String, u32)>, network: &str, n: u32) {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < taken.len() {",
+      "file": "proofs/asagiri-engine-drop-ifnum-loop.txt"
+    },
+    {
+      "anchor": "            taken.remove(index);",
+      "file": "proofs/asagiri-engine-drop-ifnum-remove.txt"
+    },
+    {
+      "anchor": "        } else {\n            index += 1;",
+      "file": "proofs/asagiri-engine-drop-ifnum-keep.txt"
+    },
+    {
+      "anchor": "        }\n    }",
+      "file": "proofs/asagiri-engine-drop-ifnum-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "by-name-only",
+      "before": " && taken[index].1 == n {",
+      "after": " {"
+    },
+    {
+      "name": "by-number-only",
+      "before": "taken[index].0.as_str() == network && ",
+      "after": ""
+    },
+    {
+      "name": "first-only",
+      "before": "            taken.remove(index);\n",
+      "after": "            taken.remove(index);\n            index = taken.len();\n"
+    },
+    {
+      "name": "skip-after-remove",
+      "before": "            taken.remove(index);\n",
+      "after": "            taken.remove(index);\n            index += 1;\n"
+    },
+    {"name": "review-first-entry-kept", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "review-higher-numbers-dropped", "before": "taken[index].1 == n", "after": "taken[index].1 >= n"}
+  ],
+  "retired_tests": []
+}

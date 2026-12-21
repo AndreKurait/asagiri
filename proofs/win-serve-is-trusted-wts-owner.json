@@ -1,0 +1,18 @@
+{
+  "summary": "A WTS entry is trusted exactly when its owner SID equals S-1-5-18 (SYSTEM) ignoring ASCII case, as str::eq_ignore_ascii_case decides, and its session is 0; every other SID or session is refused.",
+  "source": "crates/asagiri-win/src/serve/is_trusted_wts_owner.rs",
+  "signature": "pub(super) fn is_trusted_wts_owner(user_sid: &str, session_id: u32) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "any-session", "before": "system && session_id == 0", "after": "system"},
+    {"name": "either", "before": "system && session_id == 0", "after": "system || session_id == 0"},
+    {"name": "local-service", "before": "&& s[7] == b'8'", "after": "&& (s[7] == b'8' || s[7] == b'9')"},
+    {"name": "prefix-only", "before": "s.len() == 8\n", "after": "s.len() >= 8\n"},
+    {"name": "case-sensitive", "before": "(s[0] == b'S' || s[0] == b's')", "after": "s[0] == b'S'"},
+    {"name": "skip-a-byte", "before": "        && s[4] == b'5'\n", "after": ""},
+    {"name": "rev-session-one", "before": "session_id == 0", "after": "session_id <= 1"},
+    {"name": "rev-dash-any", "before": "&& s[3] == b'-'", "after": "&& s[3] != b'1'"}
+  ],
+  "retired_tests": []
+}

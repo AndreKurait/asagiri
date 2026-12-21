@@ -1,0 +1,65 @@
+{
+  "summary": "An image user field is reported as a numeric uid exactly when it is a nonempty string of ASCII digits whose decimal value is below u32::MAX, and then with that value; signs, names and out-of-range numbers never are.",
+  "source": "crates/asagiri/src/daemon/cri/image/numeric_uid.rs",
+  "signature": "pub(super) fn numeric_uid(field: &[u8]) -> Option<u32> {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < field.len() {",
+      "file": "proofs/asagiri-image-numeric-uid-loop.txt"
+    },
+    {
+      "anchor": "                // Not a digit: a name, or a signed number.",
+      "file": "proofs/asagiri-image-numeric-uid-nondigit.txt"
+    },
+    {
+      "anchor": "            // More digits never make the value smaller.",
+      "file": "proofs/asagiri-image-numeric-uid-overflow.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "if field.is_empty() {\n        return None;",
+      "after": "if field.is_empty() {\n        return Some(0);"
+    },
+    {
+      "name": "accept-u32-max",
+      "before": "value >= u32::MAX as u64",
+      "after": "value > u32::MAX as u64"
+    },
+    {
+      "name": "accept-a-sign",
+      "before": "b'0'..=b'9' =>",
+      "after": "b'+'..=b'9' =>"
+    },
+    {
+      "name": "accept-colon-as-digit",
+      "before": "b'0'..=b'9' =>",
+      "after": "b'0'..=b':' =>"
+    },
+    {
+      "name": "drop-a-digit",
+      "before": "value = value * 10 + digit;",
+      "after": "value = value * 10;"
+    },
+    {
+      "name": "base-sixteen",
+      "before": "value * 10",
+      "after": "value * 16"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    }
+  ],
+  "retired_tests": []
+}

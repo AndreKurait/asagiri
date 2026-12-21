@@ -1,0 +1,43 @@
+            // A later word with the key overrides an earlier one.
+            proof {
+                let s = bytes@;
+                let a = start as int;
+                let b = index as int;
+                assert(b > a);
+                assert forall|j: int| a < j < b implies !#[trigger] key_word(s, j) by {
+                    assert(!ws(s[j - 1]));
+                }
+                if keyed && length >= 23 {
+                    assert forall|k: int| 0 <= k < 23 implies #[trigger] s[a + k] == key()[k] by {
+                        assert(s[a + k] == key()[(a + k) - a]);
+                    }
+                    assert(key_word(s, a));
+                    lemma_last_key_decides(s, a, b);
+                    if length == 24 && s[a + 23] == b'1' {
+                        assert(turns_on(s, a));
+                    }
+                    if turns_on(s, a) {
+                        assert(length == 24) by {
+                            if length > 24 {
+                                assert(!ws(s[a + 24]));
+                            }
+                        }
+                    }
+                } else {
+                    if key_word(s, a) {
+                        if !keyed {
+                            let k = choose|k: int| a <= k < b && k - a < 23 && #[trigger] s[k] != key()[k - a];
+                            assert(s[a + (k - a)] == key()[k - a]);
+                        } else {
+                            assert(b >= a + 23) by {
+                                if b < a + 23 {
+                                    assert(s[a + (b - a)] == key()[b - a]);
+                                    assert(!ws(key()[b - a]));
+                                }
+                            }
+                        }
+                    }
+                    assert(!key_word(s, a));
+                    lemma_no_key_between(s, a, b);
+                }
+            }

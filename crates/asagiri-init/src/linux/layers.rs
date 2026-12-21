@@ -18,6 +18,19 @@ use sha2::{Digest, Sha256};
 
 use super::{inroot, sys};
 
+mod digest_hex_start;
+mod same_mount;
+mod sha256_hex;
+mod uid_map_in_user_namespace;
+mod whiteout_kind;
+mod xattr_from_input;
+use digest_hex_start::digest_hex_start;
+use same_mount::same_mount;
+use sha256_hex::sha256_hex;
+use uid_map_in_user_namespace::uid_map_in_user_namespace;
+use whiteout_kind::{Whiteout, whiteout_kind};
+pub use xattr_from_input::xattr_from_input;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored {
     pub unpacked_bytes: u64,
@@ -98,11 +111,11 @@ fn upload(connection: &mut fs::File, root: &Path) -> io::Result<()> {
 }
 
 pub fn hex(digest: &str) -> io::Result<&str> {
-    let h = digest.strip_prefix("sha256:").unwrap_or(digest);
-    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad layer digest {digest}")));
+    // `start` is 0 or 7, just past the ASCII `sha256:`: a char boundary.
+    match digest_hex_start(digest) {
+        Some(start) => Ok(&digest[start..]),
+        None => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad layer digest {digest}"))),
     }
-    Ok(h)
 }
 
 pub fn dir(root: &Path, digest: &str) -> io::Result<PathBuf> {
@@ -966,15 +979,10 @@ impl<R: Read> Read for HashedUnpack<'_, R> {
     }
 }
 
+/// `sha256:` and the lowercase hex of `bytes` (all ASCII, so each byte is
+/// its own char).
 fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(6 + bytes.len() * 2);
-    out.push_str("sha256:");
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0xf) as usize] as char);
-    }
-    out
+    sha256_hex(bytes).into_iter().map(char::from).collect()
 }
 
 fn unpack(blob: &mut impl Read, dest: &Path) -> io::Result<(u64, String)> {
@@ -1045,17 +1053,18 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
         let entry_pax = raw_pax.borrow_mut().take();
         let path = entry.path()?.into_owned();
         let name = path.file_name().map(|n| n.as_bytes()).unwrap_or_default();
-        if let Some(hidden) = name.strip_prefix(b".wh.") {
+        let whiteout = whiteout_kind(name);
+        if whiteout != Whiteout::Plain {
             whiteout_count += 1;
             if whiteout_count > MAX_LAYER_WHITEOUTS {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, format!("layer exceeds {MAX_LAYER_WHITEOUTS} whiteout entries")));
             }
             // `.wh.`, `.wh..` and `.wh...` would hide the directory itself or its parent.
-            if matches!(hidden, b"" | b"." | b"..") {
+            if whiteout == Whiteout::Escapes {
                 return Err(escapes());
             }
             let parent = whiteout_dir(dest, path.parent().unwrap_or(Path::new("")))?;
-            if hidden == b".wh..opq" {
+            if whiteout == Whiteout::Opaque {
                 let p = sys::cstr(&parent)?;
                 // SAFETY: valid NUL-terminated path, name and a 1-byte value.
                 let ret = unsafe {
@@ -1063,7 +1072,8 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
                 };
                 sys::check(ret as _, "mark opaque")?;
             } else {
-                let target = parent.join(std::ffi::OsStr::from_bytes(hidden));
+                // `Hide`: `.wh.` and at least one byte more (proved).
+                let target = parent.join(std::ffi::OsStr::from_bytes(&name[4..]));
                 super::rmtree::remove_entry(&target);
                 sys::mknod(&sys::cstr(&target)?, libc::S_IFCHR, 0, 0)?;
             }
@@ -1109,17 +1119,6 @@ pub(super) fn untar_in(reader: impl Read, dest: &Path, detect_userns: fn() -> bo
         set_dir_times(root.as_fd(), dir_times);
     }
     Ok(total)
-}
-
-/// Whether an extended attribute named so may be set from what an image, a
-/// build or a copy says: one rule for every place the agent sets them.
-/// `trusted.*` never (overlayfs reads `trusted.overlay.opaque`, `redirect`
-/// and `metacopy` on these very folders, so a claimed one would change what
-/// a layer shows; Docker's store holds none either). `security.*` is kept,
-/// as go-archive and BuildKit keep `security.capability` (file
-/// capabilities); `user.*` and the rest are kept.
-pub fn xattr_from_input(name: &[u8]) -> bool {
-    !name.starts_with(b"trusted.")
 }
 
 /// An entry's `SCHILY.xattr.*` records, trusted.* left out, parsed from its
@@ -1188,19 +1187,6 @@ fn in_user_namespace() -> bool {
     match fs::read_to_string("/proc/self/uid_map") {
         Ok(map) => uid_map_in_user_namespace(map.lines().next().unwrap_or("")),
         Err(_) => false,
-    }
-}
-
-fn uid_map_in_user_namespace(first_line: &str) -> bool {
-    // Empty: a namespace just made, its map not written yet.
-    if first_line.is_empty() {
-        return true;
-    }
-    let mut fields = first_line.split_whitespace().map(|f| f.parse::<u64>());
-    match (fields.next(), fields.next(), fields.next()) {
-        (Some(Ok(inside)), Some(Ok(outside)), Some(Ok(count))) => (inside, outside, count) != (0, 0, 4294967295),
-        // Not a map: taken as the first namespace, as Docker takes it.
-        _ => false,
     }
 }
 
@@ -1812,12 +1798,6 @@ fn mount_id(fd: BorrowedFd<'_>) -> Option<u64> {
         );
         (ret == 0 && stx.stx_mask & libc::STATX_MNT_ID != 0).then_some(stx.stx_mnt_id)
     }
-}
-
-/// Whether two directories are on the same mount: the same device, and the
-/// same mount ID when both have one.
-fn same_mount(a: (libc::dev_t, Option<u64>), b: (libc::dev_t, Option<u64>)) -> bool {
-    a.0 == b.0 && !matches!((a.1, b.1), (Some(x), Some(y)) if x != y)
 }
 
 /// Removes everything in directory `dir` (see [`remove_tree`]); says how
@@ -2709,12 +2689,6 @@ mod tests {
 
     #[test]
     fn trusted_xattrs_from_a_layer_are_dropped() {
-        assert!(!xattr_from_input(b"trusted.overlay.redirect"));
-        assert!(!xattr_from_input(b"trusted.overlay.metacopy"));
-        assert!(!xattr_from_input(b"trusted.overlay.opaque"));
-        assert!(!xattr_from_input(b"trusted.anything"));
-        assert!(xattr_from_input(b"security.capability"));
-        assert!(xattr_from_input(b"user.asagiri"));
         let mut b = tar::Builder::new(Vec::new());
         b.append_pax_extensions([("SCHILY.xattr.trusted.overlay.redirect", &b"/etc"[..])]).unwrap();
         let mut h = header(0, 0o755);
@@ -3693,24 +3667,6 @@ mod tests {
         }
         assert!(fs::symlink_metadata(dest.join("pipe")).unwrap().file_type().is_fifo(), "a fifo is still made");
         assert_eq!(fs::read(dest.join("after")).unwrap(), b"ok", "the rest of the layer unpacks");
-    }
-
-    /// Docker's test of /proc/self/uid_map: only the first namespace's own
-    /// map is outside a user namespace.
-    #[test]
-    fn a_user_namespace_is_told_from_uid_map_as_docker_tells_it() {
-        for (line, userns) in [
-            ("         0          0 4294967295", false),
-            ("0 0 4294967295", false),
-            ("0 165536 65536", true),
-            ("0 1000 1", true),
-            ("0 0 1", true),
-            ("0 0 65536", true),
-            ("", true),
-            ("not a map", false),
-        ] {
-            assert_eq!(uid_map_in_user_namespace(line), userns, "{line:?}");
-        }
     }
 
     /// The detection seam: told it is in a user namespace, the unpack leaves

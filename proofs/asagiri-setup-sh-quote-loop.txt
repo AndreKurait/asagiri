@@ -1,0 +1,22 @@
+    proof {
+        assert(s@.subrange(0, s@.len() as int) =~= s@);
+        lemma_quoted(s@);
+        if !s@.contains('\'') {
+            lemma_no_quote(s@);
+        }
+    }
+    for c in walk: s.chars()
+        invariant
+            walk.iter.obeys_prophetic_iter_laws(),
+            walk.seq() == s@,
+            s@.subrange(0, s@.len() as int) == s@,
+            read_out(seq!['\''] + esc(s@) + seq!['\'']) == Some(s@),
+            !s@.contains('\'') ==> esc(s@) == s@,
+            out@ == seq!['\''] + esc(walk.seq().subrange(0, walk.index() as int)),
+    {
+        proof {
+            let i = walk.index() as int;
+            assert(walk.seq().subrange(0, i + 1).drop_last() =~= walk.seq().subrange(0, i));
+            assert(walk.seq().subrange(0, i + 1).last() == c);
+            reveal_strlit("'\\''");
+        }

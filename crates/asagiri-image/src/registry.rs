@@ -17,6 +17,14 @@ use crate::reference::Reference;
 use crate::RegistrySettings;
 use crate::store::{Image, Layer, Pin, RunConfig, Store, sha256_digest};
 
+mod hub_repo_shape;
+mod read_cap;
+mod same_origin;
+
+use hub_repo_shape::hub_repo_shape;
+use read_cap::read_cap;
+use same_origin::same_origin;
+
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
     application/vnd.docker.distribution.manifest.list.v2+json, \
     application/vnd.oci.image.manifest.v1+json, \
@@ -103,15 +111,16 @@ impl Platform {
     /// `--platform`. A lone OS gets this machine's CPU and a lone
     /// architecture gets Linux, as containerd's `platforms.Parse` does.
     pub fn parse(s: &str) -> Option<Platform> {
+        // containerd's normalizeOS and normalizeArch lowercase every part:
+        // `Linux/AMD64` is linux/amd64.
+        let s = s.to_ascii_lowercase();
         let mut parts = s.split('/');
         let first = parts.next()?;
         let host;
-        let first_lower;
         let (os, arch) = match parts.next() {
             Some(arch) => (first, arch),
             None => {
-                first_lower = first.to_ascii_lowercase();
-                let lone_os = if first_lower == "macos" { "darwin" } else { first_lower.as_str() };
+                let lone_os = if first == "macos" { "darwin" } else { first };
                 if KNOWN_OS.contains(&lone_os) {
                     host = Platform::host_linux().architecture;
                     (lone_os, host.as_str())
@@ -523,6 +532,12 @@ pub fn no_proxy_matches_url(url: &str, skip: &[String]) -> bool {
     let Some((_, url_host, url_port)) = origin_of(url) else { return false };
     for raw in skip {
         let entry = raw.trim().to_ascii_lowercase();
+        // An IPv6 literal without brackets (`::1`) names no port, as Go's
+        // NO_PROXY reading has it: its last colon is part of the address.
+        let entry = match entry.parse::<std::net::Ipv6Addr>() {
+            Ok(ip) => format!("[{ip}]"),
+            Err(_) => entry,
+        };
         if entry.is_empty() {
             continue;
         }
@@ -605,14 +620,15 @@ fn without_port(host: &str) -> &str {
 }
 
 /// The port a `host[:port]` names: `Ok(None)` when it names none, `Err`
-/// when what follows the colon is not a port from 1 to 65535.
+/// when what follows the colon is not a port from 1 to 65535 in digits.
 fn named_port(host: &str) -> Result<Option<u16>, ()> {
     if host.ends_with(']') {
         return Ok(None);
     }
     match host.rsplit_once(':') {
         None => Ok(None),
-        Some((_, p)) => p.parse::<u16>().ok().filter(|p| *p != 0).map(Some).ok_or(()),
+        Some((_, p)) if p.bytes().all(|b| b.is_ascii_digit()) => p.parse::<u16>().ok().filter(|p| *p != 0).map(Some).ok_or(()),
+        Some(_) => Err(()),
     }
 }
 
@@ -634,7 +650,7 @@ fn realm_is_secure(realm: &str, registry: &str) -> bool {
 /// registry's credentials).
 fn is_own_origin(final_url: &str, base: &str) -> bool {
     let (Some(f), Some(b)) = (origin_of(final_url), origin_of(base)) else { return false };
-    f == b || (!b.0 && f.0 && f.1 == b.1 && (f.2 == b.2 || (b.2 == 80 && f.2 == 443)))
+    same_origin(f.0, f.1.as_bytes(), f.2, b.0, b.1.as_bytes(), b.2)
 }
 
 /// The scheme (https or not), host and port a URL names, with the default
@@ -1640,7 +1656,7 @@ impl Client {
     ) -> Result<(u64, Pin), Error> {
         // A declared size bounds the read too: one byte over it is enough
         // to tell a longer body from the end.
-        let max = want.map_or(max, |w| w.saturating_add(1).min(max));
+        let max = read_cap(max, want);
         let url = format!("{}/v2/{}/blobs/{digest}", self.api_base(r), r.repository);
         let mut out = store.blob_writer(digest)?;
         let mut buf = vec![0u8; 256 * 1024];
@@ -2514,21 +2530,10 @@ fn not_found(e: Error, r: &Reference) -> Error {
 /// Validates a Docker Hub repository name (`alpine` or `namespace/name`)
 /// before it goes into a `hub.docker.com` API URL.
 fn validate_hub_repo(repo: &str) -> Result<String, Error> {
-    if repo.is_empty() || repo.len() > 255 {
-        return Err(Error::Manifest(format!("invalid Docker Hub repository {repo:?}")));
-    }
-    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    let valid_seg = |s: &str| {
-        !s.is_empty()
-            && s.as_bytes().first().is_some_and(|&b| alnum(b))
-            && s.as_bytes().last().is_some_and(|&b| alnum(b))
-            && s.bytes().all(|b| alnum(b) || b".-_".contains(&b))
-    };
-    let mut parts = repo.split('/');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(name), None, None) if valid_seg(name) => Ok(format!("library/{name}")),
-        (Some(ns), Some(name), None) if valid_seg(ns) && valid_seg(name) => Ok(format!("{ns}/{name}")),
-        _ => Err(Error::Manifest(format!("invalid Docker Hub repository {repo:?}"))),
+    match hub_repo_shape(repo.as_bytes()) {
+        Some(false) => Ok(format!("library/{repo}")),
+        Some(true) => Ok(repo.to_owned()),
+        None => Err(Error::Manifest(format!("invalid Docker Hub repository {repo:?}"))),
     }
 }
 
@@ -2572,6 +2577,17 @@ mod tests {
         assert_eq!(Platform::parse("amd64"), Some(Platform { os: "linux".into(), architecture: "amd64".into(), variant: None }));
         assert_eq!(Platform::parse("aarch64"), Some(Platform { os: "linux".into(), architecture: "arm64".into(), variant: None }));
         assert_eq!(Platform::parse("linux/arm64/v8"), Some(Platform { os: "linux".into(), architecture: "arm64".into(), variant: Some("v8".into()) }));
+    }
+
+    /// `--platform Linux/AMD64` pulls linux/amd64, as containerd's
+    /// `platforms.Parse` lowercases each part; index entries are lowercase.
+    #[test]
+    fn platform_parts_are_read_in_any_case() {
+        let amd64 = Some(Platform { os: "linux".into(), architecture: "amd64".into(), variant: None });
+        assert_eq!(Platform::parse("Linux/AMD64"), amd64);
+        assert_eq!(Platform::parse("linux/X86_64"), amd64);
+        assert_eq!(Platform::parse("AMD64"), amd64);
+        assert_eq!(Platform::parse("LINUX/AARCH64/V8"), Some(Platform { os: "linux".into(), architecture: "arm64".into(), variant: Some("v8".into()) }));
     }
 
     /// docker-java serialises every field of its AuthConfig, the ones it
@@ -2997,6 +3013,16 @@ mod tests {
         ] {
             assert!(!realm_is_secure(realm, registry), "{realm} for {registry}");
         }
+    }
+
+    #[test]
+    fn no_proxy_reads_an_unbracketed_ipv6_literal_and_only_digit_ports() {
+        let skip = |entries: &[&str]| entries.iter().map(|&e| e.to_owned()).collect::<Vec<String>>();
+        assert!(no_proxy_matches_url("http://[::1]:5000/v2/", &skip(&["::1"])));
+        assert!(no_proxy_matches_url("http://[::1]/v2/", &skip(&["0:0:0:0:0:0:0:1"])));
+        assert!(!no_proxy_matches_url("http://[::2]:5000/v2/", &skip(&["::1"])));
+        assert!(no_proxy_matches_url("http://r.lan/v2/", &skip(&["r.lan:80"])));
+        assert!(!no_proxy_matches_url("http://r.lan/v2/", &skip(&["r.lan:+80"])));
     }
 
     #[test]

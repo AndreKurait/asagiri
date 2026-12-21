@@ -1,0 +1,63 @@
+{
+  "summary": "A start takes the first port from want to min(want + tries, 65535) that is reported free, asking in increasing order, and none when every port of that window is reported taken.",
+  "source": "crates/asagiri-win/src/k8s/first_available.rs",
+  "signature": "pub(super) fn first_available(want: u16, tries: u16, available: impl Fn(u16) -> bool) -> Option<u16> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    loop {",
+      "file": "proofs/win-k8s-first-available-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "wrapping-window",
+      "before": "want.saturating_add(tries)",
+      "after": "want.wrapping_add(tries)"
+    },
+    {
+      "name": "window-one-short",
+      "before": "if port == last {",
+      "after": "if port + 1 == last {"
+    },
+    {
+      "name": "skip-a-port",
+      "before": "        port += 1;",
+      "after": "        port += 2;"
+    },
+    {
+      "name": "return-taken-port",
+      "before": "        if available(port) {",
+      "after": "        if !available(port) {"
+    },
+    {
+      "name": "start-after-want",
+      "before": "let mut port = want;",
+      "after": "let mut port = want + 1;"
+    },
+    {
+      "name": "last-port-without-asking",
+      "before": "            return None;",
+      "after": "            return Some(port);"
+    },
+    {
+      "name": "window-capped-below-top",
+      "before": "let last = want.saturating_add(tries);",
+      "after": "let last = std::cmp::min(want.saturating_add(tries), 65534);"
+    },
+    {
+      "name": "answer-the-first-port-asked",
+      "before": "            return Some(port);",
+      "after": "            return Some(want);"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,18 @@
+{
+  "summary": "The guest ELF check accepts a binary exactly when it is at least 20 bytes, starts with the ELF64 little-endian magic 7f 'E' 'L' 'F' 02 01 and has e_machine (bytes 18..20, little-endian) equal to the guest's machine, and never indexes out of bounds.",
+  "source": "xtask/src/guest_elf.rs",
+  "signature": "pub(super) fn guest_elf(binary: &[u8], machine: u8) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "length-off-by-one", "before": "binary.len() >= 20", "after": "binary.len() >= 19"},
+    {"name": "accept-elf32", "before": "binary[4] == 2", "after": "binary[4] >= 1"},
+    {"name": "accept-big-endian", "before": "binary[5] == 1", "after": "binary[5] != 0"},
+    {"name": "machine-high-byte-ignored", "before": "binary[19] == 0", "after": "binary[19] == binary[19]"},
+    {"name": "machine-from-wrong-byte", "before": "binary[18] == machine", "after": "binary[17] == machine"},
+    {"name": "magic-byte-dropped", "before": "binary[2] == b'L'", "after": "true"},
+    {"name": "magic-byte-wrong-case", "before": "binary[3] == b'F'", "after": "binary[3] == b'f'"},
+    {"name": "machine-compared-not-equal", "before": "binary[18] == machine", "after": "binary[18] >= machine"}
+  ],
+  "retired_tests": []
+}

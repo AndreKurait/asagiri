@@ -1,0 +1,8 @@
+            // More digits cannot bring the value back under u32::MAX.
+            proof {
+                assert(digits(bytes@, index as int + 1));
+                assert(number(bytes@, index as int + 1) >= u32::MAX);
+                if digits(bytes@, bytes@.len() as int) {
+                    number_grows(bytes@, index as int + 1, bytes@.len() as int);
+                }
+            }

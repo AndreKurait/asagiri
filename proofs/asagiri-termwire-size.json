@@ -1,0 +1,59 @@
+{
+  "summary": "Terminal columns and rows are the page's numbers kept to 2..=1000, or 80 columns and 24 rows when it gives none, for every u64.",
+  "source": "crates/asagiri/src/ui/termwire/terminal_size.rs",
+  "signature": "pub(super) fn terminal_size(cols: Option<u64>, rows: Option<u64>) -> (u16, u16) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "floor-one",
+      "before": "MIN_SIDE: u64 = 2",
+      "after": "MIN_SIDE: u64 = 1"
+    },
+    {
+      "name": "ceiling-off-by-one",
+      "before": "MAX_SIDE: u64 = 1000",
+      "after": "MAX_SIDE: u64 = 1001"
+    },
+    {
+      "name": "ceiling-truncates",
+      "before": "MAX_SIDE: u64 = 1000",
+      "after": "MAX_SIDE: u64 = 70000"
+    },
+    {
+      "name": "cols-default",
+      "before": "cols.unwrap_or(80)",
+      "after": "cols.unwrap_or(81)"
+    },
+    {
+      "name": "rows-default",
+      "before": "rows.unwrap_or(24)",
+      "after": "rows.unwrap_or(25)"
+    },
+    {
+      "name": "rows-unclamped-above",
+      "before": "        _ => MAX_SIDE,\n    };\n    (cols",
+      "after": "        _ => rows,\n    };\n    (cols"
+    },
+    {
+      "name": "swapped",
+      "before": "(cols as u16, rows as u16)",
+      "after": "(rows as u16, cols as u16)"
+    },
+    {
+      "name": "review-low-cols-to-default",
+      "before": "    let cols = match cols {\n        MIN_SIDE..=MAX_SIDE => cols,\n        0..MIN_SIDE => MIN_SIDE,",
+      "after": "    let cols = match cols {\n        MIN_SIDE..=MAX_SIDE => cols,\n        0..MIN_SIDE => 80,"
+    },
+    {
+      "name": "review-rows-take-cols",
+      "before": "MIN_SIDE..=MAX_SIDE => rows,",
+      "after": "MIN_SIDE..=MAX_SIDE => cols,"
+    }
+  ],
+  "retired_tests": []
+}

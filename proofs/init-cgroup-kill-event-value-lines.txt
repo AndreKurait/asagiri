@@ -1,0 +1,7 @@
+    while line < text.len()
+        invariant
+            line <= text@.len(),
+            line == 0 || line == text@.len() || text@[line - 1] == b'\n',
+            decide(text@, key@, line as int, found) == decide(text@, key@, 0, None),
+        decreases text@.len() - line,
+    {

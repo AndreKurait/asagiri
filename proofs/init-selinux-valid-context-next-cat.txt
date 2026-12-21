@@ -1,0 +1,6 @@
+                proof {
+                    assert forall|p: int| cat_lo < p <= comma implies !#[trigger] seg_start(b@, colon + 1, p) by {
+                        assert(b@[p - 1] != b',');
+                    }
+                }
+                if comma == half_hi {

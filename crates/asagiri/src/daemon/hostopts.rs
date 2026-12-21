@@ -5,7 +5,11 @@
 //! the `opts` lines of `Run` and `Exec` (see [`asagiri_proto::RunSpec::opts`]).
 //! `Tmpfs` is also retained for inspect; the mount records apply its options.
 
+mod userns_range_invalid;
+
 use serde_json::{Value, json};
+
+use userns_range_invalid::userns_range_invalid;
 
 /// The HostConfig keys kept with a container.
 const KEYS: [&str; 20] = ["Ulimits", "Sysctls", "Devices", "DeviceCgroupRules", "GroupAdd", "CgroupParent", "PidMode", "Tmpfs", "VolumesFrom", "MaskedPaths", "ReadonlyPaths", "CgroupnsMode", "IpcMode", "UTSMode", "CriLog", "OomScoreAdj", "CgroupUnified", "SupplementalGroupsPolicy", "UsernsMap", "UsernsJoin"];
@@ -125,7 +129,7 @@ pub fn with_floor(key: &str, given: &[String]) -> Vec<String> {
     let mut out: Vec<String> = floor.iter().map(|p| (*p).to_owned()).collect();
     for p in given {
         let clean = p.trim_end_matches('/');
-        if !clean.is_empty() && !out.iter().any(|o| o == clean) {
+        if !clean.is_empty() && !out.iter().any(|o| o.trim_end_matches('/') == clean) {
             out.push(p.clone());
         }
     }
@@ -376,7 +380,8 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
             if !p.starts_with('/') {
                 return Err(format!("{p} is not an absolute path"));
             }
-            if p.contains(['\t', '\n']) || p.split('/').any(|c| c == "..") {
+            // NUL is never valid in a path; CR is allowed, as Docker allows it.
+            if p.contains(['\t', '\n', '\0']) || p.split('/').any(|c| c == "..") {
                 return Err(format!("invalid device path {p:?}"));
             }
         }
@@ -520,7 +525,7 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
                     ) else {
                         return Err(format!("invalid UsernsMap.{field} entry: {entry}"));
                     };
-                    if l == 0 || c.checked_add(l).is_none() || h.checked_add(l).is_none() {
+                    if userns_range_invalid(c, h, l) {
                         return Err(format!("invalid UsernsMap.{field} range: {entry}"));
                     }
                     #[cfg(target_os = "linux")]
@@ -611,12 +616,21 @@ pub fn valid_hugetlb_key(key: &str) -> bool {
 pub fn is_allowed_unified(key: &str, val: &str) -> bool {
     match key {
         "memory.oom.group" => matches!(val, "0" | "1"),
-        "memory.min" | "memory.low" | "memory.high" | "memory.swap.max" => val == "max" || val.parse::<u64>().is_ok(),
-        "cpu.weight" => val.parse::<u64>().is_ok_and(|w| (1..=10_000).contains(&w)),
+        "memory.min" | "memory.low" | "memory.high" | "memory.swap.max" => val == "max" || unified_number(val).is_some(),
+        "cpu.weight" => unified_number(val).is_some_and(|w| (1..=10_000).contains(&w)),
         "cpuset.cpus" | "cpuset.mems" => valid_cpuset(val),
-        k if valid_hugetlb_key(k) => val == "max" || val.parse::<u64>().is_ok(),
+        k if valid_hugetlb_key(k) => val == "max" || unified_number(val).is_some(),
         _ => false,
     }
+}
+
+/// A unified value that is only decimal digits, as a u64. `str::parse` alone
+/// would also take a leading `+`, and the value goes to cgroupfs as given.
+fn unified_number(val: &str) -> Option<u64> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    val.parse().ok()
 }
 
 /// Validates and normalizes an absolute cgroupfs parent path (Piece 3f-1b):
@@ -1007,6 +1021,13 @@ mod tests {
         assert_eq!(bad(json!({"Devices": [{"PathOnHost": "/dev/fuse", "CgroupPermissions": "rwx"}]})), "invalid device mode: rwx");
         assert_eq!(bad(json!({"Devices": [{"PathOnHost": "dev/fuse"}]})), "dev/fuse is not an absolute path");
         assert_eq!(bad(json!({"Devices": [{"PathOnHost": "/dev/fuse", "PathInContainer": "/dev/../etc/x"}]})), "invalid device path \"/dev/../etc/x\"");
+        for nul in ["/dev/fu\0se", "/dev/fuse\0"] {
+            assert_eq!(bad(json!({"Devices": [{"PathOnHost": nul}]})), format!("invalid device path {nul:?}"));
+            assert_eq!(bad(json!({"Devices": [{"PathOnHost": "/dev/fuse", "PathInContainer": nul}]})), format!("invalid device path {nul:?}"));
+        }
+        // A CR is a legal filename byte and Docker takes it.
+        let cr = guest_lines(&json!({"Devices": [{"PathOnHost": "/dev/a\rb"}]}), false).unwrap();
+        assert!(cr.contains(&"device\t/dev/a\rb\t/dev/a\rb\trwm".to_owned()), "{cr:?}");
         for rule in ["c 10:229", "x 1:2 r", "c 1:2 rwmr", "c a:2 r", "c 1:2 q", "c  1:2 r", "c 1:2 r extra"] {
             assert_eq!(bad(json!({"DeviceCgroupRules": [rule]})), format!("invalid device cgroup format '{rule}'"));
         }
@@ -1030,6 +1051,12 @@ mod tests {
         for bad in ["relative", "/a/../etc", "/a\tb"] {
             assert!(guest_lines(&json!({"MaskedPaths": [bad]}), false).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_path_given_with_and_without_a_trailing_slash_is_added_once() {
+        let masked = with_floor("MaskedPaths", &["/foo/".to_owned(), "/foo".to_owned(), "/foo//".to_owned()]);
+        assert_eq!(masked[MASKED.len()..], ["/foo/"]);
     }
 
     #[test]
@@ -1158,6 +1185,22 @@ mod tests {
         assert_eq!(guest_lines(&from_host(&json!({"CgroupParent": ""})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
         assert!(guest_lines(&from_host(&json!({"CgroupParent": "../escape"})), false).is_err());
         assert!(guest_lines(&from_host(&json!({"CgroupParent": 42})), false).is_err());
+    }
+
+    #[test]
+    fn unified_values_take_no_sign() {
+        for key in ["memory.min", "memory.low", "memory.high", "memory.swap.max", "cpu.weight", "hugetlb.2MB.max"] {
+            assert!(is_allowed_unified(key, "5"), "{key}");
+            for bad in ["+5", "-5", "+0", "", " 5", "5 ", "18446744073709551616"] {
+                assert!(!is_allowed_unified(key, bad), "{key}={bad:?}");
+            }
+        }
+        assert!(is_allowed_unified("memory.high", "18446744073709551615"));
+        assert!(!is_allowed_unified("cpu.weight", "0"));
+        assert!(is_allowed_unified("cpu.weight", "10000"));
+        assert!(!is_allowed_unified("cpu.weight", "10001"));
+        let signed = from_host(&json!({"CgroupUnified": {"memory.high": "+5"}}));
+        assert!(guest_lines(&signed, false).is_err());
     }
 
     #[test]

@@ -1,0 +1,4 @@
+        proof {
+            assert(path@ == expand(stem_of(slice@), end as int + 1));
+        }
+        end += 1;

@@ -1,0 +1,16 @@
+{
+  "summary": "An SSH string body of announced length n is split off exactly when at least n bytes are left: the body is the first n bytes and the rest is what follows, for every u32 n including 2^32 - 1; otherwise nothing is split, and no input indexes out of bounds.",
+  "source": "crates/asagiri/src/sshfwd/split_string.rs",
+  "signature": "pub(super) fn split_string(n: u32, b: &[u8]) -> Option<(&[u8], &[u8])> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "precondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "exact-fit-refused", "before": "n > b.len()", "after": "n >= b.len()"},
+    {"name": "length-unchecked", "before": "n > b.len()", "after": "false"},
+    {"name": "body-one-short", "before": "&b[..n]", "after": "&b[..n / 2]"},
+    {"name": "rest-includes-body", "before": "&b[n..]", "after": "&b[0..]"},
+    {"name": "review-short-input-split-anyway", "before": "        return None;", "after": "        return Some((b, b));"},
+    {"name": "review-body-and-rest-swapped", "before": "Some((&b[..n], &b[n..]))", "after": "Some((&b[n..], &b[..n]))"}
+  ],
+  "retired_tests": []
+}

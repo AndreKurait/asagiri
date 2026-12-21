@@ -1,0 +1,36 @@
+    proof {
+        let w = width(prefix);
+        assert(p as int == w);
+        assert forall|i: u32| i < 32 implies (#[trigger] ((m >> i) & 1u32) == 1u32) == (i as int >= 32 - w) by {
+            if p == 0 {
+                assert(((0u32 >> i) & 1u32 == 1u32) == false) by (bit_vector);
+            } else {
+                lemma_word_bit((32 - p) as u32, i);
+            }
+        }
+        assert forall|j: u8| j < 8 implies #[trigger] bit(((m >> 24) as u8), j) == mask_bit(prefix, 7 - j) by {
+            lemma_byte_bit(m, 24, j);
+            assert(((m >> (24u32 + j as u32)) & 1u32 == 1u32) == ((24 + j) as int >= 32 - w));
+        }
+        assert forall|j: u8| j < 8 implies #[trigger] bit(((m >> 16) as u8), j) == mask_bit(prefix, 8 + 7 - j) by {
+            lemma_byte_bit(m, 16, j);
+            assert(((m >> (16u32 + j as u32)) & 1u32 == 1u32) == ((16 + j) as int >= 32 - w));
+        }
+        assert forall|j: u8| j < 8 implies #[trigger] bit(((m >> 8) as u8), j) == mask_bit(prefix, 16 + 7 - j) by {
+            lemma_byte_bit(m, 8, j);
+            assert(((m >> (8u32 + j as u32)) & 1u32 == 1u32) == ((8 + j) as int >= 32 - w));
+        }
+        assert forall|j: u8| j < 8 implies #[trigger] bit((m as u8), j) == mask_bit(prefix, 24 + 7 - j) by {
+            lemma_byte_bit(m, 0, j);
+            assert((m >> 0u32) == m) by (bit_vector);
+            assert(((m >> (0u32 + j as u32)) & 1u32 == 1u32) == ((0 + j) as int >= 32 - w));
+        }
+        if p == 0 {
+            assert(((0u32 >> 24u32) as u8) == 0 && ((0u32 >> 16u32) as u8) == 0 && ((0u32 >> 8u32) as u8) == 0 && (0u32 as u8) == 0) by (bit_vector);
+        }
+        if p == 32 {
+            assert((0xffff_ffffu32 << 0u32) == 0xffff_ffffu32) by (bit_vector);
+            assert(((0xffff_ffffu32 >> 24u32) as u8) == 255 && ((0xffff_ffffu32 >> 16u32) as u8) == 255 && ((0xffff_ffffu32 >> 8u32) as u8) == 255 && (0xffff_ffffu32 as u8) == 255) by (bit_vector);
+        }
+    }
+    [(m >> 24) as u8,

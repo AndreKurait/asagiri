@@ -1,0 +1,4 @@
+    proof {
+        assert(split_ok(name@, slash as int));
+    }
+    true

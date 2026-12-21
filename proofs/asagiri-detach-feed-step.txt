@@ -1,0 +1,7 @@
+        index += 1;
+        proof {
+            let t = old(pending)@ + input@.subrange(0, index - 1);
+            lemma_extend(t, sequence@, pending@, byte);
+            assert(old(pending)@ + input@.subrange(0, index as int) =~= t.push(byte));
+            lemma_clean_step(old(pending)@, input@, sequence@, index - 1);
+        }

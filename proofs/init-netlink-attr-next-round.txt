@@ -1,0 +1,5 @@
+    // Attributes are padded to four bytes; the last one may end unpadded.
+    proof {
+        let x: usize = (len + 3) as usize;
+        assert(x & !3usize == x - x % 4) by (bit_vector);
+    }

@@ -1,0 +1,10 @@
+    while from < end && (h[from] == b' ' || h[from] == b'\t')
+        invariant
+            0 <= start < split < end <= h@.len(),
+            split == start + 5,
+            ws(h@[split as int]),
+            !ws(h@[end - 1]),
+            split <= from <= end,
+            forall|j: int| split <= j < from ==> ws(#[trigger] h@[j]),
+        decreases end - from,
+    {

@@ -1,0 +1,29 @@
+{
+  "summary": "ASAGIRI_DISK_GB is read as one or more ASCII digits whose value fits u64 (leading zeroes allowed); a leading sign, which str::parse::<u64> would take as '+', and every other byte string are rejected.",
+  "source": "crates/asagiri/src/guest/disk/parse_u64.rs",
+  "signature": "pub(super) fn parse_u64(bytes: &[u8]) -> Option<u64> {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/asagiri-disk-parse-u64-loop.txt"},
+    {"anchor": "                // A non-digit rejects the whole value.", "file": "proofs/asagiri-disk-parse-u64-digit.txt"},
+    {"anchor": "            // A later digit cannot bring an overflowing prefix back into range.", "file": "proofs/asagiri-disk-parse-u64-overflow.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "if bytes.is_empty() {\n        return None;", "after": "if bytes.is_empty() {\n        return Some(0);"},
+    {"name": "accept-plus", "before": "let mut index = 0usize;", "after": "let mut index = if bytes[0] == b'+' { 1usize } else { 0usize };"},
+    {"name": "accept-minus", "before": "let mut index = 0usize;", "after": "let mut index = if bytes[0] == b'-' { 1usize } else { 0usize };"},
+    {"name": "accept-colon", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
+    {"name": "ignore-overflow", "before": "next > u64::MAX as u128", "after": "false"},
+    {"name": "hexadecimal-base", "before": "value as u128 * 10", "after": "value as u128 * 16"},
+    {"name": "skip-digit", "before": "value = next as u64;", "after": "value = 0;"},
+    {"name": "reject-u64-max", "before": "next > u64::MAX as u128", "after": "next >= u64::MAX as u128"},
+    {"name": "reject-zero-digit", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"}
+  ],
+  "retired_tests": []
+}

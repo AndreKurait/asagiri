@@ -1,0 +1,58 @@
+{
+  "summary": "For every byte string, a path is accepted for the Docker socket plist and admin script exactly when it is nonempty, starts with / and contains no NUL, line feed, carriage return, single or double quote.",
+  "source": "crates/asagiri/src/setup/plist_path_text_ok.rs",
+  "signature": "pub(super) fn plist_path_text_ok(s: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < s.len() {",
+      "file": "proofs/asagiri-setup-plist-path-text-ok-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "relative-accepted",
+      "before": "s.is_empty() || s[0] != b'/'",
+      "after": "s.is_empty()"
+    },
+    {
+      "name": "empty-indexed",
+      "before": "s.is_empty() || s[0] != b'/'",
+      "after": "s[0] != b'/'"
+    },
+    {
+      "name": "single-quote-allowed",
+      "before": "| b'\\'' |",
+      "after": "|"
+    },
+    {
+      "name": "nul-allowed",
+      "before": "matches!(s[i], 0 | b'\\n'",
+      "after": "matches!(s[i], b'\\n'"
+    },
+    {
+      "name": "every-other-byte",
+      "before": "i += 1;",
+      "after": "i += 2;"
+    },
+    {
+      "name": "review-accept-on-forbidden",
+      "before": "b'\"') {\n            return false;",
+      "after": "b'\"') {\n            return true;"
+    },
+    {
+      "name": "review-space-forbidden",
+      "before": "matches!(s[i], 0 |",
+      "after": "matches!(s[i], 0 | b' ' |"
+    }
+  ],
+  "retired_tests": []
+}

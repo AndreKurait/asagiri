@@ -1,0 +1,12 @@
+                    while j < part_hi
+                        invariant
+                            part_lo + 1 <= j <= part_hi,
+                            part_hi - part_lo <= 5,
+                            digits(b@, part_lo + 1, j as int),
+                            n as int == value(b@, part_lo + 1, j as int),
+                            n < pow10(j - part_lo - 1),
+                        decreases part_hi - j,
+                    {
+                        proof {
+                            lemma_pow10_small(j - part_lo - 1);
+                        }

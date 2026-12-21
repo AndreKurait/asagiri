@@ -1,0 +1,13 @@
+    proof {
+        assert(SUFFIX@.subrange(1, 15) =~= folder());
+    }
+    while index < 14
+        invariant
+            rel@.len() >= 14,
+            start == rel@.len() - 14,
+            start == 0 || rel@[start - 1] == b'/',
+            0 <= index <= 14,
+            SUFFIX@.subrange(1, 15) == folder(),
+            forall|i: int| 0 <= i < index ==> #[trigger] rel@[start + i] == folder()[i],
+        decreases 14 - index,
+    {

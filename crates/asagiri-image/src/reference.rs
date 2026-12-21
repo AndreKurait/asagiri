@@ -2,6 +2,12 @@
 
 use std::fmt;
 
+mod valid_path_component;
+mod valid_tag;
+
+use valid_path_component::valid_path_component;
+use valid_tag::valid_tag;
+
 /// Docker Hub's name for itself in references, and the host its API lives on.
 const DOCKER_HUB: &str = "docker.io";
 const DOCKER_HUB_API: &str = "registry-1.docker.io";
@@ -35,11 +41,6 @@ impl Reference {
         if input.is_empty() || input.chars().any(char::is_whitespace) {
             return Err(bad());
         }
-        let valid_tag = |t: &str| {
-            t.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                && t.len() <= 128
-                && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        };
         let (name, reference) = if let Some((name, digest)) = input.split_once('@') {
             if crate::store::digest_hex(digest).is_err() {
                 return Err(bad());
@@ -48,7 +49,7 @@ impl Reference {
             // in Docker, but it must still be a valid one.
             let name = match name.rfind(':') {
                 Some(i) if !name[i..].contains('/') => {
-                    if !valid_tag(&name[i + 1..]) {
+                    if !valid_tag(&name.as_bytes()[i + 1..]) {
                         return Err(bad());
                     }
                     &name[..i]
@@ -62,7 +63,7 @@ impl Reference {
                 Some(i) if !input[i..].contains('/') => (&input[..i], &input[i + 1..]),
                 _ => (input, "latest"),
             };
-            if !valid_tag(tag) {
+            if !valid_tag(tag.as_bytes()) {
                 return Err(bad());
             }
             (name, tag.to_owned())
@@ -91,18 +92,7 @@ impl Reference {
         // archive supplies would close a string wherever it is written.
         // Docker's grammar (`distribution/reference` `pathComponent`):
         // `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`.
-        let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-        let valid_sep = |sep: &str| {
-            matches!(sep, "." | "_" | "__") || (!sep.is_empty() && sep.bytes().all(|b| b == b'-'))
-        };
-        let valid_seg = |s: &str| {
-            s.as_bytes().first().is_some_and(|&b| alnum(b))
-                && s.as_bytes().last().is_some_and(|&b| alnum(b))
-                && s.split(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-                    .filter(|sep| !sep.is_empty())
-                    .all(valid_sep)
-        };
-        if crate::settings::authority(&registry).is_err() || !valid_host(&registry) || repository.is_empty() || !repository.split('/').all(valid_seg) {
+        if crate::settings::authority(&registry).is_err() || !valid_host(&registry) || repository.is_empty() || !repository.split('/').all(|s| valid_path_component(s.as_bytes())) {
             return Err(bad());
         }
         Ok(Reference { registry, repository, reference })
@@ -139,7 +129,9 @@ impl Reference {
     /// `owner/app:1`, `ghcr.io/o/r:tag`.
     pub fn short(&self) -> String {
         let repo = if self.registry == DOCKER_HUB {
-            self.repository.strip_prefix("library/").unwrap_or(&self.repository).to_owned()
+            // As Docker's FamiliarName: `library/` goes only from an official
+            // image's one-part name; `library/a/b` would read back as `a/b`.
+            self.repository.strip_prefix("library/").filter(|rest| !rest.contains('/')).unwrap_or(&self.repository).to_owned()
         } else {
             format!("{}/{}", self.registry, self.repository)
         };
@@ -264,6 +256,14 @@ mod tests {
         for s in ["alpine:latest", "bitnami/redis:7", "ghcr.io/o/r:v1"] {
             assert_eq!(Reference::parse(s).unwrap().short(), s);
         }
+    }
+
+    #[test]
+    fn library_is_dropped_only_from_an_official_name() {
+        let nested = Reference::parse("docker.io/library/a/b:1").unwrap();
+        assert_eq!(nested.short(), "library/a/b:1");
+        assert_eq!(Reference::parse(&nested.short()).unwrap(), nested);
+        assert_ne!(nested.short(), Reference::parse("a/b:1").unwrap().short());
     }
 
     #[test]

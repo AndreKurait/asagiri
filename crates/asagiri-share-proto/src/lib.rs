@@ -284,29 +284,29 @@ impl Msg<'_> {
     }
 }
 
+mod chunk_header_bytes;
+use chunk_header_bytes::chunk_header_bytes;
+mod data_header_bytes;
+use data_header_bytes::data_header_bytes;
+
 /// Bytes before a `Chunk`'s data: header, stream, seq and fin.
 pub const CHUNK_HEADER: usize = HEADER + 9;
 
 /// Encodes a `Chunk` frame header for `len` data bytes, like [`data_header`].
 pub fn chunk_header(stream: u32, seq: u32, fin: bool, len: usize) -> [u8; CHUNK_HEADER] {
-    let mut h = [0; CHUNK_HEADER];
-    h[..4].copy_from_slice(&((2 + 9 + len) as u32).to_le_bytes());
-    h[4..6].copy_from_slice(&kind::CHUNK.to_le_bytes());
-    h[6..10].copy_from_slice(&stream.to_le_bytes());
-    h[10..14].copy_from_slice(&seq.to_le_bytes());
-    h[14] = fin as u8;
-    h
+    chunk_header_bytes(stream, seq, fin, len, kind::CHUNK)
 }
 
 /// Encodes a `Data` frame header for `len` payload bytes, so a sender can
 /// read straight into the buffer after it instead of copying.
 pub fn data_header(stream: u32, len: usize) -> [u8; HEADER + 4] {
-    let mut h = [0; HEADER + 4];
-    h[..4].copy_from_slice(&((2 + 4 + len) as u32).to_le_bytes());
-    h[4..6].copy_from_slice(&kind::DATA.to_le_bytes());
-    h[6..].copy_from_slice(&stream.to_le_bytes());
-    h
+    data_header_bytes(stream, len, kind::DATA)
 }
+
+mod reader_opt_u32;
+use reader_opt_u32::opt_u32_at;
+mod reader_take;
+use reader_take::take_bytes;
 
 struct Reader<'a> {
     buf: &'a [u8],
@@ -315,8 +315,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
-        let end = self.pos.checked_add(n).ok_or(DecodeError::Truncated)?;
-        let s = self.buf.get(self.pos..end).ok_or(DecodeError::Truncated)?;
+        let (s, end) = take_bytes(self.buf, self.pos, n).ok_or(DecodeError::Truncated)?;
         self.pos = end;
         Ok(s)
     }
@@ -348,7 +347,9 @@ impl<'a> Reader<'a> {
 
     /// A trailing `u32` that older peers leave out: 0 when absent.
     fn opt_u32(&mut self) -> Result<u32, DecodeError> {
-        if self.pos == self.buf.len() { Ok(0) } else { self.u32() }
+        let (value, end) = opt_u32_at(self.buf, self.pos).ok_or(DecodeError::Truncated)?;
+        self.pos = end;
+        Ok(value)
     }
 
     fn str(&mut self) -> Result<&'a str, DecodeError> {
@@ -371,7 +372,7 @@ impl<'a> Reader<'a> {
 /// `header`, so a reader can size exactly one read for the rest.
 pub fn frame_len(header: &[u8; 4]) -> Result<usize, DecodeError> {
     let len = u32::from_le_bytes(*header) as usize;
-    if len < 2 || len + 4 > MAX_FRAME {
+    if !(2..=MAX_FRAME - 4).contains(&len) {
         return Err(DecodeError::TooLarge(len));
     }
     Ok(len + 4)

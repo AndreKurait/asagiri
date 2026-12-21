@@ -1,0 +1,8 @@
+        while !known && i < seen.len()
+            invariant
+                0 <= k < now@.len(),
+                0 <= i <= seen@.len(),
+                views(seen@) == added(views(old(seen)@), views(now@), k as int),
+                known == (now@[k as int]@ == hub() || exists|t: int| 0 <= t < i && seen@[t]@ == now@[k as int]@),
+            decreases seen@.len() - i,
+        {

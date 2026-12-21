@@ -1,0 +1,60 @@
+{
+  "summary": "sh_quote returns, for every string, the input wrapped in single quotes with each ' written as '\\'' and POSIX sh reads that word back as exactly the input.",
+  "source": "crates/asagiri/src/setup/sh_quote.rs",
+  "signature": "pub(super) fn sh_quote(s: &str) -> String {",
+  "minimum_verified": 9,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    for c in s.chars() {",
+      "file": "proofs/asagiri-setup-sh-quote-loop.txt"
+    },
+    {
+      "anchor": "    out.push('\\'');\n    out",
+      "file": "proofs/asagiri-setup-sh-quote-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "quote-not-escaped",
+      "before": "if c == '\\'' {",
+      "after": "if false {"
+    },
+    {
+      "name": "escaped-quote-not-reopened",
+      "before": "out.push_str(\"'\\\\''\");",
+      "after": "out.push_str(\"'\\\\'\");"
+    },
+    {
+      "name": "backslash-inside-quotes",
+      "before": "out.push_str(\"'\\\\''\");",
+      "after": "out.push_str(\"\\\\'\");"
+    },
+    {
+      "name": "other-characters-dropped",
+      "before": "            out.push(c);",
+      "after": "            out.push(' ');"
+    },
+    {
+      "name": "review-opening-double-quote",
+      "before": "String::new();\n    out.push('\\'');",
+      "after": "String::new();\n    out.push('\"');"
+    },
+    {
+      "name": "review-backslash-also-escaped",
+      "before": "if c == '\\'' {",
+      "after": "if c == '\\'' || c == '\\\\' {"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::setup::tests::quotes_for_sh",
+      "covered_by": "result@ == seq!['\\''] + esc(s@) + seq!['\\'']"
+    }
+  ]
+}

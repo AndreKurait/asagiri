@@ -1,0 +1,5 @@
+    proof {
+        assert(colon_at(text@, colon as int));
+        assert(index == start_of(text@, 0, colon as int));
+    }
+    let mut major: u32 = 0;

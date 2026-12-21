@@ -1,0 +1,12 @@
+    while index < keys.len()
+        invariant
+            0 <= index <= keys@.len(),
+            id@.len() > 0,
+            forall|j: int| 0 <= j < index ==> keys@[j]@ != id@,
+            !many && hit == None::<usize> ==> forall|j: int| 0 <= j < index ==> !starts(#[trigger] keys@[j]@, id@),
+            !many && hit.is_some() ==> (hit.unwrap() < index && starts(keys@[hit.unwrap() as int]@, id@)
+                && forall|j: int| 0 <= j < index && j != hit.unwrap() ==> !starts(#[trigger] keys@[j]@, id@)),
+            many ==> exists|a: int, b: int| 0 <= a < b < index && starts(keys@[a]@, id@) && starts(keys@[b]@, id@),
+            many ==> hit.is_some(),
+        decreases keys@.len() - index,
+    {

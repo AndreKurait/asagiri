@@ -1,0 +1,9 @@
+    while i < end
+        invariant
+            start <= i <= end <= f@.len(),
+            !high(f@),
+            trimmed(f@, start as int, end as int),
+            forall|s: int, e: int| #[trigger] trimmed(f@, s, e) ==> s == start && e == end,
+            octal(f@, start as int, i as int) == Some(n as int),
+        decreases end - i,
+    {

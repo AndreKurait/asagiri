@@ -1,0 +1,9 @@
+                        if !matches!(b[j], b'0'..=b'9') {
+                            proof {
+                                assert(!digit(b@[j as int]));
+                                assert(!digits(b@, part_lo + 1, part_hi as int));
+                                assert(cat_num(b@, part_lo as int, part_hi as int) is None);
+                                assert(!cat_ok(b@, cat_lo as int, comma as int));
+                                assert(!cats_ok(b@, colon + 1, half_hi as int));
+                                assert(!half_ok(b@, half_lo as int, half_hi as int));
+                            }

@@ -1,0 +1,17 @@
+{
+  "summary": "A byte counts as an HTTP control character exactly when it is a C0 control other than HTAB or is DEL, so every visible ASCII byte, space, HTAB and every byte from 0x80 up is allowed in field values and chunk extensions.",
+  "source": "crates/asagiri/src/daemon/http/is_ctl.rs",
+  "signature": "pub(super) fn is_ctl(b: u8) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "allow-unit-separator", "before": "b < 0x20 &&", "after": "b < 0x1f &&"},
+    {"name": "refuse-space", "before": "b < 0x20 &&", "after": "b <= 0x20 &&"},
+    {"name": "refuse-htab", "before": "b != b'\\t'", "after": "b != b'\\n'"},
+    {"name": "allow-del", "before": "|| b == 0x7f", "after": "|| b == 0x7e"},
+    {"name": "refuse-high-bytes", "before": "|| b == 0x7f", "after": "|| b >= 0x7f"},
+    {"name": "refuse-c1-csi", "before": "|| b == 0x7f", "after": "|| b == 0x7f || b == 0x9b"},
+    {"name": "drop-htab-exception", "before": "b < 0x20 && b != b'\\t'", "after": "b < 0x20"}
+  ],
+  "retired_tests": []
+}

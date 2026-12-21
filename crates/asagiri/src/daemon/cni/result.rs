@@ -77,7 +77,9 @@ impl CniError {
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let val: Value = serde_json::from_slice(bytes).ok()?;
         let obj = val.as_object()?;
-        let code = obj.get("code")?.as_u64()? as u32;
+        // A code that does not fit in u32 is not a CNI error code; truncating
+        // it could turn 2^32 + 11 into "try again later".
+        let code = u32::try_from(obj.get("code")?.as_u64()?).ok()?;
         let msg = obj.get("msg").and_then(Value::as_str).unwrap_or("").to_string();
         let details = obj.get("details").and_then(Value::as_str).unwrap_or("").to_string();
         Some(Self { code, msg, details })
@@ -234,5 +236,15 @@ mod tests {
         assert!(err.is_try_again_later());
         assert_eq!(err.msg, "try again later");
         assert_eq!(err.details, "ipam busy");
+    }
+
+    #[test]
+    fn a_code_beyond_u32_is_not_a_cni_error() {
+        // 2^32 + 11 and 2^32 used to truncate to 11 (try again later) and 0.
+        assert_eq!(CniError::parse(br#"{"cniVersion":"1.0.0","code":4294967307,"msg":"x"}"#), None);
+        assert_eq!(CniError::parse(br#"{"cniVersion":"1.0.0","code":4294967296,"msg":"x"}"#), None);
+        let max = CniError::parse(br#"{"cniVersion":"1.0.0","code":4294967295,"msg":"x"}"#).expect("u32::MAX fits");
+        assert_eq!(max.code, u32::MAX);
+        assert!(!max.is_try_again_later());
     }
 }

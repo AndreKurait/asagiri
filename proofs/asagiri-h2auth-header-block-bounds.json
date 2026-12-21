@@ -1,0 +1,31 @@
+{
+  "summary": "The header block of an HTTP/2 HEADERS frame is found exactly when the frame is type 1 and exactly 9 bytes plus its 24-bit declared length, has a pad-length byte and no more padding than payload when PADDED, and 5 priority bytes when PRIORITY; it then starts after those bytes, ends before the padding, and lies inside the frame.",
+  "source": "crates/asagiri/src/daemon/containerd/h2auth/header_block_bounds.rs",
+  "signature": "pub(super) fn header_block_bounds(frame: &[u8]) -> Option<(usize, usize)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // The frame is its 9-byte header plus exactly the declared payload.",
+      "file": "proofs/asagiri-h2auth-header-block-bounds-payload.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "any-frame-type", "before": "frame[3] != FRAME_TYPE_HEADERS", "after": "frame[3] == 0xff"},
+    {"name": "declared-length-ignored", "before": "FRAME_HEADER_LEN + payload_len != frame.len()", "after": "FRAME_HEADER_LEN + payload_len > frame.len()"},
+    {"name": "middle-length-byte-shift", "before": "((frame[1] as usize) << 8)", "after": "((frame[1] as usize) << 9)"},
+    {"name": "pad-byte-not-skipped", "before": "        hdr_start += 1;\n", "after": "        hdr_start += 0;\n"},
+    {"name": "one-pad-byte-too-many", "before": "pad_len > hdr_end - hdr_start", "after": "pad_len > hdr_end - hdr_start + 1"},
+    {"name": "padding-kept-in-block", "before": "        hdr_end -= pad_len;\n", "after": "        hdr_end -= 0;\n"},
+    {"name": "priority-four-bytes", "before": "        hdr_start += 5;\n", "after": "        hdr_start += 4;\n"},
+    {"name": "priority-flag-swapped", "before": "pub(super) const FLAG_PRIORITY: u8 = 0x20;", "after": "pub(super) const FLAG_PRIORITY: u8 = 0x10;"},
+    {"name": "review-priority-needs-four", "before": "hdr_end - hdr_start < 5", "after": "hdr_end - hdr_start < 4"},
+    {"name": "review-padded-is-end-headers", "before": "pub(super) const FLAG_PADDED: u8 = 0x08;", "after": "pub(super) const FLAG_PADDED: u8 = 0x04;"}
+  ],
+  "retired_tests": []
+}

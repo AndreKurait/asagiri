@@ -1,0 +1,5 @@
+        {
+            proof {
+                assert(dotdot_at(path@, i as int));
+            }
+            return false;

@@ -1,0 +1,50 @@
+{
+  "summary": "A CRI Signal value maps for every i32 to its Linux number: the 35 named signals by the fixed table (SIGTERM 15, SIGKILL 9, SIGWINCH 28), SIGRTMIN to SIGRTMAX (35 to 65) to 34 to 64, and anything else to None.",
+  "source": "crates/asagiri/src/daemon/cri/containers/signal_number.rs",
+  "signature": "pub(super) fn signal_number(s: i32) -> Option<u32> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "usr1-read-as-kill",
+      "before": "23, 10, 12",
+      "after": "23, 9, 12"
+    },
+    {
+      "name": "rtmin-off-by-one",
+      "before": "Some(34 + (s - 35) as u32)",
+      "after": "Some(35 + (s - 35) as u32)"
+    },
+    {
+      "name": "rtmax-past-64",
+      "before": "51..=65 =>",
+      "after": "51..=66 =>"
+    },
+    {
+      "name": "table-past-end",
+      "before": "0..=34 =>",
+      "after": "0..=35 =>"
+    },
+    {
+      "name": "rtmax-wrong-base",
+      "before": "Some(64 - (65 - s) as u32)",
+      "after": "Some(65 - (65 - s) as u32)"
+    },
+    {
+      "name": "review-unknown-as-default",
+      "before": "_ => None,",
+      "after": "_ => Some(0),"
+    },
+    {
+      "name": "review-default-unmapped",
+      "before": "0..=34 =>",
+      "after": "1..=34 =>"
+    }
+  ],
+  "retired_tests": []
+}

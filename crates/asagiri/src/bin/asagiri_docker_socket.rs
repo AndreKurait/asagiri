@@ -23,17 +23,25 @@ use std::process::ExitCode;
 const DOCKER_SOCK: &str = "/var/run/docker.sock";
 
 #[cfg(unix)]
+#[path = "asagiri_docker_socket/check_target.rs"]
+mod check_target;
+#[cfg(unix)]
+use check_target::{TargetFault, check_target};
+
+#[cfg(unix)]
 fn validate_target(target: &Path) -> io::Result<()> {
     let Some(s) = target.to_str() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket target path is not valid UTF-8"));
     };
-    if s.is_empty() || s.contains(['\0', '\n', '\r']) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket target path contains invalid characters"));
+    match check_target(s.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(TargetFault::InvalidCharacters) => {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "socket target path contains invalid characters"))
+        }
+        Err(TargetFault::NotAbsolute) => {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "socket target path must be absolute"))
+        }
     }
-    if !target.is_absolute() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket target path must be absolute"));
-    }
-    Ok(())
 }
 
 /// Atomically creates `sock_path -> target` if and only if `sock_path` does

@@ -10,10 +10,14 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+mod header_lengths;
+mod text_span;
+
+use header_lengths::{HeaderFault, header_lengths};
+use text_span::{ReadFault, text_span};
+
 pub const SYSTEM_BUS_PATH: &str = "/run/dbus/system_bus_socket";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_FIELDS_LEN: usize = 64 * 1024;
-const MAX_BODY_LEN: usize = 4 * 1024 * 1024;
 const MAX_PENDING_JOBS: usize = 256;
 
 const MSG_METHOD_CALL: u8 = 1;
@@ -262,21 +266,14 @@ struct Message {
 fn read_message(stream: &mut UnixStream) -> Result<Message, Error> {
     let mut fixed = [0u8; 16];
     stream.read_exact(&mut fixed)?;
-    let le = match fixed[0] {
-        b'l' => true,
-        b'B' => false,
-        b => return Err(Error::Protocol(format!("unknown D-Bus endian byte {b:#x}"))),
-    };
-    if fixed[3] != 1 {
-        return Err(Error::Protocol(format!("unsupported D-Bus version {}", fixed[3])));
-    }
-    let body_len = read_u32_raw(&fixed[4..8], le) as usize;
-    let fields_len = read_u32_raw(&fixed[12..16], le) as usize;
-    if fields_len > MAX_FIELDS_LEN || body_len > MAX_BODY_LEN {
-        return Err(Error::Protocol(format!("D-Bus message too large ({fields_len}/{body_len})")));
-    }
-    let pad = (8 - (fields_len % 8)) % 8;
-    let mut rest = vec![0u8; fields_len + pad + body_len];
+    let (le, fields_len, body_start, rest_len) = header_lengths(&fixed).map_err(|fault| match fault {
+        HeaderFault::Endian(b) => Error::Protocol(format!("unknown D-Bus endian byte {b:#x}")),
+        HeaderFault::Version(version) => Error::Protocol(format!("unsupported D-Bus version {version}")),
+        HeaderFault::TooLarge(fields_len, body_len) => {
+            Error::Protocol(format!("D-Bus message too large ({fields_len}/{body_len})"))
+        }
+    })?;
+    let mut rest = vec![0u8; rest_len];
     stream.read_exact(&mut rest)?;
 
     let (mut reply_serial, mut error_name, mut interface, mut member, mut signature) =
@@ -295,7 +292,7 @@ fn read_message(stream: &mut UnixStream) -> Result<Message, Error> {
             (_, other) => r.skip_basic(other)?,
         }
     }
-    let body = rest.split_off(fields_len + pad);
+    let body = rest.split_off(body_start);
     Ok(Message { le, msg_type: fixed[1], reply_serial, error_name, interface, member, signature, body })
 }
 
@@ -360,17 +357,17 @@ impl<'a> Reader<'a> {
     }
     fn u8(&mut self) -> Result<u8, Error> { Ok(self.take(1)?[0]) }
     fn u32(&mut self) -> Result<u32, Error> { self.align(4)?; Ok(read_u32_raw(self.take(4)?, self.le)) }
-    fn string(&mut self) -> Result<String, Error> {
-        let len = self.u32()? as usize;
-        let bytes = self.take(len)?;
-        if self.u8()? != 0 { return Err(Error::Protocol("unterminated D-Bus string".into())); }
-        String::from_utf8(bytes.to_vec()).map_err(|_| Error::Protocol("non-UTF-8 D-Bus string".into()))
-    }
-    fn sig(&mut self) -> Result<String, Error> {
-        let len = self.u8()? as usize;
-        let bytes = self.take(len)?;
-        if self.u8()? != 0 { return Err(Error::Protocol("unterminated D-Bus signature".into())); }
-        String::from_utf8(bytes.to_vec()).map_err(|_| Error::Protocol("non-UTF-8 D-Bus signature".into()))
+    fn string(&mut self) -> Result<String, Error> { self.text(true, "string") }
+    fn sig(&mut self) -> Result<String, Error> { self.text(false, "signature") }
+    /// A string (`wide`) or signature, and the position after its NUL. After
+    /// an error the reader is not used again.
+    fn text(&mut self, wide: bool, what: &str) -> Result<String, Error> {
+        let (start, end) = text_span(self.buf, self.pos, self.le, wide).map_err(|fault| match fault {
+            ReadFault::Truncated => Error::Protocol("truncated D-Bus message".into()),
+            ReadFault::Unterminated => Error::Protocol(format!("unterminated D-Bus {what}")),
+        })?;
+        self.pos = end + 1;
+        String::from_utf8(self.buf[start..end].to_vec()).map_err(|_| Error::Protocol(format!("non-UTF-8 D-Bus {what}")))
     }
     fn skip_basic(&mut self, sig: &str) -> Result<(), Error> {
         match sig {

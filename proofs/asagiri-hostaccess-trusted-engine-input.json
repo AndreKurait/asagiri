@@ -1,0 +1,21 @@
+{
+  "summary": "The root-run AppImage installer copies an engine binary only when it is a regular file with no group-write and no other-write bit, with the owner execute bit, owned by the installing user unless on a verified read-only FUSE mount.",
+  "source": "crates/asagiri/src/hostaccess/trusted_engine_input.rs",
+  "signature": "pub(super) fn trusted_engine_input(is_file: bool, mode: u32, uid: u32, euid: u32, readonly_fuse: bool) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "allow-group-write", "before": "mode & 0o022 == 0", "after": "mode & 0o002 == 0"},
+    {"name": "allow-other-write", "before": "mode & 0o022 == 0", "after": "mode & 0o020 == 0"},
+    {"name": "group-execute-suffices", "before": "mode & 0o100 != 0", "after": "mode & 0o110 != 0"},
+    {"name": "drop-owner-check", "before": "(readonly_fuse || uid == euid)", "after": "true"},
+    {"name": "fuse-ignored", "before": "(readonly_fuse || uid == euid)", "after": "uid == euid"},
+    {"name": "accept-non-file", "before": "is_file && ", "after": ""},
+    {"name": "refuse-setuid", "before": "mode & 0o022 == 0", "after": "mode & 0o4022 == 0"},
+    {"name": "fuse-skips-mode-checks", "before": "is_file && mode", "after": "readonly_fuse || is_file && mode"}
+  ],
+  "retired_tests": []
+}

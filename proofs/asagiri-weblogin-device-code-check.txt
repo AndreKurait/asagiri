@@ -1,0 +1,11 @@
+    while index < 9
+        invariant
+            0 <= index <= 9,
+            end - start == 9,
+            0 <= start <= end <= word@.len(),
+            trimmed_away(word@, 0, start as int),
+            trimmed_away(word@, end as int, word@.len() as int),
+            forall|s: int| trims_to_code(word@, s) ==> s == start,
+            forall|j: int| 0 <= j < index ==> code_byte(#[trigger] word@[start + j], j),
+        decreases 9 - index,
+    {

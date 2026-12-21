@@ -1,0 +1,16 @@
+{
+  "summary": "A host-bound IPv6 connection was redirected to the relay exactly when its original destination is ::1 on a port other than the relay's own; every other IPv6 address, v4-mapped 127.0.0.1 included, is refused.",
+  "source": "crates/asagiri-init/src/linux/relay/redirected_from6.rs",
+  "signature": "pub(super) fn redirected_from6(dst: [u8; 16], dst_port: u16, relay_port: u16) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "direct-loopback-relayed", "before": "dst == LOOPBACK6 && dst_port != relay_port", "after": "dst == LOOPBACK6"},
+    {"name": "any-address", "before": "dst == LOOPBACK6 && dst_port", "after": "dst[15] == 1 && dst_port"},
+    {"name": "wrong-loopback", "before": "0, 0, 0, 0, 0, 0, 1];", "after": "0, 0, 0, 0, 0, 0, 2];"},
+    {"name": "or-for-and", "before": "dst == LOOPBACK6 &&", "after": "dst == LOOPBACK6 ||"},
+    {"name": "only-ports-from-relay-up", "before": "dst_port != relay_port", "after": "dst_port >= relay_port"},
+    {"name": "v4-mapped-loopback", "before": "[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]", "after": "[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,4 @@
+    proof {
+        assert(path@.subrange(0, len as int) =~= prefix@.subrange(0, len as int));
+    }
+    let start = len + 1;

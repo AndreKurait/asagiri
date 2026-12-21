@@ -1,0 +1,83 @@
+{
+  "summary": "Asagiri runs as Forge exactly when argv[0] exists and its last path component (after the last slash or backslash) is asagiri-forge or asagiri-forge.exe in any ASCII case, and the name it then returns is asagiri-forge.",
+  "source": "crates/asagiri/src/forge_multicall.rs",
+  "signature": "pub(super) fn forge_multicall_name(argv0: Option<&str>) -> Option<&'static str> {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while start > 0 && bytes[start - 1] != b'/' && bytes[start - 1] != b'\\\\' {",
+      "file": "proofs/asagiri-main-forge-multicall-name-start.txt"
+    },
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/asagiri-main-forge-multicall-name-compare.txt"
+    },
+    {
+      "anchor": "        if !same {",
+      "file": "proofs/asagiri-main-forge-multicall-name-wrong.txt"
+    },
+    {
+      "anchor": "    Some(\"asagiri-forge\")",
+      "file": "proofs/asagiri-main-forge-multicall-name-match.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "extension-case-sensitive",
+      "before": "(matches!(want, b'a'..=b'z') && got",
+      "after": "(index < 13 && matches!(want, b'a'..=b'z') && got"
+    },
+    {
+      "name": "wrong-case-offset",
+      "before": "got == want - 32",
+      "after": "got == want - 31"
+    },
+    {
+      "name": "no-exe-extension",
+      "before": "len != 13 && len != 17",
+      "after": "len != 13"
+    },
+    {
+      "name": "any-length-prefix",
+      "before": "len != 13 && len != 17",
+      "after": "len < 13"
+    },
+    {
+      "name": "case-sensitive",
+      "before": "|| (matches!(want, b'a'..=b'z') && got == want - 32)",
+      "after": "|| (false && got == want - 32)"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "first-component",
+      "before": "start -= 1;",
+      "after": "start = 0;"
+    },
+    {
+      "name": "case-range-widened",
+      "before": "matches!(want, b'a'..=b'z')",
+      "after": "matches!(want, b'-'..=b'z')"
+    },
+    {
+      "name": "wrong-table-byte",
+      "before": "b'g', b'e', b'.'",
+      "after": "b'g', b'e', b'_'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::tests::invoked_as_forge_matches_all_os_argv0_spellings",
+      "covered_by": "result.is_some() == invoked_as_forge(argv0) (each accepted spelling's last component is asagiri-forge or asagiri-forge.exe ignoring case; each rejected one, and the empty string, is not), argv0.is_none() ==> result.is_none(), and Some(n) ==> n@ == \"asagiri-forge\"@"
+    }
+  ]
+}

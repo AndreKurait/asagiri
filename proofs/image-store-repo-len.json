@@ -1,0 +1,25 @@
+{
+  "summary": "An image name's repository ends at its first @ when it has one, else at its last colon when no slash follows that colon (a tag, not a registry port), else it is the whole name.",
+  "source": "crates/asagiri-image/src/store/repo_len.rs",
+  "signature": "pub(super) fn repo_len(name: &[u8]) -> usize {",
+  "minimum_verified": 4,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    while index < name.len() {", "file": "proofs/image-store-repo-len-at.txt"},
+    {"anchor": "    while end > 0 {", "file": "proofs/image-store-repo-len-tag.txt"},
+    {"anchor": "            return name.len();", "file": "proofs/image-store-repo-len-slash.txt"}
+  ],
+  "mutants": [
+    {"name": "at-kept-in-the-repository", "before": "            return index;", "after": "            return index + 1;"},
+    {"name": "port-taken-for-a-tag", "before": "        if name[end] == b'/' {", "after": "        if name[end] == b'/' && false {"},
+    {"name": "tag-kept", "before": "        if name[end] == b':' {", "after": "        if name[end] == b':' && false {"},
+    {"name": "first-colon", "before": "    let mut end = name.len();", "after": "    let mut end = name.len() / 2;"},
+    {"name": "at-ignored", "before": "        if name[index] == b'@' {", "after": "        if name[index] == b'@' && false {"},
+    {"name": "colon-kept", "before": "            return end;", "after": "            return end + 1;"},
+    {"name": "review-dot-for-slash", "before": "        if name[end] == b'/' {", "after": "        if name[end] == b'.' {"},
+    {"name": "review-no-tag-means-empty", "before": "    name.len()\n}", "after": "    0\n}"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_image::store::tests::repo_strips_a_tag_but_not_a_port", "covered_by": "alpine:latest and localhost:5000/app:1: the !has_at && result < len clause (the last colon, no colon or slash after it) with the !has_at && result == len clause ruling out the whole name; localhost:5000/app: the !has_at && result == len clause, as the only colon has a slash after it and the other clause would need a colon with none; kindest/node@sha256:..: the has_at clause with the no-@-before-result clause (the first @); the witnesses in main repeat the first three strings. Image::repo slices name[..repo_len], and that slice stays covered by finds_a_pull_by_index_digest_by_either_digest (kindest/node@sha256:...)"}
+  ]
+}

@@ -1,0 +1,2 @@
+            let ghost before = key@;
+            let mut at = start;

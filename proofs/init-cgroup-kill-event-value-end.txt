@@ -1,0 +1,7 @@
+        while end < text.len() && text[end] != b'\n'
+            invariant
+                line <= end <= text@.len(),
+                line < text@.len(),
+                forall|k: int| line <= k < end ==> #[trigger] text@[k] != b'\n',
+            decreases text@.len() - end,
+        {

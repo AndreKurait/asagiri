@@ -1,0 +1,10 @@
+    while index < url.len()
+        invariant
+            0 <= index <= url@.len(),
+            address_start(url@) > 0,
+            address_start(url@) < url@.len(),
+            address_first(url@[address_start(url@)]),
+            url@.len() <= 2048,
+            forall|i: int| 0 <= i < index ==> 0x21 <= #[trigger] url@[i] <= 0x7e,
+        decreases url@.len() - index,
+    {

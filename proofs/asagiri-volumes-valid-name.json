@@ -1,0 +1,64 @@
+{
+  "summary": "A volume name is accepted exactly when it matches Docker's [a-zA-Z0-9][a-zA-Z0-9_.-]* over its bytes, so an accepted name is non-empty, ASCII, holds no '/' or NUL, and never starts with '.'.",
+  "source": "crates/asagiri/src/daemon/volumes/valid_name.rs",
+  "signature": "pub(super) fn valid_name(name: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-volumes-valid-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-accepted",
+      "before": "    if bytes.is_empty() {\n        return false;",
+      "after": "    if bytes.is_empty() {\n        return true;"
+    },
+    {
+      "name": "leading-dot-accepted",
+      "before": "b'a'..=b'z' => {}",
+      "after": "b'a'..=b'z' | b'.' => {}"
+    },
+    {
+      "name": "slash-accepted",
+      "before": "b'.' | b'-' => index += 1",
+      "after": "b'.' | b'-' | b'/' => index += 1"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "=> index += 1,",
+      "after": "=> index += 2,"
+    },
+    {
+      "name": "underscore-refused",
+      "before": "b'_' | b'.' | b'-' => index += 1",
+      "after": "b'.' | b'-' => index += 1"
+    },
+    {
+      "name": "uppercase-first-refused",
+      "before": "b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => {}",
+      "after": "b'0'..=b'9' | b'a'..=b'z' => {}"
+    },
+    {
+      "name": "non-ascii-accepted",
+      "before": "b'_' | b'.' | b'-' => index += 1",
+      "after": "b'_' | b'.' | b'-' | 0x80..=0xff => index += 1"
+    },
+    {
+      "name": "only-first-byte-checked",
+      "before": "    let mut index = 0;",
+      "after": "    let mut index = bytes.len();"
+    },
+    {"name": "later-bytes-unchecked", "before": "            _ => return false,", "after": "            _ => index += 1,"},
+    {"name": "one-byte-refused", "before": "if bytes.is_empty() {", "after": "if bytes.len() < 2 {"}
+  ],
+  "retired_tests": []
+}

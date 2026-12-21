@@ -1,0 +1,10 @@
+    // and does not end with `-`.
+    proof {
+        if ends_ci(host@, n as int, local_suffix()) {
+            assert(local_suffix()[13] == b'l');
+            assert(lower(host@[n - 1]) == b'l');
+        } else {
+            assert(localhost_suffix()[17] == b't');
+            assert(lower(host@[n - 1]) == b't');
+        }
+    }

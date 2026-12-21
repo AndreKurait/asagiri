@@ -1,0 +1,16 @@
+        at += 1;
+    }
+    proof {
+        assert forall|i: int| i + 2 == bytes@.len() && dotdot_at(bytes@, i) implies start == i by {
+            if start < i {
+                assert(bytes@[i - 1] != b'/');
+            } else if start == i + 1 {
+                assert(bytes@[start - 1] == b'/');
+            } else if start == i + 2 {
+                assert(bytes@[start - 1] == b'/');
+            }
+        }
+        if bytes@.len() - start == 2 && bytes@[start as int] == b'.' && bytes@[start + 1] == b'.' {
+            assert(dotdot_at(bytes@, start as int));
+        }
+    }

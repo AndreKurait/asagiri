@@ -1,0 +1,9 @@
+        proof {
+            assert forall|i: int| !occurs_at(b@, i, ending@) by {
+                if i >= start {
+                    assert(i + ending@.len() > b@.len());
+                }
+            }
+            assert(!contains(b@, reader_gone(e as int)));
+        }
+        e += 1;

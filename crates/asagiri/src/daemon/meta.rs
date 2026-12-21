@@ -26,6 +26,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+mod identifier_check;
+use identifier_check::{IdentifierCheck, MAX_IDENTIFIER, identifier_check};
+mod valid_asagiri_id;
+pub use valid_asagiri_id::valid_asagiri_id;
+
 /// Namespaces that always exist.
 pub const BUILTIN: [&str; 2] = [super::events::MOBY, "k8s.io"];
 /// The most namespaces a client may make (DESIGN.md 9.5).
@@ -34,8 +39,6 @@ pub const MAX_NAMESPACES: usize = 1024;
 /// (containerd's own limit).
 pub const MAX_LABELS: usize = 256;
 pub const MAX_LABEL_SIZE: usize = 4096;
-/// containerd's identifier length limit.
-const MAX_IDENTIFIER: usize = 76;
 /// Leases per namespace, and of those without an expiry (DESIGN.md 9.5).
 pub const MAX_LEASES: usize = 4096;
 pub const MAX_LEASES_NO_EXPIRY: usize = 1024;
@@ -633,11 +636,6 @@ pub fn validate_key(key: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Asagiri's own snapshot id: 64 lower-case hex digits, safe in any path.
-pub fn valid_asagiri_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// A lease id: containerd takes any text (its Go client makes ids like
 /// `123456-a_-Z`); never a path here. Not empty, not long, printable.
 pub fn validate_lease_id(id: &str) -> Result<(), Error> {
@@ -689,24 +687,12 @@ pub fn apply_labels(current: &Labels, given: &Labels, paths: &[String], other: &
 /// joined by single `.`, `_` or `-`, at most 76 characters. So a name is
 /// never empty, never `.` or `..`, and has no `/`, NUL or space.
 pub fn validate_identifier(s: &str) -> Result<(), String> {
-    if s.is_empty() {
-        return Err("identifier must not be empty".into());
+    match identifier_check(s.as_bytes()) {
+        IdentifierCheck::Valid => Ok(()),
+        IdentifierCheck::Empty => Err("identifier must not be empty".into()),
+        IdentifierCheck::TooLong => Err(format!("identifier {:?} greater than maximum length ({MAX_IDENTIFIER} characters)", truncate(s))),
+        IdentifierCheck::Malformed => Err(format!("identifier {:?} must match ^[A-Za-z0-9]+(?:[._-](?:[A-Za-z0-9]+))*$", truncate(s))),
     }
-    if s.len() > MAX_IDENTIFIER {
-        return Err(format!("identifier {:?} greater than maximum length ({MAX_IDENTIFIER} characters)", truncate(s)));
-    }
-    let mut after_sep = true;
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => after_sep = false,
-            b'.' | b'_' | b'-' if !after_sep => after_sep = true,
-            _ => return Err(format!("identifier {:?} must match ^[A-Za-z0-9]+(?:[._-](?:[A-Za-z0-9]+))*$", truncate(s))),
-        }
-    }
-    if after_sep {
-        return Err(format!("identifier {s:?} must match ^[A-Za-z0-9]+(?:[._-](?:[A-Za-z0-9]+))*$"));
-    }
-    Ok(())
 }
 
 fn truncate(s: &str) -> String {

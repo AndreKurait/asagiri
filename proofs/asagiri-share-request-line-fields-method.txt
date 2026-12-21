@@ -1,0 +1,15 @@
+    let ghost e0 = end as int;
+    let ghost p0 = path_end as int;
+    proof {
+        assert(is_term(b@[e0]));
+    }
+    let mut i = 0;
+    while i < method_end
+        invariant
+            0 <= i <= method_end,
+            1 <= method_end <= 16,
+            fields_but_method(b@, e0, method_end as int, p0),
+            end == e0, path_end == p0,
+            forall|j: int| 0 <= j < i ==> is_upper(#[trigger] b@[j]),
+        decreases method_end - i,
+    {

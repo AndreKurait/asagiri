@@ -18,17 +18,12 @@ pub const COMMANDS: &[&str] = &[
     "run", "save", "search", "start", "stats", "stop", "system", "tag", "top", "unpause", "update", "version", "volume", "wait",
 ];
 
-/// `asagiri update` is two commands. Alone or with `--check` it updates Asagiri;
-/// with anything else it is Docker's `update`, which always names a
-/// container (`asagiri update --memory 256m web`). `--when-away` (Docker has
-/// none) is Asagiri's, with the on or off after it.
+// `asagiri update` is two commands: Asagiri's alone, with only its own flags or
+// with `--when-away`; Docker's when an argument names a container.
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
-pub fn is_container_update(args: &[String]) -> bool {
-    if args.iter().any(|a| a == "--when-away" || a.starts_with("--when-away=")) {
-        return false;
-    }
-    args.iter().any(|a| !matches!(a.as_str(), "--check" | "--forge" | "-y" | "--yes" | "-h" | "--help"))
-}
+mod is_container_update;
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+pub use is_container_update::is_container_update;
 
 pub fn handles(command: &str) -> bool {
     COMMANDS.contains(&command)
@@ -755,21 +750,6 @@ mod tests {
 
 #[cfg(test)]
 mod update_tests {
-    use super::is_container_update;
-
-    #[test]
-    fn update_alone_is_asagiris_and_with_a_container_is_dockers() {
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(!is_container_update(&a(&[])));
-        assert!(!is_container_update(&a(&["--check"])));
-        assert!(!is_container_update(&a(&["--help"])));
-        assert!(is_container_update(&a(&["--memory", "256m", "web"])));
-        assert!(is_container_update(&a(&["web"])));
-        assert!(is_container_update(&a(&["--restart", "always", "web"])));
-        // Update first after two weeks away: Asagiri's, "off" is not a container.
-        assert!(!is_container_update(&a(&["--when-away"])));
-        assert!(!is_container_update(&a(&["--when-away", "off"])));
-        assert!(!is_container_update(&a(&["--when-away", "on"])));
-        assert!(!is_container_update(&a(&["--when-away=off"])));
-    }
+    // is_container_update is proved for every argument list by
+    // proofs/asagiri-docker-is-container-update.rs.
 }

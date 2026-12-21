@@ -1,0 +1,7 @@
+        same += 1;
+    }
+    proof {
+        directory_bytes();
+        methods_differ();
+        assert(same == 17 <==> starts(p@, PLUGINS_DIR@));
+    }

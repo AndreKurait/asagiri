@@ -1,0 +1,22 @@
+{
+  "summary": "Tar padding for every u64 body size is the distance to the next 512-byte block: below 512, zero exactly when the size is a multiple of 512, and the padded size is always a multiple of 512.",
+  "source": "crates/asagiri-proto/src/layertar/padding.rs",
+  "signature": "pub fn padding(size: u64) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "no-outer-modulo", "before": "((BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64) as usize", "after": "(BLOCK as u64 - size % BLOCK as u64) as usize"},
+    {"name": "off-by-one", "before": "((BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64) as usize", "after": "((BLOCK as u64 - 1 - size % BLOCK as u64) % BLOCK as u64) as usize"},
+    {"name": "half-block", "before": "BLOCK: usize = 512", "after": "BLOCK: usize = 256"},
+    {"name": "remainder-not-padding", "before": "((BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64) as usize", "after": "(size % BLOCK as u64) as usize"},
+    {"name": "wrong-modulus", "before": "BLOCK as u64 - size % BLOCK as u64", "after": "BLOCK as u64 - size % 500"},
+    {"name": "zero-at-u64-max", "before": "((BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64) as usize", "after": "if size == u64::MAX { 0 } else { ((BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64) as usize }"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_proto::layertar::tests::padding_reaches_the_next_block", "covered_by": "result as int == if size % 512 == 0 { 0int } else { 512 - size % 512 } (padding(0) == 0, padding(1) == 511, padding(512) == 0)"}
+  ]
+}

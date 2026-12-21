@@ -1,0 +1,8 @@
+    while index < len
+        invariant
+            0 <= index <= len,
+            is_name_end(raw@, len as int),
+            !dot_name(raw@, len as int),
+            forall|i: int| 0 <= i < index ==> raw@[i] != b'/',
+        decreases len - index,
+    {

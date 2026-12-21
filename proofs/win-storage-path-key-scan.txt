@@ -1,0 +1,12 @@
+        while index < s.len() && s[index] != b'\\' && s[index] != b'/'
+            invariant
+                lead == lead_len(s@, 0),
+                0 <= lead <= start <= index <= s@.len(),
+                start < s@.len(),
+                key@ == old_key,
+                joined == (old_key.len() > lead),
+                old_key.len() >= lead,
+                old_key + segments(s@, start as int, joined) == Seq::new(lead as nat, |_k: int| 0x2fu8) + segments(s@, lead as int, false),
+                forall|k: int| start <= k < index ==> !sep(#[trigger] s@[k]),
+            decreases s@.len() - index,
+        {

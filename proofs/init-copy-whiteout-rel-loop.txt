@@ -1,0 +1,6 @@
+    while split > 0 && rel[split - 1] != b'/'
+        invariant
+            0 <= split <= rel@.len(),
+            forall|k: int| split <= k < rel@.len() ==> #[trigger] rel@[k] != b'/',
+        decreases split,
+    {

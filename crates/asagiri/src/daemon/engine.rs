@@ -20,22 +20,50 @@ use asagiri_proto::{Stream, run_flags};
 use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
-/// `MemAvailable` headroom under which a guest PSI stall counts as a
-/// shortage (Kiri-1319): `H(C) = (C / 4).clamp(512 MiB, 2 GiB)`. The target
-/// itself comes from `super::balloon`.
-const MEMORY_HEADROOM_MIN: u64 = 512 << 20;
-const MEMORY_HEADROOM_MAX: u64 = 2 << 30;
+mod asks_no_new_privileges;
+mod container_exec_caps;
+mod cpu_wire;
+mod drop_ifnum;
+mod exec_caps_within;
+mod free_ifnum;
+mod hex_lower;
+mod in_k8s_ranges;
+mod is_missing_unpacked_layer_error;
+mod port_forward_target_for;
+mod pressure_is_shortage;
+mod restart_next_count;
+mod stop_wait_secs;
+mod swap_mib_from;
+mod unpack_matches;
+mod valid_container_name;
+mod vm_end;
+
+use asks_no_new_privileges::asks_no_new_privileges;
+use container_exec_caps::container_exec_caps;
+use cpu_wire::cpu_wire;
+use drop_ifnum::drop_ifnum;
+use exec_caps_within::exec_caps_within;
+use free_ifnum::free_ifnum;
+use hex_lower::hex_lower;
+pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
+use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
+use port_forward_target_for::port_forward_target_for;
+use pressure_is_shortage::pressure_is_shortage;
+use restart_next_count::restart_next_count;
+use stop_wait_secs::stop_wait_secs;
+pub use swap_mib_from::MAX_SWAP_MIB;
+use swap_mib_from::swap_mib_from;
+use unpack_matches::unpack_matches;
+pub(super) use valid_container_name::valid_container_name;
+use vm_end::{VmEnd, vm_end};
+
 /// Ignore mild PSI stalls for this long after a shrink step: inflating the
 /// balloon reclaims page cache, and that reclaim can stall a task itself, so a
 /// stall right after a shrink is not evidence the guest needs the memory back.
-/// A critical shortage (see [`PRESSURE_CRITICAL_AVAIL`]) or a full stall
+/// A critical shortage (see [`pressure_is_shortage::PRESSURE_CRITICAL_AVAIL`]) or a full stall
 /// (`mem_stall > 0`) still grows at once: `Event::Pressure` exists to beat the
 /// 1 s stats loop to the OOM killer.
 const SHRINK_SETTLE: Duration = Duration::from_secs(10);
-/// `MemAvailable` under which a PSI stall grows the balloon even inside
-/// `SHRINK_SETTLE` (or half the headroom, when that is larger): the guest is
-/// close enough to the OOM killer that no heuristic may make it wait.
-const PRESSURE_CRITICAL_AVAIL: u64 = 256 << 20;
 /// Balloon target changes of the same reason are logged at most this far
 /// apart in size or in time (growth and new reasons always are).
 const BALLOON_LOG_STEP: u64 = 1 << 30;
@@ -162,30 +190,6 @@ fn emit_balloon_log(ev: BalloonLogEvent) {
     );
 }
 
-/// Proportional `MemAvailable` headroom `H(C) = (C / 4).clamp(512 MiB, 2 GiB)`.
-fn memory_headroom(ceiling: u64) -> u64 {
-    (ceiling / 4).clamp(MEMORY_HEADROOM_MIN, MEMORY_HEADROOM_MAX)
-}
-
-/// Whether a PSI stall at `avail` bytes of `MemAvailable`, with `mem_stall` the
-/// guest's PSI `full avg10`, means a real shortage while the balloon shrank
-/// `settling` (`SHRINK_SETTLE`) ago.
-///
-/// Under the headroom the balloon keeps, the guest is short. Inside the settle
-/// window a stall is usually the shrink's own page-cache reclaim, so only a
-/// stall that is clearly not mild counts: `MemAvailable` under
-/// [`PRESSURE_CRITICAL_AVAIL`] (or half the headroom, whichever is larger), or
-/// any full stall, which is the guest's own tasks waiting rather than the
-/// balloon's reclaim.
-fn pressure_is_shortage(ceiling: u64, avail: u64, mem_stall: u64, settling: bool) -> bool {
-    let headroom = memory_headroom(ceiling);
-    if avail >= headroom {
-        return false;
-    }
-    let critical = PRESSURE_CRITICAL_AVAIL.max(headroom / 2);
-    !settling || avail < critical || mem_stall > 0
-}
-
 /// What a request that needs the VM gets while Asagiri is stopped (Stop in
 /// the window, the tray or the menu bar): only Start ends that.
 pub const STOPPED: &str = "Asagiri is stopped: run `asagiri start`, or press Start in the Asagiri window, to run containers again";
@@ -203,10 +207,12 @@ fn stopped_marker() -> Option<std::path::PathBuf> {
 /// else half the Mac's RAM up to 8 GiB.
 pub fn memory_ceiling() -> u64 {
     if let Some(mib) = std::env::var("ASAGIRI_MEMORY_MIB").ok().and_then(|v| v.parse::<u64>().ok()) {
-        return mib << 20;
+        return mib.saturating_mul(1 << 20);
     }
     if let Some(mib) = resources()["memory_mib"].as_u64() {
-        return (mib << 20).clamp(1 << 30, physical_memory());
+        // A host under 1 GiB (or a failed read, 0) gets the 1 GiB floor
+        // rather than a `clamp` panic with min > max.
+        return mib.saturating_mul(1 << 20).clamp(1 << 30, physical_memory().max(1 << 30));
     }
     (physical_memory() / 2).clamp(2 << 30, 8 << 30)
 }
@@ -319,9 +325,6 @@ pub fn nested_virtualization_unsupported_reason() -> &'static str {
     asagiri_vmm::nested_virtualization_unsupported_reason()
 }
 
-/// The most swap Settings → Resources offers, in MiB.
-pub const MAX_SWAP_MIB: u64 = 16 << 10;
-
 /// The VM's swap file on its data disk, in MiB (#326): `ASAGIRI_SWAP_MIB`,
 /// else Settings → Resources (`vm.json`'s `swap_mib`), else 1 GiB, as
 /// Docker Desktop has. 0 is no swap.
@@ -329,8 +332,10 @@ pub fn vm_swap_mib() -> u64 {
     swap_mib_for(std::env::var("ASAGIRI_SWAP_MIB").ok().as_deref(), resources()["swap_mib"].as_u64())
 }
 
+/// `swap_mib_from` on the variable's text with surrounding whitespace
+/// trimmed, as `str::trim` does it.
 pub fn swap_mib_for(env: Option<&str>, configured: Option<u64>) -> u64 {
-    env.and_then(|v| v.trim().parse().ok()).or(configured).unwrap_or(1024).min(MAX_SWAP_MIB)
+    swap_mib_from(env.map(|v| v.trim().as_bytes()), configured)
 }
 
 /// Configured `balloon` from `vm.json`, if present.
@@ -797,16 +802,7 @@ impl Limits {
     }
 
     pub fn wire(&self) -> asagiri_proto::Limits<'_> {
-        // `--cpus 1.5` is 150 ms of CPU time every 100 ms; an explicit quota
-        // replaces it, as in the runtime spec dockerd builds. The guest
-        // represents unlimited CPU time (`--cpu-quota=-1`) as zero.
-        let (cpu_quota, cpu_period) = if self.cpu_quota > 0 {
-            (self.cpu_quota as u64, self.cpu_period)
-        } else if self.nano_cpus > 0 {
-            ((self.nano_cpus / 10_000) as u64, 100_000)
-        } else {
-            (0, self.cpu_period)
-        };
+        let (cpu_quota, cpu_period) = cpu_wire(self.cpu_quota, self.cpu_period, self.nano_cpus);
         asagiri_proto::Limits {
             memory_max: self.memory_max,
             cpu_quota,
@@ -942,7 +938,7 @@ impl Spec {
         if seccomp_option(&self.security_opt) == Some("unconfined") {
             f |= run_flags::NO_SECCOMP;
         }
-        if self.security_opt.iter().any(|o| o == "no-new-privileges" || o == "no-new-privileges:true" || o == "no-new-privileges=true") {
+        if self.security_opt.iter().any(|o| asks_no_new_privileges(o)) {
             f |= run_flags::NO_NEW_PRIVS;
         }
         if self.readonly_rootfs {
@@ -969,31 +965,10 @@ pub fn endpoint_names(name: &str, aliases: &[String], id: &str, hostname: &str) 
 /// asked for, whether it is running).
 pub type Member = (String, String, Option<[u8; 4]>, Option<[u8; 16]>, String, bool);
 
-/// Every capability the guest's kernel has (CAP_CHECKPOINT_RESTORE, 40, is
-/// the last), as a mask.
-const ALL_CAPS: u64 = (1u64 << 41) - 1;
-
-/// The capabilities an exec starts from, as Docker gives them: a container
-/// created `--privileged` has them all; any other has its own set (0 is the
-/// guest's default set). `exec --privileged` is the PRIVILEGED flag, which
-/// gives all of them in the guest whatever this says.
-fn container_exec_caps(privileged: bool, caps: u64) -> u64 {
-    if privileged { ALL_CAPS } else { caps }
-}
-
 /// An exec's own capabilities (a CRI exec's), only ever fewer than the
 /// container's; none asked for keeps the container's. Bit 63 says "none".
 fn exec_caps(container: u64, asked: Option<u64>) -> u64 {
-    match asked {
-        None => container,
-        Some(c) => {
-            let base = if container == 0 { super::api::default_caps_mask() } else { container };
-            match c & base & !(1u64 << 63) {
-                0 => 1u64 << 63,
-                k => k,
-            }
-        }
-    }
+    exec_caps_within(container, asked, super::api::default_caps_mask())
 }
 
 /// The seccomp security option in effect: the last one given, as with
@@ -1023,6 +998,7 @@ pub(super) fn seccomp_lines(options: &[String]) -> Result<Vec<String>, Error> {
 
 #[cfg(test)]
 mod exec_caps_tests {
+    use super::container_exec_caps::ALL_CAPS;
     use super::*;
 
     /// Docker's three cases (lead s3b answer 3): an exec into a container
@@ -1030,18 +1006,13 @@ mod exec_caps_tests {
     /// is the PRIVILEGED flag (all of them in the guest); a plain exec into
     /// any other container has exactly that container's set, as on main.
     #[test]
-    fn an_exec_has_its_containers_capabilities_and_a_privileged_container_has_all() {
-        assert_eq!(container_exec_caps(true, 0), ALL_CAPS);
+    fn all_caps_count_41_and_a_cri_exec_keeps_to_the_default_set() {
+        // The rest of Docker's three cases is proved for every input:
+        // proofs/asagiri-engine-container-exec-caps.rs and
+        // proofs/asagiri-engine-exec-caps-within.rs.
         assert_eq!(ALL_CAPS.count_ones(), 41, "CAP_CHOWN (0) to CAP_CHECKPOINT_RESTORE (40)");
-        assert_eq!(exec_caps(container_exec_caps(true, 0), None), ALL_CAPS);
-        // Not privileged: the container's own set, or 0 for the guest's default.
-        let chown_only = 1u64 << 0;
-        assert_eq!(exec_caps(container_exec_caps(false, chown_only), None), chown_only);
-        assert_eq!(exec_caps(container_exec_caps(false, 0), None), 0);
-        // A CRI exec's own set stays within the container's.
+        // exec_caps passes the guest's default set for a container's 0.
         let sys_admin = 1u64 << 21;
-        assert_eq!(exec_caps(container_exec_caps(true, 0), Some(sys_admin)), sys_admin);
-        assert_eq!(exec_caps(container_exec_caps(false, chown_only), Some(sys_admin)), 1u64 << 63, "none");
         assert_eq!(exec_caps(container_exec_caps(false, 0), Some(sys_admin)), 1u64 << 63, "SYS_ADMIN is not in the default set");
         assert_eq!(super::super::api::default_caps_mask() & sys_admin, 0);
     }
@@ -1089,6 +1060,21 @@ mod seccomp_options_tests {
         assert!(sent(&spec).is_empty());
         spec.security_opt = vec!["seccomp=null".into()];
         assert_eq!(sent(&spec), ["seccomp\t{}"]);
+    }
+
+    /// Docker reads `no-new-privileges=<v>` with Go's `strconv.ParseBool`,
+    /// so `=1` asks for it as `=true` does; the guest must get the flag.
+    #[test]
+    fn no_new_privileges_takes_each_of_gos_true_spellings() {
+        let mut spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "", "image_id": "", "entrypoint": [], "cmd": [], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "", "labels": {}, "security_opt": ["no-new-privileges=1"],
+        })).unwrap();
+        assert_ne!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
+        spec.security_opt = vec!["label=disable".into(), "no-new-privileges:True".into()];
+        assert_ne!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
+        spec.security_opt = vec!["no-new-privileges=false".into()];
+        assert_eq!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
     }
 }
 
@@ -1603,33 +1589,6 @@ fn bridge_host_binding(net: Option<&super::network::Network>, ports: &[super::po
     match net {
         Some(n) if n.driver == "bridge" => n.host_binding_ip(),
         _ => Ok(None),
-    }
-}
-
-/// The guest IPv4 address that host-side port forwards for a running container
-/// target, or `None` when the container's network mode publishes no host forwards.
-///
-/// On macOS (`!host_shares_netns`), a `--network host` container runs inside the
-/// Linux VM's network namespace rather than macOS's own kernel, so Mac-side `-p`
-/// listeners still bind on the Mac and forward to `127.0.0.1` in the guest (#732).
-/// On Linux (`host_shares_netns`), `--network host` is the daemon's own network
-/// namespace, so published `PortBindings` are discarded at runtime as Docker does
-/// and the container binds its ports directly without `EADDRINUSE` (#764).
-/// Endpoints on `--internal` networks (`internal == true`) never publish host ports.
-#[cfg(test)]
-fn port_forward_target(network_mode: &str, ip: Option<[u8; 4]>, host_shares_netns: bool) -> Option<[u8; 4]> {
-    port_forward_target_for(network_mode, ip, false, host_shares_netns)
-}
-
-fn port_forward_target_for(network_mode: &str, ip: Option<[u8; 4]>, internal: bool, host_shares_netns: bool) -> Option<[u8; 4]> {
-    if network_mode == "none" || network_mode.starts_with("container:") {
-        None
-    } else if network_mode == "host" {
-        (!host_shares_netns).then_some([127, 0, 0, 1])
-    } else if internal {
-        None
-    } else {
-        ip.filter(|&a| a != [0; 4])
     }
 }
 
@@ -2171,18 +2130,6 @@ impl asagiri_image::registry::LayerTee for GuestUnpack<'_> {
     }
 }
 
-/// Whether the guest's answer to a layer unpack matches the diff_id the
-/// image's config names. `present` (the guest had the layer already, and
-/// unpacked nothing now) matches only when this store has itself seen the
-/// blob unpack to that diff_id: the guest's word that it has the blob
-/// says nothing about what the config claims.
-fn unpack_matches(line: &str, diff_id: &str, known: Option<&str>) -> bool {
-    match line {
-        "present" => known == Some(diff_id),
-        computed => computed == diff_id,
-    }
-}
-
 /// One layer on its way to the guest's unpack, as `len: u32 LE | bytes`
 /// chunks written on a background thread so `download_tee` never blocks on
 /// `vsock` I/O. If the bounded channel fills or the writer fails, the tee
@@ -2415,9 +2362,10 @@ fn boot_refusal(stopped: bool, shutting_down: bool) -> Option<&'static str> {
 /// `docker stop`'s default wait, when neither the request nor the container sets one.
 pub const DEFAULT_STOP_TIMEOUT: i64 = 10;
 
-/// A stop timeout in seconds as a wait; negative means as long as it takes.
+/// A stop timeout in seconds as a wait; negative means as long as it takes
+/// (a year, which is also the longest wait: `Instant + wait` never panics).
 pub fn stop_wait(secs: i64) -> Duration {
-    if secs < 0 { Duration::from_secs(365 * 86_400) } else { Duration::from_secs(secs as u64) }
+    Duration::from_secs(stop_wait_secs(secs))
 }
 
 /// One network's DNS names for a renamed container: (bridge, IPv4, names).
@@ -2970,17 +2918,6 @@ impl Drop for ImagePreparation<'_> {
     fn drop(&mut self) {
         self.0.lock().image_preparations -= 1;
     }
-}
-
-/// k3s's pod and service ranges, which `asagiri k8s` leaves at their defaults.
-pub const K8S_RANGES: [([u8; 4], u8); 2] = [([10, 42, 0, 0], 16), ([10, 43, 0, 0], 16)];
-
-/// Whether an address is in the cluster's pod or service range.
-pub fn in_k8s_ranges(ip: [u8; 4]) -> bool {
-    K8S_RANGES.iter().any(|(net, bits)| {
-        let mask = u32::MAX << (32 - *bits as u32);
-        u32::from_be_bytes(ip) & mask == u32::from_be_bytes(*net)
-    })
 }
 
 /// Events kept for `docker events --since`.
@@ -5190,18 +5127,13 @@ impl Engine {
                             c.attached.clear();
                             lock_log(&c.log).end_follow();
                             persist = !c.spec.auto_remove;
-                            let p = &c.spec.restart;
-                            let wants = match p.name.as_str() {
-                                "always" | "unless-stopped" => !c.stopped_by_user,
-                                "on-failure" => code != 0 && !c.stopped_by_user && (p.max_retries == 0 || c.restart_count < p.max_retries),
-                                _ => false,
-                            };
                             // Not for the engine's own stop (Stop, the VM's sleep on
                             // request): Start brings those back.
                             let engine_stop = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.parking.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped();
-                            if wants && !c.spec.auto_remove && !engine_stop {
+                            let p = &c.spec.restart;
+                            if let Some(next) = restart_next_count(&p.name, p.max_retries, c.restart_count, code, c.stopped_by_user, c.spec.auto_remove, engine_stop) {
                                 let backoff = restart_backoff(c.restart_count);
-                                c.restart_count = c.restart_count.saturating_add(1);
+                                c.restart_count = next;
                                 c.restart_pending = true;
                                 restart_in = Some(backoff);
                             }
@@ -10617,23 +10549,11 @@ fn take_network_address<T>(addresses: &mut Vec<(String, T)>, network: &str) -> O
     addresses.iter().position(|(name, _)| name == network).map(|i| addresses.remove(i).1)
 }
 
-/// The lowest `n` for which a running container has no `eth{n}` yet, given
-/// its extra networks as (network, n). `eth0` is its first network.
-fn free_ifnum(taken: &[(String, u32)]) -> u32 {
-    (1..).find(|n| taken.iter().all(|(_, t)| t != n)).expect("fewer networks than numbers")
-}
-
 /// Takes the lowest free interface number for `network`.
 fn take_ifnum(taken: &mut Vec<(String, u32)>, network: &str) -> u32 {
     let n = free_ifnum(taken);
     taken.push((network.to_owned(), n));
     n
-}
-
-/// Gives back the number `network` took. By number as well as by name: the
-/// network may have joined again, under another number, since.
-fn drop_ifnum(taken: &mut Vec<(String, u32)>, network: &str, n: u32) {
-    taken.retain(|(x, t)| !(x == network && *t == n));
 }
 
 /// Keep explicit host mappings and links in order. A mapped host name must
@@ -10829,27 +10749,6 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// How the VM came to an end, for what the log says about it.
-#[derive(Debug, PartialEq, Eq)]
-enum VmEnd {
-    /// Put to sleep: idle, Stop, or a restart of the VM.
-    Slept,
-    /// Stopped with the daemon, which was asked to stop.
-    ShutDown,
-    /// Nobody asked: an error.
-    Crashed,
-}
-
-fn vm_end(sleeping: bool, shutting_down: bool) -> VmEnd {
-    if sleeping {
-        VmEnd::Slept
-    } else if shutting_down {
-        VmEnd::ShutDown
-    } else {
-        VmEnd::Crashed
-    }
-}
-
 /// Whether the container's restart policy starts it when the daemon comes
 /// up, or on Start after Stop: `always`, and `unless-stopped` unless the
 /// user stopped it (`docker stop`), as Docker's daemon does.
@@ -10994,7 +10893,7 @@ fn resolve(st: &State, key: &str) -> Result<String, Error> {
 pub fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     random_fill(&mut b);
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    hex_lower(&b).into_iter().map(char::from).collect()
 }
 
 /// Fills `b` from the system's generator (getrandom, getentropy,
@@ -11017,14 +10916,6 @@ fn own_name(d: &str) -> String {
 
 fn valid_domain_name(d: &str) -> bool {
     crate::weburl::plain_name(d)
-}
-
-/// Docker's container-name rule: `[a-zA-Z0-9][a-zA-Z0-9_.-]*`. A name is a
-/// DNS label on user networks and part of `<name>.asagiri.localhost`, so it
-/// must not carry spaces, slashes or control characters, nor start with a
-/// dot, dash or underscore.
-pub(super) fn valid_container_name(n: &str) -> bool {
-    n.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 /// Docker's words for a name another container has, on create and rename,
@@ -11176,6 +11067,22 @@ mod refusal_tests {
         assert_eq!(super::boot_refusal(true, false), Some(super::STOPPED));
         assert_eq!(super::boot_refusal(true, true), Some(super::STOPPED));
         assert!(super::STOPPED.starts_with("Asagiri is stopped") && super::STOPPED.contains("`asagiri start`"), "{}", super::STOPPED);
+    }
+}
+
+#[cfg(test)]
+mod stop_wait_tests {
+    use std::time::{Duration, Instant};
+
+    /// `docker stop -t 9223372036854775807` waits as long as it takes, as a
+    /// negative timeout does, instead of panicking when `Instant + wait`
+    /// overflows.
+    #[test]
+    fn a_huge_stop_timeout_waits_a_year_without_overflowing_an_instant() {
+        assert_eq!(super::stop_wait(10), Duration::from_secs(10));
+        assert_eq!(super::stop_wait(-1), Duration::from_secs(365 * 86_400));
+        assert_eq!(super::stop_wait(i64::MAX), Duration::from_secs(365 * 86_400));
+        assert!(Instant::now().checked_add(super::stop_wait(i64::MAX)).is_some());
     }
 }
 
@@ -11393,13 +11300,20 @@ mod name_in_use_tests {
 mod resource_setting_tests {
     use std::time::{Duration, Instant};
 
+    use super::pressure_is_shortage::{MEMORY_HEADROOM_MAX, MEMORY_HEADROOM_MIN, PRESSURE_CRITICAL_AVAIL};
     use super::{
-        balloon_enabled_for, boot_without_vm, memory_headroom, pressure_is_shortage, should_log_balloon, swap_mib_for, BalloonLogEvent,
-        BalloonLogSnapshot, BalloonReason, Event, LinkId, BALLOON_LOG_INTERVAL, BALLOON_LOG_STEP, MAX_SWAP_MIB, PRESSURE_CRITICAL_AVAIL,
+        balloon_enabled_for, boot_without_vm, should_log_balloon, swap_mib_for, BalloonLogEvent, BalloonLogSnapshot, BalloonReason, Event,
+        LinkId, BALLOON_LOG_INTERVAL, BALLOON_LOG_STEP,
     };
 
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
+
+    /// The headroom `pressure_is_shortage` keeps (proved there for every
+    /// ceiling): `H(C) = (C / 4).clamp(512 MiB, 2 GiB)`.
+    fn memory_headroom(ceiling: u64) -> u64 {
+        (ceiling / 4).clamp(MEMORY_HEADROOM_MIN, MEMORY_HEADROOM_MAX)
+    }
 
     /// Regression for Kiri-1319: a PSI stall only grows the balloon (and
     /// restarts its quiet period) when MemAvailable is under the headroom,
@@ -11461,47 +11375,25 @@ mod resource_setting_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The settle-window exemption itself, without an `Engine`: under the
-    /// headroom, a mild stall waits out `SHRINK_SETTLE`, a stall under the
-    /// critical floor grows now, and so does any full stall.
+    /// The settle window's critical floor: `PRESSURE_CRITICAL_AVAIL` on a
+    /// small ceiling, half the headroom on a large one. Which stalls count
+    /// as a shortage, settling or not, is proved for every input by
+    /// proofs/asagiri-engine-pressure-is-shortage.rs.
     #[test]
-    fn pressure_is_shortage_exempts_critical_shortages_from_the_shrink_settle() {
-        let ceiling = 8 * GIB;
-        let headroom = memory_headroom(ceiling);
-        // `PRESSURE_CRITICAL_AVAIL` on a small ceiling, half the headroom on a
-        // large one.
+    fn the_critical_floor_is_256_mib_or_half_the_headroom() {
+        let headroom = memory_headroom(8 * GIB);
         assert_eq!(PRESSURE_CRITICAL_AVAIL.max(headroom / 2), headroom / 2);
         assert_eq!(PRESSURE_CRITICAL_AVAIL.max(memory_headroom(GIB) / 2), PRESSURE_CRITICAL_AVAIL);
-
-        // Plenty available is never a shortage, settling or not.
-        assert!(!pressure_is_shortage(ceiling, headroom, 0, false));
-        assert!(!pressure_is_shortage(ceiling, headroom + GIB, 0, false));
-
-        // Under the headroom and not settling: short.
-        assert!(pressure_is_shortage(ceiling, headroom - 1, 0, false));
-        // Under the headroom but mild, settling: the shrink's own reclaim.
-        assert!(!pressure_is_shortage(ceiling, headroom / 2 + 1, 0, true));
-        // Below the critical floor, settling: short anyway.
-        assert!(pressure_is_shortage(ceiling, headroom / 2 - 1, 0, true));
-        // Exactly at a small ceiling's 256 MiB floor is still mild; a byte
-        // under it is not.
-        assert!(!pressure_is_shortage(GIB, PRESSURE_CRITICAL_AVAIL, 0, true));
-        assert!(pressure_is_shortage(GIB, PRESSURE_CRITICAL_AVAIL - 1, 0, true));
-        // A full stall, settling or not: short.
-        assert!(pressure_is_shortage(ceiling, headroom / 2 + 1, 1, true));
     }
 
-    /// The VM's swap (#326): `ASAGIRI_SWAP_MIB`, else `vm.json`, else 1 GiB
-    /// as in Docker Desktop, never above the most Settings offers.
+    /// The VM's swap (#326): `ASAGIRI_SWAP_MIB`, trimmed, before `vm.json`.
+    /// The choice itself, the 1 GiB default and the cap are proved for every
+    /// input (proofs/asagiri-engine-swap-mib-from.rs); this checks the wrapper.
     #[test]
-    fn swap_is_the_environment_then_the_setting_then_one_gib() {
-        assert_eq!(swap_mib_for(None, None), 1024);
-        assert_eq!(swap_mib_for(None, Some(0)), 0);
-        assert_eq!(swap_mib_for(None, Some(4096)), 4096);
+    fn swap_reads_the_trimmed_environment_before_the_setting() {
         assert_eq!(swap_mib_for(Some("512"), Some(4096)), 512);
         assert_eq!(swap_mib_for(Some(" 0 "), None), 0);
         assert_eq!(swap_mib_for(Some("lots"), Some(2048)), 2048, "an unreadable variable is ignored");
-        assert_eq!(swap_mib_for(None, Some(1 << 30)), MAX_SWAP_MIB);
     }
 
     /// `"balloon": false` in `vm.json` and `ASAGIRI_NO_BALLOON=1` disable
@@ -11590,15 +11482,8 @@ mod resource_setting_tests {
 
 #[cfg(test)]
 mod k8s_range_tests {
-    #[test]
-    fn only_the_clusters_pod_and_service_ranges_can_be_forwarded() {
-        assert!(super::in_k8s_ranges([10, 43, 42, 10]));
-        assert!(super::in_k8s_ranges([10, 42, 0, 17]));
-        assert!(!super::in_k8s_ranges([10, 44, 0, 1]));
-        assert!(!super::in_k8s_ranges([172, 17, 0, 4]));
-        assert!(!super::in_k8s_ranges([127, 0, 0, 1]));
-        assert!(!super::in_k8s_ranges([192, 168, 64, 1]));
-    }
+    // Only the cluster's pod and service ranges can be forwarded: proved for
+    // every address by proofs/asagiri-engine-in-k8s-ranges.rs.
 }
 
 /// Docker's `CloseMonitorChannel`: the monitor stops, and a container whose
@@ -11876,17 +11761,6 @@ impl Engine {
 
 #[cfg(test)]
 mod ifnum_tests {
-    #[test]
-    fn a_new_network_takes_the_lowest_interface_number_not_in_use() {
-        let on = |ns: &[u32]| ns.iter().map(|n| (format!("net{n}"), *n)).collect::<Vec<_>>();
-        assert_eq!(super::free_ifnum(&on(&[])), 1);
-        assert_eq!(super::free_ifnum(&on(&[1, 2])), 3);
-        // The first of two has left: its number is free, the second's is not.
-        assert_eq!(super::free_ifnum(&on(&[2])), 1);
-        assert_eq!(super::free_ifnum(&on(&[2, 1])), 3);
-        assert_eq!(super::free_ifnum(&on(&[1, 3])), 2);
-    }
-
     #[test]
     fn an_interface_number_is_taken_from_the_moment_it_is_picked() {
         // Two networks joining at once: the second picks while the first is
@@ -12964,17 +12838,9 @@ fn detach_usb() {}
 
 #[cfg(test)]
 mod vm_end_tests {
-    use super::{VmEnd, vm_end};
-
-    /// A stop that was asked for (the daemon's shutdown, `systemctl stop
-    /// asagiri`) is no error; only a VM that ended on its own is.
-    #[test]
-    fn only_an_unrequested_vm_end_is_an_error() {
-        assert_eq!(vm_end(false, true), VmEnd::ShutDown);
-        assert_eq!(vm_end(true, false), VmEnd::Slept);
-        assert_eq!(vm_end(true, true), VmEnd::Slept);
-        assert_eq!(vm_end(false, false), VmEnd::Crashed);
-    }
+    // A stop that was asked for (the daemon's shutdown, `systemctl stop
+    // asagiri`) is no error; only a VM that ended on its own is: proved for
+    // all four inputs by proofs/asagiri-engine-vm-end.rs.
 }
 
 #[cfg(test)]
@@ -15042,15 +14908,11 @@ mod leave_first_network_tests {
         done(engine, dir);
     }
 
-    /// A container name starts with a letter or digit, as Docker's does.
+    /// A rename to a name Docker's rule refuses is a bad request. The rule
+    /// itself is proved for every string
+    /// (proofs/asagiri-engine-valid-container-name.rs).
     #[test]
-    fn a_container_name_starts_with_a_letter_or_digit() {
-        for ok in ["a", "db", "0db", "my_db-1.x", "DB"] {
-            assert!(valid_container_name(ok), "{ok}");
-        }
-        for bad in ["", ".db", "-db", "_db", "d b", "d/b", "dé"] {
-            assert!(!valid_container_name(bad), "{bad}");
-        }
+    fn a_rename_to_a_name_starting_with_an_underscore_is_refused() {
         let (engine, id, dir) = engine("badname", &[]);
         assert!(matches!(engine.rename(&id, "_x"), Err(Error::BadRequest(_))));
         done(engine, dir);
@@ -15334,27 +15196,9 @@ mod leave_first_network_tests {
         assert_eq!(super::bridge_host_binding(Some(&net), &[b("")]), Ok(None));
     }
 
-    #[test]
-    fn port_forward_target_skips_host_network_only_on_linux() {
-        // On Linux (host_shares_netns = true), --network host shares the daemon's
-        // own network namespace, so published PortBindings are not bound by the
-        // host relay (#764); on macOS (host_shares_netns = false), --network host
-        // runs inside the Linux VM's netns so the Mac relay forwards to 127.0.0.1 (#732).
-        assert_eq!(super::port_forward_target("host", None, true), None);
-        assert_eq!(super::port_forward_target("host", Some([0; 4]), true), None);
-        assert_eq!(super::port_forward_target("host", None, false), Some([127, 0, 0, 1]));
-        assert_eq!(super::port_forward_target("host", Some([0; 4]), false), Some([127, 0, 0, 1]));
-
-        // Bridge and user networks forward to their assigned IPv4 on both platforms.
-        for linux in [false, true] {
-            assert_eq!(super::port_forward_target("bridge", Some([172, 17, 0, 2]), linux), Some([172, 17, 0, 2]));
-            assert_eq!(super::port_forward_target("app-net", Some([10, 88, 0, 3]), linux), Some([10, 88, 0, 3]));
-            assert_eq!(super::port_forward_target("bridge", None, linux), None);
-            assert_eq!(super::port_forward_target("bridge", Some([0; 4]), linux), None);
-            assert_eq!(super::port_forward_target("none", Some([172, 17, 0, 2]), linux), None);
-            assert_eq!(super::port_forward_target("container:abc", Some([172, 17, 0, 2]), linux), None);
-        }
-    }
+    // Which address host port forwards target, by network mode, platform,
+    // internal network and address: proved for every input by
+    // proofs/asagiri-engine-port-forward-target-for.rs.
 
     /// Records saved before a container could leave all its networks load,
     /// as on a network.
@@ -15488,7 +15332,7 @@ mod internal_port_isolation_tests {
                 assert_eq!(ft.ip, [10, 97, 0, 2]);
                 assert_eq!(ft.net.as_ref().map(|n| n.name.as_str()), Some("open-only"));
             }
-            // host mode behaves identically to port_forward_target.
+            // host mode behaves identically to port_forward_target_for.
             c.spec.network_mode = "host".into();
             assert_eq!(resolve_forwarding_target(c, &nets, false).map(|t| t.ip), Some([127, 0, 0, 1]));
             assert!(resolve_forwarding_target(c, &nets, true).is_none());
@@ -17486,16 +17330,6 @@ mod exit_forwards_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn detects_guest_missing_unpacked_layer_error() {
-        assert!(super::is_missing_unpacked_layer_error(
-            "run f0991bd92f25: layer sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7 is not unpacked"
-        ));
-        assert!(super::is_missing_unpacked_layer_error("layer sha256:0123 is not unpacked"));
-        assert!(!super::is_missing_unpacked_layer_error("run c1: mount /payload: No space left on device"));
-        assert!(!super::is_missing_unpacked_layer_error("the VM stopped"));
-    }
-
     /// Regression test for #989: `asagiri-k8s` (`dev.asagiri.k8s`) bind-mounts `/Users`
     /// and `/Volumes` on macOS (and `/mnt` on Linux/WSL) for pod `hostPath`
     /// access, which must NOT cause `mac_bind_sources` or `wsl_bind_sources` to
@@ -17845,10 +17679,6 @@ fn resolve_owned_selinux_labels(
     Ok((proc_lbl.unwrap_or_default(), mnt_lbl.unwrap_or_default()))
 }
 
-fn is_missing_unpacked_layer_error(msg: &str) -> bool {
-    msg.contains("layer sha256:") && msg.ends_with(" is not unpacked")
-}
-
 #[cfg(test)]
 mod unpack_answer_tests {
     use std::io::{Read, Write};
@@ -17858,18 +17688,10 @@ mod unpack_answer_tests {
 
     use asagiri_image::registry::LayerSink;
 
-    /// A layer the guest computed is kept only with the config's diff_id;
-    /// one it reports `present` only when this store saw the blob unpack
-    /// to that diff_id itself.
-    #[test]
-    fn present_is_not_a_match_by_itself() {
-        let (d, other) = ("sha256:aa", "sha256:bb");
-        assert!(super::unpack_matches(d, d, None));
-        assert!(!super::unpack_matches(other, d, Some(d)));
-        assert!(!super::unpack_matches("present", d, None), "unknown: not kept as a match");
-        assert!(!super::unpack_matches("present", d, Some(other)), "seen to unpack to another");
-        assert!(super::unpack_matches("present", d, Some(d)));
-    }
+    // A layer the guest computed is kept only with the config's diff_id;
+    // one it reports `present` only when this store saw the blob unpack
+    // to that diff_id itself: proved for every answer by
+    // proofs/asagiri-engine-unpack-matches.rs.
 
     /// Writing 16 MiB into an `UnpackSink` whose peer never reads must never
     /// block the caller: the bounded queue fills, aborts the tee cleanly, and

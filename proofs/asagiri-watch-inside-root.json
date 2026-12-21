@@ -1,0 +1,68 @@
+{
+  "summary": "A Mac path is under a bind source exactly when its first bytes spell the source without trailing slashes (ignoring ASCII case unless the volume is case-sensitive) and a component ends there, so /opt/work2 is never under /opt/work, and '/' holds every path.",
+  "source": "crates/asagiri/src/daemon/watch/inside_root.rs",
+  "signature": "pub(super) fn inside_root(path: &[u8], root: &[u8], sensitive: bool) -> Option<usize> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while cut > 0 && root[cut - 1] == b'/' {",
+      "file": "proofs/asagiri-watch-inside-root-trim.txt"
+    },
+    {
+      "anchor": "    if cut == 0 {",
+      "file": "proofs/asagiri-watch-inside-root-unique.txt"
+    },
+    {
+      "anchor": "    while index < cut {",
+      "file": "proofs/asagiri-watch-inside-root-compare.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "prefix-confusion",
+      "before": "path.len() == cut || path[cut] == b'/'",
+      "after": "path.len() >= cut"
+    },
+    {
+      "name": "short-path-unchecked",
+      "before": "if path.len() < cut {",
+      "after": "if path.len() + 1 < cut {"
+    },
+    {
+      "name": "always-insensitive",
+      "before": "let same = if sensitive {",
+      "after": "let same = if false {"
+    },
+    {
+      "name": "always-sensitive",
+      "before": "let same = if sensitive {",
+      "after": "let same = if true {"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "fold-one-letter-short",
+      "before": "let a = if matches!(a, b'A'..=b'Z')",
+      "after": "let a = if matches!(a, b'A'..=b'Y')"
+    },
+    {
+      "name": "root-holds-nothing",
+      "before": "        return Some(0);",
+      "after": "        return None;"
+    },
+    {"name": "trim-everything", "before": "        cut -= 1;", "after": "        cut = 0;"},
+    {"name": "fold-path-only", "before": "let b = if matches!(b, b'A'..=b'Z') { b + 32 } else { b };", "after": "let b = b;"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,8 @@
+    while same < PLUGINS_DIR.len() && same < p.len() && p[same] == PLUGINS_DIR[same]
+        invariant
+            p@ == encode_utf8(path@),
+            same <= 17,
+            same <= p@.len(),
+            forall|k: int| 0 <= k < same ==> p@[k] == PLUGINS_DIR@[k],
+        decreases 17 - same,
+    {

@@ -1,0 +1,6 @@
+    proof {
+        path_shape(stem_of(slice@));
+        assert(slice@ =~= stem_of(slice@) + suffix_bytes());
+        assert(component(stem_of(slice@), stem_of(slice@).len() as int) =~= seq![b'/'] + slice@);
+    }
+    Ok(path)

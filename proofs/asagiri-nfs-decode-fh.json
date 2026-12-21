@@ -1,0 +1,52 @@
+{
+  "summary": "A file handle decodes exactly when it is 16 bytes, to the big-endian u64s in bytes 0..8 (generation) and 8..16 (index); every other length is refused, and nothing is read past the end.",
+  "source": "crates/asagiri/src/daemon/nfs/decode_fh.rs",
+  "signature": "pub(super) fn decode_fh(fh: &[u8]) -> Option<(u64, u64)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    Some((generation, i))",
+      "file": "proofs/asagiri-nfs-decode-fh-join.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-longer",
+      "before": "fh.len() != 16",
+      "after": "fh.len() < 16"
+    },
+    {
+      "name": "generation-byte-misplaced",
+      "before": "((fh[3] as u64) << 32)",
+      "after": "((fh[3] as u64) << 31)"
+    },
+    {
+      "name": "index-reads-generation-byte",
+      "before": "((fh[9] as u64) << 48)",
+      "after": "((fh[1] as u64) << 48)"
+    },
+    {
+      "name": "index-low-byte-dropped",
+      "before": "        | (fh[15] as u64);",
+      "after": "        | 0;"
+    },
+    {
+      "name": "reviewer-short-is-zero",
+      "before": "return None;",
+      "after": "return Some((0, 0));"
+    },
+    {
+      "name": "reviewer-low-byte-halved",
+      "before": "(fh[7] as u64);",
+      "after": "(fh[7] as u64) / 2;"
+    }
+  ],
+  "retired_tests": []
+}

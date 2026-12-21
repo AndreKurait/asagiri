@@ -1,0 +1,7 @@
+    while index < candidates.len()
+        invariant
+            0 <= index <= candidates@.len(),
+            !daemon_matches(exe_dev, exe_ino, daemon_dev, daemon_ino),
+            forall|j: int| 0 <= j < index ==> !candidate_trusted(#[trigger] candidates@[j], exe_dev, exe_ino, want_uid),
+        decreases candidates@.len() - index,
+    {

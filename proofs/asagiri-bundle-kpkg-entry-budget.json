@@ -1,0 +1,25 @@
+{
+  "summary": "Each regular file a .kpkg extraction accepts keeps it within 500 files and 64 MiB in all, for every header size up to u64::MAX, with an exact read limit of the bytes left plus one that cannot overflow.",
+  "source": "crates/asagiri/src/plugins/bundle/kpkg_entry_budget.rs",
+  "signature": "pub(super) fn kpkg_entry_budget(file_count: usize, total_bytes: u64, size: u64) -> Result<(usize, u64, u64), KpkgLimit> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "one-file-too-many", "before": "file_count >= MAX_KPKG_FILES", "after": "file_count > MAX_KPKG_FILES"},
+    {"name": "one-byte-too-many", "before": "total > MAX_KPKG_EXTRACTED_BYTES", "after": "total >= MAX_KPKG_EXTRACTED_BYTES"},
+    {"name": "wrapping-total", "before": "total_bytes.saturating_add(size)", "after": "total_bytes.wrapping_add(size)"},
+    {"name": "no-size-limit", "before": "total > MAX_KPKG_EXTRACTED_BYTES", "after": "false"},
+    {"name": "count-not-advanced", "before": "Ok((file_count + 1,", "after": "Ok((file_count,"},
+    {"name": "read-limit-without-room", "before": "MAX_KPKG_EXTRACTED_BYTES - (total - size) + 1", "after": "MAX_KPKG_EXTRACTED_BYTES - total + 1"},
+    {"name": "read-limit-no-extra-byte", "before": "(total - size) + 1))", "after": "(total - size)))"},
+    {"name": "review-total-not-advanced", "before": "Ok((file_count + 1, total,", "after": "Ok((file_count + 1, total_bytes,"},
+    {"name": "review-clamped-total", "before": "total_bytes.saturating_add(size);", "after": "total_bytes.saturating_add(size).min(MAX_KPKG_EXTRACTED_BYTES);"},
+    {"name": "raise-file-limit", "before": "MAX_KPKG_FILES: usize = 500", "after": "MAX_KPKG_FILES: usize = 501"},
+    {"name": "raise-byte-limit", "before": "64 * 1024", "after": "65 * 1024"}
+  ],
+  "retired_tests": []
+}

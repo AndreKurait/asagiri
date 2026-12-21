@@ -1,0 +1,21 @@
+    proof {
+        lemma_at_end(bytes@);
+        if !inside && field < 3 {
+            lemma_absent(bytes@, field as nat);
+            lemma_bad_field(bytes@, field as nat);
+        }
+        if inside {
+            if any_digit {
+                lemma_field_read(bytes@, field as nat, index as int, value);
+                if field < 2 {
+                    lemma_absent(bytes@, (field + 1) as nat);
+                    lemma_bad_field(bytes@, (field + 1) as nat);
+                }
+            } else {
+                lemma_next_field(bytes@, field as nat);
+                lemma_bad_field(bytes@, field as nat);
+            }
+        }
+    }
+    if inside {
+        if !any_digit {

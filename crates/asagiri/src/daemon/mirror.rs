@@ -25,6 +25,12 @@ use asagiri_image::{Image, Reference};
 
 use super::engine::Engine;
 
+mod quoted;
+mod remembered_in;
+
+use quoted::quoted;
+use remembered_in::remembered_in;
+
 /// Tried first, so a builder started by buildx after a daemon restart still
 /// finds the mirror its config names.
 const PORT: u16 = 47_391;
@@ -260,31 +266,11 @@ pub fn registry_names(engine: &Engine) -> Vec<String> {
 /// Registries the store's images have named since the engine started: a
 /// few dozen at most, bounded all the same.
 static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-const MAX_SEEN: usize = 256;
 
 /// `now` (the store's registries) with those [`SEEN`] before, Docker Hub
 /// first; `now` is remembered too.
 fn remembered(now: Vec<String>) -> Vec<String> {
     remembered_in(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), now)
-}
-
-/// [`remembered`] with `seen` as the memory. Every registry in `now` is
-/// always in the answer; past [`MAX_SEEN`] the oldest of those no longer
-/// in the store are forgotten. Docker Hub is always there, and takes no
-/// place in the memory.
-fn remembered_in(seen: &mut Vec<String>, now: Vec<String>) -> Vec<String> {
-    for r in &now {
-        if r != "docker.io" && !seen.contains(r) {
-            seen.push(r.clone());
-        }
-    }
-    while seen.len() > MAX_SEEN {
-        let Some(i) = seen.iter().position(|r| !now.contains(r)) else { break };
-        seen.remove(i);
-    }
-    let mut names = vec!["docker.io".to_owned()];
-    names.extend(seen.iter().cloned());
-    names
 }
 
 /// The mirror's `host:port` as reached from the builder container (`127.0.0.1`
@@ -338,29 +324,6 @@ pub fn config_for(engine: &Engine, configured: &super::registry_config::Config, 
         }
     }
     render_config(registries, http, &configured.settings)
-}
-
-/// A TOML basic string. A name or a mirror goes into buildkitd.toml, and one
-/// with a quote, a backslash or a control character in it would close or
-/// break the string: buildkitd would refuse the whole file, so every build
-/// would fail, and the image that carried the name is recorded, so it would
-/// keep failing.
-fn quoted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\u{:04X}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn render_config(registries: Vec<(String, Vec<String>)>, http: Vec<String>, settings: &asagiri_image::RegistrySettings) -> String {
@@ -686,13 +649,14 @@ fn manifest(store: &asagiri_image::Store, i: &Image) -> Option<(Vec<u8>, String)
 fn parse(path: &str, token: &str) -> Option<(String, String, bool, String)> {
     let rest = path.strip_prefix("/v2/")?.strip_prefix(token)?.strip_prefix('/')?;
     let (registry, rest) = rest.split_once('/')?;
-    let (repo, kind, reference) = if let Some((repo, r)) = rest.rsplit_once("/manifests/") {
-        (repo, true, r)
-    } else {
-        let (repo, r) = rest.rsplit_once("/blobs/")?;
-        (repo, false, r)
+    // The reference is the last segment and the kind the one before it: a
+    // repository may itself have a component named `manifests` or `blobs`.
+    let (head, reference) = rest.rsplit_once('/')?;
+    let (repo, kind) = match head.strip_suffix("/manifests") {
+        Some(repo) => (repo, true),
+        None => (head.strip_suffix("/blobs")?, false),
     };
-    (!repo.is_empty() && !reference.is_empty() && !reference.contains('/')).then(|| (registry.to_owned(), repo.to_owned(), kind, reference.to_owned()))
+    (!repo.is_empty() && !reference.is_empty()).then(|| (registry.to_owned(), repo.to_owned(), kind, reference.to_owned()))
 }
 
 /// Local names stay available even when another tag of the same image has
@@ -882,6 +846,7 @@ fn lookup_with_engine(
 
 #[cfg(test)]
 mod tests {
+    use super::remembered_in::MAX_SEEN;
     use super::*;
 
     /// A registry the store named once keeps its builder table after its
@@ -955,6 +920,22 @@ mod tests {
         assert_eq!(parse("/v2/wrong/docker.io/library/a/manifests/x", "tok"), None);
         assert_eq!(parse("/v2/tok/docker.io/manifests/x", "tok"), None);
         assert_eq!(parse("/v2/", "tok"), None);
+    }
+
+    /// A repository with a component named `manifests` or `blobs` is a valid
+    /// name (Docker's `pathComponent`); its blobs and manifests are found.
+    #[test]
+    fn a_repository_component_may_be_named_like_a_kind() {
+        assert_eq!(
+            parse("/v2/tok/docker.io/foo/manifests/bar/blobs/sha256:ab", "tok"),
+            Some(("docker.io".into(), "foo/manifests/bar".into(), false, "sha256:ab".into()))
+        );
+        assert_eq!(
+            parse("/v2/tok/docker.io/foo/blobs/bar/manifests/dev", "tok"),
+            Some(("docker.io".into(), "foo/blobs/bar".into(), true, "dev".into()))
+        );
+        assert_eq!(parse("/v2/tok/docker.io/foo/manifests/bar/blobs/", "tok"), None);
+        assert_eq!(parse("/v2/tok/docker.io/foo/manifests/a/b", "tok"), None);
     }
 
     #[test]
@@ -1167,11 +1148,7 @@ mod tests {
     /// the image is removed (#746).
     #[test]
     fn names_are_quoted_for_toml() {
-        assert_eq!(super::quoted("registry.corp"), "\"registry.corp\"");
-        assert_eq!(super::quoted("evil\".com"), "\"evil\\\".com\"");
-        assert_eq!(super::quoted("a\\b"), "\"a\\\\b\"");
-        assert_eq!(super::quoted("a\nb\rc\td"), "\"a\\nb\\rc\\td\"");
-        assert_eq!(super::quoted("a\u{7}b\u{7f}c"), "\"a\\u0007b\\u007Fc\"");
+        // quoted() itself is proved for every string by proofs/asagiri-mirror-quoted.rs.
         let mut registries = Vec::new();
         add_mirror(&mut registries, "evil\"].com\n[worker.oci]", "127.0.0.1:47391/tok/evil\"].com\n[worker.oci]".into());
         let toml = super::render_config(registries, vec![], &asagiri_image::RegistrySettings::default());

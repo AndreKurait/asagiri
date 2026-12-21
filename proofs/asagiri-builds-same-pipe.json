@@ -1,0 +1,97 @@
+{
+  "summary": "Two trimmed Docker hosts name the same pipe exactly when, with backslashes read as slashes and ASCII letters lowered, both start with npipe:// and agree after the slashes that follow it.",
+  "source": "crates/asagiri/src/builds/same_pipe_bytes.rs",
+  "signature": "pub(super) fn same_pipe_bytes(host: &[u8], endpoint: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < 8 {",
+      "file": "proofs/asagiri-builds-same-pipe-prefix.txt"
+    },
+    {
+      "anchor": "    while h < host.len() && (host[h] == b'/' || host[h] == b'\\\\') {",
+      "file": "proofs/asagiri-builds-same-pipe-skip-host.txt"
+    },
+    {
+      "anchor": "    while e < endpoint.len() && (endpoint[e] == b'/' || endpoint[e] == b'\\\\') {",
+      "file": "proofs/asagiri-builds-same-pipe-skip-endpoint.txt"
+    },
+    {
+      "anchor": "        e += 1;\n    }\n    if host.len()",
+      "file": "proofs/asagiri-builds-same-pipe-skipped.txt"
+    },
+    {
+      "anchor": "    while h < host.len() {",
+      "file": "proofs/asagiri-builds-same-pipe-loop.txt"
+    },
+    {
+      "anchor": "        if left != right {",
+      "file": "proofs/asagiri-builds-same-pipe-differ.txt"
+    },
+    {
+      "anchor": "        h += 1;\n        e += 1;\n    }",
+      "file": "proofs/asagiri-builds-same-pipe-equal.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "endpoint-scheme-unchecked",
+      "before": "left != scheme[index] || right != scheme[index]",
+      "after": "left != scheme[index]"
+    },
+    {
+      "name": "host-case-kept",
+      "before": "let left = if matches!(slashed, b'A'..=b'Z') { slashed + 32 } else { slashed };\n        let slashed = if endpoint[index]",
+      "after": "let left = slashed;\n        let slashed = if endpoint[index]"
+    },
+    {
+      "name": "host-backslash-kept",
+      "before": "let slashed = if host[h] == b'\\\\' { b'/' } else { host[h] };",
+      "after": "let slashed = host[h];"
+    },
+    {
+      "name": "host-byte-after-scheme-skipped",
+      "before": "let mut h = 8usize;",
+      "after": "let mut h = 9usize;"
+    },
+    {
+      "name": "length-unchecked",
+      "before": "if host.len() - h != endpoint.len() - e {",
+      "after": "if host.len() - h < endpoint.len() - e {"
+    },
+    {
+      "name": "mismatch-ignored",
+      "before": "            return false;\n        }\n        h += 1;",
+      "after": "            return true;\n        }\n        h += 1;"
+    },
+    {
+      "name": "endpoint-backslash-kept",
+      "before": "let slashed = if endpoint[e] == b'\\\\' { b'/' } else { endpoint[e] };",
+      "after": "let slashed = endpoint[e];"
+    },
+    {
+      "name": "capital-z-kept",
+      "before": "let right = if matches!(slashed, b'A'..=b'Z') { slashed + 32 } else { slashed };\n        if left != right",
+      "after": "let right = if matches!(slashed, b'A'..=b'Y') { slashed + 32 } else { slashed };\n        if left != right"
+    },
+    {
+      "name": "scheme-letter-wrong",
+      "before": "[b'n', b'p', b'i',",
+      "after": "[b'n', b'p', b'y',"
+    },
+    {
+      "name": "endpoint-tail-read-from-host",
+      "before": "let slashed = if endpoint[e] == b'\\\\' { b'/' } else { endpoint[e] };",
+      "after": "let slashed = if endpoint[e] == b'\\\\' { b'/' } else { host[h] };"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,16 @@
+    proof {
+        let b: u8 = q@[2];
+        assert(0x80u8 | (b & 0x01u8) == 0x80 + b % 2) by (bit_vector);
+        assert(0x80u8 | 5u8 == 0x85u8) by (bit_vector);
+    }
+    while k < 12
+        invariant
+            6 <= k <= 12,
+            12 <= end <= q@.len(),
+            r@.len() == end,
+            r@[2] == 0x80 + q@[2] % 2,
+            r@[3] == 0x85,
+            forall|j: int| 6 <= j < k ==> r@[j] == 0,
+            forall|j: int| 0 <= j < end && (j < 2 || 4 <= j < 6 || 12 <= j) ==> r@[j] == q@[j],
+        decreases 12 - k,
+    {

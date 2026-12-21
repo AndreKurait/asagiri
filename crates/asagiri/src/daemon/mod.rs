@@ -17,6 +17,7 @@ mod buildfetch;
 mod buildports;
 mod buildssh;
 mod caller;
+mod connection_limit_value;
 #[cfg(target_os = "linux")]
 mod wsl_sockets;
 mod builder;
@@ -100,6 +101,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::diag;
+use connection_limit_value::connection_limit_value;
 
 /// `~/.asagiri` (`~/.asagiri-dev` for Asagiri Dev): the daemon's state (the CA key, proxy settings). Always under
 /// HOME: `ASAGIRI_SOCKET` may point the socket anywhere, but it must not move
@@ -183,14 +185,10 @@ pub(crate) fn raise_open_files() {
     }
 }
 
+/// `ASAGIRI_MAX_CONNECTIONS` (None: not set) as a limit, or InvalidInput.
 fn connection_limit(value: Option<&str>) -> io::Result<usize> {
-    let Some(value) = value else { return Ok(2048) };
-    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
-        if let Ok(limit @ 1..=4096) = value.parse::<usize>() {
-            return Ok(limit);
-        }
-    }
-    Err(io::Error::new(io::ErrorKind::InvalidInput, "ASAGIRI_MAX_CONNECTIONS must be an integer from 1 to 4096"))
+    connection_limit_value(value.map(str::as_bytes))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "ASAGIRI_MAX_CONNECTIONS must be an integer from 1 to 4096"))
 }
 
 /// Whether the daemon serves containerd's API and the CRI (cri.sock, its
@@ -1827,13 +1825,16 @@ mod tests {
 mod connection_limit_tests {
     use super::connection_limit;
 
+    // Every value is proved for connection_limit_value
+    // (proofs/asagiri-daemon-connection-limit.rs); this checks the wrapper:
+    // the bytes it passes and the error it makes of a refusal.
     #[test]
     fn bounds_and_default_are_explicit() {
         assert_eq!(connection_limit(None).unwrap(), 2048);
-        for value in ["1", "256", "1024", "2048", "4096"] {
+        for value in ["1", "4096"] {
             assert_eq!(connection_limit(Some(value)).unwrap(), value.parse::<usize>().unwrap());
         }
-        for value in ["", "0", "4097", "-1", "+1", " 256", "256 ", "unlimited", "184467440737095516160"] {
+        for value in ["", "0", "4097", "+1"] {
             assert_eq!(connection_limit(Some(value)).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
         }
     }

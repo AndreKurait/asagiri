@@ -1,0 +1,15 @@
+                || label == CORP;
+            proof {
+                if label@.len() > 4 && label@.subrange(0, 4) == xn() {
+                    assert(forall|k: int| 4 <= k < label@.len() ==> ldh(#[trigger] label@[k]));
+                }
+                assert(private == (label@ =~= LOCALDOMAIN@ || label@ =~= LOCALHOST@ || label@ =~= LOCAL@ || label@ =~= INTERNAL@ || label@ =~= LAN@ || label@ =~= HOME@ || label@ =~= CORP@));
+                assert(tld == ((label@.len() >= 2 && letters) || (label@.len() > 4 && label@.subrange(0, 4) =~= XN@)));
+                assert((tld && !private) == valid_tld(label@));
+                assert(label@ =~= s@.subrange(start as int, s@.len() as int));
+                assert(forall|i: int| #[trigger] label_start(s@, i) && next_dot(s@, i) == s@.len() ==> i == start);
+                assert(has_dot(s@) == (start > 0));
+                assert(every_label_valid(s@));
+                assert(last_label_valid(s@) == valid_tld(label@));
+                assert(under_home_arpa(s@) == (s@ =~= HOME_ARPA@ || (s@.len() >= 10 && s@.subrange(s@.len() - 10, s@.len() as int) =~= UNDER_HOME_ARPA@)));
+            }

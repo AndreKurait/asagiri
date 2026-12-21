@@ -5,17 +5,30 @@
 
 use std::cmp::Ordering;
 
+// By path so that asagiri-win, which mounts this file by `#[path]`, finds it too.
+#[path = "version/test_build_bytes.rs"]
+mod test_build_bytes;
+
+use test_build_bytes::test_build_bytes;
+
+#[path = "version/dotted_segments.rs"]
+mod dotted_segments;
+
+use dotted_segments::dotted_segments;
+
 /// Whether `v` reads as a version: `[v]N(.N)*`, optionally `-` and
 /// dot-separated alphanumeric identifiers (`0.3.1-rc.42`, `0.1.8-dev.42`).
+/// Every number, in the core and among the identifiers, must fit `u64`: an
+/// out-of-range one is refused rather than read as 0 or compared as text.
+/// The rule for each part is proved for every input:
+/// proofs/asagiri-version-dotted-segments.rs.
 pub fn is_version(v: &str) -> bool {
     let s = v.strip_prefix('v').unwrap_or(v);
     let (core, pre) = match s.split_once('-') {
         Some((c, p)) => (c, Some(p)),
         None => (s, None),
     };
-    let numeric = |seg: &str| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit());
-    let ident = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    core.split('.').all(numeric) && pre.is_none_or(|p| p.split('.').all(ident))
+    dotted_segments(core.as_bytes(), false) && pre.is_none_or(|p| dotted_segments(p.as_bytes(), true))
 }
 
 fn has_pre_prefix(pre: &str, tag: &str) -> bool {
@@ -25,14 +38,10 @@ fn has_pre_prefix(pre: &str, tag: &str) -> bool {
 }
 
 /// Whether `version` is a non-release CI/RC test build (`-rc.*` or `-dev.*`).
+/// The rule after trimming is proved for every input:
+/// proofs/asagiri-version-test-build-bytes.rs.
 pub fn is_test_build(version: &str) -> bool {
-    let s = version.trim();
-    let s = s.strip_prefix('v').unwrap_or(s);
-    let Some((_, pre)) = s.split_once('-') else {
-        return false;
-    };
-    let pre = pre.split('+').next().unwrap_or(pre);
-    has_pre_prefix(pre, "dev") || has_pre_prefix(pre, "rc")
+    test_build_bytes(version.trim().as_bytes())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -131,5 +140,17 @@ mod tests {
         assert!(newer("0.1.8-dev.43", "0.1.8-dev.42"));
         assert!(is_version("0.3.1-rc.1028"));
         assert!(!is_version("0.3.1-rc..1028"));
+    }
+
+    #[test]
+    fn a_number_that_overflows_u64_is_not_a_version() {
+        assert!(!is_version("99999999999999999999.0.0"));
+        assert!(!is_version("0.3.1-rc.100000000000000000000"));
+        assert!(!newer("99999999999999999999.0.0", "0.3.1"));
+        assert!(!newer("0.3.1-rc.100000000000000000000", "0.3.1-rc.2"));
+        // The largest u64 is still a version, and an identifier with a
+        // letter is text whatever its length.
+        assert!(is_version("18446744073709551615.0.0"));
+        assert!(is_version("0.3.1-rc.100000000000000000000x"));
     }
 }

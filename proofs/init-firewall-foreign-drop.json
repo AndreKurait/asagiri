@@ -1,0 +1,21 @@
+{
+  "summary": "An nf_tables chain is reported as a foreign forward drop exactly when it is a base chain on the forward hook with policy drop, in the inet, ip or ip6 family, and is neither iptables' filter FORWARD (ip, ip6), firewalld's inet table nor Asagiri's own ip or ip6 table.",
+  "source": "crates/asagiri-init/src/linux/firewall/foreign_drop.rs",
+  "signature": "pub(super) fn foreign_drop(family: u8, table: &str, name: &str, hook: Option<u32>, policy: Option<u32>) -> bool {",
+  "minimum_verified": 7,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "own-tables-reported", "before": "        && !ours\n", "after": "\n"},
+    {"name": "iptables-forward-reported", "before": "        && !iptables\n", "after": "\n"},
+    {"name": "firewalld-in-any-family", "before": "family == NFPROTO_INET && table == \"firewalld\"", "after": "table == \"firewalld\""},
+    {"name": "accepting-reported", "before": "policy == Some(NF_DROP)", "after": "policy.is_some()"},
+    {"name": "inet-asagiri-skipped", "before": "table == \"asagiri\" && family != NFPROTO_INET", "after": "table == \"asagiri\""},
+    {"name": "any-family", "before": "        && (family == NFPROTO_INET || family == NFPROTO_IPV4 || family == NFPROTO_IPV6)\n", "after": "\n"},
+    {"name": "wrong-hook", "before": "NF_INET_FORWARD: u32 = 2;", "after": "NF_INET_FORWARD: u32 = 1;"},
+    {"name": "ipv6-family-number", "before": "NFPROTO_IPV6: u8 = 10;", "after": "NFPROTO_IPV6: u8 = 6;"},
+    {"name": "lowercase-forward", "before": "name == \"FORWARD\"", "after": "name == \"forward\""},
+    {"name": "firewalld-by-chain-name", "before": "family == NFPROTO_INET && table == \"firewalld\"", "after": "family == NFPROTO_INET && name == \"firewalld\""},
+    {"name": "hook-or-policy", "before": "hook == Some(NF_INET_FORWARD)\n        && policy", "after": "hook == Some(NF_INET_FORWARD)\n        || policy"}
+  ],
+  "retired_tests": []
+}

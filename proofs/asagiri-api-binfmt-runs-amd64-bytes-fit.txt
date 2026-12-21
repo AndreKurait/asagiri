@@ -1,0 +1,4 @@
+        // A magic line starts here exactly when every byte fit.
+        proof {
+            fits_all_is_magic_line(rule@, start as int);
+        }

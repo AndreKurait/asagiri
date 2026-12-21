@@ -1,0 +1,58 @@
+{
+  "summary": "asagiri builder ARGS is Asagiri's exactly for [], status, help forms, use, use forge|asagiri|buildkit, check, update, update --check and update -y|--yes (case-sensitive, nothing extra); every other vector is docker's.",
+  "source": "crates/asagiri/src/builderswitch/parse_args.rs",
+  "signature": "pub fn parse(args: &[String]) -> Option<Cmd> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "longer-use-accepted",
+      "before": "    if args.len() > 2 {\n        return None;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "old-name-is-buildkit",
+      "before": "second == \"forge\" || second == \"asagiri\"",
+      "after": "second == \"forge\""
+    },
+    {
+      "name": "check-takes-check",
+      "before": "return if help { Some(Cmd::Help) } else { None };",
+      "after": "return if help { Some(Cmd::Help) } else { Some(Cmd::Check) };"
+    },
+    {
+      "name": "update-yes-swapped",
+      "before": "Some(Cmd::Update { yes: false })",
+      "after": "Some(Cmd::Update { yes: true })"
+    },
+    {
+      "name": "bare-help-dropped",
+      "before": " || first == \"help\"",
+      "after": ""
+    },
+    {
+      "name": "use-alone-is-status",
+      "before": "Some(Cmd::Usage)",
+      "after": "Some(Cmd::Status)"
+    },
+    {
+      "name": "review-buildkit-is-forge",
+      "before": "Some(Cmd::Use(Builder::Buildkit))",
+      "after": "Some(Cmd::Use(Builder::Forge))"
+    },
+    {
+      "name": "review-help-word-as-second",
+      "before": "let help = second == \"-h\" || second == \"--help\";",
+      "after": "let help = second == \"-h\" || second == \"--help\" || second == \"help\";"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::builderswitch::tests::asagiris_forms_and_dockers",
+      "covered_by": "the per-form ensures clauses of parse (status, help forms, use, use forge|asagiri|buildkit, check, update, update --check, update -y|--yes) give each accepted vector's Cmd; result.is_some() == asagiri_form(args@) gives None for prune -af, ls, use asagiri-build, use asagiri --global and build ."
+    }
+  ]
+}

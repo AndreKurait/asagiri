@@ -1,0 +1,53 @@
+{
+  "summary": "An OCI spec lowers as privileged exactly when maskedPaths and readonlyPaths are empty, an allow-all device rule exists, the kept capabilities include CAP_SYS_ADMIN and seccomp is absent or allow-all; each of the five is necessary.",
+  "source": "crates/asagiri/src/daemon/spec/is_privileged.rs",
+  "signature": "pub(super) fn is_privileged(masked_empty: bool, readonly_empty: bool, allow_all_dev: bool, keep: u64, sys_admin: u64, seccomp_open: bool) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "masked-paths-ignored",
+      "before": "masked_empty && readonly_empty &&",
+      "after": "readonly_empty &&"
+    },
+    {
+      "name": "readonly-paths-ignored",
+      "before": "masked_empty && readonly_empty && allow_all_dev",
+      "after": "masked_empty && allow_all_dev"
+    },
+    {
+      "name": "device-rule-ignored",
+      "before": "&& allow_all_dev &&",
+      "after": "&&"
+    },
+    {
+      "name": "any-capability-suffices",
+      "before": "keep & sys_admin != 0",
+      "after": "keep != 0"
+    },
+    {
+      "name": "seccomp-or",
+      "before": "&& seccomp_open",
+      "after": "|| seccomp_open"
+    },
+    {
+      "name": "sys-admin-inverted",
+      "before": "keep & sys_admin != 0",
+      "after": "keep & sys_admin == 0"
+    },
+    {
+      "name": "any-overlap-with-or",
+      "before": "keep & sys_admin != 0",
+      "after": "keep | sys_admin != 0"
+    },
+    {
+      "name": "all-mask-bits-required",
+      "before": "keep & sys_admin != 0",
+      "after": "keep & sys_admin == sys_admin"
+    }
+  ],
+  "retired_tests": []
+}

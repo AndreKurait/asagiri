@@ -1,0 +1,62 @@
+{
+  "summary": "A normalized path is within a directory exactly when it equals it or begins with it followed by '/', so a sibling sharing only a string prefix (/Users2 for /Users) never is.",
+  "source": "crates/asagiri/src/daemon/api/path_within.rs",
+  "signature": "pub(super) fn path_within(path: &[u8], dir: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < dir.len() {",
+      "file": "proofs/asagiri-api-path-within-loop.txt"
+    },
+    {
+      "anchor": "    // Every byte of dir matched: what follows decides.",
+      "file": "proofs/asagiri-api-path-within-matched.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "string-prefix-is-enough",
+      "before": " || path[dir.len()] == b'/'",
+      "after": " || path[dir.len()] != 0"
+    },
+    {
+      "name": "exact-match-refused",
+      "before": "path.len() == dir.len() || ",
+      "after": ""
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "stop-one-short",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "no-length-guard",
+      "before": "if path.len() < dir.len() {",
+      "after": "if path.len() + 1 < dir.len() {"
+    },
+    {
+      "name": "case-folded-compare",
+      "before": "if path[index] != dir[index] {",
+      "after": "if path[index] | 0x20 != dir[index] | 0x20 {"
+    },
+    {
+      "name": "backslash-separates",
+      "before": " || path[dir.len()] == b'/'",
+      "after": " || path[dir.len()] == b'/' || path[dir.len()] == b'\\\\'"
+    }
+  ],
+  "retired_tests": []
+}

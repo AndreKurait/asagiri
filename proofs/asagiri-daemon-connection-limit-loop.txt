@@ -1,0 +1,9 @@
+    while index < digits.len()
+        invariant
+            value == Some(digits),
+            0 <= index <= digits@.len(),
+            all_digits(digits@, index as int),
+            limit as int == value_of(digits@, index as int),
+            limit <= 4096,
+        decreases digits@.len() - index,
+    {

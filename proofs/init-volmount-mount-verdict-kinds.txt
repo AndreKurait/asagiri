@@ -1,0 +1,7 @@
+    proof {
+        lemma_kind_names();
+    }
+    if kind == "tmpfs".as_bytes() {
+        proof {
+            assert(kind@ == utf8("tmpfs"));
+        }

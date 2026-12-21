@@ -1,0 +1,12 @@
+    while index < line.len()
+        invariant
+            start <= index <= line@.len(),
+            start < line@.len(),
+            line@.len() <= isize::MAX,
+            2 < start,
+            usage(line@) is Some ==> usage(line@) == Some((kind, end as int, decimal(line@, start, line@.len() as int)->0)),
+            number(line@, end as int + 1) == decimal(line@, start, line@.len() as int),
+            end < line@.len(),
+            decimal(line@, start, index as int) == Some(value as int),
+        decreases line@.len() - index,
+    {

@@ -1,0 +1,98 @@
+{
+  "summary": "A binfmt_misc rule means amd64 programs run exactly when its first line is 'enabled' and some line begins 'magic 7f454c460201' with '3e00' (machine x86-64) at characters 42 to 46, lines ending at LF with a CR before it dropped.",
+  "source": "crates/asagiri/src/daemon/api/binfmt_runs_amd64_bytes.rs",
+  "signature": "pub(super) fn binfmt_runs_amd64_bytes(rule: &[u8]) -> bool {",
+  "minimum_verified": 13,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < 7 {",
+      "file": "proofs/asagiri-api-binfmt-runs-amd64-bytes-enabled.txt"
+    },
+    {
+      "anchor": "    // The first line starts with `enabled`; it has to end there.",
+      "file": "proofs/asagiri-api-binfmt-runs-amd64-bytes-first.txt"
+    },
+    {
+      "anchor": "    while rule.len() - start >= 46 {",
+      "file": "proofs/asagiri-api-binfmt-runs-amd64-bytes-outer.txt"
+    },
+    {
+      "anchor": "        while matched && k < 46 {",
+      "file": "proofs/asagiri-api-binfmt-runs-amd64-bytes-inner.txt"
+    },
+    {
+      "anchor": "            // On to the next byte of the candidate line.",
+      "file": "proofs/asagiri-api-binfmt-runs-amd64-bytes-byte.txt"
+    },
+    {
+      "anchor": "        // A magic line starts here exactly when every byte fit.",
+      "file": "proofs/asagiri-api-binfmt-runs-amd64-bytes-fit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "any-first-line",
+      "before": "    if !first_line_ends {\n        return false;",
+      "after": "    if !first_line_ends && false {\n        return false;"
+    },
+    {
+      "name": "bare-cr-ends-line",
+      "before": "(rule.len() >= 9 && rule[7] == b'\\r' && rule[8] == b'\\n')",
+      "after": "rule[7] == b'\\r'"
+    },
+    {
+      "name": "machine-unchecked",
+      "before": " && (k < 42 || b == MACHINE[k - 42])",
+      "after": ""
+    },
+    {
+      "name": "aarch64-machine",
+      "before": "[b'3', b'e', b'0', b'0']",
+      "after": "[b'b', b'7', b'0', b'0']"
+    },
+    {
+      "name": "class-32",
+      "before": "b'0', b'2', b'0', b'1']",
+      "after": "b'0', b'1', b'0', b'1']"
+    },
+    {
+      "name": "magic-mid-line",
+      "before": "let mut matched = start == 0 || rule[start - 1] == b'\\n';",
+      "after": "let mut matched = true;"
+    },
+    {
+      "name": "line-may-break",
+      "before": "matched = b != b'\\n' && ",
+      "after": "matched = "
+    },
+    {
+      "name": "machine-three-bytes",
+      "before": "k < 42 || b == MACHINE[k - 42]",
+      "after": "k < 43 || b == MACHINE[k - 42]"
+    },
+    {
+      "name": "enabled-prefix-only",
+      "before": "rule.len() == 7 || rule[7] == b'\\n'",
+      "after": "rule.len() == 7 || rule[7] != 0"
+    },
+    {
+      "name": "enabled-cr-any-next",
+      "before": "rule[8] == b'\\n'",
+      "after": "rule[8] != 0"
+    },
+    {
+      "name": "class-byte-unchecked",
+      "before": "(k >= 18 || b == MAGIC[k])",
+      "after": "(k >= 17 || b == MAGIC[k])"
+    }
+  ],
+  "retired_tests": []
+}

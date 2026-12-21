@@ -25,50 +25,24 @@ use std::io::{self, Write};
 
 // ---------------------------------------------------------------- token.go
 
-const LENGTH_SHIFT: u32 = 22;
+// match_token, LENGTH_SHIFT and MATCH_TYPE are proved by
+// proofs/image-goflate-match-token.json.
+mod match_token;
+use match_token::{LENGTH_SHIFT, MATCH_TYPE, match_token};
+// length_code and offset_code, with the base and extra-bit tables of their
+// codes, are proved by proofs/image-goflate-length-code.json and
+// proofs/image-goflate-offset-code.json.
+mod length_code;
+use length_code::{LENGTH_BASE, LENGTH_EXTRA_BITS, length_code};
+mod offset_code;
+use offset_code::{OFFSET_BASE, OFFSET_EXTRA_BITS, offset_code};
+
 const OFFSET_MASK: u32 = (1 << LENGTH_SHIFT) - 1;
-const MATCH_TYPE: u32 = 1 << 30;
-
-#[rustfmt::skip]
-const LENGTH_CODES: [u8; 256] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15,
-    16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 19,
-    20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21,
-    22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23,
-    24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24,
-    25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25,
-    26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
-    27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 28,
-];
-
-#[rustfmt::skip]
-const OFFSET_CODES: [u8; 256] = [
-    0, 1, 2, 3, 4, 4, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7,
-    8, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9,
-    10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
-    11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
-    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
-    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
-    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
-    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
-    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
-    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
-    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
-    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
-    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-];
 
 type Token = u32;
 
 fn literal_token(lit: u32) -> Token {
     lit
-}
-
-fn match_token(xlength: u32, xoffset: u32) -> Token {
-    MATCH_TYPE + (xlength << LENGTH_SHIFT) + xoffset
 }
 
 fn token_offset(t: Token) -> u32 {
@@ -77,20 +51,6 @@ fn token_offset(t: Token) -> u32 {
 
 fn token_length(t: Token) -> u32 {
     (t - MATCH_TYPE) >> LENGTH_SHIFT
-}
-
-fn length_code(len: u32) -> u32 {
-    u32::from(LENGTH_CODES[len as usize])
-}
-
-fn offset_code(off: u32) -> u32 {
-    if off < 256 {
-        return u32::from(OFFSET_CODES[off as usize]);
-    }
-    if off >> 7 < 256 {
-        return u32::from(OFFSET_CODES[(off >> 7) as usize]) + 14;
-    }
-    u32::from(OFFSET_CODES[(off >> 14) as usize]) + 28
 }
 
 // ---------------------------------------------------------------- huffman_code.go
@@ -277,15 +237,6 @@ const BAD_CODE: u8 = 255;
 const BUFFER_FLUSH_SIZE: usize = 240;
 const BUFFER_SIZE: usize = BUFFER_FLUSH_SIZE + 8;
 
-const LENGTH_EXTRA_BITS: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-const LENGTH_BASE: [u32; 29] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 255];
-const OFFSET_EXTRA_BITS: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
-#[rustfmt::skip]
-const OFFSET_BASE: [u32; 30] = [
-    0x000000, 0x000001, 0x000002, 0x000003, 0x000004, 0x000006, 0x000008, 0x00000c, 0x000010, 0x000018,
-    0x000020, 0x000030, 0x000040, 0x000060, 0x000080, 0x0000c0, 0x000100, 0x000180, 0x000200, 0x000300,
-    0x000400, 0x000600, 0x000800, 0x000c00, 0x001000, 0x001800, 0x002000, 0x003000, 0x004000, 0x006000,
-];
 const CODEGEN_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 struct BitWriter<W: Write> {
@@ -1019,6 +970,10 @@ impl<W: Write> std::fmt::Debug for GzipWriter<W> {
 
 impl<W: Write> GzipWriter<W> {
     pub fn new(mut writer: W, level: u32) -> io::Result<GzipWriter<W>> {
+        // Deflater::new asserts the range; refuse it here, before the header.
+        if !(2..=9).contains(&level) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("gzip level {level} is not ported (2 to 9)")));
+        }
         let xfl = if level == 9 { 2 } else { 0 };
         writer.write_all(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, xfl, 0xff])?;
         Ok(GzipWriter { inner: Deflater::new(writer, level), crc: flate2::Crc::new() })
@@ -1076,6 +1031,18 @@ mod tests {
             let tar = gunzip(blob);
             let again = gzip(&tar, 6);
             assert!(again == blob, "{name}: {} bytes, BuildKit wrote {}", again.len(), blob.len());
+        }
+    }
+
+    /// Levels outside 2 to 9 are not ported: refused with an error before
+    /// anything is written, instead of a panic after the header.
+    #[test]
+    fn unported_levels_are_refused_before_the_header() {
+        for level in [0, 1, 10, u32::MAX] {
+            let mut sink: Vec<u8> = Vec::new();
+            let err = GzipWriter::new(&mut sink, level).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "level {level}");
+            assert!(sink.is_empty(), "level {level}: wrote {} bytes", sink.len());
         }
     }
 

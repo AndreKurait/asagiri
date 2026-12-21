@@ -18,6 +18,51 @@ use crate::Share;
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
 
+mod batch_forget_count;
+use batch_forget_count::batch_forget_count;
+mod fallocate_target;
+use fallocate_target::fallocate_target;
+mod fuse_in_header;
+use fuse_in_header::{FUSE_IN_HEADER_LEN, fuse_in_header};
+mod linux_to_macos_open_flags;
+pub use linux_to_macos_open_flags::linux_to_macos_open_flags;
+mod macos_to_linux_errno;
+use macos_to_linux_errno::{LINUX_ENODATA, LINUX_ENOSYS, LINUX_EOPNOTSUPP, macos_to_linux_errno};
+mod setxattr_in;
+// Linux XATTR_* flags (differ from macOS XATTR_CREATE=0x2 / XATTR_REPLACE=0x4)
+use setxattr_in::{LINUX_XATTR_CREATE, LINUX_XATTR_REPLACE, setxattr_in};
+mod valid_name_len;
+use valid_name_len::{LINUX_EINVAL, valid_name_len};
+
+// The Darwin numbers the proved table uses are the ones `libc` compiles.
+const _: () = {
+    assert!(macos_to_linux_errno::MACOS_EDEADLK == libc::EDEADLK);
+    assert!(macos_to_linux_errno::MACOS_EAGAIN == libc::EAGAIN);
+    assert!(macos_to_linux_errno::MACOS_ENOTSUP == libc::ENOTSUP);
+    assert!(macos_to_linux_errno::MACOS_ELOOP == libc::ELOOP);
+    assert!(macos_to_linux_errno::MACOS_ENAMETOOLONG == libc::ENAMETOOLONG);
+    assert!(macos_to_linux_errno::MACOS_ENOTEMPTY == libc::ENOTEMPTY);
+    assert!(macos_to_linux_errno::MACOS_EDQUOT == libc::EDQUOT);
+    assert!(macos_to_linux_errno::MACOS_ENOSYS == libc::ENOSYS);
+    assert!(macos_to_linux_errno::MACOS_EILSEQ == libc::EILSEQ);
+    assert!(macos_to_linux_errno::MACOS_ENOATTR == libc::ENOATTR);
+    assert!(macos_to_linux_errno::MACOS_EOPNOTSUPP == libc::EOPNOTSUPP);
+};
+
+// The Darwin open flags the proved translation uses are the ones `libc` compiles.
+const _: () = {
+    assert!(linux_to_macos_open_flags::MACOS_O_RDONLY == libc::O_RDONLY);
+    assert!(linux_to_macos_open_flags::MACOS_O_WRONLY == libc::O_WRONLY);
+    assert!(linux_to_macos_open_flags::MACOS_O_RDWR == libc::O_RDWR);
+    assert!(linux_to_macos_open_flags::MACOS_O_NONBLOCK == libc::O_NONBLOCK);
+    assert!(linux_to_macos_open_flags::MACOS_O_APPEND == libc::O_APPEND);
+    assert!(linux_to_macos_open_flags::MACOS_O_NOFOLLOW == libc::O_NOFOLLOW);
+    assert!(linux_to_macos_open_flags::MACOS_O_CREAT == libc::O_CREAT);
+    assert!(linux_to_macos_open_flags::MACOS_O_TRUNC == libc::O_TRUNC);
+    assert!(linux_to_macos_open_flags::MACOS_O_EXCL == libc::O_EXCL);
+    assert!(linux_to_macos_open_flags::MACOS_O_DIRECTORY == libc::O_DIRECTORY);
+};
+
 const FUSE_KERNEL_VERSION: u32 = 7;
 const FUSE_KERNEL_MINOR_VERSION: u32 = 31;
 
@@ -79,23 +124,14 @@ const FATTR_MTIME_NOW: u32 = 1 << 8;
 
 // Linux errno values that differ from macOS Darwin
 const LINUX_ENOENT: i32 = 2;
-const LINUX_EIO: i32 = 5;
 const LINUX_EBADF: i32 = 9;
-const LINUX_EAGAIN: i32 = 11;
 #[cfg(test)]
 const LINUX_EEXIST: i32 = 17;
 const LINUX_EISDIR: i32 = 21;
-const LINUX_EINVAL: i32 = 22;
+const LINUX_EFBIG: i32 = 27;
 const LINUX_EROFS: i32 = 30;
 #[cfg(test)]
 const LINUX_ERANGE: i32 = 34;
-const LINUX_ENAMETOOLONG: i32 = 36;
-const LINUX_ENOSYS: i32 = 38;
-const LINUX_ENOTEMPTY: i32 = 39;
-const LINUX_ELOOP: i32 = 40;
-const LINUX_ENODATA: i32 = 61;
-const LINUX_EOPNOTSUPP: i32 = 95;
-const LINUX_EDQUOT: i32 = 122;
 
 // Linux RENAME_* flags (include/uapi/linux/fs.h) and macOS renamex_np flags
 const LINUX_RENAME_NOREPLACE: u32 = 1 << 0;
@@ -103,73 +139,15 @@ const LINUX_RENAME_EXCHANGE: u32 = 1 << 1;
 const MAC_RENAME_SWAP: libc::c_uint = 0x0000_0002;
 const MAC_RENAME_EXCL: libc::c_uint = 0x0000_0004;
 
-// Linux XATTR_* flags (differ from macOS XATTR_CREATE=0x2 / XATTR_REPLACE=0x4)
-const LINUX_XATTR_CREATE: u32 = 0x1;
-const LINUX_XATTR_REPLACE: u32 = 0x2;
 const XATTR_MAX_SIZE: usize = 65536;
 
 unsafe extern "C" {
     fn renamex_np(from: *const libc::c_char, to: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
 }
 
-// Linux ARM64 O_* flags (differ from macOS Darwin)
-const LINUX_O_ACCMODE: u32 = 0o3;
-const LINUX_O_CREAT: u32 = 0o100;
-const LINUX_O_EXCL: u32 = 0o200;
-const LINUX_O_TRUNC: u32 = 0o1000;
-const LINUX_O_APPEND: u32 = 0o2000;
-const LINUX_O_NONBLOCK: u32 = 0o4000;
-const LINUX_O_DIRECTORY: u32 = 0o40000;
-const LINUX_O_NOFOLLOW: u32 = 0o100000;
-
 const ROOT_INODE: u64 = 1;
 const ENTRY_TTL_SECS: u64 = 1;
 const ATTR_TTL_SECS: u64 = 1;
-
-pub fn macos_to_linux_errno(e: i32) -> i32 {
-    match e {
-        libc::EAGAIN => LINUX_EAGAIN,
-        libc::ENAMETOOLONG => LINUX_ENAMETOOLONG,
-        libc::ENOTEMPTY => LINUX_ENOTEMPTY,
-        libc::ENOSYS => LINUX_ENOSYS,
-        libc::ENOTSUP | libc::EOPNOTSUPP => LINUX_EOPNOTSUPP,
-        libc::ELOOP => LINUX_ELOOP,
-        libc::EDQUOT => LINUX_EDQUOT,
-        libc::ENOATTR => LINUX_ENODATA,
-        other if other > 0 && other <= 34 => other,
-        _ => LINUX_EIO,
-    }
-}
-
-pub fn linux_to_macos_open_flags(lf: u32) -> libc::c_int {
-    let mut mf = match lf & LINUX_O_ACCMODE {
-        1 => libc::O_WRONLY,
-        2 => libc::O_RDWR,
-        _ => libc::O_RDONLY,
-    };
-    if lf & LINUX_O_CREAT != 0 {
-        mf |= libc::O_CREAT;
-    }
-    if lf & LINUX_O_EXCL != 0 {
-        mf |= libc::O_EXCL;
-    }
-    if lf & LINUX_O_TRUNC != 0 {
-        mf |= libc::O_TRUNC;
-    }
-    if lf & LINUX_O_APPEND != 0 {
-        mf |= libc::O_APPEND;
-    }
-    if lf & LINUX_O_NONBLOCK != 0 {
-        mf |= libc::O_NONBLOCK;
-    }
-    if lf & LINUX_O_DIRECTORY != 0 {
-        mf |= libc::O_DIRECTORY;
-    }
-    if lf & LINUX_O_NOFOLLOW != 0 {
-        mf |= libc::O_NOFOLLOW;
-    }
-    mf
-}
 
 fn cstr_path(p: &Path) -> Result<CString, i32> {
     CString::new(p.as_os_str().as_bytes()).map_err(|_| LINUX_EINVAL)
@@ -265,11 +243,8 @@ fn dtype_from_mode(mode: u32) -> u32 {
 }
 
 fn validate_name(raw: &[u8]) -> Result<&OsStr, i32> {
-    let name = raw.split(|&b| b == 0).next().unwrap_or(raw);
-    if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
-        return Err(LINUX_EINVAL);
-    }
-    Ok(OsStr::from_bytes(name))
+    let len = valid_name_len(raw)?;
+    Ok(OsStr::from_bytes(&raw[..len]))
 }
 
 struct DirEntrySnap {
@@ -449,14 +424,12 @@ impl VirtioFs {
     }
 
     fn handle_fuse(&mut self, req: &[u8]) -> Option<Vec<u8>> {
-        if req.len() < 40 {
-            return None;
-        }
-        let opcode = u32::from_le_bytes(req[4..8].try_into().unwrap());
-        let unique = u64::from_le_bytes(req[8..16].try_into().unwrap());
-        let nodeid = u64::from_le_bytes(req[16..24].try_into().unwrap());
-        let caller = Caller { uid: u32::from_le_bytes(req[24..28].try_into().unwrap()), gid: u32::from_le_bytes(req[28..32].try_into().unwrap()) };
-        let body = &req[40..];
+        let header = fuse_in_header(req)?;
+        let opcode = header.opcode;
+        let unique = header.unique;
+        let nodeid = header.nodeid;
+        let caller = Caller { uid: header.uid, gid: header.gid };
+        let body = &req[FUSE_IN_HEADER_LEN..];
 
         // FORGET / BATCH_FORGET have no reply in FUSE.
         if opcode == FUSE_FORGET {
@@ -468,8 +441,9 @@ impl VirtioFs {
         }
         if opcode == FUSE_BATCH_FORGET {
             if body.len() >= 8 {
-                let count = u32::from_le_bytes(body[0..4].try_into().unwrap()) as usize;
-                for i in 0..count {
+                let count = u32::from_le_bytes(body[0..4].try_into().unwrap());
+                // Visit only the entries the body holds, not every declared one.
+                for i in 0..batch_forget_count(body.len(), count) {
                     let off = 8 + i * 16;
                     if off + 16 <= body.len() {
                         let ino = u64::from_le_bytes(body[off..off + 8].try_into().unwrap());
@@ -1149,7 +1123,8 @@ impl VirtioFs {
                 }
                 let fd = self.open_files.get(&fh).ok_or(LINUX_EBADF)?.as_raw_fd();
                 let st = fstat_fd(fd)?;
-                let want = offset.saturating_add(length) as libc::off_t;
+                // An end beyond `off_t` is refused with EFBIG, as Linux does.
+                let want: libc::off_t = fallocate_target(offset, length).ok_or(LINUX_EFBIG)?;
                 if want > st.st_size && unsafe { libc::ftruncate(fd, want) } != 0 {
                     return Err(macos_to_linux_errno(io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)));
                 }
@@ -1174,25 +1149,10 @@ impl VirtioFs {
                 if nodeid == ROOT_INODE {
                     return Err(LINUX_EROFS);
                 }
-                if body.len() < 9 {
-                    return Err(LINUX_EINVAL);
-                }
-                let size = u32::from_le_bytes(body[0..4].try_into().unwrap()) as usize;
-                let linux_flags = u32::from_le_bytes(body[4..8].try_into().unwrap());
-                if linux_flags & !(LINUX_XATTR_CREATE | LINUX_XATTR_REPLACE) != 0 {
-                    return Err(LINUX_EINVAL);
-                }
-                let rest = &body[8..];
-                let nul = rest.iter().position(|&b| b == 0).ok_or(LINUX_EINVAL)?;
-                if nul == 0 {
-                    return Err(LINUX_EINVAL);
-                }
-                let name_cs = CString::new(&rest[..nul]).map_err(|_| LINUX_EINVAL)?;
-                let val_start = nul + 1;
-                if rest.len() < val_start + size {
-                    return Err(LINUX_EINVAL);
-                }
-                let val = &rest[val_start..val_start + size];
+                let parts = setxattr_in(body).ok_or(LINUX_EINVAL)?;
+                let linux_flags = parts.flags;
+                let name_cs = CString::new(&body[8..parts.name_end]).map_err(|_| LINUX_EINVAL)?;
+                let val = &body[parts.name_end + 1..parts.value_end];
                 let path = self.live_entry(nodeid)?.path.clone();
                 let path_cs = cstr_path(&path)?;
                 let mut opts: libc::c_int = libc::XATTR_NOFOLLOW;
@@ -1446,18 +1406,6 @@ mod tests {
     }
 
     #[test]
-    fn translates_macos_errnos_and_linux_open_flags() {
-        assert_eq!(macos_to_linux_errno(libc::ENOTEMPTY), LINUX_ENOTEMPTY);
-        assert_eq!(macos_to_linux_errno(libc::EAGAIN), LINUX_EAGAIN);
-        assert_eq!(macos_to_linux_errno(libc::ENOSYS), LINUX_ENOSYS);
-        let mf = linux_to_macos_open_flags(2 | LINUX_O_CREAT | LINUX_O_TRUNC | LINUX_O_NOFOLLOW);
-        assert_ne!(mf & libc::O_RDWR, 0);
-        assert_ne!(mf & libc::O_CREAT, 0);
-        assert_ne!(mf & libc::O_TRUNC, 0);
-        assert_ne!(mf & libc::O_NOFOLLOW, 0);
-    }
-
-    #[test]
     fn virtio_fs_virtual_root_lookup_and_read_write_roundtrip() {
         let dir = std::env::temp_dir().join(format!("asagiri-hvf-fs-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1543,9 +1491,6 @@ mod tests {
 
     #[test]
     fn virtio_fs_xattrs_rename2_and_dead_node_safety() {
-        assert_eq!(macos_to_linux_errno(libc::ENOTSUP), LINUX_EOPNOTSUPP);
-        assert_eq!(macos_to_linux_errno(libc::ERANGE), LINUX_ERANGE);
-
         let dir = std::env::temp_dir().join(format!("asagiri-hvf-fs-xattr-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

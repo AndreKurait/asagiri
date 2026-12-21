@@ -1,0 +1,11 @@
+    while index < bytes.len()
+        invariant
+            0 <= index <= bytes@.len(),
+            bytes@.len() <= usize::MAX,
+            out@.len() == 7 + 2 * index,
+            out@.subrange(0, 7) == prefix(),
+            forall|i: int| 0 <= i < index ==> #[trigger] out@[7 + 2 * i] == digit(bytes@[i] as int / 16),
+            forall|i: int| 0 <= i < index ==> #[trigger] out@[8 + 2 * i] == digit(bytes@[i] as int % 16),
+            forall|j: int| 7 <= j < out@.len() ==> 0 <= value_of(#[trigger] out@[j]) < 16,
+        decreases bytes@.len() - index,
+    {

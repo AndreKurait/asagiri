@@ -1,0 +1,12 @@
+    while index < bytes.len()
+        invariant
+            bytes@ == utf8(name),
+            head@ == utf8(prefix),
+            starts_with(bytes@, head@),
+            pid_start == head@.len(),
+            pid_start + 1 < count_start <= index <= bytes@.len(),
+            bytes@[count_start - 1] == b'-',
+            digits(bytes@, pid_start as int, count_start - 1),
+            digits(bytes@, count_start as int, index as int),
+        decreases bytes@.len() - index,
+    {

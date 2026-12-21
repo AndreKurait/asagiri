@@ -1,0 +1,10 @@
+0
+        invariant
+            0 <= start <= v@.len(),
+            trimmed(v@.subrange(start as int, v@.len() as int)) == trimmed(v@),
+        decreases v@.len() - start,
+    {
+        proof {
+            assert(v@.subrange(start as int, v@.len() as int).subrange(1, v@.len() - start) =~= v@.subrange(start + 1, v@.len() as int));
+        }
+        start += 1;

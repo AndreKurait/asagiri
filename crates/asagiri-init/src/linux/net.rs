@@ -10,6 +10,11 @@ use super::firewall;
 use super::netlink::{self, Netlink};
 use super::sys;
 
+mod valid_uplink;
+mod way_out_gateways;
+use valid_uplink::valid_uplink;
+use way_out_gateways::way_out_gateways;
+
 pub const UPLINK: &str = "eth0";
 /// What `host.docker.internal` resolves to inside containers in the VM.
 /// Connections to it are redirected to the agent and relayed to the Mac's localhost.
@@ -119,7 +124,8 @@ impl Ip6 {
         let gateway = k::values(opts, k::GW6).next()?;
         Some(Ip6 {
             ip: ip.parse::<std::net::Ipv6Addr>().ok()?.octets(),
-            prefix: prefix.parse().ok().filter(|p| *p <= 128)?,
+            // Digits only: u8::parse alone would also take a sign (`+64`).
+            prefix: Some(prefix).filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).and_then(|p| p.parse().ok()).filter(|p| *p <= 128)?,
             gateway: gateway.parse::<std::net::Ipv6Addr>().ok()?.octets(),
         })
     }
@@ -250,7 +256,10 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     let mut mac = [0u8; 6];
     let mut parts = s.split(':');
     for b in &mut mac {
-        *b = u8::from_str_radix(parts.next()?, 16).ok()?;
+        // Two hex digits per group, as the engine's parse_mac requires:
+        // from_str_radix alone would also take a sign (`+2`).
+        let p = parts.next().filter(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()))?;
+        *b = u8::from_str_radix(p, 16).ok()?;
     }
     parts.next().is_none().then_some(mac)
 }
@@ -929,7 +938,7 @@ pub fn uplink() -> io::Result<Option<Dhcp>> {
     let _ = sys::write_file("/proc/sys/net/core/fb_tunnels_only_for_init_net", "1");
     // In the VM root netns, bypass L2 bridge-netfilter hooks and conntrack for
     // same-bridge container-to-container packets (such as Kong -> PostgREST on
-    // a user network), and raise `nf_conntrack_max` for sustained load (#509).
+    // a user network), and raise `nf_conntrack_max` for sustained load (Kiri-509).
     let _ = sys::write_file("/proc/sys/net/bridge/bridge-nf-call-iptables", "0");
     let _ = sys::write_file("/proc/sys/net/bridge/bridge-nf-call-ip6tables", "0");
     sys::raise_sysctl_min(std::path::Path::new("/proc/sys/net/netfilter/nf_conntrack_max"), 262_144);
@@ -1176,18 +1185,6 @@ impl Dhcp {
             }
         }
     }
-}
-
-fn valid_uplink(ip: [u8; 4], prefix: u8, gateway: [u8; 4]) -> bool {
-    if !(1..=30).contains(&prefix) || ip == [0; 4] || gateway == [0; 4] || ip == gateway {
-        return false;
-    }
-    if ip[0] == 127 || gateway[0] == 127 || ip[0] >= 224 || gateway[0] >= 224 {
-        return false;
-    }
-    let mask = u32::MAX << (32 - u32::from(prefix));
-    let (ip_u, gw_u) = (u32::from_be_bytes(ip), u32::from_be_bytes(gateway));
-    (ip_u & mask) == (gw_u & mask) && (ip_u & !mask) != 0 && (ip_u & !mask) != !mask && (gw_u & !mask) != 0 && (gw_u & !mask) != !mask
 }
 
 fn random_u32() -> u32 {
@@ -1824,9 +1821,8 @@ pub struct WayOut {
 impl WayOut {
     /// None for a network that gives no default route (see `attach`).
     pub fn of(ifname: &str, gateway: [u8; 4], v6: Option<Ip6>, plug: Plug) -> Option<WayOut> {
-        let gateway = (plug.bridge_has_ipv4() && gateway != [0; 4]).then_some(gateway);
-        let gateway6 = v6.map(|v| v.gateway);
-        (!plug.internal && !plug.own_link() && (gateway.is_some() || gateway6.is_some())).then(|| WayOut { priority: plug.gw_priority, ifname: ifname.to_owned(), gateway, gateway6 })
+        let (gateway, gateway6) = way_out_gateways(gateway, v6.map(|v| v.gateway), plug.internal, plug.own_link(), plug.bridge_has_ipv4())?;
+        Some(WayOut { priority: plug.gw_priority, ifname: ifname.to_owned(), gateway, gateway6 })
     }
 }
 
@@ -2011,6 +2007,21 @@ mod tests {
         asagiri_proto::encode_net_attach::<&str>(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &[], &[]);
         let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
         assert_eq!(Ip6::from_opts(net.opts), None);
+    }
+
+    #[test]
+    fn an_ipv6_prefix_takes_no_sign() {
+        let v6 = |ip6: &str| {
+            let mut buf = Vec::new();
+            asagiri_proto::encode_net_attach(&mut buf, "c1", "eth1", "asagiri2", [10, 5, 0, 2], 24, [10, 5, 0, 1], &["web"], &[ip6, "gw6=fd00::1"]);
+            let Ok(asagiri_proto::Msg::NetAttach { net, .. }) = asagiri_proto::decode(&buf) else { panic!() };
+            Ip6::from_opts(net.opts)
+        };
+        assert_eq!(v6("ip6=fd00::2/64").map(|v| v.prefix), Some(64));
+        assert_eq!(v6("ip6=fd00::2/128").map(|v| v.prefix), Some(128));
+        assert_eq!(v6("ip6=fd00::2/+64"), None);
+        assert_eq!(v6("ip6=fd00::2/129"), None);
+        assert_eq!(v6("ip6=fd00::2/"), None);
     }
 
     #[test]

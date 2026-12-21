@@ -1,0 +1,71 @@
+{
+  "summary": "What's new opens an address exactly when it starts with https://github.com/AndreKurait/asagiri/releases/ and the rest is ASCII letters, digits and - . _ ~ / # with no '..'.",
+  "source": "crates/asagiri-win/src/engine/notes_url_bytes_ok.rs",
+  "signature": "pub(super) fn notes_url_bytes_ok(url: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < RELEASES.len() {",
+      "file": "proofs/win-engine-notes-url-bytes-ok-prefix.txt"
+    },
+    {
+      "anchor": "    while index < url.len() {",
+      "file": "proofs/win-engine-notes-url-bytes-ok-rest.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "another-repository",
+      "before": "b'a', b's', b'a', b'g', b'i', b'r', b'i', b'/',",
+      "after": "b'a', b's', b'a', b'g', b'i', b'r', b'j', b'/',"
+    },
+    {
+      "name": "allow-a-query",
+      "before": "| b'~' | b'/' | b'#')",
+      "after": "| b'~' | b'/' | b'#' | b'?')"
+    },
+    {
+      "name": "allow-double-dot",
+      "before": "if b == b'.' && url[index - 1] == b'.' {",
+      "after": "if b == b'.' && url[index - 1] == b'-' {"
+    },
+    {
+      "name": "skip-the-first-byte",
+      "before": "    let mut index = 0usize;",
+      "after": "    let mut index = 1usize;"
+    },
+    {
+      "name": "shorter-prefix",
+      "before": "    while index < RELEASES.len() {\n        if url[index] != RELEASES[index] {",
+      "after": "    while index < RELEASES.len() {\n        if index < 47 && url[index] != RELEASES[index] {"
+    },
+    {
+      "name": "no-digits",
+      "before": "b'0'..=b'9'",
+      "after": "b'1'..=b'9'"
+    },
+    {
+      "name": "review-refuse-bare-prefix",
+      "before": "url.len() < RELEASES.len()",
+      "after": "url.len() <= RELEASES.len()"
+    },
+    {
+      "name": "review-allow-percent",
+      "before": "b'_' | b'~'",
+      "after": "b'_' | b'%'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::engine::notes_url_tests::only_asagiri_releases_open",
+      "covered_by": "result == notes_ok(url@) for notes_url_bytes_ok, which engine::notes_url calls on url.as_bytes(): the two accepted addresses have the 48-byte prefix (has_prefix) and a rest of letters, digits, '.' and '/' without '..'; the eleven refused ones break has_prefix (other repository or owner, issues, asagiri-other, lookalike host, http, runkiri.com, libracoder), rest_allowed ('?', '@') or no_double_dot ('../../..')"
+    }
+  ]
+}

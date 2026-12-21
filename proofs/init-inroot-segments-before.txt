@@ -1,0 +1,2 @@
+            // A name ends here: kept unless it is empty or `.`.
+            let ghost before = out@;

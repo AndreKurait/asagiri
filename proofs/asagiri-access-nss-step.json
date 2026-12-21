@@ -1,0 +1,25 @@
+{
+  "summary": "One NSS lookup call is a record on 0 with a result, absent on 0 without one, a doubled buffer on ERANGE below 256 MiB, absent on ENOENT or ESRCH only where the caller says those mean no record (never under GNU NSS), and a failure carrying its own code in every other case.",
+  "source": "crates/asagiri/src/daemon/access/nss_step.rs",
+  "signature": "pub(super) fn nss_step(ret: i32, out_is_null: bool, size: usize, missing_is_absent: bool) -> NssStep {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "null-result-is-found", "before": "if out_is_null { NssStep::Absent } else { NssStep::Found }", "after": "if out_is_null { NssStep::Found } else { NssStep::Found }"},
+    {"name": "grow-without-limit", "before": "ret == ERANGE && size < MAX_GROW_FROM", "after": "ret == ERANGE"},
+    {"name": "grow-one-past-limit", "before": "size < MAX_GROW_FROM", "after": "size <= MAX_GROW_FROM"},
+    {"name": "grow-by-one", "before": "NssStep::Grow(size * 2)", "after": "NssStep::Grow(size + 1)"},
+    {"name": "outage-is-absent", "before": "if missing_is_absent && (ret == ENOENT || ret == ESRCH) {", "after": "if ret == ENOENT || ret == ESRCH {"},
+    {"name": "every-error-absent", "before": "    NssStep::Fail(ret)\n}", "after": "    NssStep::Absent\n}"},
+    {"name": "wrong-code-reported", "before": "    NssStep::Fail(ret)\n}", "after": "    NssStep::Fail(ERANGE)\n}"},
+    {"name": "erange-code-changed", "before": "ERANGE: i32 = 34;", "after": "ERANGE: i32 = 35;"},
+    {"name": "limit-raised", "before": "MAX_GROW_FROM: usize = 0x1000_0000;", "after": "MAX_GROW_FROM: usize = 0x2000_0000;"},
+    {"name": "review-erange-at-limit-absent", "before": "(ret == ENOENT || ret == ESRCH)", "after": "(ret == ENOENT || ret == ESRCH || ret == ERANGE)"},
+    {"name": "review-negative-return-is-success", "before": "if ret == 0 {", "after": "if ret <= 0 {"}
+  ],
+  "retired_tests": []
+}

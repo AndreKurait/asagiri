@@ -1,0 +1,11 @@
+    while !has_svg && j + 4 <= end
+        invariant
+            len == bytes@.len(),
+            end as int == window(bytes@),
+            0 <= i <= j,
+            j <= end,
+            i as int == text_start(bytes@),
+            has_svg ==> i < j && svg_at(bytes@, j - 1),
+            !has_svg ==> forall|k: int| i <= k < j ==> !svg_at(bytes@, k),
+        decreases end - j,
+    {

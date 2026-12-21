@@ -102,22 +102,46 @@ complete engine.
 
 ## Source binding and negative controls
 
-`scripts/ci/verify-runtime.py` inserts the executable function body directly from
-its production source file into a contract in `proofs/`. The expected signature
-and file boundaries are checked before insertion. There is no separately
-maintained executable implementation in the proof. Loop and ghost annotations
-are hashed in the result alongside the original and generated source.
+Each contract is one declaration, `proofs/<name>.json`, beside its Verus
+template `proofs/<name>.rs`; `scripts/ci/verify-runtime.py` finds them by a
+sorted glob, and [the contract table](verified-contracts.md) is generated from
+them. A contract binds one or more production functions. For each, the runner
+inserts the executable body directly from its source file at the template's
+`/* EXECUTABLE_BODY */` marker (`/* EXECUTABLE_BODY:<marker> */` when there are
+several). There is no separately maintained executable implementation.
 
-Verification uses the Rust, Verus and solver versions and archive SHA-256
-already pinned for IPAM in `scripts/ci/verus.json`, with `--no-cheating`.
-Concrete calls establish non-vacuous boundary cases. Six deliberately broken
-health implementations must fail the prover: an overflowing counter, an
-uncounted failure, a late retry threshold, a success that retains its count,
-an overly broad grace period and a failure reported as healthy. Compilation
-failure or solver resource exhaustion does not satisfy a negative control.
-The runner requires the expected proof diagnostic and clears environment
-overrides for Verus's libraries and solvers. Cleanup failures are recorded
-without replacing an earlier proof failure.
+The verified function must occupy its source file: only module documentation,
+plain `const` items and `#[derive(...)]` enum or struct definitions may precede
+it, and nothing may follow it. Those items are inserted at the template's
+`/* EXECUTABLE_ITEMS */` marker with every byte unchanged except a leading
+visibility qualifier, which a single-file proof crate cannot express, so the
+prover sees the constants and types that are compiled. Attributes inside items,
+`cfg`, `include*!`, `env!` and source-location macros are refused because they
+could compile differently in the engine and the proof. The marker must be the
+entire body of the one template function whose signature equals the production
+signature, ignoring the named return value. Loop and ghost annotations must
+identify one location each; removing them must recover the original bytes.
+
+The runner refuses `assume(`, `admit(`, `assume_new`, `external_body`,
+`external_fn_specification`, `assume_specification`, `#[verifier::external*]`,
+`#[verifier::exec_allows_no_decreases_clause]` and `#[verifier::truncate]` in
+templates, annotations and bound production text unless the contract lists each
+under `trusted` with a reason; the result records those entries. Verification
+uses the Rust, Verus and solver versions and archive SHA-256 pinned in
+`scripts/ci/verus.json`, with `--no-cheating`.
+
+Every contract needs at least two mutants and a `fn main()` that calls each bound
+function with concrete arguments and asserts a result; `minimum_verified` must
+count every bound function plus that witness. Each mutant changes one production
+expression and must fail the prover with one of the contract's expected proof
+diagnostics. Compilation failure, solver timeouts or resource exhaustion do not
+satisfy a negative control. The runner clears environment overrides for Verus's
+libraries and solvers. Cleanup failures are recorded without replacing an
+earlier proof failure.
+
+A contract's `retired_tests` names the unit tests whose every assertion follows
+from its `ensures` clauses. The runner checks that each one is gone from its
+source file and that its file and inline test module still exist.
 
 Rust, Verus, the solver and Verus's standard-library specifications are trusted
 components. The caller's Boolean inputs are not claims about real elapsed time
@@ -130,12 +154,24 @@ rustup toolchain install 1.99.1 --profile minimal --no-self-update
 python3 scripts/ci/verify-runtime.py --cache /tmp/asagiri-verus --output /tmp/asagiri-runtime-proof
 ```
 
-Use a new output directory for each run. The required Linux platform job runs
-the proofs and all negative controls, then preserves the generated sources,
-proof output, source and template hashes, tested revision and tool identities
-in the `runtime-proof-X64` artifact with 90-day requested retention. A dirty
-worktree is identified in the local result rather than attributed to its
-unchanged HEAD. The runner fingerprints the production files, proof templates,
-annotations, toolchain pin and runner scripts before reading inputs, after
-reading them and after verification. A second edit to an already dirty file
-therefore fails the run even when its Git status entry stays the same.
+Use a new output directory for each run. `--only name[,name]` verifies a subset
+during local work and is refused when `CI` or `GITHUB_ACTIONS` is set; `--jobs N`
+runs prover calls in parallel (default: the CPU count, at most four) without
+changing the order of the result. `--shard K/N` verifies every Nth contract in
+name order starting at the Kth, so N shards together run each contract exactly
+once. `--list` prints the contracts and `--write-index` refreshes
+`docs/verified-contracts.md`, which every run checks.
+
+The Linux platform workflow runs every contract and all negative controls in
+four parallel `Runtime proofs` jobs, one shard each, and the required
+`Linux build and proofs` check fails unless all of them and the build pass.
+Each shard preserves the generated sources, proof output, source, template and
+contract hashes, tested revision and tool identities in its
+`runtime-proof-X64-<shard>` artifact with 90-day requested retention (record
+schema `asagiri.runtime-proof.v2`; the record of a shard names it in `shard`). A dirty worktree is identified in the local result
+rather than attributed to its unchanged HEAD. The runner fingerprints the
+production files, contract declarations, proof templates, annotations, the
+files that held retired tests, the contract table, toolchain pin and runner
+scripts before reading inputs, after reading them and after verification. A
+second edit to an already dirty file therefore fails the run even when its Git
+status entry stays the same.

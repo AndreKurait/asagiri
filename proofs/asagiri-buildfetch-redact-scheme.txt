@@ -1,0 +1,11 @@
+    loop
+        invariant
+            0 <= colon <= url@.len(),
+            find_sep(url@, 0) == find_sep(url@, colon as int),
+        ensures
+            colon + 3 <= url.len(),
+            sep_at(url@, colon as int),
+            find_sep(url@, 0) == colon as int,
+        decreases url@.len() - colon,
+    {
+        if url.len() - colon < 3 {

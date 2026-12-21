@@ -1,0 +1,4 @@
+            let low = b & 15;
+            proof {
+                assert(b >> 4 == b / 16 && b & 15 == b % 16) by (bit_vector);
+            }

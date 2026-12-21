@@ -1,0 +1,7 @@
+        let word = words[index];
+        proof {
+            assert(word == words@[index as int]);
+            assert(is_value_slot(words@, index + 1) == (words@[index as int] == Word::TakesValue && !is_value_slot(words@, index as int)));
+            assert(visible(words@, index as int, Word::Json) == (!value_slot && word == Word::Json));
+            assert(visible(words@, index as int, Word::Foreign) == (!value_slot && word == Word::Foreign));
+        }

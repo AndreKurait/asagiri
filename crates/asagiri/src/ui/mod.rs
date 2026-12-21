@@ -67,6 +67,33 @@ mod needs;
 mod sharing;
 mod usage;
 
+// Whether the window may go to an address (mac.rs and gtk.rs), proved for
+// every address by proofs/asagiri-ui-may-navigate.rs.
+#[cfg_attr(not(any(target_os = "macos", feature = "window")), allow(dead_code))]
+mod may_navigate;
+#[cfg_attr(not(any(target_os = "macos", feature = "window")), allow(unused_imports))]
+use may_navigate::may_navigate;
+// Which What's new pages open (handle_with), proved for every address by
+// proofs/asagiri-ui-notes-url-ok.rs.
+mod notes_url_ok;
+use notes_url_ok::notes_url_ok;
+// The link number a page command names (link_id), proved for every input by
+// proofs/asagiri-ui-link-number.rs.
+mod link_number;
+use link_number::link_number;
+// The scripts held while the WebView reloads (mac.rs and gtk.rs), proved for
+// every queue by proofs/asagiri-ui-queue-or-pass.rs.
+mod queue_or_pass;
+use queue_or_pass::queue_or_pass;
+// A name escaped for the engine's API paths (path_escape), proved for every
+// input by proofs/asagiri-ui-path-escape.rs.
+mod path_escape_bytes;
+use path_escape_bytes::path_escape_bytes;
+// Whether the WebView may reload once more (ReloadGuard), proved for every
+// record by proofs/asagiri-ui-allow-reload.rs.
+mod allow_reload;
+use allow_reload::allow_reload;
+
 use crate::client;
 use crate::diag;
 
@@ -312,16 +339,6 @@ fn local_name(c: &serde_json::Value) -> Option<String> {
         c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_ascii_lowercase()
     };
     crate::weburl::plain_name(&host).then_some(host)
-}
-
-/// Whether the Mac or Linux window may go to `url`: only the page itself,
-/// in the one load the host just started (`host_load`), into the main
-/// frame, from memory (`about:blank`). A link, a dropped file, a form or a
-/// script sending the window elsewhere is cancelled, as Windows' page.rs
-/// may_navigate does; links open through the "open" command instead.
-#[cfg_attr(not(any(target_os = "macos", feature = "window")), allow(dead_code))]
-fn may_navigate(host_load: bool, main_frame: bool, url: &str) -> bool {
-    host_load && main_frame && url == "about:blank"
 }
 
 /// Delivers one JSON event to the page. Callable from any thread.
@@ -838,8 +855,9 @@ fn act(what: &str, result: io::Result<()>) {
     }
 }
 
+/// Every byte of the result is ASCII (proved), so each one is its own char.
 fn path_escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~:/@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    path_escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// Opens a URL, file or folder the way the system would on a double-click.
@@ -1140,6 +1158,11 @@ pub(crate) fn linux_autostart_desktop(exec: &str) -> String {
 }
 
 /// Formats an executable path for a `.desktop` `Exec=` key using XDG quoting.
+/// The Desktop Entry spec unescapes the value as a string (`\\` is one
+/// backslash, `\n` a newline) before it applies the Exec quoting rule, so the
+/// backslash that quotes `"`, `$`, `` ` `` or `\` is itself written as `\\`
+/// (a literal backslash takes four), and a line break is written as its
+/// string escape instead of ending the `Exec=` line.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn format_desktop_exec(path: &std::path::Path) -> String {
     let raw = path.to_string_lossy();
@@ -1147,10 +1170,13 @@ pub(crate) fn format_desktop_exec(path: &std::path::Path) -> String {
     out.push('"');
     for ch in raw.chars() {
         match ch {
-            '\\' | '"' | '$' | '`' => {
-                out.push('\\');
+            '\\' => out.push_str("\\\\\\\\"),
+            '"' | '$' | '`' => {
+                out.push_str("\\\\");
                 out.push(ch);
             }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
             '%' => out.push_str("%%"),
             _ => out.push(ch),
         }
@@ -1290,22 +1316,6 @@ fn page_gone() {
     *STORAGE_RO_SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// Maximum scripts queued while a WebView reloads before `"ready"` arrives.
-const MAX_QUEUED: usize = 64;
-
-/// Queues `js` when the page is mid-reload (`slot` is `Some`), or returns it
-/// for immediate evaluation when the page is live (`slot` is `None`).
-pub(super) fn queue_or_pass(slot: &mut Option<std::collections::VecDeque<String>>, js: String) -> Option<String> {
-    let Some(queued) = slot.as_mut() else {
-        return Some(js);
-    };
-    if queued.len() >= MAX_QUEUED {
-        queued.pop_front();
-    }
-    queued.push_back(js);
-    None
-}
-
 /// Caps automatic WebView renderer reloads after OS process termination so an
 /// immediate crash loop stops instead of spinning endlessly.
 ///
@@ -1316,7 +1326,19 @@ pub(super) fn queue_or_pass(slot: &mut Option<std::collections::VecDeque<String>
 pub(super) struct ReloadGuard {
     max_reloads: usize,
     window: Duration,
-    recent: std::collections::VecDeque<std::time::SystemTime>,
+    /// The reloads allowed before, in nanoseconds from the Unix epoch
+    /// ([`epoch_nanos`]), oldest first.
+    recent: Vec<i128>,
+}
+
+/// Nanoseconds from the Unix epoch, negative before it. Exact for every
+/// `SystemTime`: a `Duration` holds below 2^94 nanoseconds, far inside i128,
+/// so the saturation never happens.
+fn epoch_nanos(at: std::time::SystemTime) -> i128 {
+    match at.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i128::try_from(after.as_nanos()).unwrap_or(i128::MAX),
+        Err(before) => i128::try_from(before.duration().as_nanos()).map_or(i128::MIN, |nanos| -nanos),
+    }
 }
 
 impl ReloadGuard {
@@ -1328,7 +1350,7 @@ impl ReloadGuard {
     }
 
     pub(super) const fn with_limits(max_reloads: usize, window: Duration) -> Self {
-        Self { max_reloads, window, recent: std::collections::VecDeque::new() }
+        Self { max_reloads, window, recent: Vec::new() }
     }
 
     pub(super) fn allow(&mut self) -> bool {
@@ -1336,14 +1358,11 @@ impl ReloadGuard {
     }
 
     pub(super) fn allow_at(&mut self, now: std::time::SystemTime) -> bool {
-        // Drop timestamps outside the sliding window, or ahead of `now` if
-        // the system clock moved backwards so reloads cannot wedge.
-        self.recent.retain(|&at| now.duration_since(at).is_ok_and(|elapsed| elapsed < self.window));
-        if self.recent.len() >= self.max_reloads {
-            return false;
-        }
-        self.recent.push_back(now);
-        true
+        // Drops the times outside the sliding window, or ahead of `now` if
+        // the system clock moved backwards so reloads cannot wedge
+        // (allow_reload, proved by proofs/asagiri-ui-allow-reload.rs).
+        let window = i128::try_from(self.window.as_nanos()).unwrap_or(i128::MAX);
+        allow_reload(&mut self.recent, epoch_nanos(now), window, self.max_reloads)
     }
 
     pub(super) fn reset(&mut self) {
@@ -3008,28 +3027,11 @@ fn fonts_event() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    /// link_number (proved) reads the number; link_id trims the id first.
     #[test]
-    fn page_commands_need_a_real_link_number() {
+    fn page_commands_trim_the_link_number() {
         use super::link_id;
-        assert_eq!(link_id("1"), Some(1));
         assert_eq!(link_id(" 42 "), Some(42));
-        assert_eq!(link_id("0"), None, "sharing numbers links from 1");
-        assert_eq!(link_id(""), None);
-        assert_eq!(link_id("one"), None);
-        assert_eq!(link_id("-1"), None);
-    }
-
-    /// Only the page's own load: never a second load, a frame, or another address.
-    #[test]
-    fn the_window_goes_nowhere_but_its_page() {
-        use super::may_navigate;
-        assert!(may_navigate(true, true, "about:blank"), "the host's load of the page");
-        assert!(!may_navigate(false, true, "about:blank"), "a load the page started itself");
-        assert!(!may_navigate(true, false, "about:blank"), "a frame");
-        for url in ["https://outside.example/", "http://localhost:8080/", "file:///etc/passwd", "data:text/html,x", "javascript:alert(1)", "about:blank#x", ""] {
-            assert!(!may_navigate(true, true, url), "{url}");
-            assert!(!may_navigate(false, true, url), "{url}");
-        }
     }
 
     /// The menu's local address, as the page's localUrl(): a label that is
@@ -3463,12 +3465,22 @@ mod tests {
         super::set_linux_autostart_at(&xdg, false).unwrap();
 
         let escaped = super::format_desktop_exec(std::path::Path::new(r#"/home/a b/Apps/Asagiri "1"$%.AppImage"#));
-        assert_eq!(escaped, r#""/home/a b/Apps/Asagiri \"1\"\$%%.AppImage""#);
+        assert_eq!(escaped, r#""/home/a b/Apps/Asagiri \\"1\\"\\$%%.AppImage""#);
         super::set_linux_autostart_exec(&xdg, true, &escaped).unwrap();
         let appimage_desktop = std::fs::read_to_string(xdg.join("autostart/asagiri.desktop")).unwrap();
         assert!(appimage_desktop.contains(&format!("Exec={escaped}\n")), "{appimage_desktop}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Desktop Entry spec reads `Exec=` as a string first (`\\` is one
+    /// backslash), then unquotes it: a literal backslash takes four, and a
+    /// newline in the path stays inside the one `Exec=` line.
+    #[test]
+    fn desktop_exec_escapes_for_the_string_and_the_quoting_rule() {
+        let escaped = super::format_desktop_exec(std::path::Path::new("/opt/a\\b/x\ny\r.AppImage"));
+        assert_eq!(escaped, r#""/opt/a\\\\b/x\ny\r.AppImage""#);
+        assert!(!escaped.contains(['\n', '\r']), "{escaped}");
     }
 
     #[test]
@@ -3776,8 +3788,10 @@ fn connect_if_allowed(tx: &Sender<Cmd>, autostart: bool) {
 /// The link number a page command names. `sharing` numbers links from 1, so
 /// a missing, zero or unparseable id is refused instead of being turned into
 /// link 0 and acting on a different link than the one the user picked.
+/// The number itself is read by link_number (proved for every input); the
+/// trim stays here.
 fn link_id(s: &str) -> Option<u64> {
-    s.trim().parse::<u64>().ok().filter(|n| *n > 0)
+    link_number(s.trim().as_bytes())
 }
 
 fn handle_with(
@@ -4758,13 +4772,6 @@ mod update_guard_tests {
     }
 }
 
-/// What's new's Read more: the feed names the page, so only one of
-/// Asagiri's releases on GitHub is opened.
-fn notes_url_ok(url: &str) -> bool {
-    url.strip_prefix("https://github.com/AndreKurait/asagiri/releases/")
-        .is_some_and(|rest| !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b)))
-}
-
 #[cfg(test)]
 mod notes_url_tests {
     use super::notes_url_ok;
@@ -4797,7 +4804,7 @@ mod webview_reload_tests {
     use std::collections::VecDeque;
     use std::time::{Duration, SystemTime};
 
-    use super::{MAX_QUEUED, ReloadGuard, begin_terminated_reload, queue_or_pass};
+    use super::{ReloadGuard, begin_terminated_reload, queue_or_pass};
 
     #[test]
     fn reload_guard_allows_three_reloads_per_window_and_recovers_after_expiry() {
@@ -4861,17 +4868,5 @@ mod webview_reload_tests {
         assert!(queued.is_none());
         assert!(needs_reload.get());
         assert_eq!(queue_or_pass(&mut queued, "asagiri.on(1)".into()).as_deref(), Some("asagiri.on(1)"));
-    }
-
-    #[test]
-    fn queue_or_pass_bounds_buffered_scripts_while_reloading() {
-        let mut queued = Some(VecDeque::new());
-        for i in 0..(MAX_QUEUED + 5) {
-            assert!(queue_or_pass(&mut queued, format!("s{i}")).is_none());
-        }
-        let q = queued.unwrap();
-        assert_eq!(q.len(), MAX_QUEUED);
-        assert_eq!(q.front().map(String::as_str), Some("s5"));
-        assert_eq!(q.back().map(String::as_str), Some("s68"));
     }
 }

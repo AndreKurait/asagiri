@@ -1,0 +1,82 @@
+{
+  "summary": "For every command line, asagiri share finds a --json, and a plugin's flag, exactly when one stands outside the value slots of --name VALUE and --auth VALUE (the word right after a bare --name or --auth that is not itself a value).",
+  "source": "crates/asagiri/src/plugins/share_cli/visible_words.rs",
+  "signature": "pub(super) fn visible_words(words: &[Word]) -> (bool, bool) {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < words.len() {",
+      "file": "proofs/asagiri-share-cli-visible-words-loop.txt"
+    },
+    {
+      "anchor": "        let word = words[index];",
+      "file": "proofs/asagiri-share-cli-visible-words-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "value-slot-never-cleared",
+      "before": "            value_slot = false;\n",
+      "after": "            value_slot = true;\n"
+    },
+    {
+      "name": "value-not-skipped",
+      "before": "Word::TakesValue => value_slot = true,",
+      "after": "Word::TakesValue => value_slot = false,"
+    },
+    {
+      "name": "value-slot-ignored",
+      "before": "        if value_slot {",
+      "after": "        if false {"
+    },
+    {
+      "name": "value-counts-as-json",
+      "before": "            value_slot = false;\n        } else {",
+      "after": "            value_slot = false;\n            json = json || matches!(word, Word::Json);\n        } else {"
+    },
+    {
+      "name": "json-and-foreign-swapped",
+      "before": "    (json, foreign)\n}",
+      "after": "    (foreign, json)\n}"
+    },
+    {
+      "name": "other-is-foreign",
+      "before": "Word::Other => {}",
+      "after": "Word::Other => foreign = true,"
+    },
+    {
+      "name": "json-ignored",
+      "before": "Word::Json => json = true,",
+      "after": "Word::Json => {}"
+    },
+    {
+      "name": "skip-a-word",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "takes-value-is-foreign",
+      "before": "Word::TakesValue => value_slot = true,",
+      "after": "Word::TakesValue => foreign = true,"
+    },
+    {
+      "name": "review-foreign-toggles",
+      "before": "Word::Foreign => foreign = true,",
+      "after": "Word::Foreign => foreign = !foreign,"
+    },
+    {
+      "name": "review-json-takes-a-value",
+      "before": "Word::Json => json = true,",
+      "after": "Word::Json => {\n                    json = true;\n                    value_slot = true;\n                }"
+    }
+  ],
+  "retired_tests": []
+}

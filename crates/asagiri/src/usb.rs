@@ -219,14 +219,12 @@ fn detach(_: &str) -> io::Result<()> {
 pub fn kind_of(device_class: u8, interfaces: &[(u8, u8, u8, u8)], vendor: u16, name: &str) -> &'static str {
     let n = name.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    // Radios that speak serial: named for what they are.
-    if has(&["zigbee", "z-wave", "zwave", "thread", "lora", "conbee", "skyconnect", "sonoff"]) {
-        return "radio";
-    }
     let mut ifs = interfaces.to_vec();
     ifs.sort();
     // The first HID boot interface is what a combo device mostly is (a
-    // mouse with macro keys, a keyboard with a media knob).
+    // mouse with macro keys, a keyboard with a media knob), whatever its
+    // name says: the radio words below are bare substrings ("Colorado"
+    // holds "lora").
     for &(_, class, sub, proto) in &ifs {
         if class == 3 && sub == 1 && proto == 2 {
             return "mouse";
@@ -234,6 +232,10 @@ pub fn kind_of(device_class: u8, interfaces: &[(u8, u8, u8, u8)], vendor: u16, n
         if class == 3 && sub == 1 && proto == 1 {
             return "keyboard";
         }
+    }
+    // Radios that speak serial: named for what they are.
+    if has(&["zigbee", "z-wave", "zwave", "thread", "lora", "conbee", "skyconnect", "sonoff"]) {
+        return "radio";
     }
     let class = |c: u8| ifs.iter().any(|i| i.1 == c) || device_class == c;
     if class(14) {
@@ -287,6 +289,13 @@ mod kind_tests {
         assert_eq!(kind_of(0, &[(0, 14, 1, 0), (1, 14, 2, 0)], 0x046d, "C920"), "camera");
         assert_eq!(kind_of(0, &[(0, 8, 6, 80)], 0x0781, "Ultra"), "storage");
         assert_eq!(kind_of(0, &[(0, 3, 0, 0)], 0x0bda, "USB2.0 HID"), "");
+    }
+
+    #[test]
+    fn a_boot_mouse_or_keyboard_is_not_a_radio_by_name() {
+        // "Colorado" holds "lora" and "Threadbare" holds "thread".
+        assert_eq!(kind_of(0, &[(0, 3, 1, 2)], 0x1234, "Colorado Mouse"), "mouse");
+        assert_eq!(kind_of(0, &[(0, 3, 1, 1)], 0x1234, "Threadbare Keyboard"), "keyboard");
     }
 }
 

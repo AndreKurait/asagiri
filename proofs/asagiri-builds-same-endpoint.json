@@ -1,0 +1,85 @@
+{
+  "summary": "A buildx node is on Asagiri's endpoint exactly when the bytes are equal, or the endpoint starts with npipe:// and the node, with backslashes read as slashes, equals it ignoring ASCII case.",
+  "source": "crates/asagiri/src/builds/same_endpoint_bytes.rs",
+  "signature": "pub(super) fn same_endpoint_bytes(node: &[u8], endpoint: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < node.len() && node[index] == endpoint[index] {",
+      "file": "proofs/asagiri-builds-same-endpoint-equal.txt"
+    },
+    {
+      "anchor": "    if index == node.len() {\n        return true;\n    }",
+      "file": "proofs/asagiri-builds-same-endpoint-differ.txt"
+    },
+    {
+      "anchor": "    index = 0;",
+      "file": "proofs/asagiri-builds-same-endpoint-prefix.txt"
+    },
+    {
+      "anchor": "    while index < node.len() {",
+      "file": "proofs/asagiri-builds-same-endpoint-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "any-scheme-folds-case",
+      "before": "        || endpoint[0] != b'n'\n",
+      "after": "\n"
+    },
+    {
+      "name": "endpoint-slash-not-required",
+      "before": "        || endpoint[7] != b'/'\n",
+      "after": "\n"
+    },
+    {
+      "name": "backslash-kept",
+      "before": "if node[index] == b'\\\\' { b'/' }",
+      "after": "if node[index] == b'/' { b'/' }"
+    },
+    {
+      "name": "case-sensitive-z",
+      "before": "matches!(slashed, b'A'..=b'Z')",
+      "after": "matches!(slashed, b'A'..=b'Y')"
+    },
+    {
+      "name": "mismatch-ignored",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
+    },
+    {
+      "name": "shorter-node-matches",
+      "before": "if node.len() != endpoint.len()",
+      "after": "if node.len() > endpoint.len()"
+    },
+    {
+      "name": "prefix-equal-is-enough",
+      "before": "while index < node.len() && node[index] == endpoint[index] {\n        index += 1;",
+      "after": "while index < node.len() && node[index] == endpoint[index] {\n        index += 2;"
+    },
+    {
+      "name": "review-endpoint-not-lowercased",
+      "before": "{ endpoint[index] + 32 }",
+      "after": "{ endpoint[index] }"
+    },
+    {
+      "name": "review-short-endpoint-indexed",
+      "before": "if endpoint.len() < 8",
+      "after": "if endpoint.len() < 7"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::builds::tests::pipe_endpoint_spelling_preserves_engine_identity",
+      "covered_by": "ensures result == (node@ == endpoint@ || (is_npipe(endpoint@) && same_pipe(node@, endpoint@))) for same_endpoint_bytes, which same_endpoint calls on as_bytes(); the three test inputs are the first three witnesses in main (NPIPE://\\\\.\\PIPE\\Asagiri matches npipe:////./pipe/asagiri, the docker_engine pipe does not, unix:///other.sock does not match unix:///Other.sock)"
+    }
+  ]
+}

@@ -14,6 +14,19 @@
 
 use serde_json::{Value, json};
 
+// The paths are spelled out: asagiri-win includes this file with #[path],
+// and its children are then looked for beside it, not in termwire/.
+#[path = "termwire/terminal_size.rs"]
+mod terminal_size;
+#[path = "termwire/valid_id_bytes.rs"]
+mod valid_id_bytes;
+#[path = "termwire/web_link_bytes.rs"]
+mod web_link_bytes;
+
+use terminal_size::terminal_size;
+use valid_id_bytes::valid_id_bytes;
+use web_link_bytes::web_link_bytes;
+
 /// A shell the terminal can start: `id` is what the page asks for, so a
 /// page can only start a shell from this list, never a program it names.
 #[derive(Clone)]
@@ -26,13 +39,12 @@ pub struct Shell {
 
 /// A session's name from the page: short, letters and digits only.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 16 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    valid_id_bytes(id.as_bytes())
 }
 
 /// Columns and rows from `{cols, rows}`, kept to what a terminal can be.
 pub fn size(v: &Value) -> (u16, u16) {
-    let get = |k: &str, d: u64| v[k].as_u64().unwrap_or(d).clamp(2, 1000) as u16;
-    (get("cols", 80), get("rows", 24))
+    terminal_size(v["cols"].as_u64(), v["rows"].as_u64())
 }
 
 pub fn shells(list: &[Shell], default: &str) -> String {
@@ -54,11 +66,11 @@ pub fn paste(id: &str, text: &str) -> String {
     json!({"type": "term", "ev": "paste", "id": id, "text": text}).to_string()
 }
 
-/// A link the terminal may open: http or https with a host, and nothing
-/// that would read as more than one address.
+/// A link the terminal may open: http or https with a host that starts with
+/// an ASCII letter, digit or `[`, and nothing that would read as more than
+/// one address.
 pub fn web_link(url: &str) -> bool {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
-    rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && url.len() <= 2048 && url.chars().all(|c| c.is_ascii_graphic())
+    web_link_bytes(url.as_bytes())
 }
 
 /// The most a copy may put on the clipboard: a whole screen of scrollback.
@@ -115,15 +127,14 @@ mod tests {
     }
 
     #[test]
-    fn a_page_cant_name_a_session_that_isnt_plain() {
-        assert!(valid_id("t12"));
-        assert!(!valid_id("") && !valid_id("../x") && !valid_id("a b") && !valid_id(&"a".repeat(17)));
-    }
-
-    #[test]
-    fn only_web_links_open() {
-        assert!(web_link("https://example.com/a?b=c") && web_link("http://localhost:3000"));
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://", "http:///x", "https://a b", "vscode://x", "ssh://h"] {
+    fn a_web_link_address_starts_with_a_letter_digit_or_bracket() {
+        for ok in ["https://example.com", "http://Example.com/x", "http://9.9.9.9:80/", "https://[::1]:8080/", "http://localhost"] {
+            assert!(web_link(ok), "{ok}");
+        }
+        for bad in [
+            "https:///x", "http://:80", "https://.example.com", "http://-x", "https://@evil", "http://%2e",
+            "https://?q", "http://#x", "https://\\host", "http://_x", "https://]", "http://~x",
+        ] {
             assert!(!web_link(bad), "{bad}");
         }
     }

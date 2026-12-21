@@ -1,0 +1,12 @@
+        while !allowed && k < bundled.len() && !in_bundle
+            invariant
+                0 <= index < disallowed_for_tls@.len(),
+                0 <= k <= bundled@.len(),
+                forall|a: &T, b: &T| #[trigger] same.requires((a, b)),
+                forall|a: &T, b: &T, r1: bool, r2: bool| #[trigger] same.ensures((a, b), r1) && #[trigger] same.ensures((a, b), r2) ==> r1 == r2,
+                allowed == listed(same, allowed_in_root@, disallowed_for_tls@[index as int]),
+                in_bundle ==> exists|m: int| 0 <= m < k && #[trigger] same.ensures((&bundled@[m], &disallowed_for_tls@[index as int]), true),
+                !in_bundle ==> forall|m: int| 0 <= m < k ==> !(#[trigger] same.ensures((&bundled@[m], &disallowed_for_tls@[index as int]), true)),
+                allowed ==> !in_bundle && k == 0,
+            decreases bundled@.len() - k,
+        {

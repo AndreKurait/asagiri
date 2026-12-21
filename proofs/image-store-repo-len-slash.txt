@@ -1,0 +1,7 @@
+            proof {
+                assert forall|j: int| 0 <= j < name@.len() && name@[j] == 58u8 implies slash_after(name@, j) by {
+                    assert(j < end);
+                    assert(name@[end as int] == 47u8);
+                }
+            }
+            return name.len();

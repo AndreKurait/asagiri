@@ -1,0 +1,5 @@
+    proof {
+        mask_v6(ip, bits);
+        edges_v6(ip);
+    }
+    Some(ip & mask)

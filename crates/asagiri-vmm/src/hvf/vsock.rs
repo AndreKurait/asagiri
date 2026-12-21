@@ -16,17 +16,23 @@ use std::time::{Duration, Instant};
 use super::mem::GuestMemory;
 use super::virtio::{VIRTIO_F_VERSION_1, VirtQueue, VirtioDevice, VirtioMmio};
 
+mod decode_header;
+mod peer_credit;
+mod split_payload;
+use decode_header::{HDR_LEN, decode_header};
+use peer_credit::peer_credit;
+use split_payload::{OP_RW, split_payload};
+
 pub const HOST_CID: u64 = 2;
 pub const GUEST_CID: u64 = 3;
 
-const HDR_LEN: usize = 44;
 const TYPE_STREAM: u16 = 1;
 
 const OP_REQUEST: u16 = 1;
 const OP_RESPONSE: u16 = 2;
 const OP_RST: u16 = 3;
 const OP_SHUTDOWN: u16 = 4;
-const OP_RW: u16 = 5;
+// OP_RW (5) is defined in split_payload.rs, beside the proved split.
 const OP_CREDIT_UPDATE: u16 = 6;
 const OP_CREDIT_REQUEST: u16 = 7;
 
@@ -63,33 +69,29 @@ struct VsockPacket {
 impl VsockPacket {
     /// Splits an oversized `OP_RW` packet so `self.payload.len() <= max_payload`,
     /// returning the remaining tail packet (if any) to re-queue at the front.
+    /// The cut itself is `split_payload` (proofs/vmm-vsock-split-payload.rs);
+    /// the tail packet repeats this packet's header.
     fn split_for_cap(&mut self, max_payload: usize) -> Option<Self> {
-        if self.op == OP_RW && self.payload.len() > max_payload {
-            let rest = self.payload.split_off(max_payload);
-            let mut next = self.clone();
-            next.payload = rest;
-            Some(next)
-        } else {
-            None
-        }
+        let rest = split_payload(self.op, &mut self.payload, max_payload)?;
+        let mut next = self.clone();
+        next.payload = rest;
+        Some(next)
     }
 
+    /// The header is read by `decode_header` (proofs/vmm-vsock-decode-header.rs),
+    /// which also proves the payload range below lies inside `raw`.
     fn decode(raw: &[u8]) -> Option<Self> {
-        if raw.len() < HDR_LEN {
-            return None;
-        }
-        let len = u32::from_le_bytes(raw[24..28].try_into().unwrap()) as usize;
-        let payload = raw.get(HDR_LEN..HDR_LEN + len)?.to_vec();
+        let header = decode_header(raw)?;
         Some(Self {
-            src_cid: u64::from_le_bytes(raw[0..8].try_into().unwrap()),
-            dst_cid: u64::from_le_bytes(raw[8..16].try_into().unwrap()),
-            src_port: u32::from_le_bytes(raw[16..20].try_into().unwrap()),
-            dst_port: u32::from_le_bytes(raw[20..24].try_into().unwrap()),
-            op: u16::from_le_bytes(raw[30..32].try_into().unwrap()),
-            flags: u32::from_le_bytes(raw[32..36].try_into().unwrap()),
-            buf_alloc: u32::from_le_bytes(raw[36..40].try_into().unwrap()),
-            fwd_cnt: u32::from_le_bytes(raw[40..44].try_into().unwrap()),
-            payload,
+            src_cid: header.src_cid,
+            dst_cid: header.dst_cid,
+            src_port: header.src_port,
+            dst_port: header.dst_port,
+            op: header.op,
+            flags: header.flags,
+            buf_alloc: header.buf_alloc,
+            fwd_cnt: header.fwd_cnt,
+            payload: raw[HDR_LEN..HDR_LEN + header.len].to_vec(),
         })
     }
 
@@ -137,11 +139,7 @@ struct Conn {
 
 impl Conn {
     fn peer_credit(&self) -> usize {
-        if !self.established {
-            return 0;
-        }
-        let in_flight = self.tx_cnt.wrapping_sub(self.peer_fwd_cnt);
-        self.peer_buf_alloc.saturating_sub(in_flight) as usize
+        peer_credit(self.established, self.tx_cnt, self.peer_fwd_cnt, self.peer_buf_alloc)
     }
 
     fn host_buf_space(&self) -> usize {

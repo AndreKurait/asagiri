@@ -6,6 +6,14 @@
 use std::path::Path;
 use std::sync::{Mutex, TryLockError};
 
+// Proved for every input by proofs/win-wslsync-sh-quote.
+mod sh_quote;
+pub(crate) use sh_quote::sh_quote;
+// Whether a name is one WSL distro name; proved for every input by
+// proofs/win-wslsync-valid-distro-name.
+mod valid_distro_name;
+pub(crate) use valid_distro_name::valid_distro_name;
+
 /// Asagiri Linux's own files, as this version has them.
 const ASAGIRI_START: &str = include_str!("../../../contrib/wsl/asagiri-linux/asagiri-start");
 const WSL_CONF: &str = include_str!("../../../contrib/wsl/asagiri-linux/wsl.conf");
@@ -106,11 +114,6 @@ impl CatchUp {
     }
 }
 
-/// `s` as one sh word.
-pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -130,16 +133,6 @@ fn base64(bytes: &[u8]) -> String {
 /// with the script as one argument, as given.
 pub fn wsl_sh<'a>(distro: &'a str, script: &'a str) -> [&'a str; 8] {
     ["-d", distro, "-u", "root", "-e", "sh", "-c", script]
-}
-
-/// Whether `name` is a valid single-component WSL distro name.
-pub fn valid_distro_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.starts_with('-')
-        && !name.contains(['/', '\\', '\0', ':', '*', '?', '"', '<', '>', '|'])
-        && !name.bytes().any(|b| b.is_ascii_control())
 }
 
 /// Decodes `wsl.exe` output (UTF-16LE with or without BOM, or UTF-8),
@@ -645,11 +638,6 @@ mod tests {
     }
 
     #[test]
-    fn quotes_one_word() {
-        assert_eq!(sh_quote("C:/Users/O'Neil/x"), r"'C:/Users/O'\''Neil/x'");
-    }
-
-    #[test]
     fn parses_utf16le_wsl_list_and_filters_system_distros() {
         let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
         let raw = "\u{feff}asagiri\r\nUbuntu\r\ndocker-desktop\r\ndocker-desktop-data\r\n\r\nNixOS\r\nDebian\r\nUbuntu\r\n";
@@ -917,13 +905,7 @@ mod ro_tests {
     }
 
     #[test]
-    fn validates_distro_names_and_sync_script_has_no_backslash() {
-        for bad in ["", ".", "..", "-e", "--shutdown", "a/b", r"a\b", "bad:distro", "bad*distro", "bad?distro", "bad\"distro", "bad|distro"] {
-            assert!(!valid_distro_name(bad), "expected false for {bad:?}");
-        }
-        for good in ["Ubuntu", "Ubuntu-24.04", "NixOS", "Arch_Linux", "my.distro"] {
-            assert!(valid_distro_name(good), "expected true for {good:?}");
-        }
+    fn filters_distro_names_and_sync_script_has_no_backslash() {
         assert_eq!(parse_enabled_distros(br#"{"distros":["Ubuntu","--shutdown","bad:name","NixOS"]}"#), vec!["Ubuntu".to_owned(), "NixOS".to_owned()]);
         assert!(!sync_script(Path::new("C:/Users/x/AppData/Local/Asagiri"), "", true).contains('\\'));
         // The distro that runs the engine is not offered for integration: its

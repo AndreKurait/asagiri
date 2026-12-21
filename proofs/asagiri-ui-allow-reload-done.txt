@@ -1,0 +1,5 @@
+    proof {
+        assert(recent@.subrange(0, recent@.len() as int) =~= recent@);
+        lemma_counted_shorter(old(recent)@, now, window);
+    }
+    *recent = kept;

@@ -1,0 +1,17 @@
+    while index < wire.len()
+        invariant
+            0 <= index <= wire@.len(),
+            0 <= count <= STREAM_CHUNK,
+            count <= index,
+            index > 0 ==> count > 0,
+            index == 0 ==> out@.len() == 0,
+            total(out@, out@.len() as int) == index - count,
+            bytes as int == if weight(wire@, index - count, index as int) >= usize::MAX { usize::MAX as int } else { weight(wire@, index - count, index as int) },
+            count <= 1 || weight(wire@, index - count, index as int) <= STREAM_MAX_BYTES,
+            forall|j: int| 0 <= j < out@.len() ==> fits(wire@, out@, j),
+            forall|j: int| 0 <= j < out@.len() ==> full(wire@, out@, j),
+        decreases wire@.len() - index,
+    {
+        proof {
+            weight_nonneg(wire@, index - count, index as int);
+        }

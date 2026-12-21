@@ -12,6 +12,11 @@ use serde_json::{json, Map, Value};
 // The rows as the page gets them, typed: shared with asagiri-win.
 #[path = "hubrows.rs"]
 mod hubrows;
+// Whether a name starts with a registry's host: proved for every name
+// (proofs/asagiri-hub-on-registry.rs).
+mod on_registry;
+
+use on_registry::on_registry;
 
 /// How long an answer is used without asking Docker Hub again.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -108,12 +113,6 @@ fn fetch(kind: Kind, key: &str) -> Result<Value, String> {
     }
 }
 
-/// Whether `name` starts with a registry's host, as `ghcr.io/o/r` does,
-/// rather than naming a Docker Hub repository.
-fn on_registry(name: &str) -> bool {
-    name.split_once('/').is_some_and(|(first, _)| first.contains('.') || first.contains(':') || first == "localhost")
-}
-
 /// `latest` first, then the newest tags, with pre-releases (`19rc1`,
 /// `unstable`, `nightly`) last: Hub lists them by push date, so those lead.
 fn order_tags(mut tags: Vec<String>) -> Vec<String> {
@@ -128,15 +127,6 @@ fn order_tags(mut tags: Vec<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_name_with_a_host_is_asked_of_that_registry() {
-        assert!(super::on_registry("ghcr.io/home-assistant/home-assistant"));
-        assert!(super::on_registry("public.ecr.aws/nginx/nginx"));
-        assert!(super::on_registry("localhost:5000/app"));
-        assert!(!super::on_registry("bitnami/nginx"));
-        assert!(!super::on_registry("nginx"));
-    }
-
     #[test]
     fn latest_first_prereleases_last() {
         let tags = ["19rc1", "17-alpine", "unstable", "latest", "16"].map(String::from).to_vec();

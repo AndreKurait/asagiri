@@ -1,0 +1,16 @@
+            proof {
+                assert(views(seen@)[i as int] == seen@[i as int]@);
+                if in_now {
+                    let t = choose|t: int| 0 <= t < j && seen@[i as int]@ == now@[t]@;
+                    assert(views(now@)[t] == now@[t]@);
+                    assert(views(now@).contains(seen@[i as int]@));
+                } else {
+                    assert(!views(now@).contains(seen@[i as int]@)) by {
+                        if views(now@).contains(seen@[i as int]@) {
+                            let t = choose|t: int| 0 <= t < views(now@).len() && views(now@)[t] == seen@[i as int]@;
+                            assert(now@[t]@ == seen@[i as int]@);
+                        }
+                    }
+                }
+            }
+            if in_now {

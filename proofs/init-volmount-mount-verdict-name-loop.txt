@@ -1,0 +1,13 @@
+        proof {
+            reveal_strlit("virtiofs");
+            vstd::utf8::is_ascii_chars_encode_utf8("virtiofs"@);
+            assert(utf8("virtiofs") =~= virtiofs());
+        }
+        while same && index < name.len()
+            invariant
+                name@ == virtiofs(),
+                0 <= index <= 8,
+                same ==> kind@.len() == 8,
+                same == (kind@.len() == 8 && forall|k: int| 0 <= k < index ==> lower(#[trigger] kind@[k]) == virtiofs()[k]),
+            decreases 8 - index + (if same { 1int } else { 0int }),
+        {

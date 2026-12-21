@@ -1,0 +1,7 @@
+    while index < bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(id@),
+            0 <= index <= bytes@.len(),
+            forall|k: int| 0 <= k < index ==> lower_hex(#[trigger] bytes@[k]),
+        decreases bytes@.len() - index,
+    {

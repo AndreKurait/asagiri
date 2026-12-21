@@ -128,6 +128,11 @@ pub fn parse_server_url(raw: &str) -> Result<ParsedServer, String> {
         };
         (host, port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
+        // An unbracketed IPv6 literal such as `fe80::1` is ambiguous; refuse it
+        // (as Go's net/url does) instead of splitting it at the last colon.
+        if h.contains(':') {
+            return Err(format!("unbracketed IPv6 host in {s:?}; write it as [host]:port"));
+        }
         let parsed: u16 = p.parse().map_err(|_| format!("invalid port in {s:?}"))?;
         (h, (parsed != 0).then_some(parsed))
     } else {
@@ -832,6 +837,16 @@ mod tests {
         assert!(parse_server_url("").is_err());
         assert!(parse_server_url("ftp://example.com").is_err());
         assert!(parse_server_url("localhost:notaport").is_err());
+    }
+
+    #[test]
+    fn unbracketed_ipv6_server_url_is_refused() {
+        assert!(parse_server_url("https://fe80::1/v2/").is_err());
+        assert!(parse_server_url("fe80::1").is_err());
+        let bracketed = parse_server_url("https://[fe80::1]/v2/").unwrap();
+        assert_eq!(bracketed.host, "fe80::1");
+        assert_eq!(bracketed.port, None);
+        assert_eq!(bracketed.path, "/v2/");
     }
 
     #[test]

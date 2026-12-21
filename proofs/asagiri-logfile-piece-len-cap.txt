@@ -1,0 +1,4 @@
+    proof {
+        assert(MAX_LINE == 16384);
+    }
+    let mut index = 0usize;

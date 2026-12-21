@@ -1,0 +1,8 @@
+    while line < s.len()
+        invariant
+            forall|x: &[u8]| trim.requires((x,)),
+            forall|x: &[u8], r: &[u8]| trim.ensures((x,), r) ==> r@ == trimmed(x@),
+            line <= s@.len(),
+            first_path(s@, line as int) == first_path(s@, 0),
+        decreases s@.len() + 1 - line,
+    {

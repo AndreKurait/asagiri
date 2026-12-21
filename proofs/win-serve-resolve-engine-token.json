@@ -1,0 +1,18 @@
+{
+  "summary": "An opened engine process with a trusted token is that engine, with an untrusted token no engine, gone stays gone, and a denied token is the engine only when the Session 0 SYSTEM check (asked for nothing else) says so; never ProcessInfo::Denied.",
+  "source": "crates/asagiri-win/src/serve/resolve_engine_token.rs",
+  "signature": "pub(super) fn resolve_engine_token(engine: &'static str, created: Option<u64>, trust: TokenTrust, is_system_session0: impl FnOnce() -> bool) -> ProcessInfo {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "precondition not satisfied"],
+  "mutants": [
+    {"name": "denied-always-engine", "before": "engine: if is_system_session0() { Some(engine) } else { None }", "after": "engine: Some(engine)"},
+    {"name": "denied-inverted", "before": "if is_system_session0() { Some(engine) } else { None }", "after": "if is_system_session0() { None } else { Some(engine) }"},
+    {"name": "untrusted-is-engine", "before": "TokenTrust::Untrusted => ProcessInfo::Known { engine: None, created },", "after": "TokenTrust::Untrusted => ProcessInfo::Known { engine: Some(engine), created },"},
+    {"name": "denied-to-fallback", "before": "TokenTrust::Denied => ProcessInfo::Known { engine: if is_system_session0() { Some(engine) } else { None }, created },", "after": "TokenTrust::Denied => ProcessInfo::Denied,"},
+    {"name": "gone-as-unknown", "before": "TokenTrust::Gone => ProcessInfo::Gone,", "after": "TokenTrust::Gone => ProcessInfo::Known { engine: None, created },"},
+    {"name": "time-dropped", "before": "TokenTrust::Untrusted => ProcessInfo::Known { engine: None, created },", "after": "TokenTrust::Untrusted => ProcessInfo::Known { engine: None, created: None },"},
+    {"name": "rev-trusted-drops-time", "before": "TokenTrust::Trusted => ProcessInfo::Known { engine: Some(engine), created },", "after": "TokenTrust::Trusted => ProcessInfo::Known { engine: Some(engine), created: None },"},
+    {"name": "rev-gone-to-fallback", "before": "TokenTrust::Gone => ProcessInfo::Gone,", "after": "TokenTrust::Gone => ProcessInfo::Denied,"}
+  ],
+  "retired_tests": []
+}

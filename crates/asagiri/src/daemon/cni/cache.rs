@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod pod_id_ok;
+use pod_id_ok::pod_id_ok;
+
 pub const DEFAULT_CACHE_DIR: &str = "/var/lib/asagiri/cni";
 /// Maximum size of one cached CNI result file (4 MiB).
 const MAX_CACHE_BYTES: u64 = 4 << 20;
@@ -33,14 +36,7 @@ pub struct CacheEntry {
 }
 
 pub fn validate_pod_id(pod_id: &str) -> io::Result<()> {
-    let ok = !pod_id.is_empty()
-        && pod_id.len() <= 128
-        && pod_id.as_bytes()[0].is_ascii_alphanumeric()
-        && pod_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        && !pod_id.contains("..");
-    if ok {
+    if pod_id_ok(pod_id) {
         Ok(())
     } else {
         Err(io::Error::new(

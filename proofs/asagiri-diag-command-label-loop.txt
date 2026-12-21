@@ -1,0 +1,9 @@
+    while index < bytes.len()
+        invariant
+            0 <= index <= bytes@.len(),
+            command == Some(name),
+            bytes@ == encode_utf8(name@),
+            1 <= bytes@.len() <= 20,
+            forall|i: int| 0 <= i < index ==> label_byte(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

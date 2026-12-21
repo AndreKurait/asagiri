@@ -460,7 +460,12 @@ fn unquote(s: &str) -> Option<String> {
                     b'u' => 4,
                     _ => 8,
                 };
-                let hex = std::str::from_utf8(rest.get(..n)?).ok()?;
+                // Hex digits only: `from_str_radix` would also take a sign.
+                let digits = rest.get(..n)?;
+                if !digits.iter().all(u8::is_ascii_hexdigit) {
+                    return None;
+                }
+                let hex = std::str::from_utf8(digits).ok()?;
                 let v = u32::from_str_radix(hex, 16).ok()?;
                 rest = &rest[n..];
                 if e == b'x' {
@@ -615,6 +620,15 @@ mod tests {
         assert_eq!(unquote("\"a"), None);
         let o = obj(&[("labels.a,b", "x,y")]);
         assert!(matches(&[r#""labels"."a,b"=="x,y""#], &o));
+    }
+
+    #[test]
+    fn hex_escapes_take_no_sign() {
+        // Go's unquote, and the scanner before it, refuse a sign among the digits.
+        assert_eq!(unquote(r#""\x+1""#), None);
+        assert_eq!(unquote(r#""\u+041""#), None);
+        assert_eq!(unquote(r#""\U+0000041""#), None);
+        assert_eq!(unquote(r#""\x41""#).as_deref(), Some("A"));
     }
 
     #[test]

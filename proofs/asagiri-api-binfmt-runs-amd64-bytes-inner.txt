@@ -1,0 +1,11 @@
+        while matched && k < 46
+            invariant
+                0 <= k <= 46,
+                start + 46 <= rule@.len(),
+                first_line_enabled(rule@),
+                MAGIC@ == magic_bytes(),
+                MACHINE@ == machine_bytes(),
+                forall|s: int| 0 <= s < start ==> !#[trigger] magic_line_at(rule@, s),
+                matched == ((start == 0 || rule@[start - 1] == 0x0a) && forall|j: int| 0 <= j < k ==> #[trigger] fits(rule@, start as int, j)),
+            decreases 46 - k,
+        {

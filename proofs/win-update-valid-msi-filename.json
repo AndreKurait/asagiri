@@ -1,0 +1,63 @@
+{
+  "summary": "An update installer file name is accepted exactly when it is 5 to 128 bytes, starts with Asagiri-, ends with .msi, has no '..', and every byte is an ASCII letter, digit, '.', '_' or '-'.",
+  "source": "crates/asagiri-win/src/update/msi_name.rs",
+  "signature": "pub(super) fn valid_msi_name(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/win-update-valid-msi-filename-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "longer-names",
+      "before": "(8..=128)",
+      "after": "(8..=129)"
+    },
+    {
+      "name": "any-prefix-case",
+      "before": "name[0] != b'A' || ",
+      "after": ""
+    },
+    {
+      "name": "any-extension",
+      "before": "name[len - 3] != b'm' || ",
+      "after": ""
+    },
+    {
+      "name": "dot-dot-allowed",
+      "before": "index > 0 && name[index - 1] == b'.'",
+      "after": "false"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'_' | b'-' => {}",
+      "after": "b'_' | b'-' | b'/' => {}"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "review-underscore-after-asagiri",
+      "before": "name[7] != b'-'",
+      "after": "name[7] != b'_'"
+    },
+    {
+      "name": "review-capital-a-refused",
+      "before": "b'0'..=b'9' | b'A'..=b'Z'",
+      "after": "b'0'..=b'9' | b'B'..=b'Z'"
+    }
+  ],
+  "retired_tests": []
+}

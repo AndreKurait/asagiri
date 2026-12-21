@@ -1,0 +1,7 @@
+        // An octal value past u64 is no number.
+        proof {
+            if (n as int) * 8 + (b as int - 48) > u64::MAX {
+                assert(octal(f@, start as int, i as int + 1) is None);
+                octal_rejected_stays(f@, start as int, i as int + 1, end as int);
+            }
+        }

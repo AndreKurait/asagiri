@@ -1,6 +1,8 @@
 mod agent;
 mod apparmor;
+mod arg_mode;
 mod cgroup;
+mod cgroup2_path;
 mod cgroup_kill;
 mod container;
 mod devices;
@@ -11,12 +13,14 @@ mod dns;
 mod fsnotify;
 mod firewall;
 mod fsview;
+mod holder_is_orphan;
 mod hostopts;
 mod inroot;
 mod keeper;
 mod layers;
 mod localtime;
 mod logwriter;
+mod meminfo_field;
 mod net;
 mod netlink;
 mod netns;
@@ -33,11 +37,13 @@ mod roots;
 mod rosetta;
 mod seccomp;
 mod custom_seccomp;
+mod decimal_u64;
 mod startup;
 mod selinux;
 mod stepdiff;
 mod stepmounts;
 mod stepssh;
+mod str_trim;
 mod swap;
 mod sys;
 mod syscall_table;
@@ -45,6 +51,7 @@ mod transport;
 mod trim;
 mod usb;
 mod usage;
+mod vmstat_balloon;
 mod volmount;
 mod volumes;
 
@@ -55,7 +62,14 @@ use std::path::PathBuf;
 
 use asagiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
 
+use arg_mode::{ArgMode, arg_mode};
+use cgroup2_path::cgroup2_path;
+use decimal_u64::decimal_u64;
+use holder_is_orphan::holder_is_orphan;
+use meminfo_field::meminfo_field;
+use str_trim::str_trim;
 use sys::{boottime_ns, check, mount};
+use vmstat_balloon::vmstat_balloon;
 
 /// Where images and containers live: the data disk if attached, else tmpfs.
 const DATA: &str = "/var/lib/asagiri";
@@ -244,39 +258,29 @@ enum InitMode {
 /// Anything else is refused rather than ignored. In the VM (PID 1), the kernel
 /// passes init what it does not know of its command line; none is read.
 fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<InitMode> {
+    use std::os::unix::ffi::OsStrExt;
     let mut iter = args;
-    let Some(first) = iter.next() else {
-        return Ok(InitMode::Default);
+    let first = iter.next();
+    let second = if first.is_some() { iter.next() } else { None };
+    let third = if second.is_some() { iter.next() } else { None };
+    let pod_id = second.as_deref().and_then(std::ffi::OsStr::to_str);
+    let valid_pod_id = pod_id.is_some_and(asagiri_proto::is_valid_pod_id);
+    let unknown = |arg: &Option<std::ffi::OsString>| {
+        io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {:?}", arg.as_deref().unwrap_or_default()))
     };
-    match first.to_str() {
-        Some("--node") => {
-            if let Some(extra) = iter.next() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {extra:?}")));
-            }
-            Ok(InitMode::Node)
-        }
-        Some("--scope-helper") => {
-            if let Some(extra) = iter.next() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {extra:?}")));
-            }
-            Ok(InitMode::ScopeHelper)
-        }
-        Some("--keeper") => {
-            let Some(id_os) = iter.next() else {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--keeper requires a 64-hex pod id"));
-            };
-            if let Some(extra) = iter.next() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {extra:?}")));
-            }
-            let Some(id) = id_os.to_str() else {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid non-utf8 pod id"));
-            };
-            if !asagiri_proto::is_valid_pod_id(id) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid pod id {id:?}")));
-            }
-            Ok(InitMode::Keeper { pod_id: id.to_owned() })
-        }
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {first:?}"))),
+    match arg_mode(first.as_deref().map(OsStrExt::as_bytes), second.is_some(), third.is_some(), valid_pod_id) {
+        ArgMode::Default => Ok(InitMode::Default),
+        ArgMode::Node => Ok(InitMode::Node),
+        ArgMode::ScopeHelper => Ok(InitMode::ScopeHelper),
+        ArgMode::Keeper => Ok(InitMode::Keeper { pod_id: pod_id.unwrap_or_default().to_owned() }),
+        ArgMode::UnknownFirst => Err(unknown(&first)),
+        ArgMode::ExtraSecond => Err(unknown(&second)),
+        ArgMode::ExtraThird => Err(unknown(&third)),
+        ArgMode::MissingPodId => Err(io::Error::new(io::ErrorKind::InvalidInput, "--keeper requires a 64-hex pod id")),
+        ArgMode::BadPodId => Err(match pod_id {
+            None => io::Error::new(io::ErrorKind::InvalidInput, "invalid non-utf8 pod id"),
+            Some(id) => io::Error::new(io::ErrorKind::InvalidInput, format!("invalid pod id {id:?}")),
+        }),
     }
 }
 
@@ -872,7 +876,8 @@ fn sweep_extra_cgroups(data_root: &std::path::Path, cgroup_root: &std::path::Pat
 /// still holds it is stopped if its daemon is gone (an orphan: SIGTERM, so
 /// it cleans up, then SIGKILL), and waited for a few seconds otherwise (a
 /// daemon still shutting down); if it stays, starting fails and says why
-/// rather than failing later on its sockets and ports.
+/// rather than failing later on its sockets and ports. PID 1 and this
+/// process are never signalled (`holder_is_orphan`).
 ///
 /// The lock can outlive the agent that took it: a child it cloned holds a
 /// copy of the descriptor until it closes it, and one that hung before
@@ -899,7 +904,7 @@ fn take_over(root: &std::path::Path, leftovers: impl Fn()) -> io::Result<()> {
         let _ = std::io::Seek::rewind(&mut file);
         let old: libc::pid_t = text.trim().parse().unwrap_or(0);
         let daemon = parent_of(old);
-        let orphan = old > 0 && !daemon.is_some_and(is_daemon);
+        let orphan = holder_is_orphan(old, std::process::id(), daemon.is_some_and(is_daemon));
         let waited = start.elapsed();
         // Gone: whatever holds the lock now is something it left running.
         if orphan && !swept && daemon.is_none() {
@@ -950,7 +955,9 @@ fn is_daemon(pid: libc::pid_t) -> bool {
 
 /// The cgroup v2 path relative to the unified hierarchy root from `/proc/self/cgroup`.
 fn cgroup2_rel(proc_cgroup: &str) -> String {
-    proc_cgroup.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("/").trim().trim_start_matches('/').to_owned()
+    // The path ends at whole characters (white space, `/` and `\n` are), so
+    // the conversion replaces nothing.
+    String::from_utf8_lossy(cgroup2_path(proc_cgroup.as_bytes(), str_trim)).into_owned()
 }
 
 /// Unescapes `/proc/self/mountinfo` octal escapes (`\040`, `\011`, `\012`, `\134`).
@@ -1303,17 +1310,8 @@ fn meminfo_full() -> (u64, u64, Option<u64>, Option<u64>) {
 }
 
 fn parse_meminfo(s: &str) -> (u64, u64, Option<u64>, Option<u64>) {
-    let field = |name: &str| {
-        s.lines()
-            .find_map(|l| l.strip_prefix(name))
-            .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
-    };
-    (
-        field("MemTotal:").unwrap_or(0),
-        field("MemAvailable:").unwrap_or(0),
-        field("Balloon:"),
-        field("Committed_AS:"),
-    )
+    let field = |key: &[u8]| meminfo_field(s.as_bytes(), key, str_trim, decimal_u64);
+    (field(b"MemTotal:").unwrap_or(0), field(b"MemAvailable:").unwrap_or(0), field(b"Balloon:"), field(b"Committed_AS:"))
 }
 
 fn vmstat_balloon_kib() -> Option<u64> {
@@ -1324,16 +1322,7 @@ fn vmstat_balloon_kib() -> Option<u64> {
 }
 
 fn parse_vmstat_balloon_kib(s: &str, page_kib: u64) -> Option<u64> {
-    let mut inflate = None;
-    let mut deflate = None;
-    for line in s.lines() {
-        if let Some(v) = line.strip_prefix("balloon_inflate ") {
-            inflate = v.trim().parse::<u64>().ok();
-        } else if let Some(v) = line.strip_prefix("balloon_deflate ") {
-            deflate = v.trim().parse::<u64>().ok();
-        }
-    }
-    Some(inflate?.saturating_sub(deflate?).saturating_mul(page_kib))
+    vmstat_balloon(s.as_bytes(), page_kib, str_trim, decimal_u64)
 }
 
 /// MemTotal and MemAvailable in KiB.
@@ -1545,8 +1534,6 @@ mod meminfo_tests {
     fn vmstat_balloon_fallback_computes_net_kib() {
         let vmstat = "nr_free_pages 100\nballoon_inflate 262144\nballoon_deflate 65536\n";
         assert_eq!(super::parse_vmstat_balloon_kib(vmstat, 4), Some(196_608 * 4));
-        assert_eq!(super::parse_vmstat_balloon_kib("balloon_inflate 10\nballoon_deflate 20\n", 4), Some(0));
-        assert_eq!(super::parse_vmstat_balloon_kib("nr_free_pages 100\n", 4), None);
     }
 }
 

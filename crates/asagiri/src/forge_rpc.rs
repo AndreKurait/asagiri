@@ -20,6 +20,11 @@ use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+// Whether text is `sha256:` and 64 lowercase hex digits (proved for every input).
+mod is_sha256_digest;
+
+use is_sha256_digest::is_sha256_digest;
+
 /// Wire protocol version reported by `asagiri-forge version --json` and `ping`.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -112,8 +117,7 @@ pub struct Digest(String);
 
 impl Digest {
     pub fn parse(s: &str) -> Result<Digest, Error> {
-        let hex = s.strip_prefix("sha256:").unwrap_or("");
-        if hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if is_sha256_digest(s.as_bytes()) {
             Ok(Digest(s.to_owned()))
         } else {
             Err(Error::Refused(format!("not a sha256 digest: {s:?}")))

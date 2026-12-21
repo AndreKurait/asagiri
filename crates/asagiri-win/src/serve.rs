@@ -13,6 +13,30 @@ use std::time::{Duration, Instant};
 use crate::pipe::{Mode, Pipe, PipeHandle};
 use crate::refuse::{is_head, refusal, Arrival, REQUEST_WAIT};
 
+// Pure parts, each proved for every input (proofs/win-serve-*.rs).
+mod containerd_api_setting;
+mod decode_header;
+mod gave_up;
+mod header;
+mod is_docker_signer_bytes;
+mod is_system_account_name;
+mod is_trusted_token;
+mod is_trusted_wts_owner;
+mod resolve_engine_token;
+mod win32_prefix_len;
+use containerd_api_setting::containerd_api_bytes;
+use decode_header::decode_header;
+#[cfg(test)]
+use decode_header::MAX_FRAME;
+use gave_up::{gave_up_ns, BRIDGE_RETRY_MS, BRIDGE_WAIT_MS};
+use header::header;
+use is_docker_signer_bytes::is_docker_signer_bytes;
+use is_system_account_name::is_system_account_name;
+use is_trusted_token::is_trusted_token;
+use is_trusted_wts_owner::is_trusted_wts_owner;
+use resolve_engine_token::{resolve_engine_token, ProcessInfo, TokenTrust};
+use win32_prefix_len::win32_prefix_len;
+
 /// A frame: kind, connection id (u32 BE), length (u32 BE), then the data.
 /// The same as in crates/asagiri/src/bridge.rs.
 const OPEN: u8 = 1;
@@ -71,8 +95,8 @@ const TOLD_GRACE: Duration = Duration::from_millis(1500);
 /// How long a new connection keeps starting a bridge that dies at once
 /// (wsl.exe right after Windows wakes, while WSL itself starts again)
 /// before the client is told why; one try every BRIDGE_RETRY.
-const BRIDGE_WAIT: Duration = Duration::from_secs(10);
-const BRIDGE_RETRY: Duration = Duration::from_millis(500);
+const BRIDGE_WAIT: Duration = Duration::from_millis(BRIDGE_WAIT_MS);
+const BRIDGE_RETRY: Duration = Duration::from_millis(BRIDGE_RETRY_MS);
 
 /// How long a retired bridge waits for existing connections to finish before
 /// forcibly ending its `wsl.exe` so a stuck connection cannot leak forever.
@@ -136,7 +160,7 @@ fn containerd_api_on() -> bool {
 /// Only the exact value `1` turns it on, as the daemon reads the same
 /// variable (crates/asagiri/src/daemon/mod.rs), so the two never disagree.
 fn containerd_api_setting(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_some_and(|v| v == "1")
+    containerd_api_bytes(value.map(std::ffi::OsStr::as_encoded_bytes))
 }
 
 /// Setup isn't finished: a docker command with no engine to answer it is
@@ -487,25 +511,11 @@ const REUSE_CHECK_EVERY: u8 = 2;
 const FULL_SNAPSHOT_EVERY: u8 = 50;
 const INITIAL_PIDS: usize = 4096;
 const MAX_PIDS: usize = 65536;
-const SYSTEM_SID: &str = "S-1-5-18";
-const ADMINS_SID: &str = "S-1-5-32-544";
-const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x0000_2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Created {
     At(u64),
     Denied,
-    Gone,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ProcessInfo {
-    /// Opened and inspected: an optional trusted engine under Program Files
-    /// along with the process creation time when readable.
-    Known { engine: Option<&'static str>, created: Option<u64> },
-    /// Access denied: owner must be verified for this PID via SCM or WTS.
-    Denied,
-    /// Exited or a minimal kernel process with no executable path.
     Gone,
 }
 
@@ -728,13 +738,8 @@ impl NewEngines {
 
 /// Strips a `\\?\` extended-length prefix only when followed by a drive path.
 fn strip_win32_prefix(path: &str) -> &str {
-    if let Some(rest) = path.strip_prefix(r"\\?\") {
-        let b = rest.as_bytes();
-        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
-            return rest;
-        }
-    }
-    path
+    // 4 only after the four ASCII bytes `\\?\`, so always a char boundary.
+    &path[win32_prefix_len(path.as_bytes())..]
 }
 
 /// Matches `path` only when it lies inside one of `roots` (`engine_dirs`) with
@@ -788,28 +793,7 @@ fn service_binary_path(cmd: &str) -> Option<&str> {
 
 /// Whether a service's configured start account is LocalSystem (`SYSTEM`).
 fn is_system_service_account(account: &str) -> bool {
-    let a = account.trim();
-    a.eq_ignore_ascii_case("LocalSystem")
-        || a.eq_ignore_ascii_case(r".\LocalSystem")
-        || a.eq_ignore_ascii_case(r"NT AUTHORITY\LocalSystem")
-        || a.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
-}
-
-/// Whether an opened process token belongs to this user, SYSTEM, or elevated
-/// Administrators at Medium integrity or above.
-fn is_trusted_token(user_sid: &str, owner_sid: Option<&str>, integrity_rid: u32, current_user_sid: Option<&str>) -> bool {
-    if integrity_rid < SECURITY_MANDATORY_MEDIUM_RID {
-        return false;
-    }
-    if current_user_sid.is_some_and(|me| user_sid.eq_ignore_ascii_case(me)) {
-        return true;
-    }
-    user_sid.eq_ignore_ascii_case(SYSTEM_SID) || owner_sid.is_some_and(|o| o.eq_ignore_ascii_case(ADMINS_SID))
-}
-
-/// Whether a WTS entry's owner SID and session belong to SYSTEM in Session 0.
-fn is_trusted_wts_owner(user_sid: &str, session_id: u32) -> bool {
-    user_sid.eq_ignore_ascii_case(SYSTEM_SID) && session_id == 0
+    is_system_account_name(account.trim().as_bytes())
 }
 
 /// Reads a NUL-terminated UTF-16 string pointer, returning None when null.
@@ -887,8 +871,7 @@ fn user_docker_desktop_dir() -> &'static [String] {
 
 /// Whether an Authenticode signer display name belongs to Docker Inc.
 fn is_docker_signer_name(name: &str) -> bool {
-    let trimmed = name.trim().trim_end_matches('.');
-    trimmed.eq_ignore_ascii_case("Docker Inc")
+    is_docker_signer_bytes(name.trim().as_bytes())
 }
 
 /// Verifies that `path` carries a Windows-trusted Authenticode signature from
@@ -1014,14 +997,6 @@ unsafe fn token_info(token: windows_sys::Win32::Foundation::HANDLE, class: i32) 
     ok.then_some(buf)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TokenTrust {
-    Trusted,
-    Untrusted,
-    Denied,
-    Gone,
-}
-
 /// Verifies `h`'s token owner/user SID and integrity level.
 ///
 /// # Safety
@@ -1072,19 +1047,6 @@ unsafe fn check_process_token(h: windows_sys::Win32::Foundation::HANDLE) -> Toke
         } else {
             TokenTrust::Untrusted
         }
-    }
-}
-
-/// Resolves the token check result for an opened Program Files engine process.
-/// When token access is denied, only a process verified as SYSTEM in Session 0
-/// matches; non-SYSTEM processes are treated as untrusted rather than routed to
-/// a filename-only fallback.
-fn resolve_engine_token(engine: &'static str, created: Option<u64>, trust: TokenTrust, is_system_session0: impl FnOnce() -> bool) -> ProcessInfo {
-    match trust {
-        TokenTrust::Trusted => ProcessInfo::Known { engine: Some(engine), created },
-        TokenTrust::Untrusted => ProcessInfo::Known { engine: None, created },
-        TokenTrust::Denied => ProcessInfo::Known { engine: is_system_session0().then_some(engine), created },
-        TokenTrust::Gone => ProcessInfo::Gone,
     }
 }
 
@@ -2614,7 +2576,7 @@ fn to_pipe(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, (b, id, w): 
 /// long enough (`waited`) to be told why: about BRIDGE_WAIT, rather than
 /// three tries within milliseconds while WSL was still coming back.
 fn gave_up(waited: Duration) -> bool {
-    waited + BRIDGE_RETRY > BRIDGE_WAIT
+    gave_up_ns(waited.as_nanos())
 }
 
 /// Writes the bridge's replies to the client, acknowledging them to the
@@ -2726,19 +2688,6 @@ fn linger(pipe: &Pipe) {
     }
 }
 
-/// The largest frame either side accepts. Both send at most 64 KiB of
-/// data per frame; without a bound, a length of up to 4 GiB was allocated
-/// as read.
-const MAX_FRAME: usize = 1 << 20;
-
-fn header(kind: u8, id: u32, len: usize) -> [u8; 9] {
-    let mut h = [0u8; 9];
-    h[0] = kind;
-    h[1..5].copy_from_slice(&id.to_be_bytes());
-    h[5..].copy_from_slice(&(len as u32).to_be_bytes());
-    h
-}
-
 fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let mut h = [0u8; 9];
     match r.read_exact(&mut h) {
@@ -2746,15 +2695,12 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
-    let id = u32::from_be_bytes([h[1], h[2], h[3], h[4]]);
-    let len = u32::from_be_bytes([h[5], h[6], h[7], h[8]]) as usize;
     // The length comes off the wire: refuse it before allocating it.
-    if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")));
-    }
+    let (kind, id, len) =
+        decode_header(h).map_err(|len| io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")))?;
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)?;
-    Ok(Some((h[0], id, data)))
+    Ok(Some((kind, id, data)))
 }
 
 /// Appends to %LOCALAPPDATA%\Asagiri\asagiri-win.log: there is no console.
@@ -3873,25 +3819,10 @@ try {
         let self_exe = std::env::current_exe().unwrap();
         assert!(!super::signed_by_docker(&self_exe.to_string_lossy()), "unsigned test binary must not pass Docker Authenticode check");
 
-        // Token trust: current user, SYSTEM, or elevated Administrators at >= Medium IL.
-        let me = Some("S-1-5-21-1-2-3-1000");
-        let other = "S-1-5-21-1-2-3-1001";
-        assert!(super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x2000, me));
-        assert!(super::is_trusted_token("S-1-5-21-1-2-3-1000", Some(super::ADMINS_SID), 0x3000, me));
-        assert!(super::is_trusted_token(super::SYSTEM_SID, Some(super::SYSTEM_SID), 0x4000, me));
-        assert!(super::is_trusted_token(other, Some(super::ADMINS_SID), 0x3000, me));
-        assert!(!super::is_trusted_token(other, Some(other), 0x2000, me));
-        assert!(!super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x1000, me));
-        assert!(!super::is_trusted_token("S-1-5-21-1-2-3-1000", Some("S-1-5-21-1-2-3-1000"), 0x0000, me));
-        assert!(!super::is_trusted_token("S-1-5-19", Some("S-1-5-19"), 0x4000, me));
-
-        // WTS owner/session trust: only SYSTEM in Session 0.
-        assert!(super::is_trusted_wts_owner(super::SYSTEM_SID, 0));
-        assert!(!super::is_trusted_wts_owner(super::SYSTEM_SID, 1));
-        assert!(!super::is_trusted_wts_owner("S-1-5-21-1-2-3-1000", 0));
-        assert!(!super::is_trusted_wts_owner("S-1-5-21-1-2-3-1000", 1));
-        assert!(!super::is_trusted_wts_owner(other, 1));
-        assert!(!super::is_trusted_wts_owner(other, 2));
+        // Token trust (current user, SYSTEM, or elevated Administrators at
+        // >= Medium IL) and WTS owner trust (only SYSTEM in Session 0), for
+        // every SID: proofs/win-serve-is-trusted-token.rs and
+        // proofs/win-serve-is-trusted-wts-owner.rs.
 
         // SCM service command-line and account parsing.
         assert_eq!(super::service_binary_path(r#""C:\Program Files\Docker\dockerd.exe" --run-service"#), Some(r"C:\Program Files\Docker\dockerd.exe"));
@@ -3911,38 +3842,12 @@ try {
     /// token access never match through WTS filename fallback.
     #[test]
     fn unreadable_user_process_and_denied_token_do_not_match() {
+        // This test's own user is not SYSTEM. The other SIDs and sessions,
+        // and what a denied token resolves to: proofs/win-serve-is-trusted-
+        // wts-owner.rs and proofs/win-serve-resolve-engine-token.rs.
         let me = super::current_user_sid_cached().expect("current user SID");
         assert!(!super::is_trusted_wts_owner(me, 0));
-        assert!(!super::is_trusted_wts_owner(me, 1));
-        assert!(!super::is_trusted_wts_owner(super::ADMINS_SID, 0));
-        assert!(!super::is_trusted_wts_owner("S-1-5-19", 0));
-        assert!(!super::is_trusted_wts_owner("S-1-5-20", 0));
-        assert!(super::is_trusted_wts_owner(super::SYSTEM_SID, 0));
-        assert!(!super::is_trusted_wts_owner(super::SYSTEM_SID, 1));
         assert!(!super::is_wts_system_session0(std::process::id()));
-
-        // TokenTrust::Denied for a non-SYSTEM process is treated as untrusted
-        // rather than ProcessInfo::Denied (no routing to WTS fallback).
-        assert_eq!(
-            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Denied, || false),
-            super::ProcessInfo::Known { engine: None, created: Some(42) },
-        );
-        assert_eq!(
-            super::resolve_engine_token("dockerd.exe", Some(42), super::TokenTrust::Denied, || true),
-            super::ProcessInfo::Known { engine: Some("dockerd.exe"), created: Some(42) },
-        );
-        assert_eq!(
-            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Trusted, || unreachable!()),
-            super::ProcessInfo::Known { engine: Some("Docker Desktop.exe"), created: Some(42) },
-        );
-        assert_eq!(
-            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Untrusted, || unreachable!()),
-            super::ProcessInfo::Known { engine: None, created: Some(42) },
-        );
-        assert_eq!(
-            super::resolve_engine_token("Docker Desktop.exe", Some(42), super::TokenTrust::Gone, || unreachable!()),
-            super::ProcessInfo::Gone,
-        );
 
         // NewEngines does not route a non-SYSTEM denied-token process to check_denied.
         let mut new = super::NewEngines::default();

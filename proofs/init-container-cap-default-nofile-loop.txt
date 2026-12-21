@@ -1,0 +1,10 @@
+        while i < rlimits.len()
+            invariant
+                0 <= i <= rlimits@.len(),
+                rlimits@.len() == old(rlimits)@.len(),
+                0 < rlim_max < 1_048_576,
+                forall|j: int| 0 <= j < i ==> #[trigger] rlimits@[j] == after(old(rlimits)@[j], rlim_max),
+                forall|j: int| i <= j < rlimits@.len() ==> #[trigger] rlimits@[j] == old(rlimits)@[j],
+                capped == exists|j: int| 0 <= j < i && is_default(#[trigger] old(rlimits)@[j]),
+            decreases rlimits@.len() - i,
+        {

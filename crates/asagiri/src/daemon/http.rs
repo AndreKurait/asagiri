@@ -10,6 +10,21 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
+mod escapes_are_valid;
+mod framing_verdict;
+mod is_ctl;
+mod is_token;
+mod mux_header;
+mod percent_decode_bytes;
+mod version_prefix_len;
+use escapes_are_valid::escapes_are_valid;
+use framing_verdict::{Framing, framing_verdict};
+use is_ctl::is_ctl;
+use is_token::is_token;
+use mux_header::mux_header;
+use percent_decode_bytes::percent_decode_bytes;
+use version_prefix_len::version_prefix_len;
+
 /// API version this daemon speaks. The Docker CLI negotiates down to it.
 pub const API_VERSION: &str = "1.48";
 pub const MIN_API_VERSION: &str = "1.24";
@@ -153,7 +168,7 @@ impl Request {
     /// for that close and times out if it never comes.
     pub fn wants_close(&self) -> bool {
         let has_token = |token: &str| self.all_headers().filter(|(key, _)| key.eq_ignore_ascii_case("Connection"))
-            .any(|(_, value)| value.split(',').any(|part| part.trim().eq_ignore_ascii_case(token)));
+            .any(|(_, value)| value.split(',').any(|part| part.trim_matches([' ', '\t']).eq_ignore_ascii_case(token)));
         has_token("close") || (self.http10 && !has_token("keep-alive"))
     }
 
@@ -161,7 +176,7 @@ impl Request {
         self.headers
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case("expect"))
-            .any(|(_, v)| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("100-continue")))
+            .any(|(_, v)| v.split(',').any(|t| t.trim_matches([' ', '\t']).eq_ignore_ascii_case("100-continue")))
     }
 
     /// A request the daemon makes of itself (the managed builder's
@@ -372,17 +387,6 @@ pub fn read_request(r: &mut BufReader<UnixStream>, stream: impl Fn(&str, &str) -
     Ok(Some(req))
 }
 
-/// A header name: one or more of HTTP's token characters.
-fn is_token(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-}
-
-/// Control characters disallowed in HTTP field values and chunk extensions:
-/// C0 controls except HTAB (`0x09`), plus DEL (`0x7F`).
-fn is_ctl(b: u8) -> bool {
-    (b < 0x20 && b != b'\t') || b == 0x7f
-}
-
 /// Reads out a chunked body's trailer section: trailer header lines until the
 /// terminating blank line (RFC 9112 §7.1.2). Bounded in total bytes and line
 /// count so an endless trailer section cannot exhaust memory or hang.
@@ -421,21 +425,23 @@ fn validate_framing(req: &Request) -> io::Result<()> {
     let values = |name: &'static str| req.headers.iter().filter(move |(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
     let lengths: Vec<_> = values("content-length").collect();
     let codings: Vec<_> = values("transfer-encoding").collect();
-    // Docker answers 501 to anything but one `chunked`, a repeat included.
-    if codings.len() > 1 || codings.first().is_some_and(|v| !v.eq_ignore_ascii_case("chunked")) {
-        return Err(Refused::Coding.into());
+    let verdict = framing_verdict(
+        lengths.len(),
+        lengths.windows(2).all(|pair| pair[0] == pair[1]),
+        lengths.first().is_none_or(|v| parse_number(v.as_bytes(), false).is_some()),
+        codings.len(),
+        codings.first().is_some_and(|v| v.eq_ignore_ascii_case("chunked")),
+        req.http10,
+    );
+    match verdict {
+        Framing::Sound => Ok(()),
+        // Docker answers 501 to anything but one `chunked`, a repeat included.
+        Framing::Coding => Err(Refused::Coding.into()),
+        Framing::Ambiguous => Err(Refused::Malformed("ambiguous request framing").into()),
+        // HTTP/1.0 has no transfer codings: its framing is faulty (RFC 9112 §6.1).
+        Framing::CodingInHttp10 => Err(Refused::Malformed("transfer-encoding is not valid in HTTP/1.0").into()),
+        Framing::InvalidLength => Err(Refused::Malformed("invalid content-length").into()),
     }
-    if lengths.windows(2).any(|pair| pair[0] != pair[1]) || (!lengths.is_empty() && !codings.is_empty()) {
-        return Err(Refused::Malformed("ambiguous request framing").into());
-    }
-    // HTTP/1.0 has no transfer codings: its framing is faulty (RFC 9112 §6.1).
-    if req.http10 && !codings.is_empty() {
-        return Err(Refused::Malformed("transfer-encoding is not valid in HTTP/1.0").into());
-    }
-    if lengths.first().is_some_and(|v| parse_number(v.as_bytes(), false).is_none()) {
-        return Err(Refused::Malformed("invalid content-length").into());
-    }
-    Ok(())
 }
 
 /// After a request's response: whether the connection can serve the
@@ -637,20 +643,10 @@ fn valid_authority(authority: &str) -> bool {
         && port.is_none_or(valid_port)
 }
 
-/// `/v1.47/containers/json` → `/containers/json`.
+/// `/v1.47/containers/json` → `/containers/json`. The cut is 0 or a `/`,
+/// so always on a character boundary.
 fn strip_version(path: &str) -> &str {
-    if let Some(rest) = path.strip_prefix("/v")
-        && let Some(i) = rest.find('/')
-            && i > 0 && rest[..i].bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-                return &rest[i..];
-            }
-    path
-}
-
-/// Whether every `%` in a path starts a two-digit hex escape.
-fn escapes_are_valid(path: &str) -> bool {
-    let b = path.as_bytes();
-    (0..b.len()).all(|i| b[i] != b'%' || (i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit()))
+    &path[version_prefix_len(path.as_bytes())..]
 }
 
 /// Orders two versions the way Docker does: number by number between the
@@ -673,22 +669,10 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// Percent-decodes a path or (in form mode) a query key or value; bytes that
+/// decode to invalid UTF-8 become U+FFFD.
 fn percent_decode(s: &str, form: bool) -> String {
-    let b = s.as_bytes();
-    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'+' if form => out.push(b' '),
-            b'%' if i + 2 < b.len() && hex(b[i + 1]).is_some() && hex(b[i + 2]).is_some() => {
-                out.push(hex(b[i + 1]).unwrap_or(0) << 4 | hex(b[i + 2]).unwrap_or(0));
-                i += 2;
-            }
-            c => out.push(c),
-        }
-        i += 1;
-    }
+    let out = percent_decode_bytes(s.as_bytes(), form);
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
@@ -919,9 +903,7 @@ pub fn raw_stream(req: &Request, w: &mut impl Write) -> io::Result<()> {
 
 /// Docker's multiplexed stream framing: `[stream, 0, 0, 0, len u32 BE] data`.
 pub fn mux_frame(w: &mut impl Write, stream: u8, data: &[u8]) -> io::Result<()> {
-    let mut header = [0u8; 8];
-    header[0] = stream;
-    header[4..].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    let header = mux_header(stream, data.len());
     // Header and data in one write when the data is small.
     if data.len() <= JOINED_BODY {
         let mut out = Vec::with_capacity(header.len() + data.len());
@@ -1388,6 +1370,14 @@ mod tests {
         assert!(!with_connection(Some("keep-alive")).wants_close());
         assert!(!with_connection(Some("Upgrade")).wants_close());
         assert!(!with_connection(None).wants_close());
+    }
+
+    /// Only spaces and tabs pad a list element (RFC 9110 §5.6.1 OWS), as in
+    /// Go's net/http: a no-break space before `close` makes another token.
+    #[test]
+    fn only_spaces_and_tabs_pad_a_connection_token() {
+        assert!(with_connection(Some("keep-alive,\t close \t")).wants_close());
+        assert!(!with_connection(Some("keep-alive,\u{a0}close")).wants_close());
     }
 
     /// HTTP/1.0 closes after each response unless it asks to keep the

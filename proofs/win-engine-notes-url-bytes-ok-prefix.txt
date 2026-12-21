@@ -1,0 +1,8 @@
+    while index < RELEASES.len()
+        invariant
+            0 <= index <= 48,
+            url@.len() >= 48,
+            RELEASES@ =~= releases(),
+            forall|j: int| 0 <= j < index ==> #[trigger] url@[j] == releases()[j],
+        decreases 48 - index,
+    {

@@ -1,0 +1,14 @@
+            while index < b.len() && !matches!(b[index], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r')
+                invariant
+                    b@ == utf8(cmdline),
+                    KEY@ == key(),
+                    start < b@.len(),
+                    start <= index <= b@.len(),
+                    start == 0 || ws(b@[start - 1]),
+                    !ws(b@[start as int]),
+                    forall|k: int| start <= k < index ==> !ws(#[trigger] b@[k]),
+                    found ==> 13 <= from <= to <= start && key_word(b@, from - 13, to as int),
+                    found ==> forall|i2: int, j2: int| #[trigger] key_word(b@, i2, j2) && i2 < start ==> i2 <= from - 13,
+                    !found ==> forall|i2: int, j2: int| #[trigger] key_word(b@, i2, j2) ==> i2 >= start,
+                decreases b@.len() - index,
+            {

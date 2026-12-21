@@ -9,6 +9,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+mod mux_step;
+use mux_step::{MuxStep, mux_step};
+
 /// Maximum queued streaming (non-replaceable) scripts waiting for the UI thread.
 pub const MAX_STREAM_ITEMS: usize = 512;
 /// Maximum total UTF-8 bytes of streaming scripts waiting for the UI thread (8 MiB).
@@ -25,10 +28,6 @@ pub const MAX_DRAIN_STREAM_BYTES: usize = 256 * 1024;
 pub const MAX_PENDING_ITEMS: usize = 64;
 /// Maximum total UTF-8 bytes held in `Ui::pending` while navigating (4 MiB).
 pub const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
-
-/// Maximum Docker multiplexed log frame payload accepted before falling back to
-/// raw text (16 MiB), preventing a corrupt/non-mux header from buffering up to 4 GiB.
-pub const MAX_MUX_FRAME: usize = 16 * 1024 * 1024;
 
 /// Extracts a static coalescing slot key from a serialized JSON event payload
 /// (`{"type":"lists",...}`) when the event represents replaceable latest-state
@@ -397,7 +396,7 @@ impl PendingScripts {
 
 /// Incremental decoder for Docker's 8-byte multiplexed log stream format
 /// (`[stream_type, 0, 0, 0, len_be_u32]`), capping frame length at
-/// `MAX_MUX_FRAME` and shrinking internal buffer capacity once drained.
+/// `MAX_MUX_FRAME` (ui_queue/mux_step.rs) and shrinking internal buffer capacity once drained.
 #[derive(Debug, Default)]
 pub struct MuxDecoder {
     pending: Vec<u8>,
@@ -413,22 +412,20 @@ impl MuxDecoder {
             return;
         }
         self.pending.extend_from_slice(chunk);
-        while self.pending.len() >= 8 {
-            let stream_type = self.pending[0];
-            let valid_header = stream_type <= 2 && self.pending[1] == 0 && self.pending[2] == 0 && self.pending[3] == 0;
-            let len = u32::from_be_bytes([self.pending[4], self.pending[5], self.pending[6], self.pending[7]]) as usize;
-            if !valid_header || len > MAX_MUX_FRAME {
-                let raw = std::mem::take(&mut self.pending);
-                on_frame(false, raw);
-                break;
+        loop {
+            match mux_step(&self.pending) {
+                MuxStep::NeedMore => break,
+                MuxStep::Raw => {
+                    let raw = std::mem::take(&mut self.pending);
+                    on_frame(false, raw);
+                    break;
+                }
+                MuxStep::Frame { stderr, len } => {
+                    let payload = self.pending[8..8 + len].to_vec();
+                    self.pending.drain(..8 + len);
+                    on_frame(stderr, payload);
+                }
             }
-            if self.pending.len() < 8 + len {
-                break;
-            }
-            let is_stderr = stream_type == 2;
-            let payload = self.pending[8..8 + len].to_vec();
-            self.pending.drain(..8 + len);
-            on_frame(is_stderr, payload);
         }
         if self.pending.is_empty() && self.pending.capacity() > 64 * 1024 {
             self.pending.shrink_to(16 * 1024);

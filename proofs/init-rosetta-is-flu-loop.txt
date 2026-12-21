@@ -1,0 +1,12 @@
+    proof {
+        assert(name@.subrange(len - 4, len as int) =~= flu());
+    }
+    while index < len
+        invariant
+            len == name@.len(),
+            len > 4,
+            name@.subrange(len - 4, len as int) == flu(),
+            0 <= index <= len,
+            forall|i: int| 0 <= i < index ==> #[trigger] name@[i] != b'/',
+        decreases len - index,
+    {

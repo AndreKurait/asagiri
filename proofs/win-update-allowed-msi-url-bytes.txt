@@ -1,0 +1,7 @@
+    while index < len
+        invariant
+            len == url@.len(),
+            0 <= index <= len,
+            forall|i: int| 0 <= i < index ==> url_byte(#[trigger] url@[i]),
+        decreases len - index,
+    {

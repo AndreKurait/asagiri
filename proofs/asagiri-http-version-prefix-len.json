@@ -1,0 +1,63 @@
+{
+  "summary": "The API version prefix of a request path ends at the first slash after /v exactly when one or more digits and dots stand between them; every other path (no /v, an empty or non-numeric version, no closing slash) keeps its whole length, and a nonzero cut is always on a slash.",
+  "source": "crates/asagiri/src/daemon/http/version_prefix_len.rs",
+  "signature": "pub(super) fn version_prefix_len(b: &[u8]) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < b.len() && matches!(b[i], b'0'..=b'9' | b'.') {",
+      "file": "proofs/asagiri-http-version-prefix-len-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty-version",
+      "before": "if i > 2 &&",
+      "after": "if i >= 2 &&"
+    },
+    {
+      "name": "accept-upper-v",
+      "before": "b[1] != b'v'",
+      "after": "b[1] != b'v' && b[1] != b'V'"
+    },
+    {
+      "name": "skip-first-version-byte",
+      "before": "let mut i = 2usize;",
+      "after": "let mut i = 3usize;"
+    },
+    {
+      "name": "no-closing-slash",
+      "before": "&& b[i] == b'/' { i }",
+      "after": "{ i }"
+    },
+    {
+      "name": "skip-leading-slash",
+      "before": "b[0] != b'/' ||",
+      "after": ""
+    },
+    {
+      "name": "cut-after-slash",
+      "before": "b[i] == b'/' { i }",
+      "after": "b[i] == b'/' { i + 1 }"
+    },
+    {
+      "name": "cut-whole-when-unversioned",
+      "before": "{ i } else { 0 }",
+      "after": "{ i } else { b.len() }"
+    },
+    {
+      "name": "any-letter-but-slash",
+      "before": "b[1] != b'v'",
+      "after": "b[1] == b'/'"
+    }
+  ],
+  "retired_tests": []
+}

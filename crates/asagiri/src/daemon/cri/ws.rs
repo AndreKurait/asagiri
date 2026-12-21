@@ -2,7 +2,11 @@
 //! protocols use: binary/text messages, ping/pong, close. With SHA-1 and
 //! base64 for the handshake and `base64.channel.k8s.io`.
 
+mod frame;
+
 use std::io::{self, Read, Write};
+
+use frame::frame;
 
 /// A message's largest size this server accepts.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -123,15 +127,23 @@ pub enum Msg {
     Close,
 }
 
+/// A fragmented message being read. RFC 6455 section 5.4 lets control
+/// frames come between its frames, so it outlives the [`read_msg`] call
+/// that returns such a Ping.
+#[derive(Default)]
+pub struct Partial {
+    whole: Vec<u8>,
+    kind: Option<u8>,
+    frames: usize,
+}
+
 /// Reads one whole message (continuations joined). Control frames come
-/// as they are.
-pub fn read_msg(r: &mut dyn Read) -> io::Result<Msg> {
+/// as they are, also between the frames of a message, whose start stays
+/// in `partial` for the next call.
+pub fn read_msg(r: &mut dyn Read, partial: &mut Partial) -> io::Result<Msg> {
     const MAX_PONG_BURST: usize = 64;
     const MAX_CONTINUATIONS: usize = 1024;
-    let mut whole: Vec<u8> = Vec::new();
-    let mut kind = None;
     let mut pongs = 0usize;
-    let mut frames = 0usize;
     loop {
         let mut h = [0u8; 2];
         r.read_exact(&mut h)?;
@@ -153,12 +165,14 @@ pub fn read_msg(r: &mut dyn Read) -> io::Result<Msg> {
         }
         // RFC 6455 section 5.5: control frames MUST NOT be fragmented and
         // MUST have a payload length of 125 bytes or less.
-        if op >= 0x8 && (!fin || len > 125) {
+        let control = op >= 0x8;
+        if control && (!fin || len > 125) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "websocket: invalid control frame"));
         }
+        // A control frame is not part of the message it interrupts.
         let n = usize::try_from(len)
             .ok()
-            .filter(|&n| n <= MAX_MESSAGE && whole.len().checked_add(n).is_some_and(|total| total <= MAX_MESSAGE))
+            .filter(|&n| n <= MAX_MESSAGE && (control || partial.whole.len().checked_add(n).is_some_and(|total| total <= MAX_MESSAGE)))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "websocket: message too large"))?;
         let mut mask = [0u8; 4];
         r.read_exact(&mut mask)?;
@@ -177,42 +191,25 @@ pub fn read_msg(r: &mut dyn Read) -> io::Result<Msg> {
                 }
                 continue;
             }
-            0x0 if kind.is_some() => {
-                frames += 1;
-                if frames > MAX_CONTINUATIONS {
+            0x0 if partial.kind.is_some() => {
+                partial.frames += 1;
+                if partial.frames > MAX_CONTINUATIONS {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "websocket: too many continuation frames"));
                 }
-                whole.extend(data);
+                partial.whole.extend(data);
             }
-            0x1 | 0x2 if kind.is_none() => {
-                kind = Some(op);
-                whole = data;
+            0x1 | 0x2 if partial.kind.is_none() => {
+                partial.kind = Some(op);
+                partial.whole = data;
+                partial.frames = 0;
             }
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("websocket: unexpected opcode {op}"))),
         }
         if fin {
-            return Ok(if kind == Some(0x1) { Msg::Text(whole) } else { Msg::Binary(whole) });
+            let done = std::mem::take(partial);
+            return Ok(if done.kind == Some(0x1) { Msg::Text(done.whole) } else { Msg::Binary(done.whole) });
         }
     }
-}
-
-/// A server frame (never masked).
-pub fn frame(op: u8, data: &[u8]) -> Vec<u8> {
-    let mut f = Vec::with_capacity(data.len() + 10);
-    f.push(0x80 | op);
-    match data.len() {
-        n if n < 126 => f.push(n as u8),
-        n if n <= 0xffff => {
-            f.push(126);
-            f.extend_from_slice(&(n as u16).to_be_bytes());
-        }
-        n => {
-            f.push(127);
-            f.extend_from_slice(&(n as u64).to_be_bytes());
-        }
-    }
-    f.extend_from_slice(data);
-    f
 }
 
 pub fn write_text(w: &mut dyn Write, data: &[u8]) -> io::Result<()> {
@@ -284,34 +281,51 @@ mod tests {
         b.extend(masked(0x0, true, &vec![b'c'; 300]));
         b.extend(masked(0x8, true, b""));
         let mut r = &b[..];
-        assert_eq!(read_msg(&mut r).unwrap(), Msg::Ping(b"p".to_vec()));
+        let mut partial = Partial::default();
+        assert_eq!(read_msg(&mut r, &mut partial).unwrap(), Msg::Ping(b"p".to_vec()));
         let mut want = b"ab".to_vec();
         want.extend(vec![b'c'; 300]);
-        assert_eq!(read_msg(&mut r).unwrap(), Msg::Binary(want));
-        assert_eq!(read_msg(&mut r).unwrap(), Msg::Close);
+        assert_eq!(read_msg(&mut r, &mut partial).unwrap(), Msg::Binary(want));
+        assert_eq!(read_msg(&mut r, &mut partial).unwrap(), Msg::Close);
+    }
+
+    #[test]
+    fn a_ping_between_fragments_keeps_the_message() {
+        // RFC 6455 section 5.4: control frames may come between fragments.
+        let mut b = masked(0x1, false, b"ab");
+        b.extend(masked(0x9, true, b"p"));
+        b.extend(masked(0x0, false, b"cd"));
+        b.extend(masked(0xA, true, b""));
+        b.extend(masked(0x0, true, b"ef"));
+        b.extend(masked(0x2, true, b"next"));
+        let mut r = &b[..];
+        let mut partial = Partial::default();
+        assert_eq!(read_msg(&mut r, &mut partial).unwrap(), Msg::Ping(b"p".to_vec()));
+        assert_eq!(read_msg(&mut r, &mut partial).unwrap(), Msg::Text(b"abcdef".to_vec()));
+        assert_eq!(read_msg(&mut r, &mut partial).unwrap(), Msg::Binary(b"next".to_vec()));
     }
 
     #[test]
     fn unmasked_is_refused() {
         let b = frame(0x2, b"x");
-        assert!(read_msg(&mut &b[..]).is_err());
+        assert!(read_msg(&mut &b[..], &mut Partial::default()).is_err());
     }
 
     #[test]
     fn rejects_invalid_control_frames_and_pong_flood() {
         // Fragmented ping control frame is invalid per RFC 6455.
         let frag_ping = masked(0x9, false, b"hi");
-        assert!(read_msg(&mut &frag_ping[..]).is_err());
+        assert!(read_msg(&mut &frag_ping[..], &mut Partial::default()).is_err());
 
         // Control frame > 125 bytes is invalid.
         let big_ping = masked(0x9, true, &[b'p'; 126]);
-        assert!(read_msg(&mut &big_ping[..]).is_err());
+        assert!(read_msg(&mut &big_ping[..], &mut Partial::default()).is_err());
 
         // Consecutive Pong flood is bounded and rejected.
         let mut flood = Vec::new();
         for _ in 0..70 {
             flood.extend(masked(0xA, true, b""));
         }
-        assert!(read_msg(&mut &flood[..]).is_err());
+        assert!(read_msg(&mut &flood[..], &mut Partial::default()).is_err());
     }
 }

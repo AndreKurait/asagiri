@@ -1,0 +1,6 @@
+            proof {
+                lemma_case_bit(kind@[index as int], virtiofs()[index as int]);
+            }
+            index += 1;
+        }
+        if same {

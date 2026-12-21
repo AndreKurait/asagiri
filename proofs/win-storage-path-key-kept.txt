@@ -1,0 +1,4 @@
+        proof {
+            lemma_seg(s@, start as int, index as int);
+        }
+        if index - start

@@ -1,0 +1,30 @@
+{
+  "summary": "A layer digest names a store folder exactly when it is 64 ASCII hex digits of either case after at most one leading \"sha256:\"; the hex starts at byte 7 or 0, so a folder name never holds a slash, dot, colon or NUL.",
+  "source": "crates/asagiri-init/src/linux/layers/digest_hex_start.rs",
+  "signature": "pub(super) fn digest_hex_start(digest: &str) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/init-layers-digest-hex-start-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-65-digits", "before": "bytes.len() - start != 64", "after": "bytes.len() - start > 65"},
+    {"name": "prefix-colon-unchecked", "before": "bytes[6] == b':'", "after": "bytes[6] == bytes[6]"},
+    {"name": "prefix-short-length", "before": "bytes.len() >= 7", "after": "bytes.len() >= 6"},
+    {"name": "check-from-start", "before": "let mut index = start;", "after": "let mut index = 0;"},
+    {"name": "skip-first-digit", "before": "let mut index = start;", "after": "let mut index = start + 1;"},
+    {"name": "accept-g", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
+    {"name": "accept-anything", "before": "_ => return None,", "after": "_ => return Some(start),"},
+    {"name": "hex-after-prefix-offset", "before": "        7\n    } else {", "after": "        6\n    } else {"},
+    {"name": "offset-always-zero", "before": "    Some(start)\n}", "after": "    Some(0)\n}"},
+    {"name": "length-ignores-prefix", "before": "bytes.len() - start != 64", "after": "bytes.len() != 64"}
+  ],
+  "retired_tests": []
+}

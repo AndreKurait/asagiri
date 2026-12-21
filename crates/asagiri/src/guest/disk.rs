@@ -7,6 +7,16 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod effective_size_gb;
+mod gib_bytes;
+mod parse_u64;
+mod slider_bounds;
+
+use effective_size_gb::effective_size_gb;
+use gib_bytes::{GIB, gib_bytes};
+use parse_u64::parse_u64;
+use slider_bounds::slider_bounds;
+
 /// Default template data disk size in GiB (`cargo xtask disk` makes a 64 GiB
 /// sparse ext4 template).
 pub const DEFAULT_GB: u64 = 64;
@@ -14,7 +24,6 @@ pub const DEFAULT_GB: u64 = 64;
 pub const MAX_UI_GB: u64 = 1024;
 /// How long to wait for a stopping VM's XPC helper to release `O_EXLOCK` on `data.img`.
 pub const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
-const GIB: u64 = 1 << 30;
 
 fn invalid_size() -> io::Error {
     io::Error::new(
@@ -26,16 +35,11 @@ fn invalid_size() -> io::Error {
 /// Converts a positive GiB count to bytes, rejecting zero and values that
 /// overflow `u64` or exceed `i64::MAX`.
 pub fn size_bytes(gb: u64) -> io::Result<u64> {
-    if gb == 0 {
-        return Err(invalid_size());
-    }
-    gb.checked_mul(GIB)
-        .filter(|&bytes| bytes <= i64::MAX as u64)
-        .ok_or_else(invalid_size)
+    gib_bytes(gb).ok_or_else(invalid_size)
 }
 
 pub fn parse_size_gb(value: &str) -> io::Result<u64> {
-    let gb = value.parse::<u64>().map_err(|_| invalid_size())?;
+    let gb = parse_u64(value.as_bytes()).ok_or_else(invalid_size)?;
     size_bytes(gb)?;
     Ok(gb)
 }
@@ -69,12 +73,8 @@ pub fn requested_size(configured_gb: Option<u64>) -> io::Result<Option<u64>> {
 /// `ASAGIRI_DISK_GB` (if valid), else `vm.json`'s `disk_gb` (if valid), else
 /// `DEFAULT_GB`, and never smaller than the existing `data.img` (`current_gb`).
 pub fn effective_gb(env_val: Option<&str>, configured_gb: Option<u64>, current_gb: u64) -> u64 {
-    let min_gb = current_gb.max(DEFAULT_GB);
-    let wanted = env_val
-        .and_then(|v| parse_size_gb(v).ok())
-        .or_else(|| configured_gb.filter(|&gb| size_bytes(gb).is_ok()))
-        .unwrap_or(DEFAULT_GB);
-    wanted.max(min_gb)
+    let env_gb = env_val.and_then(|v| parse_u64(v.as_bytes()));
+    effective_size_gb(env_gb, configured_gb, current_gb, DEFAULT_GB)
 }
 
 /// The path to the VM's data disk backing file (`<data_dir>/vm/data.img`).
@@ -105,9 +105,7 @@ pub fn current_gb() -> u64 {
 /// below the current disk image size (or 64 GiB), and expands up to at least
 /// `MAX_UI_GB` (1024 GiB).
 pub fn ui_bounds(current_gb: u64, effective_gb: u64) -> (u64, u64) {
-    let min_gb = current_gb.max(DEFAULT_GB);
-    let max_gb = MAX_UI_GB.max(min_gb).max(effective_gb);
-    (min_gb, max_gb)
+    slider_bounds(current_gb, effective_gb, DEFAULT_GB, MAX_UI_GB)
 }
 
 /// Waits up to `timeout` for an exclusive `flock` on `path` (so a retiring
@@ -221,6 +219,41 @@ mod tests {
                 io::ErrorKind::InvalidInput,
                 "expected InvalidInput for {value:?}"
             );
+        }
+        // A sign is refused, though `str::parse::<u64>` would take a `+`.
+        assert_eq!(
+            parse_size_gb("+64").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn parse_u64_matches_std_parse() {
+        let alphabet = *b"019+- a.";
+        let mut inputs: Vec<Vec<u8>> = vec![Vec::new()];
+        for &first in &alphabet {
+            inputs.push(vec![first]);
+            for &second in &alphabet {
+                inputs.push(vec![first, second]);
+                for &third in &alphabet {
+                    inputs.push(vec![first, second, third]);
+                }
+            }
+        }
+        for text in [
+            "18446744073709551615",
+            "18446744073709551616",
+            "+18446744073709551615",
+            "0018446744073709551615",
+            "99999999999999999999",
+            "8589934591",
+        ] {
+            inputs.push(text.as_bytes().to_vec());
+        }
+        for bytes in inputs {
+            let text = std::str::from_utf8(&bytes).unwrap();
+            let expected = if text.starts_with('+') { None } else { text.parse::<u64>().ok() };
+            assert_eq!(parse_u64(&bytes), expected, "{text:?}");
         }
     }
 

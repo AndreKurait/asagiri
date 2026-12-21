@@ -1,0 +1,7 @@
+        same += 1;
+    }
+    proof {
+        directory_bytes();
+        assert(same == 17 <==> starts(p@, PLUGINS_DIR@));
+        assert(same >= 9 <==> starts(p@, PLUGINS_DIR@.subrange(0, 9)));
+    }

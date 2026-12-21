@@ -7,6 +7,19 @@
 //! it only has to say yes to the few shapes Asagiri opens, and no to anything
 //! a browser could read as another host.
 
+// By path so that asagiri-win, which mounts this file by `#[path]`, finds it too.
+#[path = "weburl/plain_name_bytes.rs"]
+mod plain_name_bytes;
+
+use plain_name_bytes::plain_name_bytes;
+
+// By path, like `plain_name_bytes`; only `chosen_domain` uses it.
+#[path = "weburl/chosen_name_len.rs"]
+#[cfg_attr(windows, allow(dead_code))]
+mod chosen_name_len;
+
+use chosen_name_len::chosen_name_len;
+
 /// Asagiri's own pages, opened as they are written.
 const EXACT: [&str; 12] = [
     "https://andrekurait.github.io/asagiri",
@@ -77,28 +90,26 @@ fn local(url: &str) -> bool {
 /// Compose names may hold it (and such addresses open today); it cannot
 /// end a host or carry anything else. What `dev.asagiri.domain` and the names
 /// a local address is made from must be.
+/// Proved for every input: proofs/asagiri-weburl-plain-name-bytes.rs.
 pub fn plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 253
-        && !name.starts_with(['.', '-'])
-        && !name.ends_with(['.', '-'])
-        && name.split('.').all(|part| !part.is_empty() && part.len() <= 63 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    plain_name_bytes(name.as_bytes())
 }
 
 /// `dev.asagiri.domain`'s first name, lower-cased and without a typed
 /// `.asagiri.localhost`/`.asagiri.local`, or "" when it is not a plain name.
 /// (The engine's and the Mac and Linux window's; asagiri-win, which includes
-/// this file for [`allowed`], has no use for it.)
+/// this file for [`allowed`], has no use for it.) The suffix cut is proved
+/// for every input: proofs/asagiri-weburl-chosen-name-len.rs.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn chosen_domain(label: &str) -> String {
     let d = label.split(',').next().unwrap_or("").trim().to_ascii_lowercase();
-    let d = d.strip_suffix(".asagiri.localhost").or_else(|| d.strip_suffix(".asagiri.local")).unwrap_or(&d);
+    let d = &d[..chosen_name_len(d.as_bytes())];
     if plain_name(d) { d.to_owned() } else { String::new() }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed, chosen_domain, plain_name};
+    use super::{allowed, chosen_domain};
 
     /// Everything the window opened before this check was shared: it must
     /// all still open.
@@ -223,20 +234,6 @@ mod tests {
         assert!(allowed("http://LOCALHOST:3000"));
         assert!(!allowed("HTTP://Outside.Example?x.ASAGIRI.LOCAL"));
         assert!(!allowed("Https://Outside.Example#.Asagiri.Local"));
-    }
-
-    #[test]
-    fn only_plain_names() {
-        for ok in ["web", "api.myapp", "my-app", "a1.b2", "my_app", &"a".repeat(63)] {
-            assert!(plain_name(ok), "{ok}");
-        }
-        let long = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(62));
-        for bad in [
-            "", ".", "-web", "web-", ".web", "web.", "a..b", "we b", "web\t", "web/x", "web?x", "web#x", "web@x", "web:80", "web\\x",
-            "w%2eb", "<b>", "\"x", "bücher", "wеb", &"a".repeat(64), &long,
-        ] {
-            assert!(!plain_name(bad), "{bad:?}");
-        }
     }
 
     #[test]

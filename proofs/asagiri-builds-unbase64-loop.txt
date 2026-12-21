@@ -1,0 +1,9 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            bits == 0 || bits == 2 || bits == 4 || bits == 6,
+            out@.len() == 6 * sextets(s@.subrange(0, index as int)).len() / 8,
+            bits == (6 * sextets(s@.subrange(0, index as int)).len()) % 8,
+            number(sextets(s@.subrange(0, index as int)), 64) == bytes_number(out@) * p2(bits as int) + (acc as int) % p2(bits as int),
+        decreases s@.len() - index,
+    {

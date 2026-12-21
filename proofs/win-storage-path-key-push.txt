@@ -1,0 +1,9 @@
+            while at < index
+                invariant
+                    lead == lead_len(s@, 0),
+                    0 <= lead <= start <= at <= index <= s@.len(),
+                    before.len() >= lead,
+                    before == old_key + (if joined { seq![0x2fu8] } else { Seq::<u8>::empty() }),
+                    key@ == before + lowered(s@.subrange(start as int, at as int)),
+                decreases index - at,
+            {

@@ -1,0 +1,21 @@
+{
+  "summary": "The first DNS question ends exactly where the label walk says: a 12-byte header with a nonzero QDCOUNT, labels of at most 63 bytes (no compression pointer) up to the root, then four bytes of type and class inside the message; anything else, a truncated name included, has no question.",
+  "source": "crates/asagiri/src/daemon/dns/question_end.rs",
+  "signature": "pub(super) fn question_end(q: &[u8]) -> Option<usize> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "possible arithmetic underflow/overflow", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    loop {", "file": "proofs/asagiri-dns-question-end-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "header-of-eleven", "before": "q.len() < 12 ||", "after": "q.len() < 11 ||"},
+    {"name": "zero-questions-accepted", "before": "(q[4] == 0 && q[5] == 0)", "after": "(q[4] == 0 && q[5] == 0 && q[2] == 0xff)"},
+    {"name": "pointer-accepted", "before": "if len > 63 {", "after": "if len > 64 {"},
+    {"name": "label-63-refused", "before": "if len > 63 {", "after": "if len > 62 {"},
+    {"name": "class-not-counted", "before": "if i + 5 <= q.len() { Some(i + 5) }", "after": "if i + 3 <= q.len() { Some(i + 5) }"},
+    {"name": "skip-one-byte-less", "before": "i += 1 + len;", "after": "i += len;"},
+    {"name": "review-name-starts-one-late", "before": "let mut i = 12;", "after": "let mut i = 13;"},
+    {"name": "review-question-count-high-byte-ignored", "before": "(q[4] == 0 && q[5] == 0)", "after": "q[5] == 0"}
+  ],
+  "retired_tests": []
+}

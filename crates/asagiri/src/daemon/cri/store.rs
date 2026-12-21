@@ -13,6 +13,9 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
+mod resolve_index;
+use resolve_index::resolve_index;
+
 /// Pods, containers in a pod, containers in all (DESIGN.md 9.5).
 pub const MAX_PODS: usize = 4096;
 pub const MAX_PER_POD: usize = 64;
@@ -420,17 +423,16 @@ pub fn now() -> i64 {
 
 /// A full id, or the one id a prefix names (as crictl's short ids).
 pub fn resolve<'a, T>(map: &'a BTreeMap<String, T>, id: &str) -> Option<&'a str> {
-    if id.is_empty() {
-        return None;
-    }
-    if let Some((k, _)) = map.get_key_value(id) {
+    // A full id, the common case, without listing the keys; resolve_index
+    // gives the same answer for it.
+    if !id.is_empty()
+        && let Some((k, _)) = map.get_key_value(id)
+    {
         return Some(k);
     }
-    let mut hits = map.keys().filter(|k| k.starts_with(id));
-    match (hits.next(), hits.next()) {
-        (Some(k), None) => Some(k),
-        _ => None,
-    }
+    let keys: Vec<&'a str> = map.keys().map(String::as_str).collect();
+    let bytes: Vec<&[u8]> = keys.iter().map(|k| k.as_bytes()).collect();
+    resolve_index(&bytes, id.as_bytes()).map(|i| keys[i])
 }
 
 /// Whether `labels` has every pair of `selector`.

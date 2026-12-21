@@ -1,0 +1,8 @@
+    while index < name.len()
+        invariant
+            0 <= index <= name@.len(),
+            9 < name@.len() <= 256,
+            forall|i: int| 0 <= i < index ==> plain(#[trigger] name@[i]),
+            forall|i: int| 0 <= i < index && i < 9 ==> #[trigger] name@[i] == LOWER@[i] || name@[i] == UPPER@[i],
+        decreases name@.len() - index,
+    {

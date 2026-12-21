@@ -1,0 +1,7 @@
+                while comma < half_hi && b[comma] != b','
+                    invariant
+                        cat_lo <= comma <= half_hi,
+                        find(b@, b',', cat_lo as int, half_hi as int) == find(b@, b',', comma as int, half_hi as int),
+                        forall|i: int| cat_lo <= i < comma ==> b@[i] != b',',
+                    decreases half_hi - comma,
+                {

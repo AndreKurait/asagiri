@@ -22,6 +22,7 @@
 
 mod apparmor;
 mod cdi;
+mod chunk_lengths;
 mod containers;
 mod image;
 mod logs;
@@ -47,17 +48,13 @@ use tonic::{Request, Response, Status};
 
 use super::containerd::{blocking, Ctx};
 use super::peer::Peer;
+use chunk_lengths::chunk_lengths;
 
 /// The containerd namespace the CRI's images, containers and tasks are in.
 pub const NS: &str = "k8s.io";
 /// GetContainerEvents subscribers, and events queued for each.
 const MAX_SUBSCRIBERS: usize = 64;
 const EVENT_QUEUE: usize = 1024;
-
-/// Items and encoded byte cap per message of the Stream* list calls (KEP-5825).
-/// Every message holds at least one item; an empty list is no message at all.
-const STREAM_CHUNK: usize = 100;
-const STREAM_MAX_BYTES: usize = 4 << 20;
 
 /// The CRI version Asagiri speaks, and the kubelet's own `Version` field.
 const API_VERSION: &str = "v1";
@@ -222,27 +219,20 @@ impl tokio_stream::Stream for Events {
 }
 
 /// A list cut into messages of at most `STREAM_CHUNK` items and at most
-/// `STREAM_MAX_BYTES` encoded bytes, in order. A single item larger than
-/// `STREAM_MAX_BYTES` still gets a message of its own.
+/// `STREAM_MAX_BYTES` encoded bytes, in order (chunk_lengths.rs, KEP-5825).
+/// A single item larger than `STREAM_MAX_BYTES` still gets a message of
+/// its own; an empty list is no message at all.
 fn chunks<T: prost::Message>(items: Vec<T>) -> Vec<Vec<T>> {
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    let mut bytes = 0usize;
-    for item in items {
-        let len = item.encoded_len();
-        // Every Stream*Response carries its repeated field as tag 1: 1-byte tag + varint len + payload.
-        let wire = 1 + prost::encoding::encoded_len_varint(len as u64) + len;
-        if !cur.is_empty() && (cur.len() >= STREAM_CHUNK || bytes.saturating_add(wire) > STREAM_MAX_BYTES) {
-            out.push(std::mem::take(&mut cur));
-            bytes = 0;
-        }
-        bytes = bytes.saturating_add(wire);
-        cur.push(item);
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+    let wire: Vec<usize> = items
+        .iter()
+        .map(|item| {
+            let len = item.encoded_len();
+            // Every Stream*Response carries its repeated field as tag 1: 1-byte tag + varint len + payload.
+            1 + prost::encoding::encoded_len_varint(len as u64) + len
+        })
+        .collect();
+    let mut items = items.into_iter();
+    chunk_lengths(&wire).into_iter().map(|n| items.by_ref().take(n).collect::<Vec<T>>()).collect()
 }
 
 /// A Stream* call's answer: the list its List twin gives, each message
@@ -674,6 +664,10 @@ fn valid_cidrs(s: &str) -> Result<(), String> {
     for p in parts {
         let (addr, bits) = p.trim().split_once('/').ok_or_else(|| format!("pod CIDR {p:?}: not address/prefix"))?;
         let addr: std::net::IpAddr = addr.parse().map_err(|_| format!("pod CIDR {p:?}: bad address"))?;
+        // Digits only: `u8::from_str` also takes a leading `+`.
+        if !bits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("pod CIDR {p:?}: bad prefix"));
+        }
         let bits: u8 = bits.parse().map_err(|_| format!("pod CIDR {p:?}: bad prefix"))?;
         if bits > if addr.is_ipv4() { 32 } else { 128 } {
             return Err(format!("pod CIDR {p:?}: prefix too long"));
@@ -685,6 +679,7 @@ fn valid_cidrs(s: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::chunk_lengths::STREAM_MAX_BYTES;
 
     #[test]
     fn both_conditions_when_running() {
@@ -785,7 +780,7 @@ mod tests {
     fn pod_cidrs() {
         assert!(valid_cidrs("10.42.0.0/24").is_ok());
         assert!(valid_cidrs("10.42.0.0/24,fd00::/64").is_ok());
-        for bad in ["10.42.0.0", "10.42.0.0/33", "x/8", "a/b,c/d,e/f", "fd00::/129"] {
+        for bad in ["10.42.0.0", "10.42.0.0/33", "x/8", "a/b,c/d,e/f", "fd00::/129", "10.42.0.0/+24", "fd00::/+64"] {
             assert!(valid_cidrs(bad).is_err(), "{bad}");
         }
     }

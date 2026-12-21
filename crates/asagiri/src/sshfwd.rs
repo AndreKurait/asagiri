@@ -35,17 +35,34 @@ use std::sync::Arc;
 use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 
+mod frame_len;
+mod put_mpint;
+mod put_string;
+mod read_u32;
+mod request_kind;
+mod rsa_hash;
+mod split_string;
+mod trim_zeros;
+
+use frame_len::frame_len;
+#[cfg(test)]
+use frame_len::MAX_MESSAGE;
+use put_mpint::put_mpint;
+use put_string::put_string;
+use read_u32::read_u32;
+use request_kind::{Kind, request_kind};
+#[cfg(test)]
+use request_kind::{REQUEST_IDENTITIES, SIGN_REQUEST};
+use rsa_hash::{RsaHash, rsa_hash};
+#[cfg(test)]
+use rsa_hash::{RSA_SHA2_256, RSA_SHA2_512};
+use split_string::split_string;
+use trim_zeros::trim_zeros;
+
 /// Requests and answers (draft-miller-ssh-agent).
 const FAILURE: u8 = 5;
-const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
-const SIGN_REQUEST: u8 = 13;
 const SIGN_RESPONSE: u8 = 14;
-const RSA_SHA2_256: u32 = 2;
-const RSA_SHA2_512: u32 = 4;
-/// A request larger than this is not an agent request (OpenSSH's own
-/// agent takes at most 256 KiB).
-const MAX_MESSAGE: usize = 256 << 10;
 
 /// A private key the agent signs with.
 pub enum Key {
@@ -241,12 +258,10 @@ impl Key {
             }
             Key::Rsa(k) => {
                 // SHA-256 when both are asked for, as OpenSSH's agent picks.
-                let (name, alg): (&[u8], &'static dyn signature::RsaEncoding) = if flags & RSA_SHA2_256 != 0 {
-                    (b"rsa-sha2-256", &signature::RSA_PKCS1_SHA256)
-                } else if flags & RSA_SHA2_512 != 0 {
-                    (b"rsa-sha2-512", &signature::RSA_PKCS1_SHA512)
-                } else {
-                    return None;
+                let (name, alg): (&[u8], &'static dyn signature::RsaEncoding) = match rsa_hash(flags) {
+                    Some(RsaHash::Sha256) => (b"rsa-sha2-256", &signature::RSA_PKCS1_SHA256),
+                    Some(RsaHash::Sha512) => (b"rsa-sha2-512", &signature::RSA_PKCS1_SHA512),
+                    None => return None,
                 };
                 let mut sig = vec![0; k.public().modulus_len()];
                 k.sign(alg, &rng, data, &mut sig).ok()?;
@@ -271,8 +286,8 @@ impl Key {
 /// length).
 fn answer(keys: &[Key], req: &[u8]) -> Vec<u8> {
     let fail = vec![FAILURE];
-    match req.split_first() {
-        Some((&REQUEST_IDENTITIES, _)) => {
+    match request_kind(req) {
+        Kind::Identities => {
             let mut out = vec![IDENTITIES_ANSWER];
             out.extend_from_slice(&(keys.len() as u32).to_be_bytes());
             for k in keys {
@@ -282,8 +297,9 @@ fn answer(keys: &[Key], req: &[u8]) -> Vec<u8> {
             }
             out
         }
-        Some((&SIGN_REQUEST, rest)) => {
-            let mut r = Reader(rest);
+        Kind::Sign => {
+            // a sign request has its type byte (request_kind)
+            let mut r = Reader(&req[1..]);
             let (Some(blob), Some(data), Some(flags)) = (r.string(), r.string(), r.u32()) else { return fail };
             let Some(key) = keys.iter().find(|k| k.blob() == blob) else { return fail };
             match key.sign(data, flags) {
@@ -295,7 +311,7 @@ fn answer(keys: &[Key], req: &[u8]) -> Vec<u8> {
                 None => fail,
             }
         }
-        _ => fail,
+        Kind::Other => fail,
     }
 }
 
@@ -308,7 +324,8 @@ fn converse(keys: &[Key], mut c: UnixStream) -> io::Result<()> {
 }
 
 /// One agent message, whole: None when the stream ends before one starts;
-/// an error for one that is empty, over [`MAX_MESSAGE`] or cut short.
+/// an error for one that is empty, over [`frame_len::MAX_MESSAGE`] or cut
+/// short.
 fn read_frame(c: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
     let mut len = [0; 4];
     let mut got = 0;
@@ -321,10 +338,9 @@ fn read_frame(c: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
             Err(e) => return Err(e),
         }
     }
-    let len = u32::from_be_bytes(len) as usize;
-    if len == 0 || len > MAX_MESSAGE {
+    let Some(len) = frame_len(len) else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not an agent message"));
-    }
+    };
     let mut m = vec![0; len];
     c.read_exact(&mut m)?;
     Ok(Some(m))
@@ -343,7 +359,7 @@ fn write_frame(c: &mut UnixStream, m: &[u8]) -> io::Result<()> {
 /// connections, when either side ends or sends a bad frame.
 fn filter(mut step: UnixStream, mut agent: UnixStream) -> io::Result<()> {
     while let Some(req) = read_frame(&mut step)? {
-        let a = if matches!(req[0], REQUEST_IDENTITIES | SIGN_REQUEST) {
+        let a = if matches!(request_kind(&req), Kind::Identities | Kind::Sign) {
             write_frame(&mut agent, &req)?;
             match read_frame(&mut agent)? {
                 Some(a) => a,
@@ -563,11 +579,6 @@ fn fixed(v: &[u8], n: usize) -> Option<Vec<u8>> {
     })
 }
 
-fn trim_zeros(v: &[u8]) -> &[u8] {
-    let i = v.iter().position(|b| *b != 0).unwrap_or(v.len());
-    &v[i..]
-}
-
 /// `v - 1` for a big-endian `v > 0`.
 fn minus_one(v: &[u8]) -> Vec<u8> {
     let mut out = v.to_vec();
@@ -621,36 +632,18 @@ struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
     fn u32(&mut self) -> Option<u32> {
-        let (h, t) = self.0.split_first_chunk::<4>()?;
+        let (value, t) = read_u32(self.0)?;
         self.0 = t;
-        Some(u32::from_be_bytes(*h))
+        Some(value)
     }
 
+    /// A `string`'s body; when its length is read but the body is short,
+    /// the length stays consumed.
     fn string(&mut self) -> Option<&'a [u8]> {
-        let n = self.u32()? as usize;
-        if n > self.0.len() {
-            return None;
-        }
-        let (h, t) = self.0.split_at(n);
+        let n = self.u32()?;
+        let (h, t) = split_string(n, self.0)?;
         self.0 = t;
         Some(h)
-    }
-}
-
-fn put_string(out: &mut Vec<u8>, s: &[u8]) {
-    out.extend_from_slice(&(s.len() as u32).to_be_bytes());
-    out.extend_from_slice(s);
-}
-
-/// A non-negative big-endian number as an SSH mpint.
-fn put_mpint(out: &mut Vec<u8>, v: &[u8]) {
-    let v = trim_zeros(v);
-    if v.first().is_some_and(|b| b & 0x80 != 0) {
-        let mut x = vec![0];
-        x.extend_from_slice(v);
-        put_string(out, &x);
-    } else {
-        put_string(out, v);
     }
 }
 

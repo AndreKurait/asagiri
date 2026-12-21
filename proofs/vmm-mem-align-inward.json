@@ -1,0 +1,70 @@
+{
+  "summary": "Host page reclaim frees exactly the whole 16 KiB host pages inside a guest range, never a byte outside it, and never overflows, for every usize offset and length.",
+  "source": "crates/asagiri-vmm/src/hvf/mem/align_inward.rs",
+  "signature": "pub(super) fn align_inward(off: usize, len: usize) -> Option<(usize, usize)> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let start = ",
+      "file": "proofs/vmm-mem-align-inward-masks.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "old-eager-length",
+      "before": "    if end > start {",
+      "after": "    let _length = end - start;\n    if end > start {"
+    },
+    {
+      "name": "start-rounded-down",
+      "before": "(off.checked_add(HOST_PAGE_SIZE - 1)?) &",
+      "after": "(off.checked_add(0)?) &"
+    },
+    {
+      "name": "end-not-rounded",
+      "before": "let end = end & !(HOST_PAGE_SIZE - 1);",
+      "after": "let end = end;"
+    },
+    {
+      "name": "accept-empty",
+      "before": "if end > start {",
+      "after": "if end >= start {"
+    },
+    {
+      "name": "length-as-end",
+      "before": "Some((start, end - start))",
+      "after": "Some((start, end))"
+    },
+    {
+      "name": "wrapping-start",
+      "before": "(off.checked_add(HOST_PAGE_SIZE - 1)?)",
+      "after": "(Some(off.wrapping_add(HOST_PAGE_SIZE - 1))?)"
+    },
+    {
+      "name": "four-kib-pages",
+      "before": "HOST_PAGE_SIZE: usize = 16384",
+      "after": "HOST_PAGE_SIZE: usize = 4096"
+    },
+    {
+      "name": "review-end-rounded-up",
+      "before": "let end = end & !(HOST_PAGE_SIZE - 1);",
+      "after": "let end = (end + HOST_PAGE_SIZE - 1) & !(HOST_PAGE_SIZE - 1);"
+    },
+    {
+      "name": "review-needs-two-pages",
+      "before": "if end > start {",
+      "after": "if end > start + HOST_PAGE_SIZE {"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_vmm::hvf::mem::tests::align_inward_never_expands_past_guest_range",
+      "covered_by": "result == inward(off as int, len as int) with HOST_PAGE_SIZE = 16384 (its four calls are also the block, inner, one_page_unaligned and sub_page witnesses)"
+    }
+  ]
+}

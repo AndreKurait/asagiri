@@ -1,0 +1,13 @@
+    while index < roots.len()
+        invariant
+            0 <= index <= roots@.len(),
+            forall|i: int| 0 <= i < roots@.len() ==> start_of.requires((&roots@[i],)),
+            forall|i: int, a: Option<u64>, b: Option<u64>|
+                0 <= i < roots@.len() && start_of.ensures((&roots@[i],), a) && start_of.ensures((&roots@[i],), b) ==> a == b,
+            match oldest {
+                None => forall|i: int, s: u64| 0 <= i < index ==> !#[trigger] holds(roots@, start_of, i, s),
+                Some(o) => (exists|i: int| 0 <= i < index && #[trigger] holds(roots@, start_of, i, o))
+                    && forall|i: int, s: u64| 0 <= i < index && #[trigger] holds(roots@, start_of, i, s) ==> o <= s,
+            },
+        decreases roots@.len() - index,
+    {

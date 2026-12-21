@@ -1,0 +1,67 @@
+{
+  "summary": "One request-head read takes exactly up to and including the first newline (or the whole buffer when it has none) and is refused exactly when that would grow the line past its room, for every buffer, length so far and room.",
+  "source": "crates/asagiri/src/daemon/cri/stream/take_line.rs",
+  "signature": "pub(super) fn take_line(buf: &[u8], have: usize, room: usize) -> Option<(usize, bool)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < buf.len() && buf[i] != b'\\n' {",
+      "file": "proofs/asagiri-stream-take-line-loop.txt"
+    },
+    {
+      "anchor": "    // The line may not grow past `room`.",
+      "file": "proofs/asagiri-stream-take-line-cut.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "newline-not-taken",
+      "before": "(i + 1, true)",
+      "after": "(i, true)"
+    },
+    {
+      "name": "room-exclusive",
+      "before": "total <= room",
+      "after": "total < room"
+    },
+    {
+      "name": "room-ignored",
+      "before": "Some(total) if total <= room => Some((n, done)),",
+      "after": "Some(_) => Some((n, done)),"
+    },
+    {
+      "name": "done-without-newline",
+      "before": "(buf.len(), false)",
+      "after": "(buf.len(), true)"
+    },
+    {
+      "name": "first-byte-skipped",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "last-byte-newline-missed",
+      "before": "if i < buf.len() {",
+      "after": "if i + 1 < buf.len() {"
+    },
+    {
+      "name": "room-checked-without-newline",
+      "before": "have.checked_add(n)",
+      "after": "have.checked_add(i)"
+    },
+    {
+      "name": "overflow-accepted",
+      "before": "_ => None,",
+      "after": "_ => Some((n, done)),"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,25 @@
+{
+  "summary": "A FUSE_SETXATTR body is accepted exactly when its 8-byte header is there, its flags are only XATTR_CREATE and XATTR_REPLACE, a nonempty name ends at the first NUL after the header, and the declared value size fits after it; the name and value ranges are then exactly those, inside the body, with no overflow.",
+  "source": "crates/asagiri-vmm/src/hvf/fs/setxattr_in.rs",
+  "signature": "pub(super) fn setxattr_in(body: &[u8]) -> Option<SetxattrIn> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "precondition not met: index in bounds for this access", "invariant not satisfied before loop", "invariant not satisfied at end of loop body"],
+  "annotations": [
+    {"anchor": "    // Only XATTR_CREATE and XATTR_REPLACE are defined.", "file": "proofs/vmm-fs-setxattr-in-flags.txt"},
+    {"anchor": "    while name_end < body.len() && body[name_end] != 0 {", "file": "proofs/vmm-fs-setxattr-in-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "header-read-unchecked", "before": "if body.len() < 9 {", "after": "if body.len() < 4 {"},
+    {"name": "flag-check-dropped", "before": "if flags & !(LINUX_XATTR_CREATE | LINUX_XATTR_REPLACE) != 0 {", "after": "if false {"},
+    {"name": "replace-flag-refused", "before": "LINUX_XATTR_REPLACE: u32 = 0x2", "after": "LINUX_XATTR_REPLACE: u32 = 0x4"},
+    {"name": "empty-name-accepted", "before": "if name_end == body.len() || name_end == 8 {", "after": "if name_end == body.len() {"},
+    {"name": "unterminated-name-accepted", "before": "if name_end == body.len() || name_end == 8 {", "after": "if name_end == 8 {"},
+    {"name": "value-half-checked", "before": "if body.len() - value_start < size {", "after": "if body.len() - value_start < size / 2 {"},
+    {"name": "value-includes-nul", "before": "let value_start = name_end + 1;", "after": "let value_start = name_end;"},
+    {"name": "exact-value-refused", "before": "if body.len() - value_start < size {", "after": "if body.len() - value_start <= size {"},
+    {"name": "size-byte-weight", "before": "body[1] as u32 * 0x100 + body[2]", "after": "body[1] as u32 * 0x1_0000 + body[2]"},
+    {"name": "value-end-misses-nul", "before": "value_end: value_start + size", "after": "value_end: name_end + size"},
+    {"name": "flags-top-byte-ignored", "before": " + body[7] as u32 * 0x100_0000;", "after": ";"}
+  ],
+  "retired_tests": []
+}

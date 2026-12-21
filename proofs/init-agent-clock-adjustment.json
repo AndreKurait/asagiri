@@ -1,0 +1,64 @@
+{
+  "summary": "For every pair of u64 clock readings, a drift of at most 250 ms is ignored, more than 1 s is stepped, and anything between is slewed toward the target by its whole microseconds capped at 500,000.",
+  "source": "crates/asagiri-init/src/linux/agent/clock_adjustment.rs",
+  "signature": "pub(super) fn clock_adjustment(now_ns: u64, target_ns: u64) -> ClockAdjust {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "slop-boundary-slews",
+      "before": "if diff <= CLOCK_SLOP_NS {",
+      "after": "if diff < CLOCK_SLOP_NS {"
+    },
+    {
+      "name": "one-second-steps",
+      "before": "if diff > CLOCK_STEP_NS {",
+      "after": "if diff >= CLOCK_STEP_NS {"
+    },
+    {
+      "name": "slew-away-from-target",
+      "before": "if target_ns >= now_ns {",
+      "after": "if target_ns < now_ns {"
+    },
+    {
+      "name": "nanoseconds-not-microseconds",
+      "before": "(diff / 1_000) as i64 } else",
+      "after": "(diff / 100) as i64 } else"
+    },
+    {
+      "name": "cap-too-large",
+      "before": "ADJ_MAX_PHASE_US: i64 = 500_000",
+      "after": "ADJ_MAX_PHASE_US: i64 = 1_000_000"
+    },
+    {
+      "name": "step-threshold-raised",
+      "before": "CLOCK_STEP_NS: u64 = 1_000_000_000",
+      "after": "CLOCK_STEP_NS: u64 = 2_000_000_000"
+    },
+    {
+      "name": "slop-threshold-raised",
+      "before": "CLOCK_SLOP_NS: u64 = 250_000_000",
+      "after": "CLOCK_SLOP_NS: u64 = 300_000_000"
+    },
+    {
+      "name": "negative-slew-rounds-up",
+      "before": "-((diff / 1_000) as i64)",
+      "after": "-(((diff + 999) / 1_000) as i64)"
+    },
+    {
+      "name": "negative-cap-one-short",
+      "before": "signed_us.clamp(-ADJ_MAX_PHASE_US, ADJ_MAX_PHASE_US)",
+      "after": "signed_us.clamp(-ADJ_MAX_PHASE_US + 1, ADJ_MAX_PHASE_US)"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::agent::clock_tests::slews_subsecond_drift_and_steps_only_large_jumps",
+      "covered_by": "drift <= 250_000_000 ==> None (equal and 200 ms either way); 250_000_000 < drift <= 1_000_000_000 ==> Slew(+-slew_us) with slew_us = min(drift / 1000, 500_000) (+-300 ms gives +-300_000, +-800 ms gives +-500_000); drift > 1_000_000_000 ==> Step (one hour behind, 1.5 s ahead); the same inputs at now = 1_792_800_000_000_000_000 are witnesses in main"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+    while slash < name.len() && name[slash] != b'/'
+        invariant
+            0 <= slash <= name@.len(),
+            forall|j: int| 0 <= j < slash ==> host_byte(#[trigger] name@[j]),
+        decreases name@.len() - slash,
+    {

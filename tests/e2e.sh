@@ -1446,7 +1446,7 @@ t bind-file "from the mac" $D run --rm -v "$BIND/hello.txt:/etc/greeting" alpine
 code bind-recreate 0 env D="$D" bash "$(dirname "$0")/bind-recreate.sh"
 # A folder renamed, deleted or replaced on the Mac leaves a running
 # container's view at once, not after Apple's one-second cache timeout
-# (guest/kernel/patches/0020, #1044).
+# (guest/kernel/patches/0020, Kiri-1044).
 only mac code bind-dir-rename 0 env D="$D" bash "$(dirname "$0")/bind-dir-rename.sh"
 # A listing returns every entry that stays put exactly once while others in the
 # directory change (Apple's virtiofs server numbers entries per open handle).
@@ -1492,7 +1492,7 @@ only mac t bind-chown-after-evict "kept=10001:10001/600 other=denied later=10001
 # directory so un-chowned directories pay zero per-file GETXATTRs) and read
 # back after Asagiri stops and starts the VM (a new boot_id shows the restart).
 # Covers full chown, gid-only chown(-1, gid) keeping caller-owner uid (*:gid),
-# symlink lchown, and cross-dir rename (guest/kernel/patches/0024, #1442).
+# symlink lchown, and cross-dir rename (guest/kernel/patches/0024, Kiri-1442).
 only mac t bind-chown-kept-on-mac "mac=10001:10001 restarted=yes after=10001:10001/600 other=denied chgrp_root=0:10001/644 chgrp_other=10002:10001/644 chgrp_w=ok link=10005:10005 moved=10004:10004" env D="$D" BIND="$BIND" SQ="$SOCK" bash -c '
   POST="curl -s -o /dev/null --unix-socket $SQ -X POST"
   mkdir -p "$BIND/km/a" "$BIND/km/b"
@@ -1601,7 +1601,7 @@ t bind-inotify "n f c f w f d f d old" bash -c "mkdir -p $BIND/watched && echo o
 # Replacing a watched file on the Mac by rename (editor "safe write": write
 # temp file, rename over target) must notify the old inode's single-file
 # inotify watch with IN_ATTRIB and IN_DELETE_SELF so watchers re-attach
-# instead of going silent forever (guest/kernel/patches/0023, #1073).
+# instead of going silent forever (guest/kernel/patches/0023, Kiri-1073).
 only mac code bind-inotify-rename 0 env D="$D" bash "$(dirname "$0")/bind-inotify-rename.sh"
 # A linked source is followed at every start, as Docker does: re-pointing a
 # `current` release link and restarting mounts the new target.

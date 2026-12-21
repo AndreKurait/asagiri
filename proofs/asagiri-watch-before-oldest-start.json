@@ -1,0 +1,62 @@
+{
+  "summary": "An FSEvents event is stale exactly when some bind source holds its path and its id is at or below the start of every source that holds it, so under nested sources the oldest start decides.",
+  "source": "crates/asagiri/src/daemon/watch/before_oldest_start.rs",
+  "signature": "pub(super) fn before_oldest_start<R>(id: u64, roots: &[R], start_of: impl Fn(&R) -> Option<u64>) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < roots.len() {",
+      "file": "proofs/asagiri-watch-before-oldest-start-loop.txt"
+    },
+    {
+      "anchor": "            // This source holds the path: keep the oldest start.",
+      "file": "proofs/asagiri-watch-before-oldest-start-hold.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "newest-decides",
+      "before": "std::cmp::min(seen, start)",
+      "after": "std::cmp::max(seen, start)"
+    },
+    {
+      "name": "last-holder-decides",
+      "before": "Some(seen) => std::cmp::min(seen, start)",
+      "after": "Some(_) => start"
+    },
+    {
+      "name": "start-id-not-stale",
+      "before": "Some(start) => id <= start,",
+      "after": "Some(start) => id < start,"
+    },
+    {
+      "name": "unheld-is-stale",
+      "before": "None => false,",
+      "after": "None => true,"
+    },
+    {
+      "name": "skip-first-source",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "skip-every-other-source",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "first-holder-ignored",
+      "before": "None => start,",
+      "after": "None => u64::MAX,"
+    }
+  ],
+  "retired_tests": []
+}

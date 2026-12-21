@@ -204,7 +204,9 @@ impl Response {
 fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
     let mut line = String::new();
     r.read_line(&mut line)?;
-    let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Asagiri is not answering"))?;
+    // str::parse takes a leading '+', which a status code and a Content-Length never have.
+    let unsigned = |s: &&str| !s.starts_with('+');
+    let status = line.split_whitespace().nth(1).filter(unsigned).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Asagiri is not answering"))?;
     let (mut len, mut chunked) = (None, false);
     loop {
         line.clear();
@@ -217,7 +219,7 @@ fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
         }
         if let Some((k, v)) = l.split_once(':') {
             match k.to_ascii_lowercase().as_str() {
-                "content-length" => len = v.trim().parse().ok(),
+                "content-length" => len = Some(v.trim()).filter(unsigned).and_then(|v| v.parse().ok()),
                 "transfer-encoding" => chunked = v.trim().eq_ignore_ascii_case("chunked"),
                 _ => {}
             }
@@ -232,13 +234,22 @@ fn chunk(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     if r.read_line(&mut line)? == 0 {
         return Ok(None);
     }
-    let n = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
+    // from_str_radix takes a leading '+', which a chunk size never has.
+    let size = line.trim().split(';').next().filter(|size| !size.starts_with('+')).unwrap_or("");
+    let n = usize::from_str_radix(size, 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
     if n == 0 {
         return Ok(None);
     }
-    let mut buf = vec![0; n + 2];
-    r.read_exact(&mut buf)?;
-    buf.truncate(n);
+    // Read what arrives, up to n, instead of allocating n (+ 2) first: a size
+    // the peer does not send (a squatted pipe) is an error, not an overflow
+    // or an allocation that aborts the window.
+    let mut buf = Vec::new();
+    r.by_ref().take(n as u64).read_to_end(&mut buf)?;
+    if buf.len() < n {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short chunk"));
+    }
+    let mut crlf = [0; 2];
+    r.read_exact(&mut crlf)?;
     Ok(Some(buf))
 }
 
@@ -305,8 +316,11 @@ fn answer(s: impl Read) -> io::Result<Response> {
             body.extend_from_slice(&c);
         }
     } else if let Some(n) = len {
-        body.resize(n, 0);
-        r.read_exact(&mut body)?;
+        // As in chunk: the body grows with what arrives, never to an unsent size.
+        r.take(n as u64).read_to_end(&mut body)?;
+        if body.len() < n {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short body"));
+        }
     } else {
         r.read_to_end(&mut body)?;
     }
@@ -365,7 +379,7 @@ pub fn post_lines_with(path: &str, auth: Option<&str>, on_line: impl FnMut(Value
 /// is made, so another thread can stop the request (Cancel on a pull). A
 /// stopped read ends as if the body had.
 #[cfg(windows)]
-pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(Closer), mut on_line: impl FnMut(Value)) -> io::Result<u16> {
+pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(Closer), on_line: impl FnMut(Value)) -> io::Result<u16> {
     line_safe(path)?;
     if let Some(a) = auth {
         line_safe(a)?;
@@ -376,6 +390,12 @@ pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(C
     let mut s = Conn::Pipe(pipe, None);
     let req = format!("POST {path} HTTP/1.1\r\nHost: asagiri\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: 0\r\n\r\n");
     s.write_all(req.as_bytes())?;
+    read_lines(s, on_line)
+}
+
+/// The answer to a request just sent, its body handed to `on_line` one JSON
+/// line at a time as it arrives; returns the status.
+fn read_lines(s: impl Read, mut on_line: impl FnMut(Value)) -> io::Result<u16> {
     let mut r = BufReader::new(s);
     let (status, len, chunked) = head(&mut r)?;
     let mut pending = Vec::new();
@@ -396,8 +416,11 @@ pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(C
             }
         }
     } else if let Some(n) = len {
-        pending.resize(n, 0);
-        r.read_exact(&mut pending)?;
+        // As in answer: the body grows with what arrives, never to an unsent size.
+        r.take(n as u64).read_to_end(&mut pending)?;
+        if pending.len() < n {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short body"));
+        }
     } else if status != 204 {
         r.read_to_end(&mut pending)?;
     }
@@ -775,6 +798,52 @@ mod tests {
 
         let _ = hold_tx.send(());
         let _ = srv.join();
+    }
+
+    #[test]
+    fn sizes_the_peer_does_not_send_are_errors_not_allocations() {
+        // A chunk size of usize::MAX overflowed `n + 2`; a large chunk size or
+        // Content-Length was allocated in full before a byte arrived.
+        for reply in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nab\r\n0\r\n\r\n"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000000000\r\nab\r\n0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n{}",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab",
+        ] {
+            let err = answer(std::io::Cursor::new(reply.to_vec())).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "{}", String::from_utf8_lossy(reply));
+        }
+        // Honest framing still reads exactly, chunked or by length.
+        let chunked = answer(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1;x=y\r\nc\r\n0\r\n\r\n".to_vec())).unwrap();
+        assert_eq!(chunked.body, b"abc");
+        let sized = answer(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}extra".to_vec())).unwrap();
+        assert_eq!(sized.body, b"{}");
+    }
+
+    #[test]
+    fn streamed_lines_never_allocate_a_length_the_peer_does_not_send() {
+        // read_lines sized its buffer to Content-Length before a byte arrived.
+        let mut seen = Vec::new();
+        let err = read_lines(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n{\"a\":1}\n".to_vec()), |v| seen.push(v)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(seen.is_empty());
+        let status = read_lines(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{\"a\":1}\n".to_vec()), |v| seen.push(v)).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(seen, vec![json!({"a": 1})]);
+    }
+
+    #[test]
+    fn a_signed_chunk_size_is_bad_framing() {
+        let err = answer(std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nab\r\n0\r\n\r\n".to_vec())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_signed_status_or_content_length_is_not_a_number() {
+        let read = |text: &str| head(&mut std::io::Cursor::new(text.as_bytes().to_vec()));
+        assert_eq!(read("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n").unwrap(), (200, Some(5), false));
+        assert_eq!(read("HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n").unwrap(), (200, None, false));
+        assert_eq!(read("HTTP/1.1 +200 OK\r\n\r\n").unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

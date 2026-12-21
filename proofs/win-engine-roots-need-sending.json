@@ -1,0 +1,48 @@
+{
+  "summary": "The Windows roots are sent exactly when forced, when none were sent yet, or when their digest differs from the one last sent.",
+  "source": "crates/asagiri-win/src/engine/roots_need_sending.rs",
+  "signature": "pub(super) fn roots_need_sending(last: Option<&str>, digest: &str, force: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "ignore-force",
+      "before": "force || last",
+      "after": "false || last"
+    },
+    {
+      "name": "send-only-when-forced",
+      "before": "force || last != Some(digest)",
+      "after": "force || false"
+    },
+    {
+      "name": "send-when-unchanged",
+      "before": "last != Some(digest)",
+      "after": "last == Some(digest)"
+    },
+    {
+      "name": "force-required",
+      "before": "force || last",
+      "after": "force && last"
+    },
+    {
+      "name": "review-unchanged-digest-ignored",
+      "before": "force || last != Some(digest)",
+      "after": "force || last.is_none()"
+    },
+    {
+      "name": "review-force-inverted",
+      "before": "force || last",
+      "after": "!force || last"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::engine::tests::roots_are_sent_when_they_change_or_the_engine_is_new",
+      "covered_by": "last.is_none() ==> result (None, \"a\", false); !result <==> (!force && last.is_some() && last.unwrap()@ == digest@) (Some(\"a\"), \"a\", false is false; Some(\"a\"), \"b\", false is true); force ==> result (Some(\"a\"), \"a\", true)"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "summary": "A relay frame header is the kind, then the id and the length as big-endian u32, and reading it gives back the same kind, id and length for every length up to MAX_FRAME (1 MiB) while every longer length is refused before any data is allocated.",
+  "sources": [
+    {"source": "crates/asagiri/src/hostrelay/encode_frame_header.rs", "signature": "pub(super) fn encode_frame_header(kind: u8, id: u32, len: u32) -> [u8; 9] {", "marker": "encode"},
+    {"source": "crates/asagiri/src/hostrelay/decode_frame_header.rs", "signature": "pub(super) fn decode_frame_header(h: [u8; 9]) -> Result<(u8, u32, usize), usize> {", "marker": "decode"}
+  ],
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "    // Kind, then the id and the length, each big-endian.", "file": "proofs/asagiri-hostrelay-frame-header-encode.txt", "source": "crates/asagiri/src/hostrelay/encode_frame_header.rs"}
+  ],
+  "mutants": [
+    {"name": "little-endian-id", "before": "(id >> 24) as u8, (id >> 16) as u8, (id >> 8) as u8, id as u8", "after": "id as u8, (id >> 8) as u8, (id >> 16) as u8, (id >> 24) as u8", "source": "crates/asagiri/src/hostrelay/encode_frame_header.rs"},
+    {"name": "shifted-length-byte", "before": "(len >> 16) as u8", "after": "(len >> 15) as u8", "source": "crates/asagiri/src/hostrelay/encode_frame_header.rs"},
+    {"name": "id-in-length", "before": "(len >> 8) as u8, len as u8]", "after": "(len >> 8) as u8, id as u8]", "source": "crates/asagiri/src/hostrelay/encode_frame_header.rs"},
+    {"name": "accept-one-past-limit", "before": "len > MAX_FRAME", "after": "len > MAX_FRAME + 1", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
+    {"name": "refuse-at-limit", "before": "len > MAX_FRAME", "after": "len >= MAX_FRAME", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
+    {"name": "raise-limit", "before": "1 << 20", "after": "1 << 21", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
+    {"name": "swapped-length-bytes", "before": "h[7] as u32 * 0x100 + h[8] as u32", "after": "h[8] as u32 * 0x100 + h[7] as u32", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
+    {"name": "kind-from-id", "before": "Ok((h[0], id, len))", "after": "Ok((h[1], id, len))", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"},
+    {"name": "kind-zeroed", "before": "[kind, ", "after": "[0, ", "source": "crates/asagiri/src/hostrelay/encode_frame_header.rs"},
+    {"name": "clamp-instead-of-refuse", "before": "return Err(len);", "after": "return Ok((h[0], id, MAX_FRAME));", "source": "crates/asagiri/src/hostrelay/decode_frame_header.rs"}
+  ],
+  "retired_tests": []
+}

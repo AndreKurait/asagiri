@@ -1,0 +1,12 @@
+                let ghost old_out = output@;
+                proof {
+                    assert(rest@ =~= whole.subrange(8, whole.len() as int));
+                    assert(frames(whole, cut) == Ok::<Seq<u8>, LogFrameError>(rest@));
+                    assert(frames(body@, cut) == prepend(old_out, frames(whole, cut)));
+                }
+                output.extend_from_slice(rest);
+                proof {
+                    assert(output@ == old_out + rest@);
+                    lemma_append_empty(output@);
+                }
+                break;

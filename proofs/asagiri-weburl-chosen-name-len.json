@@ -1,0 +1,62 @@
+{
+  "summary": "A lower-cased dev.asagiri.domain name keeps all its bytes except a final '.asagiri.localhost' (tried first) or else '.asagiri.local', both spelled out in the contract, and the cut always falls on that suffix's leading dot.",
+  "source": "crates/asagiri/src/weburl/chosen_name_len.rs",
+  "signature": "pub(super) fn chosen_name_len(d: &[u8]) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "        while i < LOCALHOST.len() && d[start + i] == LOCALHOST[i] {",
+      "file": "proofs/asagiri-weburl-chosen-name-len-localhost.txt"
+    },
+    {
+      "anchor": "        while i < LOCAL.len() && d[start + i] == LOCAL[i] {",
+      "file": "proofs/asagiri-weburl-chosen-name-len-local.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "keep-localhost-suffix",
+      "before": "        if i == LOCALHOST.len() {\n            return start;",
+      "after": "        if i == LOCALHOST.len() {\n            return n;"
+    },
+    {
+      "name": "local-suffix-without-dot",
+      "before": "const LOCAL: [u8; 14] = [b'.', b'a',",
+      "after": "const LOCAL: [u8; 14] = [b'x', b'a',"
+    },
+    {
+      "name": "partial-match-strips",
+      "before": "        if i == LOCAL.len() {",
+      "after": "        if i + 1 >= LOCAL.len() {"
+    },
+    {
+      "name": "cut-one-early",
+      "before": "        let start = n - LOCAL.len();",
+      "after": "        let start = n - LOCAL.len() + 1;"
+    },
+    {
+      "name": "localhost-misspelt",
+      "before": "b'l', b'h', b'o', b's', b't',",
+      "after": "b'l', b'h', b'o', b's', b'T',"
+    },
+    {
+      "name": "review-bare-local-kept",
+      "before": "if n >= LOCAL.len() {",
+      "after": "if n > LOCAL.len() {"
+    },
+    {
+      "name": "review-localhost-start-wrong",
+      "before": "let start = n - LOCALHOST.len();",
+      "after": "let start = n - LOCAL.len();"
+    }
+  ],
+  "retired_tests": []
+}

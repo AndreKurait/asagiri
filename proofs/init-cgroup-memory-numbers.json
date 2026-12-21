@@ -1,0 +1,24 @@
+{
+  "summary": "For every set of u64 memory.stat counters, held is the saturating sum of anon, shmem and kernel memory (the older kernel counters only when the total is zero) and the working set adds the larger of active and mapped file pages, bounded by file cache minus shmem, never overflowing.",
+  "source": "crates/asagiri-init/src/linux/cgroup/memory_numbers.rs",
+  "signature": "pub(super) fn memory_numbers(anon: u64, shmem: u64, kernel: u64, kernel_parts: [u64; 6], file: u64, active_file: u64, file_mapped: u64) -> (u64, u64) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "held-overflows", "before": "anon.saturating_add(shmem)", "after": "(anon + shmem)"},
+    {"name": "working-set-overflows", "before": "held.saturating_add(working_cache)", "after": "held + working_cache"},
+    {"name": "shmem-counted-twice", "before": "let cache = file.saturating_sub(shmem);", "after": "let cache = file;"},
+    {"name": "smaller-of-active-and-mapped", "before": "std::cmp::max(active_file, file_mapped)", "after": "std::cmp::min(active_file, file_mapped)"},
+    {"name": "working-cache-unbounded", "before": "std::cmp::min(std::cmp::max(active_file, file_mapped), cache)", "after": "std::cmp::max(active_file, file_mapped)"},
+    {"name": "slab-left-out", "before": ".saturating_add(kernel_parts[5])", "after": ".saturating_add(0)"},
+    {"name": "parts-added-to-total", "before": "        k => k,", "after": "        k => k.saturating_add(kernel_parts[0]),"},
+    {"name": "kernel-memory-dropped", "before": "anon.saturating_add(shmem).saturating_add(kernel)", "after": "anon.saturating_add(shmem)"},
+    {"name": "results-swapped", "before": "(held, held.saturating_add(working_cache))", "after": "(held.saturating_add(working_cache), held)"},
+    {"name": "cache-less-anon", "before": "file.saturating_sub(shmem)", "after": "file.saturating_sub(anon)"}
+  ],
+  "retired_tests": []
+}

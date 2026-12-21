@@ -1,0 +1,20 @@
+{
+  "summary": "A container address pool from /0 to /15 is cut into /16 networks and every smaller pool into /24s, so for every pool from /0 to /24 the network fits in the pool and room's shift is at most 16.",
+  "source": "crates/asagiri/src/daemon/pool/block.rs",
+  "signature": "pub fn block(pool: ([u8; 4], u8)) -> u8 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "fifteen-gets-24", "before": "pool.1 <= 15", "after": "pool.1 < 15"},
+    {"name": "sixteen-gets-16", "before": "pool.1 <= 15", "after": "pool.1 <= 16"},
+    {"name": "large-pools-get-24", "before": "{ 16 } else", "after": "{ 24 } else"},
+    {"name": "small-pools-get-28", "before": "else { 24 }", "after": "else { 28 }"},
+    {"name": "small-pools-get-16", "before": "else { 24 }", "after": "else { 16 }"},
+    {"name": "reviewer-address-not-prefix", "before": "if pool.1 <= 15", "after": "if pool.0[1] <= 15"},
+    {"name": "reviewer-prefix-255-gets-16", "before": "pool.1 <= 15 {", "after": "pool.1 <= 15 || pool.1 == 255 {"}
+  ],
+  "retired_tests": []
+}

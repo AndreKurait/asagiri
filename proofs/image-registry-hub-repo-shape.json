@@ -1,0 +1,87 @@
+{
+  "summary": "A Docker Hub repository name is accepted exactly when it has 1 to 255 bytes and is one segment, or two joined by one '/', each starting and ending with [a-z0-9] and holding only [a-z0-9._-]; the result says which of the two it is.",
+  "source": "crates/asagiri-image/src/registry/hub_repo_shape.rs",
+  "signature": "pub(super) fn hub_repo_shape(repo: &[u8]) -> Option<bool> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < repo.len() {",
+      "file": "proofs/image-registry-hub-repo-shape-loop.txt"
+    },
+    {
+      "anchor": "        Some(slash != 0)",
+      "file": "proofs/image-registry-hub-repo-shape-split.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-three-segments",
+      "before": "if slash == 0\n",
+      "after": "if true\n"
+    },
+    {
+      "name": "accept-256-bytes",
+      "before": "repo.len() > 255",
+      "after": "repo.len() > 256"
+    },
+    {
+      "name": "accept-empty-namespace",
+      "before": "&& index > 0\n",
+      "after": "&& index >= 0\n"
+    },
+    {
+      "name": "accept-dot-before-slash",
+      "before": "matches!(repo[index - 1], b'a'..=b'z' | b'0'..=b'9')",
+      "after": "index > 0"
+    },
+    {
+      "name": "accept-dot-after-slash",
+      "before": "matches!(repo[index + 1], b'a'..=b'z' | b'0'..=b'9')",
+      "after": "index + 1 < repo.len()"
+    },
+    {
+      "name": "accept-query",
+      "before": "b'.' | b'_' | b'-')",
+      "after": "b'.' | b'_' | b'-' | b'?')"
+    },
+    {
+      "name": "accept-leading-dot",
+      "before": "if matches!(repo[0], b'a'..=b'z' | b'0'..=b'9') && ",
+      "after": "if "
+    },
+    {
+      "name": "accept-trailing-dash",
+      "before": " && matches!(repo[repo.len() - 1], b'a'..=b'z' | b'0'..=b'9')",
+      "after": ""
+    },
+    {
+      "name": "misplace-the-slash",
+      "before": "slash = index;",
+      "after": "slash = index - 1;"
+    },
+    {
+      "name": "refuse-underscore",
+      "before": "b'.' | b'_' | b'-')",
+      "after": "b'.' | b'-')"
+    },
+    {
+      "name": "review-first-byte-unchecked-when-namespaced",
+      "before": "if matches!(repo[0], b'a'..=b'z' | b'0'..=b'9') && ",
+      "after": "if (slash != 0 || matches!(repo[0], b'a'..=b'z' | b'0'..=b'9')) && "
+    },
+    {
+      "name": "review-refuse-255-bytes",
+      "before": "repo.len() > 255",
+      "after": "repo.len() >= 255"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,111 @@
+{
+  "summary": "A driver-option volume mount path passes the gate exactly when its bytes start with /var/lib/asagiri/volumes/ followed by an ASCII letter or digit, no '/'-separated component is '..', and no byte is TAB, LF, CR or NUL (lexical only: symlinks are not resolved; the store root itself is refused).",
+  "source": "crates/asagiri-init/src/linux/volmount/in_volume_store.rs",
+  "signature": "pub(super) fn in_volume_store(path: &str) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    if bytes.len() < root.len() {",
+      "file": "proofs/init-volmount-in-volume-store-root.txt"
+    },
+    {
+      "anchor": "    while index < root.len() {",
+      "file": "proofs/init-volmount-in-volume-store-prefix-loop.txt"
+    },
+    {
+      "anchor": "        if bytes[index] != root[index] {",
+      "file": "proofs/init-volmount-in-volume-store-mismatch.txt"
+    },
+    {
+      "anchor": "    let mut start = 0;",
+      "file": "proofs/init-volmount-in-volume-store-start.txt"
+    },
+    {
+      "anchor": "    while at < bytes.len() {",
+      "file": "proofs/init-volmount-in-volume-store-walk-loop.txt"
+    },
+    {
+      "anchor": "                return false;\n            }\n            start",
+      "file": "proofs/init-volmount-in-volume-store-dotdot.txt"
+    },
+    {
+      "anchor": "        at += 1;\n    }",
+      "file": "proofs/init-volmount-in-volume-store-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "sibling-store-prefix",
+      "before": "\"/var/lib/asagiri/volumes/\".as_bytes()",
+      "after": "\"/var/lib/asagiri/volumes\".as_bytes()"
+    },
+    {
+      "name": "skip-first-root-byte",
+      "before": "    let mut index = 0;",
+      "after": "    let mut index = 1;"
+    },
+    {
+      "name": "trailing-dotdot-allowed",
+      "before": "    bytes.len() - start != 2 || bytes[start] != b'.' || bytes[start + 1] != b'.'",
+      "after": "    true"
+    },
+    {
+      "name": "inner-dotdot-allowed",
+      "before": "at - start == 2",
+      "after": "at - start == 3"
+    },
+    {
+      "name": "tab-allowed",
+      "before": "b'\\t' | b'\\n'",
+      "after": "b'\\n'"
+    },
+    {
+      "name": "nul-allowed",
+      "before": "b'\\r' | 0)",
+      "after": "b'\\r')"
+    },
+    {
+      "name": "single-dot-refused",
+      "before": "&& bytes[start + 1] == b'.' {",
+      "after": "{"
+    },
+    {
+      "name": "component-start-not-reset",
+      "before": " = at + 1;",
+      "after": " = at;"
+    },
+    {
+      "name": "walk-starts-after-root",
+      "before": "    let mut at = 0;",
+      "after": "    let mut at = 25;"
+    },
+    {
+      "name": "space-refused",
+      "before": "b'\\r' | 0)",
+      "after": "b'\\r' | 0 | b' ')"
+    },
+    {
+      "name": "first-component-unchecked",
+      "before": "!matches!(bytes[root.len()], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9')",
+      "after": "false"
+    },
+    {
+      "name": "store-root-accepted",
+      "before": "bytes.len() == root.len() ||",
+      "after": "false ||"
+    },
+    {
+      "name": "dot-first-allowed",
+      "before": "b'0'..=b'9') {",
+      "after": "b'0'..=b'9' | b'.') {"
+    }
+  ],
+  "retired_tests": []
+}

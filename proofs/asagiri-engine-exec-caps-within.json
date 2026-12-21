@@ -1,0 +1,47 @@
+{
+  "summary": "An exec asking for no capabilities keeps its container's set; a CRI exec's own set is cut to the container's (the default set when that is 0) without bit 63, and when nothing is left it is exactly bit 63 (none), so the result is never 0 and never holds a capability outside that set.",
+  "source": "crates/asagiri/src/daemon/engine/exec_caps_within.rs",
+  "signature": "pub(super) fn exec_caps_within(container: u64, asked: Option<u64>, default: u64) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "        Some(c) => {",
+      "file": "proofs/asagiri-engine-exec-caps-within-mask.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "asked-unbounded",
+      "before": "c & base & !(1u64 << 63)",
+      "after": "c & !(1u64 << 63)"
+    },
+    {
+      "name": "none-is-zero",
+      "before": "0 => 1u64 << 63,",
+      "after": "0 => 0,"
+    },
+    {
+      "name": "default-ignored",
+      "before": "if container == 0 { default } else { container }",
+      "after": "container"
+    },
+    {
+      "name": "none-asked-is-default",
+      "before": "None => container,",
+      "after": "None => default,"
+    },
+    {
+      "name": "bit-63-kept",
+      "before": "            match c & base & !(1u64 << 63) {",
+      "after": "            match c & base & !(1u64 << 62) {"
+    },
+    {"name": "review-default-added-to-container", "before": "} else { container }", "after": "} else { container | default }"},
+    {"name": "review-chown-always-added", "before": "k => k,", "after": "k => k | 1,"}
+  ],
+  "retired_tests": []
+}

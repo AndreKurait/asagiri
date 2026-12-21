@@ -1,0 +1,64 @@
+{
+  "summary": "Content-Length and chunk-size parsing returns the exact value of a nonempty decimal (or, in hex mode, hexadecimal) digit string that fits in u64 and rejects all other input.",
+  "source": "crates/asagiri/src/daemon/http_number.rs",
+  "signature": "pub(super) fn parse_number(bytes: &[u8], hex: bool) -> Option<u64> {",
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/http-number-loop.txt"
+    },
+    {
+      "anchor": "                // Reject the first invalid digit without scanning the suffix.",
+      "file": "proofs/http-number-invalid.txt"
+    },
+    {
+      "anchor": "            // A later digit cannot make an overflowing prefix representable.",
+      "file": "proofs/http-number-overflow.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "if bytes.is_empty() {\n        return None;",
+      "after": "if bytes.is_empty() {\n        return Some(0);"
+    },
+    {
+      "name": "accept-invalid-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "ignore-overflow",
+      "before": "next > u64::MAX as u128",
+      "after": "false"
+    },
+    {
+      "name": "hexadecimal-base-ten",
+      "before": "if hex { 16u128 } else { 10u128 }",
+      "after": "if hex { 10u128 } else { 10u128 }"
+    },
+    {
+      "name": "uppercase-off-by-one",
+      "before": "byte - b'A' + 10",
+      "after": "byte - b'A' + 11"
+    },
+    {
+      "name": "skip-digit",
+      "before": "value = next as u64;",
+      "after": "value = 0;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::http::tests::unsigned_framing_keeps_exact_values_and_rejects_overflow",
+      "covered_by": "ensures: Some(value) exactly when prefix(bytes, hex, len) == Some(value), otherwise None; lemma zero_padding for leading zeroes"
+    }
+  ]
+}

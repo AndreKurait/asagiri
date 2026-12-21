@@ -1,0 +1,5 @@
+
+    proof {
+        assert(out@ + decoded(b@, form, i as int) =~= out@);
+    }
+    out

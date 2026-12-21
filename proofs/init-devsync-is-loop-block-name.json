@@ -1,0 +1,33 @@
+{
+  "summary": "A /dev name is synced as a loop device exactly when it is loop, one or more ASCII digits, optionally p and one or more digits, and at most 32 bytes; no accepted name contains a slash, a dot or a NUL.",
+  "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs",
+  "signature": "pub(super) fn is_loop_block_name(name: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    let mut index = 4;\n    while index < bytes.len() && matches!(bytes[index], b'0'..=b'9') {", "file": "proofs/init-devsync-is-loop-block-name-disk.txt"},
+    {"anchor": "    index = part;\n    while index < bytes.len() && matches!(bytes[index], b'0'..=b'9') {", "file": "proofs/init-devsync-is-loop-block-name-part.txt"},
+    {"anchor": "        index += 1;\n    }\n    index ", "file": "proofs/init-devsync-is-loop-block-name-end.txt"}
+  ],
+  "mutants": [
+    {"name": "length-limit-off-by-one", "before": "bytes.len() > 32", "after": "bytes.len() > 33"},
+    {"name": "other-prefix", "before": "bytes[3] != b'p'", "after": "bytes[3] != b'k'"},
+    {"name": "empty-disk-number", "before": "if index == 4 {", "after": "if index == 3 {"},
+    {"name": "other-separator", "before": "if bytes[index] != b'p' {", "after": "if bytes[index] != b'/' {"},
+    {"name": "empty-partition-number", "before": "index > part &&", "after": "index >= part &&"},
+    {"name": "trailing-bytes-after-partition", "before": " && index == bytes.len()\n", "after": "\n"},
+    {"name": "trailing-bytes-after-disk", "before": "        return false;\n    }\n    // The partition", "after": "        return true;\n    }\n    // The partition"},
+    {"name": "partition-starts-at-the-p", "before": "let part = index + 1;", "after": "let part = index;"},
+    {"name": "partition-digits-or-end", "before": "index > part && index == bytes.len()", "after": "index > part || index == bytes.len()"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_init::linux::devsync::tests::loop_block_name_filter_accepts_only_loop_and_partitions", "covered_by": "result == loop_block_name(encode_utf8(name@)) (all 21 names, the 44-byte one included, are fn main witnesses)"}
+  ]
+}

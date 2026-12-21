@@ -1,0 +1,43 @@
+{
+  "summary": "A request that timed out keeps the shown state (or shows booting when none was shown yet); every other failure shows the engine stopped.",
+  "source": "crates/asagiri-win/src/engine/unanswered_state.rs",
+  "signature": "pub(super) fn unanswered_state(timed_out: bool, shown: bool) -> Option<&'static str> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "slow-shows-stopped",
+      "before": "Some(\"booting\")",
+      "after": "Some(\"stopped\")"
+    },
+    {
+      "name": "refused-keeps-state",
+      "before": "if timed_out && shown",
+      "after": "if shown"
+    },
+    {
+      "name": "refused-shows-booting",
+      "before": "} else if timed_out {",
+      "after": "} else if true {"
+    },
+    {
+      "name": "slow-never-keeps",
+      "before": "if timed_out && shown",
+      "after": "if false"
+    },
+    {
+      "name": "review-refused-keeps-state",
+      "before": "Some(\"stopped\")",
+      "after": "None"
+    },
+    {
+      "name": "review-booting-misspelt",
+      "before": "Some(\"booting\")",
+      "after": "Some(\"bootin\")"
+    }
+  ],
+  "retired_tests": []
+}

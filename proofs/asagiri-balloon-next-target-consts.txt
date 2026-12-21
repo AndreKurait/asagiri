@@ -1,0 +1,7 @@
+    let mut restart = false;
+    proof {
+        assert((256u64 << 20u64) == 268_435_456u64) by (bit_vector);
+        assert((1u64 << 30u64) == 1_073_741_824u64) by (bit_vector);
+        assert((128u64 << 20u64) == 134_217_728u64) by (bit_vector);
+        assert((64u64 << 20u64) == 67_108_864u64) by (bit_vector);
+    }

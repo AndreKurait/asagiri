@@ -11,6 +11,12 @@ use super::engine::Error;
 pub use crate::wsl_paths::{valid_distro_name, wsl_asagiri_dir};
 use crate::wsl_paths::WSL_ASAGIRI_DIR;
 
+mod clean_bytes;
+mod wsl_drive_path_bytes;
+
+use clean_bytes::clean_bytes;
+use wsl_drive_path_bytes::wsl_drive_path_bytes;
+
 fn wsl_roots_dir() -> String {
     format!("{}/roots", wsl_asagiri_dir())
 }
@@ -488,49 +494,12 @@ fn drive(wsl: &Wsl, letter: u8, rest: &str) -> String {
 /// or `<automount_root><drive>` when `allow_drive_root` is true), with no
 /// control characters and no `.` or `..` traversal components.
 pub fn is_wsl_drive_path(path: &str, automount_root: &str, allow_drive_root: bool) -> bool {
-    if !automount_root.starts_with('/') || !automount_root.ends_with('/') {
-        return false;
-    }
-    if path.contains(['\n', '\r', '\0']) {
-        return false;
-    }
-    let Some(rest) = path.strip_prefix(automount_root) else { return false };
-    let bytes = rest.as_bytes();
-    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
-        return false;
-    }
-    if bytes.len() == 1 {
-        return allow_drive_root;
-    }
-    if bytes[1] != b'/' {
-        return false;
-    }
-    let mut has_component = false;
-    for part in rest[2..].split('/') {
-        if part.is_empty() {
-            continue;
-        }
-        if part == "." || part == ".." {
-            return false;
-        }
-        has_component = true;
-    }
-    has_component || allow_drive_root
+    wsl_drive_path_bytes(path.as_bytes(), automount_root.as_bytes(), allow_drive_root)
 }
 
 /// Single slashes, none at the end.
 fn clean(p: &str) -> String {
-    let mut out = String::with_capacity(p.len());
-    for c in p.chars() {
-        if c == '/' && out.ends_with('/') {
-            continue;
-        }
-        out.push(c);
-    }
-    if out.len() > 1 && out.ends_with('/') {
-        out.pop();
-    }
-    out
+    String::from_utf8(clean_bytes(p.as_bytes())).expect("dropping '/' bytes keeps UTF-8 valid")
 }
 
 /// Where a container that mounts the engine's socket is given one in the

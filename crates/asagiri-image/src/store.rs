@@ -24,6 +24,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+mod hex64_lower_bytes;
+mod hex_bytes;
+mod is_sha256_digest;
+mod repo_len;
+use hex64_lower_bytes::hex64_lower_bytes;
+use hex_bytes::hex_bytes;
+use is_sha256_digest::is_sha256_digest;
+use repo_len::repo_len;
+
 #[cfg(test)]
 thread_local! {
     /// How many image configs this test thread has read.
@@ -132,13 +141,8 @@ impl Image {
 
     /// The repository part of `name`: `alpine`, `ghcr.io/o/r`.
     pub fn repo(&self) -> &str {
-        if let Some((repo, _)) = self.name.split_once('@') {
-            return repo;
-        }
-        match self.name.rsplit_once(':') {
-            Some((repo, tag)) if !tag.contains('/') => repo,
-            _ => &self.name,
-        }
+        // An ASCII '@', ':' or the end: always a char boundary.
+        &self.name[..repo_len(self.name.as_bytes())]
     }
 
     /// `repo@digest` as Docker shows it, by the index's digest if there was one.
@@ -409,11 +413,10 @@ pub struct IndexDamage {
 
 /// The filesystem-safe hexadecimal part of a SHA-256 digest.
 pub fn digest_hex(digest: &str) -> io::Result<&str> {
-    let h = digest.strip_prefix("sha256:").unwrap_or_default();
-    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_sha256_digest(digest.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("invalid sha256 digest {digest:?}")));
     }
-    Ok(h)
+    Ok(&digest["sha256:".len()..])
 }
 
 impl Store {
@@ -2355,8 +2358,7 @@ fn dropped_text(names: &[String]) -> String {
 }
 
 fn hex64_lower(name: &str) -> Option<String> {
-    let lower = name.to_ascii_lowercase();
-    (lower.len() == 64 && lower.bytes().all(|b| b.is_ascii_hexdigit())).then_some(lower)
+    hex64_lower_bytes(name.as_bytes()).map(|lower| lower.into_iter().map(char::from).collect())
 }
 
 fn parse_layer_tar_cap_bytes(raw: Option<&str>) -> u64 {
@@ -2435,12 +2437,14 @@ fn entry_bytes(path: &Path) -> u64 {
 /// `scan-<pid>-<hex>`), and that process is gone. A name that carries no id
 /// is gone enough when a day old.
 fn leftover(name: &str, path: &Path) -> bool {
-    let pid = name.split(['.', '-']).find_map(|p| p.parse::<u32>().ok().filter(|n| *n > 1 && p.len() < 11));
+    let pid = name.split(['.', '-']).filter(|p| p.len() < 11).find_map(|p| p.parse::<u32>().ok());
     let old = || fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86_400);
     match pid {
         Some(p) if p == std::process::id() => false,
-        Some(p) => !crate::proc::alive(p),
-        None => old(),
+        // 0 or 1 that is not this process is no writer to ask (1 is init,
+        // always alive): its age decides, never the counter after it.
+        Some(p) if p > 1 => !crate::proc::alive(p),
+        _ => old(),
     }
 }
 
@@ -2487,13 +2491,7 @@ impl Write for HashWriter<'_> {
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 15) as usize] as char);
-    }
-    s
+    hex_bytes(bytes).into_iter().map(char::from).collect()
 }
 
 #[cfg(test)]
@@ -2538,6 +2536,14 @@ mod tests {
             pulled_at: 1,
             config: RunConfig::default(),
         }
+    }
+
+    #[test]
+    fn hex_and_hex64_lower_give_the_proved_digits_as_text() {
+        assert_eq!(hex(&[0x00, 0x0a, 0xff, 0xa5]), "000affa5");
+        let upper = "0123456789ABCDEF".repeat(4);
+        assert_eq!(hex64_lower(&upper), Some("0123456789abcdef".repeat(4)));
+        assert_eq!(hex64_lower(&"0".repeat(63)), None);
     }
 
     #[test]
@@ -3259,27 +3265,6 @@ mod tests {
     }
 
     #[test]
-    fn repo_strips_a_tag_but_not_a_port() {
-        let named = |name: &str| Image { mirror: None,
-            name: name.into(),
-            digest: String::new(),
-            index_digest: None,
-            local_tag: false,
-            config_digest: String::new(),
-            layers: Vec::new(),
-            size: 0,
-            platform: String::new(),
-            created: String::new(),
-            pulled_at: 0,
-            config: RunConfig::default(),
-        };
-        assert_eq!(named("alpine:latest").repo(), "alpine");
-        assert_eq!(named("localhost:5000/app:1").repo(), "localhost:5000/app");
-        assert_eq!(named("localhost:5000/app").repo(), "localhost:5000/app");
-        assert_eq!(named(&format!("kindest/node@sha256:{}", "a".repeat(64))).repo(), "kindest/node");
-    }
-
-    #[test]
     fn labels_survive_a_save_and_a_load() {
         let root =
             std::env::temp_dir().join(format!("asagiri-store-labels-test-{}", std::process::id()));
@@ -3904,6 +3889,21 @@ mod integ_tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(leftover(&name, &q), "once the writer is gone it is");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_writer_id_of_0_or_1_is_judged_by_age_not_by_the_counter() {
+        let (root, _store) = fresh("initleft");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        // The counter after the id is a process that is gone.
+        for name in [format!("{}.1.{}", "a".repeat(64), child.id()), format!("ingest.0.{}", child.id())] {
+            let q = root.join("tmp").join(&name);
+            fs::write(&q, b"half").unwrap();
+            assert!(!leftover(&name, &q), "{name}: a fresh file is kept");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

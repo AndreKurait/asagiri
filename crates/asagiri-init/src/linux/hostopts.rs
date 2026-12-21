@@ -19,6 +19,15 @@ use asagiri_proto::StrList;
 use super::devices::{self, Rule};
 use super::sys;
 
+mod parse_strict_id;
+mod root_host;
+mod userns_entry_ok;
+
+pub(super) use parse_strict_id::parse_strict_id;
+pub use root_host::IdMap;
+use root_host::root_host;
+use userns_entry_ok::userns_entry_ok;
+
 /// Which namespace a sysctl is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ns {
@@ -96,14 +105,6 @@ pub enum GroupsPolicy {
     Strict,
 }
 
-/// One Linux user-namespace UID or GID mapping (`<container_id> <host_id> <length>`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IdMap {
-    pub container_id: u32,
-    pub host_id: u32,
-    pub length: u32,
-}
-
 #[derive(Debug, Default)]
 pub struct HostOpts {
     pub seccomp: Option<String>,
@@ -176,12 +177,8 @@ impl HostOpts {
     /// Returns the host `(uid, gid)` mapped to container `0:0` when a valid
     /// user-namespace mapping is configured.
     pub fn mapped_root(&self) -> Option<(u32, u32)> {
-        let uid0 = self.userns_uids.iter().find_map(|m| {
-            (m.container_id == 0 && m.length > 0).then_some(m.host_id)
-        })?;
-        let gid0 = self.userns_gids.iter().find_map(|m| {
-            (m.container_id == 0 && m.length > 0).then_some(m.host_id)
-        })?;
+        let uid0 = root_host(&self.userns_uids)?;
+        let gid0 = root_host(&self.userns_gids)?;
         Some((uid0, gid0))
     }
 
@@ -341,15 +338,11 @@ pub fn parse(list: StrList<'_>) -> io::Result<HostOpts> {
                 let (Some(cid), Some(hid), Some(len)) = (parse_strict_id(c), parse_strict_id(h), parse_strict_id(l)) else {
                     return Err(bad(line));
                 };
-                if len == 0 || cid.checked_add(len).is_none() || hid.checked_add(len).is_none() {
-                    return Err(bad(line));
-                }
-                let entry = IdMap { container_id: cid, host_id: hid, length: len };
                 let list = if is_uid { &mut o.userns_uids } else { &mut o.userns_gids };
-                if list.len() >= 340 {
+                if !userns_entry_ok(cid, hid, len, list.len()) {
                     return Err(bad(line));
                 }
-                list.push(entry);
+                list.push(IdMap { container_id: cid, host_id: hid, length: len });
             }
             ["cgroup_unified", key, val] => {
                 let ok = is_allowed_unified(key, val);
@@ -475,21 +468,22 @@ pub fn valid_hugetlb_key(key: &str) -> bool {
 pub fn is_allowed_unified(key: &str, val: &str) -> bool {
     match key {
         "memory.oom.group" => matches!(val, "0" | "1"),
-        "memory.min" | "memory.low" | "memory.high" | "memory.swap.max" => val == "max" || val.parse::<u64>().is_ok(),
-        "cpu.weight" => val.parse::<u64>().is_ok_and(|w| (1..=10_000).contains(&w)),
+        "memory.min" | "memory.low" | "memory.high" | "memory.swap.max" => val == "max" || unified_number(val).is_some(),
+        "cpu.weight" => unified_number(val).is_some_and(|w| (1..=10_000).contains(&w)),
         "cpuset.cpus" | "cpuset.mems" => valid_cpuset(val),
-        k if valid_hugetlb_key(k) => val == "max" || val.parse::<u64>().is_ok(),
+        k if valid_hugetlb_key(k) => val == "max" || unified_number(val).is_some(),
         _ => false,
     }
 }
 
-/// Strict Linux UID/GID parser for `/etc/passwd` and `/etc/group` columns:
-/// ASCII digits only, strictly `< u32::MAX` (rejects `+0`, `-1`, `u32::MAX`).
-pub(super) fn parse_strict_id(s: &str) -> Option<u32> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+/// A unified value that is only decimal digits, as a u64. `str::parse` alone
+/// would also take a leading `+`, and the value goes to cgroupfs as given.
+/// The daemon's copy in crates/asagiri/src/daemon/hostopts.rs is the pair.
+fn unified_number(val: &str) -> Option<u64> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    s.parse::<u32>().ok().filter(|&v| v < u32::MAX)
+    val.parse().ok()
 }
 
 /// The nodes `--device` asks for and the rules that let the container use
@@ -893,6 +887,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unified_values_take_no_sign() {
+        for key in ["memory.min", "memory.low", "memory.high", "memory.swap.max", "cpu.weight", "hugetlb.2MB.max"] {
+            assert!(is_allowed_unified(key, "5"), "{key}");
+            for bad in ["+5", "-5", "+0", "", " 5", "5 ", "18446744073709551616"] {
+                assert!(!is_allowed_unified(key, bad), "{key}={bad:?}");
+            }
+        }
+        assert!(is_allowed_unified("memory.high", "18446744073709551615"));
+        assert!(!is_allowed_unified("cpu.weight", "0"));
+        assert!(is_allowed_unified("cpu.weight", "10000"));
+        assert!(!is_allowed_unified("cpu.weight", "10001"));
+    }
+
+    #[test]
     fn account_files_ignore_non_regular_nodes_and_keep_regular_contents() {
         use std::os::unix::fs::symlink;
         struct Cleanup(std::path::PathBuf);
@@ -1198,12 +1206,8 @@ mod tests {
 
     #[test]
     fn security_audit_hostopts_regressions() {
-        // M5: strict numeric ID parsing rejects signed/overflow/non-digit inputs.
-        assert_eq!(parse_strict_id("0"), Some(0));
-        assert_eq!(parse_strict_id("1000"), Some(1000));
-        for bad in ["", "+0", "-1", "4294967296", "100abc", " 0"] {
-            assert_eq!(parse_strict_id(bad), None, "{bad:?} must be rejected");
-        }
+        // M5 (strict numeric ID parsing) is proved for every input:
+        // proofs/init-hostopts-parse-strict-id.rs.
 
         // C1: unprivileged resolve_devices rejects non-/dev paths, /dev/ directory,
         // traversal, and invalid permissions.
@@ -1262,6 +1266,7 @@ mod tests {
             "cgroup_unified\tcpuset.cpus\t3-1",
             "cgroup_unified\thugetlb.0MB.max\t0",
             "cgroup_unified\thugetlb.2MB.max\t-5",
+            "cgroup_unified\tmemory.high\t+5",
         ] {
             let buf = list(&[bad_line]);
             let asagiri_proto::Msg::Retain(l) = asagiri_proto::decode(&buf).unwrap() else { panic!() };

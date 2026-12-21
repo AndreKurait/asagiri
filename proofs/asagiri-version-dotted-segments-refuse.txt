@@ -1,0 +1,4 @@
+                // Not a byte this part may hold.
+                proof {
+                    assert(!allowed(s@[index as int], ident));
+                }

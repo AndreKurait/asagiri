@@ -1,0 +1,4 @@
+    let mut index = 1;
+    proof {
+        assert(bytes@ == utf8(n));
+    }

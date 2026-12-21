@@ -7,6 +7,11 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+mod close_fds_ranges;
+mod one_line_bytes;
+use close_fds_ranges::close_fds_ranges;
+use one_line_bytes::one_line_bytes;
+
 pub fn boottime_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `ts` is a valid, writable timespec.
@@ -61,20 +66,15 @@ pub fn pidfd_is_alive(pidfd: RawFd) -> bool {
 /// `>= min_fd` except `keep` (if `keep >= 0`), using `close_range(2)` on
 /// Linux 5.9+ with a bounded loop fallback.
 pub unsafe fn close_fds_from(min_fd: RawFd, keep: RawFd, max_fd_fallback: RawFd) {
-    let min = min_fd.max(0) as libc::c_uint;
+    let (below, above) = close_fds_ranges(min_fd, keep);
     // SAFETY: raw `SYS_close_range` syscall (no heap allocations).
     let close_range_ok = unsafe {
-        if keep >= min_fd {
-            let r1 = if keep > min_fd {
-                libc::syscall(libc::SYS_close_range, min, (keep - 1) as libc::c_uint, 0 as libc::c_uint)
-            } else {
-                0
-            };
-            let r2 = libc::syscall(libc::SYS_close_range, (keep + 1) as libc::c_uint, u32::MAX, 0 as libc::c_uint);
-            r1 == 0 && r2 == 0
-        } else {
-            libc::syscall(libc::SYS_close_range, min, u32::MAX, 0 as libc::c_uint) == 0
-        }
+        let r1 = match below {
+            Some((first, last)) => libc::syscall(libc::SYS_close_range, first, last, 0 as libc::c_uint),
+            None => 0,
+        };
+        let r2 = libc::syscall(libc::SYS_close_range, above.0, above.1, 0 as libc::c_uint);
+        r1 == 0 && r2 == 0
     };
     if !close_range_ok {
         for fd in min_fd.max(0)..max_fd_fallback {
@@ -746,7 +746,8 @@ pub unsafe fn clone3_pidfd(args: &mut CloneArgs) -> io::Result<Cloned> {
 /// Each line break is one space; every other character stays as it is, so
 /// what Asagiri hides in Logs finds the value as it is.
 pub fn one_line(s: &str) -> String {
-    s.replace("\r\n", " ").replace(['\n', '\r'], " ")
+    // Only ASCII bytes are replaced, by a space, so the text stays UTF-8 and nothing is lost.
+    String::from_utf8_lossy(&one_line_bytes(s.as_bytes())).into_owned()
 }
 
 /// Closes every descriptor from `first` up except `keep` (if given). For the

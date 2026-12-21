@@ -1,0 +1,71 @@
+{
+  "summary": "A Unix path splits into the byte ranges of its names in order: every run between slashes that is not empty and not a lone dot, each exactly once, with dot-dot kept.",
+  "source": "crates/asagiri-init/src/linux/inroot/segments.rs",
+  "signature": "pub(super) fn segments(path: &[u8]) -> Vec<(usize, usize)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    loop {",
+      "file": "proofs/init-inroot-segments-loop.txt"
+    },
+    {
+      "anchor": "            // A name ends here: kept unless it is empty or `.`.",
+      "file": "proofs/init-inroot-segments-before.txt"
+    },
+    {
+      "anchor": "            // Every name up to `index` is in `out` now.",
+      "file": "proofs/init-inroot-segments-after.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "dot-kept",
+      "before": "(index != start + 1 || path[start] != b'.')",
+      "after": "true"
+    },
+    {
+      "name": "dotdot-dropped",
+      "before": "(index != start + 1 || path[start] != b'.')",
+      "after": "path[start] != b'.'"
+    },
+    {
+      "name": "empty-kept",
+      "before": "index > start && ",
+      "after": "index >= start && "
+    },
+    {
+      "name": "slash-in-name",
+      "before": "start = index + 1;",
+      "after": "start = index;"
+    },
+    {
+      "name": "tail-dropped",
+      "before": "                out.push((start, index));",
+      "after": "                if index < path.len() { out.push((start, index)); }"
+    },
+    {
+      "name": "last-byte-cut",
+      "before": "out.push((start, index));",
+      "after": "out.push((start, index - 1));"
+    },
+    {
+      "name": "backslash-separator",
+      "before": "path[index] == b'/'",
+      "after": "path[index] == b'\\\\'"
+    },
+    {
+      "name": "first-name-only",
+      "before": "out.push((start, index));",
+      "after": "if out.len() == 0 { out.push((start, index)); }"
+    }
+  ],
+  "retired_tests": []
+}

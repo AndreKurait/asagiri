@@ -1,0 +1,7 @@
+        proof {
+            value_injective(ip, gateway);
+            value_injective(gateway, ip);
+        }
+        return false;
+    }
+    if ip[0] == 127

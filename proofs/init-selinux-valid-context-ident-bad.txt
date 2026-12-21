@@ -1,0 +1,5 @@
+            if !matches!(b[i], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-') {
+                proof {
+                    assert(!ident_byte(b@[i as int]));
+                    assert(!ident_ok(b@, fstart(b@, field as int), fend(b@, field as int)));
+                }

@@ -1,0 +1,7 @@
+        let y = b.get(i).copied().unwrap_or(x);
+        proof {
+            let e = (x ^ y) as usize;
+            assert(i < b@.len() ==> y == b@[i as int]);
+            assert(((diff | e) == 0) == (diff == 0 && e == 0)) by (bit_vector);
+            assert(((x ^ y) == 0) == (x == y)) by (bit_vector);
+        }

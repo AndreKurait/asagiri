@@ -1,0 +1,15 @@
+{
+  "summary": "An exec into a container created --privileged starts from ALL_CAPS, exactly bits 0 to 40 (CAP_CHOWN to CAP_CHECKPOINT_RESTORE), and an exec into any other container from that container's own set.",
+  "source": "crates/asagiri/src/daemon/engine/container_exec_caps.rs",
+  "signature": "pub(super) fn container_exec_caps(privileged: bool, caps: u64) -> u64 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "one-cap-short", "before": "u64::MAX << 41", "after": "u64::MAX << 40"},
+    {"name": "privileged-own-set", "before": "if privileged { ALL_CAPS } else { caps }", "after": "if privileged { caps } else { caps }"},
+    {"name": "unprivileged-all", "before": "if privileged { ALL_CAPS } else { caps }", "after": "if privileged { ALL_CAPS } else { ALL_CAPS }"},
+    {"name": "review-all-caps-with-none-bit", "before": "!(u64::MAX << 41)", "after": "!(u64::MAX << 41) | (1u64 << 63)"},
+    {"name": "review-privileged-adds-own", "before": "{ ALL_CAPS } else", "after": "{ ALL_CAPS | caps } else"}
+  ],
+  "retired_tests": []
+}

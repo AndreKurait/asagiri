@@ -1,0 +1,4 @@
+                // Not a digit: a name, or a signed number.
+                proof {
+                    assert(!is_digit(field@[index as int]));
+                }

@@ -286,6 +286,32 @@ pub(crate) fn write_stopped_marker() {
     }
 }
 
+/// The status code of an HTTP status line: exactly three ASCII digits
+/// (`parse` alone would also take a sign, as in `+20`).
+fn http_status(line: &str) -> Option<u16> {
+    line.split_whitespace().nth(1).filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
+}
+
+/// A Content-Length value: ASCII digits that fit `usize` (`parse` alone
+/// would also take a sign, as in `+5`).
+fn content_length(v: &str) -> Option<usize> {
+    let v = v.trim();
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    v.parse().ok()
+}
+
+/// The size on a chunk-size line: ASCII hex digits before any `;` that fit
+/// `usize` (`from_str_radix` alone would also take a sign, as in `+5`).
+fn chunk_size(line: &str) -> Option<usize> {
+    let size = line.trim().split(';').next().unwrap_or("");
+    if size.is_empty() || !size.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    usize::from_str_radix(size, 16).ok()
+}
+
 /// Sends a control `POST` (`POST /asagiri/wake` or `POST /asagiri/stop`) over an open
 /// pipe/stream so a running `asagiri-win.exe` updates its stopped gate, marker,
 /// WSL distro, and window/tray immediately.
@@ -301,11 +327,7 @@ pub(crate) fn post_over_stream(mut stream: impl Read + Write, endpoint: &str) ->
     if r.read_line(&mut status_line)? == 0 {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Asagiri closed the connection without answering"));
     }
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Asagiri is not answering"))?;
+    let status: u16 = http_status(&status_line).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Asagiri is not answering"))?;
     let mut content_len: Option<usize> = None;
     let mut chunked = false;
     let mut line = String::new();
@@ -320,7 +342,7 @@ pub(crate) fn post_over_stream(mut stream: impl Read + Write, endpoint: &str) ->
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().ok();
+                content_len = content_length(v);
             } else if k.eq_ignore_ascii_case("transfer-encoding") {
                 chunked = v.trim().eq_ignore_ascii_case("chunked");
             }
@@ -336,7 +358,7 @@ pub(crate) fn post_over_stream(mut stream: impl Read + Write, endpoint: &str) ->
     } else if chunked {
         line.clear();
         if r.read_line(&mut line).is_ok()
-            && let Ok(n) = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16)
+            && let Some(n) = chunk_size(&line)
             && n > 0
         {
             body.resize(n.min(64 * 1024), 0);
@@ -376,11 +398,7 @@ pub(crate) fn get_json_over_stream(mut stream: impl Read + Write, endpoint: &str
     if r.read_line(&mut status_line)? == 0 {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Asagiri closed the connection without answering"));
     }
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Asagiri is not answering"))?;
+    let status: u16 = http_status(&status_line).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Asagiri is not answering"))?;
     let mut content_len: Option<usize> = None;
     let mut chunked = false;
     let mut line = String::new();
@@ -395,7 +413,7 @@ pub(crate) fn get_json_over_stream(mut stream: impl Read + Write, endpoint: &str
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().ok();
+                content_len = Some(content_length(v).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad content-length"))?);
             } else if k.eq_ignore_ascii_case("transfer-encoding") {
                 chunked = v.trim().eq_ignore_ascii_case("chunked");
             }
@@ -414,8 +432,7 @@ pub(crate) fn get_json_over_stream(mut stream: impl Read + Write, endpoint: &str
             if r.read_line(&mut line)? == 0 {
                 break;
             }
-            let n = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let n = chunk_size(&line).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
             if n == 0 {
                 break;
             }
@@ -1633,6 +1650,31 @@ mod tests {
         assert_eq!(got["forge"]["version"].as_str(), Some("0.1.2"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_replies_refuse_a_signed_length_chunk_size_or_status() {
+        let bad = |e: io::Error| e.kind() == io::ErrorKind::InvalidData;
+        for reply in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n[1,2]"[..],
+            &b"HTTP/1.1 200 OK\r\nContent-Length: \r\n\r\n[1,2]"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\n[1,2]\r\n0\r\n\r\n"[..],
+            &b"HTTP/1.1 +20 OK\r\nContent-Length: 5\r\n\r\n[1,2]"[..],
+        ] {
+            let mut pipe = MockPipe::new(reply);
+            let err = super::get_json_over_stream(&mut pipe, "/asagiri/status").unwrap_err();
+            assert!(bad(err), "{}", String::from_utf8_lossy(reply));
+        }
+        // Honest replies still read.
+        let mut pipe = MockPipe::new(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;x=1\r\n[1,2]\r\n0\r\n\r\n");
+        assert_eq!(super::get_json_over_stream(&mut pipe, "/asagiri/status").unwrap(), serde_json::json!([1, 2]));
+
+        // On the error path of a POST a signed length or chunk size is not
+        // used to cut the body: the whole message, or the bare status, shows.
+        let mut pipe = MockPipe::new(b"HTTP/1.1 500 Oops\r\nContent-Length: +5\r\n\r\n{\"message\":\"boom\"}");
+        assert_eq!(wake_over_stream(&mut pipe).unwrap_err().to_string(), "boom");
+        let mut pipe = MockPipe::new(b"HTTP/1.1 500 Oops\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n");
+        assert_eq!(wake_over_stream(&mut pipe).unwrap_err().to_string(), "HTTP 500");
     }
 
     #[test]

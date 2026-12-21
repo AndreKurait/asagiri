@@ -1,0 +1,11 @@
+    proof {
+        assert(child@.subrange(0, child@.len() as int) =~= child@);
+        let t = child@.subrange(0, start as int);
+        if start > 0 {
+            assert(t.last() == 47);
+        } else {
+            assert(t.len() == 0);
+        }
+        lemma_last_start(child@);
+    }
+    let mut out = Vec::new();

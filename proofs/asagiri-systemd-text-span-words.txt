@@ -1,0 +1,4 @@
+        proof {
+            lemma_words(buf[at as int], buf[at + 1], buf[at + 2], buf[at + 3]);
+        }
+        let word = if le {

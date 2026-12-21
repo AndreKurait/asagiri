@@ -21,8 +21,18 @@ use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, Store
 
 use super::runtime::{CallHandler, CallReply};
 
+// Each child module below holds one function that Verus proves
+// (proofs/asagiri-wasm-*.json).
+mod guest_buffer;
+use guest_buffer::{MAX_FRAME_BYTES, guest_buffer};
+mod pack;
+use pack::pack;
+mod span_fits;
+use span_fits::span_fits;
+mod unpack;
+use unpack::unpack;
+
 const EPOCH_TICK_MS: u64 = 50;
-const MAX_FRAME_BYTES: usize = 16 << 20;
 
 fn shared_engine() -> Result<&'static Engine, String> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
@@ -159,7 +169,7 @@ impl WasmPlugin {
         if out_len > MAX_FRAME_BYTES {
             return Err("wasm plugin answer exceeds size limit".into());
         }
-        if out_ptr.checked_add(out_len).is_none_or(|end| end > memory.data_size(&store)) {
+        if !span_fits(out_ptr, out_len, memory.data_size(&store)) {
             return Err("wasm plugin answer out of memory bounds".into());
         }
         let mut out_bytes = vec![0u8; out_len];
@@ -176,24 +186,14 @@ impl WasmPlugin {
     }
 }
 
-fn unpack(packed: i64) -> (usize, usize) {
-    let u = packed as u64;
-    ((u >> 32) as usize, (u & 0xFFFF_FFFF) as usize)
-}
-
-fn pack(ptr: i32, len: i32) -> i64 {
-    (((ptr as u32 as u64) << 32) | (len as u32 as u64)) as i64
-}
-
 fn read_guest_bytes(caller: &mut Caller<'_, WasmState>, ptr: i32, len: i32) -> Result<Vec<u8>, String> {
-    if ptr <= 0 || len < 0 || (len as usize) > MAX_FRAME_BYTES {
+    let Some((p, l)) = guest_buffer(ptr, len) else {
         return Err("invalid guest buffer".into());
-    }
+    };
     let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
         return Err("guest missing memory export".into());
     };
-    let (p, l) = (ptr as usize, len as usize);
-    if p.checked_add(l).is_none_or(|end| end > mem.data_size(&*caller)) {
+    if !span_fits(p, l, mem.data_size(&*caller)) {
         return Err("guest buffer out of bounds".into());
     }
     let mut buf = vec![0u8; l];

@@ -1,0 +1,6 @@
+    let mut digits = [0u8; 20];
+    proof {
+        assert(abs <= 9_223_372_036_854_775_808_999_999_999u128);
+        assert(pow10(19) == 10_000_000_000_000_000_000) by (compute);
+        lemma_dec_len((abs / 1_000_000_000) as nat, 19);
+    }

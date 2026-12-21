@@ -1,0 +1,28 @@
+{
+  "summary": "The container root's propagation is RShared when any bind is rshared or shared, otherwise RSlave when any bind is rslave or slave, otherwise none (private and unset binds alone keep the recursive private root), whatever the order of the binds.",
+  "source": "crates/asagiri-init/src/linux/container/rootfs_propagation_of.rs",
+  "signature": "pub(super) fn rootfs_propagation_of(props: &[Option<Propagation>]) -> Option<Propagation> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < props.len() {", "file": "proofs/init-container-rootfs-propagation-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "shared-not-recognized", "before": "Some(Propagation::RShared | Propagation::Shared)", "after": "Some(Propagation::RShared)"},
+    {"name": "slave-not-recognized", "before": "Some(Propagation::RSlave | Propagation::Slave)", "after": "Some(Propagation::RSlave)"},
+    {"name": "private-counts-as-slave", "before": "Some(Propagation::RSlave | Propagation::Slave)", "after": "Some(Propagation::RSlave | Propagation::Slave | Propagation::Private)"},
+    {"name": "root-not-recursive", "before": "            return Some(Propagation::RShared);", "after": "            return Some(Propagation::Shared);"},
+    {"name": "slave-wins-when-first", "before": "            slave = true;", "after": "            return Some(Propagation::RSlave);"},
+    {"name": "slave-root-dropped", "before": "if slave { Some(Propagation::RSlave) } else { None }", "after": "if slave { None } else { None }"},
+    {"name": "empty-is-slave", "before": "    let mut slave = false;", "after": "    let mut slave = true;"},
+    {"name": "unset-counts-as-slave", "before": "Some(Propagation::RSlave | Propagation::Slave))", "after": "Some(Propagation::RSlave | Propagation::Slave) | None)"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,10 @@
+        // Each character is written as its escape or as itself.
+        proof {
+            reveal_strlit("\\\"");
+            reveal_strlit("\\\\");
+            reveal_strlit("\\n");
+            reveal_strlit("\\r");
+            reveal_strlit("\\t");
+            reveal_strlit("\\u00");
+            assert(walk.seq().take(walk.index@ as int + 1).drop_last() == walk.seq().take(walk.index@ as int));
+        }

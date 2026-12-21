@@ -14,6 +14,10 @@ use std::time::Duration;
 
 use crate::forge_rpc::{CANCELED, Cancel, Error, HttpReply};
 
+mod password_span;
+
+use password_span::password_span;
+
 /// Engine-side bounds of a request, whatever the core asks.
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -497,14 +501,13 @@ fn while_not_cancelled<T>(agent: &ureq::Agent, cancel: &Cancel, f: impl FnOnce()
 
 /// A password in the URL shown as `xxxxx`, as Go's `url.Redacted` does.
 fn redact(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else { return url.to_owned() };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    match rest[..end].rsplit_once('@') {
-        Some((user, host)) if user.contains(':') => {
-            let u = user.split_once(':').map_or(user, |(u, _)| u);
-            format!("{scheme}://{u}:xxxxx@{host}{}", &rest[end..])
+    match password_span(url.as_bytes()) {
+        // `from` follows a `:` and `to` is at an `@`: both are char boundaries.
+        Some((from, to)) => {
+            let (head, tail) = (&url[..from], &url[to..]);
+            format!("{head}xxxxx{tail}")
         }
-        _ => url.to_owned(),
+        None => url.to_owned(),
     }
 }
 

@@ -1,0 +1,10 @@
+        while j < allowed_in_root.len() && !allowed
+            invariant
+                0 <= index < disallowed_for_tls@.len(),
+                0 <= j <= allowed_in_root@.len(),
+                forall|a: &T, b: &T| #[trigger] same.requires((a, b)),
+                forall|a: &T, b: &T, r1: bool, r2: bool| #[trigger] same.ensures((a, b), r1) && #[trigger] same.ensures((a, b), r2) ==> r1 == r2,
+                allowed ==> exists|m: int| 0 <= m < j && #[trigger] same.ensures((&allowed_in_root@[m], &disallowed_for_tls@[index as int]), true),
+                !allowed ==> forall|m: int| 0 <= m < j ==> !(#[trigger] same.ensures((&allowed_in_root@[m], &disallowed_for_tls@[index as int]), true)),
+            decreases allowed_in_root@.len() - j,
+        {

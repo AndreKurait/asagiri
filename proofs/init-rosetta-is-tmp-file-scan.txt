@@ -1,0 +1,12 @@
+    proof {
+        assert(rel@.subrange(0, 12) =~= prefix());
+    }
+    while index < rel.len()
+        invariant
+            rel@.len() >= 12,
+            rel@.subrange(0, 12) == prefix(),
+            12 <= index <= rel@.len(),
+            dot == 0 || (12 < dot < index && rel@[dot as int] == b'.'),
+            forall|i: int| 12 <= i < index && i != dot ==> #[trigger] digit(rel@[i]),
+        decreases rel@.len() - index,
+    {

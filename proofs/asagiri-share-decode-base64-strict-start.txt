@@ -1,0 +1,11 @@
+    proof {
+        reveal(canonical);
+        assert forall|v: Seq<u8>| v.len() > 0 implies (#[trigger] encode(v)).len() % 4 == 0 && encode(v).len() > 0 by {
+            lemma_encode_len(v);
+        }
+        assert forall|v: Seq<u8>| v.len() > 0 && #[trigger] encode(v) == bytes@ implies dec(bytes@) == Some(v) by {
+            lemma_dec_complete(v);
+        }
+        assert(bytes@.subrange(0, bytes@.len() as int) =~= bytes@);
+    }
+    if bytes.is_empty() ||

@@ -7,6 +7,16 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use super::sys;
 
+mod attr_next;
+mod bridge_mac;
+mod ipv4_mask;
+mod nfgen;
+
+use attr_next::attr_next;
+use bridge_mac::bridge_mac;
+use ipv4_mask::ipv4_mask;
+use nfgen::nfgen;
+
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 0x1;
@@ -49,6 +59,9 @@ const RTA_PREFSRC: u16 = 7;
 pub struct Msg {
     buf: Vec<u8>,
     nests: Vec<usize>,
+    /// An attribute or nest did not fit its 16-bit length; `finish` refuses
+    /// the message instead of sending a truncated length.
+    oversized: bool,
 }
 
 fn pad(buf: &mut Vec<u8>) {
@@ -62,7 +75,7 @@ impl Msg {
         let mut buf = vec![0u8; 16];
         buf[4..6].copy_from_slice(&ty.to_ne_bytes());
         buf[6..8].copy_from_slice(&(flags | NLM_F_REQUEST).to_ne_bytes());
-        Msg { buf, nests: Vec::new() }
+        Msg { buf, nests: Vec::new(), oversized: false }
     }
 
     pub fn raw(&mut self, bytes: &[u8]) -> &mut Self {
@@ -72,7 +85,11 @@ impl Msg {
     }
 
     pub fn attr(&mut self, ty: u16, data: &[u8]) -> &mut Self {
-        self.buf.extend_from_slice(&((4 + data.len()) as u16).to_ne_bytes());
+        let len = 4usize.checked_add(data.len()).and_then(|n| u16::try_from(n).ok());
+        if len.is_none() {
+            self.oversized = true;
+        }
+        self.buf.extend_from_slice(&len.unwrap_or(0).to_ne_bytes());
         self.buf.extend_from_slice(&ty.to_ne_bytes());
         self.buf.extend_from_slice(data);
         pad(&mut self.buf);
@@ -103,16 +120,24 @@ impl Msg {
 
     pub fn end(&mut self) -> &mut Self {
         let start = self.nests.pop().expect("nest() before end()");
-        let len = (self.buf.len() - start) as u16;
-        self.buf[start..start + 2].copy_from_slice(&len.to_ne_bytes());
+        let len = u16::try_from(self.buf.len() - start).ok();
+        if len.is_none() {
+            self.oversized = true;
+        }
+        self.buf[start..start + 2].copy_from_slice(&len.unwrap_or(0).to_ne_bytes());
         self
     }
 
-    fn finish(&mut self, seq: u32) -> &[u8] {
-        let len = self.buf.len() as u32;
+    /// The message with its length and sequence number filled in; an error
+    /// when a length does not fit its field (never a truncated length).
+    fn finish(&mut self, seq: u32) -> io::Result<&[u8]> {
+        let len = match u32::try_from(self.buf.len()) {
+            Ok(len) if !self.oversized => len,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "netlink message: an attribute is too long")),
+        };
         self.buf[0..4].copy_from_slice(&len.to_ne_bytes());
         self.buf[8..12].copy_from_slice(&seq.to_ne_bytes());
-        &self.buf
+        Ok(&self.buf)
     }
 }
 
@@ -212,7 +237,7 @@ fn dump_with(
         payloads.clear();
         let seq = *next_seq;
         *next_seq = next_seq.wrapping_add(1);
-        let out = msg.finish(seq);
+        let out = msg.finish(seq)?;
         send_fn(out)?;
         let done = loop {
             let n = match recv_fn(&mut buf) {
@@ -283,7 +308,7 @@ fn request_with(
     let mut out = Vec::new();
     let first = *next_seq;
     for m in msgs.iter_mut() {
-        out.extend_from_slice(m.finish(*next_seq));
+        out.extend_from_slice(m.finish(*next_seq)?);
         *next_seq = next_seq.wrapping_add(1);
     }
     let end_seq = *next_seq;
@@ -394,13 +419,11 @@ fn attrs(mut b: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
         if b.len() < 4 {
             return None;
         }
-        let len = u16::from_ne_bytes([b[0], b[1]]) as usize;
+        let len = u16::from_ne_bytes([b[0], b[1]]);
         let ty = u16::from_ne_bytes([b[2], b[3]]) & 0x3fff;
-        if len < 4 || len > b.len() {
-            return None;
-        }
-        let data = &b[4..len];
-        b = &b[((len + 3) & !3).min(b.len())..];
+        let next = attr_next(len, b.len())?;
+        let data = &b[4..len as usize];
+        b = &b[next..];
         Some((ty, data))
     })
 }
@@ -456,12 +479,6 @@ fn new_bridge(name: &str, mac: [u8; 6]) -> Msg {
     m.raw(&ifinfo(0, 0, 0)).attr_str(IFLA_IFNAME, name).attr(IFLA_ADDRESS, &mac);
     m.nest(IFLA_LINKINFO).attr_str(IFLA_INFO_KIND, "bridge").end();
     m
-}
-
-/// `b` as a locally administered unicast MAC address.
-fn bridge_mac(mut b: [u8; 6]) -> [u8; 6] {
-    b[0] = (b[0] & 0xfc) | 0x02;
-    b
 }
 
 fn random_bytes() -> [u8; 6] {
@@ -989,13 +1006,6 @@ fn replacing(family: u8, body: Vec<Msg>) -> Vec<Msg> {
     msgs
 }
 
-fn nfgen(family: u8, res_id: u16) -> [u8; 4] {
-    let mut b = [0u8; 4];
-    b[0] = family;
-    b[2..4].copy_from_slice(&res_id.to_be_bytes());
-    b
-}
-
 fn nft(msg: u16, flags: u16) -> Msg {
     nft_in(libc::NFPROTO_IPV4 as u8, msg, flags)
 }
@@ -1061,12 +1071,6 @@ pub fn install_embedded_dns(addr: [u8; 4], port: u16, tcp_port: Option<u16>) -> 
 
 /// Asagiri's container bridges are asagiri0, asagiri1, … (the daemon names them).
 const BRIDGE_PREFIX: &[u8] = b"asagiri";
-
-/// Netmask bytes for an IPv4 CIDR prefix length (`0..=32`).
-pub fn ipv4_mask(prefix: u8) -> [u8; 4] {
-    let p = prefix.min(32);
-    if p == 0 { [0; 4] } else { (u32::MAX << (32 - p)).to_be_bytes() }
-}
 
 /// Masks `ip` to its `prefix`-bit network address.
 pub fn mask_ipv4(ip: [u8; 4], prefix: u8) -> [u8; 4] {
@@ -2266,9 +2270,10 @@ fn attribute(data: &[u8], ty: u16) -> Option<&[u8]> {
 }
 
 /// The original tuple's destination in one entry of `redirected_dst`'s dump
-/// (nfgenmsg, then the entry's attributes).
+/// (nfgenmsg, then the entry's attributes). A payload too short for its
+/// nfgenmsg has no tuple.
 fn ct_orig_dst(entry: &[u8]) -> Option<([u8; 4], u16)> {
-    for (ty, tuple) in attrs(&entry[4..]) {
+    for (ty, tuple) in attrs(entry.get(4..)?) {
         if ty != CTA_TUPLE_ORIG {
             continue;
         }
@@ -2676,6 +2681,23 @@ mod tests {
         a.iter().find(|(t, _)| *t == ty).map(|(_, d)| *d).expect("attribute")
     }
 
+    /// A length that does not fit the 16-bit attribute field makes `finish`
+    /// fail instead of sending a truncated length.
+    #[test]
+    fn an_attribute_over_65535_bytes_is_refused() {
+        let mut fits = Msg::new(RTM_NEWLINK, 0);
+        fits.attr(IFLA_IFNAME, &[0; 65531]);
+        assert!(fits.finish(1).is_ok(), "4 + 65531 is exactly 65535");
+
+        let mut long = Msg::new(RTM_NEWLINK, 0);
+        long.attr(IFLA_IFNAME, &[0; 65532]);
+        assert_eq!(long.finish(1).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+
+        let mut nested = Msg::new(RTM_NEWLINK, 0);
+        nested.nest(IFLA_LINKINFO).attr(IFLA_INFO_DATA, &[0; 65528]).end();
+        assert_eq!(nested.finish(1).unwrap_err().kind(), io::ErrorKind::InvalidInput, "the nest is 65536 bytes");
+    }
+
     /// A truncated or over-long attribute ends the walk instead of reading
     /// past the buffer. The payloads come from the kernel, but a short read
     /// must stop the parser rather than index out of bounds.
@@ -2760,10 +2782,6 @@ mod tests {
         let a = attrs(&m.buf[32..]); // nlmsghdr, ifinfomsg
         assert_eq!(get(&a, IFLA_ADDRESS), &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff]);
         assert_eq!(get(&a, IFLA_IFNAME), b"asagiri0\0");
-        // Locally administered, never multicast.
-        for b in [[0u8; 6], [0x01; 6], [0xff; 6]] {
-            assert_eq!(bridge_mac(b)[0] & 0x03, 0x02);
-        }
     }
 
     #[test]
@@ -3171,6 +3189,18 @@ mod tests {
         assert_eq!(ct_orig_dst(&entry(Some(([198, 19, 248, 254], 2521)))), Some(([198, 19, 248, 254], 2521)));
         assert_eq!(ct_orig_dst(&entry(Some(([127, 0, 0, 1], 53)))), Some(([127, 0, 0, 1], 53)));
         assert_eq!(ct_orig_dst(&entry(None)), None, "no original tuple: not a redirected datagram");
+    }
+
+    /// `Netlink::dump` hands over any 16-byte message's payload, an empty
+    /// one too: shorter than its nfgenmsg, it has no tuple and must not
+    /// panic the parser.
+    #[test]
+    fn a_conntrack_payload_shorter_than_its_header_has_no_destination() {
+        let shorts: [&[u8]; 3] = [&[], &[2], &[2, 0, 0]];
+        for short in shorts {
+            assert_eq!(ct_orig_dst(short), None);
+        }
+        assert_eq!(ct_orig_dst(&[2, 0, 0, 0]), None, "a header and no attributes");
     }
 
     #[test]

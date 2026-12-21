@@ -16,6 +16,10 @@ use super::engine::Error;
 use super::filters::Filters;
 use super::http::Request;
 
+mod selected_by;
+
+use selected_by::selected_by;
+
 /// Given a test of whether a step uses the cache folder of a name now.
 pub type Visitor<'v> = dyn FnMut(&dyn Fn(&str) -> bool) + 'v;
 /// Calls a [`Visitor`]; no step starts using a folder meanwhile.
@@ -168,15 +172,11 @@ impl Item {
     }
 
     fn selected(&self, s: &Selection) -> bool {
-        if self.in_use || s.inuse || s.parent || (!s.all && self.shared) {
-            return false;
-        }
-        (!s.shared || self.shared)
-            && (!s.private || !self.shared)
-            && s.kind.as_deref().is_none_or(|k| k == self.kind)
+        let matches = s.kind.as_deref().is_none_or(|k| k == self.kind)
             && s.id.as_deref().is_none_or(|i| self.id.contains(i))
             && s.description.as_deref().is_none_or(|d| d == self.description)
-            && s.cut.is_none_or(|c| (self.age_key() as f64) <= c)
+            && s.cut.is_none_or(|c| (self.age_key() as f64) <= c);
+        selected_by(self.in_use, self.shared, s.all, s.inuse, s.parent, s.shared, s.private, matches)
     }
 }
 
@@ -296,7 +296,10 @@ pub fn prune(c: &Caches, s: &Selection) -> (Vec<String>, u64) {
             if total <= keep {
                 return false;
             }
-            total = total.saturating_sub(i.size);
+            // A shared entry was not counted and its layer stays: removing it frees nothing.
+            if !i.shared {
+                total = total.saturating_sub(i.size);
+            }
             true
         });
     }
@@ -669,6 +672,19 @@ mod tests {
         assert_eq!(prune(&c, &Selection { id: Some(k1[..10].to_owned()), ..Selection::default() }), (vec![k1], 10));
         let (gone, _) = prune(&c, &Selection { kind: Some("exec.cachemount".into()), private: true, ..Selection::default() });
         assert_eq!(gone, ["d".repeat(64)]);
+    }
+
+    #[test]
+    fn keep_storage_is_not_met_by_removing_shared_entries() {
+        let fx = Fixture::new("keep-shared");
+        let (theirs, mine) = (fx.layer(b"a tar an image names"), fx.layer(b"used later"));
+        fx.image_naming("app:1", &theirs);
+        let steps = steps_with(&[(1, &theirs, 1000), (2, &mine, 2000)]);
+        let c = Caches { steps: &steps, ..fx.caches(&nothing_in_use) };
+        // Only `mine` (10 bytes) counts against the 5 to keep. The older entry
+        // shares the image's layer: removing it frees nothing, so `mine` goes too.
+        assert_eq!(prune(&c, &Selection { all: true, keep: Some(5), ..Selection::default() }), (vec![key_hex(1), key_hex(2)], 10));
+        assert!(fx.has(&theirs) && !fx.has(&mine));
     }
 
     #[test]

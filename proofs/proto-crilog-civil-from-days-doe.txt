@@ -1,0 +1,5 @@
+    let doe = (z - era * 146_097) as u64;
+    proof {
+        lemma_day_of_era(doe as int);
+        lemma_civil(era as int, doe as int);
+    }

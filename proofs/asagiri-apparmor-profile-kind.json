@@ -1,0 +1,21 @@
+{
+  "summary": "A container gets no AppArmor profile on a host that does not confine containers, and otherwise none exactly for `unconfined` or `--privileged` without a named profile, the default profile for no option or a named `asagiri-default`, the named profile subject to the kernel having it, and a refusal for an invalid name.",
+  "source": "crates/asagiri/src/daemon/apparmor/profile_kind.rs",
+  "signature": "pub(super) fn profile_kind(asked: Asked, privileged: bool, confines: bool) -> Profile {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "confine-everywhere", "before": "if !confines {", "after": "if false {"},
+    {"name": "privileged-confined", "before": "Asked::Default if privileged => Profile::Leave,", "after": "Asked::Default if false => Profile::Leave,"},
+    {"name": "privileged-overrides-named-default", "before": "Asked::Default | Asked::NamedDefault => Profile::Default,", "after": "Asked::NamedDefault if privileged => Profile::Leave,\n        Asked::Default | Asked::NamedDefault => Profile::Default,"},
+    {"name": "unconfined-gets-default", "before": "Asked::Unconfined => Profile::Leave,", "after": "Asked::Unconfined => Profile::Default,"},
+    {"name": "named-skips-loaded-check", "before": "Asked::Named => Profile::NamedIfLoaded,", "after": "Asked::Named => Profile::Default,"},
+    {"name": "invalid-runs-unconfined", "before": "Asked::Invalid => Profile::Invalid,", "after": "Asked::Invalid => Profile::Leave,"},
+    {"name": "review-privileged-named-leaves", "before": "Asked::Named => Profile::NamedIfLoaded,", "after": "Asked::Named if privileged => Profile::Leave,\n        Asked::Named => Profile::NamedIfLoaded,"},
+    {"name": "review-privileged-guard-inverted", "before": "Asked::Default if privileged", "after": "Asked::Default if !privileged"}
+  ],
+  "retired_tests": []
+}

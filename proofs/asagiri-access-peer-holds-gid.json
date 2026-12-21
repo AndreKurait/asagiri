@@ -1,0 +1,27 @@
+{
+  "summary": "A pinned container peer holds a gid exactly when it is the peer's primary gid or one of its supplementary gids.",
+  "source": "crates/asagiri/src/daemon/access/peer_holds_gid.rs",
+  "signature": "pub(super) fn peer_holds_gid(gid: u32, groups: &[u32], want_gid: u32) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < groups.len() {", "file": "proofs/asagiri-access-peer-holds-gid-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "primary-gid-ignored", "before": "if gid == want_gid {", "after": "if false {"},
+    {"name": "skip-first-group", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "skip-every-other-group", "before": "index += 1;", "after": "index += 2;"},
+    {"name": "any-group-holds", "before": "groups[index] == want_gid", "after": "groups[index] != want_gid"},
+    {"name": "absent-is-held", "before": "    false\n}", "after": "    true\n}"},
+    {"name": "review-root-group-always-held", "before": "if gid == want_gid {", "after": "if gid == want_gid || want_gid == 0 {"},
+    {"name": "review-last-group-ignored", "before": "if groups[index] == want_gid {", "after": "if groups[index] == want_gid && index + 1 < groups.len() {"}
+  ],
+  "retired_tests": []
+}

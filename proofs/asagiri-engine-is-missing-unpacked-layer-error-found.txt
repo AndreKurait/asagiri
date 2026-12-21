@@ -1,0 +1,5 @@
+            proof {
+                assert(bytes@.subrange(start as int, start + 13) =~= LAYER@);
+                assert(occurs_at(bytes@, LAYER@, start as int));
+            }
+            return true;

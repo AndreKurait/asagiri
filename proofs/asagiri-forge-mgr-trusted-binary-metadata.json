@@ -1,0 +1,64 @@
+{
+  "summary": "A standalone asagiri-forge binary is trusted exactly when a symlink at its path is ours (or root's with allow_root) and it is a regular file with an execute bit, no group or other write bit, owned by us (or by root with allow_root).",
+  "source": "crates/asagiri/src/forge_mgr/trusted_binary_metadata.rs",
+  "signature": "pub(super) fn trusted_binary_metadata(link_is_symlink: bool, link_uid: u32, is_file: bool, mode: u32, uid: u32, euid: u32, allow_root: bool) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "        return false;\n    }",
+      "file": "proofs/asagiri-forge-mgr-trusted-binary-metadata-bits.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "world-write-unchecked",
+      "before": "(mode & 0o022) == 0",
+      "after": "(mode & 0o020) == 0"
+    },
+    {
+      "name": "group-write-unchecked",
+      "before": "(mode & 0o022) == 0",
+      "after": "(mode & 0o002) == 0"
+    },
+    {
+      "name": "owner-execute-only",
+      "before": "(mode & 0o111) != 0",
+      "after": "(mode & 0o100) != 0"
+    },
+    {
+      "name": "root-file-without-opt-in",
+      "before": "(allow_root && uid == 0)",
+      "after": "(uid == 0)"
+    },
+    {
+      "name": "any-owner",
+      "before": "(uid == euid || (allow_root && uid == 0))",
+      "after": "true"
+    },
+    {
+      "name": "not-a-file",
+      "before": "    is_file && ",
+      "after": "    "
+    },
+    {
+      "name": "symlink-owner-ignored",
+      "before": "    if link_is_symlink && link_uid != euid",
+      "after": "    if false && link_uid != euid"
+    },
+    {
+      "name": "review-link-check-uses-file-uid",
+      "before": "link_is_symlink && link_uid != euid",
+      "after": "link_is_symlink && uid != euid"
+    },
+    {
+      "name": "review-root-link-without-opt-in",
+      "before": "!(allow_root && link_uid == 0)",
+      "after": "!(allow_root || link_uid == 0)"
+    }
+  ],
+  "retired_tests": []
+}

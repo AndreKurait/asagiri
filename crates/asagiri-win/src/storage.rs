@@ -19,6 +19,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod compact_wanted;
+mod effective_vhdx_in_use;
+mod key_within;
+mod local_drive_path;
+mod path_key;
+mod reclaimable_bytes;
+use compact_wanted::compact_wanted;
+use effective_vhdx_in_use::effective_vhdx_in_use;
+use key_within::key_within;
+use local_drive_path::local_drive_path;
+use path_key::path_key;
+use reclaimable_bytes::reclaimable_bytes;
+
 /// The settings file, under `%LOCALAPPDATA%\Asagiri`.
 pub const FILE: &str = "storage.json";
 
@@ -133,45 +146,27 @@ pub fn unavailable_for(choice: Option<&Choice>, default: &Path) -> Option<PathBu
     }
 }
 
-/// Case-insensitive normalized comparison suitable for Windows paths.
+/// Case-insensitive (ASCII) normalized comparison suitable for Windows
+/// paths: `\` and `/` alike, empty and `.` segments dropped (path_key.rs).
 pub fn same_path(a: &Path, b: &Path) -> bool {
     norm_key(a) == norm_key(b)
 }
 
-/// Whether `child` is inside `parent` (strictly or equal), case-insensitively.
+/// Whether `child` is inside `parent` (strictly or equal), compared by the
+/// same key as [`same_path`] (key_within.rs).
 pub fn is_within(child: &Path, parent: &Path) -> bool {
-    let c = norm_key(child);
-    let p = norm_key(parent);
-    if c == p {
-        return true;
-    }
-    let prefix = if p.ends_with('/') { p } else { format!("{p}/") };
-    c.starts_with(&prefix)
+    key_within(&norm_key(child), &norm_key(parent))
 }
 
-fn norm_key(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
-    let s = s.trim_end_matches('/');
-    // Preserve root drive like "c:" -> "c:/"
-    if s.len() == 2 && s.as_bytes()[1] == b':' {
-        format!("{}/", s.to_ascii_lowercase())
-    } else {
-        s.to_ascii_lowercase()
-    }
+fn norm_key(p: &Path) -> Vec<u8> {
+    path_key(p.to_string_lossy().as_bytes())
 }
 
 /// Whether `raw` is an absolute local Windows drive path (`C:\...`),
-/// rejecting relative paths, parent traversal (`..`), and UNC shares (`\\...`).
+/// rejecting relative paths, parent traversal (`..`), and UNC shares (`\\...`)
+/// (local_drive_path.rs, after trimming).
 pub fn is_local_windows_path(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.starts_with(r"\\") || s.starts_with("//") {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || (bytes[2] != b'\\' && bytes[2] != b'/') {
-        return false;
-    }
-    !s.split(['\\', '/']).any(|seg| seg == "..")
+    local_drive_path(raw.trim().as_bytes())
 }
 
 /// Filesystems that cannot reliably hold a WSL 2 `ext4.vhdx`.
@@ -194,32 +189,6 @@ pub const VHDX_OVERHEAD_FILE: &str = "vhdx-overhead";
 /// updated whenever live `wsl_disk_usage()` succeeds so stopped engines still
 /// report accurate `disk_in_use`, `disk_limit`, and `reclaimable` space.
 pub const VHDX_USAGE_FILE: &str = "vhdx-usage";
-
-/// Reclaimable bytes below 64 MiB are reported as 0 to avoid prompting
-/// pointless VHDX compaction over filesystem slack.
-pub const RECLAIM_THRESHOLD: u64 = 64 << 20;
-
-/// Effective bytes occupied inside `ext4.vhdx`, adding the measured post-compact
-/// metadata floor (`recorded_overhead`, clamped downward if blocks were reused)
-/// without guessing from WSL's 1 TB virtual capacity on an uncompacted dynamic VHDX.
-pub fn effective_vhdx_in_use(
-    disk_host: Option<u64>,
-    raw_in_use: Option<u64>,
-    recorded_overhead: Option<u64>,
-) -> (Option<u64>, Option<u64>) {
-    let Some(raw) = raw_in_use else {
-        return (None, None);
-    };
-    let Some(saved) = recorded_overhead else {
-        return (Some(raw), None);
-    };
-    let overhead = match disk_host {
-        Some(host) => saved.min(host.saturating_sub(raw)),
-        None => saved,
-    };
-    let clamped = (overhead < saved).then_some(overhead);
-    (Some(raw.saturating_add(overhead)), clamped)
-}
 
 pub fn read_vhdx_overhead(root: &Path) -> Option<u64> {
     fs::read_to_string(root.join(VHDX_OVERHEAD_FILE)).ok()?.trim().parse::<u64>().ok()
@@ -246,13 +215,6 @@ pub fn write_vhdx_usage(dir: &Path, in_use: u64, capacity: u64) -> io::Result<()
 
 pub fn clear_vhdx_usage(dir: &Path) {
     let _ = clear_at(&dir.join(VHDX_USAGE_FILE));
-}
-
-/// Reclaimable bytes from host `ext4.vhdx` allocated size vs in-use bytes
-/// inside WSL, applying [`RECLAIM_THRESHOLD`].
-pub fn reclaimable_bytes(disk_host: Option<u64>, disk_in_use: Option<u64>) -> Option<u64> {
-    let diff = disk_host?.saturating_sub(disk_in_use?);
-    Some(if diff > RECLAIM_THRESHOLD { diff } else { 0 })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -364,21 +326,14 @@ pub(crate) fn build_report(input: ReportInput) -> serde_json::Value {
 }
 
 /// Whether offline VHDX compaction (`Optimize-VHD` / `diskpart`) should run
-/// after guest `fstrim`. Sparse VHDX files must never invoke `compact_vhdx`
-/// (which fails on sparse VHDX files and would needlessly trigger UAC).
+/// after guest `fstrim` (compact_wanted.rs, with [`reclaimable_bytes()`]).
 pub(crate) fn should_compact_vhdx(
     vhdx_sparse: bool,
     before: u64,
     mid: u64,
     effective_in_use: Option<u64>,
 ) -> bool {
-    if vhdx_sparse {
-        return false;
-    }
-    match reclaimable_bytes(Some(mid), effective_in_use) {
-        Some(reclaimable) => reclaimable > 0,
-        None => mid >= before,
-    }
+    compact_wanted(vhdx_sparse, before, mid, effective_in_use, reclaimable_bytes)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -739,7 +694,7 @@ fn validate_target_with_near(
     }
     let creates_subdir = !same_path(&target, near);
     probe_write(near, creates_subdir).map_err(|e| format!("Asagiri can't write in {}: {e}", near.display()))?;
-    let needed = if copy { used_bytes + headroom(used_bytes) } else { headroom(0) };
+    let needed = if copy { used_bytes.saturating_add(headroom(used_bytes)) } else { headroom(0) };
     let free = free_bytes(near).map_err(|e| format!("{}: {e}", near.display()))?;
     if free < needed {
         return Err(format!("{} has {} free, and Asagiri's data needs {} there", near.display(), format_gb(free), format_gb(needed)));
@@ -2019,11 +1974,10 @@ mod tests {
 
     #[test]
     fn validates_windows_paths_case_insensitively_and_refuses_fat_exfat_unc() {
+        // The byte rules are proved (proofs/win-storage-local-drive-path.rs); these check the trimming wrapper.
         assert!(is_local_windows_path(r"D:\Asagiri"));
-        assert!(is_local_windows_path("E:/asagiri/data"));
-        assert!(!is_local_windows_path(r"\\nas\share\asagiri"));
-        assert!(!is_local_windows_path(r"relative\asagiri"));
-        assert!(!is_local_windows_path(r"D:\Asagiri\..\Other"));
+        assert!(is_local_windows_path(" D:\\Asagiri\n"));
+        assert!(!is_local_windows_path(" relative "));
         assert!(same_path(Path::new(r"C:\Users\Me\Asagiri"), Path::new(r"c:\users\me\asagiri\")));
         assert!(is_within(Path::new(r"D:\Asagiri\sub"), Path::new(r"d:\asagiri")));
         assert!(!is_within(Path::new(r"D:\Asagiri2"), Path::new(r"d:\asagiri")));
@@ -2055,14 +2009,37 @@ mod tests {
         assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\asagiri\sub", 0, true, ok_fs, plenty, writable).unwrap_err().contains("inside Asagiri's data folder"));
         assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("is inside"));
         assert_eq!(headroom(10_000_000_000), 2_000_000_000);
-        assert_eq!(reclaimable_bytes(Some(10_000_000_000), Some(10_000_000_000)), Some(0));
-        assert_eq!(reclaimable_bytes(Some(100 + RECLAIM_THRESHOLD), Some(100)), Some(0));
-        assert_eq!(reclaimable_bytes(Some(100 + RECLAIM_THRESHOLD + 1), Some(100)), Some(RECLAIM_THRESHOLD + 1));
-        assert_eq!(reclaimable_bytes(None, Some(100)), None);
         // On non-Windows hosts a Windows drive path like D:\ has no existing ancestor, so check the error cleanly.
         let r = validate_target(cur, r"D:\Asagiri", 5_000_000_000, true, |_| Ok("exFAT".into()), plenty, writable);
         assert!(r.is_err());
         let _ = (Checked { needed: 0, free: 0, replaces: false }, IGNORED, MOVING, format_gb(1_000_000_000));
+    }
+
+    #[test]
+    fn validate_target_refuses_dot_and_doubled_separator_aliases_of_the_data_folder() {
+        let ok_fs = |_: &Path| Ok("NTFS".to_owned());
+        let plenty = |_: &Path| Ok(100_000_000_000u64);
+        let writable = |_: &Path, _: bool| Ok(());
+        let cur = Path::new(r"C:\Users\u\AppData\Local\Asagiri\wsl\asagiri");
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\.\asagiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("already in"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\\asagiri\.", 0, true, ok_fs, plenty, writable).unwrap_err().contains("already in"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Asagiri\wsl\\asagiri\sub", 0, true, ok_fs, plenty, writable).unwrap_err().contains("inside Asagiri's data folder"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\.\Asagiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("is inside"));
+    }
+
+    #[test]
+    fn validate_target_needed_space_saturates_instead_of_wrapping() {
+        let r = validate_target_with_near(
+            Path::new(r"C:\Users\u\AppData\Local\Asagiri\wsl\asagiri"),
+            r"D:\asagiri-team-needed-space",
+            u64::MAX - 1,
+            true,
+            |_| Some(Path::new(r"D:\")),
+            |_| Ok("NTFS".into()),
+            |_| Ok(u64::MAX - 1),
+            |_, _| Ok(()),
+        );
+        assert!(r.unwrap_err().contains("free"));
     }
 
     #[test]

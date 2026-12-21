@@ -1,0 +1,64 @@
+{
+  "summary": "An environment switch word is on exactly for on, 1, true or yes and off exactly for off, 0, false or no, letters compared as eq_ignore_ascii_case does, and neither for every other byte string.",
+  "source": "crates/asagiri/src/daemon/ports/switch_word.rs",
+  "signature": "pub(super) fn switch_word(v: &[u8]) -> Option<bool> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    match v.len() {",
+      "file": "proofs/asagiri-ports-switch-word-letters.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "digit-case-folded",
+      "before": "1 if v[0] == b'1'",
+      "after": "1 if (v[0] | 0x20) == b'1'"
+    },
+    {
+      "name": "zero-turns-on",
+      "before": "1 if v[0] == b'0' => Some(false)",
+      "after": "1 if v[0] == b'0' => Some(true)"
+    },
+    {
+      "name": "no-swapped",
+      "before": "(v[0] | 0x20) == b'n' && (v[1] | 0x20) == b'o' => Some(false)",
+      "after": "(v[0] | 0x20) == b'n' && (v[1] | 0x20) == b'o' => Some(true)"
+    },
+    {
+      "name": "middle-letter-ignored",
+      "before": "3 if (v[0] | 0x20) == b'o' && (v[1] | 0x20) == b'f'",
+      "after": "3 if (v[0] | 0x20) == b'o' && (v[1] | 0x20) == (v[1] | 0x20)"
+    },
+    {
+      "name": "last-letter-ignored",
+      "before": "&& (v[4] | 0x20) == b'e'",
+      "after": "&& (v[4] | 0x20) == (v[4] | 0x20)"
+    },
+    {
+      "name": "case-sensitive",
+      "before": "(v[0] | 0x20) == b'y'",
+      "after": "v[0] == b'y'"
+    },
+    {
+      "name": "wrong-mask",
+      "before": "(v[2] | 0x20) == b'u'",
+      "after": "(v[2] | 0x60) == b'u'"
+    },
+    {
+      "name": "yes-ignored",
+      "before": "== b's' => Some(true)",
+      "after": "== b's' => None"
+    },
+    {
+      "name": "n-anything-is-off",
+      "before": "(v[0] | 0x20) == b'n' && (v[1] | 0x20) == b'o'",
+      "after": "(v[0] | 0x20) == b'n' && (v[1] | 0x20) != b'n'"
+    }
+  ],
+  "retired_tests": []
+}

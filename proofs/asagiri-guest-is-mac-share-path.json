@@ -1,0 +1,21 @@
+{
+  "summary": "A guest bind source maps back to a Mac path exactly when it is /mnt/mac followed by a slash (so /mnt/mac alone, /mnt/mac_other and every other prefix are refused), every absolute host path translated by mac_guest_path is recognised again, and dot components are not resolved.",
+  "source": "crates/asagiri/src/guest/mac_share_path.rs",
+  "signature": "pub(super) fn is_mac_share_path(guest_path: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "bare-mount-point", "before": "guest_path.len() > 8", "after": "guest_path.len() >= 8"},
+    {"name": "no-separator-check", "before": "\n        && guest_path[8] == b'/'", "after": ""},
+    {"name": "sibling-directory", "before": "guest_path[8] == b'/'", "after": "guest_path[8] != 0"},
+    {"name": "any-first-byte", "before": "\n        && guest_path[0] == b'/'", "after": ""},
+    {"name": "wrong-letter", "before": "guest_path[7] == b'c'", "after": "guest_path[7] == b'C'"},
+    {"name": "backslash-separator", "before": "guest_path[8] == b'/'", "after": "(guest_path[8] == b'/' || guest_path[8] == b'\\\\')"},
+    {"name": "refuse-share-root", "before": "guest_path.len() > 8", "after": "guest_path.len() > 9"}
+  ],
+  "retired_tests": []
+}

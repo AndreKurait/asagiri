@@ -1,0 +1,84 @@
+{
+  "summary": "The update feed URL is allowed exactly when it is visible ASCII and https:// with a non-empty authority (up to the first '/', '?' or '#') without '@' and no backslash after the scheme, or file:/// in a debug build; each refusal names its first failed check.",
+  "source": "crates/asagiri-win/src/update/feed_url.rs",
+  "signature": "pub(super) fn check_feed_url(url: &[u8], debug: bool) -> FeedUrl {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/win-update-allowed-feed-url-graphic.txt"
+    },
+    {
+      "anchor": "    while at < len {",
+      "file": "proofs/win-update-allowed-feed-url-backslash.txt"
+    },
+    {
+      "anchor": "    while end < len {",
+      "file": "proofs/win-update-allowed-feed-url-authority.txt"
+    },
+    {
+      "anchor": "        let byte = url[end];",
+      "file": "proofs/win-update-allowed-feed-url-byte.txt"
+    },
+    {
+      "anchor": "            break;",
+      "file": "proofs/win-update-allowed-feed-url-break.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "file-in-release-builds",
+      "before": "if debug && len >= 8",
+      "after": "if len >= 8"
+    },
+    {
+      "name": "http-allowed",
+      "before": "url[4] != b's' || ",
+      "after": ""
+    },
+    {
+      "name": "userinfo-allowed",
+      "before": "if byte == b'@' {",
+      "after": "if false {"
+    },
+    {
+      "name": "empty-authority-allowed",
+      "before": "if end == 8 {",
+      "after": "if end == 7 {"
+    },
+    {
+      "name": "fragment-is-authority",
+      "before": " || byte == b'#' {",
+      "after": " {"
+    },
+    {
+      "name": "space-allowed",
+      "before": "0x21..=0x7e",
+      "after": "0x20..=0x7e"
+    },
+    {
+      "name": "backslash-allowed",
+      "before": "return FeedUrl::Backslash;",
+      "after": "return FeedUrl::Allowed;"
+    },
+    {
+      "name": "review-delete-byte-allowed",
+      "before": "0x21..=0x7e",
+      "after": "0x21..=0x7f"
+    },
+    {
+      "name": "review-backslash-right-after-scheme",
+      "before": "let mut at = 8usize;",
+      "after": "let mut at = 9usize;"
+    }
+  ],
+  "retired_tests": []
+}

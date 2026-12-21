@@ -1,0 +1,34 @@
+{
+  "summary": "A WSL distro name is accepted exactly when it is nonempty, is not . or .., does not start with -, and has no ASCII control byte and none of / \\ : * ? \" < > |, so it is one path component that is never read as an option.",
+  "source": "crates/asagiri-win/src/wslsync/valid_distro_name.rs",
+  "signature": "pub(crate) fn valid_distro_name(name: &str) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/win-wslsync-valid-distro-name-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "bytes.is_empty() || ", "after": ""},
+    {"name": "accept-dot", "before": "name == \".\" || ", "after": ""},
+    {"name": "accept-dot-dot", "before": "name == \"..\" || ", "after": ""},
+    {"name": "accept-option", "before": " || bytes[0] == b'-'", "after": ""},
+    {"name": "accept-slash", "before": " | b'/'", "after": ""},
+    {"name": "accept-backslash", "before": " | b'\\\\'", "after": ""},
+    {"name": "accept-pipe", "before": " | b'|'", "after": ""},
+    {"name": "accept-delete", "before": " | 0x7f", "after": ""},
+    {"name": "accept-unit-separator", "before": "0..=0x1f", "after": "0..=0x1e"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "start-past-first", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "refuse-space", "before": "0..=0x1f", "after": "0..=0x20"},
+    {"name": "forbidden-byte-accepts", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"},
+    {"name": "option-dash-at-end", "before": "bytes[0] == b'-'", "after": "bytes[bytes.len() - 1] == b'-'"}
+  ],
+  "retired_tests": []
+}

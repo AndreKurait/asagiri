@@ -1,0 +1,6 @@
+            if !matches!(b[i], b'0'..=b'9') {
+                proof {
+                    assert(!digit(b@[i as int]));
+                    assert(!digits(b@, half_lo + 1, colon as int));
+                    assert(!half_ok(b@, half_lo as int, half_hi as int));
+                }

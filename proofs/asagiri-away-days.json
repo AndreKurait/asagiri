@@ -1,0 +1,53 @@
+{
+  "summary": "The days-away count is None without a record, when the clock went back or below exactly 14 days, and otherwise the whole days elapsed (so at least 14), for every pair of u64 milliseconds.",
+  "source": "crates/asagiri/src/ui/away/days.rs",
+  "signature": "pub fn days(last_seen_ms: Option<u64>, now_ms: u64) -> Option<u64> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "fourteen-days-exclusive",
+      "before": "if away >= AFTER_MS",
+      "after": "if away > AFTER_MS"
+    },
+    {
+      "name": "thirteen-days",
+      "before": "AFTER_MS: u64 = 14 * DAY_MS",
+      "after": "AFTER_MS: u64 = 13 * DAY_MS"
+    },
+    {
+      "name": "hour-days",
+      "before": "DAY_MS: u64 = 24 * 60 * 60 * 1000",
+      "after": "DAY_MS: u64 = 60 * 60 * 1000"
+    },
+    {
+      "name": "rounded-up-days",
+      "before": "Some(away / DAY_MS)",
+      "after": "Some(away / DAY_MS + 1)"
+    },
+    {
+      "name": "no-record-counts-from-epoch",
+      "before": "last_seen_ms?)?",
+      "after": "last_seen_ms.unwrap_or(0))?"
+    },
+    {
+      "name": "largest-gap-refused",
+      "before": "if away >= AFTER_MS",
+      "after": "if away >= AFTER_MS && away < u64::MAX"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::away::tests::away_from_fourteen_days_in_whole_days",
+      "covered_by": "ensures result == away_days(last_seen_ms, now_ms) with AFTER_MS == 1_209_600_000 and DAY_MS == 86_400_000 (exactly 14 days is Some(14), 1 ms short and 13/7/2/0 days are None, 14 days + 1 day - 1 ms is Some(14), 30 days + 5 ms is Some(30))"
+    },
+    {
+      "test": "asagiri::ui::away::tests::no_record_or_a_clock_set_back_is_not_away",
+      "covered_by": "ensures last_seen_ms is None ==> result is None; result == away_days(..), which is None when now_ms < seen"
+    }
+  ]
+}

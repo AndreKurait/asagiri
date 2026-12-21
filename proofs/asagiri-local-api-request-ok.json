@@ -1,0 +1,33 @@
+{
+  "summary": "A local API request is written exactly when its method is GET or POST and its path is '/' followed by visible ASCII only (0x21 to 0x7e), so no space, CR, LF, NUL, DEL or non-ASCII byte reaches the request line.",
+  "source": "crates/asagiri/src/local_api/request_ok.rs",
+  "signature": "pub(super) fn request_ok(method: &str, path: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-local-api-request-ok-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "any-method", "before": "method != \"GET\" && method != \"POST\"", "after": "false"},
+    {"name": "post-refused", "before": " && method != \"POST\"", "after": ""},
+    {"name": "accept-empty-path", "before": "bytes.is_empty() || bytes[0] != b'/'", "after": "!bytes.is_empty() && bytes[0] != b'/'"},
+    {"name": "relative-path", "before": "bytes.is_empty() || bytes[0] != b'/'", "after": "bytes.is_empty()"},
+    {"name": "accept-space", "before": "0x21..=0x7e", "after": "0x20..=0x7e"},
+    {"name": "accept-del", "before": "0x21..=0x7e", "after": "0x21..=0x7f"},
+    {"name": "refuse-tilde", "before": "0x21..=0x7e", "after": "0x21..=0x7d"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "bad-byte-accepts", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"},
+    {"name": "slash-at-end", "before": "bytes[0] != b'/'", "after": "bytes[bytes.len() - 1] != b'/'"},
+    {"name": "accept-high-bytes", "before": "0x21..=0x7e)", "after": "0x21..=0x7e | 0x80..=0xff)"}
+  ],
+  "retired_tests": []
+}

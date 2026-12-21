@@ -15,6 +15,10 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path};
 
+mod segments;
+
+use segments::segments;
+
 /// Symlinks followed in one lookup before ELOOP, as Linux's limit.
 const MAX_LINKS: u32 = 40;
 
@@ -214,15 +218,11 @@ fn components_of(path: &Path) -> Vec<OsString> {
     components(path.as_os_str()).into_iter().collect()
 }
 
+/// The names of `path` in order, `..` included: what `Path::components`
+/// gives as `Normal` and `ParentDir` (see `segments`).
 fn components(path: &OsStr) -> VecDeque<OsString> {
-    Path::new(path)
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(n) => Some(n.to_owned()),
-            Component::ParentDir => Some(OsString::from("..")),
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => None,
-        })
-        .collect()
+    let bytes = path.as_bytes();
+    segments(bytes).into_iter().map(|(start, end)| OsStr::from_bytes(&bytes[start..end]).to_owned()).collect()
 }
 
 fn with_path(e: io::Error, path: &Path) -> io::Error {

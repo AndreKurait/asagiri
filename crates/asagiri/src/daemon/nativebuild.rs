@@ -26,6 +26,11 @@ use super::buildports::{Network, Platform, Ports, extra_platforms};
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
 
+mod resolve_index;
+mod valid_build_id;
+use resolve_index::resolve_index;
+pub use valid_build_id::valid_build_id;
+
 /// Named `--build-context` validated before dispatching to `asagiri-forge worker`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NamedContext {
@@ -248,12 +253,14 @@ pub fn enabled(asked: Option<bool>) -> bool {
     choose(asked, std::env::var("ASAGIRI_NATIVE_BUILD").ok().as_deref(), super::builder::native_setting)
 }
 
+/// The flag, then ASAGIRI_NATIVE_BUILD, then the setting. The variable is read
+/// as the CLI reads it (`Builder::from_env`): trimmed, and empty means unset.
 fn choose(asked: Option<bool>, env: Option<&str>, setting: impl FnOnce() -> bool) -> bool {
-    match (asked, env) {
+    match (asked, env.map(str::trim)) {
         (Some(a), _) => a,
         (None, Some("0" | "false" | "off")) => false,
+        (None, Some("")) | (None, None) => setting(),
         (None, Some(_)) => true,
-        (None, None) => setting(),
     }
 }
 
@@ -753,14 +760,7 @@ fn get_path_in(req: &Request, engine: &Engine, bdir: &Path, w: &mut UnixStream) 
 }
 
 fn resolve_id(asked: &str, ids: &[&str], by_name: Option<&str>) -> Option<String> {
-    let hex = asked.strip_prefix("sha256:").unwrap_or(asked);
-    if !hex.is_empty() && hex.len() <= 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let found: Vec<&&str> = ids.iter().filter(|i| i.strip_prefix("sha256:").is_some_and(|h| h.starts_with(hex))).collect();
-        if let [one] = found.as_slice() {
-            return Some((**one).to_owned());
-        }
-    }
-    by_name.filter(|id| ids.contains(id)).map(str::to_owned)
+    resolve_index(asked, ids, by_name).map(|i| ids[i].to_owned())
 }
 
 pub fn post_path(req: &Request) -> Result<Value, Error> {
@@ -1402,10 +1402,6 @@ fn find_build(build_dir: &Path, id: &str) -> Result<Option<ForgeBuild>, Error> {
     }
 }
 
-pub fn valid_build_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
 pub fn list_builds() -> Result<Value, Error> {
     Ok(Value::Array(list_builds_in(&build_dir().map_err(Error::Io)?)))
 }
@@ -1706,6 +1702,19 @@ mod tests {
         assert_eq!(resolve_id("hello:native", &ids, Some(&b)).as_deref(), Some(b.as_str()));
         assert_eq!(resolve_id("gone:1", &ids, None), None);
         assert_eq!(resolve_id("hello:native", &ids, Some("sha256:other")), None);
+    }
+
+    /// An empty or space-padded ASAGIRI_NATIVE_BUILD is read as the CLI reads
+    /// it: empty is unset (the setting decides) and ` off ` is off, never Forge.
+    #[test]
+    fn the_engine_reads_an_empty_or_padded_native_build_variable_as_the_cli_does() {
+        let unused = || panic!("the setting is not read when the variable decided");
+        assert!(!choose(None, Some(""), || false));
+        assert!(!choose(None, Some("   "), || false));
+        assert!(choose(None, Some(""), || true));
+        assert!(!choose(None, Some(" off "), unused));
+        assert!(!choose(None, Some("0\n"), unused));
+        assert!(choose(None, Some(" 1 "), unused));
     }
 
     #[test]

@@ -52,7 +52,23 @@ use crate::engine::{emit, notice, trf};
 
 #[path = "../../asagiri/src/update_feed.rs"]
 pub(crate) mod feed;
+mod feed_url;
+// The proved hex decoder (proofs/asagiri-forge-mgr-hex-bytes), shared with forge_mgr.rs.
+#[path = "../../asagiri/src/forge_mgr/hex_bytes.rs"]
+mod hex_bytes;
+mod msi_name;
+mod msi_url;
+mod platform_part;
+mod sha256_hex;
 mod wsl;
+
+use feed_url::{FeedUrl, check_feed_url};
+use hex_bytes::hex_bytes;
+use msi_name::valid_msi_name;
+use msi_url::{MsiUrl, msi_url_name};
+use platform_part::platform_part_matches;
+use sha256_hex::sha256_hex_digits;
+
 /// Where an unsigned build that cannot verify an update sends the user.
 #[cfg(windows)]
 const RELEASES_URL: &str = "https://github.com/AndreKurait/asagiri/releases";
@@ -112,39 +128,23 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 fn valid_sha256_hex(s: &str) -> bool {
-    let s = s.trim();
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    sha256_hex_digits(s.trim().as_bytes())
 }
 
 fn valid_msi_filename(name: &str) -> bool {
-    name.len() > 4
-        && name.len() <= 128
-        && name.starts_with("Asagiri-")
-        && name.ends_with(".msi")
-        && !name.contains("..")
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    valid_msi_name(name.as_bytes())
 }
 
 /// Validates the configured update feed URL (`ASAGIRI_UPDATE_URL`): https
 /// only, or `file:///` in debug builds. There is no default feed host.
 fn allowed_feed_url(url: &str) -> io::Result<()> {
-    if url.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update feed URL"));
+    match check_feed_url(url.as_bytes(), cfg!(debug_assertions)) {
+        FeedUrl::Allowed => Ok(()),
+        FeedUrl::Invalid => Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update feed URL")),
+        FeedUrl::NotHttps => Err(io::Error::other(format!("the update feed points at {url}, which is not https"))),
+        FeedUrl::Backslash => Err(io::Error::new(io::ErrorKind::InvalidInput, "backslash in update feed URL")),
+        FeedUrl::BadAuthority => Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid authority in update feed URL")),
     }
-    if cfg!(debug_assertions) && url.starts_with("file:///") {
-        return Ok(());
-    }
-    let Some(rest) = url.strip_prefix("https://") else {
-        return Err(io::Error::other(format!("the update feed points at {url}, which is not https")));
-    };
-    if rest.contains('\\') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "backslash in update feed URL"));
-    }
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-    if authority.is_empty() || authority.contains('@') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid authority in update feed URL"));
-    }
-    Ok(())
 }
 
 /// Kept as `allowed_url` for existing feed tests.
@@ -157,29 +157,19 @@ fn allowed_url(url: &str) -> io::Result<()> {
 /// builds), no credentials or query/fragment tricks, and a clean
 /// `Asagiri-*.msi` filename.
 fn allowed_msi_url(url: &str) -> io::Result<String> {
-    if url.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains('\\') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update MSI URL"));
-    }
-    let path = if cfg!(debug_assertions) && let Some(rest) = url.strip_prefix("file:///") {
-        if rest.contains(['?', '#']) {
+    let start = match msi_url_name(url.as_bytes(), cfg!(debug_assertions)) {
+        MsiUrl::Name(start) => start,
+        MsiUrl::Invalid => return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update MSI URL")),
+        MsiUrl::FileQuery => {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected query or fragment in file MSI URL"));
         }
-        rest
-    } else if let Some(rest) = url.strip_prefix("https://") {
-        if rest.contains(['?', '#']) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected query or fragment in MSI URL"));
-        }
-        let Some((authority, p)) = rest.split_once('/') else {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "MSI URL has no filename path"));
-        };
-        if authority.is_empty() || authority.contains('@') {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid authority in MSI URL"));
-        }
-        p
-    } else {
-        return Err(io::Error::other(format!("the update MSI URL {url} is not https")));
+        MsiUrl::Query => return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected query or fragment in MSI URL")),
+        MsiUrl::NoPath => return Err(io::Error::new(io::ErrorKind::InvalidInput, "MSI URL has no filename path")),
+        MsiUrl::BadAuthority => return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid authority in MSI URL")),
+        MsiUrl::NotHttps => return Err(io::Error::other(format!("the update MSI URL {url} is not https"))),
     };
-    let file_name = path.rsplit('/').next().unwrap_or("");
+    // After the URL's last '/', an ASCII byte, so a character boundary.
+    let file_name = &url[start..];
     if !valid_msi_filename(file_name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -194,21 +184,13 @@ fn canonical_update_message(version: &str, url: &str, sha256: &str) -> String {
     format!("asagiri-update-v1\n{}\n{}\n{}", version.trim(), url.trim(), sha256.trim().to_ascii_lowercase())
 }
 
+/// The bytes of a nonempty, trimmed run of hex digit pairs (either case).
 fn decode_hex(s: &str) -> Option<Vec<u8>> {
     let s = s.trim();
-    if s.is_empty() || !s.len().is_multiple_of(2) {
+    if s.is_empty() {
         return None;
     }
-    let mut out = Vec::with_capacity(s.len() / 2);
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let hi = (b[i] as char).to_digit(16)?;
-        let lo = (b[i + 1] as char).to_digit(16)?;
-        out.push(((hi << 4) | lo) as u8);
-        i += 2;
-    }
-    Some(out)
+    hex_bytes(s.as_bytes())
 }
 
 fn decode_base64_64(s: &str) -> Option<Vec<u8>> {
@@ -266,7 +248,7 @@ fn verify_ed25519_with_key(pubkey_hex: &str, release: &Release) -> io::Result<()
 /// Whether an MSI's Template summary property (`Arm64;1033`, `x64;1033`:
 /// the platform `wix build -arch` set, then the languages) is for `arch`.
 fn platform_matches(template: &str, arch: &str) -> bool {
-    template.split(';').next().is_some_and(|p| p.trim().eq_ignore_ascii_case(arch))
+    platform_part_matches(template.as_bytes(), arch.as_bytes())
 }
 
 fn staged_version_in(dir: &Path, current: &str) -> Option<String> {
@@ -1595,6 +1577,26 @@ mod tests {
         assert!(super::verify_ed25519_with_key(&pub_hex, &no_sig).is_err());
     }
 
+    /// The byte table in `platform_part_matches` strips exactly what
+    /// `str::trim` strips: every White_Space character, and nothing else.
+    #[test]
+    fn platform_trim_is_str_trim_for_every_white_space_char() {
+        let trimmed = |t: &str, arch: &str| t.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(arch);
+        let mut seen = 0;
+        for c in ('\0'..=char::MAX).filter(|c| c.is_whitespace()) {
+            let t = format!("{c}x64{c};1033");
+            assert!(super::platform_matches(&t, "x64"), "U+{:04X}", c as u32);
+            assert_eq!(super::platform_matches(&t, "x64"), trimmed(&t, "x64"), "U+{:04X}", c as u32);
+            seen += 1;
+        }
+        assert_eq!(seen, 25);
+        for c in ['\u{180e}', '\u{200b}'] {
+            let t = format!("{c}x64{c};1033");
+            assert!(!super::platform_matches(&t, "x64"), "U+{:04X}", c as u32);
+            assert!(!trimmed(&t, "x64"), "U+{:04X}", c as u32);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn reads_this_installer_when_built() {
@@ -1623,15 +1625,6 @@ mod tests {
         let e = super::verify_msi_trust(&exe, &file, &Release::default()).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(e.to_string().contains(super::RELEASES_URL), "{e}");
-    }
-
-    #[test]
-    fn only_this_platforms_installer() {
-        assert!(super::platform_matches("x64;1033", "x64"));
-        assert!(super::platform_matches("Arm64;1033", "arm64"));
-        assert!(!super::platform_matches("x64;1033", "arm64"));
-        assert!(!super::platform_matches("Arm64;1033", "x64"));
-        assert!(!super::platform_matches("Intel;1033", "x64"));
     }
 
     #[test]

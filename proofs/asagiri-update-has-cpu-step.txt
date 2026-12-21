@@ -1,0 +1,8 @@
+        proof {
+            assert(at as int + step as int == 8 + index as int * step as int && 8 + index as int * step as int <= 8 + 64 * 32) by (nonlinear_arith)
+                requires
+                    at as int == 8 + (index as int - 1) * step as int,
+                    1 <= index <= 64,
+                    step == 20 || step == 32;
+        }
+        at += step;

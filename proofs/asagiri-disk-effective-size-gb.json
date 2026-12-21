@@ -1,0 +1,22 @@
+{
+  "summary": "The reported disk size is the first valid size among ASAGIRI_DISK_GB and vm.json (valid: 1 to 2^33 - 1 GiB), else the default, raised to the larger of the current disk and the default; it is never below either.",
+  "source": "crates/asagiri/src/guest/disk/effective_size_gb.rs",
+  "signature": "pub(super) fn effective_size_gb(env_gb: Option<u64>, configured_gb: Option<u64>, current_gb: u64, default_gb: u64) -> u64 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "accept-zero-env", "before": "(Some(gb @ 1..=MAX_GB), _) => gb,", "after": "(Some(gb @ 0..=MAX_GB), _) => gb,"},
+    {"name": "oversized-env", "before": "(Some(gb @ 1..=MAX_GB), _) => gb,", "after": "(Some(gb), _) => gb,"},
+    {"name": "config-ignores-limit", "before": "(_, Some(gb @ 1..=MAX_GB)) => gb,", "after": "(_, Some(gb @ 1..)) => gb,"},
+    {"name": "limit-one-too-high", "before": "MAX_GB: u64 = 8_589_934_591", "after": "MAX_GB: u64 = 8_589_934_592"},
+    {"name": "invalid-env-blocks-config", "before": "(_, Some(gb @ 1..=MAX_GB)) => gb,", "after": "(None, Some(gb @ 1..=MAX_GB)) => gb,"},
+    {"name": "floor-ignores-current", "before": "let min_gb = std::cmp::max(current_gb, default_gb);", "after": "let min_gb = default_gb;"},
+    {"name": "config-before-env", "before": "let wanted = match (env_gb, configured_gb) {", "after": "let wanted = match (configured_gb, env_gb) {"},
+    {"name": "env-plus-one", "before": "(Some(gb @ 1..=MAX_GB), _) => gb,", "after": "(Some(gb @ 1..=MAX_GB), _) => gb + 1,"},
+    {"name": "config-one-ignored", "before": "(_, Some(gb @ 1..=MAX_GB)) => gb,", "after": "(_, Some(gb @ 2..=MAX_GB)) => gb,"}
+  ],
+  "retired_tests": []
+}

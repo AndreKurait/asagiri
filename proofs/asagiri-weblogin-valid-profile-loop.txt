@@ -1,0 +1,8 @@
+    while index < p.len()
+        invariant
+            0 <= index <= p@.len(),
+            p@.len() > 0,
+            p@[0] != b'-',
+            forall|i: int| 0 <= i < index ==> allowed(#[trigger] p@[i]),
+        decreases p@.len() - index,
+    {

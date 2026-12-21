@@ -1,0 +1,14 @@
+    loop
+        invariant_except_break
+            12 <= i,
+            i == 12 || i <= q@.len(),
+            name@.len() == 0 <==> i == 12,
+            labels(q@, i as int, name@) == labels(q@, 12, Seq::<u8>::empty()),
+        invariant
+            6 <= q@.len() <= isize::MAX,
+            q@[4] == 0 && q@[5] == 1,
+        ensures
+            13 <= i <= q@.len(),
+            labels(q@, 12, Seq::<u8>::empty()) == Some((name@, i - 1)),
+        decreases q@.len() + 12 - i,
+    {

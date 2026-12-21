@@ -1,0 +1,78 @@
+{
+  "summary": "A CRI mount destination is accepted exactly when its UTF-8 bytes start with '/', number at most 4096 and hold no TAB, LF, CR or NUL, so it can never split or end a guest mount line.",
+  "source": "crates/asagiri/src/daemon/cri/containers/plain_container_path.rs",
+  "signature": "pub(super) fn plain_container_path(p: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-cri-containers-plain-container-path-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-tab",
+      "before": "b'\\t' | b'\\n'",
+      "after": "b'\\n'"
+    },
+    {
+      "name": "accept-cr",
+      "before": "b'\\n' | b'\\r' | 0",
+      "after": "b'\\n' | 0"
+    },
+    {
+      "name": "accept-nul",
+      "before": " | 0)",
+      "after": ")"
+    },
+    {
+      "name": "accept-relative",
+      "before": " || bytes[0] != b'/'",
+      "after": ""
+    },
+    {
+      "name": "accept-one-byte-more",
+      "before": "bytes.len() > MAX_PATH",
+      "after": "bytes.len() > MAX_PATH + 1"
+    },
+    {
+      "name": "refuse-the-limit",
+      "before": "bytes.len() > MAX_PATH",
+      "after": "bytes.len() >= MAX_PATH"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "lower-the-limit",
+      "before": "MAX_PATH: usize = 4096",
+      "after": "MAX_PATH: usize = 4095"
+    },
+    {
+      "name": "review-break-instead-of-refuse",
+      "before": "            return false;",
+      "after": "            break;"
+    },
+    {
+      "name": "review-accept-dot-start",
+      "before": "bytes[0] != b'/'",
+      "after": "bytes[0] != b'/' && bytes[0] != b'.'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::cri::containers::tests::mount_paths_cannot_reshape_the_guest_lines",
+      "covered_by": "ensures result == plain(p) (first byte '/', at most 4096 bytes, no TAB/LF/CR/NUL): /data accepted; /data<TAB>x<TAB>rw, /a<LF>b, /a<NUL> and rel refused, each also a main witness"
+    }
+  ]
+}

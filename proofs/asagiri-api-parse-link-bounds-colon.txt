@@ -1,0 +1,7 @@
+    while colon < l.len() && l[colon] != b':'
+        invariant
+            0 <= colon <= l@.len(),
+            first_colon(l@, colon as int) == colon_of(l@),
+            forall|k: int| 0 <= k < colon ==> #[trigger] l@[k] != 0x3a,
+        decreases l@.len() - colon,
+    {

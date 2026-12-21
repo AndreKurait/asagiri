@@ -1,0 +1,20 @@
+{
+  "summary": "A mount target's depth is the number of its slash-separated components other than empty ones and '.', for every byte string: a single component counts 1 unless it is empty or '.', and joining two paths with '/' adds their depths.",
+  "source": "crates/asagiri-init/src/linux/container/mount_depth.rs",
+  "signature": "pub(super) fn mount_depth(target: &[u8]) -> usize {",
+  "minimum_verified": 9,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    while i < target.len() {", "file": "proofs/init-container-depth-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "old-dot-counted", "before": "if target[i] != b'/' && last && !dot {", "after": "if target[i] != b'/' && last {"},
+    {"name": "empty-component-counted", "before": "if target[i] != b'/' && last && !dot {", "after": "if last && !dot {"},
+    {"name": "dot-ending-a-name-dropped", "before": "let dot = target[i] == b'.' && (i == 0 || target[i - 1] == b'/');", "after": "let dot = target[i] == b'.';"},
+    {"name": "every-byte-counted", "before": "let last = i + 1 == target.len() || target[i + 1] == b'/';", "after": "let last = true;"},
+    {"name": "last-component-dropped", "before": "let last = i + 1 == target.len() || target[i + 1] == b'/';", "after": "let last = i + 1 < target.len() && target[i + 1] == b'/';"},
+    {"name": "dotdot-not-counted", "before": "let dot = target[i] == b'.' && (i == 0 || target[i - 1] == b'/');", "after": "let dot = target[i] == b'.' && (i == 0 || target[i - 1] == b'/' || target[i - 1] == b'.');"},
+    {"name": "counted-at-first-byte", "before": "let last = i + 1 == target.len() || target[i + 1] == b'/';", "after": "let last = i == 0 || target[i - 1] == b'/';"}
+  ],
+  "retired_tests": []
+}

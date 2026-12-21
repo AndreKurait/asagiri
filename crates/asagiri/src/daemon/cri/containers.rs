@@ -20,6 +20,15 @@ use crate::daemon::engine::{self, PodJoin};
 use crate::daemon::meta::{self, AnyRec, ContainerRec};
 use crate::daemon::peer::Peer;
 
+mod plain_container_path;
+mod process_args;
+mod seccomp_choice;
+mod signal_number;
+use plain_container_path::plain_container_path;
+use process_args::process_args;
+use seccomp_choice::{seccomp_choice, SeccompChoice, SeccompType};
+use signal_number::signal_number;
+
 /// containerd's default capabilities (Docker's 14).
 const DEFAULT_CAPS: [&str; 14] = [
     "CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP", "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE",
@@ -31,17 +40,6 @@ const MASKED: [&str; 11] = [
     "/sys/devices/virtual/powercap",
 ];
 const READONLY: [&str; 5] = ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"];
-
-/// The CRI's `Signal` enum as Linux signal numbers (the engine's).
-pub fn signal_number(s: i32) -> Option<u32> {
-    const TABLE: [u32; 35] = [0, 6, 14, 7, 17, 17, 18, 8, 1, 4, 2, 29, 6, 9, 13, 29, 27, 30, 3, 11, 16, 19, 31, 15, 5, 20, 21, 22, 23, 10, 12, 26, 28, 24, 25];
-    match s {
-        0..=34 => Some(TABLE[s as usize]),
-        35..=50 => Some(34 + (s - 35) as u32),
-        51..=65 => Some(64 - (65 - s) as u32),
-        _ => None,
-    }
-}
 
 fn kv(v: &std::collections::HashMap<String, String>) -> BTreeMap<String, String> {
     v.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
@@ -181,27 +179,27 @@ fn user(sc: Option<&pb::LinuxContainerSecurityContext>, image_user: &str) -> Res
 /// - **privileged**: no profile is read or applied, as in containerd; the
 ///   host boundary stays.
 fn seccomp(p: Option<&pb::SecurityProfile>, path: &str, privileged: bool) -> Result<Value, Status> {
-    if privileged {
-        return Ok(Value::Null);
-    }
-    let unconfined = json!({"defaultAction": "SCMP_ACT_ALLOW"});
-    let localhost = |r: &str| -> Result<Value, Status> { Err(localhost_refused(r)) };
-    match p {
-        Some(p) if !p.localhost_ref.is_empty() && p.profile_type != pb::security_profile::ProfileType::Localhost as i32 => {
-            Err(invalid(format!("seccomp: localhost_ref {:?} is set, but the profile type is not Localhost (it is only for Localhost profiles)", p.localhost_ref)))
-        }
-        Some(p) => match pb::security_profile::ProfileType::try_from(p.profile_type) {
-            Ok(pb::security_profile::ProfileType::RuntimeDefault) => Ok(Value::Null),
-            Ok(pb::security_profile::ProfileType::Unconfined) => Ok(unconfined),
-            Ok(pb::security_profile::ProfileType::Localhost) => localhost(&p.localhost_ref),
-            Err(_) => Err(invalid("seccomp: unknown profile type")),
-        },
-        None => match path {
-            "" | "runtime/default" | "docker/default" => Ok(Value::Null),
-            "unconfined" => Ok(unconfined),
-            p if p.starts_with("localhost/") => localhost(&p["localhost/".len()..]),
-            p => Err(invalid(format!("seccomp profile {p:?}: unknown"))),
-        },
+    use pb::security_profile::ProfileType as T;
+    let profile = p.map(|p| {
+        let kind = match T::try_from(p.profile_type) {
+            Ok(T::RuntimeDefault) => SeccompType::RuntimeDefault,
+            Ok(T::Unconfined) => SeccompType::Unconfined,
+            Ok(T::Localhost) => SeccompType::Localhost,
+            Err(_) => SeccompType::Unknown,
+        };
+        (kind, p.localhost_ref.as_str())
+    });
+    match seccomp_choice(profile.map(|(kind, r)| (kind, r.as_bytes())), path.as_bytes(), privileged) {
+        SeccompChoice::Default => Ok(Value::Null),
+        SeccompChoice::Unconfined => Ok(json!({"defaultAction": "SCMP_ACT_ALLOW"})),
+        // The offset is 0, or follows one ASCII `localhost/`: a char boundary.
+        SeccompChoice::RefuseLocalhost(at) => Err(localhost_refused(&profile.map_or(path, |(_, r)| r)[at..])),
+        SeccompChoice::RefuseRefMismatch => Err(invalid(format!(
+            "seccomp: localhost_ref {:?} is set, but the profile type is not Localhost (it is only for Localhost profiles)",
+            profile.map_or("", |(_, r)| r)
+        ))),
+        SeccompChoice::RefuseUnknownType => Err(invalid("seccomp: unknown profile type")),
+        SeccompChoice::RefuseUnknownPath => Err(invalid(format!("seccomp profile {path:?}: unknown"))),
     }
 }
 
@@ -259,13 +257,7 @@ fn apparmor(p: Option<&pb::SecurityProfile>, legacy: &str) -> Result<(), Status>
 /// The container's OCI process args: containerd's rules for command,
 /// args and the image's entrypoint and cmd.
 fn argv(c: &pb::ContainerConfig, img: &asagiri_image::RunConfig) -> Vec<String> {
-    if !c.command.is_empty() {
-        return [c.command.clone(), c.args.clone()].concat();
-    }
-    if !c.args.is_empty() {
-        return [img.entrypoint.clone(), c.args.clone()].concat();
-    }
-    [img.entrypoint.clone(), img.cmd.clone()].concat()
+    process_args(&c.command, &c.args, &img.entrypoint, &img.cmd)
 }
 
 fn env(c: &pb::ContainerConfig, img: &asagiri_image::RunConfig, hostname: &str) -> Vec<String> {
@@ -643,11 +635,13 @@ pub fn make(id: &str, pod: &PodRec, c: &pb::ContainerConfig, image: &asagiri_ima
     let mut devices = Vec::new();
     let mut device_specs = Vec::new();
     let clean_under = |p: &str, prefix: &str| {
+        let path = std::path::Path::new(p);
         !p.is_empty()
             && p.starts_with(prefix)
-            && p != prefix
+            // Strictly below `prefix`: "/dev/.", "/dev//" and "/dev/./" name /dev itself.
+            && path.components().count() > std::path::Path::new(prefix).components().count()
             && !p.contains(['\t', '\n', '\r', '\0'])
-            && !std::path::Path::new(p).components().any(|c| matches!(c, std::path::Component::ParentDir))
+            && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
     };
     for d in &c.devices {
         let container_path = if d.container_path.is_empty() { d.host_path.as_str() } else { d.container_path.as_str() };
@@ -882,9 +876,11 @@ fn unescape_mountinfo_path(raw: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
+        // An escape names one byte, so its first octal digit is at most 3.
         if bytes[i] == b'\\'
             && i + 3 < bytes.len()
-            && bytes[i + 1..i + 4].iter().all(|b| matches!(b, b'0'..=b'7'))
+            && matches!(bytes[i + 1], b'0'..=b'3')
+            && bytes[i + 2..i + 4].iter().all(|b| matches!(b, b'0'..=b'7'))
         {
             let v = ((bytes[i + 1] - b'0') << 6) | ((bytes[i + 2] - b'0') << 3) | (bytes[i + 3] - b'0');
             out.push(v);
@@ -915,6 +911,8 @@ fn ensure_mount_propagation_in_mountinfo(resolved_path: &str, mountinfo: &str, r
             continue;
         }
         let Some(sep) = fields.iter().position(|f| *f == "-") else { continue };
+        // The optional fields sit between the six fixed ones and the "-".
+        let Some(opts) = fields.get(6..sep) else { continue };
         let mp = unescape_mountinfo_path(fields[4]);
         let mp_norm = if mp.len() > 1 { mp.trim_end_matches('/') } else { mp.as_str() };
         let matches = mp_norm == "/"
@@ -922,7 +920,7 @@ fn ensure_mount_propagation_in_mountinfo(resolved_path: &str, mountinfo: &str, r
             || target.strip_prefix(mp_norm).is_some_and(|rest| rest.starts_with('/'));
         if matches && mp_norm.len() >= best_len {
             best_len = mp_norm.len();
-            best_opts = Some(fields[6..sep].to_vec());
+            best_opts = Some(opts.to_vec());
         }
     }
     let Some(opts) = best_opts else {
@@ -967,7 +965,8 @@ fn validate_cri_rel_log_path(raw: &str) -> Result<(), Status> {
         return Err(invalid(format!("log_path {raw:?}: must be a relative path")));
     }
     let p = std::path::Path::new(raw);
-    if p.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir | std::path::Component::RootDir)) {
+    // `components` drops an interior or trailing `.`, so look at the text too.
+    if raw.split('/').any(|s| s == ".") || p.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir | std::path::Component::RootDir)) {
         return Err(invalid(format!("log_path {raw:?}: . and .. segments are refused")));
     }
     Ok(())
@@ -1003,12 +1002,6 @@ fn clean_volume_path(p: &str) -> Option<String> {
         return None;
     }
     Some(format!("/{}", parts.join("/")))
-}
-
-/// A mount's destination: absolute, and nothing that re-shapes the guest's
-/// tab-separated mount lines.
-fn plain_container_path(p: &str) -> bool {
-    p.starts_with('/') && !p.contains(['\t', '\n', '\r', '\0']) && p.len() <= 4096
 }
 
 fn check_sub_path(p: &str) -> Result<String, Status> {
@@ -2243,15 +2236,6 @@ mod tests {
     }
 
     #[test]
-    fn mount_paths_cannot_reshape_the_guest_lines() {
-        assert!(plain_container_path("/data"));
-        assert!(!plain_container_path("/data\tx\trw"), "a tab in a CRI container path was taken");
-        assert!(!plain_container_path("/a\nb"));
-        assert!(!plain_container_path("/a\0"));
-        assert!(!plain_container_path("rel"));
-    }
-
-    #[test]
     fn user_rejects_signed_and_overflow_numeric_ids() {
         // Valid forms still work.
         assert_eq!(user(None, "").unwrap(), (String::new(), 0, 0));
@@ -2272,6 +2256,16 @@ mod tests {
     }
 
     #[test]
+    fn log_paths_refuse_every_dot_segment() {
+        for bad in ["a/./b", "a/.", "./a", "."] {
+            assert!(validate_cri_rel_log_path(bad).is_err(), "log_path {bad:?} must be refused");
+        }
+        for good in ["c/0.log", "a//b", ".hidden/0.log", "a/..b"] {
+            assert!(validate_cri_rel_log_path(good).is_ok(), "log_path {good:?} must be taken");
+        }
+    }
+
+    #[test]
     fn signals_are_linux_numbers() {
         assert_eq!(signal_number(pb::Signal::Sigterm as i32), Some(15));
         assert_eq!(signal_number(pb::Signal::Sigkill as i32), Some(9));
@@ -2280,7 +2274,6 @@ mod tests {
         assert_eq!(signal_number(pb::Signal::Sigrtmin as i32), Some(34));
         assert_eq!(signal_number(pb::Signal::Sigrtmax as i32), Some(64));
         assert_eq!(signal_number(pb::Signal::RuntimeDefault as i32), Some(0));
-        assert_eq!(signal_number(99), None);
     }
 
     #[test]
@@ -2500,6 +2493,14 @@ mod tests {
         // Private mount satisfies neither.
         assert!(ensure_mount_propagation_in_mountinfo("/mnt/priv/data", mi, false).is_err());
         assert!(ensure_mount_propagation_in_mountinfo("/mnt/priv/data", mi, true).is_err());
+
+        // A line whose "-" comes before the optional fields is skipped, not sliced.
+        assert!(ensure_mount_propagation_in_mountinfo("/x", "1 2 - 4 / 6 7", false).is_err());
+        assert!(ensure_mount_propagation_in_mountinfo("/x", "1 2 - 4 / 6 7\n20 1 8:1 / / rw shared:1 - ext4 /dev/sda1 rw", true).is_ok());
+        // Escapes decode to one byte; one above \377 is left as written.
+        assert_eq!(unescape_mountinfo_path("/a\\040b\\134"), "/a b\\");
+        assert_eq!(unescape_mountinfo_path("/a\\400"), "/a\\400");
+        assert_eq!(unescape_mountinfo_path("/a\\04"), "/a\\04");
 
         // Non-privileged Bidirectional mount is always refused in make().
         let image = asagiri_image::Image {
@@ -3022,5 +3023,45 @@ mod tests {
             .filter_map(|v| v.as_i64())
             .collect();
         assert!(gids.contains(&44), "{gids:?}");
+    }
+
+    #[test]
+    fn device_paths_must_lie_strictly_below_dev() {
+        let image = asagiri_image::Image {
+            name: "test:latest".into(),
+            digest: "sha256:00".into(),
+            index_digest: None,
+            local_tag: false,
+            config_digest: "sha256:11".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: String::new(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+            mirror: None,
+        };
+        let pod = PodRec { id: "p".into(), log_dir: "/var/log/pods/ns_p_uid".into(), ..Default::default() };
+        let cfg = |hp: &str, cp: &str| pb::ContainerConfig {
+            metadata: Some(pb::ContainerMetadata { name: "c".into(), attempt: 0 }),
+            command: vec!["/bin/true".into()],
+            devices: vec![pb::Device { container_path: cp.into(), host_path: hp.into(), permissions: "rw".into() }],
+            ..Default::default()
+        };
+        // Spellings of /dev (or the kubelet directory) itself, which the
+        // path's components normalise to the prefix.
+        for (hp, cp) in [
+            ("/dev/.", "/dev/x"),
+            ("/dev//", "/dev/x"),
+            ("/dev/./", "/dev/x"),
+            ("/var/lib/kubelet/.", "/dev/x"),
+            ("/dev/null", "/dev/."),
+            ("/dev/null", "/dev//"),
+        ] {
+            assert!(make("c1", &pod, &cfg(hp, cp), &image).is_err(), "device {hp}->{cp} must be rejected");
+        }
+        // An unnormalised path to a node below /dev is still taken as written.
+        let made = make("c1", &pod, &cfg("/dev//null", "/dev/./null"), &image).unwrap();
+        assert_eq!(made.rec.device_specs, vec![("/dev//null".into(), "/dev/./null".into(), "rw".into())]);
     }
 }

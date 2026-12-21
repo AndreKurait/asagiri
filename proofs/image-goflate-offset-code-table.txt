@@ -1,0 +1,20 @@
+    proof {
+        lemma_whole_table();
+        assert(off >> 14u32 < 256u32) by (bit_vector)
+            requires off < 0x40_0000u32;
+        if off < 256 {
+            assert(entry_ok(off as int));
+        }
+        if off >= 256 && off < 0x8000 {
+            let k = off >> 7u32;
+            assert(k >= 2 && k < 256 && 128 * k <= off && off <= 128 * k + 127) by (bit_vector)
+                requires off >= 256u32, off < 0x8000u32, k == off >> 7u32;
+            assert(entry_ok(k as int));
+            lemma_between(OFFSET_CODES[k as int] + 14, 128 * k, off as int, 128 * k + 127);
+        }
+        if off >= 0x8000 {
+            assert(off >> 7u32 >= 256u32) by (bit_vector)
+                requires off >= 0x8000u32;
+        }
+    }
+    if off < 256 {

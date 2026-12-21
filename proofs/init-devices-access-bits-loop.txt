@@ -1,0 +1,22 @@
+    proof {
+        assert(0u32 & 1 == 0 && 0u32 & 2 == 0 && 0u32 & 4 == 0) by (bit_vector);
+    }
+    while index < bytes.len()
+        invariant
+            bytes@ == encode_utf8(perms@),
+            0 <= index <= bytes@.len(),
+            forall|i: int| 0 <= i < index ==> letter(#[trigger] bytes@[i]),
+            a < 8,
+            (a & 1 != 0) == has(bytes@, index as int, b'm'),
+            (a & 2 != 0) == has(bytes@, index as int, b'r'),
+            (a & 4 != 0) == has(bytes@, index as int, b'w'),
+        decreases bytes@.len() - index,
+    {
+        proof {
+            bits_step(a);
+            if index < bytes@.len() {
+                assert(has(bytes@, index as int + 1, b'm') == (has(bytes@, index as int, b'm') || bytes@[index as int] == b'm'));
+                assert(has(bytes@, index as int + 1, b'r') == (has(bytes@, index as int, b'r') || bytes@[index as int] == b'r'));
+                assert(has(bytes@, index as int + 1, b'w') == (has(bytes@, index as int, b'w') || bytes@[index as int] == b'w'));
+            }
+        }

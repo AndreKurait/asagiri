@@ -17,6 +17,13 @@ use serde_json::{Value, json};
 use super::emit;
 use crate::share;
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in sharing/.
+#[path = "sharing/port_of.rs"]
+mod port_of;
+
+use port_of::port_of;
+
 /// One link: what it forwards to, its traffic, and its tunnel while open.
 struct Link {
     /// What was shared, as the page named it: a container's name, or a port.
@@ -150,8 +157,9 @@ pub fn open_cmd(target: String, value: &Value, reserve: bool) {
 
 /// The host port to share a container on, from `{"port": 18091}`: one it
 /// publishes, chosen in the Share picker. None: its first.
+/// Which numbers are ports is port_of's (proved for every number).
 fn open_port(v: &Value) -> Option<u16> {
-    v.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0)
+    port_of(v.get("port").and_then(Value::as_u64))
 }
 
 /// Opens a link to `target` (a port, `host:port` or a container name, on
@@ -900,11 +908,10 @@ mod tests {
         assert!(encoded.get("auth").is_none());
     }
 
+    /// The range is port_of's (proved); this is the JSON around it.
     #[test]
-    fn open_port_accepts_only_valid_ports() {
+    fn open_port_reads_only_a_json_number() {
         assert_eq!(open_port(&json!({"port": 8080})), Some(8080));
-        assert_eq!(open_port(&json!({"port": 0})), None);
-        assert_eq!(open_port(&json!({"port": 70000})), None);
         assert_eq!(open_port(&json!({"port": "8080"})), None);
         assert_eq!(open_port(&json!({})), None);
     }

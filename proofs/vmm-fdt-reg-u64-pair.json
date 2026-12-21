@@ -1,0 +1,16 @@
+{
+  "summary": "Every u64 address and size is written to a device tree reg entry as its high and low 32-bit words, so the guest reads back exactly the RAM, GIC and virtio-mmio windows the host chose.",
+  "source": "crates/asagiri-vmm/src/hvf/fdt/reg_u64_pair.rs",
+  "signature": "pub(super) fn reg_u64_pair(addr: u64, size: u64) -> [u32; 4] {",
+  "minimum_verified": 4,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "address-high-word-short-shift", "before": "(addr >> 32) as u32, addr", "after": "(addr >> 31) as u32, addr"},
+    {"name": "words-swapped", "before": "[(addr >> 32) as u32, addr as u32,", "after": "[addr as u32, (addr >> 32) as u32,"},
+    {"name": "size-from-address", "before": "(size >> 32) as u32, size as u32]", "after": "(size >> 32) as u32, addr as u32]"},
+    {"name": "size-high-word-dropped", "before": "(size >> 32) as u32", "after": "(size >> 33) as u32"},
+    {"name": "review-size-low-word-is-high-word", "before": "(size >> 32) as u32, size as u32]", "after": "(size >> 32) as u32, (size >> 32) as u32]"},
+    {"name": "review-address-low-bit-set", "before": "(addr >> 32) as u32, addr as u32,", "after": "(addr >> 32) as u32, (addr | 1) as u32,"}
+  ],
+  "retired_tests": []
+}

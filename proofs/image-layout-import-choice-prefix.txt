@@ -1,0 +1,7 @@
+    while prefixed && index < prefix.len()
+        invariant
+            0 <= index <= prefix@.len(),
+            prefixed ==> name@.len() >= prefix@.len(),
+            prefixed == (name@.len() >= prefix@.len() && forall|i: int| 0 <= i < index ==> name@[i] == #[trigger] prefix@[i]),
+        decreases prefix@.len() - index,
+    {

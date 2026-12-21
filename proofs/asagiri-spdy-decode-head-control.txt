@@ -1,0 +1,12 @@
+    // A control frame: the version without the control bit, then the type.
+    proof {
+        let x = h[0];
+        let (a, b, c) = (h[1] as u16, h[2] as u16, h[3] as u16);
+        assert(x & 0x80 != 0 ==> x >= 0x80 && (x & 0x7f) == x - 0x80) by (bit_vector);
+        assert(x & 0x7f < 0x80) by (bit_vector);
+        let v = (h[0] & 0x7f) as u16;
+        assert((v << 8) | a == v * 0x100 + a) by (bit_vector)
+            requires v < 0x80, a <= 0xff;
+        assert((b << 8) | c == b * 0x100 + c) by (bit_vector)
+            requires b <= 0xff, c <= 0xff;
+    }

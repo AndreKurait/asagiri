@@ -1,0 +1,5 @@
+            // Not a digit: parse::<u64> refuses the whole id.
+            proof {
+                assert(decimal(bytes@, start as int, index as int + 1) == None::<int>);
+                rejected_stays_rejected(bytes@, start as int, index as int + 1, bytes@.len() as int);
+            }

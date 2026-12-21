@@ -28,6 +28,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+mod confined;
+use confined::confined;
+mod validate_ident;
+pub(crate) use validate_ident::validate_ident;
+
 /// `statfs.f_type` of `selinuxfs` (`<linux/magic.h>`).
 const SELINUX_MAGIC: i64 = 0xf97c_ff8c;
 
@@ -145,19 +150,6 @@ pub fn guest_mount_line(label: &str) -> String {
 /// Guest `hostopts` line for the shared file label (`:z`, volumes, `/etc` files).
 pub fn guest_shared_line(label: &str) -> String {
     format!("selinux-shared\t{label}")
-}
-
-/// Validates a single SELinux identifier (`user`, `role`, `type`, `filetype`):
-/// non-empty, `<= 128` bytes, ASCII `[A-Za-z0-9._-]` only (never colons,
-/// commas, quotes, slashes, whitespace, or control characters).
-pub fn validate_ident(what: &str, val: &str) -> Result<(), String> {
-    if val.is_empty()
-        || val.len() > 128
-        || !val.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(format!("invalid SELinux {what} {val:?}"));
-    }
-    Ok(())
 }
 
 fn valid_mcs_cat(tok: &str) -> bool {
@@ -507,9 +499,8 @@ pub fn release_container_labels(process_label: &str, mount_label: &str) {
 /// `opencontainers/selinux` `label.Relabel`, which is a no-op when SELinux is
 /// disabled or the container's `MountLabel` is empty).
 pub fn relabel_active(security_opt: &[String], unconfined_by_mode: bool, host: &Host) -> bool {
-    host.confines()
-        && parse_label_opts(security_opt)
-            .is_ok_and(|opts| !opts.disabled && (!unconfined_by_mode || opts.has_process_override()))
+    parse_label_opts(security_opt)
+        .is_ok_and(|opts| confined(host.confines(), opts.disabled, unconfined_by_mode, opts.has_process_override()))
 }
 
 /// Whether `:z` / `:Z` bind-mount relabelling will run on [`host()`].
@@ -530,12 +521,12 @@ pub fn labels_for_in(
     pool: &mut McsPool,
 ) -> Result<(Option<String>, Option<String>), String> {
     let opts = parse_label_opts(security_opt)?;
+    if !confined(host.confines(), opts.disabled, unconfined_by_mode, opts.has_process_override()) {
+        return Ok((None, None));
+    }
     let Some(policy) = host.policy() else {
         return Ok((None, None));
     };
-    if opts.disabled || (unconfined_by_mode && !opts.has_process_override()) {
-        return Ok((None, None));
-    }
     let (level, allocated_pair) = match opts.level {
         Some(lvl) => (lvl, false),
         None => (pool.alloc()?, true),
@@ -755,6 +746,8 @@ pub fn parse_selinux_type(config_text: &str) -> String {
             let val = v.trim().trim_matches('"').trim_matches('\'').trim();
             if !val.is_empty()
                 && val.len() <= 64
+                && val != "."
+                && val != ".."
                 && val.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
             {
                 return val.to_owned();
@@ -905,6 +898,15 @@ mod tests {
         assert!(parse_lxc_contexts("process = \"system_u:system_r:container_t:s0\"\n").is_err());
         assert!(parse_lxc_contexts("file = \"system_u:object_r:container_file_t:s0\"\n").is_err());
         assert!(parse_lxc_contexts("process = \"bad\"\nfile = \"system_u:object_r:container_file_t:s0\"\n").is_err());
+    }
+
+    #[test]
+    fn selinux_type_of_only_dots_falls_back_to_targeted() {
+        // `etc/selinux/<type>/contexts` must stay below `etc/selinux`.
+        assert_eq!(parse_selinux_type("SELINUXTYPE=..\n"), "targeted");
+        assert_eq!(parse_selinux_type("SELINUXTYPE=\".\"\n"), "targeted");
+        assert_eq!(parse_selinux_type("SELINUXTYPE=..\nSELINUXTYPE=mls\n"), "mls");
+        assert_eq!(parse_selinux_type("SELINUXTYPE=.mls\n"), ".mls");
     }
 
     #[test]

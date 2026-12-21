@@ -1,0 +1,16 @@
+{
+  "summary": "A distrusted self-issued root matches every readable certificate with its subject and public key; a cross-certificate or an unreadable certificate matches only its exact bytes.",
+  "source": "crates/asagiri-image/src/roots/same_root_of.rs",
+  "signature": "pub(super) fn same_root_of(c: &[u8], d: &[u8], c_identity: Option<(&[u8], &[u8], &[u8])>, d_identity: Option<(&[u8], &[u8], &[u8])>) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "cross-certificate-by-key", "before": "if issuer == d_subject", "after": "if true"},
+    {"name": "ignore-the-key", "before": "subject == d_subject && key == d_key", "after": "subject == d_subject"},
+    {"name": "ignore-the-subject", "before": "subject == d_subject && key == d_key", "after": "key == d_key"},
+    {"name": "unreadable-never-matches", "before": "_ => c == d", "after": "_ => false"},
+    {"name": "self-issued-by-c-subject", "before": "if issuer == d_subject", "after": "if issuer == subject"},
+    {"name": "unreadable-by-length", "before": "_ => c == d", "after": "_ => c.len() == d.len()"}
+  ],
+  "retired_tests": []
+}

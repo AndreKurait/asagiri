@@ -25,14 +25,16 @@ use serde_json::{Value, json};
 
 use super::network::{ip_str, parse_ip};
 
+mod block;
+pub use block::block;
+mod private_base;
+use private_base::private_base;
+
 const MAX_FILE_BYTES: u64 = 64 << 10;
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Docker's default address pools start here: 172.17–31 and Asagiri's 10.89.
 pub const DEFAULT: ([u8; 4], u8) = ([172, 16, 0, 0], 12);
-
-/// The private ranges a pool must sit in (RFC 1918).
-const PRIVATE: [([u8; 4], u8); 3] = [([10, 0, 0, 0], 8), ([172, 16, 0, 0], 12), ([192, 168, 0, 0], 16)];
 
 pub fn cidr(p: ([u8; 4], u8)) -> String {
     format!("{}/{}", ip_str(p.0), p.1)
@@ -44,17 +46,15 @@ pub fn parse(s: &str) -> Result<([u8; 4], u8), String> {
     let bad = || format!("not a range Asagiri can use: {s}. Write it like 10.200.0.0/16 (from /8 to /24)");
     let (ip, bits) = s.trim().split_once('/').ok_or_else(bad)?;
     let ip = parse_ip(ip).filter(|_| ip.split('.').count() == 4).ok_or_else(bad)?;
-    let bits: u8 = bits.parse().ok().filter(|b| (8..=24).contains(b)).ok_or_else(bad)?;
-    let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
-    if !PRIVATE.iter().any(|r| bits >= r.1 && super::network::in_subnet(base, r.0, r.1)) {
-        return Err(format!("{s} is not a private range: use one inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16"));
+    // str::parse would also take a sign (`/+16`).
+    if !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
     }
-    Ok((base, bits))
-}
-
-/// Each network's size in `pool`: a /16 from a /15 or larger, else a /24.
-pub fn block(pool: ([u8; 4], u8)) -> u8 {
-    if pool.1 <= 15 { 16 } else { 24 }
+    let bits: u8 = bits.parse().ok().filter(|b| (8..=24).contains(b)).ok_or_else(bad)?;
+    let Some(base) = private_base(u32::from_be_bytes(ip), bits) else {
+        return Err(format!("{s} is not a private range: use one inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16"));
+    };
+    Ok((base.to_be_bytes(), bits))
 }
 
 /// How many networks `pool` has room for.
@@ -73,6 +73,10 @@ pub fn path() -> Option<PathBuf> {
 pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
     let (ip, bits) = s.trim().split_once('/')?;
     let ip = parse_ip(ip).filter(|_| ip.split('.').count() == 4)?;
+    // str::parse would also take a sign (`/+16`).
+    if !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
     let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
     Some((base, bits))
@@ -222,6 +226,10 @@ pub fn read_list(v: &Value) -> Vec<HostNet> {
         .take(256)
         .filter_map(|n| {
             let (ip, bits) = n["net"].as_str()?.split_once('/')?;
+            // str::parse would also take a sign (`/+24`).
+            if !bits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
             let ip = parse_ip(ip)?;
             let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
@@ -395,6 +403,20 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_prefix_length_is_refused() {
+        for bad in ["10.200.0.0/+16", "10.200.0.0/-16", "10.200.0.0/+016"] {
+            assert!(parse(bad).unwrap_err().contains("Write it like 10.200.0.0/16"), "{bad}");
+        }
+        assert_eq!(parse_cidr("10.0.0.0/+16"), None);
+        assert_eq!(parse_cidr("10.0.0.0/16"), Some(([10, 0, 0, 0], 16)));
+        let host = read_list(&json!([
+            {"name": "signed", "net": "192.168.1.0/+24"},
+            {"name": "Wi-Fi", "net": "192.168.1.0/24"}
+        ]));
+        assert_eq!(host, vec![HostNet { name: "Wi-Fi".into(), net: ([192, 168, 1, 0], 24) }]);
+    }
+
+    #[test]
     fn concurrent_saves_and_resets_leave_complete_settings() {
         let dir = std::env::temp_dir().join(format!("asagiri-pool-{}-{}", std::process::id(), super::super::engine::random_hex(8)));
         std::fs::create_dir(&dir).unwrap();
@@ -423,13 +445,14 @@ mod tests {
     }
 
     #[test]
-    fn blocks_and_room_follow_the_pool_size() {
-        assert_eq!((block(DEFAULT), room(DEFAULT)), (16, 16));
-        assert_eq!((block(([10, 0, 0, 0], 8)), room(([10, 0, 0, 0], 8))), (16, 256));
-        assert_eq!((block(([10, 200, 0, 0], 15)), room(([10, 200, 0, 0], 15))), (16, 2));
-        assert_eq!((block(([10, 200, 0, 0], 16)), room(([10, 200, 0, 0], 16))), (24, 256));
-        assert_eq!((block(([10, 200, 0, 0], 20)), room(([10, 200, 0, 0], 20))), (24, 16));
-        assert_eq!((block(([192, 168, 5, 0], 24)), room(([192, 168, 5, 0], 24))), (24, 1));
+    fn room_follows_the_pool_size() {
+        // block's sizes are proved (proofs/asagiri-pool-block.rs).
+        assert_eq!(room(DEFAULT), 16);
+        assert_eq!(room(([10, 0, 0, 0], 8)), 256);
+        assert_eq!(room(([10, 200, 0, 0], 15)), 2);
+        assert_eq!(room(([10, 200, 0, 0], 16)), 256);
+        assert_eq!(room(([10, 200, 0, 0], 20)), 16);
+        assert_eq!(room(([192, 168, 5, 0], 24)), 1);
     }
 
     #[test]

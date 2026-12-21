@@ -1,0 +1,16 @@
+    proof {
+        lemma_first_field(bytes@);
+    }
+    while field < 3 && index < bytes.len()
+        invariant
+            bytes@ == utf8(first_line),
+            bytes@.len() > 0,
+            0 <= index <= bytes@.len(),
+            field <= 3,
+            inside ==> field < 3,
+            forall|k: int| 0 <= k < field ==> field_value(bytes@, k as nat) == Some(#[trigger] values@[k]),
+            !inside ==> skip(bytes@, index as int) == field_start(bytes@, field as nat),
+            !inside ==> value == 0 && !any_digit,
+            inside ==> reading(bytes@, field as nat, index as int, value, any_digit),
+        decreases bytes@.len() - index,
+    {

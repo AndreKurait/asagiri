@@ -1,0 +1,7 @@
+    while index < held.len()
+        invariant
+            0 <= index <= held@.len(),
+            any_held == exists|i: int| 0 <= i < index && #[trigger] held@[i],
+            all_held == forall|i: int| 0 <= i < index ==> #[trigger] held@[i],
+        decreases held@.len() - index,
+    {

@@ -13,6 +13,10 @@ use asagiri_proto::{HEADER, LayerBegin, Msg, Stream};
 use asagiri_vmm::{Config, Event, Vm};
 
 pub mod disk;
+// Whether a guest path lies under `/mnt/mac/` (proved for every input).
+mod mac_share_path;
+
+use mac_share_path::is_mac_share_path;
 
 /// The virtiofs tag the guest mounts the Mac's folders under: `/mnt/mac`.
 pub const MAC_TAG: &str = "asagiri-mac";
@@ -90,8 +94,11 @@ pub fn mac_guest_path(host_real: &str) -> String {
 /// Translates a guest `/mnt/mac/...` bind source back to the Mac's host path
 /// (the inverse of [`mac_guest_path`]).
 pub fn mac_host_path(guest_path: &str) -> Option<String> {
-    let rest = guest_path.strip_prefix("/mnt/mac").filter(|p| p.starts_with('/'))?;
-    Some(rest.to_owned())
+    if !is_mac_share_path(guest_path.as_bytes()) {
+        return None;
+    }
+    // Byte 8 is the `/` after `/mnt/mac`, so this slice starts on a character boundary.
+    Some(guest_path["/mnt/mac".len()..].to_owned())
 }
 
 /// Every folder [`mac_share_dirs`] may share, by its name under `/`.
@@ -394,7 +401,9 @@ impl Guest {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         guest.send(Msg::SetTime(now.as_nanos() as u64))?;
         guest.timings.kernel = Duration::from_nanos(guest.hello.init_start_ns);
-        guest.timings.init = Duration::from_nanos(guest.hello.ready_ns - guest.hello.init_start_ns);
+        // Both are the guest's CLOCK_BOOTTIME; a Hello that has them backwards
+        // gives zero rather than an overflow.
+        guest.timings.init = Duration::from_nanos(guest.hello.ready_ns.saturating_sub(guest.hello.init_start_ns));
         Ok(guest)
     }
 

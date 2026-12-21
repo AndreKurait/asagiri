@@ -1,0 +1,8 @@
+        proof {
+            // A non-digit, or an overflowing next digit, leaves no number however the string goes on.
+            let b = digits@[index as int];
+            if !(b'0' <= b <= b'9') || (n as int) * 10 + (b as int - b'0' as int) > u64::MAX {
+                stays_rejected(digits@, index as int + 1, digits@.len() as int);
+            }
+        }
+        let digit = match digits[index] {

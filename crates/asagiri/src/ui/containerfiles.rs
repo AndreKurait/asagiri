@@ -13,6 +13,16 @@ use serde_json::{Value, json};
 
 use crate::client;
 
+mod container_name;
+mod escape_bytes;
+mod padding;
+mod tar_number;
+
+use container_name::container_name;
+use escape_bytes::escape_bytes;
+use padding::padding;
+use tar_number::tar_number;
+
 /// `link|type|size|mtime|name` for each entry of the folder `$1`, the name
 /// last as it may hold `|`; a link's type, size and time are its target's.
 const LIST: &str = r#"cd -- "$1" || exit 2
@@ -28,8 +38,7 @@ const MAX_LINKS: usize = 8;
 
 /// A container's name or ID as the engine takes it in a URL.
 fn container(name: &str) -> io::Result<&str> {
-    let ok = !name.is_empty() && !name.starts_with(['.', '-']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
-    ok.then_some(name).ok_or_else(|| io::Error::other("not a container name"))
+    container_name(name).then_some(name).ok_or_else(|| io::Error::other("not a container name"))
 }
 
 /// A path inside the container as the page gives it, absolute and with
@@ -192,8 +201,10 @@ fn archive(name: &str, file: &str) -> io::Result<Body> {
     }
 }
 
+/// The escaped bytes are ASCII (proofs/asagiri-containerfiles-escape-bytes.rs),
+/// so each one is its own char.
 fn escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// A streamed response's chunks as one reader.
@@ -269,19 +280,6 @@ fn entry(r: &mut impl Read) -> io::Result<Entry> {
             _ => return Ok(Entry::Other),
         }
     }
-}
-
-fn padding(size: u64) -> usize {
-    ((512 - size % 512) % 512) as usize
-}
-
-/// A header's number: octal, or base-256 (the top bit set) past 8 GiB.
-fn tar_number(f: &[u8]) -> Option<u64> {
-    if f.first().is_some_and(|b| b & 0x80 != 0) {
-        return f[1..].iter().try_fold(u64::from(f[0] & 0x7f), |n, &b| n.checked_mul(256)?.checked_add(u64::from(b)));
-    }
-    let s = std::str::from_utf8(f).ok()?.trim_matches(|c: char| c == '\0' || c == ' ');
-    if s.is_empty() { Some(0) } else { u64::from_str_radix(s, 8).ok() }
 }
 
 /// A NUL-ended header field or record as text.
@@ -373,19 +371,6 @@ mod tests {
         assert_eq!(entry(&mut &a[..]).unwrap(), Entry::Link(target));
         // A record that claims to be huge is refused, not allocated.
         assert!(entry(&mut &header("x", b'x', 0o77777777777, "")[..]).is_err());
-    }
-
-    #[test]
-    fn header_numbers_are_octal_or_base_256() {
-        assert_eq!(tar_number(b"00000000003\0"), Some(3));
-        assert_eq!(tar_number(b"     17 \0\0\0\0"), Some(15));
-        assert_eq!(tar_number(b"\0\0\0\0\0\0\0\0\0\0\0\0"), Some(0));
-        // 16 GiB, past what 11 octal digits hold.
-        let mut big = [0u8; 12];
-        big[0] = 0x80;
-        big[7] = 0x04;
-        assert_eq!(tar_number(&big), Some(16 << 30));
-        assert_eq!(tar_number(b"0000000009\0\0"), None, "not octal");
     }
 
     #[test]

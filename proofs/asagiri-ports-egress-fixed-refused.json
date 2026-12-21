@@ -1,0 +1,19 @@
+{
+  "summary": "The host egress dialer's fixed denylist refuses exactly port 0 and the addresses in 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4, 240.0.0.0/4 and 198.19.248.254, for every address and port.",
+  "source": "crates/asagiri/src/daemon/ports/egress_fixed_refused.rs",
+  "signature": "pub(super) fn egress_fixed_refused(o: [u8; 4], port: u16) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "port-zero-allowed", "before": "port == 0\n", "after": "port == 1\n"},
+    {"name": "unspecified-allowed", "before": "|| o[0] == 0\n", "after": "|| o[0] == 1\n"},
+    {"name": "loopback-allowed", "before": "o[0] == 127", "after": "o[0] == 128"},
+    {"name": "link-local-off-by-one", "before": "o[1] == 254", "after": "o[1] == 253"},
+    {"name": "first-multicast-allowed", "before": "o[0] >= 224", "after": "o[0] > 224"},
+    {"name": "class-e-allowed", "before": "o[0] >= 224", "after": "(o[0] >= 224 && o[0] < 240)"},
+    {"name": "host-internal-neighbour", "before": "[198, 19, 248, 254]", "after": "[198, 19, 248, 253]"},
+    {"name": "link-local-third-octet", "before": "(o[0] == 169 && o[1] == 254)", "after": "(o[0] == 169 && o[2] == 254)"},
+    {"name": "host-internal-whole-24", "before": "o == [198, 19, 248, 254]", "after": "(o[0] == 198 && o[1] == 19 && o[2] == 248)"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,23 @@
+{
+  "summary": "A forwarded DNS query is answered only by a message with the QR bit set whose bytes from 12 on begin with the query's whole question section; a shorter message, a query or any differing question byte is refused without indexing out of bounds.",
+  "source": "crates/asagiri-init/src/linux/dns/response_matches.rs",
+  "signature": "pub(super) fn response_matches_question(msg: &[u8], question: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "mutants": [
+    {"name": "query-accepted", "before": "msg[2] & 0x80 != 0", "after": "msg[2] & 0x80 == 0 || true"},
+    {"name": "wrong-flag-bit", "before": "msg[2] & 0x80 != 0", "after": "msg[2] & 0x01 != 0"},
+    {"name": "question-may-be-cut", "before": "msg.len() - 12 < question.len()", "after": "msg.len() - 11 < question.len()"},
+    {"name": "question-prefix-only", "before": "msg[12..12 + question.len()] == *question", "after": "(question.is_empty() || msg[12] == question[0])"},
+    {"name": "question-one-byte-off", "before": "msg[12..12 + question.len()] == *question", "after": "msg[11..11 + question.len()] == *question"},
+    {"name": "review-flags-byte-3", "before": "msg[2] & 0x80 != 0 &&", "after": "msg[3] & 0x80 != 0 &&"},
+    {"name": "review-flag-or-question", "before": "msg[2] & 0x80 != 0 &&", "after": "msg[2] & 0x80 != 0 ||"}
+  ],
+  "retired_tests": []
+}

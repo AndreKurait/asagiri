@@ -1,0 +1,9 @@
+    while e < endings.len()
+        invariant
+            b@ == encode_utf8(message@),
+            forall|k: int| 0 <= k < 4 ==> #[trigger] endings@[k]@ == reader_gone(k),
+            starts_with(b@, print_failure(0)) || starts_with(b@, print_failure(1)),
+            0 <= e <= 4,
+            forall|k: int| 0 <= k < e ==> !contains(b@, #[trigger] reader_gone(k)),
+        decreases 4 - e,
+    {

@@ -1,0 +1,29 @@
+{
+  "summary": "What's new opens an address exactly when its bytes begin with https://github.com/AndreKurait/asagiri/releases/ and the rest holds only ASCII letters, digits and -._~/# with no two dots in a row.",
+  "source": "crates/asagiri/src/ui/notes_url_ok.rs",
+  "signature": "pub(super) fn notes_url_ok(url: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while index < prefix.len() {", "file": "proofs/asagiri-ui-notes-url-ok-prefix.txt"},
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/asagiri-ui-notes-url-ok-rest.txt"}
+  ],
+  "mutants": [
+    {"name": "any-repository", "before": "\"https://github.com/AndreKurait/asagiri/releases/\".as_bytes()", "after": "\"https://github.com/AndreKurait/asagiri/\".as_bytes()"},
+    {"name": "prefix-last-byte-unchecked", "before": "if bytes[index] != prefix[index] {", "after": "if bytes[index] != prefix[index] && index + 1 < prefix.len() {"},
+    {"name": "allow-query", "before": "b'~' | b'/' | b'#')", "after": "b'~' | b'/' | b'#' | b'?')"},
+    {"name": "dot-after-slash", "before": "bytes[index - 1] == b'.'", "after": "bytes[index - 1] == b'/'"},
+    {"name": "first-pair-unchecked", "before": "index > prefix.len() &&", "after": "index > prefix.len() + 1 &&"},
+    {"name": "short-address", "before": "bytes.len() < prefix.len()", "after": "bytes.len() + 1 < prefix.len()"},
+    {"name": "review-first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "review-every-later-dot-refused", "before": "bytes[index - 1] == b'.'", "after": "true"}
+  ],
+  "retired_tests": []
+}

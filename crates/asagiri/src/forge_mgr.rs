@@ -178,6 +178,9 @@ fn is_asagiri_multicall(path: &Path) -> bool {
         .is_some_and(|n| n == "asagiri" || n == "asagiri.exe" || n == crate::flavor::CONTEXT.1)
 }
 
+mod trusted_binary_metadata;
+use trusted_binary_metadata::trusted_binary_metadata;
+
 /// Verifies ownership and permissions before executing a standalone user/brew
 /// `asagiri-forge` binary (important when the daemon runs as root on Linux).
 fn trusted_standalone_binary(path: &Path, allow_root: bool) -> bool {
@@ -186,19 +189,18 @@ fn trusted_standalone_binary(path: &Path, allow_root: bool) -> bool {
     let Ok(lmeta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if lmeta.file_type().is_symlink()
-        && lmeta.uid() != euid
-        && !(allow_root && lmeta.uid() == 0)
-    {
-        return false;
-    }
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    meta.is_file()
-        && (meta.mode() & 0o111) != 0
-        && (meta.mode() & 0o022) == 0
-        && (meta.uid() == euid || (allow_root && meta.uid() == 0))
+    trusted_binary_metadata(
+        lmeta.file_type().is_symlink(),
+        lmeta.uid(),
+        meta.is_file(),
+        meta.mode(),
+        meta.uid(),
+        euid,
+        allow_root,
+    )
 }
 
 fn bundled_candidates() -> Vec<PathBuf> {
@@ -734,14 +736,9 @@ fn http_agent_for(url: &str) -> ureq::Agent {
     asagiri_image::agent_from_config(cfg.build())
 }
 
-fn is_loopback_http(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else { return false };
-    let authority = rest.split('/').next().unwrap_or(rest);
-    authority == "127.0.0.1"
-        || authority.starts_with("127.0.0.1:")
-        || authority == "[::1]"
-        || authority.starts_with("[::1]:")
-}
+// Plain HTTP only to 127.0.0.1 or [::1], never with user info before the host.
+mod is_loopback_http;
+use is_loopback_http::is_loopback_http;
 
 fn configured_public_key_raw() -> Option<String> {
     env_nonempty("ASAGIRI_FORGE_PUBLIC_KEY")
@@ -791,17 +788,14 @@ fn decode_signature(raw: &str) -> io::Result<[u8; 64]> {
     })
 }
 
+mod hex_bytes;
+use hex_bytes::hex_bytes;
+
 fn decode_hex(s: &str) -> io::Result<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "odd hex length"));
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid hex digit"))
-        })
-        .collect()
+    hex_bytes(s.as_bytes()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid hex digit"))
 }
 
 fn is_valid_version(v: &str) -> bool {
@@ -815,13 +809,12 @@ fn is_valid_version(v: &str) -> bool {
     !s.is_empty() && core.split('.').all(numeric) && pre.is_none_or(|p| p.split('.').all(ident))
 }
 
+mod update_url_allowed;
+use update_url_allowed::update_url_allowed;
+
 fn validate_feed_or_download_url(url: &str, feed_override: Option<&str>) -> io::Result<()> {
-    if url.starts_with("https://") {
-        return Ok(());
-    }
-    let loopback_allowed = feed_override.is_some_and(is_loopback_http)
-        && (configured_public_key_raw().is_some() || env_truthy("ASAGIRI_FORGE_ALLOW_LOOPBACK_HTTP"));
-    if loopback_allowed && is_loopback_http(url) {
+    let key_or_opt_in = configured_public_key_raw().is_some() || env_truthy("ASAGIRI_FORGE_ALLOW_LOOPBACK_HTTP");
+    if update_url_allowed(url, feed_override, key_or_opt_in, is_loopback_http) {
         return Ok(());
     }
     Err(io::Error::new(

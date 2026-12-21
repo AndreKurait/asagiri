@@ -12,6 +12,8 @@ pub mod blk;
 pub mod fdt;
 pub mod ffi;
 pub mod fs;
+mod gic_layout;
+mod initrd_start;
 pub mod mem;
 pub mod net;
 pub mod rng;
@@ -36,6 +38,8 @@ use ffi::{
     hv_vm_get_max_vcpu_count, os_release,
 };
 use fs::VirtioFs;
+use gic_layout::{VIRTIO_MMIO_STRIDE, gic_layout};
+use initrd_start::initrd_start;
 use mem::{AllocKind, GuestMemory, RAM_BASE, ReclaimMode};
 use net::{NetHost, VirtioNet, parse_mac, spawn_net_worker};
 use rng::VirtioRng;
@@ -43,8 +47,6 @@ use vcpu::{CpuStart, CpuWakeSlot, VmShared, run_vcpu};
 use virtio::{VirtioBalloon, VirtioConsole, VirtioMmio};
 use vsock::{ListenerCallback, VirtioVsock, VsockHost, spawn_vsock_worker};
 
-const VIRTIO_MMIO_BASE: u64 = 0x0a00_0000;
-const VIRTIO_MMIO_STRIDE: u64 = 0x200;
 const SPI_CONSOLE_OFFSET: u32 = 16;
 const SPI_RNG_OFFSET: u32 = 17;
 const SPI_BLK_OFFSET: u32 = 18;
@@ -121,9 +123,12 @@ fn setup_hardware_gic() -> io::Result<GicLayout> {
         let _ = (gic.get_intid)(HV_GIC_INT_EL1_PHYSICAL_TIMER, &mut ptimer_ppi);
     }
 
-    let gicd_base = align_up(0x0800_0000, gicd_align as u64);
-    let gicr_base = align_up(gicd_base + gicd_size as u64, gicr_align.max(0x10000) as u64);
-    let virtio_base = align_up((gicr_base + gicr_size as u64).max(VIRTIO_MMIO_BASE), 0x1_0000);
+    // `gic_layout` places the windows in order and below guest RAM (proofs/vmm-mod-gic-layout.rs).
+    let Some((gicd_base, gicr_base, virtio_base)) =
+        gic_layout(gicd_size as u64, gicd_align as u64, gicr_size as u64, gicr_align as u64, RAM_BASE)
+    else {
+        return Err(io::Error::other("the GIC and virtio-mmio windows do not fit below guest RAM"));
+    };
 
     let gic_cfg = unsafe { (gic.config_create)() };
     if gic_cfg.is_null() {
@@ -156,20 +161,32 @@ fn setup_hardware_gic() -> io::Result<GicLayout> {
     })
 }
 
-fn load_kernel_and_initrd(mem: &GuestMemory, kernel_path: &PathBuf, initrd_path: &PathBuf) -> io::Result<(u64, u64, u64)> {
-    let kernel_bytes = std::fs::read(kernel_path)?;
+/// Reads the arm64 Image header: the guest address the kernel is loaded at
+/// and the size it occupies. A header whose `text_offset` would put the kernel
+/// past the end of the address space is refused.
+fn kernel_placement(kernel_bytes: &[u8]) -> io::Result<(u64, u64)> {
     if kernel_bytes.len() < 64 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "kernel Image too small"));
     }
     let text_offset = u64::from_le_bytes(kernel_bytes[8..16].try_into().unwrap());
     let image_size = u64::from_le_bytes(kernel_bytes[16..24].try_into().unwrap()).max(kernel_bytes.len() as u64);
-    let kernel_gpa = RAM_BASE + if text_offset == 0 { 0x8_0000 } else { text_offset };
+    let kernel_gpa = RAM_BASE
+        .checked_add(if text_offset == 0 { 0x8_0000 } else { text_offset })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "kernel Image text_offset out of range"))?;
+    Ok((kernel_gpa, image_size))
+}
+
+fn load_kernel_and_initrd(mem: &GuestMemory, kernel_path: &PathBuf, initrd_path: &PathBuf) -> io::Result<(u64, u64, u64)> {
+    let kernel_bytes = std::fs::read(kernel_path)?;
+    let (kernel_gpa, image_size) = kernel_placement(&kernel_bytes)?;
     mem.write_bytes(kernel_gpa, &kernel_bytes)?;
 
     let initrd_bytes = std::fs::read(initrd_path)?;
-    let initrd_start = align_up(kernel_gpa + image_size + (2 << 20), 2 << 20);
-    let initrd_end = initrd_start + initrd_bytes.len() as u64;
+    let initrd_start = initrd_start(kernel_gpa, image_size)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "kernel Image size out of range"))?;
     mem.write_bytes(initrd_start, &initrd_bytes)?;
+    // Cannot overflow: the write above proved the initrd lies inside guest RAM.
+    let initrd_end = initrd_start + initrd_bytes.len() as u64;
     Ok((kernel_gpa, initrd_start, initrd_end))
 }
 
@@ -743,6 +760,22 @@ mod tests {
         assert_eq!(why_stopped(Some("vCPU 0: bad exit"), false).as_deref(), Some("VM stopped with error: vCPU 0: bad exit"));
         assert_eq!(why_stopped(Some("vCPU 0: bad exit"), true).as_deref(), Some("VM stopped with error: vCPU 0: bad exit"));
         assert_eq!(why_stopped(None, true), None);
+    }
+
+    /// A corrupt Image header whose `text_offset` overflows the guest address
+    /// is refused as bad data instead of wrapping (or panicking in debug).
+    #[test]
+    fn kernel_text_offset_past_the_address_space_is_refused() {
+        let mut image = [0u8; 64];
+        image[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+        let e = kernel_placement(&image).expect_err("refused");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+
+        image[8..16].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(kernel_placement(&image).unwrap(), (RAM_BASE + 0x8_0000, 64));
+        image[8..16].copy_from_slice(&0x20_0000u64.to_le_bytes());
+        assert_eq!(kernel_placement(&image).unwrap(), (RAM_BASE + 0x20_0000, 64));
+        assert_eq!(kernel_placement(&image[..63]).expect_err("too small").kind(), io::ErrorKind::InvalidData);
     }
 
     /// Asking for `/dev/kvm` (#1437) is refused before any VM is made, rather

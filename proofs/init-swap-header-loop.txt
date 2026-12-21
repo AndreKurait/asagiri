@@ -1,0 +1,11 @@
+    let ghost before = h@;
+    while index < SWAP_MAGIC.len()
+        invariant
+            1042 <= page,
+            h@.len() == page,
+            before.len() == page,
+            0 <= index <= 10,
+            forall|i: int| 0 <= i < page - 10 ==> #[trigger] h@[i] == before[i],
+            forall|k: int| 0 <= k < index ==> #[trigger] h@[page - 10 + k] == SWAP_MAGIC@[k],
+        decreases 10 - index,
+    {

@@ -1,0 +1,7 @@
+    while i < s.len()
+        invariant
+            0 <= i <= s@.len(),
+            s@.len() > 0 && s@[0] == b'/',
+            forall|j: int| 0 <= j < i ==> !forbidden(#[trigger] s@[j]),
+        decreases s@.len() - i,
+    {

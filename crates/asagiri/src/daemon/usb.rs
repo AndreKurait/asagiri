@@ -29,6 +29,9 @@ use super::api::{Next, error, reply};
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
 
+mod same_device;
+use same_device::same_device;
+
 struct Session {
     location: String,
     name: String,
@@ -196,7 +199,7 @@ fn attach_claimed(location: &str, name: &str, speed: u32, devid: u32, rejoin: Op
         set_timeout(&stream.fd, None);
         let port = i32::from_le_bytes(answer);
         if port < 0 {
-            return Err(io::Error::other(format!("the VM could not attach the device: {}", io::Error::from_raw_os_error(-port))));
+            return Err(io::Error::other(format!("the VM could not attach the device: {}", io::Error::from_raw_os_error(port.saturating_neg()))));
         }
         Ok((stream, port))
     })();
@@ -308,7 +311,7 @@ impl Ident {
     /// The same device: by serial number when it has one (it may come back
     /// in another port), else by the port.
     fn same(&self, o: &Ident) -> bool {
-        self.vendor == o.vendor && self.product == o.product && if self.serial.is_empty() { o.serial.is_empty() && self.location == o.location } else { self.serial == o.serial }
+        same_device((self.vendor, self.product, self.serial.as_bytes(), self.location.as_bytes()), (o.vendor, o.product, o.serial.as_bytes(), o.location.as_bytes()))
     }
 }
 

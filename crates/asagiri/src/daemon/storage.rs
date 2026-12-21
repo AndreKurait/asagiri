@@ -42,6 +42,13 @@ use super::engine::{Engine, Error};
 use super::http::{self, Request};
 use super::treecopy;
 
+// Only Linux's statvfs_usage calls it outside the tests.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod statvfs_bytes_from_counts;
+
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+use statvfs_bytes_from_counts::statvfs_bytes_from_counts;
+
 /// On a Linux host, where the agent keeps layers, containers and volumes
 /// while the data folder is the default one.
 #[cfg(target_os = "linux")]
@@ -201,21 +208,30 @@ fn check_parts(parts: &[Part], copy: bool, probe_source: bool) -> Result<Checked
         let bytes = if copy && probe_source { treecopy::allocated(&p.from, &p.skip) } else { 0 };
         let dev = treecopy::device(near).map_err(|e| format!("{}: {e}", near.display()))?;
         match needs.iter_mut().find(|(d, _, _)| *d == dev) {
-            Some(n) => n.2 += bytes,
+            Some(n) => n.2 = n.2.saturating_add(bytes),
             None => needs.push((dev, near.to_owned(), bytes)),
         }
     }
-    let (mut needed, mut free) = (0, u64::MAX);
-    for (_, near, bytes) in &needs {
-        let want = bytes + headroom(*bytes);
-        let have = treecopy::free_space(near).map_err(|e| format!("{}: {e}", near.display()))?;
-        if have < want {
+    let (needed, free) = room(&needs, treecopy::free_space)?;
+    Ok(Checked { needed, free, replaces })
+}
+
+/// What each filesystem in `needs` (a folder on it and the bytes moving
+/// there) wants with its headroom, checked against `free_space`: the sum
+/// wanted and the least free. The sums saturate, and a want that reaches
+/// u64::MAX is refused whatever the disk says is free.
+fn room(needs: &[(u64, PathBuf, u64)], free_space: impl Fn(&Path) -> io::Result<u64>) -> Result<(u64, u64), String> {
+    let (mut needed, mut free) = (0u64, u64::MAX);
+    for (_, near, bytes) in needs {
+        let want = bytes.saturating_add(headroom(*bytes));
+        let have = free_space(near).map_err(|e| format!("{}: {e}", near.display()))?;
+        if have < want || want == u64::MAX {
             return Err(format!("{} has {} free, and Asagiri's data needs {} there", near.display(), size(have), size(want)));
         }
-        needed += want;
+        needed = needed.saturating_add(want);
         free = free.min(have);
     }
-    Ok(Checked { needed, free, replaces })
+    Ok((needed, free))
 }
 
 /// The steps of [`migrate`] the progress callback is told about.
@@ -522,12 +538,6 @@ fn effective_vm_in_use(
     };
     let clamped_update = recorded_overhead.filter(|&saved| overhead < saved).map(|_| overhead);
     (Some(raw.saturating_add(overhead)), clamped_update)
-}
-
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn statvfs_bytes_from_counts(blocks: u64, bfree: u64, frsize: u64, bsize: u64) -> (u64, u64) {
-    let unit = if frsize > 0 { frsize } else { bsize };
-    (blocks.saturating_sub(bfree).saturating_mul(unit), blocks.saturating_mul(unit))
 }
 
 #[cfg(target_os = "linux")]
@@ -1292,6 +1302,22 @@ mod tests {
     }
 
     #[test]
+    fn room_refuses_a_size_too_large_to_add_up() {
+        let near = PathBuf::from("/Volumes/asagiri-team-room");
+        // The data plus its headroom passes u64::MAX: refused, no panic.
+        let e = room(&[(1, near.clone(), u64::MAX - 1)], |_| Ok(u64::MAX - 1)).unwrap_err();
+        assert!(e.contains("free"), "{e}");
+        // Even a disk that says it has u64::MAX free can't take it.
+        assert!(room(&[(1, near.clone(), u64::MAX - 1)], |_| Ok(u64::MAX)).is_err());
+        // Two filesystems that each have room but whose wants add past
+        // u64::MAX: the total saturates instead of wrapping to a small one.
+        let both = [(1, near.clone(), u64::MAX / 2), (2, PathBuf::from("/Volumes/asagiri-team-other"), u64::MAX / 2)];
+        assert_eq!(room(&both, |_| Ok(u64::MAX - 1)), Ok((u64::MAX, u64::MAX - 1)));
+        // A size that fits is still taken, with the headroom added.
+        assert_eq!(room(&[(1, near, 1_000)], |_| Ok(5_000_000_000)), Ok((1_000 + 100 + 1_000_000_000, 5_000_000_000)));
+    }
+
+    #[test]
     fn a_relative_path_is_refused() {
         let d = scratch("relative");
         data(&d.join("asagiri"));
@@ -1693,22 +1719,6 @@ mod tests {
         // Online-grown un-resized disk (`logical >> capacity`) caps static overhead safely.
         assert!(max_ext4_overhead(256 << 30, 64 << 30) <= (4 << 30) + (512 << 20));
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn statvfs_usage_counts_bfree_not_bavail_root_reserve() {
-        // 1 TiB sparse WSL ext4.vhdx with 5% root-reserved blocks (~51.2 GiB):
-        // bfree excludes only truly allocated blocks, whereas bavail also subtracts
-        // root's reserve (#190).
-        let blocks = 268_435_456u64; // 1 TiB in 4 KiB blocks
-        let used_blocks = 1_048_576u64; // 4 GiB actually used
-        let bfree = blocks - used_blocks;
-        let _bavail = bfree - (blocks / 20); // ~51.2 GiB lower than bfree
-        let (in_use, capacity) = statvfs_bytes_from_counts(blocks, bfree, 4096, 4096);
-        assert_eq!(in_use, 4 << 30);
-        assert_eq!(capacity, 1 << 40);
-        // Falls back to f_bsize when f_frsize is 0.
-        assert_eq!(statvfs_bytes_from_counts(1000, 750, 0, 4096), (250 * 4096, 1000 * 4096));
     }
 }
 

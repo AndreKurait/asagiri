@@ -1,0 +1,29 @@
+{
+  "summary": "A log record cut from container output runs through the first newline, or to the end of the output when there is none, but never past 16 KiB; it is nonempty for nonempty output and never past its end.",
+  "source": "crates/asagiri/src/daemon/logfile/piece_len.rs",
+  "signature": "pub(super) fn piece_len(rest: &[u8]) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {"anchor": "    let mut index = 0usize;", "file": "proofs/asagiri-logfile-piece-len-cap.txt"},
+    {"anchor": "{\n        index += 1;", "file": "proofs/asagiri-logfile-piece-len-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "drop-newline", "before": "rest[index - 1] != b'\\n'", "after": "rest[index - 1] != b'\\r'"},
+    {"name": "no-cap", "before": "index < rest.len() && index < MAX_LINE &&", "after": "index < rest.len() && index <= MAX_LINE &&"},
+    {"name": "past-the-end", "before": "while index < rest.len() &&", "after": "while index <= rest.len() &&"},
+    {"name": "smaller-cap", "before": "MAX_LINE: usize = 16 * 1024", "after": "MAX_LINE: usize = 16 * 1000"},
+    {"name": "empty-piece", "before": "(index == 0 || rest", "after": "(index == 9 || rest"},
+    {"name": "stop-before-newline", "before": "(index == 0 || rest[index - 1] != b'\\n')", "after": "rest[index] != b'\\n'"},
+    {"name": "drop-last-byte", "before": "while index < rest.len() &&", "after": "while index + 1 < rest.len() &&"}
+  ],
+  "retired_tests": []
+}

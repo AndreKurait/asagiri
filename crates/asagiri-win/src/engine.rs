@@ -42,6 +42,20 @@ mod logins;
 mod weblogin;
 #[path = "../../asagiri/src/ui/storage_prune.rs"]
 mod storage_prune_seq;
+// Pure decisions proved for every input with Verus (proofs/win-engine-*).
+mod notes_url_bytes_ok;
+mod path_escape_bytes;
+mod public_plugin_host_bytes;
+mod roots_need_sending;
+mod unanswered_state;
+mod valid_plugin_id_bytes;
+
+use notes_url_bytes_ok::notes_url_bytes_ok;
+use path_escape_bytes::path_escape_bytes;
+use public_plugin_host_bytes::public_plugin_host_bytes;
+use roots_need_sending::roots_need_sending;
+use unanswered_state::unanswered_state;
+use valid_plugin_id_bytes::valid_plugin_id_bytes;
 
 /// How often the VM panel's figures refresh. The lists refresh on events.
 const TICK: Duration = Duration::from_secs(2);
@@ -570,12 +584,10 @@ fn watch_plugins() {
     });
 }
 
+/// 2 to 32 small letters, digits and `-`, from a letter, not ending in `-`
+/// (proved in valid_plugin_id_bytes.rs).
 fn valid_plugin_id(id: &str) -> bool {
-    let b = id.as_bytes();
-    (2..=32).contains(&b.len())
-        && b[0].is_ascii_lowercase()
-        && b[b.len() - 1] != b'-'
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+    valid_plugin_id_bytes(id.as_bytes())
 }
 
 fn safe_plugin_url_host(url: &str) -> Option<String> {
@@ -593,7 +605,8 @@ fn safe_plugin_url_host(url: &str) -> Option<String> {
         Some(_) => return None,
         None => auth,
     };
-    if host.is_empty() || host.starts_with('[') {
+    // No address in brackets and no ':' left in the host ("a:b:443"), as `url_host` refuses.
+    if host.is_empty() || host.starts_with('[') || host.contains(':') {
         return None;
     }
     Some(host.to_ascii_lowercase())
@@ -602,31 +615,7 @@ fn safe_plugin_url_host(url: &str) -> Option<String> {
 /// A public DNS name: the rule the engine's own `public_host` uses for the
 /// addresses a plugin may have the window open.
 fn public_plugin_host(s: &str) -> bool {
-    let labels: Vec<&str> = s.split('.').collect();
-    if s.len() > 253 || labels.len() < 2 {
-        return false;
-    }
-    let valid_label = |l: &&str| {
-        (1..=63).contains(&l.len())
-            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && !matches!(*l, "localhost" | "localhost4" | "localhost6")
-    };
-    if !labels.iter().all(valid_label) {
-        return false;
-    }
-    let Some(&tld) = labels.last() else {
-        return false;
-    };
-    let valid_tld = (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase()))
-        || tld
-            .strip_prefix("xn--")
-            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
-    valid_tld
-        && !matches!(tld, "localdomain" | "localhost" | "local" | "internal" | "lan" | "home" | "corp")
-        && s != "home.arpa"
-        && !s.ends_with(".home.arpa")
+    public_plugin_host_bytes(s.as_bytes())
 }
 
 /// Plugin `id` may have the window open `url` (whose host is `host`): the page one of
@@ -882,8 +871,10 @@ fn act(result: io::Result<()>) {
     }
 }
 
+/// The escaped bytes are ASCII (proofs/win-engine-path-escape-bytes.rs), so
+/// each one is its own char.
 pub(crate) fn path_escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~:/@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    path_escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// The daemon's wake; a Linux host has no VM to wake, which is fine.
@@ -1136,11 +1127,7 @@ fn no_answer(e: &io::Error) {
 /// passed: a loaded engine, or one the bridge is starting), nothing, so
 /// the last state stays, or "booting" if none was shown yet.
 fn unanswered(kind: io::ErrorKind, shown: bool) -> Option<&'static str> {
-    match kind {
-        io::ErrorKind::TimedOut if shown => None,
-        io::ErrorKind::TimedOut => Some("booting"),
-        _ => Some("stopped"),
-    }
+    unanswered_state(kind == io::ErrorKind::TimedOut, shown)
 }
 
 /// The brand logo for an image name like `bitnami/redis:7`: first by the
@@ -1971,12 +1958,11 @@ mod tests {
     use crate::weburl::allowed as allowed_url;
     use std::io::ErrorKind;
 
+    /// The text of the proved escape, a char per byte.
     #[test]
-    fn roots_are_sent_when_they_change_or_the_engine_is_new() {
-        assert!(super::roots_need_sending(None, "a", false));
-        assert!(!super::roots_need_sending(Some("a"), "a", false));
-        assert!(super::roots_need_sending(Some("a"), "b", false));
-        assert!(super::roots_need_sending(Some("a"), "a", true));
+    fn path_escape_keeps_path_bytes_and_escapes_the_rest() {
+        assert_eq!(super::path_escape("library/ubuntu:22.04"), "library/ubuntu:22.04");
+        assert_eq!(super::path_escape("a b&c=\u{e9}"), "a%20b%26c%3D%C3%A9");
     }
 
     /// Only a refused or absent engine shows as stopped; a slow answer
@@ -2083,6 +2069,15 @@ mod tests {
         let put_req = String::from_utf8(proxy_put.lock().unwrap().clone()).unwrap();
         assert!(get_req.starts_with("GET /asagiri/proxy HTTP/1.1\r\n") && get_req.contains("\r\nX-Asagiri-Background: 1\r\n"), "{get_req}");
         assert!(put_req.starts_with("PUT /asagiri/proxy/system HTTP/1.1\r\n") && put_req.contains("\r\nX-Asagiri-Background: 1\r\n"), "{put_req}");
+    }
+
+    #[test]
+    fn a_bare_ipv6_socks_proxy_gets_brackets_and_the_default_port() {
+        assert_eq!(super::format_socks_proxy("::1").as_deref(), Some("socks5h://[::1]:1080"));
+        assert_eq!(super::format_socks_proxy("fd00::1").as_deref(), Some("socks5h://[fd00::1]:1080"));
+        assert_eq!(super::format_socks_proxy("[::1]:10808").as_deref(), Some("socks5h://[::1]:10808"));
+        assert_eq!(super::format_socks_proxy("[::1]").as_deref(), Some("socks5h://[::1]:1080"));
+        assert_eq!(super::format_socks_proxy("proxy.example:1081").as_deref(), Some("socks5h://proxy.example:1081"));
     }
 
     #[test]
@@ -2758,7 +2753,8 @@ fn format_socks_proxy(raw: &str) -> Option<String> {
     let has_port = if v.ends_with(']') {
         false
     } else {
-        v.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok_and(|p| p != 0))
+        // Only a name or a bracketed address carries a port: "::1" and "fd00::1" are bare IPv6.
+        v.rsplit_once(':').is_some_and(|(h, p)| (!h.contains(':') || (h.starts_with('[') && h.ends_with(']'))) && p.parse::<u16>().is_ok_and(|p| p != 0))
     };
     if has_port {
         Some(format!("socks5h://{v}"))
@@ -2952,12 +2948,6 @@ pub(crate) fn send_windows_roots(force: bool) {
     if client::request_with("PUT", "/asagiri/roots/host", Some(&body), true).is_ok_and(|r| r.ok()) {
         *last = Some(digest);
     }
-}
-
-/// Whether the roots with `digest` go to the daemon: they changed since
-/// `last` was sent, nothing was sent yet, or `force`.
-fn roots_need_sending(last: Option<&str>, digest: &str, force: bool) -> bool {
-    force || last != Some(digest)
 }
 
 /// Settings → Domains: reads (or moves, then reads) the routers' ports. The
@@ -3216,8 +3206,7 @@ fn start_with_stalled_pipe_dispatches_next_command() {
 /// What's new's Read more: the feed names the page, so only one of
 /// Asagiri's releases on GitHub is opened.
 fn notes_url_ok(url: &str) -> bool {
-    url.strip_prefix("https://github.com/AndreKurait/asagiri/releases/")
-        .is_some_and(|rest| !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b)))
+    notes_url_bytes_ok(url.as_bytes())
 }
 
 #[cfg(test)]
@@ -3294,29 +3283,6 @@ mod menu_tests {
 
 #[cfg(test)]
 mod notes_url_tests {
-    use super::notes_url_ok;
-
-    #[test]
-    fn only_asagiri_releases_open() {
-        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/tag/v0.1.18"));
-        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/"));
-        for bad in [
-            "https://github.com/other/repo",
-            "https://github.com/AndreKurait/asagiri/issues/1",
-            "https://github.com/AndreKurait/asagiri-other/releases/x",
-            "https://github.com/AndreKurait/asagiri/releases/../../../other/repo",
-            "https://github.com.evil.example/AndreKurait/asagiri/releases/",
-            "http://github.com/AndreKurait/asagiri/releases/x",
-            "https://github.com/AndreKurait/asagiri/releases/x?y",
-            "https://github.com/AndreKurait/asagiri/releases/@x",
-            "https://runkiri.com/blog/asagiri-0-3-0/",
-            "https://github.com/libracoder/kiri/releases/tag/v0.3.0",
-            "https://github.com/libracoder/kiri-forge",
-        ] {
-            assert!(!notes_url_ok(bad), "{bad}");
-        }
-    }
-
     #[test]
     fn idempotent_stop_accepts_304_and_404_while_start_keeps_404_error() {
         use super::{client::Response, expect_done};
@@ -3355,7 +3321,7 @@ mod notes_url_tests {
 
 #[cfg(test)]
 mod plugin_open_tests {
-    use super::{plugin_may_open, public_plugin_host, safe_plugin_url_host};
+    use super::{plugin_may_open, safe_plugin_url_host};
     use serde_json::json;
 
     fn may(p: &serde_json::Value, id: &str, url: &str) -> bool {
@@ -3428,13 +3394,9 @@ mod plugin_open_tests {
     }
 
     #[test]
-    fn public_host_names_only() {
-        for ok in ["example.com", "web-8080.example.co.uk", "site.xn--p1ai"] {
-            assert!(public_plugin_host(ok), "{ok}");
-        }
-        for bad in ["", "intranet", "localhost", "app.localhost", "box.local", "svc.internal", "router.lan", "x.home.arpa", "127.0.0.1", "*.example.com", "-a.example.com"] {
-            assert!(!public_plugin_host(bad), "{bad}");
-        }
+    fn a_host_with_a_colon_left_after_the_port_is_refused() {
+        assert_eq!(safe_plugin_url_host("https://a:b:443/x"), None);
+        assert_eq!(safe_plugin_url_host("https://web-80.example.com:443/x").as_deref(), Some("web-80.example.com"));
     }
 
     #[test]

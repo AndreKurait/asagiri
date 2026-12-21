@@ -16,9 +16,23 @@ use serde_json::{Map, Value, json};
 
 use super::manifest::{Manifest, Run, url_host};
 
+// Each child module below holds one function that Verus proves
+// (proofs/asagiri-runtime-*.json).
+mod forbidden_header_bytes;
+use forbidden_header_bytes::forbidden_header_bytes;
+mod is_blocked_v4;
+use is_blocked_v4::is_blocked_v4;
+mod is_blocked_v6;
+use is_blocked_v6::is_blocked_v6;
+mod plugin_container_name;
+use plugin_container_name::is_plugin_container_name;
+mod request_refusal;
+use request_refusal::{HTTP_MAX_BYTES, Refusal, request_refusal};
+mod share_network_allowed_for;
+use share_network_allowed_for::share_network_allowed_for;
+
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const HTTP_MAX_BYTES: usize = 10 << 20;
 const HTTP_MAX_REDIRECTS: usize = 5;
 
 /// Answer returned by Asagiri for a plugin's `call`.
@@ -58,12 +72,11 @@ pub fn is_plugin_container(name: &str) -> bool {
 /// The running containers Asagiri started for plugin `id` (`asagiri-plugin-<id>-<n>`),
 /// from the daemon's own record, so a container can't hide itself by its name.
 pub fn plugin_container_names(id: &str) -> Vec<String> {
-    let prefix = format!("asagiri-plugin-{id}-");
     let mut names: Vec<String> = plugin_containers()
         .lock()
         .map(|s| {
             s.iter()
-                .filter(|n| n.strip_prefix(&prefix).is_some_and(|seq| !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit())))
+                .filter(|n| is_plugin_container_name(n.as_bytes(), id.as_bytes()))
                 .cloned()
                 .collect()
         })
@@ -150,7 +163,7 @@ pub fn spawn_container(manifest: &Manifest, dir: &Path) -> io::Result<(Child, St
 /// `host.asagiri.internal` to reach resolved container ports. Every other container
 /// plugin stays strictly isolated with `--network=none`.
 pub(crate) fn share_network_allowed(manifest: &Manifest) -> bool {
-    !manifest.adds.share.is_empty() && matches!(manifest.needs.containers.as_deref(), Some("connect" | "manage"))
+    share_network_allowed_for(!manifest.adds.share.is_empty(), manifest.needs.containers.as_deref())
 }
 
 pub(crate) fn image_scan_allowed(manifest: &Manifest) -> bool {
@@ -660,12 +673,7 @@ pub fn http_fetch(allowed_sites: &[String], dynamic_sites: &[String], args: &Val
 }
 
 fn is_forbidden_header(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    matches!(
-        low.as_str(),
-        "host" | "connection" | "keep-alive" | "transfer-encoding" | "content-length" | "upgrade" | "te" | "trailer"
-    ) || low.starts_with("proxy-")
-        || name.contains(['\r', '\n'])
+    forbidden_header_bytes(name.as_bytes())
 }
 
 fn send_ureq(
@@ -709,17 +717,21 @@ fn send_ureq(
 /// from `EngineBridge::resolve_container_port`.
 pub fn container_http(host_port: u16, args: &Value) -> CallReply {
     let path = args["path"].as_str().unwrap_or("/");
-    if !path.starts_with('/') || path.contains(['\r', '\n', ' ']) {
-        return CallReply::Error("container.http path must start with /".into());
-    }
     let method = args["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
-    if !matches!(method.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE") {
-        return CallReply::Error(format!("unsupported method {method}"));
+    let body = args.get("body");
+    let body_len = match body {
+        Some(Value::String(s)) => Some(s.len()),
+        _ => None,
+    };
+    match request_refusal(path.as_bytes(), method.as_bytes(), body_len) {
+        Some(Refusal::Path) => return CallReply::Error("container.http path must start with /".into()),
+        Some(Refusal::Method) => return CallReply::Error(format!("unsupported method {method}")),
+        Some(Refusal::BodySize) => return CallReply::Error("request body exceeds 10 MB".into()),
+        None => {}
     }
-    let body_bytes = match args.get("body") {
+    let body_bytes = match body {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.len() <= HTTP_MAX_BYTES => Some(s.as_bytes().to_vec()),
-        Some(Value::String(_)) => return CallReply::Error("request body exceeds 10 MB".into()),
+        Some(Value::String(s)) => Some(s.as_bytes().to_vec()),
         Some(_) => return CallReply::Error("body must be a string".into()),
     };
     let url = format!("http://127.0.0.1:{host_port}{path}");
@@ -837,65 +849,11 @@ impl ureq::unversioned::resolver::Resolver for PinnedResolver {
 pub(crate) fn is_blocked_ip(ip: std::net::IpAddr, allow_private: bool) -> bool {
     use std::net::IpAddr;
     match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            let always_blocked = v4.is_loopback()
-                || v4.is_unspecified()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || o[0] == 0
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-                || (o[0] == 192 && o[1] == 88 && o[2] == 99)
-                || (o[0] == 198 && (18..=19).contains(&o[1]))
-                || o[0] >= 240;
-            if always_blocked {
-                return true;
-            }
-            if !allow_private {
-                let is_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
-                if v4.is_private() || is_cgnat {
-                    return true;
-                }
-            }
-            false
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ip(IpAddr::V4(mapped), allow_private);
-            }
-            let seg = v6.segments();
-            // IPv4-compatible (::a.b.c.d) & IPv4-translated (::ffff:0:0:0/96)
-            let is_v4_compat = seg[0..6] == [0, 0, 0, 0, 0, 0] && (seg[6] != 0 || seg[7] > 1);
-            let is_v4_trans = seg[0..5] == [0, 0, 0, 0, 0xffff] && seg[5] == 0;
-            // NAT64 well-known (64:ff9b::/96) & local (64:ff9b:1::/48)
-            let is_nat64 = seg[0] == 0x0064 && seg[1] == 0xff9b;
-            // 6to4 (2002::/16), Teredo (2001::/32), discard (100::/64), deprecated site-local (fec0::/10)
-            let is_6to4 = seg[0] == 0x2002;
-            let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
-            let is_discard = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
-            let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
-            let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
-            let is_ula = (seg[0] & 0xfe00) == 0xfc00;
-            if v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_link_local
-                || is_site_local
-                || is_nat64
-                || is_6to4
-                || is_teredo
-                || is_discard
-                || is_v4_compat
-                || is_v4_trans
-            {
-                return true;
-            }
-            if !allow_private && is_ula {
-                return true;
-            }
-            false
-        }
+        IpAddr::V4(v4) => is_blocked_v4(v4.octets(), allow_private),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(mapped) => is_blocked_v4(mapped.octets(), allow_private),
+            None => is_blocked_v6(v6.segments(), allow_private),
+        },
     }
 }
 
@@ -1029,16 +987,14 @@ mod tests {
         assert!(matches!(unlisted, CallReply::Refused(_)), "expected unlisted host refusal, got: {unlisted:?}");
     }
 
+    /// The name's bytes reach the proved check (proofs/asagiri-runtime-is-forbidden-header.json
+    /// covers every name); a few names through the `&str` wrapper.
     #[test]
     fn boundary5_forbidden_headers_stripped() {
-        for bad in [
-            "Host", "host", "Connection", "Keep-Alive", "Transfer-Encoding",
-            "Content-Length", "Upgrade", "TE", "Trailer",
-            "Proxy-Authorization", "Proxy-Connection", "X-Bad\r\nInject",
-        ] {
+        for bad in ["Host", "Proxy-Authorization", "X-Bad\r\nInject"] {
             assert!(is_forbidden_header(bad), "expected {bad:?} to be stripped");
         }
-        for ok in ["Authorization", "Content-Type", "Accept", "X-Custom-Header"] {
+        for ok in ["Authorization", "X-Custom-Header"] {
             assert!(!is_forbidden_header(ok), "expected {ok:?} to be allowed");
         }
     }

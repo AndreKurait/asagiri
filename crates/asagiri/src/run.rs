@@ -100,6 +100,9 @@ pub fn ensure_layers(guest: &mut Guest, store: &Store, image: &Image) -> io::Res
     ensure_layers_with(store, image, guest)
 }
 
+mod layer_action;
+use layer_action::{LayerAction, layer_action};
+
 fn ensure_layers_with(
     store: &Store,
     image: &Image,
@@ -116,13 +119,22 @@ fn ensure_layers_with(
         // Never skip `send_layer` or evict a host blob solely on `has_layer`:
         // `layers::present` also returns true for uncommitted `NO_SYNC` `.staging`
         // markers left by crashed or live builds.
-        if !verified_done || !target.has_layer(&layer.digest, want)? {
-            let unpacked_bytes = target.send_layer(&layer.digest, want, &store.verified_blob_path(&layer.digest)?)?;
-            unpacked.push((layer.digest.clone(), want.clone(), unpacked_bytes));
-            sent += 1;
-        } else if store.blob_path(&layer.digest).is_ok_and(|p| p.is_file()) {
-            let unpacked_bytes = store.known_unpacked_len(&layer.digest).unwrap_or(layer.size);
-            unpacked.push((layer.digest.clone(), want.clone(), unpacked_bytes));
+        let action = layer_action(
+            verified_done,
+            || target.has_layer(&layer.digest, want),
+            || store.blob_path(&layer.digest).is_ok_and(|p| p.is_file()),
+        )?;
+        match action {
+            LayerAction::Send => {
+                let unpacked_bytes = target.send_layer(&layer.digest, want, &store.verified_blob_path(&layer.digest)?)?;
+                unpacked.push((layer.digest.clone(), want.clone(), unpacked_bytes));
+                sent += 1;
+            }
+            LayerAction::RecordUnpacked => {
+                let unpacked_bytes = store.known_unpacked_len(&layer.digest).unwrap_or(layer.size);
+                unpacked.push((layer.digest.clone(), want.clone(), unpacked_bytes));
+            }
+            LayerAction::Skip => {}
         }
     }
     let mut evict = Vec::new();

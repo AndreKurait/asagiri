@@ -1,0 +1,53 @@
+{
+  "summary": "A byte string's hex text (a `within=` path on a mount line) is, for every input, exactly two lowercase hex digits per byte, high digit first, each pair reading back as its byte under unhex_bytes's digit values.",
+  "source": "crates/asagiri-init/src/linux/stepmounts/hexs.rs",
+  "signature": "pub(super) fn hexs(b: &[u8]) -> String {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < b.len() {",
+      "file": "proofs/init-stepmounts-hexs-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "upper-case-digit",
+      "before": "'d', 'e', 'f'];",
+      "after": "'d', 'e', 'F'];"
+    },
+    {
+      "name": "digits-swapped",
+      "before": "out.push(HEX[(b[index] / 16) as usize]);\n        out.push(HEX[(b[index] % 16) as usize]);",
+      "after": "out.push(HEX[(b[index] % 16) as usize]);\n        out.push(HEX[(b[index] / 16) as usize]);"
+    },
+    {
+      "name": "low-digit-from-high-nibble",
+      "before": "out.push(HEX[(b[index] % 16) as usize]);",
+      "after": "out.push(HEX[(b[index] % 8) as usize]);"
+    },
+    {
+      "name": "digit-skipped",
+      "before": "'8', '9', 'a'",
+      "after": "'8', 'a', 'a'"
+    },
+    {
+      "name": "high-digit-by-seventeen",
+      "before": "(b[index] / 16)",
+      "after": "(b[index] / 17)"
+    },
+    {
+      "name": "stray-digit-after-second-byte",
+      "before": "index += 1;",
+      "after": "index += 1;\n        if index == 2 {\n            out.push('0');\n        }"
+    }
+  ],
+  "retired_tests": []
+}

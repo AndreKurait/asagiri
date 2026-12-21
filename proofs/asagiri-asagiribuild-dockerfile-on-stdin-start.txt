@@ -1,0 +1,3 @@
+        let a = &rest[i];
+        let ghost at = i as int;
+        let ghost before = views(out@);

@@ -1,0 +1,5 @@
+    // name[i] is the '/' between the two parts.
+    proof {
+        last_slash_facts(name@, len as int);
+        assert(name@ == name@.subrange(0, i as int) + seq![0x2fu8] + name@.subrange(i + 1, name@.len() as int));
+    }

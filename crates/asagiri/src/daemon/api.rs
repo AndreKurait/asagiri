@@ -19,6 +19,38 @@ use super::filters::Filters;
 use super::http::{self, Request};
 use super::time;
 
+mod binfmt_runs_amd64_bytes;
+mod command_words;
+mod container_may;
+mod host_only_control_label;
+mod image_reserved_label;
+mod label_word;
+mod parse_link_bounds;
+mod path_within;
+mod unpack_cap_want;
+mod upload_compression;
+mod valid_hostname_bytes;
+mod valid_hosts_name_bytes;
+mod volume_subpath_ok;
+mod wire_separator;
+mod wsl_may;
+
+use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
+use command_words::command_words;
+use container_may::container_may;
+use host_only_control_label::host_only_control_label;
+use image_reserved_label::image_reserved_label;
+use label_word::label_word;
+use parse_link_bounds::parse_link_bounds;
+use path_within::path_within;
+use unpack_cap_want::unpack_cap_want;
+use upload_compression::{Upload, upload_compression};
+use valid_hostname_bytes::valid_hostname_bytes;
+use valid_hosts_name_bytes::valid_hosts_name_bytes;
+use volume_subpath_ok::volume_subpath_ok;
+use wire_separator::wire_separator;
+use wsl_may::wsl_may;
+
 pub(super) const HEADER_TIMEOUT: Duration = http::HEADER_TIMEOUT;
 
 /// Serves one client connection until it closes. `caller`: where it
@@ -146,14 +178,6 @@ fn status_of(e: Error) -> (u16, String) {
     }
 }
 
-/// Asagiri's own endpoints (`/asagiri/…`) that change something and that a
-/// container given the engine's socket may still call: starting the VM it
-/// already runs in (`asagiri start` in a container's shell). Every other one
-/// that is not a GET (the settings, Stop, Sleep, ports, USB, the builder's
-/// limits, and any added later) is for this machine's programs only, as
-/// Docker's API has nothing that changes the engine's own settings.
-const CONTAINER_MAY: &[(&str, &str)] = &[("POST", "/asagiri/wake")];
-
 /// Returns `true` if `id` resolves to an active or labeled Asagiri plugin container.
 /// Checked by both the in-memory registry and the immutable host-only `asagiri.plugin` label
 /// so renaming a container can never bypass isolation.
@@ -218,40 +242,6 @@ fn targets_protected_plugin_container(req: &Request, engine: &Engine, m: &str, p
         }
     }
     false
-}
-
-/// Whether a container's connection may make this request.
-fn container_may(method: &str, path: &str) -> bool {
-    if path == "/asagiri/plugins" || path.starts_with("/asagiri/plugins/") {
-        return false;
-    }
-    let asagiri = path == "/asagiri" || path.starts_with("/asagiri/");
-    !asagiri || matches!(method, "GET" | "HEAD") || CONTAINER_MAY.contains(&(method, path))
-}
-
-/// Whether an integrated WSL distro (`Caller::Wsl`) may make this request.
-/// Refuses host-level engine administration, store-migration, and mutating plugin endpoints.
-fn wsl_may(method: &str, path: &str) -> bool {
-    if (path == "/asagiri/plugins" || path.starts_with("/asagiri/plugins/")) && !matches!(method, "GET" | "HEAD") {
-        return false;
-    }
-    !matches!(
-        (method, path),
-        ("POST", "/asagiri/storage" | "/asagiri/storage/check" | "/asagiri/storage/reset" | "/asagiri/storage/retry" | "/asagiri/storage/reclaim")
-            | ("DELETE", "/asagiri/storage/old")
-            | ("POST", "/asagiri/proxy")
-            | ("PUT", "/asagiri/proxy/system")
-            | ("POST", "/asagiri/registry-mirrors" | "/asagiri/daemon-config")
-            | ("PUT", "/asagiri/addresses")
-            | ("POST" | "DELETE", "/asagiri/domains")
-            | ("POST", "/asagiri/resources")
-            | ("POST", "/asagiri/builder" | "/asagiri/builder/update")
-            | ("POST", "/asagiri/fs-events")
-            | ("POST", "/asagiri/win-ports")
-            | ("PUT", "/asagiri/roots/host")
-            | ("POST", "/asagiri/wsl")
-            | ("POST", "/asagiri/keeper/stop")
-    )
 }
 
 fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
@@ -1006,23 +996,14 @@ pub(super) fn image_labels_from(cfg: &Value) -> Value {
     }
 }
 
+/// A label an image's config may not give a container (image_reserved_label.rs).
 fn is_image_reserved_label(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    lower == "dev.asagiri"
-        || lower.starts_with("dev.asagiri.")
-        || lower == "asagiri.plugin"
-        || lower.starts_with("asagiri.plugin.")
-        || lower == "com.docker.compose"
-        || lower.starts_with("com.docker.compose.")
+    image_reserved_label(key.as_bytes(), label_word)
 }
 
+/// A label only the host's own programs may set (host_only_control_label.rs).
 fn is_host_only_control_label(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    matches!(lower.as_str(), "dev.asagiri.k8s" | "dev.asagiri.machine" | "dev.asagiri.builder" | "asagiri.plugin")
-        || lower.starts_with("dev.asagiri.k8s.")
-        || lower.starts_with("dev.asagiri.machine.")
-        || lower.starts_with("dev.asagiri.builder.")
-        || lower.starts_with("asagiri.plugin.")
+    host_only_control_label(key.as_bytes(), label_word)
 }
 
 fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
@@ -1417,7 +1398,7 @@ impl<R: io::Read> io::Read for UnpackCap<R> {
                 _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("the archive unpacks to more than the {}-byte limit", self.limit))),
             };
         }
-        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let want = unpack_cap_want(buf.len(), self.left);
         let n = self.inner.read(&mut buf[..want])?;
         self.left -= n as u64;
         Ok(n)
@@ -2585,7 +2566,13 @@ fn port_bindings(body: &Value, image_cfg: &Value) -> Result<Vec<super::ports::Bi
             for b in list.as_array().into_iter().flatten() {
                 let host_port = match b["HostPort"].as_str().unwrap_or("") {
                     "" => 0,
-                    p => p.parse().map_err(|_| Error::BadRequest(format!("invalid host port {p}")))?,
+                    // Digits only, as for the container port: u16's parser
+                    // would take "+8080", which Docker refuses.
+                    p => p
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|_| p.bytes().all(|b| b.is_ascii_digit()))
+                        .ok_or_else(|| Error::BadRequest(format!("invalid host port {p}")))?,
                 };
                 out.push(super::ports::Binding {
                     container_port,
@@ -2740,7 +2727,7 @@ const MAC_SHARES: &[&str] = &["/Users", "/Volumes", "/private", "/tmp", "/var/fo
 
 fn mac_shared(src: &str) -> bool {
     let clean = lexical_path(src);
-    MAC_SHARES.iter().any(|s| clean.strip_prefix(s).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    MAC_SHARES.iter().any(|s| path_within(clean.as_bytes(), s.as_bytes()))
 }
 
 /// Resolves the deepest existing prefix of `clean` (an already `lexical_path`-normalized
@@ -3435,10 +3422,10 @@ fn guest_share_path(src: &str, root: &str) -> bool {
     }
     let clean = lexical_path(src);
     let r = lexical_path(root);
-    clean == r
-        || clean.strip_prefix(&r).is_some_and(|rest| rest.starts_with('/'))
+    // The share or beneath it, `/`, or an ancestor of the share.
+    path_within(clean.as_bytes(), r.as_bytes())
         || clean == "/"
-        || r.strip_prefix(&clean).is_some_and(|rest| rest.starts_with('/'))
+        || path_within(r.as_bytes(), clean.as_bytes())
         || is_proc_magic_path(&clean)
 }
 
@@ -3592,7 +3579,7 @@ fn validate_volume_options(
 /// (or a newline, or NUL) in one is an untrusted field separator: the fields
 /// after it would be read as a mount type, device and flags instead.
 fn wire_text(what: &str, s: &str) -> Result<(), Error> {
-    let Some(b) = s.bytes().find(|b| matches!(b, b'\t' | b'\n' | b'\r' | 0)) else { return Ok(()) };
+    let Some(b) = wire_separator(s.as_bytes()) else { return Ok(()) };
     let named = match b {
         b'\t' => "a tab",
         b'\n' => "a newline",
@@ -3607,14 +3594,14 @@ fn wire_text(what: &str, s: &str) -> Result<(), Error> {
 /// files rely on it, so only what would add a line or a field of its own is
 /// refused: a newline, carriage return, tab, NUL or other control character.
 fn valid_hostname(name: &str) -> bool {
-    !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control())
+    valid_hostname_bytes(name.as_bytes())
 }
 
 /// A `--add-host` name, one field of a hosts line. Docker takes any name
 /// here too (`my_app.local`, even `a b`), so, as for a hostname, only a
 /// control character, which would add a line or a field of its own, is refused.
 fn valid_hosts_name(name: &str) -> bool {
-    !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control())
+    valid_hosts_name_bytes(name.as_bytes())
 }
 
 /// Prepares a host bind-mount source path before adding it to a container spec.
@@ -3685,27 +3672,10 @@ fn prepare_bind_source_at(
 /// - no Windows backslashes or NUL/tab/CR/LF control characters
 /// - no `..` path traversal segment that escapes above the volume root
 fn validate_volume_subpath(subpath: &str) -> Result<(), Error> {
-    let bad = || {
-        Error::BadRequest(format!(
+    if !volume_subpath_ok(subpath.as_bytes()) {
+        return Err(Error::BadRequest(format!(
             "invalid subpath {subpath:?}: subpath must be relative and within the volume"
-        ))
-    };
-    if subpath.is_empty()
-        || subpath.starts_with('/')
-        || subpath.bytes().any(|b| matches!(b, b'\\' | b'\0' | b'\t' | b'\n' | b'\r'))
-    {
-        return Err(bad());
-    }
-    let mut depth = 0usize;
-    for seg in subpath.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return Err(bad()),
-            },
-            _ => depth += 1,
-        }
+        )));
     }
     Ok(())
 }
@@ -4377,42 +4347,18 @@ fn ports_map_of(bound: &[(super::ports::Binding, String, u16)], exposed: Option<
     Value::Object(m)
 }
 
-/// `[rows, cols]`, as Docker sends `ConsoleSize`; zeros mean unknown.
+/// `[rows, cols]`, as Docker sends `ConsoleSize`; zeros mean unknown. A
+/// size past 65535 is refused, as a resize's is, never cut to its low bits.
 fn console_size(v: &Value) -> Option<(u16, u16)> {
     let a = v.as_array()?;
-    let (h, w) = (a.first()?.as_u64()? as u16, a.get(1)?.as_u64()? as u16);
+    let (h, w) = (u16::try_from(a.first()?.as_u64()?).ok()?, u16::try_from(a.get(1)?.as_u64()?).ok()?);
     (h > 0 && w > 0).then_some((h, w))
 }
 
-/// Entrypoint and Cmd of a new container, by Docker's rules (moby's
-/// `daemon/create.go`, `merge`): an empty Cmd counts as none, so `"Cmd": []`
-/// takes the image's Cmd like a missing one does (Testcontainers sends `[]`
-/// for its Ryuk container). Only a non-empty Entrypoint drops the image's
-/// Cmd; a missing one keeps the image's Entrypoint, an empty one clears it.
-/// `--entrypoint=` and `--entrypoint ""` reach here as `[""]`: Docker counts
-/// that as given, so the image's Cmd is dropped, then clears it, so only the
-/// request's Cmd runs, and with none there is nothing to run. Kept as `[""]`,
-/// the empty name was looked up on PATH and came back as the first PATH
-/// directory. An image built with `ENTRYPOINT [""]` holds `[""]` too: Docker
-/// clears it after taking the image's, so the Cmd runs alone.
+/// Entrypoint and Cmd of a new container, by Docker's merge
+/// (command_words.rs); a container with nothing to run is refused.
 fn command(entrypoint: Option<Vec<String>>, cmd: Option<Vec<String>>, image_entrypoint: &[String], image_cmd: &[String]) -> Result<(Vec<String>, Vec<String>), Error> {
-    let mut cmd = cmd.unwrap_or_default();
-    let entrypoint = match entrypoint {
-        Some(e) if !e.is_empty() => e,
-        e => {
-            if cmd.is_empty() {
-                cmd = image_cmd.to_vec();
-            }
-            e.unwrap_or_else(|| image_entrypoint.to_vec())
-        }
-    };
-    if entrypoint != [""] {
-        return Ok((entrypoint, cmd));
-    }
-    if cmd.is_empty() {
-        return Err(Error::BadRequest("No command specified".into()));
-    }
-    Ok((vec![], cmd))
+    command_words(entrypoint, cmd, image_entrypoint, image_cmd, |words: &[String]| words.to_vec()).ok_or_else(|| Error::BadRequest("No command specified".into()))
 }
 
 /// The primary network when NetworkMode is empty, `default` or `bridge`: the first
@@ -4488,13 +4434,23 @@ fn caps_from(host: &Value) -> Result<u64, Error> {
         }
         CAPS.iter().position(|c| *c == n).map(|i| 1u64 << i).ok_or_else(|| Error::BadRequest(format!("unknown capability: {name:?}")))
     };
-    let mut mask = DEFAULT_CAPS.iter().map(|c| bit(c)).sum::<Result<u64, Error>>()?;
-    for d in &drop {
-        mask &= !bit(d)?;
-    }
-    for a in &add {
-        mask |= bit(a)?;
-    }
+    let all = (1u64 << CAPS.len()) - 1;
+    let drops = drop.iter().map(|d| bit(d)).collect::<Result<Vec<u64>, Error>>()?;
+    let adds = add.iter().map(|a| bit(a)).collect::<Result<Vec<u64>, Error>>()?;
+    // Docker's TweakCapabilities: with ALL added, every capability is kept
+    // but the ones dropped by name (a dropped ALL drops none of them).
+    let mask = if adds.contains(&all) {
+        drops.iter().filter(|&&d| d != all).fold(all, |m, d| m & !d)
+    } else {
+        let mut mask = DEFAULT_CAPS.iter().map(|c| bit(c)).sum::<Result<u64, Error>>()?;
+        for d in &drops {
+            mask &= !d;
+        }
+        for a in &adds {
+            mask |= a;
+        }
+        mask
+    };
     // Dropping everything still has to be told apart from "default".
     Ok(if mask == 0 { 1u64 << 63 } else { mask })
 }
@@ -4514,7 +4470,7 @@ fn amd64_runs() -> bool {
 /// One binfmt_misc rule, as the kernel prints it: enabled, and its magic is
 /// an x86-64 ELF header (class 64, little-endian, machine 0x3e).
 fn binfmt_runs_amd64(rule: &str) -> bool {
-    rule.lines().next() == Some("enabled") && rule.lines().any(|l| l.strip_prefix("magic ").is_some_and(|m| m.starts_with("7f454c460201") && m.get(36..40) == Some("3e00")))
+    binfmt_runs_amd64_bytes(rule.as_bytes())
 }
 
 /// cgroup v2's `cpu.weight` (1–10000) for Docker's CPU shares (2–262144), as
@@ -4899,6 +4855,20 @@ pub(super) fn create(req: &Request, engine: &Engine) -> Result<Value, Error> {
 const SECCOMP_UNCONFINED_WARNING: &str =
     "seccomp=unconfined lifts the default syscall filter, but Asagiri keeps its host boundary: io_uring and vsock sockets stay blocked";
 
+/// Refuses a `no-new-privileges=` (or the deprecated `no-new-privileges:`)
+/// option whose value Go's `strconv.ParseBool` does not read, as Docker's
+/// `parseSecurityOpt` does, instead of running the container without
+/// NO_NEW_PRIVS (`engine::security_flags` sets it only for a true spelling).
+fn no_new_privileges_values(security_opt: &[String]) -> Result<(), String> {
+    for opt in security_opt {
+        let value = opt.strip_prefix("no-new-privileges=").or_else(|| opt.strip_prefix("no-new-privileges:"));
+        if value.is_some_and(|v| !matches!(v, "1" | "t" | "T" | "TRUE" | "true" | "True" | "0" | "f" | "F" | "FALSE" | "false" | "False")) {
+            return Err(format!("invalid --security-opt 2: {opt:?}"));
+        }
+    }
+    Ok(())
+}
+
 fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_service: bool, record_distro: Option<String>) -> Result<Value, Error> {
     let wsl_distro = caller.wsl_distro();
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
@@ -4933,6 +4903,7 @@ fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_serv
     // be asked for fails the create, before anything (volumes) is made for it.
     super::apparmor::choice(&strings(&host["SecurityOpt"]).unwrap_or_default()).map_err(Error::BadRequest)?;
     super::selinux::parse_label_opts(&strings(&host["SecurityOpt"]).unwrap_or_default()).map_err(Error::BadRequest)?;
+    no_new_privileges_values(&strings(&host["SecurityOpt"]).unwrap_or_default()).map_err(Error::BadRequest)?;
     // NetworkMode `bridge` too: Docker joins only the endpoints' networks
     // when there are any, whatever the mode names (k3d sends `bridge` with
     // its cluster network, Kiri-727), unless they list bridge.
@@ -5294,14 +5265,10 @@ pub(super) fn endpoint_address(ep: &Value) -> Result<(String, String, String), E
 
 /// `HostConfig.Links`: `name:alias`, `name` or Docker's own `/name:/me/alias`.
 pub(super) fn parse_link(l: &str) -> Option<(&str, &str)> {
-    let (name, alias) = l.split_once(':').unwrap_or((l, l));
-    let name = name.trim_start_matches('/');
-    let alias = alias.rsplit('/').next().unwrap_or(alias);
-    (!name.is_empty()
-        && !name.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-        && valid_hosts_name(alias)
-        && !alias.bytes().any(|b| b.is_ascii_whitespace()))
-    .then_some((name, alias))
+    let (start, end, alias) = parse_link_bounds(l.as_bytes())?;
+    // Each bound is an end of the text or next to an ASCII ':' or '/', so
+    // it falls between characters.
+    Some((&l[start..end], &l[alias..]))
 }
 
 fn links_from(list: &[String], engine: &Engine) -> Result<Vec<super::engine::Link>, Error> {
@@ -6672,29 +6639,6 @@ pub(super) fn archive_get(req: &Request, engine: &Engine, id: &str, caller: &Cal
     http::end(w)?;
     drop(stream);
     Ok(Next::KeepAlive)
-}
-
-/// `docker cp` into a container: the body is a tar archive, streamed to the
-/// guest as it arrives.
-#[derive(Debug, PartialEq)]
-enum Upload {
-    Tar,
-    Gzip,
-    Zstd,
-    Unsupported(&'static str),
-}
-
-/// What an archive upload (`docker cp` in, `docker load`) is, from its first
-/// bytes. Docker accepts tar, gzip, bzip2, xz and zstd here; anything that
-/// isn't compressed is tar.
-fn upload_compression(head: &[u8]) -> Upload {
-    match head {
-        [0x1f, 0x8b, ..] => Upload::Gzip,
-        [b'B', b'Z', b'h', ..] => Upload::Unsupported("bzip2"),
-        [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Upload::Unsupported("xz"),
-        [0x28, 0xb5, 0x2f, 0xfd, ..] => Upload::Zstd,
-        _ => Upload::Tar,
-    }
 }
 
 /// A read of the upload failed. A damaged gzip or zstd archive is the
@@ -8622,6 +8566,16 @@ mod tests {
         assert_eq!(exposed_ports(&exposed_port_keys(&body, &Value::Null)), vec![443]);
     }
 
+    /// A host port is digits, as a container port is: "+8080" is refused
+    /// like Docker refuses it, not bound as 8080.
+    #[test]
+    fn host_ports_with_a_sign_are_refused() {
+        let with = |host_port: &str| json!({"HostConfig": {"PortBindings": {"80/tcp": [{"HostPort": host_port}]}}});
+        assert_eq!(port_bindings(&with("8080"), &Value::Null).unwrap()[0].host_port, 8080);
+        assert_eq!(port_bindings(&with(""), &Value::Null).unwrap()[0].host_port, 0);
+        assert!(matches!(port_bindings(&with("+8080"), &Value::Null), Err(Error::BadRequest(_))));
+    }
+
     #[test]
     fn inspection_preserves_exposed_protocols_and_legacy_records() {
         use super::super::ports::Binding;
@@ -9085,42 +9039,6 @@ mod tests {
         assert_eq!(version()["KernelVersion"], GUEST_KERNEL);
     }
 
-    fn v(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    /// Testcontainers creates Ryuk with `"Cmd": []` and no Entrypoint; Docker
-    /// runs the image's Cmd then, so must Asagiri.
-    #[test]
-    fn an_empty_cmd_takes_the_images_cmd() {
-        let (entrypoint, cmd) = command(None, Some(Vec::new()), &[], &v(&["/bin/ryuk"])).unwrap();
-        assert_eq!((entrypoint, cmd), (Vec::new(), v(&["/bin/ryuk"])));
-    }
-
-    #[test]
-    fn a_missing_cmd_takes_the_images_cmd_and_entrypoint() {
-        let (entrypoint, cmd) = command(None, None, &v(&["docker-entrypoint.sh"]), &v(&["postgres"])).unwrap();
-        assert_eq!((entrypoint, cmd), (v(&["docker-entrypoint.sh"]), v(&["postgres"])));
-    }
-
-    #[test]
-    fn a_given_cmd_replaces_the_images_cmd_and_keeps_its_entrypoint() {
-        let (entrypoint, cmd) = command(None, Some(v(&["postgres", "-c", "fsync=off"])), &v(&["docker-entrypoint.sh"]), &v(&["postgres"])).unwrap();
-        assert_eq!((entrypoint, cmd), (v(&["docker-entrypoint.sh"]), v(&["postgres", "-c", "fsync=off"])));
-    }
-
-    #[test]
-    fn a_given_entrypoint_drops_the_images_cmd() {
-        let (entrypoint, cmd) = command(Some(v(&["/bin/sh"])), None, &v(&["docker-entrypoint.sh"]), &v(&["postgres"])).unwrap();
-        assert_eq!((entrypoint, cmd), (v(&["/bin/sh"]), Vec::new()));
-    }
-
-    #[test]
-    fn an_empty_entrypoint_clears_the_images_entrypoint_but_keeps_its_cmd() {
-        let (entrypoint, cmd) = command(Some(Vec::new()), None, &v(&["docker-entrypoint.sh"]), &v(&["postgres"])).unwrap();
-        assert_eq!((entrypoint, cmd), (Vec::new(), v(&["postgres"])));
-    }
-
     #[test]
     fn an_empty_entrypoint_string_resets_without_inheriting_cmd() {
         let s = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -9155,35 +9073,18 @@ mod tests {
         assert_eq!(crate::client::engine_version(&json!({"Version": "0.2.0"})), Some("0.2.0"));
     }
 
-    /// Docker's merge of a create's Entrypoint and Cmd with the image's.
+    /// The merge itself is proved for every request (command_words.rs);
+    /// `command` copies the image's lists into it and names a container with
+    /// nothing to run as Docker does.
     #[test]
-    fn create_command_follows_docker() {
+    fn create_command_copies_the_images_lists_and_refuses_nothing_to_run() {
         let s = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let (ie, ic) = (s(&["/entry"]), s(&["/bin/ryuk"]));
-        // Testcontainers (Java, .NET): "Cmd": [] means the image's Cmd.
-        assert_eq!(command(None, Some(vec![]), &ie, &ic).ok(), Some((ie.clone(), ic.clone())));
         assert_eq!(command(None, None, &ie, &ic).ok(), Some((ie.clone(), ic.clone())));
-        assert_eq!(command(None, Some(s(&["x"])), &ie, &ic).ok(), Some((ie.clone(), s(&["x"]))));
-        // A non-empty Entrypoint drops the image's Cmd.
-        assert_eq!(command(Some(s(&["sh"])), None, &ie, &ic).ok(), Some((s(&["sh"]), vec![])));
-        assert_eq!(command(Some(s(&["sh"])), Some(vec![]), &ie, &ic).ok(), Some((s(&["sh"]), vec![])));
-        assert_eq!(command(Some(s(&["sh"])), Some(s(&["-c", "x"])), &ie, &ic).ok(), Some((s(&["sh"]), s(&["-c", "x"]))));
-        // "Entrypoint": [] clears the image's and keeps its Cmd.
-        assert_eq!(command(Some(vec![]), None, &ie, &ic).ok(), Some((vec![], ic.clone())));
-        // `--entrypoint=` sends [""]: no entrypoint, and the image's Cmd is dropped too.
-        assert_eq!(command(Some(s(&[""])), Some(s(&["/bin/sh", "-c", "echo ok"])), &ie, &ic).ok(), Some((vec![], s(&["/bin/sh", "-c", "echo ok"]))));
         assert!(matches!(command(Some(s(&[""])), None, &ie, &ic), Err(Error::BadRequest(m)) if m == "No command specified"));
         assert!(matches!(command(Some(s(&[""])), Some(vec![]), &ie, &ic), Err(Error::BadRequest(_))));
-        // An image built or committed with ENTRYPOINT [""] has no entrypoint either (#1091):
-        // its Cmd, or the request's, runs alone, and --entrypoint overrides it cleanly.
+        // An image built or committed with ENTRYPOINT [""] and no Cmd anywhere (#1091).
         let empty = s(&[""]);
-        assert_eq!(command(None, None, &empty, &ic).ok(), Some((vec![], ic.clone())));
-        assert_eq!(command(None, Some(vec![]), &empty, &ic).ok(), Some((vec![], ic.clone())));
-        assert_eq!(command(None, Some(s(&["x", "y"])), &empty, &ic).ok(), Some((vec![], s(&["x", "y"]))));
-        assert_eq!(command(Some(vec![]), None, &empty, &ic).ok(), Some((vec![], ic.clone())));
-        assert_eq!(command(Some(s(&["/bin/echo"])), None, &empty, &ic).ok(), Some((s(&["/bin/echo"]), vec![])));
-        assert_eq!(command(Some(s(&["/bin/echo"])), Some(s(&["hi"])), &empty, &ic).ok(), Some((s(&["/bin/echo"]), s(&["hi"]))));
-        // Asagiri's words for it, as everywhere else in this file.
         assert!(matches!(command(None, None, &empty, &[]), Err(Error::BadRequest(m)) if m == "No command specified"));
         assert!(matches!(command(None, Some(vec![]), &empty, &[]), Err(Error::BadRequest(m)) if m == "No command specified"));
     }
@@ -9415,14 +9316,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// `ConsoleSize` past what a terminal size holds is ignored, not
+    /// wrapped: 65537 rows used to become 1 row.
     #[test]
-    fn archive_uploads_are_sniffed() {
-        assert_eq!(upload_compression(&[0x1f, 0x8b, 8, 0, 0, 0]), Upload::Gzip);
-        assert_eq!(upload_compression(b"BZh91A"), Upload::Unsupported("bzip2"));
-        assert_eq!(upload_compression(&[0xfd, b'7', b'z', b'X', b'Z', 0]), Upload::Unsupported("xz"));
-        assert_eq!(upload_compression(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0]), Upload::Zstd);
-        assert_eq!(upload_compression(b"etc/ho"), Upload::Tar);
-        assert_eq!(upload_compression(b""), Upload::Tar);
+    fn console_sizes_past_u16_are_ignored() {
+        assert_eq!(console_size(&json!([24, 80])), Some((24, 80)));
+        assert_eq!(console_size(&json!([65535, 65535])), Some((65535, 65535)));
+        assert_eq!(console_size(&json!([65537, 80])), None);
+        assert_eq!(console_size(&json!([24, 65616])), None);
+        assert_eq!(console_size(&json!([65536, 80])), None);
+        assert_eq!(console_size(&json!([0, 80])), None);
+    }
+
+    /// `--cap-add ALL --cap-drop MKNOD` keeps every capability but MKNOD,
+    /// as Docker's TweakCapabilities does; the drop used to be undone.
+    #[test]
+    fn a_drop_beside_cap_add_all_is_kept() {
+        let all = (1u64 << CAPS.len()) - 1;
+        let bit = |name: &str| 1u64 << CAPS.iter().position(|c| *c == name).unwrap();
+        let caps = |add: Value, drop: Value| caps_from(&json!({"CapAdd": add, "CapDrop": drop})).unwrap();
+        assert_eq!(caps(json!(["ALL"]), json!(["MKNOD"])), all & !bit("MKNOD"));
+        assert_eq!(caps(json!(["ALL"]), json!(["ALL"])), all);
+        assert_eq!(caps(json!(["ALL"]), json!([])), all);
+        assert_eq!(caps(json!(["NET_ADMIN"]), json!(["ALL"])), bit("NET_ADMIN"));
+        assert_eq!(caps(json!(["NET_ADMIN"]), json!(["NET_ADMIN"])), default_caps_mask() | bit("NET_ADMIN"));
+        assert_eq!(caps(json!([]), json!(["MKNOD"])), default_caps_mask() & !bit("MKNOD"));
     }
 
     /// `docker image inspect` shows the image's `config.Labels` (#206): a
@@ -9611,7 +9529,7 @@ mod tests {
     }
 
     /// Every one of Asagiri's own endpoints that changes something is refused
-    /// on a container's connection, unless listed in `CONTAINER_MAY`; GETs
+    /// on a container's connection, but `POST /asagiri/wake` (container_may.rs); GETs
     /// and HEADs stay open. The routes are read from `route` itself and
     /// from `ops::route` (which it asks first), so one added later is
     /// covered too.
@@ -9627,12 +9545,9 @@ mod tests {
             assert!(routes.iter().any(|(m, p)| (m.as_str(), p.as_str()) == known), "{known:?} not found in route(): {routes:?}");
         }
         for (m, p) in &routes {
-            let open = matches!(m.as_str(), "GET" | "HEAD") || CONTAINER_MAY.contains(&(m.as_str(), p.as_str()));
+            let open = matches!(m.as_str(), "GET" | "HEAD") || (m.as_str(), p.as_str()) == ("POST", "/asagiri/wake");
             assert_eq!(container_may(m, p), open, "{m} {p}");
         }
-        assert!(!container_may("PATCH", "/asagiri/anything/new"));
-        assert!(!container_may("POST", "/asagiri"));
-        assert!(container_may("POST", "/containers/create") && container_may("GET", "/asagiri/registry-mirrors") && container_may("HEAD", "/asagiri/registry-mirrors"));
         // The reader itself: arms of several methods are read as each, and
         // a /asagiri path it cannot read stops the test.
         let read = asagiri_routes("        (\"POST\" | \"DELETE\", \"/asagiri/x\") => {}\n        (\"GET\" | \"HEAD\", p) if p.strip_prefix(\"/asagiri/y/\").is_some() => {\n            go(p.strip_prefix(\"/asagiri/y/\"));\n        }");
@@ -11305,10 +11220,8 @@ mod network_option_tests {
         let qemu = "enabled\ninterpreter /usr/libexec/qemu-binfmt/x86_64-binfmt-P\nflags: POCF\noffset 0\nmagic 7f454c4602010100000000000000000002003e00\nmask fffffffffffefefcfffffffffffffffffeffffff\n";
         assert!(super::binfmt_runs_amd64(qemu));
         assert!(!super::binfmt_runs_amd64(&qemu.replace("enabled", "disabled")));
-        // aarch64 (machine b7) and 32-bit x86 (class 01, machine 03) are not it.
-        assert!(!super::binfmt_runs_amd64(&qemu.replace("02003e00", "0200b700")));
-        assert!(!super::binfmt_runs_amd64("enabled\nmagic 7f454c4601010100000000000000000002000300\n"));
-        assert!(!super::binfmt_runs_amd64("enabled\nextension .exe\n"));
+        // Every other rule (aarch64, 32-bit x86, no magic line) is proved:
+        // proofs/asagiri-api-binfmt-runs-amd64-bytes.
     }
 
     #[test]
@@ -12299,6 +12212,39 @@ mod network_option_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `--security-opt no-new-privileges=<value>` with a value Go's
+    /// `strconv.ParseBool` does not read fails the create with 400, as Docker
+    /// refuses it, instead of running without NO_NEW_PRIVS; every ParseBool
+    /// spelling, with `=` or `:`, and the bare option are accepted.
+    #[test]
+    fn create_refuses_an_invalid_no_new_privileges_value() {
+        let dir = std::env::temp_dir().join(format!("asagiri-nnp-value-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = super::super::engine::boot_without_vm(&dir);
+        let cfg = json!({"created": "2026-11-23T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Cmd": ["true"]}});
+        let mut w = engine.store.ingest().unwrap();
+        io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        engine.store.put_image(asagiri_image::archive::from_config("demo:local".into(), &digest, &cfg, Vec::new())).unwrap();
+        let create_with = |opt: &str| {
+            let body = json!({"Image": "demo:local", "HostConfig": {"SecurityOpt": [opt]}});
+            super::create(&Request::internal("POST", "/containers/create", &[], serde_json::to_vec(&body).unwrap()), &engine)
+        };
+        for bad in ["no-new-privileges=yes", "no-new-privileges:yes", "no-new-privileges=", "no-new-privileges=true=1", "no-new-privileges=on"] {
+            match create_with(bad) {
+                Err(e) => assert_eq!(super::status_of(e).0, 400, "{bad}"),
+                other => panic!("create with {bad}: {other:?}"),
+            }
+        }
+        for good in ["no-new-privileges", "no-new-privileges=1", "no-new-privileges=false", "no-new-privileges:True", "no-new-privileges=F", "no-new-privileges:0"] {
+            assert!(create_with(good).is_ok(), "{good}");
+        }
+        assert_eq!(engine.each(|c| Some(c.id.clone())).len(), 6, "only the valid options made containers");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Creates a container from `body` (on an image with a VOLUME line) and
     /// returns its inspect, as `docker inspect` shows it.
     fn inspect_after_create(name: &str, body: Value) -> Value {
@@ -12871,24 +12817,15 @@ mod network_option_tests {
     }
 
     /// `--add-host name:ip` and `--hostname` are written into the container's
-    /// /etc/hosts by the guest, so neither may add a line of its own.
+    /// /etc/hosts by the guest, so neither may add a line of its own. Every
+    /// byte string is proved (proofs/asagiri-api-valid-hostname-bytes and
+    /// -valid-hosts-name-bytes); this checks that the names reach them.
     #[test]
     fn host_names_are_checked_before_they_are_written() {
-        assert!(super::valid_hostname("db"));
-        assert!(super::valid_hostname("host.docker.internal"));
-        // What Docker takes, Asagiri takes: Compose files name hosts like these.
-        for ok in ["my_app", "My.Host_1", "-db", "db-", "a..b", "db."] {
-            assert!(super::valid_hostname(ok), "{ok}");
-        }
-        for bad in ["db\n1.2.3.4 evil", "db\r", "db\tx", "db\0", ""] {
-            assert!(!super::valid_hostname(bad), "{bad:?}");
-        }
-        // A hosts name is as free as Docker leaves it, short of a control character.
-        assert!(super::valid_hosts_name("my_app.local"));
+        assert!(super::valid_hostname("my_app"));
+        assert!(!super::valid_hostname("db\n1.2.3.4 evil"));
         assert!(super::valid_hosts_name("a b"), "Docker takes it: two names for one address");
-        for bad in ["db\t1.2.3.4 evil", "db\n", "db\r", "db\0", ""] {
-            assert!(!super::valid_hosts_name(bad), "{bad:?}");
-        }
+        assert!(!super::valid_hosts_name("db\t1.2.3.4 evil"));
     }
 
     /// `--memory-swap` as Docker Engine takes it (Kiri-523): memory plus swap,
@@ -14240,27 +14177,11 @@ mod ps_port_filter_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Boundary 5. The callers' plugin isolation (boundary 1) is proved for
+    /// every request by container_may.rs and wsl_may.rs; the label families
+    /// by label_word.rs, and this checks the wrappers that pass them a key.
     #[test]
-    fn boundary1_and_5_caller_and_label_isolation_for_plugins() {
-        // Containers with the Docker socket can NEVER read or mutate /asagiri/plugins/*
-        for method in ["GET", "HEAD", "POST", "PUT", "DELETE"] {
-            for path in [
-                "/asagiri/plugins",
-                "/asagiri/plugins/install",
-                "/asagiri/plugins/prompt",
-                "/asagiri/plugins/acme/settings",
-                "/asagiri/plugins/acme/job",
-            ] {
-                assert!(!container_may(method, path), "container_may({method}, {path}) must be false");
-            }
-        }
-        // Integrated WSL distros may read GET/HEAD but never mutate /asagiri/plugins/*
-        assert!(wsl_may("GET", "/asagiri/plugins"));
-        for method in ["POST", "PUT", "DELETE"] {
-            for path in ["/asagiri/plugins/install", "/asagiri/plugins/acme/settings", "/asagiri/plugins/acme"] {
-                assert!(!wsl_may(method, path), "wsl_may({method}, {path}) must be false");
-            }
-        }
+    fn boundary5_label_isolation_for_plugins() {
         // Container images and untrusted callers cannot spoof asagiri.plugin* control labels
         for label in ["asagiri.plugin", "asagiri.plugin.id", "asagiri.plugin.token"] {
             assert!(is_image_reserved_label(label), "{label} must be image-reserved");

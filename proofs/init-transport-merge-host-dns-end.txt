@@ -1,0 +1,6 @@
+        }
+    }
+    proof {
+        assert(fallback@.subrange(0, fallback@.len() as int) =~= fallback@);
+    }
+    out

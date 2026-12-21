@@ -24,6 +24,10 @@ use asagiri_proto::KeeperRecord;
 
 use super::{keeper, sys};
 
+mod exe_trusted;
+
+use exe_trusted::{exe_trusted, ExeCandidate};
+
 /// Linux `<asm-generic/socket.h>` `SO_PEERPIDFD` (Linux 6.5+, x86_64 & aarch64).
 const SO_PEERPIDFD: libc::c_int = 77;
 
@@ -160,9 +164,8 @@ pub fn verify_peer_opts(
     if want_uid == 0 && exe_uid != 0 && !keeper::is_test_self_exe(exe_dev, exe_ino) {
         return Err(PeerReject::Exe(format!("peer exe owned by uid {exe_uid}, expected 0")));
     }
-    let matches_daemon = (exe_dev, exe_ino) == (rec.daemon_dev, rec.daemon_ino) && (rec.daemon_dev != 0 || rec.daemon_ino != 0);
-    let matches_installed = !matches_daemon && matches_installed_asagiri(exe_dev, exe_ino, want_uid, installed_bins);
-    if !matches_daemon && !matches_installed {
+    let candidates = installed_candidates(installed_bins);
+    if !exe_trusted(exe_dev, exe_ino, rec.daemon_dev, rec.daemon_ino, want_uid, &candidates) {
         return Err(PeerReject::Exe(format!(
             "peer exe ({exe_dev}:{exe_ino}) matches neither recorded daemon ({}:{}) nor installed asagiri",
             rec.daemon_dev, rec.daemon_ino
@@ -195,7 +198,9 @@ pub fn check_peer_cgroup(peer_cg: &str, own_cg: &str, pod_cgroup_parent: &str) -
     let parent = pod_cgroup_parent.trim().trim_matches('/');
 
     // Allow `asagiri.service` explicitly, or matching the keeper's own non-container cgroup.
-    let is_asagiri_service = peer == "asagiri.service" || peer.ends_with("/asagiri.service");
+    // A cgroup named `asagiri.service` inside a container cgroup is still a container's.
+    let is_asagiri_service =
+        (peer == "asagiri.service" || peer.ends_with("/asagiri.service")) && !is_container_cgroup(peer, parent);
     let own_is_container = is_container_cgroup(own, parent);
     if is_asagiri_service || (!own.is_empty() && !own_is_container && peer == own) {
         return Ok(());
@@ -227,24 +232,15 @@ fn is_container_cgroup(norm_cg: &str, norm_pod_parent: &str) -> bool {
     false
 }
 
-fn matches_installed_asagiri(exe_dev: u64, exe_ino: u64, want_uid: u32, installed_bins: &[PathBuf]) -> bool {
+/// The metadata of every installed `asagiri` path that can be read, for
+/// `exe_trusted`; a path whose metadata cannot be read is skipped.
+fn installed_candidates(installed_bins: &[PathBuf]) -> Vec<ExeCandidate> {
+    let mut out = Vec::with_capacity(installed_bins.len());
     for path in installed_bins {
         let Ok(md) = std::fs::metadata(path) else { continue };
-        if !md.file_type().is_file() {
-            continue;
-        }
-        if md.uid() != want_uid {
-            continue;
-        }
-        // Must not be writable by group or others (m8).
-        if md.mode() & 0o022 != 0 {
-            continue;
-        }
-        if md.dev() == exe_dev && md.ino() == exe_ino {
-            return true;
-        }
+        out.push(ExeCandidate { is_file: md.file_type().is_file(), uid: md.uid(), mode: md.mode(), dev: md.dev(), ino: md.ino() });
     }
-    false
+    out
 }
 
 fn get_peer_cred(fd: RawFd) -> io::Result<libc::ucred> {
@@ -293,7 +289,7 @@ fn pidfd_pid(pidfd: RawFd) -> Option<u32> {
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Pid:") {
             let pid = rest.trim().parse::<i64>().ok()?;
-            return (pid > 0).then_some(pid as u32);
+            return u32::try_from(pid).ok().filter(|&pid| pid > 0);
         }
     }
     None
@@ -354,6 +350,24 @@ mod tests {
             "/custom-pods/team-a/ctr1",
         ] {
             assert!(check_peer_cgroup(bad, own, parent).is_err(), "expected refuse for {bad}");
+        }
+    }
+
+    #[test]
+    fn cgroup_named_asagiri_service_inside_a_container_is_refused() {
+        let own = "/system.slice/asagiri.service";
+        let parent = "/custom-pods/team-a";
+
+        for bad in [
+            "/kubepods/burstable/pod1/asagiri.service",
+            "/kubepods.slice/kubepods-besteffort.slice/asagiri.service",
+            "/asagiri/abcdef/asagiri.service",
+            "/custom-pods/team-a/asagiri.service",
+        ] {
+            assert!(check_peer_cgroup(bad, own, parent).is_err(), "expected refuse for {bad}");
+        }
+        for ok in ["/system.slice/asagiri.service", "/asagiri.service"] {
+            assert!(check_peer_cgroup(ok, own, parent).is_ok(), "expected allow for {ok}");
         }
     }
 

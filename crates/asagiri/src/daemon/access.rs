@@ -32,6 +32,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod cached_admission;
+mod is_group_member;
+mod nss_step;
+mod peer_holds_gid;
+use cached_admission::cached_admission;
+use is_group_member::is_group_member;
+use nss_step::{NssStep, nss_step};
+use peer_holds_gid::peer_holds_gid;
+
 /// How often the people still connected are checked again.
 const RECHECK: Duration = Duration::from_secs(2);
 /// Groups with more distinct members than this skip the access list and fall
@@ -58,17 +67,17 @@ unsafe fn nss<T>(mut call: impl FnMut(*mut T, *mut c_char, usize, *mut *mut T) -
         // SAFETY: passwd and group are plain data; all-zero is a valid value.
         let mut rec: T = unsafe { std::mem::zeroed() };
         let mut out: *mut T = std::ptr::null_mut();
-        match call(&mut rec, buf.as_mut_ptr(), buf.len(), &mut out) {
-            0 if out.is_null() => return Ok(None),
+        let ret = call(&mut rec, buf.as_mut_ptr(), buf.len(), &mut out);
+        // GNU NSS returns zero with a null record for absence. A provider
+        // can return ENOENT when its own socket or database is missing, so
+        // only other C libraries read ENOENT and ESRCH as no record.
+        match nss_step(ret, out.is_null(), size, cfg!(not(target_env = "gnu"))) {
+            NssStep::Absent => return Ok(None),
             // The record's strings point into `buf`, whose heap storage moves with it.
-            0 => return Ok(Some(Rec { rec, _buf: buf })),
+            NssStep::Found => return Ok(Some(Rec { rec, _buf: buf })),
             // Groups of many thousands of names run to megabytes.
-            libc::ERANGE if size < 1 << 28 => size *= 2,
-            // GNU NSS returns zero with a null record for absence. A provider
-            // can return ENOENT when its own socket or database is missing.
-            #[cfg(not(target_env = "gnu"))]
-            libc::ENOENT | libc::ESRCH => return Ok(None),
-            e => return Err(io::Error::from_raw_os_error(e)),
+            NssStep::Grow(next) => size = next,
+            NssStep::Fail(e) => return Err(io::Error::from_raw_os_error(e)),
         }
     }
 }
@@ -218,6 +227,11 @@ fn status_euid_matches(status: &str, want_uid: u32) -> bool {
         == Some(want_uid)
 }
 
+/// The most of a `/proc/<pid>` file read. A longer file reads as unreadable
+/// rather than as its first part: a `Groups:` line cut mid-number would name
+/// another gid (`998` read as `99`).
+const PROC_FILE_LIMIT: usize = 64 * 1024;
+
 fn read_proc_file_at(dir_fd: std::os::fd::RawFd, name: &CStr) -> Option<String> {
     use std::io::Read;
     use std::os::fd::FromRawFd;
@@ -229,7 +243,10 @@ fn read_proc_file_at(dir_fd: std::os::fd::RawFd, name: &CStr) -> Option<String> 
     // SAFETY: `raw` is a freshly opened descriptor owned here.
     let f = unsafe { std::fs::File::from_raw_fd(raw) };
     let mut out = String::new();
-    f.take(64 * 1024).read_to_string(&mut out).ok()?;
+    f.take(PROC_FILE_LIMIT as u64 + 1).read_to_string(&mut out).ok()?;
+    if out.len() > PROC_FILE_LIMIT {
+        return None;
+    }
     Some(out)
 }
 
@@ -287,13 +304,14 @@ impl PinnedPeer {
     }
 
     fn holds_gid(&self, want_gid: u32) -> bool {
-        self.gid == want_gid || self.groups.contains(&want_gid)
+        peer_holds_gid(self.gid, &self.groups, want_gid)
     }
 }
 
 /// Whether the account is in the group by name or as its primary group.
 fn group_member(user: &CStr, primary_gid: libc::gid_t, group: &libc::group) -> bool {
-    primary_gid == group.gr_gid || names(group).contains(&user)
+    let members: Vec<&[u8]> = names(group).into_iter().map(CStr::to_bytes).collect();
+    is_group_member(primary_gid, group.gr_gid, user.to_bytes(), &members)
 }
 
 /// The group's record, or `None` if the group was deleted: that leaves
@@ -372,13 +390,9 @@ impl Gate {
     }
 
     fn allowed(&self, uid: u32) -> io::Result<bool> {
-        if uid == 0 || uid == self.owner {
-            return Ok(true);
-        }
-        if let Some((yes, at)) = self.recent.lock().unwrap_or_else(|e| e.into_inner()).get(&uid)
-            && at.elapsed() < RECHECK
-        {
-            return Ok(*yes);
+        let cached = self.recent.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).map(|(yes, at)| (*yes, at.elapsed().as_nanos()));
+        if let Some(yes) = cached_admission(uid, self.owner, cached, RECHECK.as_nanos()) {
+            return Ok(yes);
         }
         let yes = member(uid, &self.group)?;
         self.remember(uid, yes);
@@ -707,7 +721,8 @@ pub fn acl_too_large(e: &io::Error) -> bool {
 
 /// The kernel's form of an access list (`system.posix_acl_access`): a version,
 /// then entries of tag, permissions and id, in tag order and, within a tag,
-/// in id order.
+/// in id order. Root and `u32::MAX` (`(uid_t)-1`, no account's id, which
+/// the kernel refuses in an entry, refusing the whole list) are left out.
 fn acl(uids: &[u32]) -> Vec<u8> {
     const USER_OBJ: u16 = 0x01;
     const USER: u16 = 0x02;
@@ -721,7 +736,7 @@ fn acl(uids: &[u32]) -> Vec<u8> {
         out.extend(perm.to_le_bytes());
         out.extend(id.to_le_bytes());
     }
-    let mut ids: Vec<u32> = uids.iter().copied().filter(|&u| u != 0).collect();
+    let mut ids: Vec<u32> = uids.iter().copied().filter(|&u| u != 0 && u != NO_ID).collect();
     ids.sort_unstable();
     ids.dedup();
     let mut out = 2u32.to_le_bytes().to_vec();
@@ -1036,6 +1051,34 @@ mod tests {
         // A changed GID closes it.
         assert_eq!(g.sweep_subjects_with(|_| unreachable!(), |u, gid| Ok(u == 54321 && gid == 999)), 1);
         assert!(g.open.lock().unwrap().is_empty());
+    }
+
+    /// A status file one byte over the limit is refused, not cut short.
+    #[test]
+    fn proc_file_longer_than_the_limit_is_refused() {
+        let dir = std::env::temp_dir().join(format!("asagiri-proc-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fits"), vec![b'1'; PROC_FILE_LIMIT]).unwrap();
+        std::fs::write(dir.join("long"), vec![b'1'; PROC_FILE_LIMIT + 1]).unwrap();
+        let d = std::fs::File::open(&dir).unwrap();
+        assert_eq!(read_proc_file_at(d.as_raw_fd(), c"fits").map(|s| s.len()), Some(PROC_FILE_LIMIT));
+        assert_eq!(read_proc_file_at(d.as_raw_fd(), c"long"), None);
+        drop(d);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn acl_leaves_out_the_invalid_uid() {
+        assert_eq!(acl(&[u32::MAX, 1000]), acl(&[1000]));
+        assert_eq!(acl(&[u32::MAX]), acl(&[]));
+    }
+
+    /// The lookup steps compare against these codes; they must be the C library's.
+    #[test]
+    fn nss_step_codes_are_the_libc_codes() {
+        assert_eq!(nss_step::ERANGE, libc::ERANGE);
+        assert_eq!(nss_step::ENOENT, libc::ENOENT);
+        assert_eq!(nss_step::ESRCH, libc::ESRCH);
     }
 
     #[test]

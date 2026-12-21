@@ -1,0 +1,71 @@
+{
+  "summary": "A plugin site entry allows a host exactly when the bytes are equal, or, for an entry `*.domain.tld`, when the host is a nonempty name, a dot and then `domain.tld`, so the wildcard never matches the bare domain, an empty label or a name glued to the domain.",
+  "source": "crates/asagiri/src/plugins/manifest/site_matches.rs",
+  "signature": "pub fn site_matches(pattern: &str, host: &str) -> bool {",
+  "minimum_verified": 9,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < suffix_len {",
+      "file": "proofs/asagiri-manifest-site-matches-loop.txt"
+    },
+    {
+      "anchor": "        if name[start + index] != pat[2 + index] {",
+      "file": "proofs/asagiri-manifest-site-matches-differ.txt"
+    },
+    {
+      "anchor": "    true",
+      "file": "proofs/asagiri-manifest-site-matches-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "match-bare-dot-domain",
+      "before": "if name.len() <= suffix_len + 1 {",
+      "after": "if name.len() < suffix_len + 1 {"
+    },
+    {
+      "name": "drop-dot-check",
+      "before": "if name[start - 1] != b'.' {",
+      "after": "if false {"
+    },
+    {
+      "name": "skip-first-suffix-byte",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "star-without-dot",
+      "before": "|| pat[1] != b'.'",
+      "after": "|| false"
+    },
+    {
+      "name": "exact-accepts-anything",
+      "before": "return pattern == host;",
+      "after": "return true;"
+    },
+    {
+      "name": "skip-a-suffix-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "exact-by-length",
+      "before": "return pattern == host;",
+      "after": "return pattern.len() == host.len();"
+    },
+    {
+      "name": "wrong-star-byte",
+      "before": "pat[0] != b'*'",
+      "after": "pat[0] != b'.'"
+    }
+  ],
+  "retired_tests": []
+}

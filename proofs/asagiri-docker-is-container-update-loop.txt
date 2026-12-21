@@ -1,0 +1,7 @@
+    while index < args.len()
+        invariant
+            0 <= index <= args@.len(),
+            forall|j: int| 0 <= j < index ==> !when_away(#[trigger] args@[j]@),
+            container == (exists|j: int| 0 <= j < index && !own_word(#[trigger] args@[j]@)),
+        decreases args@.len() - index,
+    {

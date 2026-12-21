@@ -1,0 +1,2 @@
+        let ghost old = name@;
+        if !name.is_empty() {

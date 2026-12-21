@@ -1,0 +1,7 @@
+    while i < b.len()
+        invariant
+            0 <= i <= b@.len(),
+            out@.len() <= i,
+            out@ + decoded(b@, form, i as int) == decoded(b@, form, 0),
+        decreases b@.len() - i,
+    {

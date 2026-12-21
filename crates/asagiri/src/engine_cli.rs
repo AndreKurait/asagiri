@@ -20,30 +20,12 @@ usage: asagiri engine start              start Asagiri's engine (waking the VM a
        asagiri engine restart            restart Asagiri's engine (applying updated VM settings)
        asagiri engine status [--json]    inspect engine state without waking a sleeping VM (exit 1 when stopped or not running)";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Action {
-    Help,
-    Start,
-    Stop,
-    Restart,
-    Status { json: bool },
-}
+mod action_of;
+use action_of::action_of;
+pub(crate) use action_of::Action;
 
 pub(crate) fn parse_args(args: &[String]) -> io::Result<Action> {
-    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
-        || matches!(args.first().map(String::as_str), Some("help"))
-    {
-        return Ok(Action::Help);
-    }
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["start"] => Ok(Action::Start),
-        ["stop"] => Ok(Action::Stop),
-        ["restart"] => Ok(Action::Restart),
-        ["status"] => Ok(Action::Status { json: false }),
-        ["status", "--json"] => Ok(Action::Status { json: true }),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
-    }
+    action_of(args).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -625,26 +607,13 @@ mod tests {
         words.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    // Which action each argument list is, is proved by
+    // proofs/asagiri-engine-cli-action-of.rs; this checks parse_args's
+    // wrapping: an action is Ok, a usage error is InvalidInput with USAGE.
     #[test]
-    fn parses_subcommands_help_and_rejects_unknown_arguments() {
-        assert_eq!(parse_args(&vec_s(&["start"])).unwrap(), Action::Start);
-        assert_eq!(parse_args(&vec_s(&["stop"])).unwrap(), Action::Stop);
-        assert_eq!(parse_args(&vec_s(&["restart"])).unwrap(), Action::Restart);
-        assert_eq!(parse_args(&vec_s(&["status"])).unwrap(), Action::Status { json: false });
+    fn parse_args_wraps_actions_and_rejects_unknown_arguments_with_usage() {
         assert_eq!(parse_args(&vec_s(&["status", "--json"])).unwrap(), Action::Status { json: true });
-
-        for h in [
-            &["--help"][..],
-            &["-h"],
-            &["help"],
-            &["start", "--help"],
-            &["stop", "-h"],
-            &["restart", "--help"],
-            &["status", "--help"],
-            &["status", "--json", "-h"],
-        ] {
-            assert_eq!(parse_args(&vec_s(h)).unwrap(), Action::Help, "{h:?}");
-        }
+        assert_eq!(parse_args(&vec_s(&["start", "--help"])).unwrap(), Action::Help);
 
         for bad in [&[][..], &["unknown"], &["start", "extra"], &["status", "--bogus"]] {
             let err = parse_args(&vec_s(bad)).unwrap_err();

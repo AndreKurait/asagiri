@@ -1,0 +1,6 @@
+        proof {
+            if same == true {
+                assert(bytes@ =~= flag@ + want@);
+            }
+        }
+        if same {

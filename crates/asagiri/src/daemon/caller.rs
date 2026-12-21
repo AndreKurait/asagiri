@@ -7,7 +7,7 @@
 //! engine's API. Docker's API has nothing that changes the engine's own
 //! settings, and Asagiri's own endpoints that change something (its settings,
 //! Stop, Sleep, ports, USB, the builder's limits) refuse a container's
-//! connection (api.rs, `CONTAINER_MAY`).
+//! connection (`container_may` in api/container_may.rs).
 //!
 //! What it doesn't, as with Docker:
 //! - A container you give writable host folders (`-v $HOME:/m`) can change

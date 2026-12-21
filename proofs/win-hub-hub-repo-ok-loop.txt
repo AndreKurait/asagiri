@@ -1,0 +1,9 @@
+    while index < repo.len()
+        invariant
+            0 <= index <= repo@.len(),
+            repo@.len() > 0,
+            repo@[0] != b'-',
+            forall|i: int| 0 <= i < index ==> hub_byte(#[trigger] repo@[i]),
+            forall|i: int| 0 <= i < index ==> !(#[trigger] dot_pair(repo@, i)),
+        decreases repo@.len() - index,
+    {

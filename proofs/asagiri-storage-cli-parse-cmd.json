@@ -1,0 +1,54 @@
+{
+  "summary": "The words after asagiri storage mean status (none or status), reclaim, or help (-h, --help or help alone, or -h/--help after status or reclaim); every other word list is refused.",
+  "source": "crates/asagiri/src/storage_cli/parse_cmd.rs",
+  "signature": "pub(super) fn parse_cmd(args: &[String]) -> Option<Cmd> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "no-words-refused",
+      "before": "        return Some(Cmd::Status);\n    }\n    let first",
+      "after": "        return None;\n    }\n    let first"
+    },
+    {
+      "name": "help-word-after-subcommand",
+      "before": "if second == \"-h\" || second == \"--help\" {",
+      "after": "if second == \"-h\" || second == \"--help\" || second == \"help\" {"
+    },
+    {
+      "name": "help-subcommand-takes-a-flag",
+      "before": "(first == \"reclaim\" || first == \"status\")",
+      "after": "(first == \"reclaim\" || first == \"status\" || first == \"help\")"
+    },
+    {
+      "name": "extra-words-ignored",
+      "before": "    if args.len() == 2 && (first",
+      "after": "    if args.len() >= 2 && (first"
+    },
+    {
+      "name": "unknown-word-is-status",
+      "before": "            return Some(Cmd::Help);\n        }\n        return None;",
+      "after": "            return Some(Cmd::Help);\n        }\n        return Some(Cmd::Status);"
+    },
+    {
+      "name": "reclaim-shows-status",
+      "before": "            return Some(Cmd::Reclaim);",
+      "after": "            return Some(Cmd::Status);"
+    },
+    {
+      "name": "review-status-help-dropped",
+      "before": "(first == \"reclaim\" || first == \"status\")",
+      "after": "(first == \"reclaim\" || first == \"reclaim\")"
+    },
+    {
+      "name": "review-second-reads-first",
+      "before": "let second = args[1].as_str();",
+      "after": "let second = args[0].as_str();"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,10 @@
+    while index < value.len()
+        invariant
+            value@.len() <= 128,
+            start == leading_slash(value@),
+            start <= index <= value@.len(),
+            start < value@.len(),
+            alnum(value@[start as int]),
+            forall|i: int| start <= i < index ==> name_byte(#[trigger] value@[i]),
+        decreases value@.len() - index,
+    {

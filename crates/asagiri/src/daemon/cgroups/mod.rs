@@ -3,6 +3,10 @@
 #[cfg(any(target_os = "linux", all(unix, test)))]
 pub mod systemd;
 
+mod slice_path;
+
+use slice_path::{SliceError, slice_cgroup_path};
+
 /// Default systemd slice for CRI pod holders and containers when kubelet
 /// supplies no `cgroup_parent` (or a non-slice cgroupfs path under systemd driver).
 pub const DEFAULT_POD_SLICE: &str = "asagiri-pods.slice";
@@ -59,42 +63,14 @@ pub fn container_cgroup_path(parent: &str, id: &str) -> String {
 /// or `asagiri-pods.slice`) and expands it into its cgroup v2 hierarchy path:
 /// `a-b-c.slice` -> `/a.slice/a-b.slice/a-b-c.slice`.
 pub fn slice_to_cgroup_path(slice: &str) -> Result<String, String> {
-    let stem = slice
-        .strip_suffix(".slice")
-        .ok_or_else(|| format!("invalid systemd slice {slice:?}: must end with .slice"))?;
-    if stem.is_empty() || stem.starts_with('-') || stem.ends_with('-') || stem.contains("--") {
-        return Err(format!("invalid systemd slice {slice:?}"));
+    match slice_cgroup_path(slice.as_bytes()) {
+        // Every accepted byte is ASCII, so the conversion cannot fail; refuse if it ever does.
+        Ok(path) => String::from_utf8(path).map_err(|_| format!("invalid systemd slice {slice:?}")),
+        Err(SliceError::MissingSuffix) => Err(format!("invalid systemd slice {slice:?}: must end with .slice")),
+        Err(SliceError::Invalid) => Err(format!("invalid systemd slice {slice:?}")),
+        Err(SliceError::InvalidCharacters) => Err(format!("invalid characters in systemd slice {slice:?}")),
+        Err(SliceError::Reserved) => Err(format!("reserved systemd slice {slice:?} is not allowed")),
     }
-    if !stem
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'\\'))
-    {
-        return Err(format!("invalid characters in systemd slice {slice:?}"));
-    }
-    if stem.contains("..") {
-        return Err(format!("invalid systemd slice {slice:?}"));
-    }
-    // Reject reserved host system/user/init slices so a CRI client cannot
-    // place pod scopes directly into host daemon or user session slices.
-    let root_part = stem.split('-').next().unwrap_or("");
-    if matches!(root_part, "system" | "user" | "init") {
-        return Err(format!("reserved systemd slice {slice:?} is not allowed"));
-    }
-    let mut path = String::new();
-    let mut prefix = String::new();
-    for part in stem.split('-') {
-        if part.is_empty() {
-            return Err(format!("invalid systemd slice {slice:?}"));
-        }
-        if !prefix.is_empty() {
-            prefix.push('-');
-        }
-        prefix.push_str(part);
-        path.push('/');
-        path.push_str(&prefix);
-        path.push_str(".slice");
-    }
-    Ok(path)
 }
 
 /// Parses a CRI `cgroup_parent` string under the systemd cgroup driver,
@@ -320,19 +296,6 @@ fn read_proc_cgroup_v2(pid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn slice_to_cgroup_path_expands_hierarchy_and_rejects_bad_names() {
-        assert_eq!(slice_to_cgroup_path("asagiri.slice").unwrap(), "/asagiri.slice");
-        assert_eq!(slice_to_cgroup_path("asagiri-pods.slice").unwrap(), "/asagiri.slice/asagiri-pods.slice");
-        assert_eq!(
-            slice_to_cgroup_path("kubepods-burstable-pod1a2b_3c4d.slice").unwrap(),
-            "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod1a2b_3c4d.slice"
-        );
-        for bad in ["", ".slice", "asagiri", "-a.slice", "a-.slice", "a--b.slice", "../x.slice", "a/b.slice"] {
-            assert!(slice_to_cgroup_path(bad).is_err(), "{bad:?} should fail");
-        }
-    }
 
     #[test]
     fn parse_systemd_slice_handles_kubelet_and_crictl_forms() {

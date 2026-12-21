@@ -1,0 +1,33 @@
+{
+  "summary": "The engine reads a peer's cgroup v2 path from the first /proc/<pid>/cgroup line starting with 0:: (later 0:: lines and v1 lines ignored), as the offsets after the prefix and at that line's end; the trimmed path is refused unless it starts with '/', and keeps its length without trailing '/'s but at least the leading '/'.",
+  "sources": [
+    {"source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs", "signature": "pub(super) fn unified_cgroup_line(cgroup: &[u8]) -> Option<(usize, usize)> {", "marker": "unified_cgroup_line"},
+    {"source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "signature": "pub(super) fn cgroup_path_len(path: &[u8]) -> Option<usize> {", "marker": "cgroup_path_len"}
+  ],
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while line < cgroup.len() {", "file": "proofs/asagiri-containerd-cgroup2-path-outer.txt", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs"},
+    {"anchor": "        while end < cgroup.len() && cgroup[end] != b'\\n' {", "file": "proofs/asagiri-containerd-cgroup2-path-inner.txt", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs"},
+    {"anchor": "    while len > 1 && path[len - 1] == b'/' {", "file": "proofs/asagiri-containerd-cgroup2-path-trim.txt", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs"}
+  ],
+  "mutants": [
+    {"name": "v1-line-accepted", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs", "before": "cgroup[line] == b'0' && ", "after": ""},
+    {"name": "prefix-kept", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs", "before": "return Some((line + 3, end));", "after": "return Some((line + 2, end));"},
+    {"name": "newline-kept", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs", "before": "return Some((line + 3, end));", "after": "return Some((line + 3, if end < cgroup.len() { end + 1 } else { end }));"},
+    {"name": "next-line-skipped", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs", "before": "        line = end + 1;\n", "after": "        line = end + 2;\n"},
+    {"name": "relative-path-accepted", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "if path.is_empty() || path[0] != b'/' {", "after": "if path.is_empty() {"},
+    {"name": "two-bytes-per-slash", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "        len -= 1;\n", "after": "        len -= if len > 2 { 2 } else { 1 };\n"},
+    {"name": "trailing-slashes-kept", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "    Some(len)\n", "after": "    Some(path.len())\n"},
+    {"name": "review-bare-prefix-line-skipped", "source": "crates/asagiri/src/daemon/containerd/unified_cgroup_line.rs", "before": "end - line >= 3", "after": "end - line > 3"},
+    {"name": "review-root-refused", "source": "crates/asagiri/src/daemon/containerd/cgroup_path_len.rs", "before": "if path.is_empty() || path[0] != b'/' {", "after": "if path.len() < 2 || path[0] != b'/' {"}
+  ],
+  "retired_tests": []
+}

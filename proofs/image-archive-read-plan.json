@@ -1,0 +1,17 @@
+{
+  "summary": "One read of a byte-capped archive stream asks for nothing on an empty buffer, probes one byte once the limit is reached, and otherwise asks for between 1 and min(buffer, remaining) bytes, so a well-behaved reader never delivers past the limit.",
+  "source": "crates/asagiri-image/src/archive/read_plan.rs",
+  "signature": "pub(super) fn read_plan(buf_len: usize, read: u64, limit: u64) -> ReadPlan {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "empty-buffer-read", "before": "if buf_len == 0 {", "after": "if buf_len == 0 && read > limit {"},
+    {"name": "no-probe-at-limit", "before": "if remaining == 0 {", "after": "if remaining == 0 && read > limit {"},
+    {"name": "one-byte-past-limit", "before": ".min(remaining)", "after": ".min(remaining + 1)"},
+    {"name": "buffer-ignored", "before": "(buf_len as u64).min(remaining)", "after": "remaining"},
+    {"name": "limit-ignored", "before": "(buf_len as u64).min(remaining)", "after": "(buf_len as u64)"},
+    {"name": "review-empty-buffer-probes", "before": "return ReadPlan::Nothing;", "after": "return ReadPlan::Probe;"},
+    {"name": "review-half-remaining", "before": "limit.saturating_sub(read);", "after": "limit.saturating_sub(read) / 2;"}
+  ],
+  "retired_tests": []
+}

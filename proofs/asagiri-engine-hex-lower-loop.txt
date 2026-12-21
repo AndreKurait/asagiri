@@ -1,0 +1,9 @@
+    while index < b.len()
+        invariant
+            0 <= index <= b@.len(),
+            out@.len() == 2 * index,
+            forall|i: int| 0 <= i < index ==> out@[2 * i] == hex_digit(#[trigger] b@[i] as int / 16),
+            forall|i: int| 0 <= i < index ==> out@[2 * i + 1] == hex_digit(#[trigger] b@[i] as int % 16),
+            forall|i: int| 0 <= i < out@.len() ==> lower_hex(#[trigger] out@[i]),
+        decreases b@.len() - index,
+    {

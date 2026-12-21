@@ -1,0 +1,29 @@
+{
+  "summary": "A sysfs name is taken for a USB device exactly when it is a nonempty run of ASCII digits, the first '-', then only digits and dots (possibly none), so interface names (with ':') and names like usb1, net or -2 are walked into, never skipped as devices.",
+  "source": "crates/asagiri/src/usb/sysfs/is_usb_device.rs",
+  "signature": "pub(super) fn is_usb_device(name: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while bus < bytes.len() && bytes[bus] != b'-' {", "file": "proofs/asagiri-sysfs-is-usb-device-bus.txt"},
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/asagiri-sysfs-is-usb-device-port.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty-bus", "before": "if bus == 0 || bus == bytes.len() {", "after": "if bus == bytes.len() {"},
+    {"name": "accept-colon", "before": "b'0'..=b'9' | b'.' =>", "after": "b'0'..=b'9' | b'.' | b':' =>"},
+    {"name": "letters-in-bus", "before": "            b'0'..=b'9' => bus += 1,", "after": "            b'0'..=b'z' => bus += 1,"},
+    {"name": "skip-first-port-byte", "before": "let mut index = bus + 1;", "after": "let mut index = bus + 2;"},
+    {"name": "accept-anything-after-dash", "before": "            _ => return false,\n        }\n    }\n    true", "after": "            _ => return true,\n        }\n    }\n    true"},
+    {"name": "reject-empty-port", "before": "    true\n}", "after": "    index > bus + 1\n}"},
+    {"name": "non-ascii-in-port", "before": "b'0'..=b'9' | b'.' =>", "after": "b'0'..=b'9' | b'.' | 0x80..=0xff =>"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri::usb::sysfs::tests::tells_devices_from_interfaces", "covered_by": "result == usb_device(utf8(name)) (each of 1-2, 3-1.4.2, 1-2:1.0, usb1, net is also a witness in main)"}
+  ]
+}

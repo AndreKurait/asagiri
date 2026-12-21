@@ -1,0 +1,10 @@
+            while suffix_copy < 6
+                invariant
+                    0 <= suffix_copy <= 6,
+                    end <= stem_len,
+                    stem_len == slice@.len() - 6,
+                    suffix@ == suffix_bytes(),
+                    path@ == expand(stem_of(slice@), end as int) + seq![b'/']
+                        + stem_of(slice@).subrange(0, end as int) + suffix_bytes().subrange(0, suffix_copy as int),
+                decreases 6 - suffix_copy,
+            {

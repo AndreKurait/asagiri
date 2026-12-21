@@ -1,0 +1,29 @@
+{
+  "summary": "A D-Bus string (4-aligned 32-bit length in the message's byte order) or signature (one-byte length) at a position is the exact span after its length when the text and a NUL fit in the buffer and the byte after the text is NUL, unterminated when that byte is not NUL, and truncated otherwise, without indexing out of bounds or overflowing.",
+  "source": "crates/asagiri/src/daemon/cgroups/systemd/text_span.rs",
+  "signature": "pub(super) fn text_span(buf: &[u8], pos: usize, le: bool, wide: bool) -> Result<(usize, usize), ReadFault> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "        let word = if le {\n", "file": "proofs/asagiri-systemd-text-span-words.txt"}
+  ],
+  "mutants": [
+    {"name": "no-alignment", "before": "            at += 4 - rem;", "after": "            at += 0;"},
+    {"name": "nul-not-checked", "before": "if buf[end] != 0 {", "after": "if buf[end] > 255 {"},
+    {"name": "nul-may-be-missing", "before": "if len.saturating_sub(end) < 1 {", "after": "if len.saturating_sub(end) < 0 {"},
+    {"name": "text-may-overrun", "before": "if len.saturating_sub(start) < size {", "after": "if len.saturating_sub(start) + 1 < size {"},
+    {"name": "length-bytes-unchecked", "before": "if len.saturating_sub(at) < 4 {", "after": "if len.saturating_sub(at) < 3 {"},
+    {"name": "big-endian-as-little", "before": "((buf[at] as u32) << 24) | ((buf[at + 1] as u32) << 16)", "after": "(buf[at] as u32) | ((buf[at + 1] as u32) << 16)"},
+    {"name": "signature-length-skipped", "before": "(pos + 1, buf[pos] as usize)", "after": "(pos, buf[pos] as usize)"},
+    {"name": "string-length-skipped", "before": "(at + 4, word as usize)", "after": "(at, word as usize)"},
+    {"name": "review-rem-one-unaligned", "before": "        if rem != 0 {", "after": "        if rem > 1 {"},
+    {"name": "review-signature-length-halved", "before": "(pos + 1, buf[pos] as usize)", "after": "(pos + 1, buf[pos] as usize / 2)"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,60 @@
+{
+  "summary": "A Linux wait status maps to the shell's exit code for every i32: bits 8-15 for a normal exit, 128 plus the signal for a signal death, 1 for a stopped or continued status.",
+  "source": "crates/asagiri-init/src/linux/pid1/exit_code.rs",
+  "signature": "pub(super) fn exit_code(status: i32) -> i32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // WIFEXITED: the low seven bits are zero; WEXITSTATUS is bits 8 to 15.",
+      "file": "proofs/init-pid1-exit-code-bits.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "signal-without-offset",
+      "before": "128 + (status & 0x7f)",
+      "after": "127 + (status & 0x7f)"
+    },
+    {
+      "name": "stopped-read-as-signal",
+      "before": "(status & 0x7f) != 0x7f",
+      "after": "(status & 0x7f) != 0x7e"
+    },
+    {
+      "name": "exit-byte-wrong-shift",
+      "before": "(status >> 8) & 0xff",
+      "after": "(status >> 7) & 0xff"
+    },
+    {
+      "name": "exit-byte-unmasked",
+      "before": "(status >> 8) & 0xff",
+      "after": "(status >> 8) & 0x1ff"
+    },
+    {
+      "name": "stopped-reads-as-success",
+      "before": "    } else {\n        1\n",
+      "after": "    } else {\n        0\n"
+    },
+    {
+      "name": "core-bit-read-as-exit",
+      "before": "if (status & 0x7f) == 0 {",
+      "after": "if (status & 0xff) == 0 {"
+    },
+    {
+      "name": "core-bit-added-to-signal",
+      "before": "128 + (status & 0x7f)",
+      "after": "128 + (status & 0xff)"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::pid1::tests::statuses_read_as_a_shell_reports_them",
+      "covered_by": "ensures low_bits(status) == 0 ==> result == exit_byte(status) (exit_code(3 << 8) == 3, also a main witness) and 1 <= low_bits(status) <= 0x7e ==> result == 128 + low_bits(status) (exit_code(SIGTERM = 15) == 143, also a main witness)"
+    }
+  ]
+}

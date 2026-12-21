@@ -1,0 +1,4 @@
+        let c = host[index];
+        proof {
+            assert(!byte_ok(host@, index as int) ==> !labels_ok(host@, n as int));
+        }

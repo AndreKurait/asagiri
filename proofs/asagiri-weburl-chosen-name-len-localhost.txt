@@ -1,0 +1,10 @@
+        while i < LOCALHOST.len() && d[start + i] == LOCALHOST[i]
+            invariant
+                LOCALHOST@ =~= dot_asagiri_localhost(),
+                n == d@.len(),
+                start + LOCALHOST@.len() == n,
+                0 <= i <= LOCALHOST@.len(),
+                forall|j: int| 0 <= j < i ==> #[trigger] d@[start + j] == LOCALHOST@[j],
+                i > 0 ==> d@[start as int] == b'.',
+            decreases LOCALHOST@.len() - i,
+        {
