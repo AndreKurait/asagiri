@@ -1,0 +1,9 @@
+            while listed < skip.len() && skip[listed] != sub
+                invariant
+                    0 <= listed <= skip@.len(),
+                    skip@ == skip_after(candidates@, index as int),
+                    0 <= index < candidates@.len(),
+                    candidates@[index as int] == Some(sub),
+                    forall|k: int| 0 <= k < listed ==> skip@[k] != sub,
+                decreases skip@.len() - listed,
+            {

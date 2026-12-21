@@ -1,0 +1,80 @@
+{
+  "summary": "The words of the rps_cpus bitmask, for every list of online CPU ids: none for fewer than two CPUs; otherwise bit id % 32 of word id / 32 is set exactly for the selected ids (all of them for two or three CPUs, all but the first from four on), and the last word is the highest selected id's.",
+  "source": "crates/asagiri-init/src/linux/net/rps_mask_words.rs",
+  "signature": "pub(super) fn rps_mask_words(online_cpus: &[usize]) -> Option<Vec<u32>> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = start + 1;\n    while index < online_cpus.len() {",
+      "file": "proofs/init-net-rps-mask-words-max.txt"
+    },
+    {
+      "anchor": "    while chunks.len() < words {",
+      "file": "proofs/init-net-rps-mask-words-fill.txt"
+    },
+    {
+      "anchor": "    index = start;\n    while index < online_cpus.len() {",
+      "file": "proofs/init-net-rps-mask-words-set.txt"
+    },
+    {
+      "anchor": "        let word = cpu / 32;\n",
+      "file": "proofs/init-net-rps-mask-words-step.txt"
+    },
+    {
+      "anchor": "        chunks[word] |= bit;\n",
+      "file": "proofs/init-net-rps-mask-words-after.txt"
+    },
+    {
+      "anchor": "    Some(chunks)",
+      "file": "proofs/init-net-rps-mask-words-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "keep-first-cpu-at-four",
+      "before": "online_cpus.len() >= 4 { 1 }",
+      "after": "online_cpus.len() >= 5 { 1 }"
+    },
+    {
+      "name": "steer-one-cpu",
+      "before": "if online_cpus.len() <= 1 {",
+      "after": "if online_cpus.len() < 1 {"
+    },
+    {
+      "name": "one-word-short",
+      "before": "let words = max_cpu / 32 + 1;",
+      "after": "let words = max_cpu / 32 + (max_cpu % 32 + 31) / 32;"
+    },
+    {
+      "name": "wrong-bit",
+      "before": "1u32 << (cpu % 32)",
+      "after": "1u32 << (cpu % 31)"
+    },
+    {
+      "name": "extra-word",
+      "before": "let words = max_cpu / 32 + 1;",
+      "after": "let words = max_cpu / 32 + 2;"
+    },
+    {
+      "name": "review-bit-zero-always",
+      "before": "let bit = 1u32 << (cpu % 32);",
+      "after": "let bit = 1u32 << (cpu % 32) | 1;"
+    },
+    {
+      "name": "review-max-from-cpu-zero",
+      "before": "let mut max_cpu = online_cpus[start];",
+      "after": "let mut max_cpu = online_cpus[0];"
+    }
+  ],
+  "retired_tests": []
+}

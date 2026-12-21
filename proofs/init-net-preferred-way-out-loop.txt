@@ -1,0 +1,12 @@
+    while index < ways.len()
+        invariant
+            0 <= index <= ways@.len(),
+            first is None ==> forall|k: int| 0 <= k < index ==> !eligible(#[trigger] ways@[k], v6),
+            first matches Some(f) ==> f < index && first_eligible(ways@, v6, f as int) && f <= best && best < index,
+            first matches Some(f) ==> eligible(ways@[best as int], v6),
+            first matches Some(f) ==> forall|k: int| 0 <= k < index && eligible(#[trigger] ways@[k], v6)
+                ==> ways@[k].priority <= ways@[best as int].priority,
+            first matches Some(f) ==> forall|k: int| 0 <= k < best && eligible(#[trigger] ways@[k], v6)
+                ==> ways@[k].priority < ways@[best as int].priority,
+        decreases ways@.len() - index,
+    {

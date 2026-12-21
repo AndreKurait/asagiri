@@ -1,0 +1,8 @@
+    while index < rules.len()
+        invariant
+            0 <= index <= rules@.len(),
+            default == has_default(rules@, index as int),
+            low_half == has_half(rules@, index as int, 0),
+            high_half == has_half(rules@, index as int, 128),
+        decreases rules@.len() - index,
+    {

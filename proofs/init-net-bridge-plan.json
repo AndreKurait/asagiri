@@ -1,0 +1,19 @@
+{
+  "summary": "Bridges::ensure's plan for a bridge name, for every recorded state and request: Create when nothing is recorded, Recreate on another IPv4 gateway, prefix, internal setting or IPv6 subnet, AddV6 on the recorded index when IPv6 is asked for and missing, and Reuse of the recorded index otherwise.",
+  "source": "crates/asagiri-init/src/linux/net/bridge_plan.rs",
+  "signature": "pub(super) fn bridge_plan(existing: Option<(i32, Option<[u8; 4]>, u8, Option<([u8; 16], u8)>, bool)>, gateway: Option<[u8; 4]>, prefix: u8, want6: Option<([u8; 16], u8)>, internal: bool) -> BridgePlan {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "create-as-recreate", "before": "None => BridgePlan::Create", "after": "None => BridgePlan::Recreate"},
+    {"name": "ignore-internal-flag", "before": "(g, p, apart) == (gateway, prefix, internal)", "after": "(g, p, apart) == (gateway, prefix, apart)"},
+    {"name": "ignore-prefix", "before": "(g, p, apart) == (gateway, prefix, internal)", "after": "(g, apart) == (gateway, internal)"},
+    {"name": "reuse-instead-of-add-v6", "before": "(None, Some(_)) => BridgePlan::AddV6(i),", "after": "(None, Some(_)) => BridgePlan::Reuse(i),"},
+    {"name": "drop-v6-when-not-asked", "before": "(Some(_), None) => BridgePlan::Reuse(i),", "after": "(Some(_), None) => BridgePlan::Recreate,"},
+    {"name": "reuse-other-v6-subnet", "before": "(Some(a), Some(b)) if a == b => BridgePlan::Reuse(i),", "after": "(Some(_), Some(_)) => BridgePlan::Reuse(i),"},
+    {"name": "wrong-index", "before": "(None, None) => BridgePlan::Reuse(i),", "after": "(None, None) => BridgePlan::Reuse(0),"},
+    {"name": "review-v6-prefix-ignored", "before": "(Some(a), Some(b)) if a == b =>", "after": "(Some(a), Some(b)) if a.0 == b.0 =>"},
+    {"name": "review-ignore-gateway", "before": "(g, p, apart) == (gateway, prefix, internal)", "after": "(p, apart) == (prefix, internal)"}
+  ],
+  "retired_tests": []
+}
