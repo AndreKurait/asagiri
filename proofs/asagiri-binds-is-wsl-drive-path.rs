@@ -48,53 +48,71 @@ pub open spec fn drive_path(p: Seq<u8>, r: Seq<u8>, allow_drive_root: bool) -> b
         }
 }
 
-fn wsl_drive_path_bytes(path: &[u8], root: &[u8], allow_drive_root: bool) -> (result: bool)
+// The UTF-8 bytes of `text` (what `str::as_bytes` returns).
+pub open spec fn utf8(text: &str) -> Seq<u8> {
+    vstd::utf8::encode_utf8(text@)
+}
+
+fn is_wsl_drive_path(path_text: &str, automount_root: &str, allow_drive_root: bool) -> (result: bool)
     ensures
-        result == drive_path(path@, root@, allow_drive_root),
-        result ==> under(path@, root@) && path@.len() > root@.len() && letter(path@[root@.len() as int]),
-        result ==> no_control(path@),
-        result ==> !has_dot_part(path@, root@.len() as int + 2),
-        !root_ok(root@) ==> !result,
+        result == drive_path(utf8(path_text), utf8(automount_root), allow_drive_root),
+        result ==> under(utf8(path_text), utf8(automount_root)) && utf8(path_text).len() > utf8(automount_root).len()
+            && letter(utf8(path_text)[utf8(automount_root).len() as int]),
+        result ==> no_control(utf8(path_text)),
+        result ==> !has_dot_part(utf8(path_text), utf8(automount_root).len() as int + 2),
+        !root_ok(utf8(automount_root)) ==> !result,
 {
 /* EXECUTABLE_BODY */
 }
 
 fn main() {
-    let mnt: [u8; 5] = [b'/', b'm', b'n', b't', b'/'];
-    let users: [u8; 19] = [b'/', b'm', b'n', b't', b'/', b'c', b'/', b'U', b's', b'e', b'r', b's', b'/', b'm', b'e', b'/', b'a', b'p', b'p'];
-    assert(has_part(users@, 7)) by { assert(users@[7] != b'/'); }
-    let ok = wsl_drive_path_bytes(&users, &mnt, false);
+    proof {
+        reveal_strlit("/mnt/");
+        reveal_strlit("/mnt/c/Users/me/app");
+        reveal_strlit("/mnt/c");
+        reveal_strlit("/mnt/c/");
+        reveal_strlit("/mnt/mac");
+        reveal_strlit("/mnt/c/../");
+        reveal_strlit("/mnt/c/.");
+        reveal_strlit("/mnt/c/a\n");
+        reveal_strlit("/mnt");
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt/"@);
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt/c/Users/me/app"@);
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt/c"@);
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt/c/"@);
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt/mac"@);
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt/c/../"@);
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt/c/."@);
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt/c/a\n"@);
+        vstd::utf8::is_ascii_chars_encode_utf8("/mnt"@);
+    }
+    let ghost users = utf8("/mnt/c/Users/me/app");
+    assert(has_part(users, 7)) by { assert(users[7] != b'/'); }
+    let ok = is_wsl_drive_path("/mnt/c/Users/me/app", "/mnt/", false);
     assert(ok) by {
-        assert(!has_dot_part(users@, 7)) by {
-            assert forall|k: int| !#[trigger] dot_at(users@, 7, k) by {
-                if 7 <= k < 19 { assert(users@[k] != b'.'); }
+        assert(!has_dot_part(users, 7)) by {
+            assert forall|k: int| !#[trigger] dot_at(users, 7, k) by {
+                if 7 <= k < 19 { assert(users[k] != b'.'); }
             }
         }
     }
-    let drive: [u8; 6] = [b'/', b'm', b'n', b't', b'/', b'c'];
-    let ok = wsl_drive_path_bytes(&drive, &mnt, true);
+    let ok = is_wsl_drive_path("/mnt/c", "/mnt/", true);
     assert(ok);
-    let refused = wsl_drive_path_bytes(&drive, &mnt, false);
+    let refused = is_wsl_drive_path("/mnt/c", "/mnt/", false);
     assert(!refused);
-    let drive_slash: [u8; 7] = [b'/', b'm', b'n', b't', b'/', b'c', b'/'];
-    let refused = wsl_drive_path_bytes(&drive_slash, &mnt, false);
+    let refused = is_wsl_drive_path("/mnt/c/", "/mnt/", false);
     assert(!refused);
-    let ok = wsl_drive_path_bytes(&drive_slash, &mnt, true);
+    let ok = is_wsl_drive_path("/mnt/c/", "/mnt/", true);
     assert(ok);
-    let mac: [u8; 8] = [b'/', b'm', b'n', b't', b'/', b'm', b'a', b'c'];
-    let refused = wsl_drive_path_bytes(&mac, &mnt, true);
+    let refused = is_wsl_drive_path("/mnt/mac", "/mnt/", true);
     assert(!refused);
-    let up: [u8; 10] = [b'/', b'm', b'n', b't', b'/', b'c', b'/', b'.', b'.', b'/'];
-    let refused = wsl_drive_path_bytes(&up, &mnt, true);
-    assert(!refused) by { assert(dot_at(up@, 7, 7)); }
-    let here: [u8; 8] = [b'/', b'm', b'n', b't', b'/', b'c', b'/', b'.'];
-    let refused = wsl_drive_path_bytes(&here, &mnt, true);
-    assert(!refused) by { assert(dot_at(here@, 7, 7)); }
-    let newline: [u8; 9] = [b'/', b'm', b'n', b't', b'/', b'c', b'/', b'a', b'\n'];
-    let refused = wsl_drive_path_bytes(&newline, &mnt, true);
-    assert(!refused) by { assert(newline@[8] == b'\n'); }
-    let no_slash: [u8; 4] = [b'/', b'm', b'n', b't'];
-    let refused = wsl_drive_path_bytes(&drive, &no_slash, true);
+    let refused = is_wsl_drive_path("/mnt/c/../", "/mnt/", true);
+    assert(!refused) by { assert(dot_at(utf8("/mnt/c/../"), 7, 7)); }
+    let refused = is_wsl_drive_path("/mnt/c/.", "/mnt/", true);
+    assert(!refused) by { assert(dot_at(utf8("/mnt/c/."), 7, 7)); }
+    let refused = is_wsl_drive_path("/mnt/c/a\n", "/mnt/", true);
+    assert(!refused) by { assert(utf8("/mnt/c/a\n")[8] == b'\n'); }
+    let refused = is_wsl_drive_path("/mnt/c", "/mnt", true);
     assert(!refused);
 }
 

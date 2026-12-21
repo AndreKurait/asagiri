@@ -1,5 +1,7 @@
     loop
         invariant
+            path@ == vstd::utf8::encode_utf8(path_text@),
+            root@ == vstd::utf8::encode_utf8(automount_root@),
             root_ok(root@),
             no_control(path@),
             under(path@, root@),

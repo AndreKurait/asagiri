@@ -1,7 +1,7 @@
 {
   "summary": "A path is on a WSL drive exactly when the automount root starts and ends with '/', the path has no newline, carriage return or NUL, starts with the root followed by an ASCII letter, and is that letter alone (when the drive root is allowed) or letter, '/', and parts none of which is '.' or '..', with a nonempty part unless the drive root is allowed.",
-  "source": "crates/asagiri/src/daemon/binds/wsl_drive_path_bytes.rs",
-  "signature": "pub(super) fn wsl_drive_path_bytes(path: &[u8], root: &[u8], allow_drive_root: bool) -> bool {",
+  "source": "crates/asagiri/src/daemon/binds/is_wsl_drive_path.rs",
+  "signature": "pub fn is_wsl_drive_path(path_text: &str, automount_root: &str, allow_drive_root: bool) -> bool {",
   "minimum_verified": 2,
   "negative_diagnostics": [
     "postcondition not satisfied",
@@ -102,7 +102,22 @@
       "name": "review-root-first-byte-unchecked",
       "before": "let mut matched = 0usize;",
       "after": "let mut matched = 1usize;"
+    },
+    {
+      "name": "root-read-from-path",
+      "before": "let root = automount_root.as_bytes();",
+      "after": "let root = path_text.as_bytes();"
+    },
+    {
+      "name": "path-read-from-root",
+      "before": "let path = path_text.as_bytes();",
+      "after": "let path = automount_root.as_bytes();"
     }
   ],
-  "retired_tests": []
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::binds::tests::wsl_drive_path_validation",
+      "covered_by": "result == drive_path(utf8(path_text), utf8(automount_root), allow_drive_root): the clause fixes the result for each of the nine (path, root, allow_drive_root) inputs of the test"
+    }
+  ]
 }

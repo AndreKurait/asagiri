@@ -13,11 +13,11 @@ use crate::wsl_paths::WSL_ASAGIRI_DIR;
 
 mod clean_bytes;
 mod drive_prefix;
-mod wsl_drive_path_bytes;
+mod is_wsl_drive_path;
 
 use clean_bytes::clean_bytes;
 use drive_prefix::drive_prefix;
-use wsl_drive_path_bytes::wsl_drive_path_bytes;
+pub use is_wsl_drive_path::is_wsl_drive_path;
 
 fn wsl_roots_dir() -> String {
     format!("{}/roots", wsl_asagiri_dir())
@@ -484,13 +484,6 @@ fn drive(wsl: &Wsl, letter: u8, rest: &str) -> String {
     confine_to_root(&format!("{}{}", wsl.root, letter.to_ascii_lowercase() as char), &rest.replace('\\', "/"))
 }
 
-/// Whether `path` is under WSL's automount root (`<automount_root><drive>/...`,
-/// or `<automount_root><drive>` when `allow_drive_root` is true), with no
-/// control characters and no `.` or `..` traversal components.
-pub fn is_wsl_drive_path(path: &str, automount_root: &str, allow_drive_root: bool) -> bool {
-    wsl_drive_path_bytes(path.as_bytes(), automount_root.as_bytes(), allow_drive_root)
-}
-
 /// Single slashes, none at the end.
 fn clean(p: &str) -> String {
     String::from_utf8(clean_bytes(p.as_bytes())).expect("dropping '/' bytes keeps UTF-8 valid")
@@ -926,19 +919,6 @@ mod tests {
         assert_eq!(containerd_socket_for("/run/containerd//containerd.sock", own, |_: &str| false).as_deref(), Some(want));
         assert_eq!(containerd_socket_for("/run/containerd/other.sock", own, |_: &str| false), None);
         assert_eq!(engine_socket_for("/srv/app.sock", "/x/docker.sock", &itself), None);
-    }
-
-    #[test]
-    fn wsl_drive_path_validation() {
-        assert!(is_wsl_drive_path("/mnt/c/Users/me/app", "/mnt/", false));
-        assert!(is_wsl_drive_path("/mnt/c", "/mnt/", true));
-        assert!(!is_wsl_drive_path("/mnt/c", "/mnt/", false));
-        assert!(!is_wsl_drive_path("/mnt/c/", "/mnt/", false));
-        assert!(!is_wsl_drive_path("/mnt/mac/Users/a", "/mnt/", true));
-        assert!(!is_wsl_drive_path("/etc/passwd", "/mnt/", true));
-        assert!(!is_wsl_drive_path("/mnt/c/../etc/passwd", "/mnt/", true));
-        assert!(!is_wsl_drive_path("/mnt/c/a\nb", "/mnt/", true));
-        assert!(is_wsl_drive_path("/windows/d/proj", "/windows/", false));
     }
 
     #[test]
