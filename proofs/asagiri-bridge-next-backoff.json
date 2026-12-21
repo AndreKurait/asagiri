@@ -1,0 +1,64 @@
+{
+  "summary": "After a bridge engine start ends, the back-off doubles (capped at 300 s) when the start before it failed and is 5 s otherwise, never overflows, stays within 5..=300 s, and the keeps-failing note fires exactly when 300 s is first reached.",
+  "source": "crates/asagiri/src/bridge/next_backoff.rs",
+  "signature": "pub(super) fn next_backoff(failed_before: bool, was: u64) -> (u64, bool) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "no-reset",
+      "before": "if !failed_before {",
+      "after": "if failed_before {"
+    },
+    {
+      "name": "cap-one-step-late",
+      "before": "was > RETRY_MOST_SECS / 2",
+      "after": "was > RETRY_MOST_SECS"
+    },
+    {
+      "name": "cap-early",
+      "before": "was > RETRY_MOST_SECS / 2",
+      "after": "was > RETRY_MOST_SECS / 3"
+    },
+    {
+      "name": "triple",
+      "before": "was * 2",
+      "after": "was * 3"
+    },
+    {
+      "name": "note-every-time",
+      "before": "&& was < RETRY_MOST_SECS)",
+      "after": "&& was <= RETRY_MOST_SECS)"
+    },
+    {
+      "name": "longer-first-back-off",
+      "before": "RETRY_AFTER_SECS: u64 = 5",
+      "after": "RETRY_AFTER_SECS: u64 = 10"
+    },
+    {
+      "name": "longer-cap",
+      "before": "RETRY_MOST_SECS: u64 = 300",
+      "after": "RETRY_MOST_SECS: u64 = 600"
+    },
+    {
+      "name": "review-note-misses-capped-step",
+      "before": "&& was < RETRY_MOST_SECS)",
+      "after": "&& was < RETRY_MOST_SECS / 2)"
+    },
+    {
+      "name": "review-reset-keeps-backoff",
+      "before": "        RETRY_AFTER_SECS\n    } else if",
+      "after": "        was\n    } else if"
+    },
+    {
+      "name": "review-note-on-every-failure",
+      "before": "(next, next == RETRY_MOST_SECS && was < RETRY_MOST_SECS)",
+      "after": "(next, failed_before && was < RETRY_MOST_SECS)"
+    }
+  ],
+  "retired_tests": []
+}

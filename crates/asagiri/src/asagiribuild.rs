@@ -374,36 +374,12 @@ Options:
 Any other docker build option is passed to BuildKit with the whole build.
 ";
 
-/// Where a build goes, decided before anything of the build is read.
+// Where a build goes (Route) and the decision (route), proved in
+// proofs/asagiri-asagiribuild-route.rs.
 #[cfg(unix)]
-#[derive(Debug, PartialEq)]
-enum Route {
-    /// BuildKit, the build `asagiri build` has always run, given exactly as
-    /// typed; `say`: the builder line may be printed (an engine answered or
-    /// the build chose BuildKit).
-    Buildkit { say: bool },
-    /// Forge; `asked`: this build asked for it (flag or
-    /// environment) rather than the engine's setting.
-    Native { asked: bool },
-}
-
-/// The builder for this build, in order: its flag or `ASAGIRI_NATIVE_BUILD`
-/// (`choice`), else what the engine says (`engine`: None when it does not
-/// answer). Forge asked for with no engine there is BuildKit's
-/// build, as before.
+mod route;
 #[cfg(unix)]
-fn route(choice: Option<Builder>, engine: impl FnOnce() -> Option<Builder>, alive: impl FnOnce() -> bool) -> Route {
-    match choice {
-        Some(Builder::Buildkit) => Route::Buildkit { say: true },
-        Some(Builder::Forge) if alive() => Route::Native { asked: true },
-        Some(Builder::Forge) => Route::Buildkit { say: false },
-        None => match engine() {
-            Some(Builder::Forge) => Route::Native { asked: false },
-            Some(Builder::Buildkit) => Route::Buildkit { say: true },
-            None => Route::Buildkit { say: false },
-        },
-    }
-}
+use route::{Route, route};
 
 /// What the engine builds with when the build does not say (its
 /// `ASAGIRI_NATIVE_BUILD`, then the setting): one small GET. None when it does
@@ -1222,21 +1198,6 @@ mod tests {
     fn a_no_cache_filter_is_built_natively() {
         let Parsed::Native(body, _) = p(&["--no-cache-filter", "a", "--no-cache-filter=B", "/w"]) else { panic!() };
         assert_eq!(body["no_cache_filter"], json!(["a", "B"]));
-    }
-
-    /// The builder is decided before anything of the build is read: the
-    /// flag or environment first, then the engine (asked only then), and no
-    /// engine is BuildKit's build as typed, with no line.
-    #[test]
-    fn the_builder_is_decided_first() {
-        let never = || -> Option<Builder> { panic!("the engine is not asked when the build chose") };
-        let never_alive = || -> bool { panic!("not asked") };
-        assert_eq!(route(Some(Builder::Buildkit), never, never_alive), Route::Buildkit { say: true });
-        assert_eq!(route(Some(Builder::Forge), never, || true), Route::Native { asked: true });
-        assert_eq!(route(Some(Builder::Forge), never, || false), Route::Buildkit { say: false });
-        assert_eq!(route(None, || Some(Builder::Forge), never_alive), Route::Native { asked: false });
-        assert_eq!(route(None, || Some(Builder::Buildkit), never_alive), Route::Buildkit { say: true });
-        assert_eq!(route(None, || None, never_alive), Route::Buildkit { say: false });
     }
 
     /// A `-f` read here (a fifo, `<(...)`) is given to docker as `-f -`

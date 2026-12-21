@@ -77,10 +77,14 @@ const DIALLED: u32 = 1 << 31;
 const MAX_DIALS: usize = 64;
 const DIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The largest frame either side accepts. Both send at most 64 KiB of
-/// data per frame; without a bound, a length of up to 4 GiB was allocated
-/// as read.
-const MAX_FRAME: usize = 1 << 20;
+// The frame header both ways, and the largest frame either side accepts
+// (MAX_FRAME), proved in proofs/asagiri-bridge-frame-header.rs.
+mod decode_header;
+mod header;
+#[cfg(test)]
+use decode_header::MAX_FRAME;
+use decode_header::decode_header;
+use header::header;
 
 /// Bytes of one connection one way that may be unacknowledged. Some MB/s
 /// over a sub-millisecond round trip need far less; it is the most a
@@ -107,8 +111,12 @@ const REFUSED_LIMIT: Duration = Duration::from_secs(1);
 /// rather than each starting the engine again. Doubled after each failed
 /// start in a row, up to RETRY_MOST: an engine that exits as it starts
 /// is not started every few seconds for as long as something asks.
-const RETRY_AFTER: Duration = Duration::from_secs(5);
-const RETRY_MOST: Duration = Duration::from_secs(300);
+const RETRY_AFTER: Duration = Duration::from_secs(RETRY_AFTER_SECS);
+const RETRY_MOST: Duration = Duration::from_secs(RETRY_MOST_SECS);
+// The back-off after a start ends, in seconds, proved in
+// proofs/asagiri-bridge-next-backoff.rs.
+mod next_backoff;
+use next_backoff::{RETRY_AFTER_SECS, RETRY_MOST_SECS, next_backoff};
 /// Why a start whose daemon took the connection and then answered nothing
 /// (it exited as it booted) is held as failed.
 const NO_ANSWER: &str = "it started, then stopped before answering; see /var/log/asagiri.log";
@@ -706,6 +714,11 @@ fn replies(
     }
 }
 
+// How a start that did not fail ended, and what a start command's exit
+// means, proved in proofs/asagiri-bridge-start-outcome.rs.
+mod start_outcome;
+use start_outcome::{StartOutcome, start_outcome};
+
 /// Starts the engine when its socket is not there or refuses (the daemon
 /// is gone), once for every connection that comes while it starts: they
 /// wait for that start, up to START_LIMIT, then connect. One that failed
@@ -719,9 +732,6 @@ fn replies(
 /// connections the kernel queues for it, and is not started again on each.
 /// Until then, a start whose daemon took the connection is held as failed,
 /// with NO_ANSWER as its reason.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StartOutcome { SocketCreated, Starting }
-
 struct Starter {
     socket: PathBuf,
     /// Starts the daemon, by the deadline given; Err when it cannot start.
@@ -897,8 +907,9 @@ impl Drop for Ending<'_> {
         st.connected = self.failed.is_none();
         let why = self.failed.take().unwrap_or_else(|| NO_ANSWER.to_owned());
         let was = st.backoff;
-        st.backoff = if st.failed.is_some() { (was * 2).min(RETRY_MOST) } else { RETRY_AFTER };
-        if st.backoff == RETRY_MOST && was < RETRY_MOST {
+        let (next, keeps_failing) = next_backoff(st.failed.is_some(), was.as_secs());
+        st.backoff = Duration::from_secs(next);
+        if keeps_failing {
             s.note(&format!("engine keeps failing to start; trying again every {} s, logging only a new reason", RETRY_MOST.as_secs()));
         }
         st.failed = Some((Instant::now(), why));
@@ -955,11 +966,8 @@ fn start_engine(until: Instant) -> Result<StartOutcome, String> {
             Err(e) => return Err(format!("{what}: {e}")),
         }
     };
-    if asagiri_start && status.success() {
-        return Ok(StartOutcome::SocketCreated);
-    }
-    if status.success() || (asagiri_start && status.code() == Some(1)) {
-        return Ok(StartOutcome::Starting);
+    if let Some(outcome) = start_outcome(asagiri_start, status.success(), status.code()) {
+        return Ok(outcome);
     }
     // Within the deadline too: a child it left may hold stderr open.
     let said = rx.recv_timeout(until.saturating_duration_since(Instant::now()).min(Duration::from_secs(1))).unwrap_or_default();
@@ -1015,14 +1023,6 @@ fn send(out: &Out, kind: u8, id: u32, data: &[u8]) -> io::Result<()> {
     w.flush()
 }
 
-fn header(kind: u8, id: u32, len: usize) -> [u8; 9] {
-    let mut h = [0u8; 9];
-    h[0] = kind;
-    h[1..5].copy_from_slice(&id.to_be_bytes());
-    h[5..].copy_from_slice(&(len as u32).to_be_bytes());
-    h
-}
-
 /// The next frame, or None when the other side has gone.
 fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let mut h = [0u8; 9];
@@ -1031,15 +1031,11 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
-    let id = u32::from_be_bytes([h[1], h[2], h[3], h[4]]);
-    let len = u32::from_be_bytes([h[5], h[6], h[7], h[8]]) as usize;
     // The length comes off the wire: refuse it before allocating it.
-    if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")));
-    }
+    let (kind, id, len) = decode_header(h).map_err(|len| io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")))?;
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)?;
-    Ok(Some((h[0], id, data)))
+    Ok(Some((kind, id, data)))
 }
 
 #[cfg(test)]
