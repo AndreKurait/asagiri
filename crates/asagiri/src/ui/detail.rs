@@ -4,7 +4,7 @@
 
 use std::io;
 use std::os::unix::net::UnixStream;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 
 use super::{emit, notice};
 use crate::client;
+
+mod host_path_check;
+
+use host_path_check::{HostPath, host_path_check};
 
 /// The one log stream the page shows, so opening another ends it. Each
 /// stream has a generation: one that has been replaced sends nothing more,
@@ -293,14 +297,11 @@ fn shown_path(name: &str, path: &str) -> io::Result<PathBuf> {
 fn host_path(name: &str, path: &str) -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
     let root = home.join(crate::flavor::APP.get()).join(name);
-    if name.is_empty() || name.contains('/') || name.starts_with('.') {
-        return Err(io::Error::other("not a container name"));
+    match host_path_check(name.as_bytes(), path.as_bytes()) {
+        HostPath::BadName => Err(io::Error::other("not a container name")),
+        HostPath::BadPath => Err(io::Error::other("not a path in the container")),
+        HostPath::Inside => Ok(root.join(Path::new(path.trim_start_matches('/')))),
     }
-    let rel = Path::new(path.trim_start_matches('/'));
-    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(io::Error::other("not a path in the container"));
-    }
-    Ok(root.join(rel))
 }
 
 pub fn files(name: String, path: String) {

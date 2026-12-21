@@ -1,0 +1,79 @@
+{
+  "summary": "A container name and a path inside it name a file under the container's host folder exactly when the name is nonempty, has no / and does not start with ., and the path (leading slashes dropped) has no .. component and no . first, so no whole component of an accepted path is .., for all byte strings; a bad name is reported before a bad path.",
+  "source": "crates/asagiri/src/ui/detail/host_path_check.rs",
+  "signature": "pub(super) fn host_path_check(name: &[u8], path: &[u8]) -> HostPath {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < name.len() {",
+      "file": "proofs/asagiri-detail-host-path-check-name.txt"
+    },
+    {
+      "anchor": "    while start < path.len() && path[start] == b'/' {",
+      "file": "proofs/asagiri-detail-host-path-check-lead.txt"
+    },
+    {
+      "anchor": "    while start < path.len() {",
+      "file": "proofs/asagiri-detail-host-path-check-loop.txt"
+    },
+    {
+      "anchor": "        while end < path.len() && path[end] != b'/' {",
+      "file": "proofs/asagiri-detail-host-path-check-seg.txt"
+    },
+    {
+      "anchor": "        if end - start == 2 && ",
+      "file": "proofs/asagiri-detail-host-path-check-parent.txt"
+    },
+    {
+      "anchor": "        if end == path.len() {\n            break;",
+      "file": "proofs/asagiri-detail-host-path-check-break.txt"
+    },
+    {
+      "anchor": "    HostPath::Inside",
+      "file": "proofs/asagiri-detail-host-path-check-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "hidden-name-accepted",
+      "before": "name.is_empty() || name[0] == b'.'",
+      "after": "name.is_empty()"
+    },
+    {
+      "name": "slash-in-name-accepted",
+      "before": "        if name[i] == b'/' {\n            return HostPath::BadName;",
+      "after": "        if name[i] == 0 {\n            return HostPath::BadName;"
+    },
+    {
+      "name": "leading-dot-accepted",
+      "before": "(start + 1 == path.len() || path[start + 1] == b'/') {\n        return HostPath::BadPath;",
+      "after": "start + 1 == path.len() {\n        return HostPath::BadPath;"
+    },
+    {
+      "name": "parent-accepted",
+      "before": "            return HostPath::BadPath;\n        }\n        if end == path.len() {",
+      "after": "        }\n        if end == path.len() {"
+    },
+    {
+      "name": "separator-skipped-twice",
+      "before": "start = end + 1;",
+      "after": "start = end + 2;"
+    },
+    {
+      "name": "parent-check-off-by-one",
+      "before": "path[start + 1] == b'.' {",
+      "after": "path[start + 1] == b'.' && end > start + 2 {"
+    }
+  ],
+  "retired_tests": []
+}

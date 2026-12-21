@@ -1,0 +1,6 @@
+        if end == path.len() {
+            proof {
+                assert(!is_dotdot(path@.subrange(start as int, end as int)));
+                assert(no_parent(path@, start as int));
+            }
+            break;
