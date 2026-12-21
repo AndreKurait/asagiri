@@ -11,6 +11,10 @@ pub mod share_cli;
 pub mod runtime;
 pub mod wasm;
 
+mod job_timeout;
+
+use job_timeout::job_timeout_ms;
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io;
@@ -862,20 +866,7 @@ impl Plugins {
             obj.insert("lang".into(), Value::String(lang));
         }
 
-        let kind_ceiling = if kind.starts_with("sandbox.") {
-            Duration::from_secs(300)
-        } else {
-            match kind.as_str() {
-                "check" => Duration::from_secs(2),
-                "action" | "command" => Duration::from_secs(60),
-                _ => Duration::from_secs(10),
-            }
-        };
-        let timeout = if let Some(ms) = req.get("timeout_ms").and_then(Value::as_u64) {
-            Duration::from_millis(ms.clamp(500, kind_ceiling.as_millis() as u64))
-        } else {
-            kind_ceiling
-        };
+        let timeout = Duration::from_millis(job_timeout_ms(kind.as_bytes(), req.get("timeout_ms").and_then(Value::as_u64)));
 
         let lock_deadline = Instant::now() + timeout;
         let _guard = loop {
