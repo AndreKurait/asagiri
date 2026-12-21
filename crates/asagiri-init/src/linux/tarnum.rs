@@ -40,6 +40,11 @@ use octal_digits::octal_digits;
 mod pax_size;
 use pax_size::pax_size;
 
+// One byte of the PAX newline scrub (proofs/init-tarnum-pax-scrub-step.json).
+#[path = "tarnum/pax_scrub_step.rs"]
+mod pax_scrub_step;
+use pax_scrub_step::{PaxScrub, pax_scrub_step};
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -103,13 +108,6 @@ struct PaxCapture {
     state: PaxScrub,
 }
 
-enum PaxScrub {
-    Len { digits: usize, len: u64 },
-    Key { rem: u64, key_buf: [u8; 9], key_len: usize },
-    Value { rem: u64, scrub_nl: bool },
-    Broken,
-}
-
 impl PaxCapture {
     fn new(size: u64) -> Self {
         Self {
@@ -123,52 +121,11 @@ impl PaxCapture {
     fn feed(&mut self, chunk: &mut [u8]) {
         self.raw.extend_from_slice(chunk);
         for b in chunk.iter_mut() {
-            let after = self.left - 1;
-            self.state = match self.state {
-                PaxScrub::Len { digits, len } => {
-                    if b.is_ascii_digit() && digits < 20 {
-                        match len.checked_mul(10).and_then(|v| v.checked_add(u64::from(*b - b'0'))) {
-                            Some(next) => PaxScrub::Len { digits: digits + 1, len: next },
-                            None => PaxScrub::Broken,
-                        }
-                    } else if *b == b' ' && digits > 0 {
-                        match len.checked_sub(digits as u64 + 1) {
-                            Some(rem) if rem >= 2 && rem <= after => PaxScrub::Key { rem, key_buf: [0; 9], key_len: 0 },
-                            _ => PaxScrub::Broken,
-                        }
-                    } else {
-                        PaxScrub::Broken
-                    }
-                }
-                PaxScrub::Key { rem, mut key_buf, mut key_len } => {
-                    if *b == b'=' {
-                        let k = &key_buf[..key_len];
-                        let is_path = k == b"path" || k == b"linkpath";
-                        PaxScrub::Value { rem: rem - 1, scrub_nl: !is_path }
-                    } else if *b == b'\n' || rem <= 2 {
-                        PaxScrub::Broken
-                    } else {
-                        if key_len < key_buf.len() {
-                            key_buf[key_len] = *b;
-                            key_len += 1;
-                        }
-                        PaxScrub::Key { rem: rem - 1, key_buf, key_len }
-                    }
-                }
-                PaxScrub::Value { rem, scrub_nl } => {
-                    if rem > 1 {
-                        if scrub_nl && *b == b'\n' {
-                            *b = 0;
-                        }
-                        PaxScrub::Value { rem: rem - 1, scrub_nl }
-                    } else if *b == b'\n' {
-                        PaxScrub::Len { digits: 0, len: 0 }
-                    } else {
-                        PaxScrub::Broken
-                    }
-                }
-                PaxScrub::Broken => PaxScrub::Broken,
-            };
+            let (next, scrub) = pax_scrub_step(self.state, *b, self.left - 1);
+            if scrub {
+                *b = 0;
+            }
+            self.state = next;
             self.left -= 1;
         }
         self.scrubbed.extend_from_slice(chunk);
