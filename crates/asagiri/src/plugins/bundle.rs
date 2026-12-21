@@ -27,6 +27,9 @@ use super::{PLUGIN_SKIP_NAMES, folder_sha256, load_manifest};
 // Proved by Verus (proofs/asagiri-bundle-kpkg-entry-budget.json).
 mod kpkg_entry_budget;
 use kpkg_entry_budget::{KpkgLimit, MAX_KPKG_EXTRACTED_BYTES, MAX_KPKG_FILES, kpkg_entry_budget};
+// Proved by Verus (proofs/asagiri-bundle-hex-pairs.json).
+mod hex_pairs;
+use hex_pairs::hex_pairs;
 
 /// Signature metadata file stored beside `asagiri-plugin.toml`.
 pub const SIG_FILE: &str = "asagiri-plugin.sig";
@@ -763,23 +766,7 @@ fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
     if !s.len().is_multiple_of(2) {
         return Err("odd hex length".into());
     }
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.as_chunks::<2>().0 {
-        let hi = from_hex(pair[0]).ok_or_else(|| "invalid hex character".to_owned())?;
-        let lo = from_hex(pair[1]).ok_or_else(|| "invalid hex character".to_owned())?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
-
-fn from_hex(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    hex_pairs(s.as_bytes()).ok_or_else(|| "invalid hex character".to_owned())
 }
 
 #[cfg(test)]
