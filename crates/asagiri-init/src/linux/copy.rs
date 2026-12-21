@@ -845,8 +845,13 @@ fn is_marker(rel: &std::path::Path, m: &fs::Metadata) -> bool {
     is_marker_attr(rel, m.file_type().is_file(), m.len(), m.mode(), m.uid(), m.gid())
 }
 
+mod marker_untouched;
+use marker_untouched::marker_untouched;
+
+/// The attributes' part is `marker_untouched` (proved:
+/// proofs/init-copy-marker-untouched.rs).
 fn is_marker_attr(rel: &std::path::Path, is_file: bool, len: u64, mode: u32, uid: u32, gid: u32) -> bool {
-    at_marker(rel) && is_file && len == 0 && mode & 0o7777 == 0o755 && uid == 0 && gid == 0
+    at_marker(rel) && marker_untouched(is_file, len, mode, uid, gid)
 }
 
 fn in_lower_layers(lowers: &[OwnedFd], rel: &std::path::Path) -> bool {
