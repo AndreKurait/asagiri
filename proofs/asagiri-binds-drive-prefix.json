@@ -1,0 +1,23 @@
+{
+  "summary": "The drive prefix of a bind spec is 2 when it starts with an ASCII letter, ':' and '\\' or '/', 6 when that follows '\\\\?\\' or '//?/', and 0 otherwise, so it never exceeds the spec and always ends just after a letter and ':'.",
+  "source": "crates/asagiri/src/daemon/binds/drive_prefix.rs",
+  "signature": "pub(super) fn drive_prefix(spec: &str) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "question-mark-unchecked", "before": "b[2] == b'?' && ", "after": ""},
+    {"name": "long-prefix-mixed-slashes", "before": "b[1] == b'\\\\' && b[3] == b'\\\\'", "after": "b[1] == b'\\\\' && b[3] == b'/'"},
+    {"name": "long-prefix-skipped", "before": "{ 4 } else { 0 }", "after": "{ 0 } else { 0 }"},
+    {"name": "short-spec-read", "before": "b.len() >= long + 3", "after": "b.len() >= long + 2"},
+    {"name": "last-letter-refused", "before": "b'A'..=b'Z'", "after": "b'A'..=b'Y'"},
+    {"name": "colon-unchecked", "before": "b[long + 1] == b':'", "after": "b[long + 1] != b'/'"},
+    {"name": "backslash-refused", "before": "(b[long + 2] == b'\\\\' || b[long + 2] == b'/')", "after": "b[long + 2] == b'/'"},
+    {"name": "separator-counted", "before": "{ long + 2 } else { 0 }", "after": "{ long + 3 } else { 0 }"}
+  ],
+  "retired_tests": []
+}

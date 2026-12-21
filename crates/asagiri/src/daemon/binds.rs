@@ -12,9 +12,11 @@ pub use crate::wsl_paths::{valid_distro_name, wsl_asagiri_dir};
 use crate::wsl_paths::WSL_ASAGIRI_DIR;
 
 mod clean_bytes;
+mod drive_prefix;
 mod wsl_drive_path_bytes;
 
 use clean_bytes::clean_bytes;
+use drive_prefix::drive_prefix;
 use wsl_drive_path_bytes::wsl_drive_path_bytes;
 
 fn wsl_roots_dir() -> String {
@@ -413,14 +415,6 @@ fn resolve_in_root(root: &Path, path: &str) -> Option<(String, bool)> {
         }
     }
     Some((format!("/{}", done.join("/")), absolute))
-}
-
-/// How many leading bytes hold a colon that is not a separator: `C:` and
-/// `\\?\C:` (moby's Windows parser allows both).
-fn drive_prefix(spec: &str) -> usize {
-    let long = [r"\\?\", "//?/"].iter().find(|p| spec.starts_with(**p)).map_or(0, |p| p.len());
-    let b = &spec.as_bytes()[long..];
-    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') { long + 2 } else { 0 }
 }
 
 /// A source in one of Windows' spellings, rather than a Linux path or a
