@@ -927,7 +927,7 @@ pub fn encode_fs_list(out: &mut Vec<u8>, entries: &[FsEntry<'_>]) {
         for entry in entries {
             // Name length prefix, mode, size, mtime, mtime_nsec and inode.
             const FIXED: usize = 4 + 4 + 8 + 8 + 4 + 8;
-            let Some(left) = remaining.checked_sub(FIXED).and_then(|n| n.checked_sub(entry.name.len())) else {
+            let Some(left) = budget_left(*remaining, FIXED, entry.name.len()) else {
                 return false;
             };
             *remaining = left;
@@ -1729,6 +1729,9 @@ pub fn encode_dns_rename<S: AsRef<str>>(out: &mut Vec<u8>, id: &str, bridge: &st
     });
 }
 
+mod budget_left;
+use budget_left::budget_left;
+
 // Every item consumes at least four bytes, so an accepted count and all
 // length prefixes fit in u32. Reserve the header and count before writing
 // any records. On failure roll back just this frame, including its count.
@@ -1758,7 +1761,7 @@ fn encode_reply_lines<S: AsRef<str>>(out: &mut Vec<u8>, kind: u16, lines: &[S]) 
     bounded_reply(out, kind, lines.len(), |o, remaining| {
         for line in lines {
             let line = line.as_ref();
-            let Some(left) = remaining.checked_sub(4).and_then(|n| n.checked_sub(line.len())) else {
+            let Some(left) = budget_left(*remaining, 4, line.len()) else {
                 return false;
             };
             *remaining = left;
