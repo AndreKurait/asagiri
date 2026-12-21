@@ -1714,35 +1714,6 @@ mod tests {
         (pid, ns)
     }
 
-    /// A forked child that holds an empty network namespace of its own, for
-    /// a test's "container": the file is that namespace, to send from it in
-    /// with `netlink::in_netns`. The caller reaps the child.
-    fn spawn_netns_holder() -> (libc::pid_t, std::fs::File) {
-        let mut pipe = [0; 2];
-        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
-        let pid = unsafe { libc::fork() };
-        assert!(pid >= 0);
-        if pid == 0 {
-            unsafe {
-                libc::close(pipe[0]);
-                if libc::unshare(libc::CLONE_NEWNET) != 0 {
-                    libc::_exit(1);
-                }
-                let _ = libc::write(pipe[1], b"1".as_ptr().cast(), 1);
-                libc::close(pipe[1]);
-                loop {
-                    libc::pause();
-                }
-            }
-        }
-        unsafe { libc::close(pipe[1]) };
-        let mut b = [0u8; 1];
-        assert_eq!(unsafe { libc::read(pipe[0], b.as_mut_ptr().cast(), 1) }, 1);
-        unsafe { libc::close(pipe[0]) };
-        let ns = std::fs::File::open(format!("/proc/{pid}/ns/net")).expect("open child netns");
-        (pid, ns)
-    }
-
     #[test]
     fn egress_redirect_relays_vpn_tcp_with_original_dst_and_exempts_bridge_peers() {
         use std::io::{Read, Write};
