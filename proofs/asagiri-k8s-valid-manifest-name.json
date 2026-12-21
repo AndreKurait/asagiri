@@ -1,0 +1,78 @@
+{
+  "summary": "A user manifest filename is accepted exactly when it is 1 to 128 bytes of ASCII letters, digits, '.', '_' and '-', does not start with '.' or '-', holds no '..', and ends in .yaml, .yml or .json in any ASCII case.",
+  "source": "crates/asagiri/src/k8s/valid_manifest_name.rs",
+  "signature": "pub(super) fn valid_manifest_name(name: &str) -> bool {",
+  "minimum_verified": 20,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/asagiri-k8s-valid-manifest-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty-check-dropped",
+      "before": "len == 0 || len > 128",
+      "after": "len > 128"
+    },
+    {
+      "name": "length-off-by-one",
+      "before": "len > 128",
+      "after": "len > 129"
+    },
+    {
+      "name": "hidden-file",
+      "before": "bytes[0] == b'.' || bytes[0] == b'-'",
+      "after": "bytes[0] == b'-'"
+    },
+    {
+      "name": "flag-name",
+      "before": "bytes[0] == b'.' || bytes[0] == b'-'",
+      "after": "bytes[0] == b'.'"
+    },
+    {
+      "name": "accept-slash",
+      "before": "| b'.' | b'_' | b'-')",
+      "after": "| b'.' | b'_' | b'-' | b'/')"
+    },
+    {
+      "name": "refuse-underscore",
+      "before": "| b'.' | b'_' | b'-')",
+      "after": "| b'.' | b'-')"
+    },
+    {
+      "name": "allow-double-dot",
+      "before": "bytes[index] == b'.' && index + 1 < len && bytes[index + 1] == b'.'",
+      "after": "false"
+    },
+    {
+      "name": "yaml-case-sensitive",
+      "before": "matches!(bytes[len - 4], b'y' | b'Y')",
+      "after": "bytes[len - 4] == b'y'"
+    },
+    {
+      "name": "yml-without-dot",
+      "before": "            && bytes[len - 4] == b'.'\n",
+      "after": ""
+    },
+    {
+      "name": "json-as-jsn",
+      "before": "matches!(bytes[len - 2], b'o' | b'O')",
+      "after": "matches!(bytes[len - 2], b'o' | b'O' | b's')"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    }
+  ],
+  "retired_tests": []
+}

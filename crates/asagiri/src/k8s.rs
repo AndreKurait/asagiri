@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::client;
 use crate::flavor::CONTEXT;
 
+mod valid_manifest_name;
 mod valid_port;
 mod valid_version;
 // The port window a start searches, proved for every input
@@ -21,6 +22,7 @@ mod valid_version;
 mod first_available;
 
 use first_available::first_available;
+use valid_manifest_name::valid_manifest_name;
 use valid_port::valid_port;
 use valid_version::valid_version;
 
@@ -888,19 +890,6 @@ const HOST_MANIFEST: &str = "asagiri-host-names.yaml";
 /// or `asagiri-host-names.yaml`.
 const USER_MANIFESTS: &str = "/var/lib/rancher/k3s/server/manifests/asagiri-user";
 
-/// A safe filename in `~/.asagiri/k8s-manifests`: `*.yaml`, `*.yml`, or `*.json`
-/// with only ASCII letters, digits, `.`, `_`, or `-`, not starting with `.` or `-`.
-pub(crate) fn valid_manifest_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 128 || name.starts_with('.') || name.starts_with('-') || name.contains("..") {
-        return false;
-    }
-    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
-        return false;
-    }
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".yaml") || lower.ends_with(".yml") || lower.ends_with(".json")
-}
-
 /// Reads valid manifest files (`*.yaml`, `*.yml`, `*.json`) from `dir`, sorted by filename.
 pub(crate) fn collect_user_manifests(dir: &std::path::Path) -> io::Result<Vec<(String, String)>> {
     if !dir.exists() {
@@ -1454,12 +1443,7 @@ mod tests {
     fn collects_user_manifests_without_clobbering_builtin_manifests() {
         assert_eq!(super::USER_MANIFESTS, "/var/lib/rancher/k3s/server/manifests/asagiri-user");
         assert_ne!(super::USER_MANIFESTS, super::MANIFESTS);
-        for ok in ["cilium.yaml", "01-cni.yml", " policy_v1.json".trim()] {
-            assert!(super::valid_manifest_name(ok), "{ok}");
-        }
-        for bad in ["", ".hidden.yaml", "-flag.yaml", "../evil.yaml", "a/b.yaml", "notes.txt", "a b.yaml"] {
-            assert!(!super::valid_manifest_name(bad), "{bad}");
-        }
+        // Which names pass is proved for every name (proofs/asagiri-k8s-valid-manifest-name.json).
 
         let dir = std::env::temp_dir().join(format!("asagiri-k8s-manifests-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
