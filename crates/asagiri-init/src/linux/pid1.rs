@@ -267,6 +267,12 @@ mod tests {
 
     #[test]
     fn inherited_descriptors_close_without_losing_stdio() {
+        // It runs alone in a process of its own: its child inherits every
+        // descriptor the process has open, and beside other tests those
+        // filled the room under the child's 128-descriptor limit.
+        if !crate::alone::rerun("linux::pid1::tests::inherited_descriptors_close_without_losing_stdio") {
+            return;
+        }
         for fallback in [false, true] {
             // SAFETY: the child changes only its own descriptor table and
             // exits directly, without running the test harness destructors.
@@ -302,6 +308,12 @@ mod tests {
     /// but stdio and the setup reply instead of failing the start.
     #[test]
     fn an_unlimited_hard_limit_still_closes_inherited_descriptors() {
+        // It runs alone in a process of its own: its child inherits every
+        // descriptor the process has open, and beside other tests those
+        // filled the room under the child's 128-descriptor limit.
+        if !crate::alone::rerun("linux::pid1::tests::an_unlimited_hard_limit_still_closes_inherited_descriptors") {
+            return;
+        }
         // SAFETY: all descriptor changes happen in this test's child.
         unsafe {
             let child = libc::fork();
@@ -328,6 +340,12 @@ mod tests {
 
     #[test]
     fn only_the_setup_reply_survives_until_init_is_ready() {
+        // It runs alone in a process of its own: its child inherits every
+        // descriptor the process has open, and beside other tests those
+        // filled the room under the child's 128-descriptor limit.
+        if !crate::alone::rerun("linux::pid1::tests::only_the_setup_reply_survives_until_init_is_ready") {
+            return;
+        }
         for fallback in [false, true] {
             // SAFETY: all descriptor changes happen in this test's child.
             unsafe {

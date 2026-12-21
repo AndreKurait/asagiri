@@ -604,6 +604,13 @@ mod tests {
     ///    128 MiB to 256 MiB idempotently.
     #[test]
     fn repairs_dirty_ext4_grows_sparse_super2_and_grows_online_when_root() {
+        // It runs alone in a process of its own: a test beside it that forks
+        // while a file under the mount is open here gives the child a copy,
+        // and the unmount then fails with EBUSY (7 runs in 20 at 96 threads;
+        // none in 20 alone).
+        if !crate::alone::rerun("linux::disk::tests::repairs_dirty_ext4_grows_sparse_super2_and_grows_online_when_root") {
+            return;
+        }
         // SAFETY: `geteuid` has no preconditions.
         if unsafe { libc::geteuid() } != 0 || in_user_namespace() {
             return;

@@ -2988,6 +2988,12 @@ mod tests {
 
     #[test]
     fn multiple_timed_out_queries_on_a_closed_tcp_client_never_panic_and_tcp_interest_respects_eof_and_backpressure() {
+        // It runs alone in a process of its own: its socket pair is made
+        // without CLOEXEC, so a process another test starts while it exists
+        // keeps the closed end open, and the write that must fail succeeds.
+        if !crate::alone::rerun("linux::dns::tests::multiple_timed_out_queries_on_a_closed_tcp_client_never_panic_and_tcp_interest_respects_eof_and_backpressure") {
+            return;
+        }
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::time::Duration;
 
