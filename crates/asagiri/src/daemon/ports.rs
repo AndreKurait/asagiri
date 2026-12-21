@@ -3229,31 +3229,13 @@ enum BplistObj<'a> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn read_be_uint(b: &[u8]) -> Option<usize> {
-    if b.is_empty() || b.len() > 8 {
-        return None;
-    }
-    let mut v = 0usize;
-    for &byte in b {
-        v = (v << 8) | (byte as usize);
-    }
-    Some(v)
-}
-
+mod read_be_uint;
 #[cfg(any(target_os = "macos", test))]
-fn bplist_len(buf: &[u8], pos: usize, low: u8) -> Option<(usize, usize)> {
-    if low != 0x0f {
-        return Some((low as usize, pos));
-    }
-    let marker = *buf.get(pos)?;
-    if (marker >> 4) != 0x1 {
-        return None;
-    }
-    let nbytes = 1usize << (marker & 0x0f);
-    let end = pos.checked_add(1)?.checked_add(nbytes)?;
-    let len = read_be_uint(buf.get(pos + 1..end)?)?;
-    Some((len, end))
-}
+use read_be_uint::read_be_uint;
+#[cfg(any(target_os = "macos", test))]
+mod bplist_len;
+#[cfg(any(target_os = "macos", test))]
+use bplist_len::bplist_len;
 
 #[cfg(any(target_os = "macos", test))]
 fn parse_bplist(buf: &[u8]) -> Option<(usize, Vec<BplistObj<'_>>)> {
@@ -3285,17 +3267,17 @@ fn parse_bplist(buf: &[u8]) -> Option<(usize, Vec<BplistObj<'_>>)> {
         let low = marker & 0x0f;
         let obj = match kind {
             0x4 => {
-                let (len, start) = bplist_len(buf, obj_off + 1, low)?;
+                let (len, start) = bplist_len(buf, obj_off + 1, low, read_be_uint)?;
                 let _ = buf.get(start..start.checked_add(len)?)?;
                 BplistObj::Other
             }
             0x5 => {
-                let (len, start) = bplist_len(buf, obj_off + 1, low)?;
+                let (len, start) = bplist_len(buf, obj_off + 1, low, read_be_uint)?;
                 let s = std::str::from_utf8(buf.get(start..start.checked_add(len)?)?).ok()?;
                 BplistObj::Str(s)
             }
             0xa => {
-                let (count, start) = bplist_len(buf, obj_off + 1, low)?;
+                let (count, start) = bplist_len(buf, obj_off + 1, low, read_be_uint)?;
                 if count > 65_536 {
                     return None;
                 }
@@ -3307,7 +3289,7 @@ fn parse_bplist(buf: &[u8]) -> Option<(usize, Vec<BplistObj<'_>>)> {
                 BplistObj::Array(items)
             }
             0xd => {
-                let (count, start) = bplist_len(buf, obj_off + 1, low)?;
+                let (count, start) = bplist_len(buf, obj_off + 1, low, read_be_uint)?;
                 if count > 65_536 {
                     return None;
                 }

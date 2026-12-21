@@ -1,0 +1,99 @@
+{
+  "summary": "A binary plist number of one to eight bytes is read as exactly its big-endian value (kept to the low bits of a usize, so all of it on a 64-bit host) and refused at any other length, and an object's length is its low nibble below 15, and at 15 exactly the value of the 2^k bytes after an integer marker 0x1k (k at most 3) that lie inside the buffer, with its contents starting right after them; never an out-of-bounds read or an overflow.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/ports/read_be_uint.rs",
+      "signature": "pub(super) fn read_be_uint(b: &[u8]) -> Option<usize> {",
+      "marker": "read"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/ports/bplist_len.rs",
+      "signature": "pub(super) fn bplist_len(buf: &[u8], pos: usize, low: u8, read: impl Fn(&[u8]) -> Option<usize>) -> Option<(usize, usize)> {",
+      "marker": "len"
+    }
+  ],
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < b.len() {",
+      "file": "proofs/asagiri-ports-bplist-len-loop.txt",
+      "source": "crates/asagiri/src/daemon/ports/read_be_uint.rs"
+    },
+    {
+      "anchor": "    Some(v as usize)",
+      "file": "proofs/asagiri-ports-bplist-len-value.txt",
+      "source": "crates/asagiri/src/daemon/ports/read_be_uint.rs"
+    },
+    {
+      "anchor": "    let nbytes = 1usize << (marker & 0x0f);",
+      "file": "proofs/asagiri-ports-bplist-len-width.txt",
+      "source": "crates/asagiri/src/daemon/ports/bplist_len.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "nine-bytes-read",
+      "source": "crates/asagiri/src/daemon/ports/read_be_uint.rs",
+      "before": "b.len() > 8",
+      "after": "b.len() > 9"
+    },
+    {
+      "name": "empty-read-as-zero",
+      "source": "crates/asagiri/src/daemon/ports/read_be_uint.rs",
+      "before": "b.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "little-endian",
+      "source": "crates/asagiri/src/daemon/ports/read_be_uint.rs",
+      "before": "(b[i] as u64)",
+      "after": "(b[b.len() - 1 - i] as u64)"
+    },
+    {
+      "name": "seven-bit-shift",
+      "source": "crates/asagiri/src/daemon/ports/read_be_uint.rs",
+      "before": "(v << 8)",
+      "after": "(v << 7)"
+    },
+    {
+      "name": "fifteen-not-special",
+      "source": "crates/asagiri/src/daemon/ports/bplist_len.rs",
+      "before": "if low != 0x0f {",
+      "after": "if low != 0x0e {"
+    },
+    {
+      "name": "any-marker",
+      "source": "crates/asagiri/src/daemon/ports/bplist_len.rs",
+      "before": "(marker >> 4) != 0x1",
+      "after": "(marker >> 4) == 0x2"
+    },
+    {
+      "name": "past-the-end",
+      "source": "crates/asagiri/src/daemon/ports/bplist_len.rs",
+      "before": "if end > buf.len() {\n        return None;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "contents-at-marker",
+      "source": "crates/asagiri/src/daemon/ports/bplist_len.rs",
+      "before": "Some((len, end))",
+      "after": "Some((len, pos))"
+    },
+    {
+      "name": "marker-byte-read",
+      "source": "crates/asagiri/src/daemon/ports/bplist_len.rs",
+      "before": "read(&buf[pos + 1..end])",
+      "after": "read(&buf[pos..end - 1])"
+    }
+  ],
+  "retired_tests": []
+}
