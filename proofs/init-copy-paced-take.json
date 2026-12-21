@@ -1,0 +1,34 @@
+{
+  "summary": "For every fill up to the 64 KiB chunk size and every write length, a paced chunk takes exactly the smaller of the length and the room left, so the chunk never passes 65536 bytes and its length fits the u32 header, and it takes at least one byte whenever there is data and room.",
+  "source": "crates/asagiri-init/src/linux/copy/paced_take.rs",
+  "signature": "pub(super) fn paced_take(filled: usize, len: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "one-past-the-room",
+      "before": "let room = PACED_CHUNK - filled;",
+      "after": "let room = PACED_CHUNK - filled + 1;"
+    },
+    {
+      "name": "room-ignored",
+      "before": "len.min(room)",
+      "after": "len"
+    },
+    {
+      "name": "one-short",
+      "before": "len.min(room)",
+      "after": "len.min(room) / 2"
+    },
+    {
+      "name": "bigger-chunks",
+      "before": "64 * 1024;",
+      "after": "128 * 1024;"
+    }
+  ],
+  "retired_tests": []
+}

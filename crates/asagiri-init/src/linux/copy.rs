@@ -529,7 +529,8 @@ impl<R: Read> Read for Chunks<R> {
     }
 }
 
-const PACED_CHUNK: usize = 64 * 1024;
+mod paced_take;
+use paced_take::{PACED_CHUNK, paced_take};
 
 /// A `copy_flags::PACED` writer: sends the archive in `<= 64 KiB` chunks
 /// (`len: u32 LE | bytes`), waiting for a 1-byte credit ack from the host
@@ -576,8 +577,8 @@ impl<S: Read + Write> Write for PacedWriter<S> {
         if self.buf.len() - 4 == PACED_CHUNK {
             self.flush_chunk()?;
         }
-        let room = PACED_CHUNK - (self.buf.len() - 4);
-        let n = data.len().min(room);
+        // At most the chunk's room (proved: proofs/init-copy-paced-take.rs).
+        let n = paced_take(self.buf.len() - 4, data.len());
         self.buf.extend_from_slice(&data[..n]);
         Ok(n)
     }
