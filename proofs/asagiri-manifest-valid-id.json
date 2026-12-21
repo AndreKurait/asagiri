@@ -1,8 +1,8 @@
 {
-  "summary": "A plugin id is accepted exactly when it is 2 to 32 bytes of a-z, 0-9 and -, neither starting nor ending with -, so it never holds a /, \\, ., _, space or uppercase letter.",
-  "source": "crates/asagiri/src/plugins/manifest/valid_id_bytes.rs",
-  "signature": "pub(super) fn valid_id_bytes(s: &[u8]) -> bool {",
-  "minimum_verified": 2,
+  "summary": "A plugin id is accepted exactly when its UTF-8 bytes are 2 to 32 bytes of a-z, 0-9 and -, neither starting nor ending with -, so it never holds a /, \\, ., _, space or uppercase letter.",
+  "source": "crates/asagiri/src/plugins/manifest/valid_id.rs",
+  "signature": "pub fn valid_id(s: &str) -> bool {",
+  "minimum_verified": 4,
   "negative_diagnostics": [
     "postcondition not satisfied",
     "invariant not satisfied before loop",

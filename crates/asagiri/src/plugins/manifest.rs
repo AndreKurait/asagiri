@@ -6,15 +6,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 // Proved by Verus (proofs/asagiri-manifest-public-host.json).
-mod public_host_bytes;
+mod public_host;
 mod safe_file_name;
 mod site_matches;
 // Proved by Verus (proofs/asagiri-manifest-valid-id.json).
-mod valid_id_bytes;
-use public_host_bytes::public_host_bytes;
+mod valid_id;
+pub use public_host::public_host;
 pub use safe_file_name::safe_file_name;
 pub use site_matches::site_matches;
-use valid_id_bytes::valid_id_bytes;
+pub use valid_id::valid_id;
 
 pub const FILE: &str = "asagiri-plugin.toml";
 pub const API: &str = "1";
@@ -471,11 +471,6 @@ fn plain(s: &str) -> bool {
     !s.chars().any(char::is_control)
 }
 
-/// `a-z 0-9 -`, starting with a letter or digit: an id safe as a file name.
-pub fn valid_id(s: &str) -> bool {
-    valid_id_bytes(s.as_bytes())
-}
-
 /// A place's or setting's id: `valid_id`, one character allowed, `_` too.
 fn valid_key(s: &str) -> bool {
     (1..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') && !s.starts_with('-')
@@ -492,15 +487,6 @@ pub fn valid_site(s: &str) -> bool {
         && labels.iter().all(|l| (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !l.starts_with('-') && !l.ends_with('-'))
         && labels.last().is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_lowercase()) && tld.strip_prefix("0x").is_none_or(|digits| !digits.bytes().all(|b| b.is_ascii_hexdigit())))
         && !matches!(*labels.last().unwrap_or(&""), "localhost" | "local" | "internal")
-}
-
-/// A public DNS host name: at least two lowercase a-z/0-9/"-" labels with no
-/// leading or trailing "-", a last label of at least two a-z letters or an
-/// `xn--` IDN top level, no `localhost`, `localhost4` or `localhost6` label,
-/// and not `.localdomain`, `.localhost`, `.local`, `.internal`, `.lan`,
-/// `.home`, `.corp`, `home.arpa` or `.home.arpa`.
-pub fn public_host(s: &str) -> bool {
-    public_host_bytes(s.as_bytes())
 }
 
 /// `256MB`, `1GB`: bytes.
@@ -1265,14 +1251,9 @@ description = "Demo plugin"
         assert!(parse_toml(&ok_dig).is_ok());
     }
 
+    /// Which ids `valid_id` accepts is proved (proofs/asagiri-manifest-valid-id.json).
     #[test]
-    fn boundary3_valid_id_and_relative_paths_block_traversal() {
-        for bad_id in ["", "a", "../evil", "a/b", "a\\b", "Upper", "-lead", "trail-", "has_under", "has space", &"a".repeat(33)] {
-            assert!(!valid_id(bad_id), "expected invalid id {bad_id:?}");
-        }
-        for good_id in ["ab", "kafka-ui", "coolify-deploy", "p123"] {
-            assert!(valid_id(good_id), "expected valid id {good_id:?}");
-        }
+    fn boundary3_relative_paths_block_traversal() {
         let src = format!("{BASE}\n[run]\nwasm = \"../escape.wasm\"\n");
         assert!(parse_toml(&src).is_err(), "expected ../ wasm path to be rejected");
         let abs = format!("{BASE}\n[run]\nwasm = \"/etc/passwd\"\n");
@@ -1418,62 +1399,6 @@ containers = "connect"
         assert!(port_err.contains("reserved") && port_err.contains("share's values"), "unexpected error: {port_err:?}");
         let two = r#"{ name = "one", label = "One", flag = "ex" }, { name = "two", label = "Two", flag = "ex" }"#;
         assert!(parse(&src(two), &|_| None).is_err(), "two ways, one flag");
-    }
-
-    #[test]
-    fn public_host_allows_only_public_dns_names() {
-        for ok in [
-            "example.com",
-            "a-b.example.co.uk",
-            "web-8080.example.com",
-            "web-8080.example.org",
-            "a.b.co",
-            "xn--bcher-kva.example",
-            "site.xn--p1ai",
-            "foo.xn--p1ai",
-            "myhome.arpa",
-        ] {
-            assert!(public_host(ok), "expected public host {ok:?}");
-        }
-        for bad in [
-            "",
-            "intranet",
-            "localhost",
-            "app.localhost",
-            "localhost.example.com",
-            "localhost4.example.com",
-            "localhost6.example.com",
-            "localhost.localdomain",
-            "localhost4.localdomain4",
-            "foo.localdomain",
-            "box.local",
-            "svc.internal",
-            "router.lan",
-            "nas.home",
-            "intranet.corp",
-            "home.arpa",
-            "router.home.arpa",
-            "127.0.0.1",
-            "127.1",
-            "127.0x1",
-            "0x7f.0x1",
-            "169.254.169.0xfe",
-            "0177.0.0.0x1",
-            "1.2.3.0x",
-            "169.254.169.254",
-            "::1",
-            "[::1]",
-            "example.com.",
-            "a.b",
-            "foo.xn--",
-            "*.example.com",
-            "..com",
-            "-a.example.com",
-            "a-.example.com",
-            "Web.Example.com",
-        ] {
-            assert!(!public_host(bad), "expected rejected host {bad:?}");
-        }
     }
 
     #[test]

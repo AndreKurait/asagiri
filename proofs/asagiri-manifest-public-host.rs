@@ -1,6 +1,12 @@
 use vstd::prelude::*;
+use vstd::utf8::*;
 
 verus! {
+
+// The UTF-8 bytes of `s` (what `str::as_bytes` returns).
+spec fn utf8(s: &str) -> Seq<u8> {
+    encode_utf8(s@)
+}
 
 spec fn localhost() -> Seq<u8> { seq![108u8, 111u8, 99u8, 97u8, 108u8, 104u8, 111u8, 115u8, 116u8] }
 spec fn localdomain() -> Seq<u8> { seq![108u8, 111u8, 99u8, 97u8, 108u8, 100u8, 111u8, 109u8, 97u8, 105u8, 110u8] }
@@ -67,7 +73,7 @@ spec fn under_home_arpa(s: Seq<u8>) -> bool {
     s == home_arpa() || (s.len() >= 10 && s.subrange(s.len() - 10, s.len() as int) == seq![46u8] + home_arpa())
 }
 
-spec fn public_host(s: Seq<u8>) -> bool {
+spec fn public_name(s: Seq<u8>) -> bool {
     s.len() <= 253 && has_dot(s) && every_label_valid(s) && last_label_valid(s) && !under_home_arpa(s)
 }
 
@@ -101,115 +107,156 @@ proof fn lemma_next_dot_bounds(s: Seq<u8>, a: int)
 
 /* EXECUTABLE_ITEMS */
 
-fn public_host_bytes(s: &[u8]) -> (result: bool)
+// The loops do not change the bytes `s` is read as, so what is known about
+// them before the loop holds inside it.
+#[verifier::loop_isolation(false)]
+fn public_host(s: &str) -> (result: bool)
     ensures
-        result == public_host(s@),
-        result ==> s@.len() <= 253,
-        result ==> has_dot(s@),
-        result ==> every_label_valid(s@),
-        result ==> last_label_valid(s@),
-        result ==> !under_home_arpa(s@),
+        result == public_name(utf8(s)),
+        result ==> utf8(s).len() <= 253,
+        result ==> has_dot(utf8(s)),
+        result ==> every_label_valid(utf8(s)),
+        result ==> last_label_valid(utf8(s)),
+        result ==> !under_home_arpa(utf8(s)),
 {
 /* EXECUTABLE_BODY */
 }
 
+fn witness_name() {
+    proof {
+        reveal_strlit("ab.cd");
+        is_ascii_chars_encode_utf8("ab.cd"@);
+        lemma_next_dot_is(utf8("ab.cd"), 0, 2);
+        lemma_next_dot_is(utf8("ab.cd"), 3, 5);
+        assert(utf8("ab.cd").subrange(0, 2) =~= seq![97u8, 98u8]);
+        assert(utf8("ab.cd").subrange(3, 5) =~= seq![99u8, 100u8]);
+        assert(forall|i: int| #[trigger] label_start(utf8("ab.cd"), i) ==> i == 0 || i == 3);
+        assert(utf8("ab.cd")[2] == 46);
+    }
+    let result = public_host("ab.cd");
+    assert(result);
+}
+
+fn witness_idn() {
+    proof {
+        reveal_strlit("a.xn--p1");
+        is_ascii_chars_encode_utf8("a.xn--p1"@);
+        lemma_next_dot_is(utf8("a.xn--p1"), 0, 1);
+        lemma_next_dot_is(utf8("a.xn--p1"), 2, 8);
+        assert(utf8("a.xn--p1").subrange(0, 1) =~= seq![97u8]);
+        assert(utf8("a.xn--p1").subrange(2, 8) =~= seq![120u8, 110u8, 45u8, 45u8, 112u8, 49u8]);
+        assert(utf8("a.xn--p1").subrange(2, 8).subrange(0, 4) =~= xn());
+        assert(forall|i: int| #[trigger] label_start(utf8("a.xn--p1"), i) ==> i == 0 || i == 2);
+        assert(utf8("a.xn--p1")[1] == 46);
+    }
+    let result = public_host("a.xn--p1");
+    assert(result);
+}
+
+fn witness_single() {
+    proof {
+        reveal_strlit("localhost");
+        is_ascii_chars_encode_utf8("localhost"@);
+    }
+    let result = public_host("localhost");
+    assert(!result);
+}
+
+fn witness_lan_name() {
+    proof {
+        reveal_strlit("a.lan");
+        is_ascii_chars_encode_utf8("a.lan"@);
+        lemma_next_dot_is(utf8("a.lan"), 2, 5);
+        assert(utf8("a.lan").subrange(2, 5) =~= lan());
+        assert(label_start(utf8("a.lan"), 2));
+    }
+    let result = public_host("a.lan");
+    assert(!result);
+}
+
+fn witness_arpa() {
+    proof {
+        reveal_strlit("x.home.arpa");
+        is_ascii_chars_encode_utf8("x.home.arpa"@);
+        assert(utf8("x.home.arpa").subrange(1, 11) =~= seq![46u8] + home_arpa());
+    }
+    let result = public_host("x.home.arpa");
+    assert(!result);
+}
+
+fn witness_hyphen() {
+    proof {
+        reveal_strlit("-a.cd");
+        is_ascii_chars_encode_utf8("-a.cd"@);
+        lemma_next_dot_is(utf8("-a.cd"), 0, 2);
+        assert(label_start(utf8("-a.cd"), 0));
+    }
+    let result = public_host("-a.cd");
+    assert(!result);
+}
+
+fn witness_ip() {
+    proof {
+        reveal_strlit("a.b1");
+        is_ascii_chars_encode_utf8("a.b1"@);
+        lemma_next_dot_is(utf8("a.b1"), 2, 4);
+        assert(utf8("a.b1").subrange(2, 4) =~= seq![98u8, 49u8]);
+        assert(label_start(utf8("a.b1"), 2));
+    }
+    let result = public_host("a.b1");
+    assert(!result);
+}
+
+fn witness_dots() {
+    proof {
+        reveal_strlit("a..b");
+        is_ascii_chars_encode_utf8("a..b"@);
+        lemma_next_dot_is(utf8("a..b"), 2, 2);
+        assert(label_start(utf8("a..b"), 2));
+    }
+    let result = public_host("a..b");
+    assert(!result);
+}
+
+fn witness_lh4() {
+    proof {
+        reveal_strlit("localhost4.cd");
+        is_ascii_chars_encode_utf8("localhost4.cd"@);
+        lemma_next_dot_is(utf8("localhost4.cd"), 0, 10);
+        assert(utf8("localhost4.cd").subrange(0, 10) =~= localhost().push(52u8));
+        assert(label_start(utf8("localhost4.cd"), 0));
+    }
+    let result = public_host("localhost4.cd");
+    assert(!result);
+}
+
+fn witness_long() {
+    proof {
+        reveal_strlit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        is_ascii_chars_encode_utf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"@);
+    }
+    let result = public_host("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert(!result);
+}
+
+
 fn main() {
-    let empty: [u8; 0] = [];
-    let refused = public_host_bytes(&empty);
-    assert(!refused);
-
-    // Two labels: a public name.
-    let name: [u8; 5] = [b'a', b'b', b'.', b'c', b'd'];
+    witness_name();
+    witness_idn();
+    witness_single();
+    witness_lan_name();
+    witness_arpa();
+    witness_hyphen();
+    witness_ip();
+    witness_dots();
+    witness_lh4();
+    witness_long();
     proof {
-        lemma_next_dot_is(name@, 0, 2);
-        lemma_next_dot_is(name@, 3, 5);
-        assert(name@.subrange(0, 2) =~= seq![97u8, 98u8]);
-        assert(name@.subrange(3, 5) =~= seq![99u8, 100u8]);
-        assert(forall|i: int| #[trigger] label_start(name@, i) ==> i == 0 || i == 3);
-        assert(name@[2] == 46);
+        reveal_strlit("");
+        is_ascii_chars_encode_utf8(""@);
     }
-    let ok = public_host_bytes(&name);
-    assert(ok);
-
-    // An IDN top level.
-    let idn: [u8; 8] = [b'a', b'.', b'x', b'n', b'-', b'-', b'p', b'1'];
-    proof {
-        lemma_next_dot_is(idn@, 0, 1);
-        lemma_next_dot_is(idn@, 2, 8);
-        assert(idn@.subrange(0, 1) =~= seq![97u8]);
-        assert(idn@.subrange(2, 8) =~= seq![120u8, 110u8, 45u8, 45u8, 112u8, 49u8]);
-        assert(idn@.subrange(2, 8).subrange(0, 4) =~= xn());
-        assert(forall|i: int| #[trigger] label_start(idn@, i) ==> i == 0 || i == 2);
-        assert(idn@[1] == 46);
-    }
-    let ok = public_host_bytes(&idn);
-    assert(ok);
-
-    // One label only.
-    let single: [u8; 9] = [b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't'];
-    let refused = public_host_bytes(&single);
-    assert(!refused);
-
-    // A private top level.
-    let lan_name: [u8; 5] = [b'a', b'.', b'l', b'a', b'n'];
-    proof {
-        lemma_next_dot_is(lan_name@, 2, 5);
-        assert(lan_name@.subrange(2, 5) =~= lan());
-        assert(label_start(lan_name@, 2));
-    }
-    let refused = public_host_bytes(&lan_name);
-    assert(!refused);
-
-    // Under home.arpa.
-    let arpa: [u8; 11] = [b'x', b'.', b'h', b'o', b'm', b'e', b'.', b'a', b'r', b'p', b'a'];
-    proof {
-        assert(arpa@.subrange(1, 11) =~= seq![46u8] + home_arpa());
-    }
-    let refused = public_host_bytes(&arpa);
-    assert(!refused);
-
-    // A label that starts with '-'.
-    let hyphen: [u8; 5] = [b'-', b'a', b'.', b'c', b'd'];
-    proof {
-        lemma_next_dot_is(hyphen@, 0, 2);
-        assert(label_start(hyphen@, 0));
-    }
-    let refused = public_host_bytes(&hyphen);
-    assert(!refused);
-
-    // A digit in the top level, as in an IPv4 address.
-    let ip: [u8; 4] = [b'a', b'.', b'b', b'1'];
-    proof {
-        lemma_next_dot_is(ip@, 2, 4);
-        assert(ip@.subrange(2, 4) =~= seq![98u8, 49u8]);
-        assert(label_start(ip@, 2));
-    }
-    let refused = public_host_bytes(&ip);
-    assert(!refused);
-
-    // An empty label.
-    let dots: [u8; 4] = [b'a', b'.', b'.', b'b'];
-    proof {
-        lemma_next_dot_is(dots@, 2, 2);
-        assert(label_start(dots@, 2));
-    }
-    let refused = public_host_bytes(&dots);
-    assert(!refused);
-
-    // A localhost4 label.
-    let lh4: [u8; 13] = [b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't', b'4', b'.', b'c', b'd'];
-    proof {
-        lemma_next_dot_is(lh4@, 0, 10);
-        assert(lh4@.subrange(0, 10) =~= localhost().push(52u8));
-        assert(label_start(lh4@, 0));
-    }
-    let refused = public_host_bytes(&lh4);
-    assert(!refused);
-
-    // 254 bytes are too long.
-    let long: [u8; 254] = [b'a'; 254];
-    let refused = public_host_bytes(&long);
-    assert(!refused);
+    let result = public_host("");
+    assert(!result);
 }
 
 }
