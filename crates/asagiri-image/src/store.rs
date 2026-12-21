@@ -4549,58 +4549,53 @@ mod integ_tests {
     }
 
     #[test]
-    fn concurrent_local_load_prevents_shared_blob_eviction() {
+    fn concurrent_local_load_keeps_its_blob_from_eviction() {
+        // Upstream's form of this test (Kiri-1478) also recorded a pulled
+        // image with the same layer and expected the blob kept. In Asagiri a
+        // loaded layer that a pull also brought takes that pull's repository
+        // (fill_layer_sources), so its blob may go and is fetched again (see
+        // the test above). What must hold under the race is the case with no
+        // registry to ask: a load publishing its image while evictions run.
         use std::sync::{Arc, Barrier};
 
         for iter in 0..32 {
-            let (root, store) = fresh(&format!("concurrent-shared-local-{iter}"));
+            let (root, store) = fresh(&format!("concurrent-local-{iter}"));
             let store = Arc::new(store);
-            let shared_blob = put_blob(&store, b"shared layer bytes for pull and local load");
-
-            // Record a pulled image that references the shared blob with a registry source.
-            let mut pulled = image(&store, "registry.example/app:1", &[shared_blob.clone()]);
-            pulled.digest = sha256_digest(b"manifest-digest-pulled");
-            pulled.layers[0].source = Some("registry.example/app".into());
-            store.put_image(pulled).unwrap();
+            let blob = put_blob(&store, b"layer bytes only a local load has");
 
             // Local load holds a pin until after its image is published to images.json.
-            let local_pin = store.pin(&shared_blob.0);
-            let mut local = image(&store, "local-loaded:1", &[shared_blob.clone()]);
+            let local_pin = store.pin(&blob.0);
+            let mut local = image(&store, "local-loaded:1", &[blob.clone()]);
             local.digest = local.config_digest.clone();
             local.layers[0].source = None;
 
             let barrier = Arc::new(Barrier::new(3));
-            let s_evict1 = Arc::clone(&store);
-            let b_evict1 = Arc::clone(&barrier);
-            let d1 = shared_blob.0.clone();
-            let t_evict1 = std::thread::spawn(move || {
-                b_evict1.wait();
-                for _ in 0..16 {
-                    s_evict1.evict_unpacked_blob(&d1);
-                }
-            });
-
-            let s_evict2 = Arc::clone(&store);
-            let b_evict2 = Arc::clone(&barrier);
-            let d2 = shared_blob.0.clone();
-            let t_evict2 = std::thread::spawn(move || {
-                b_evict2.wait();
-                for _ in 0..16 {
-                    s_evict2.evict_unpacked_blob(&d2);
-                }
-            });
+            let evictors: Vec<_> = (0..2)
+                .map(|_| {
+                    let s = Arc::clone(&store);
+                    let b = Arc::clone(&barrier);
+                    let d = blob.0.clone();
+                    std::thread::spawn(move || {
+                        b.wait();
+                        for _ in 0..16 {
+                            s.evict_unpacked_blob(&d);
+                        }
+                    })
+                })
+                .collect();
 
             barrier.wait();
             store.put_image(local).unwrap();
             drop(local_pin);
-
-            t_evict1.join().unwrap();
-            t_evict2.join().unwrap();
+            for t in evictors {
+                t.join().unwrap();
+            }
 
             assert!(
-                store.blob_path(&shared_blob.0).unwrap().exists(),
-                "iter {iter}: shared blob was evicted despite concurrent local image publish"
+                store.blob_path(&blob.0).unwrap().exists(),
+                "iter {iter}: the blob of a locally loaded layer was evicted while its image was published"
             );
+            assert_eq!(store.evict_unpacked_blob(&blob.0), 0, "iter {iter}: kept after the load too");
             fs::remove_dir_all(&root).unwrap();
         }
     }
