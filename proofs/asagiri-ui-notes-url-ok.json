@@ -23,7 +23,9 @@
     {"name": "first-pair-unchecked", "before": "index > prefix.len() &&", "after": "index > prefix.len() + 1 &&"},
     {"name": "short-address", "before": "bytes.len() < prefix.len()", "after": "bytes.len() + 1 < prefix.len()"},
     {"name": "review-first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
-    {"name": "review-every-later-dot-refused", "before": "bytes[index - 1] == b'.'", "after": "true"}
+    {"name": "review-every-later-dot-refused", "before": "bytes[index - 1] == b'.'", "after": "true"},
+    {"name": "review-short-address-opens", "before": "        return false;\n    }\n    let mut index", "after": "        return true;\n    }\n    let mut index"},
+    {"name": "review-bracket-allowed", "before": "b'A'..=b'Z'", "after": "b'A'..=b'['"}
   ],
   "retired_tests": [
     {

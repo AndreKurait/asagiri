@@ -24,7 +24,9 @@
     {"name": "uppercase-hex", "before": "b'a' + low - 10", "after": "b'A' + low - 10"},
     {"name": "hex-off-by-one", "before": "if low < 10 { b'0' + low }", "after": "if low < 9 { b'0' + low }"},
     {"name": "high-digit-wrong", "before": "if byte < 16 { b'0' } else { b'1' }", "after": "if byte < 15 { b'0' } else { b'1' }"},
-    {"name": "no-opening-quote", "before": "Vec::new();\n    out.push(b'\"');", "after": "Vec::new();"}
+    {"name": "no-opening-quote", "before": "Vec::new();\n    out.push(b'\"');", "after": "Vec::new();"},
+    {"name": "review-low-digit-off-by-one", "before": "byte - 16", "after": "byte - 15"},
+    {"name": "review-delete-dropped", "before": "} else {\n            out.push(byte);", "after": "} else if byte != 0x7f {\n            out.push(byte);"}
   ],
   "retired_tests": []
 }

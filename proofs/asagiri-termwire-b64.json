@@ -76,6 +76,16 @@
       "name": "third-digit-five-bits",
       "before": "(n >> 6) as usize & 63",
       "after": "(n >> 6) as usize & 31"
+    },
+    {
+      "name": "review-padding-garbage",
+      "before": "(bytes[i + 1] as u32) << 8 } else { 0 }",
+      "after": "(bytes[i + 1] as u32) << 8 } else { 1 }"
+    },
+    {
+      "name": "review-digits-eight-nine-swapped",
+      "before": "b'8', b'9'",
+      "after": "b'9', b'8'"
     }
   ],
   "retired_tests": []

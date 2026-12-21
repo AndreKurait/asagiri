@@ -117,6 +117,18 @@
       "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs",
       "before": "        m.push((w >> 8) as u8);",
       "after": "        m.push((w >> 9) as u8);"
+    },
+    {
+      "name": "review-submit-status-truncated",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs",
+      "before": "status as u32, actual",
+      "after": "status as u32 & 0xffff, actual"
+    },
+    {
+      "name": "review-unlink-low-byte-flipped",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs",
+      "before": "        m.push(w as u8);",
+      "after": "        m.push((w as u8) ^ 1);"
     }
   ],
   "retired_tests": []

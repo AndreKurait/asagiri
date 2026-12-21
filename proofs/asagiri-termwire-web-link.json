@@ -81,6 +81,16 @@
       "name": "review-bad-byte-breaks-instead",
       "before": "            return false;\n        }\n        index += 1;",
       "after": "            break;\n        }\n        index += 1;"
+    },
+    {
+      "name": "review-http-second-slash-unchecked",
+      "before": "bytes[6] == b'/'\n    {",
+      "after": "bytes[6] != 0\n    {"
+    },
+    {
+      "name": "review-longest-refused",
+      "before": "bytes.len() > 2048",
+      "after": "bytes.len() >= 2048"
     }
   ],
   "retired_tests": [
