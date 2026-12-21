@@ -1,3 +1,6 @@
+        proof {
+            lemma_line_start(text@, line as int);
+        }
         while at < end
             invariant
                 line <= at <= end <= text@.len(),

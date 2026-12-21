@@ -163,6 +163,9 @@ fn loop_block_uevent(packet: &[u8], loop_name: impl Fn(&[u8]) -> bool) -> (resul
 /* EXECUTABLE_BODY:uevent */
 }
 
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     proof {
         reveal_strlit("loop0");
