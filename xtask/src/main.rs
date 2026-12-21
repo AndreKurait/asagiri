@@ -25,6 +25,9 @@
 //!            target/asagiri-windows-aarch64 and Asagiri-<version>-arm64.msi
 //!   docker-win-arm64  only the arm64 docker.exe, built from docker/cli's
 //!            source (Docker publishes none), checked against its pin
+//!   mac-docker <folder>  the docker CLI and Compose the Mac app ships, each
+//!            checked against its pin, as <folder>/bin/docker and
+//!            <folder>/cli-plugins/docker-compose (for a test run)
 //!   protos   regenerate crates/asagiri-api-proto/src/gen from the vendored
 //!            containerd and CRI protos (pure Rust, no protoc)
 //!   all      guest + host
@@ -191,6 +194,10 @@ fn main() -> ExitCode {
             Err(e) => Err(e),
         },
         "docker-win-arm64" => docker_cli_arm64(&root.join("target/cli-cache")).map(|p| println!("{}", p.display())),
+        "mac-docker" => match folder_arg(&std::env::args().skip(2).collect::<Vec<_>>()) {
+            Some(folder) => mac_docker(&root, arch, Path::new(folder)),
+            None => Err(io::Error::other("mac-docker needs the folder to put bin/docker and cli-plugins/docker-compose in")),
+        },
         "app" => app(&root, arch, false, Profile::Release).map(drop),
         "app-lite" => app(&root, arch, true, Profile::Release).map(drop),
         // `app-dev builds`: Asagiri Builds.app, a Asagiri Dev of its own for one feature.
@@ -210,7 +217,7 @@ fn main() -> ExitCode {
         "pack" => release(&root, &root.join(arch.app_dir(false)), arch),
         "all" => guest(&root, arch).and_then(|()| host(&root, arch, Profile::Release)),
         _ => {
-            eprintln!("usage: cargo xtask <guest|qemu|kernel|disk|protos|host|linux|linux-dev|windows|windows-dev|msi|msi-pack|docker-win-arm64|app|app-lite|app-dev|release|sign|pack|all> [--arch arm64]");
+            eprintln!("usage: cargo xtask <guest|qemu|kernel|disk|protos|host|linux|linux-dev|windows|windows-dev|msi|msi-pack|docker-win-arm64|mac-docker|app|app-lite|app-dev|release|sign|pack|all> [--arch arm64]");
             return ExitCode::FAILURE;
         }
     };
@@ -969,6 +976,61 @@ use json_escape_bytes::json_escape_bytes;
 use cli_pins::{WIN_ARM64_BUILDX, WIN_ARM64_COMPOSE, WIN_ARM64_DOCKER_SRC, WIN_BUILDX, WIN_COMPOSE, WIN_DOCKER_CLI};
 
 /// Downloads `url` into the cache once; returns the cached path.
+/// Where a Mac architecture's CLI downloads are kept. Intel downloads have a
+/// folder of their own: the docker tarball has the same name for both
+/// architectures. The cache is one every checkout shares (each file is
+/// checked against its pinned SHA-256), so a new worktree doesn't fetch the
+/// same 150 MB again.
+fn mac_cli_cache(root: &Path, arch: Arch) -> PathBuf {
+    shared_cli_cache(root).join(if arch == Arch::X86_64 { "x86_64" } else { "arm64" })
+}
+
+/// The docker CLI and Compose the Mac app ships (cli_pins.rs), each checked
+/// against its pinned SHA-256: the `docker` binary, unpacked in this
+/// checkout, and the Compose plugin in the download cache.
+fn mac_docker_and_compose(root: &Path, arch: Arch) -> io::Result<(PathBuf, PathBuf)> {
+    let cache = mac_cli_cache(root, arch);
+    let mac = arch.cli();
+    let [(docker_v, docker_sum), (compose_v, compose_sum), _] = mac.tools();
+    let tgz = fetch(&cache, &format!("docker-{docker_v}.tgz"), &mac.docker_url(docker_v))?;
+    verify(&tgz, docker_sum)?;
+    let unpacked = root.join(if arch == Arch::X86_64 { "target/cli-unpacked/x86_64" } else { "target/cli-unpacked/arm64" });
+    fs::create_dir_all(&unpacked)?;
+    run(Command::new("tar").args(["-xzf"]).arg(&tgz).arg("-C").arg(&unpacked).arg("docker/docker"))?;
+    let compose = fetch(&cache, &format!("docker-compose-darwin-{}-{compose_v}", mac.compose_arch()), &mac.compose_url(compose_v))?;
+    verify(&compose, compose_sum)?;
+    Ok((unpacked.join("docker/docker"), compose))
+}
+
+/// `mac-docker <folder>`: that docker CLI as `<folder>/bin/docker` and that
+/// Compose as `<folder>/cli-plugins/docker-compose`, so a test run finds them
+/// with `<folder>/bin` on PATH and DOCKER_CONFIG=`<folder>`. Nothing outside
+/// the folder is touched.
+fn mac_docker(root: &Path, arch: Arch, folder: &Path) -> io::Result<()> {
+    let (docker, compose) = mac_docker_and_compose(root, arch)?;
+    for (from, to) in [(docker, "bin/docker"), (compose, "cli-plugins/docker-compose")] {
+        let to = folder.join(to);
+        fs::create_dir_all(to.parent().expect("a file in a folder"))?;
+        fs::copy(from, &to)?;
+        run(Command::new("chmod").arg("755").arg(&to))?;
+    }
+    Ok(())
+}
+
+/// The folder a task was given: its first argument that is neither `--arch`
+/// nor the value after it.
+fn folder_arg(args: &[String]) -> Option<&str> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--arch" {
+            i += 2;
+        } else {
+            return Some(&args[i]);
+        }
+    }
+    None
+}
+
 fn fetch(cache: &Path, name: &str, url: &str) -> io::Result<PathBuf> {
     let path = cache.join(name);
     if !path.is_file() {
@@ -1088,24 +1150,12 @@ fn app(root: &Path, arch: Arch, lite: bool, profile: Profile) -> io::Result<Path
     run(Command::new("tar").args(["-cSzf"]).arg(res.join("guest/data.img.tgz")).arg("-C").arg(Arch::Arm64.guest_out(root)?).arg("data.img"))?;
 
     if !lite {
-        // Intel downloads in their own folder: the docker tarball has the
-        // same name for both architectures.
-        // Downloads go to a cache every checkout shares (each file is checked
-        // against its pinned SHA-256), so a new worktree doesn't fetch the
-        // same 150 MB again. The docker binary is unpacked in this one.
-        let cache = shared_cli_cache(root).join(if arch == Arch::X86_64 { "x86_64" } else { "arm64" });
-        let mac = arch.cli();
-        let [(docker_v, docker_sum), (compose_v, compose_sum), (buildx_v, buildx_sum)] = mac.tools();
-        let tgz = fetch(&cache, &format!("docker-{docker_v}.tgz"), &mac.docker_url(docker_v))?;
-        verify(&tgz, docker_sum)?;
-        let unpacked = root.join(if arch == Arch::X86_64 { "target/cli-unpacked/x86_64" } else { "target/cli-unpacked/arm64" });
-        fs::create_dir_all(&unpacked)?;
-        run(Command::new("tar").args(["-xzf"]).arg(&tgz).arg("-C").arg(&unpacked).arg("docker/docker"))?;
-        fs::copy(unpacked.join("docker/docker"), res.join("bin/docker"))?;
-        let compose = fetch(&cache, &format!("docker-compose-darwin-{}-{compose_v}", mac.compose_arch()), &mac.compose_url(compose_v))?;
-        verify(&compose, compose_sum)?;
+        let (docker, compose) = mac_docker_and_compose(root, arch)?;
+        fs::copy(&docker, res.join("bin/docker"))?;
         fs::copy(&compose, res.join("bin/cli-plugins/docker-compose"))?;
-        let buildx = fetch(&cache, &mac.buildx_name(buildx_v), &mac.buildx_url(buildx_v))?;
+        let mac = arch.cli();
+        let (buildx_v, buildx_sum) = mac.tools()[2];
+        let buildx = fetch(&mac_cli_cache(root, arch), &mac.buildx_name(buildx_v), &mac.buildx_url(buildx_v))?;
         verify(&buildx, buildx_sum)?;
         fs::copy(&buildx, res.join("bin/cli-plugins/docker-buildx"))?;
         for f in ["bin/docker", "bin/cli-plugins/docker-compose", "bin/cli-plugins/docker-buildx"] {
@@ -1752,6 +1802,17 @@ mod tests {
     fn json_escape_keeps_utf8_and_escapes_ascii() {
         assert_eq!(json_escape("é \"a\\b\"\n\u{1f}✓"), "é \\\"a\\\\b\\\"\\n\\u001f✓");
         assert_eq!(json_escape(""), "");
+    }
+
+    #[test]
+    fn the_folder_argument_is_the_first_that_is_not_the_architecture() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(folder_arg(&args(&["out"])), Some("out"));
+        assert_eq!(folder_arg(&args(&["--arch", "x86_64", "out"])), Some("out"));
+        assert_eq!(folder_arg(&args(&["out", "--arch", "x86_64"])), Some("out"));
+        assert_eq!(folder_arg(&args(&["--arch", "x86_64"])), None);
+        assert_eq!(folder_arg(&args(&["--arch"])), None);
+        assert_eq!(folder_arg(&args(&[])), None);
     }
 
     #[test]

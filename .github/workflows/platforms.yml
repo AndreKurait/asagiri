@@ -708,12 +708,14 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Install Docker CLI and Compose for configuration tests
+      - name: Install the pinned Docker CLI and Compose for configuration tests
+        # The versions the app ships, each checked against its SHA-256 in
+        # crates/asagiri/src/cli_pins.rs. Not Homebrew's: for Intel Macs it
+        # builds Go and both tools from source.
         run: |
-          brew install docker docker-compose
-          mkdir -p "$RUNNER_TEMP/docker-config/cli-plugins"
-          ln -s "$(brew --prefix docker-compose)/bin/docker-compose" "$RUNNER_TEMP/docker-config/cli-plugins/docker-compose"
-          DOCKER_CONFIG="$RUNNER_TEMP/docker-config" docker compose version
+          cargo xtask mac-docker "$RUNNER_TEMP/docker-config"
+          echo "$RUNNER_TEMP/docker-config/bin" >> "$GITHUB_PATH"
+          DOCKER_CONFIG="$RUNNER_TEMP/docker-config" "$RUNNER_TEMP/docker-config/bin/docker" compose version
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
       - name: Test
         run: cargo test --locked

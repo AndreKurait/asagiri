@@ -67,7 +67,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.ready == 'true' && needs.plan.outputs.artifact_run == ''
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # With no compiler cache this job needs a little over an hour, and the
+    # cache is saved only by a job that succeeded: at 60 minutes a lockfile
+    # change left every later run cold and cancelled.
+    timeout-minutes: 90
     strategy:
       matrix:
         include:
@@ -259,7 +262,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.ready == 'true' && needs.plan.outputs.artifact_run == ''
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       matrix:
         include:
@@ -418,9 +421,13 @@ jobs:
           - arch: arm64
             runner: macos-26
             app: target/Asagiri.app
+          # Built on Apple silicon too: xtask cross-compiles the Intel app,
+          # and its tests run under Rosetta 2. Homebrew no longer builds for
+          # Intel Macs, and Rosetta keeps the tests off Intel hardware.
           - arch: x86_64
-            runner: macos-26-intel
+            runner: macos-26
             app: target/intel/Asagiri.app
+            rust_target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -449,7 +456,14 @@ jobs:
           assert path.is_file(), "The Mac tests require a time zone file"
           PY
       - name: Install the pinned toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update --target aarch64-unknown-linux-musl --target x86_64-unknown-linux-musl
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update --target aarch64-unknown-linux-musl --target x86_64-unknown-linux-musl --target x86_64-apple-darwin
+      - name: Install Rosetta 2 for the Intel tests
+        if: matrix.arch == 'x86_64'
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # zizmor: ignore[cache-poisoning] release-only shared key; only main-ancestry-verified release jobs can save this cache
         with:
@@ -460,7 +474,7 @@ jobs:
         # zizmor: ignore[cache-poisoning] release-only key; xtask verifies all cached CLI files against committed SHA-256 pins
         with:
           path: target/cli-cache
-          key: release-macos-downloads-v1-${{ runner.arch }}-${{ hashFiles('crates/asagiri/src/cli_pins.rs') }}
+          key: release-macos-downloads-v1-${{ matrix.arch }}-${{ hashFiles('crates/asagiri/src/cli_pins.rs') }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: guest-assets
@@ -476,12 +490,16 @@ jobs:
         run: |
           python3 packaging/qemu/bundle.py install --products "$RUNNER_TEMP/asagiri-qemu" \
             --destination guest/out/qemu
-      - name: Install Docker CLI and Compose for configuration tests
+      - name: Install the pinned Docker CLI and Compose for configuration tests
+        # The versions the app ships, each checked against its SHA-256 in
+        # crates/asagiri/src/cli_pins.rs. Not Homebrew's: for Intel Macs it
+        # builds Go and both tools from source.
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          brew install docker docker-compose
-          mkdir -p "$RUNNER_TEMP/docker-config/cli-plugins"
-          ln -s "$(brew --prefix docker-compose)/bin/docker-compose" "$RUNNER_TEMP/docker-config/cli-plugins/docker-compose"
-          DOCKER_CONFIG="$RUNNER_TEMP/docker-config" docker compose version
+          cargo xtask mac-docker --arch "$ARCH" "$RUNNER_TEMP/docker-config"
+          echo "$RUNNER_TEMP/docker-config/bin" >> "$GITHUB_PATH"
+          DOCKER_CONFIG="$RUNNER_TEMP/docker-config" "$RUNNER_TEMP/docker-config/bin/docker" compose version
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
       - name: Prepare optional Developer ID signing
         env:
@@ -497,11 +515,12 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           ARCH: ${{ matrix.arch }}
           APP: ${{ matrix.app }}
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
           python3 scripts/ci/release.py stamp "$VERSION"
           mkdir -p guest/out "$RUNNER_TEMP/packages"
           tar -xzf "$RUNNER_TEMP/guest/guest-assets.tar.gz" -C guest/out
-          cargo test --locked
+          cargo test --locked ${RUST_TARGET:+--target "$RUST_TARGET"}
           cargo xtask guest --arch "$ARCH"
           cargo xtask release --arch "$ARCH"
           cargo xtask dmg --arch "$ARCH"
