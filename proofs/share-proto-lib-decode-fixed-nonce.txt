@@ -1,0 +1,13 @@
+            while i < 32
+                invariant
+                    0 <= i <= 32,
+                    frame@.len() >= 6,
+                    p@ == frame@.subrange(6, frame@.len() as int),
+                    n == p@.len(),
+                    n >= 32,
+                    kind == le16(frame@[4], frame@[5]),
+                    kind == 13,
+                    need == 32,
+                    forall|j: int| 0 <= j < i ==> nonce@[j] == p@[j],
+                decreases 32 - i,
+            {

@@ -58,7 +58,7 @@ pub const FEATURE_WINDOW: u32 = 4;
 pub const ALPN: &[u8] = b"asagiri-share/1";
 
 /// Bytes before the payload: length plus kind.
-pub const HEADER: usize = 6;
+pub const HEADER: usize = decode_fixed::FRAME_HEADER;
 
 /// Largest `Data` payload a sender puts in one frame.
 pub const MAX_CHUNK: usize = 32 * 1024;
@@ -165,24 +165,14 @@ impl Welcome<'_> {
     }
 }
 
+mod decode_fixed;
+use decode_fixed::{decode_fixed, Fixed};
+
 mod kind {
-    pub const HELLO: u16 = 1;
-    pub const WELCOME: u16 = 2;
-    pub const REFUSED: u16 = 3;
-    pub const OPEN: u16 = 4;
-    pub const DATA: u16 = 5;
-    pub const WINDOW: u16 = 6;
-    pub const CLOSE: u16 = 7;
-    pub const RESET: u16 = 8;
-    pub const PING: u16 = 9;
-    pub const PONG: u16 = 10;
-    pub const NOTICE: u16 = 11;
-    pub const GOODBYE: u16 = 12;
-    pub const CHALLENGE: u16 = 13;
-    pub const ATTEST: u16 = 14;
-    pub const JOIN: u16 = 15;
-    pub const JOINED: u16 = 16;
-    pub const CHUNK: u16 = 17;
+    pub(crate) use super::decode_fixed::{
+        ATTEST, CHALLENGE, CHUNK, CLOSE, DATA, GOODBYE, HELLO, JOIN, JOINED, NOTICE, OPEN, PING, PONG, REFUSED,
+        RESET, WELCOME, WINDOW,
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,10 +370,20 @@ pub fn frame_len(header: &[u8; 4]) -> Result<usize, DecodeError> {
 
 /// Decodes one complete frame (header included).
 pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
-    if frame.len() < HEADER {
-        return Err(DecodeError::Truncated);
-    }
-    let kind = u16::from_le_bytes([frame[4], frame[5]]);
+    let kind = match decode_fixed(frame) {
+        Fixed::Data { stream, data } => return Ok(Msg::Data { stream, data }),
+        Fixed::Window { stream, credit } => return Ok(Msg::Window { stream, credit }),
+        Fixed::Close { stream } => return Ok(Msg::Close { stream }),
+        Fixed::Reset { stream } => return Ok(Msg::Reset { stream }),
+        Fixed::Ping(v) => return Ok(Msg::Ping(v)),
+        Fixed::Pong(v) => return Ok(Msg::Pong(v)),
+        Fixed::Challenge { nonce } => return Ok(Msg::Challenge { nonce }),
+        Fixed::Joined => return Ok(Msg::Joined),
+        Fixed::Chunk { stream, seq, fin, data } => return Ok(Msg::Chunk { stream, seq, fin, data }),
+        Fixed::Truncated => return Err(DecodeError::Truncated),
+        Fixed::UnknownKind(k) => return Err(DecodeError::UnknownKind(k)),
+        Fixed::Strings(k) => k,
+    };
     let mut r = Reader { buf: &frame[HEADER..], pos: 0 };
     Ok(match kind {
         kind::HELLO => Msg::Hello(Hello {
@@ -409,19 +409,11 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
         }),
         kind::REFUSED => Msg::Refused(r.rest_str()?),
         kind::OPEN => Msg::Open { stream: r.u32()?, remote: r.rest_str()? },
-        kind::DATA => Msg::Data { stream: r.u32()?, data: r.rest() },
-        kind::WINDOW => Msg::Window { stream: r.u32()?, credit: r.u32()? },
-        kind::CLOSE => Msg::Close { stream: r.u32()? },
-        kind::RESET => Msg::Reset { stream: r.u32()? },
-        kind::PING => Msg::Ping(r.u64()?),
-        kind::PONG => Msg::Pong(r.u64()?),
         kind::NOTICE => Msg::Notice(r.rest_str()?),
         kind::GOODBYE => Msg::Goodbye { reconnect: r.u8()? != 0, reason: r.rest_str()? },
-        kind::CHALLENGE => Msg::Challenge { nonce: r.array()? },
         kind::ATTEST => Msg::Attest { key: r.str()?, mac: r.array()? },
         kind::JOIN => Msg::Join { key: r.rest_str()? },
-        kind::JOINED => Msg::Joined,
-        kind::CHUNK => Msg::Chunk { stream: r.u32()?, seq: r.u32()?, fin: r.u8()? != 0, data: r.rest() },
+        // decode_fixed answers every other kind itself.
         k => return Err(DecodeError::UnknownKind(k)),
     })
 }
