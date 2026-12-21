@@ -1,5 +1,5 @@
 {
-  "summary": "Of the nameservers a resolv.conf lists, dns_servers keeps each one once at its first appearance, in order, and a 127/8 one only when loopback servers are allowed.",
+  "summary": "Of the parsed nameserver addresses of a resolv.conf (the parsing itself is not proved), dns_servers keeps each one once at its first appearance, in order, and a 127/8 one only when loopback servers are allowed.",
   "source": "crates/asagiri-init/src/linux/transport/distinct_servers.rs",
   "signature": "pub(super) fn distinct_servers(found: &[[u8; 4]], allow_loopback: bool) -> Vec<[u8; 4]> {",
   "minimum_verified": 2,
@@ -72,6 +72,16 @@
       "name": "allowed-loopback-dropped",
       "before": "!allow_loopback && ip[0]",
       "after": "allow_loopback && ip[0]"
+    },
+    {
+      "name": "reverse-order",
+      "before": "let ip = found[j];",
+      "after": "let ip = found[found.len() - 1 - j];"
+    },
+    {
+      "name": "octets-crossed",
+      "before": "out[k][1] == ip[1]",
+      "after": "out[k][1] == ip[2]"
     }
   ],
   "retired_tests": []

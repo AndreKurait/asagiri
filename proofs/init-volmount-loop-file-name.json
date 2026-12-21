@@ -36,6 +36,16 @@
       "name": "shifted-copy",
       "before": "name[index] = backing[index];",
       "after": "name[index] = backing[n - 1 - index];"
+    },
+    {
+      "name": "name-not-zeroed",
+      "before": "[0u8; LO_NAME_SIZE]",
+      "after": "[0xffu8; LO_NAME_SIZE]"
+    },
+    {
+      "name": "every-other-byte",
+      "before": "index += 1;",
+      "after": "index += 2;"
     }
   ],
   "retired_tests": []

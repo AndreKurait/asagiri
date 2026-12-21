@@ -23,6 +23,16 @@
       "name": "count-not-lowered",
       "before": "Some(held - 1)",
       "after": "Some(held)"
+    },
+    {
+      "name": "last-release-keeps-zero",
+      "before": "else { None }",
+      "after": "else { Some(0) }"
+    },
+    {
+      "name": "unheld-path-decremented",
+      "before": "held > 1",
+      "after": "held != 1"
     }
   ],
   "retired_tests": []
