@@ -11,11 +11,13 @@ use super::netlink::{self, Netlink};
 use super::sys;
 
 mod bridge_plan;
+mod full_tunnel_egress;
 mod masq4_subnets;
 mod preferred_way_out;
 mod valid_uplink;
 mod way_out_gateways;
 use bridge_plan::{BridgePlan, bridge_plan};
+use full_tunnel_egress::full_tunnel_egress;
 use masq4_subnets::{BridgeRecord, masq4_subnets};
 pub use preferred_way_out::WayOut;
 use preferred_way_out::preferred_way_out;
@@ -557,9 +559,8 @@ pub fn has_active_egress(routes: &[netlink::EgressRule]) -> bool {
 /// case guest upstream DNS lookups should go straight through the host DNS relay
 /// instead of waiting `FALLBACK_AFTER` on the unreachable VM gateway (#1137).
 pub fn egress_prefers_dns_relay(routes: &[netlink::EgressRule]) -> bool {
-    routes.iter().any(|r| !r.bypass && r.prefix == 0)
-        || (routes.iter().any(|r| !r.bypass && r.prefix == 1 && r.net == [0, 0, 0, 0])
-            && routes.iter().any(|r| !r.bypass && r.prefix == 1 && r.net == [128, 0, 0, 0]))
+    let rules: Vec<([u8; 4], u8, bool)> = routes.iter().map(|r| (r.net, r.prefix, r.bypass)).collect();
+    full_tunnel_egress(&rules)
 }
 
 /// Updates the IPv4 CIDR rules redirected to (or exempted from) the host
