@@ -7,7 +7,9 @@
 use std::io::{self, Read, Write};
 
 mod decode_head;
+mod scan_headers;
 use decode_head::{decode_head, Head};
+use scan_headers::{scan_headers, Fault};
 
 /// The dictionary both directions' header zlib streams start with.
 const DICT: &[u8; 1423] = include_bytes!("spdy_dict.bin");
@@ -15,7 +17,6 @@ const DICT: &[u8; 1423] = include_bytes!("spdy_dict.bin");
 const MAX_FRAME: usize = 1 << 20;
 /// A header block's largest decompressed size, and most headers.
 const MAX_HEADERS: usize = 64 << 10;
-const MAX_HEADER_COUNT: usize = 64;
 
 pub const SYN_STREAM: u16 = 1;
 pub const SYN_REPLY: u16 = 2;
@@ -130,26 +131,18 @@ fn u32_at(b: &[u8], i: usize) -> io::Result<u32> {
 
 /// Parses a decompressed header block.
 pub fn parse_headers(b: &[u8]) -> io::Result<Headers> {
-    let bad = || io::Error::new(io::ErrorKind::InvalidData, "SPDY header block malformed");
-    let n = u32_at(b, 0)? as usize;
-    if n > MAX_HEADER_COUNT {
-        return Err(bad());
-    }
-    let mut at = 4;
-    let mut out = Vec::with_capacity(n);
-    let take = |at: &mut usize| -> io::Result<String> {
-        let len = u32_at(b, *at)? as usize;
-        let s = b.get(*at + 4..*at + 4 + len).ok_or_else(bad)?;
-        *at += 4 + len;
-        Ok(String::from_utf8_lossy(s).into_owned())
-    };
-    for _ in 0..n {
-        let k = take(&mut at)?;
-        let v = take(&mut at)?;
-        // Several values are NUL separated: the first is enough here.
-        out.push((k.to_ascii_lowercase(), v.split('\0').next().unwrap_or_default().to_owned()));
-    }
-    Ok(out)
+    let fields = scan_headers(b).map_err(|fault| match fault {
+        Fault::Short => io::Error::new(io::ErrorKind::InvalidData, "SPDY frame too short"),
+        Fault::Malformed => io::Error::new(io::ErrorKind::InvalidData, "SPDY header block malformed"),
+    })?;
+    let text = |start: usize, len: usize| String::from_utf8_lossy(&b[start..start + len]).into_owned();
+    Ok(fields
+        .into_iter()
+        .map(|(key, key_len, value, value_len)| {
+            // Several values are NUL separated: the first is enough here.
+            (text(key, key_len).to_ascii_lowercase(), text(value, value_len).split('\0').next().unwrap_or_default().to_owned())
+        })
+        .collect())
 }
 
 /// Reads one frame.
