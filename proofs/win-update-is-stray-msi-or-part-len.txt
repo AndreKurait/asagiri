@@ -1,0 +1,6 @@
+    let len = name.len();
+    proof {
+        lemma_part(name@);
+        lemma_msi(name@);
+        lemma_asagiri(name@);
+    }

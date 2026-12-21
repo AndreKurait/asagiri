@@ -13,6 +13,10 @@ pub(crate) use sh_quote::sh_quote;
 // proofs/win-wslsync-valid-distro-name.
 mod valid_distro_name;
 pub(crate) use valid_distro_name::valid_distro_name;
+// Standard base64 for `base64 -d` in WSL; proved for every input by
+// proofs/win-wslsync-base64.
+mod base64_text;
+use base64_text::base64;
 
 /// Asagiri Linux's own files, as this version has them.
 const ASAGIRI_START: &str = include_str!("../../../contrib/wsl/asagiri-linux/asagiri-start");
@@ -112,18 +116,6 @@ impl CatchUp {
         restart(&v);
         true
     }
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = c.iter().enumerate().fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
-        for i in 0..4 {
-            out.push(if i <= c.len() { char::from(ABC[(n >> (18 - 6 * i) & 63) as usize]) } else { '=' });
-        }
-    }
-    out
 }
 
 /// wsl.exe's arguments to run `script` with sh as root in `distro`. With
@@ -619,15 +611,6 @@ mod tests {
         assert!(t.elapsed() < std::time::Duration::from_secs(1));
         end.send(()).unwrap();
         assert!(first.join().unwrap());
-    }
-
-    #[test]
-    fn base64_as_base64_d_reads_it() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foob"), "Zm9vYg==");
     }
 
     /// sh runs the script itself (-e), not the distro's login shell (--),

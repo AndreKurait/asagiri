@@ -1,0 +1,10 @@
+    let mut index = 0usize;
+    while index < len
+        invariant
+            len == wsl_path@.len(),
+            0 <= index <= len,
+            root_len == automount_root@.len(),
+            root_len > 0 && automount_root@[0] == 47 && automount_root@.last() == 47,
+            forall|j: int| 0 <= j < index ==> !ctrl(#[trigger] wsl_path@[j]),
+        decreases len - index,
+    {

@@ -1,0 +1,14 @@
+        while j < 4
+            invariant
+                j <= 4,
+                len == bytes@.len(),
+                i < len,
+                i % 3 == 0,
+                c == if len - i < 3 { len - i } else { 3 },
+                out@.len() == 4 * (i / 3) + j,
+                forall|jj: int| 0 <= jj < 4 ==> #[trigger] parts@[jj] as int == part(group(bytes@, (i / 3) as int), jj),
+                forall|jj: int| 0 <= jj < 4 ==> #[trigger] parts@[jj] < 64,
+                forall|k: int| 0 <= k < out@.len() ==> #[trigger] out@[k] == sym(bytes@, k),
+                forall|k: int| 0 <= k < out@.len() ==> (#[trigger] out@[k] as int) < 128,
+            decreases 4 - j,
+        {

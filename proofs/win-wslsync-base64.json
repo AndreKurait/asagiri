@@ -1,0 +1,81 @@
+{
+  "summary": "base64 gives 4 characters per started group of three bytes, each the RFC 4648 digit of that group's 6-bit part read high byte first, with exactly the digits past the group's bytes written as '=', all ASCII.",
+  "source": "crates/asagiri-win/src/wslsync/base64_text.rs",
+  "signature": "pub(super) fn base64(bytes: &[u8]) -> String {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < len {",
+      "file": "proofs/win-wslsync-base64-outer.txt"
+    },
+    {
+      "anchor": "        let parts = [(n >> 18) & 63, (n >> 12) & 63, (n >> 6) & 63, n & 63];",
+      "file": "proofs/win-wslsync-base64-parts.txt"
+    },
+    {
+      "anchor": "        while j < 4 {",
+      "file": "proofs/win-wslsync-base64-inner.txt"
+    },
+    {
+      "anchor": "            out.push(digit as char);",
+      "file": "proofs/win-wslsync-base64-push.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "one-pad-too-many",
+      "before": "let digit = if j > c {",
+      "after": "let digit = if j >= c {"
+    },
+    {
+      "name": "second-byte-dropped",
+      "before": "let b1 = if c > 1 {",
+      "after": "let b1 = if c > 2 {"
+    },
+    {
+      "name": "lowercase-off-by-one",
+      "before": "b'a' + (v - 26)",
+      "after": "b'a' + (v - 25)"
+    },
+    {
+      "name": "url-safe-alphabet",
+      "before": "            b'+'\n",
+      "after": "            b'-'\n"
+    },
+    {
+      "name": "digit-off-by-one",
+      "before": "b'0' + (v - 52)",
+      "after": "b'0' + (v - 51)"
+    },
+    {
+      "name": "third-byte-repeats-second",
+      "before": "bytes[i + 2] as u32",
+      "after": "bytes[i + 1] as u32"
+    },
+    {
+      "name": "review-group-of-four",
+      "before": "std::cmp::min(len - i, 3)",
+      "after": "std::cmp::min(len - i, 4)"
+    },
+    {
+      "name": "review-plus-slash-swapped",
+      "before": "} else if v == 62 {",
+      "after": "} else if v == 63 {"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::wslsync::tests::base64_as_base64_d_reads_it",
+      "covered_by": "out@.len() == 4 * ((bytes@.len() + 2) / 3) and out@[k] == sym(bytes@, k), evaluated by the fn main witnesses for \"\", \"f\", \"fo\", \"foo\" and \"foob\""
+    }
+  ]
+}
