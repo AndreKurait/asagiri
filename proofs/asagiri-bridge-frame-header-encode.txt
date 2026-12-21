@@ -1,0 +1,5 @@
+    // Kind, then the id and the length, each big-endian.
+    proof {
+        bytes::lemma_be_bytes(id);
+        bytes::lemma_be_bytes(len);
+    }

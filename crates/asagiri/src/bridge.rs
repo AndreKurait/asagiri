@@ -77,10 +77,14 @@ const DIALLED: u32 = 1 << 31;
 const MAX_DIALS: usize = 64;
 const DIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The largest frame either side accepts. Both send at most 64 KiB of
-/// data per frame; without a bound, a length of up to 4 GiB was allocated
-/// as read.
-const MAX_FRAME: usize = 1 << 20;
+// The frame header both ways, and the largest frame either side accepts
+// (MAX_FRAME), proved in proofs/asagiri-bridge-frame-header.rs.
+mod decode_header;
+mod header;
+#[cfg(test)]
+use decode_header::MAX_FRAME;
+use decode_header::decode_header;
+use header::header;
 
 /// Bytes of one connection one way that may be unacknowledged. Some MB/s
 /// over a sub-millisecond round trip need far less; it is the most a
@@ -1015,14 +1019,6 @@ fn send(out: &Out, kind: u8, id: u32, data: &[u8]) -> io::Result<()> {
     w.flush()
 }
 
-fn header(kind: u8, id: u32, len: usize) -> [u8; 9] {
-    let mut h = [0u8; 9];
-    h[0] = kind;
-    h[1..5].copy_from_slice(&id.to_be_bytes());
-    h[5..].copy_from_slice(&(len as u32).to_be_bytes());
-    h
-}
-
 /// The next frame, or None when the other side has gone.
 fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let mut h = [0u8; 9];
@@ -1031,15 +1027,11 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
-    let id = u32::from_be_bytes([h[1], h[2], h[3], h[4]]);
-    let len = u32::from_be_bytes([h[5], h[6], h[7], h[8]]) as usize;
     // The length comes off the wire: refuse it before allocating it.
-    if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")));
-    }
+    let (kind, id, len) = decode_header(h).map_err(|len| io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")))?;
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)?;
-    Ok(Some((h[0], id, data)))
+    Ok(Some((kind, id, data)))
 }
 
 #[cfg(test)]
