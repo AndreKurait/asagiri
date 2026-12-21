@@ -1,0 +1,10 @@
+    while index < src.len()
+        invariant
+            0 <= index <= src@.len(),
+            out@ == join(kept),
+            starts@.len() == kept.len(),
+            forall|k: int| 0 <= k < kept.len() ==> #[trigger] starts@[k] == join(kept.subrange(0, k)).len(),
+            resolve_from(src@, index as int, kept) == resolved(src@),
+            all_clean(kept),
+        decreases src@.len() - index,
+    {

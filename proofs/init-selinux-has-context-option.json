@@ -1,0 +1,72 @@
+{
+  "summary": "Mount options carry an explicit SELinux context exactly when, for every byte string, some ','-separated option begins with context=, fscontext=, defcontext= or rootcontext=; a word inside an option and a shortened word count for nothing.",
+  "source": "crates/asagiri-init/src/linux/selinux/has_context_option.rs",
+  "signature": "pub(super) fn has_context_option(opts: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < opts.len() {",
+      "file": "proofs/init-selinux-has-context-option-loop.txt"
+    },
+    {
+      "anchor": "                // An option begins here with one of the four words.",
+      "file": "proofs/init-selinux-has-context-option-found.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "inside-an-option",
+      "before": "if index == 0 || opts[index - 1] == b',' {",
+      "after": "if true {"
+    },
+    {
+      "name": "first-option-skipped",
+      "before": "if index == 0 || opts[index - 1]",
+      "after": "if index == 1 || opts[index - 1]"
+    },
+    {
+      "name": "fscontext-dropped",
+      "before": "                || (rest.len() >= FSCONTEXT.len() && &rest[..FSCONTEXT.len()] == FSCONTEXT.as_slice())\n",
+      "after": ""
+    },
+    {
+      "name": "rootcontext-typo",
+      "before": "b'x', b't', b'='];\n\npub",
+      "after": "b'x', b't', b':'];\n\npub"
+    },
+    {
+      "name": "semicolon-separator",
+      "before": "opts[index - 1] == b','",
+      "after": "opts[index - 1] == b';'"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "found-reported-missing",
+      "before": "    false\n}",
+      "after": "    true\n}"
+    },
+    {
+      "name": "space-also-separates",
+      "before": "opts[index - 1] == b','",
+      "after": "(opts[index - 1] == b',' || opts[index - 1] == b' ')"
+    },
+    {
+      "name": "bare-context-at-end-missed",
+      "before": "rest.len() >= CONTEXT.len()",
+      "after": "rest.len() > CONTEXT.len()"
+    }
+  ],
+  "retired_tests": []
+}

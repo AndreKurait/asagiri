@@ -60,7 +60,11 @@ const FORBIDDEN_RELABEL_PATHS: &[&str] = &[
     "/var/run",
 ];
 
+mod has_context_option;
 mod valid_context;
+
+// Whether an option is already a context option, proved for every input (proofs/init-selinux-has-context-option).
+use has_context_option::has_context_option;
 
 // The full four-field context check, proved for every input (proofs/init-selinux-valid-context).
 pub use valid_context::valid_context;
@@ -72,13 +76,7 @@ pub fn append_context(opts: &str, label: Option<&str>) -> String {
     let Some(lbl) = label.filter(|l| valid_context(l)) else {
         return opts.to_owned();
     };
-    let has_ctx = opts.split(',').any(|o| {
-        o.starts_with("context=")
-            || o.starts_with("fscontext=")
-            || o.starts_with("defcontext=")
-            || o.starts_with("rootcontext=")
-    });
-    if has_ctx {
+    if has_context_option(opts.as_bytes()) {
         return opts.to_owned();
     }
     if opts.is_empty() {

@@ -48,6 +48,10 @@ use super::{fsview, sys};
 mod whiteout_name;
 use whiteout_name::whiteout_name;
 
+// What the stat fields say about a changed entry (proofs/init-stepdiff-stat-verdict.json).
+mod stat_verdict;
+use stat_verdict::{Verdict, stat_verdict};
+
 /// Prefix of the error text the daemon reads as a refusal, not a failure.
 pub const REFUSED: &str = "refused: ";
 
@@ -654,28 +658,26 @@ impl<W: Write> Writer<'_, W> {
         if xattr(&below, c"security.capability", true)? != xattr(ucpath, c"security.capability", false)? {
             return Ok(false);
         }
-        if u.is_dir() {
-            return Ok(true);
-        }
-        if b.size != u.size || b.mtime != u.mtime {
-            return Ok(false);
-        }
-        if b.mtime_ns != 0 || u.mtime_ns != 0 {
-            return Ok(b.mtime_ns == u.mtime_ns);
-        }
-        if u.kind() == libc::S_IFLNK {
-            let mut buf = vec![0u8; 4096];
-            // SAFETY: readlinkat of the descriptor itself ("" with an O_PATH fd), into buf.
-            let n = unsafe { libc::readlinkat(bfd.as_raw_fd(), c"".as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-            sys::check(n as _, "readlink below")?;
-            buf.truncate(n as usize);
-            return Ok(fs::read_link(upath)?.as_os_str().as_bytes() == buf);
-        }
-        if u.size == 0 || u.kind() != libc::S_IFREG {
-            return Ok(true);
-        }
-        if self.metadata_only {
-            return Ok(false);
+        let verdict = stat_verdict(
+            (b.size, b.mtime, b.mtime_ns),
+            (u.size, u.mtime, u.mtime_ns),
+            u.is_dir(),
+            u.kind() == libc::S_IFLNK,
+            u.kind() == libc::S_IFREG,
+            self.metadata_only,
+        );
+        match verdict {
+            Verdict::Same => return Ok(true),
+            Verdict::Changed => return Ok(false),
+            Verdict::CompareLink => {
+                let mut buf = vec![0u8; 4096];
+                // SAFETY: readlinkat of the descriptor itself ("" with an O_PATH fd), into buf.
+                let n = unsafe { libc::readlinkat(bfd.as_raw_fd(), c"".as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+                sys::check(n as _, "readlink below")?;
+                buf.truncate(n as usize);
+                return Ok(fs::read_link(upath)?.as_os_str().as_bytes() == buf);
+            }
+            Verdict::CompareContent => {}
         }
         let mut theirs = fs::File::open(format!("/proc/self/fd/{}", bfd.as_raw_fd()))?;
         let mut ours = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY).open(upath)?;
