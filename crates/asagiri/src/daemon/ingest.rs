@@ -108,6 +108,14 @@ fn hex(b: &[u8]) -> String {
     hex_digits(b).into_iter().map(char::from).collect()
 }
 
+/// Creates a new ingest file only this user can read or write (0600),
+/// whatever the umask, as the store's own staging file is
+/// (`Store::open_ingest_file`). A link or file already at `path` is refused.
+fn create_private(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    File::options().write(true).create_new(true).mode(0o600).open(path)
+}
+
 fn key(ns: &str, r: &str) -> String {
     let mut h = Sha256::new();
     h.update(ns.as_bytes());
@@ -188,8 +196,21 @@ impl Ingests {
 
     fn save(&self, k: &str, side: &Sidecar) -> io::Result<()> {
         let tmp = self.dir.join(format!("{k}.json.tmp"));
-        fs::write(&tmp, serde_json::to_vec(side).map_err(io::Error::other)?)?;
-        fs::rename(tmp, self.dir.join(format!("{k}.json")))
+        // A stale file or a link left at the temp path is replaced, never
+        // written through.
+        let _ = fs::remove_file(&tmp);
+        let mut f = create_private(&tmp)?;
+        let bytes = serde_json::to_vec(side).map_err(io::Error::other)?;
+        if let Err(e) = f.write_all(&bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        drop(f);
+        if let Err(e) = fs::rename(&tmp, self.dir.join(format!("{k}.json"))) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn status_of(e: &Entry) -> Status {
@@ -232,7 +253,32 @@ impl Ingests {
             }
             let side = e.side.clone();
             drop(t);
-            let file = File::options().append(true).open(self.dir.join(&k)).or_else(|_| File::create(self.dir.join(&k)));
+            let path = self.dir.join(&k);
+            // A sidecar an earlier Asagiri left readable by others is made
+            // private again (best effort; the next save is private anyway).
+            // Opened with O_NOFOLLOW (and O_NONBLOCK, so a FIFO there cannot
+            // stall it) and changed through the descriptor: a link put at the
+            // sidecar's path is not followed.
+            {
+                use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+                if let Ok(f) = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(self.dir.join(format!("{k}.json"))) {
+                    let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+                }
+            }
+            // Resume the partial file as it is; if it is gone (removed from
+            // outside), a fresh private file. `create_private` refuses a link.
+            // A resumed file an earlier Asagiri left readable by others is made
+            // private, and O_NOFOLLOW refuses a link put there meanwhile.
+            let file = if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+                File::options().append(true).custom_flags(libc::O_NOFOLLOW).open(&path).and_then(|f| {
+                    f.set_permissions(fs::Permissions::from_mode(0o600))?;
+                    Ok(f)
+                })
+            } else {
+                let _ = fs::remove_file(&path);
+                create_private(&path)
+            };
             return match file {
                 Ok(file) => Ok(Writer { ingests: self.clone(), key: k, generation, file: Some(file), r#ref: r.to_owned(), _side: side }),
                 Err(e) => {
@@ -250,7 +296,7 @@ impl Ingests {
         let side = Sidecar { namespace: ns.to_owned(), r#ref: r.to_owned(), expected: expected.to_owned(), total, started: now, updated: now };
         // A new file, never one an earlier writer of this ref may still hold.
         let _ = fs::remove_file(self.dir.join(&k));
-        let file = File::options().write(true).create_new(true).open(self.dir.join(&k))?;
+        let file = create_private(&self.dir.join(&k))?;
         if let Err(e) = self.save(&k, &side) {
             let _ = fs::remove_file(self.dir.join(&k));
             return Err(e.into());
@@ -618,6 +664,64 @@ mod tests {
         let blob = store.blob_path(&t).unwrap();
         assert_eq!(fs::read(&blob).unwrap(), real, "a committed blob was rewritten");
         assert!(fs::metadata(&blob).unwrap().permissions().readonly(), "a committed blob stays writable");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The ingest data file and its sidecar hold layer bytes before they are
+    /// committed, so they are private to the daemon's user whatever the umask,
+    /// like the store's own staging file (`Store::open_ingest_file`). A file
+    /// an earlier Asagiri left at the default 0644 is made private when resumed.
+    #[test]
+    fn the_ingest_files_are_private_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "ASAGIRI_TEST_INGEST_UMASK_DIR";
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        if let Some(base) = std::env::var_os(CHILD) {
+            let base = Path::new(&base);
+            // SAFETY: umask only changes this process's file-creation mask,
+            // and this process runs this test alone.
+            unsafe { libc::umask(0o022) };
+            let ing = Ingests::open(base).unwrap();
+            let mut w = ing.writer("default", "private", 0, "").unwrap();
+            w.write(b"kept").unwrap();
+            drop(w);
+            // Stand in for the files an older Asagiri created under the default mode.
+            let k = key("default", "private");
+            for p in [base.join("tmp/ingest").join(&k), base.join("tmp/ingest").join(format!("{k}.json"))] {
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            let ing = Ingests::open(base).unwrap();
+            let w = ing.writer("default", "private", 0, "").unwrap();
+            assert_eq!(w.contents(), b"kept", "resume must keep what was written");
+            return;
+        }
+        let d = scratch("umask");
+        let name = "daemon::ingest::tests::the_ingest_files_are_private_whatever_the_umask";
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--test-threads=1"]).env(CHILD, &d).output().unwrap();
+        assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+        let dir = d.join("tmp/ingest");
+        let k = key("default", "private");
+        let (data, side) = (mode(&dir.join(&k)), mode(&dir.join(format!("{k}.json"))));
+        assert_eq!((data, side), (0o600, 0o600), "data {data:o}, sidecar {side:o}: the umask must not widen the ingest files");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A link left at the sidecar's temp path is replaced, not written through:
+    /// the sidecar is always a regular file holding the ingest's own JSON.
+    #[test]
+    fn a_link_at_the_sidecar_temp_is_not_written_through() {
+        let d = scratch("sidecar-link");
+        let ing = Ingests::open(&d).unwrap();
+        let dir = d.join("tmp/ingest");
+        let k = key("default", "linked");
+        let sentinel = d.join("sentinel");
+        fs::write(&sentinel, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&sentinel, dir.join(format!("{k}.json.tmp"))).unwrap();
+        let _w = ing.writer("default", "linked", 0, "").unwrap();
+        assert_eq!(fs::read(&sentinel).unwrap(), b"untouched", "a link at the sidecar's temp path was written through");
+        let side = dir.join(format!("{k}.json"));
+        assert!(!fs::symlink_metadata(&side).unwrap().file_type().is_symlink(), "the sidecar must be a regular file");
+        assert!(Ingests::open(&d).unwrap().status("default", "linked").is_some(), "the sidecar holds the ingest");
         fs::remove_dir_all(&d).unwrap();
     }
 }
