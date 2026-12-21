@@ -1,0 +1,43 @@
+{
+  "summary": "A finished start's exit is SocketCreated exactly for asagiri-start's success, Starting for systemctl's success or asagiri-start's exit 1, and a failure for every other exit (systemctl's exit 1 included).",
+  "source": "crates/asagiri/src/bridge/start_outcome.rs",
+  "signature": "pub(super) fn start_outcome(asagiri_start: bool, success: bool, code: Option<i32>) -> Option<StartOutcome> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "systemctl-exit-one-tolerated",
+      "before": "(asagiri_start && code == Some(1))",
+      "after": "(code == Some(1))"
+    },
+    {
+      "name": "exit-two-tolerated",
+      "before": "code == Some(1)",
+      "after": "code >= Some(1)"
+    },
+    {
+      "name": "systemctl-reports-socket",
+      "before": "if asagiri_start && success {",
+      "after": "if success {"
+    },
+    {
+      "name": "success-ignored",
+      "before": "if success || (",
+      "after": "if ("
+    },
+    {
+      "name": "socket-reported-as-starting",
+      "before": "return Some(StartOutcome::SocketCreated);",
+      "after": "return Some(StartOutcome::Starting);"
+    },
+    {
+      "name": "failure-tolerated",
+      "before": "    None\n}",
+      "after": "    Some(StartOutcome::Starting)\n}"
+    }
+  ],
+  "retired_tests": []
+}

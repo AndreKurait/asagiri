@@ -710,6 +710,11 @@ fn replies(
     }
 }
 
+// How a start that did not fail ended, and what a start command's exit
+// means, proved in proofs/asagiri-bridge-start-outcome.rs.
+mod start_outcome;
+use start_outcome::{StartOutcome, start_outcome};
+
 /// Starts the engine when its socket is not there or refuses (the daemon
 /// is gone), once for every connection that comes while it starts: they
 /// wait for that start, up to START_LIMIT, then connect. One that failed
@@ -723,9 +728,6 @@ fn replies(
 /// connections the kernel queues for it, and is not started again on each.
 /// Until then, a start whose daemon took the connection is held as failed,
 /// with NO_ANSWER as its reason.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StartOutcome { SocketCreated, Starting }
-
 struct Starter {
     socket: PathBuf,
     /// Starts the daemon, by the deadline given; Err when it cannot start.
@@ -959,11 +961,8 @@ fn start_engine(until: Instant) -> Result<StartOutcome, String> {
             Err(e) => return Err(format!("{what}: {e}")),
         }
     };
-    if asagiri_start && status.success() {
-        return Ok(StartOutcome::SocketCreated);
-    }
-    if status.success() || (asagiri_start && status.code() == Some(1)) {
-        return Ok(StartOutcome::Starting);
+    if let Some(outcome) = start_outcome(asagiri_start, status.success(), status.code()) {
+        return Ok(outcome);
     }
     // Within the deadline too: a child it left may hold stderr open.
     let said = rx.recv_timeout(until.saturating_duration_since(Instant::now()).min(Duration::from_secs(1))).unwrap_or_default();
