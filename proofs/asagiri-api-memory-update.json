@@ -1,0 +1,22 @@
+{
+  "summary": "A request's Memory and MemorySwap leave the saved limits when absent or zero, are refused with Docker's message for a memory limit above the saved combined limit without a new swap, a positive swap with no memory limit or under the memory limit, and otherwise leave the new memory limit and the swap as given but at least -1.",
+  "source": "crates/asagiri/src/daemon/api/memory_update.rs",
+  "signature": "pub(super) fn memory_update(memory: Option<u64>, swap: Option<i64>, memory_max: u64, memory_swap: i64) -> Result<(u64, i64), &'static str> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "zero-swap-asked", "before": "        Some(0) => None,\n", "after": "        Some(0) => Some(0),\n"},
+    {"name": "equal-memory-refused", "before": "m > total as u64", "after": "m >= total as u64"},
+    {"name": "new-swap-ignored", "before": "if swap.is_none() && total > 0", "after": "if total > 0"},
+    {"name": "unlimited-saved-swap-refuses", "before": "swap.is_none() && total > 0 &&", "after": "swap.is_none() && total != 0 &&"},
+    {"name": "swap-without-memory-taken", "before": "if s > 0 && max == 0 {", "after": "if s > 0 && max == 1 {"},
+    {"name": "swap-equal-refused", "before": "(s as u64) < max", "after": "(s as u64) <= max"},
+    {"name": "negative-swap-kept", "before": "total = if s < -1 { -1 } else { s };", "after": "total = s;"},
+    {"name": "memory-not-saved", "before": "            max = m;\n", "after": "            max = memory_max;\n"}
+  ],
+  "retired_tests": []
+}

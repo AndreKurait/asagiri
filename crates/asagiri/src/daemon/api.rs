@@ -23,6 +23,7 @@ mod binfmt_runs_amd64_bytes;
 mod command_words;
 mod container_may;
 mod cpu_refusal;
+mod cpu_update;
 mod cpu_update_conflict;
 mod go_file_mode;
 mod host_only_control_label;
@@ -31,6 +32,7 @@ mod image_volume_line_is;
 mod image_volume_line_ok;
 mod label_word;
 mod memory_refusal;
+mod memory_update;
 mod parse_link_bounds;
 mod path_within;
 mod proc_magic_path;
@@ -47,6 +49,7 @@ use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
 use command_words::command_words;
 use container_may::container_may;
 use cpu_refusal::{CpuRefusal, cpu_refusal};
+use cpu_update::cpu_update;
 use cpu_update_conflict::cpu_update_conflict;
 use go_file_mode::go_file_mode;
 use host_only_control_label::host_only_control_label;
@@ -55,6 +58,7 @@ use image_volume_line_is::image_volume_line_is;
 use image_volume_line_ok::image_volume_line_ok;
 use label_word::label_word;
 use memory_refusal::memory_refusal;
+use memory_update::memory_update;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
 use proc_magic_path::proc_magic_path;
@@ -4466,57 +4470,29 @@ pub(super) fn limits_from(h: &Value, base: super::engine::Limits) -> Result<supe
     // Normalize pre-Kiri-545 containers (`memory_max > 0, memory_swap == 0`) to
     // Docker's effective `2 * memory` limit before checking updates against it.
     l.memory_swap = l.memory_swap();
-    // Docker's checks for `--memory-swap`, in Docker's words.
-    let swap = h["MemorySwap"].as_i64().filter(|s| *s != 0);
     // A negative reservation is none, as in Docker.
     if let Some(v) = h["MemoryReservation"].as_i64().filter(|v| *v != 0) { l.memory_reservation = v.max(0) as u64; }
     if let Some(v) = h["CpusetCpus"].as_str().filter(|v| !v.is_empty()) { l.cpuset_cpus = v.to_owned(); }
     if let Some(v) = h["CpusetMems"].as_str().filter(|v| !v.is_empty()) { l.cpuset_mems = v.to_owned(); }
-    if let Some(m) = h["Memory"].as_u64().filter(|m| *m > 0) {
-        if swap.is_none() && l.memory_swap > 0 && m > l.memory_swap as u64 {
-            return Err(Error::BadRequest("Memory limit should be smaller than already set memoryswap limit, update the memoryswap at the same time".into()));
-        }
-        l.memory_max = m;
-    }
-    if let Some(s) = swap {
-        if s > 0 && l.memory_max == 0 {
-            return Err(Error::BadRequest("You should always set the Memory limit when using Memoryswap limit, see usage".into()));
-        }
-        if s > 0 && (s as u64) < l.memory_max {
-            return Err(Error::BadRequest("Minimum memoryswap limit should be larger than memory limit, see usage".into()));
-        }
-        l.memory_swap = s.max(-1);
-    }
+    // Docker's checks for `--memory-swap`, in Docker's words
+    // (memory_update.rs, proved for every value).
+    (l.memory_max, l.memory_swap) = memory_update(h["Memory"].as_u64(), h["MemorySwap"].as_i64(), l.memory_max, l.memory_swap).map_err(|m| Error::BadRequest(m.into()))?;
     // Only a memory limit: as much swap again, which Docker writes down.
     // Otherwise kept as given: inspect must return what create accepts again.
     l.memory_swap = l.memory_swap();
     // Docker's checks of these (validate_limits, and update_conflict for an
     // update) ran before: here they only replace what they stand for.
-    if let Some(n) = h["NanoCpus"].as_i64().filter(|n| *n > 0) {
-        // Any positive value is taken, as Asagiri always did (the
-        // resource-limits probe: values Docker accepts and reads as no limit
-        // are not refused). Under 10000 the guest's quota rounds down to
-        // zero, which the guest writes as "max": no limit, not an error.
-        // --cpus 1.5 -> 150 ms of CPU time every 100 ms on the guest wire;
-        // it replaces a quota and period.
-        l.nano_cpus = n;
-        l.cpu_quota = 0;
-        l.cpu_period = 0;
-    }
-    match h["CpuQuota"].as_i64() {
-        Some(q) if q > 0 => l.cpu_quota = q,
-        // A negative quota removes the CPU limit, however it was set; inspect
-        // shows it as given, as Docker's does.
-        Some(q) if q < 0 => {
-            l.cpu_quota = q;
-            l.nano_cpus = 0;
-        }
-        _ => {}
-    }
-    // A period alone keeps the quota it applies to.
-    if let Some(period) = h["CpuPeriod"].as_u64().filter(|p| *p > 0) {
-        l.cpu_period = u32::try_from(period).map_err(|_| Error::BadRequest("CpuPeriod is too large".into()))?;
-    }
+    // Any positive NanoCpus is taken, as Asagiri always did (the
+    // resource-limits probe: values Docker accepts and reads as no limit
+    // are not refused). Under 10000 the guest's quota rounds down to
+    // zero, which the guest writes as "max": no limit, not an error.
+    // --cpus 1.5 -> 150 ms of CPU time every 100 ms on the guest wire;
+    // it replaces a quota and period. A negative quota removes the CPU
+    // limit, however it was set; inspect shows it as given, as Docker's
+    // does. A period alone keeps the quota it applies to. All of it is
+    // cpu_update.rs, proved for every value.
+    (l.nano_cpus, l.cpu_quota, l.cpu_period) =
+        cpu_update(h["NanoCpus"].as_i64(), h["CpuQuota"].as_i64(), h["CpuPeriod"].as_u64(), l.nano_cpus, l.cpu_quota, l.cpu_period).map_err(|m| Error::BadRequest(m.into()))?;
     if let Some(shares) = h["CpuShares"].as_u64().filter(|s| *s > 0) {
         l.cpu_shares = shares;
         l.cpu_weight = cpu_weight(shares);
