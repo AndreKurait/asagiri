@@ -1,0 +1,9 @@
+    while index < raw.len()
+        invariant
+            start == digits_from(raw@),
+            start < raw@.len(),
+            start <= index <= raw@.len(),
+            all_digits(raw@, start as int, index as int),
+            uid as int == value_of(raw@, start as int, index as int),
+        decreases raw@.len() - index,
+    {

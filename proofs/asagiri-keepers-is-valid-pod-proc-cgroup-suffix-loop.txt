@@ -1,0 +1,16 @@
+        proof {
+            assert forall|i: int| 0 <= i < 8 implies #[trigger] s@.subrange(from as int, to as int).subrange(0, 8)[i] == SCOPE_PREFIX@[i] by {
+                assert(s@.subrange(from as int, to as int).subrange(0, 8)[i] == s@[from + i]);
+            }
+            assert(s@.subrange(from as int, to as int).subrange(0, 8) =~= SCOPE_PREFIX@);
+        }
+        while j < 6
+            invariant
+                from <= to <= s@.len(),
+                len == to - from,
+                len == 78,
+                s@.subrange(from as int, to as int).subrange(0, 8) == SCOPE_PREFIX@,
+                j <= 6,
+                forall|i: int| 0 <= i < j ==> #[trigger] s@[from + 72 + i] == SCOPE_SUFFIX@[i],
+            decreases 6 - j,
+        {

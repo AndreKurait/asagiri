@@ -1,0 +1,136 @@
+{
+  "summary": "A cgroup path is equal to or below another exactly when, each read without a leading /sys/fs/cgroup and without trailing slashes, the expected path is not empty and the actual path is it or begins with it and a slash; so the root matches nothing and <e>extra is not below <e>.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs",
+      "signature": "pub(super) fn cgroup_rel(path: &[u8]) -> (usize, usize) {",
+      "marker": "rel"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "signature": "pub(super) fn cgroup_below(actual: &[u8], expected: &[u8], rel: impl Fn(&[u8]) -> (usize, usize)) -> bool {",
+      "marker": "below"
+    }
+  ],
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "path[index] == CGROUP_MOUNT[index] {",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-mount-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "    let mut end = path.len();",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-trim-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "path[end - 1] == b'/' {",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-trim-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "        end -= 1;",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-trim-step.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "    (start, end)",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-trim-end.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "while index < e_len {",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-compare-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs"
+    },
+    {
+      "anchor": "            return false;",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-differ.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs"
+    },
+    {
+      "anchor": "        index += 1;\n    }",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-tail.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "mount-typo",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs",
+      "before": "b'g', b'r', b'o', b'u', b'p'];",
+      "after": "b'g', b'r', b'o', b'u', b'q'];"
+    },
+    {
+      "name": "mount-prefix-ignored",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs",
+      "before": "{ index } else { 0 }",
+      "after": "{ 0 } else { 0 }"
+    },
+    {
+      "name": "partial-mount-stripped",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs",
+      "before": "let start = if index == CGROUP_MOUNT.len() { index }",
+      "after": "let start = if index >= 1 { index }"
+    },
+    {
+      "name": "empty-expected-matches-all",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "if e_len == 0 || a_len < e_len {",
+      "after": "if a_len < e_len {"
+    },
+    {
+      "name": "sibling-name-below",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "a_len == e_len || actual[a_start + e_len] == b'/'",
+      "after": "true"
+    },
+    {
+      "name": "expected-read-from-actual-start",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "expected[e_start + index]",
+      "after": "expected[a_start + index]"
+    },
+    {
+      "name": "last-slash-kept",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs",
+      "before": "while end > start &&",
+      "after": "while end > start + 1 &&"
+    },
+    {
+      "name": "compare-shifted",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "actual[a_start + index]",
+      "after": "actual[a_start + index + 1]"
+    },
+    {
+      "name": "shorter-actual-accepted",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "e_len == 0 || a_len < e_len",
+      "after": "e_len == 0 || a_len + 1 < e_len"
+    },
+    {
+      "name": "review-dot-taken-as-separator",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "actual[a_start + e_len] == b'/'",
+      "after": "(actual[a_start + e_len] == b'/' || actual[a_start + e_len] == b'.')"
+    },
+    {
+      "name": "review-expected-not-normalized",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_below.rs",
+      "before": "let (e_start, e_end) = rel(expected);",
+      "after": "let (e_start, e_end) = (0usize, expected.len());"
+    }
+  ],
+  "retired_tests": []
+}

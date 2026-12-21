@@ -1,0 +1,23 @@
+{
+  "summary": "An ingest write of len bytes at offset is refused as past the total exactly when a total is declared and offset + len exceeds it, otherwise refused as too large exactly when the offset is negative or offset + len exceeds the blob limit, and accepted only when it ends within both; no offset and no length can overflow the check.",
+  "source": "crates/asagiri/src/daemon/ingest/write_admission.rs",
+  "signature": "pub(super) fn write_admission(offset: i64, total: i64, len: usize, max_blob: u64) -> WriteAdmission {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "write-up-to-one-past-total", "before": "end > total as i128", "after": "end > total as i128 + 1"},
+    {"name": "refuse-exactly-the-total", "before": "end > total as i128", "after": "end >= total as i128"},
+    {"name": "ignore-an-undeclared-total", "before": "total > 0 && end", "after": "total >= 0 && end"},
+    {"name": "accept-a-negative-offset", "before": "offset < 0 || end", "after": "offset < -1 || end"},
+    {"name": "refuse-exactly-the-limit", "before": "end > max_blob as i128", "after": "end >= max_blob as i128"},
+    {"name": "drop-the-length", "before": "let end = offset as i128 + len as i128;", "after": "let end = offset as i128;"},
+    {"name": "limit-before-total", "before": "return WriteAdmission::PastTotal;", "after": "return WriteAdmission::TooLarge;"},
+    {"name": "review-negative-offset-needs-a-long-end", "before": "offset < 0 || end", "after": "offset < 0 && end"},
+    {"name": "review-limit-read-as-i64", "before": "end > max_blob as i128", "after": "end > max_blob as i64 as i128"}
+  ],
+  "retired_tests": []
+}

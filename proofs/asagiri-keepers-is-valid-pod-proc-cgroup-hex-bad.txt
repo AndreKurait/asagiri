@@ -1,0 +1,9 @@
+            // Not a hex digit.
+            proof {
+                let t = s@.subrange(from as int, to as int);
+                if len == 64 {
+                    assert(t[index as int] == s@[hex_from + index]);
+                } else {
+                    assert(t.subrange(8, 72)[index as int] == s@[hex_from + index]);
+                }
+            }

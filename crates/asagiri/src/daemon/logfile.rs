@@ -38,7 +38,11 @@ use serde::{Deserialize, Serialize};
 use asagiri_proto::Stream;
 
 mod piece_len;
+mod record_frame;
+mod record_head;
 use piece_len::{MAX_LINE, piece_len};
+use record_frame::record_frame;
+use record_head::record_head;
 
 pub const DEFAULT_MAX_SIZE: u64 = 10 << 20;
 pub const DEFAULT_MAX_FILE: u32 = 3;
@@ -177,12 +181,7 @@ pub fn split(data: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 fn encode(out: &mut Vec<u8>, stream: Stream, time: u64, data: &[u8]) {
-    let len = (9 + data.len()) as u32;
-    out.extend_from_slice(&len.to_be_bytes());
-    out.push(stream as u8);
-    out.extend_from_slice(&time.to_be_bytes());
-    out.extend_from_slice(data);
-    out.extend_from_slice(&len.to_be_bytes());
+    record_frame(out, stream as u8, time, data);
 }
 
 fn stream_of(b: u8) -> Option<Stream> {
@@ -623,12 +622,8 @@ impl Iterator for Reader {
 fn read_record(r: &mut impl Read) -> Option<Record> {
     let mut head = [0u8; 13];
     r.read_exact(&mut head).ok()?;
-    let n = u32::from_be_bytes(head[..4].try_into().ok()?);
-    if !(9..=MAX_RECORD).contains(&n) {
-        return None;
-    }
-    let stream = stream_of(head[4])?;
-    let time = u64::from_be_bytes(head[5..13].try_into().ok()?);
+    let (n, stream, time) = record_head(head, MAX_RECORD)?;
+    let stream = stream_of(stream)?;
     let mut data = vec![0u8; n as usize - 9];
     r.read_exact(&mut data).ok()?;
     let mut tail = [0u8; 4];

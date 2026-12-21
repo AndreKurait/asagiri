@@ -1,0 +1,8 @@
+    while p_len > 0 && parent[p_len - 1] == b'/'
+        invariant
+            cg@.len() > 0,
+            printable(cg@),
+            p_len <= parent@.len(),
+            trimmed(parent@.subrange(0, p_len as int)) == trimmed(parent@),
+        decreases p_len,
+    {

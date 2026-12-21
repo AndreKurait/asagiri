@@ -1,0 +1,13 @@
+while index < e_len
+        invariant
+            a_start <= a_end <= actual@.len(),
+            e_start <= e_end <= expected@.len(),
+            a_len == a_end - a_start,
+            e_len == e_end - e_start,
+            0 < e_len <= a_len,
+            actual@.subrange(a_start as int, a_end as int) == relative(actual@),
+            expected@.subrange(e_start as int, e_end as int) == relative(expected@),
+            index <= e_len,
+            forall|i: int| 0 <= i < index ==> #[trigger] actual@.subrange(a_start as int, a_end as int)[i] == expected@.subrange(e_start as int, e_end as int)[i],
+        decreases e_len - index,
+    {

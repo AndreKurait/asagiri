@@ -1,0 +1,21 @@
+{
+  "summary": "A write of more bytes is refused for disk space exactly when the free space is known and below more + 1 GiB, the sum saturating at u64::MAX so a huge write is never let through by a wrapped sum; unknown free space does not refuse.",
+  "source": "crates/asagiri/src/daemon/ingest/room_left.rs",
+  "signature": "pub(super) fn room_left(free: Option<u64>, more: u64) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "smaller-floor", "before": "FREE_FLOOR: u64 = 1 << 30", "after": "FREE_FLOOR: u64 = 1 << 29"},
+    {"name": "refuse-exactly-enough", "before": "free >= more", "after": "free > more"},
+    {"name": "wrapping-sum", "before": "more.saturating_add(FREE_FLOOR)", "after": "more.wrapping_add(FREE_FLOOR)"},
+    {"name": "unknown-refuses", "before": "None => true,", "after": "None => false,"},
+    {"name": "ignore-the-write", "before": "more.saturating_add(FREE_FLOOR)", "after": "FREE_FLOOR"},
+    {"name": "review-subtract-instead-of-add", "before": "free >= more.saturating_add(FREE_FLOOR)", "after": "free.saturating_sub(more) >= FREE_FLOOR"},
+    {"name": "review-floor-one-short-at-saturation", "before": "free >= more.saturating_add(FREE_FLOOR)", "after": "free > more.saturating_add(FREE_FLOOR - 1)"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,4 @@
+        // Too short for the parent, a `/` and a name.
+        proof {
+            reveal(below_ok);
+        }

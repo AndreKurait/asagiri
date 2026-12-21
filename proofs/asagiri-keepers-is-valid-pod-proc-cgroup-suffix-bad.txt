@@ -1,0 +1,4 @@
+                // Not `.scope`.
+                proof {
+                    assert(s@.subrange(from as int, to as int).subrange(72, 78)[j as int] != SCOPE_SUFFIX@[j as int]);
+                }

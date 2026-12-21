@@ -1,0 +1,13 @@
+    proof {
+        if index == 14 {
+            assert(path@.subrange(0, 14) =~= CGROUP_MOUNT@);
+        } else if path@.len() >= 14 {
+            assert(path@.subrange(0, 14)[index as int] != CGROUP_MOUNT@[index as int]);
+        }
+        if has_mount(path@) {
+            assert(path@.subrange(14, path@.len() as int) =~= path@.subrange(start as int, path@.len() as int));
+        } else {
+            assert(path@ =~= path@.subrange(start as int, path@.len() as int));
+        }
+    }
+    let mut end = path.len();

@@ -1,0 +1,4 @@
+        proof {
+            assert(!dot_segment_at(cg@.subrange(start as int, end as int), seg - start));
+        }
+        seg += 1;

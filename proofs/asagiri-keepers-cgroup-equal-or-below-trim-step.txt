@@ -1,0 +1,6 @@
+        proof {
+            let s = path@.subrange(start as int, end as int);
+            assert(s.last() == 0x2fu8);
+            assert(s.drop_last() =~= path@.subrange(start as int, end - 1));
+        }
+        end -= 1;
