@@ -454,6 +454,7 @@ fn usable_nameserver_ip(s: &str) -> Option<IpAddr> {
 /// Parses `scutil --dns` output, extracting primary nameservers and domain-scoped
 /// (`Supplemental` VPN split-DNS) resolvers from the `DNS configuration` section
 /// while ignoring `mDNS`, `asagiri.local`, and `DNS configuration (for scoped queries)` (#1067).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_scutil_dns(text: &str) -> ScutilDns {
     #[derive(Default)]
     struct Stanza {

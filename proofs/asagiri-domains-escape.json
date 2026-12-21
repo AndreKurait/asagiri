@@ -55,6 +55,16 @@
       "name": "quot-semicolon-dropped",
       "before": "[b'&', b'q', b'u', b'o', b't', b';']",
       "after": "[b'&', b'q', b'u', b'o', b't', b' ']"
+    },
+    {
+      "name": "review-non-ascii-dropped",
+      "before": "out.push(b);",
+      "after": "if b < 128 {\n                out.push(b);\n            }"
+    },
+    {
+      "name": "review-gt-passed-raw",
+      "before": "} else if b == b'>' {",
+      "after": "} else if b == b'<' {"
     }
   ],
   "retired_tests": []

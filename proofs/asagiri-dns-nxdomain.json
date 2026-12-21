@@ -83,6 +83,18 @@
       "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
       "before": "    r[7] = 0;\n",
       "after": "    r[6] = 0;\n"
+    },
+    {
+      "name": "review-recursion-available-cleared",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": "r[3] = 0x80 | 3;",
+      "after": "r[3] = 0x00 | 3;"
+    },
+    {
+      "name": "review-id-clobbered",
+      "source": "crates/asagiri/src/daemon/dns/nxdomain_reply.rs",
+      "before": "    r[6] = 0;\n",
+      "after": "    r[0] = 0;\n    r[6] = 0;\n"
     }
   ],
   "retired_tests": []

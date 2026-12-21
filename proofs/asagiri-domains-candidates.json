@@ -168,6 +168,18 @@
       "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
       "before": "let r = ranks[index];",
       "after": "let r = ranks[0];"
+    },
+    {
+      "name": "review-declared-group-skipped",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "let list = if phase == 0 { published } else { exposed };",
+      "after": "let list = if phase == 0 { published } else { published };"
+    },
+    {
+      "name": "review-groups-filtered-backwards",
+      "source": "crates/asagiri/src/daemon/domains/ranked_candidates.rs",
+      "before": "(phase == 0 || !published.contains(&p))",
+      "after": "(phase == 1 || !published.contains(&p))"
     }
   ],
   "retired_tests": []

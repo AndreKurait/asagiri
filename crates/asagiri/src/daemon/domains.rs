@@ -725,10 +725,10 @@ fn web_port(engine: &Engine, t: &Target) -> u16 {
         return cands[0];
     }
     let fresh = |at: Instant| at.elapsed() < Duration::from_secs(10);
-    if let Some(&(at, p)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&t.id) {
-        if fresh(at) {
-            return p;
-        }
+    if let Some(&(at, p)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&t.id)
+        && fresh(at)
+    {
+        return p;
     }
     let on = engine.listening(&t.id).ok().map(|(reach, _)| reach);
     let port = choose(&cands, on.as_deref());

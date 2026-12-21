@@ -42,6 +42,16 @@
       "name": "https-env-reported-as-http",
       "before": "Err(PortRefusal::HttpsEnv(p)),",
       "after": "Err(PortRefusal::HttpEnv(p)),"
+    },
+    {
+      "name": "review-env-refusal-names-wanted-port",
+      "before": "Err(PortRefusal::HttpEnv(p))",
+      "after": "Err(PortRefusal::HttpEnv(http))"
+    },
+    {
+      "name": "review-pair-swapped",
+      "before": "_ => Ok((http, https)),",
+      "after": "_ => Ok((https, http)),"
     }
   ],
   "retired_tests": []
