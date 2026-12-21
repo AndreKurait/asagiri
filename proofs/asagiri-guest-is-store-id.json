@@ -1,0 +1,28 @@
+{
+  "summary": "A guest's store id is accepted exactly when it is 32 bytes, each an ASCII hexadecimal digit of either case, so an accepted id holds no slash, backslash, dot, space, NUL or non-ASCII byte.",
+  "source": "crates/asagiri/src/guest/is_store_id.rs",
+  "signature": "pub(super) fn is_store_id(store_id: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < store_id.len() {", "file": "proofs/asagiri-guest-is-store-id-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-31-bytes", "before": "store_id.len() != 32", "after": "store_id.len() < 31"},
+    {"name": "accept-33-bytes", "before": "store_id.len() != 32", "after": "store_id.len() != 32 && store_id.len() != 33"},
+    {"name": "accept-g", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
+    {"name": "accept-slash", "before": "b'0'..=b'9'", "after": "b'/'..=b'9'"},
+    {"name": "accept-at-sign", "before": "b'A'..=b'F'", "after": "b'@'..=b'F'"},
+    {"name": "drop-uppercase", "before": " | b'A'..=b'F')", "after": ")"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "skip-first-byte", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "accept-anything", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"}
+  ],
+  "retired_tests": []
+}
