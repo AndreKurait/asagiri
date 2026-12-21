@@ -1,0 +1,29 @@
+{
+  "summary": "seal_sum writes, for every 512-byte header block, Go's USTAR magic and version and eight spaces in the checksum field, leaves every other byte unchanged, and returns the sum of the 512 bytes so prepared, which is at most 130560 and so always fits the six octal checksum digits.",
+  "source": "crates/asagiri-proto/src/layertar/seal_sum.rs",
+  "signature": "pub(super) fn seal_sum(b: &mut [u8; 512]) -> u32 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {"anchor": "    while i < b.len() {", "file": "proofs/proto-layertar-seal-sum-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "checksum-field-not-blanked", "before": "    b[148..156].copy_from_slice(&[b' '; 8]);", "after": "    b[148..156].copy_from_slice(&[b' ', b' ', b' ', b' ', b' ', b' ', 0, b' ']);"},
+    {"name": "wrong-magic", "before": "&[b'u', b's', b't', b'a', b'r', 0]", "after": "&[b'u', b's', b't', b'a', b'r', b' ']"},
+    {"name": "wrong-version", "before": "&[b'0', b'0']", "after": "&[b'0', b' ']"},
+    {"name": "sum-skips-the-first-byte", "before": "    let mut i = 0;", "after": "    let mut i = 1;"},
+    {"name": "sum-in-sixteen-bits", "before": "        sum += u32::from(b[i]);", "after": "        sum = (sum + u32::from(b[i])) % 65536;"},
+    {"name": "byte-counted-twice", "before": "        sum += u32::from(b[i]);", "after": "        sum += u32::from(b[i]) * 2;"},
+    {"name": "magic-one-byte-early", "before": "b[257..263]", "after": "b[256..262]"},
+    {"name": "sum-every-other-byte", "before": "        i += 1;", "after": "        i += 2;"}
+  ],
+  "retired_tests": []
+}

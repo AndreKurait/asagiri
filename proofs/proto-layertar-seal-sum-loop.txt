@@ -1,0 +1,13 @@
+    proof {
+        assert(b@ =~= summed_block(old(b)@));
+        lemma_byte_sum_bound(b@, 512);
+    }
+    while i < b.len()
+        invariant
+            0 <= i <= 512,
+            b@ == summed_block(old(b)@),
+            sum as int == byte_sum(b@, i as int),
+            byte_sum(b@, i as int) <= 255 * i,
+        decreases 512 - i,
+    {
+        proof { lemma_byte_sum_bound(b@, i as int + 1); }

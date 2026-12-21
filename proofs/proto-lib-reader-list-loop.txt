@@ -1,0 +1,11 @@
+    while left > 0
+        invariant
+            forall|from: usize, to: usize| from <= to <= buf@.len() ==> #[trigger] valid.requires((from, to)),
+            forall|from: usize, to: usize, r: bool, q: bool|
+                #[trigger] valid.ensures((from, to), r) && #[trigger] valid.ensures((from, to), q) ==> r == q,
+            left <= count,
+            walk(valid, buf@, start as int, count as nat) == walk(valid, buf@, pos as int, left as nat),
+            left == count ==> pos == start,
+            left < count ==> start + 4 * (count - left) <= pos <= buf@.len(),
+        decreases left,
+    {

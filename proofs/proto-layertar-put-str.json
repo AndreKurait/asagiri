@@ -1,0 +1,29 @@
+{
+  "summary": "put_str writes, for every non-empty field and byte string, Go's formatString: a shorter string copied with a NUL after it and the rest untouched, an equal one copied whole, a longer one cut to the field, and a cut ending in '/' NUL-terminated at the start of the run of slashes that ends the field.",
+  "source": "crates/asagiri-proto/src/layertar/put_str.rs",
+  "signature": "pub(super) fn put_str(field: &mut [u8], s: &[u8]) {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {"anchor": "        while kept > 0 && s[kept - 1] == b'/' {", "file": "proofs/proto-layertar-put-str-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "no-terminator", "before": "    if s.len() < field.len() {", "after": "    if s.len() < field.len() - 1 {"},
+    {"name": "keep-trailing-slash", "before": "    if s.len() > field.len() && field[field.len() - 1] == b'/' {", "after": "    if s.len() > field.len() + 1 && field[field.len() - 1] == b'/' {"},
+    {"name": "cut-one-slash-only", "before": "        field[kept] = 0;", "after": "        field[field.len() - 1] = 0;"},
+    {"name": "cut-two-at-a-time", "before": "            kept -= 1;", "after": "            kept -= 1 + kept % 2;"},
+    {"name": "cut-equal-length", "before": "    if s.len() > field.len() && field[field.len() - 1] == b'/' {", "after": "    if s.len() >= field.len() && field[field.len() - 1] == b'/' {"},
+    {"name": "copy-one-short", "before": "    field[..n].copy_from_slice(&s[..n]);", "after": "    field[..n / 2 * 2].copy_from_slice(&s[..n / 2 * 2]);"},
+    {"name": "space-terminator", "before": "field[s.len()] = 0;", "after": "field[s.len()] = b' ';"},
+    {"name": "cut-tests-first-byte", "before": "field[field.len() - 1] == b'/'", "after": "field[0] == b'/'"}
+  ],
+  "retired_tests": []
+}

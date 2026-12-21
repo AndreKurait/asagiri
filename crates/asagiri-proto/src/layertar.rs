@@ -29,11 +29,18 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod fits_octal;
 mod padding;
 mod pax_record_len;
+mod put_octal;
+mod put_str;
+mod seal_sum;
 mod split_ustar;
+use fits_octal::fits_octal;
 pub use padding::{BLOCK, padding};
 use pax_record_len::pax_record_len;
+use put_str::put_str;
+use seal_sum::seal_sum;
 use split_ustar::split_ustar;
 
 /// What Go's `Writer.Close` writes after the last entry.
@@ -93,43 +100,9 @@ impl Entry<'_> {
     }
 }
 
-fn fits_octal(width: usize, x: i128) -> bool {
-    x >= 0 && x < (1i128 << ((width - 1) * 3))
-}
-
-/// Go's `formatString`: the bytes, NUL-terminated if shorter than the field.
-/// A name too long for its field whose cut ends in `/` loses that slash, so
-/// no reader takes a file for a directory.
-fn put_str(field: &mut [u8], s: &[u8]) {
-    let n = s.len().min(field.len());
-    field[..n].copy_from_slice(&s[..n]);
-    if s.len() < field.len() {
-        field[s.len()] = 0;
-    }
-    if s.len() > field.len() && field[field.len() - 1] == b'/' {
-        let kept = field.len() - 1 - s[..field.len() - 1].iter().rev().take_while(|&&b| b == b'/').count();
-        field[kept] = 0;
-    }
-}
-
-/// Go's `formatOctal`: zero-padded to the field less one byte, then as a
-/// string; 0 when it does not fit.
+/// Go's `formatOctal` (put_octal.rs) with Go's `fitsInOctal` (fits_octal.rs).
 fn put_octal(field: &mut [u8], x: i128) {
-    let x = if fits_octal(field.len(), x) { x } else { 0 };
-    let mut digits = Vec::with_capacity(24);
-    let mut v = x;
-    loop {
-        digits.push(b'0' + (v % 8) as u8);
-        v /= 8;
-        if v == 0 {
-            break;
-        }
-    }
-    while digits.len() < field.len() - 1 {
-        digits.push(b'0');
-    }
-    digits.reverse();
-    put_str(field, &digits);
+    put_octal::put_octal(field, x, fits_octal);
 }
 
 fn ascii(s: &[u8]) -> bool {
@@ -138,10 +111,7 @@ fn ascii(s: &[u8]) -> bool {
 
 /// Magic, version and checksum, as Go's `setFormat` for USTAR and PAX.
 fn seal(b: &mut [u8; BLOCK]) {
-    b[257..263].copy_from_slice(b"ustar\0");
-    b[263..265].copy_from_slice(b"00");
-    b[148..156].fill(b' ');
-    let sum: u32 = b.iter().map(|&x| u32::from(x)).sum();
+    let sum = seal_sum(b);
     put_octal(&mut b[148..155], i128::from(sum));
     b[155] = b' ';
 }

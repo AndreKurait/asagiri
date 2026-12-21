@@ -1,0 +1,2 @@
+    proof { lemma_shift(width); }
+    x >= 0
