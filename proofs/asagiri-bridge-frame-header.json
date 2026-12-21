@@ -91,6 +91,24 @@
       "before": "let len = len as u32;",
       "after": "let len = (len >> 1) as u32;",
       "source": "crates/asagiri/src/bridge/header.rs"
+    },
+    {
+      "name": "review-swapped-id-bytes",
+      "before": "h[3] as u32 * 0x100 + h[4] as u32",
+      "after": "h[4] as u32 * 0x100 + h[3] as u32",
+      "source": "crates/asagiri/src/bridge/decode_header.rs"
+    },
+    {
+      "name": "review-wrong-refused-length",
+      "before": "return Err(len);",
+      "after": "return Err(MAX_FRAME + 1);",
+      "source": "crates/asagiri/src/bridge/decode_header.rs"
+    },
+    {
+      "name": "review-header-len-low-bytes-swapped",
+      "before": "(len >> 8) as u8, len as u8]",
+      "after": "len as u8, (len >> 8) as u8]",
+      "source": "crates/asagiri/src/bridge/header.rs"
     }
   ],
   "retired_tests": []

@@ -37,6 +37,21 @@
       "name": "no-answer-goes-native",
       "before": "None => Route::Buildkit { say: false },",
       "after": "None => Route::Native { asked: false },"
+    },
+    {
+      "name": "review-engine-forge-gives-buildkit",
+      "before": "Some(crate::builderswitch::Builder::Forge) => Route::Native { asked: false },",
+      "after": "Some(crate::builderswitch::Builder::Forge) => Route::Buildkit { say: true },"
+    },
+    {
+      "name": "review-alive-inverted",
+      "before": "if alive() =>",
+      "after": "if !alive() =>"
+    },
+    {
+      "name": "review-forge-chosen-not-asked",
+      "before": "if alive() => Route::Native { asked: true },",
+      "after": "if alive() => Route::Native { asked: false },"
     }
   ],
   "retired_tests": [

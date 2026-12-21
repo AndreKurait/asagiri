@@ -9,13 +9,56 @@
     "assertion failed"
   ],
   "mutants": [
-    {"name": "no-reset", "before": "if !failed_before {", "after": "if failed_before {"},
-    {"name": "cap-one-step-late", "before": "was > RETRY_MOST_SECS / 2", "after": "was > RETRY_MOST_SECS"},
-    {"name": "cap-early", "before": "was > RETRY_MOST_SECS / 2", "after": "was > RETRY_MOST_SECS / 3"},
-    {"name": "triple", "before": "was * 2", "after": "was * 3"},
-    {"name": "note-every-time", "before": "&& was < RETRY_MOST_SECS)", "after": "&& was <= RETRY_MOST_SECS)"},
-    {"name": "longer-first-back-off", "before": "RETRY_AFTER_SECS: u64 = 5", "after": "RETRY_AFTER_SECS: u64 = 10"},
-    {"name": "longer-cap", "before": "RETRY_MOST_SECS: u64 = 300", "after": "RETRY_MOST_SECS: u64 = 600"}
+    {
+      "name": "no-reset",
+      "before": "if !failed_before {",
+      "after": "if failed_before {"
+    },
+    {
+      "name": "cap-one-step-late",
+      "before": "was > RETRY_MOST_SECS / 2",
+      "after": "was > RETRY_MOST_SECS"
+    },
+    {
+      "name": "cap-early",
+      "before": "was > RETRY_MOST_SECS / 2",
+      "after": "was > RETRY_MOST_SECS / 3"
+    },
+    {
+      "name": "triple",
+      "before": "was * 2",
+      "after": "was * 3"
+    },
+    {
+      "name": "note-every-time",
+      "before": "&& was < RETRY_MOST_SECS)",
+      "after": "&& was <= RETRY_MOST_SECS)"
+    },
+    {
+      "name": "longer-first-back-off",
+      "before": "RETRY_AFTER_SECS: u64 = 5",
+      "after": "RETRY_AFTER_SECS: u64 = 10"
+    },
+    {
+      "name": "longer-cap",
+      "before": "RETRY_MOST_SECS: u64 = 300",
+      "after": "RETRY_MOST_SECS: u64 = 600"
+    },
+    {
+      "name": "review-note-misses-capped-step",
+      "before": "&& was < RETRY_MOST_SECS)",
+      "after": "&& was < RETRY_MOST_SECS / 2)"
+    },
+    {
+      "name": "review-reset-keeps-backoff",
+      "before": "        RETRY_AFTER_SECS\n    } else if",
+      "after": "        was\n    } else if"
+    },
+    {
+      "name": "review-note-on-every-failure",
+      "before": "(next, next == RETRY_MOST_SECS && was < RETRY_MOST_SECS)",
+      "after": "(next, failed_before && was < RETRY_MOST_SECS)"
+    }
   ],
   "retired_tests": []
 }

@@ -70,6 +70,21 @@
       "name": "non-digit-as-zero",
       "before": "_ => return None,",
       "after": "_ => 0,"
+    },
+    {
+      "name": "review-off-by-one-value",
+      "before": "Some(value as u16)",
+      "after": "Some((value - 1) as u16)"
+    },
+    {
+      "name": "review-plus-not-skipped",
+      "before": "{ 1 } else { 0 }",
+      "after": "{ 0 } else { 0 }"
+    },
+    {
+      "name": "review-nine-not-a-digit",
+      "before": "b'0'..=b'9' =>",
+      "after": "b'0'..=b'8' =>"
     }
   ],
   "retired_tests": []

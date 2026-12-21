@@ -37,6 +37,21 @@
       "name": "output-not-standalone",
       "before": "oci_dir || explicit_output || cache",
       "after": "oci_dir || cache"
+    },
+    {
+      "name": "review-cache-blocks-load",
+      "before": "!load && !explicit_output",
+      "after": "!load && !cache"
+    },
+    {
+      "name": "review-standalone-needs-push",
+      "before": "standalone || push",
+      "after": "standalone && push"
+    },
+    {
+      "name": "review-load-added-to-oci-dir",
+      "before": "!oci_dir && !standalone && !multi_platform",
+      "after": "!standalone && !multi_platform"
     }
   ],
   "retired_tests": []

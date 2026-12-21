@@ -49,6 +49,21 @@
       "name": "desktop-name-wrong",
       "before": "(cur == \"desktop-linux\"",
       "after": "(cur == \"desktop\""
+    },
+    {
+      "name": "review-empty-only-with-desktop",
+      "before": "(cur.is_empty() && !desktop_installed)",
+      "after": "(cur.is_empty() && desktop_installed)"
+    },
+    {
+      "name": "review-use-skips-empty",
+      "before": "let want_ours = force_use ||",
+      "after": "let want_ours = (force_use && !cur.is_empty()) ||"
+    },
+    {
+      "name": "review-dangling-needs-use",
+      "before": "let want_ours = force_use || (set_current_if_empty",
+      "after": "let want_ours = force_use && (set_current_if_empty"
     }
   ],
   "retired_tests": []

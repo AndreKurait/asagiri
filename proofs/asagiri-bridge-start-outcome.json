@@ -37,6 +37,21 @@
       "name": "failure-tolerated",
       "before": "    None\n}",
       "after": "    Some(StartOutcome::Starting)\n}"
+    },
+    {
+      "name": "review-any-nonzero-exit-tolerated",
+      "before": "code == Some(1)",
+      "after": "code != Some(0)"
+    },
+    {
+      "name": "review-socket-needs-code-zero",
+      "before": "if asagiri_start && success {",
+      "after": "if asagiri_start && code == Some(0) {"
+    },
+    {
+      "name": "review-signal-tolerated",
+      "before": "code == Some(1)",
+      "after": "(code == Some(1) || code == None)"
     }
   ],
   "retired_tests": []
