@@ -31,9 +31,12 @@ use crate::client;
 
 // The path is spelled out: asagiri-win includes this file with #[path], and
 // its children are then looked for beside it, not in compose/.
+#[path = "compose/fnv1a64.rs"]
+mod fnv1a64;
 #[path = "compose/var_ok.rs"]
 mod var_ok;
 
+use fnv1a64::fnv1a64;
 use var_ok::var_ok;
 
 /// A docker CLI command that reaches Asagiri: the shell makes it (DOCKER_HOST
@@ -935,12 +938,7 @@ fn find_checked(name: &str, store: Store) -> Result<Project, String> {
 /// A content hash of the file (FNV-1a, 64 bits): what the page's draft was
 /// based on, so Apply can tell the file changed outside Asagiri since.
 pub fn file_hash(bytes: &[u8]) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{h:016x}")
+    format!("{:016x}", fnv1a64(bytes))
 }
 
 /// The file as it was before Asagiri's last save over it, per project, and the
