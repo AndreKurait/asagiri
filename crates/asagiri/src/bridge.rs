@@ -111,8 +111,12 @@ const REFUSED_LIMIT: Duration = Duration::from_secs(1);
 /// rather than each starting the engine again. Doubled after each failed
 /// start in a row, up to RETRY_MOST: an engine that exits as it starts
 /// is not started every few seconds for as long as something asks.
-const RETRY_AFTER: Duration = Duration::from_secs(5);
-const RETRY_MOST: Duration = Duration::from_secs(300);
+const RETRY_AFTER: Duration = Duration::from_secs(RETRY_AFTER_SECS);
+const RETRY_MOST: Duration = Duration::from_secs(RETRY_MOST_SECS);
+// The back-off after a start ends, in seconds, proved in
+// proofs/asagiri-bridge-next-backoff.rs.
+mod next_backoff;
+use next_backoff::{RETRY_AFTER_SECS, RETRY_MOST_SECS, next_backoff};
 /// Why a start whose daemon took the connection and then answered nothing
 /// (it exited as it booted) is held as failed.
 const NO_ANSWER: &str = "it started, then stopped before answering; see /var/log/asagiri.log";
@@ -903,8 +907,9 @@ impl Drop for Ending<'_> {
         st.connected = self.failed.is_none();
         let why = self.failed.take().unwrap_or_else(|| NO_ANSWER.to_owned());
         let was = st.backoff;
-        st.backoff = if st.failed.is_some() { (was * 2).min(RETRY_MOST) } else { RETRY_AFTER };
-        if st.backoff == RETRY_MOST && was < RETRY_MOST {
+        let (next, keeps_failing) = next_backoff(st.failed.is_some(), was.as_secs());
+        st.backoff = Duration::from_secs(next);
+        if keeps_failing {
             s.note(&format!("engine keeps failing to start; trying again every {} s, logging only a new reason", RETRY_MOST.as_secs()));
         }
         st.failed = Some((Instant::now(), why));
