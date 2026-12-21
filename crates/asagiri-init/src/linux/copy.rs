@@ -646,10 +646,18 @@ fn copy_out(conn: &mut (impl Read + Write), spec: &CopySpec<'_>) -> io::Result<(
     })
 }
 
+mod base_range;
+use base_range::base_range;
+
 /// The last component of `path` as Docker names it: "." and ".." are kept,
-/// and the root is "/".
+/// and the root is "/". Where it lies is `base_range` (proved:
+/// proofs/init-copy-base-range.rs); its ends are next to a `/` or at an end
+/// of `path`, so they are character boundaries.
 fn base(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("/")
+    match base_range(path.as_bytes()) {
+        Some((start, end)) => &path[start..end],
+        None => "/",
+    }
 }
 
 /// The path an archive is read from: `path` with its dots resolved by name.
