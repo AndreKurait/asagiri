@@ -126,7 +126,6 @@ pub struct ShareChoice {
     pub flag: String,
 }
 
-
 /// Optional `[account]` block so Asagiri renders a native Connect / status card.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]

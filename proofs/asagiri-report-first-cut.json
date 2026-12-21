@@ -12,13 +12,42 @@
     "possible arithmetic underflow/overflow"
   ],
   "annotations": [
-    {"anchor": "{\n        to -= 1;", "file": "proofs/asagiri-report-first-cut-loop.txt"}
+    {
+      "anchor": "{\n        to -= 1;",
+      "file": "proofs/asagiri-report-first-cut-loop.txt"
+    }
   ],
   "mutants": [
-    {"name": "cut-text-that-fits", "before": "text.len() <= max", "after": "text.len() < max"},
-    {"name": "byte-one-never-cut-to", "before": "while to > 0 &&", "after": "while to > 1 &&"},
-    {"name": "lead-byte-taken-as-continuation", "before": "0x80..=0xbf", "after": "0x80..=0xc2"},
-    {"name": "one-byte-short", "before": "    Some(to)\n}", "after": "    Some(to.saturating_sub(1))\n}"}
+    {
+      "name": "cut-text-that-fits",
+      "before": "text.len() <= max",
+      "after": "text.len() < max"
+    },
+    {
+      "name": "byte-one-never-cut-to",
+      "before": "while to > 0 &&",
+      "after": "while to > 1 &&"
+    },
+    {
+      "name": "lead-byte-taken-as-continuation",
+      "before": "0x80..=0xbf",
+      "after": "0x80..=0xc2"
+    },
+    {
+      "name": "one-byte-short",
+      "before": "    Some(to)\n}",
+      "after": "    Some(to.saturating_sub(1))\n}"
+    },
+    {
+      "name": "review2-fits-reports-a-cut",
+      "before": "return None;",
+      "after": "return Some(0);"
+    },
+    {
+      "name": "review2-start-below-max",
+      "before": "let mut to = max;",
+      "after": "let mut to = max / 2;"
+    }
   ],
   "retired_tests": []
 }

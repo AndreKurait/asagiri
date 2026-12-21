@@ -12,17 +12,61 @@
     "possible arithmetic underflow/overflow"
   ],
   "annotations": [
-    {"anchor": "    while index < bytes.len() {", "file": "proofs/asagiri-bundle-hex-pairs-loop.txt"},
-    {"anchor": "        out.push(", "file": "proofs/asagiri-bundle-hex-pairs-push.txt"}
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-bundle-hex-pairs-loop.txt"
+    },
+    {
+      "anchor": "        out.push(",
+      "file": "proofs/asagiri-bundle-hex-pairs-push.txt"
+    }
   ],
   "mutants": [
-    {"name": "accept-a-lone-last-digit", "before": "        if index + 1 == bytes.len() {\n            return None;", "after": "        if index + 1 == bytes.len() {\n            return Some(out);"},
-    {"name": "low-digit-first", "before": "out.push((hi << 4) | lo);", "after": "out.push((lo << 4) | hi);"},
-    {"name": "lower-letters-off-by-one", "before": "b'a'..=b'f' => bytes[index] - b'a' + 10,", "after": "b'a'..=b'f' => bytes[index] - b'a' + 9,"},
-    {"name": "accept-g", "before": "b'A'..=b'F' => bytes[index + 1] - b'A' + 10,", "after": "b'A'..=b'G' => bytes[index + 1] - b'A' + 10,"},
-    {"name": "upper-letters-unread", "before": "            b'A'..=b'F' => bytes[index] - b'A' + 10,\n", "after": ""},
-    {"name": "skip-a-pair", "before": "        index += 2;", "after": "        index += 4;"},
-    {"name": "or-without-shift", "before": "out.push((hi << 4) | lo);", "after": "out.push(hi | lo);"}
+    {
+      "name": "accept-a-lone-last-digit",
+      "before": "        if index + 1 == bytes.len() {\n            return None;",
+      "after": "        if index + 1 == bytes.len() {\n            return Some(out);"
+    },
+    {
+      "name": "low-digit-first",
+      "before": "out.push((hi << 4) | lo);",
+      "after": "out.push((lo << 4) | hi);"
+    },
+    {
+      "name": "lower-letters-off-by-one",
+      "before": "b'a'..=b'f' => bytes[index] - b'a' + 10,",
+      "after": "b'a'..=b'f' => bytes[index] - b'a' + 9,"
+    },
+    {
+      "name": "accept-g",
+      "before": "b'A'..=b'F' => bytes[index + 1] - b'A' + 10,",
+      "after": "b'A'..=b'G' => bytes[index + 1] - b'A' + 10,"
+    },
+    {
+      "name": "upper-letters-unread",
+      "before": "            b'A'..=b'F' => bytes[index] - b'A' + 10,\n",
+      "after": ""
+    },
+    {
+      "name": "skip-a-pair",
+      "before": "        index += 2;",
+      "after": "        index += 4;"
+    },
+    {
+      "name": "or-without-shift",
+      "before": "out.push((hi << 4) | lo);",
+      "after": "out.push(hi | lo);"
+    },
+    {
+      "name": "review2-refuse-low-zero",
+      "before": "b'0'..=b'9' => bytes[index + 1] - b'0',",
+      "after": "b'1'..=b'9' => bytes[index + 1] - b'0',"
+    },
+    {
+      "name": "review2-refuse-last-pair",
+      "before": "if index + 1 == bytes.len() {",
+      "after": "if index + 2 == bytes.len() {"
+    }
   ],
   "retired_tests": []
 }

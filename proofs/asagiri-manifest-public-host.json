@@ -119,6 +119,16 @@
       "name": "review-refuse-localhost4-prefix",
       "before": "label.len() == 10 && label.starts_with(&LOCALHOST)",
       "after": "label.len() >= 10 && label.starts_with(&LOCALHOST)"
+    },
+    {
+      "name": "review2-refuse-one-letter-first-label",
+      "before": "return start > 0 && tld",
+      "after": "return start > 1 && tld"
+    },
+    {
+      "name": "review2-skip-label-byte",
+      "before": "start = end + 1;",
+      "after": "start = end + 2;"
     }
   ],
   "retired_tests": [
