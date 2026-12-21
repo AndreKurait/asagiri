@@ -2235,7 +2235,9 @@ impl Msg<'_> {
     }
 }
 
+mod reader_list;
 mod reader_take;
+use reader_list::list_end;
 use reader_take::take_bytes;
 
 struct Reader<'a> {
@@ -2279,10 +2281,10 @@ impl<'a> Reader<'a> {
     fn list(&mut self) -> Result<StrList<'a>, DecodeError> {
         let count = self.u32()?;
         let start = self.pos;
-        for _ in 0..count {
-            self.str()?;
-        }
-        Ok(StrList { count, raw: &self.buf[start..self.pos] })
+        let buf = self.buf;
+        // Each item is a `str` (proto-lib-reader-list walks them).
+        self.pos = list_end(buf, start, count, |from, to| core::str::from_utf8(&buf[from..to]).is_ok())?;
+        Ok(StrList { count, raw: &buf[start..self.pos] })
     }
 
     fn run_network(&mut self) -> Result<(u32, NetSpec<'a>), DecodeError> {

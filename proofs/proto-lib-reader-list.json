@@ -1,0 +1,32 @@
+{
+  "summary": "The decoder's string-list walk returns, for every buffer, start, count and every range check that answers as a function of the range, exactly the end of the last of count length-prefixed items or the first error (Truncated for a length or body past the buffer, including an overflowing position, BadUtf8 for a refused item), calls the check only on ranges inside the buffer, and an accepted non-empty list spans at least 4 bytes per item.",
+  "sources": [
+    {"source": "crates/asagiri-proto/src/frame_len.rs", "signature": "pub fn frame_len(header: &[u8; 4]) -> Result<usize, DecodeError> {", "marker": "frame"},
+    {"source": "crates/asagiri-proto/src/reader_list.rs", "signature": "pub(super) fn list_end(buf: &[u8], start: usize, count: u32, valid: impl Fn(usize, usize) -> bool) -> Result<usize, crate::DecodeError> {", "marker": "list"}
+  ],
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": " as usize;\n", "file": "proofs/proto-lib-frame-len-max.txt", "source": "crates/asagiri-proto/src/frame_len.rs"},
+    {"anchor": "    while left > 0 {", "file": "proofs/proto-lib-reader-list-loop.txt", "source": "crates/asagiri-proto/src/reader_list.rs"}
+  ],
+  "mutants": [
+    {"name": "header-must-leave-a-byte", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "buf.len() - pos < 4", "after": "buf.len() - pos <= 4"},
+    {"name": "body-must-leave-a-byte", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "buf.len() - body < n", "after": "buf.len() - body <= n"},
+    {"name": "start-past-the-end", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "pos > buf.len() || ", "after": ""},
+    {"name": "refusal-as-truncated", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "return Err(crate::DecodeError::BadUtf8);", "after": "return Err(crate::DecodeError::Truncated);"},
+    {"name": "next-item-at-body", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "        pos = end;\n", "after": "        pos = body;\n"},
+    {"name": "top-byte-shift", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "((buf[pos + 3] as u32) << 24)", "after": "((buf[pos + 3] as u32) << 16)"},
+    {"name": "check-includes-length", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "if !valid(body, end) {", "after": "if !valid(pos, end) {"},
+    {"name": "check-skipped", "source": "crates/asagiri-proto/src/reader_list.rs", "before": "if !valid(body, end) {", "after": "if !valid(body, end) && false {"}
+  ],
+  "retired_tests": []
+}
