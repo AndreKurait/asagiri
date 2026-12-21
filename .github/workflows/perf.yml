@@ -102,6 +102,8 @@ jobs:
             ${{ runner.temp }}/cargo-target
             ${{ runner.temp }}/cargo-registry
           key: linux-musl-v2-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('head/Cargo.lock', 'head/**/Cargo.toml', 'head/.cargo/config.toml', 'head/scripts/ci/images.json', 'head/scripts/ci/build-linux.sh') }}
+          # Pull requests fall back to main's newest dependencies (see platforms.yml).
+          restore-keys: ${{ github.event_name == 'pull_request' && format('linux-musl-v2-{0}-{1}-', runner.arch, env.RUSTUP_TOOLCHAIN) || '' }}
       - uses: ./head/.github/actions/container-cache # zizmor: ignore[self-repository] use the explicit head checkout alongside the separate baseline
         with:
           source-directory: head

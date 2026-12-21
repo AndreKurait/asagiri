@@ -1,0 +1,15 @@
+    while seg < end
+        invariant
+            cg@.len() > 0,
+            printable(cg@),
+            p_len <= parent@.len(),
+            parent@.subrange(0, p_len as int) == trimmed(parent@),
+            trimmed(parent@).len() > 0 ==> trimmed(parent@).last() != 0x2fu8,
+            1 <= p_len,
+            parent_ok(parent@.subrange(0, p_len as int)),
+            start <= end <= cg@.len(),
+            cg@.subrange(start as int, end as int) == relative(cg@),
+            start <= seg <= end,
+            forall|i: int| 0 <= i < seg - start ==> !#[trigger] dot_segment_at(cg@.subrange(start as int, end as int), i),
+        decreases end - seg,
+    {

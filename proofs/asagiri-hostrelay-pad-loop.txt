@@ -1,0 +1,8 @@
+    while buf.len() % 4 != 0
+        invariant
+            old(buf)@.len() <= buf@.len() <= old(buf)@.len() + padding(old(buf)@.len() as int),
+            buf@.len() % 4 == 0 ==> buf@.len() == old(buf)@.len() + padding(old(buf)@.len() as int),
+            buf@.subrange(0, old(buf)@.len() as int) == old(buf)@,
+            forall|i: int| old(buf)@.len() <= i < buf@.len() ==> #[trigger] buf@[i] == 0u8,
+        decreases old(buf)@.len() + padding(old(buf)@.len() as int) - buf@.len(),
+    {

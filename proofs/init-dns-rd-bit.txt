@@ -1,0 +1,7 @@
+    proof {
+        if q@.len() > 2 {
+            let f = q@[2];
+            assert(f & 0x01 != 0 <==> f % 2 == 1) by (bit_vector);
+        }
+    }
+    q.len()

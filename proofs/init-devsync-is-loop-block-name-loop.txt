@@ -1,0 +1,4 @@
+                proof {
+                    assert(head@ == DEVNAME@);
+                }
+                is_loop = true;

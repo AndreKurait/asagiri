@@ -1,0 +1,67 @@
+{
+  "summary": "The kept end of a log longer than its budget starts just past the first newline from the byte before the first character boundary at or after len - budget, so a line the window starts is kept and one it cuts is dropped, or at that boundary when no newline follows; it is at most the budget, never starts inside a character, and a log that fits is kept whole.",
+  "source": "crates/asagiri/src/diag/report/last_start.rs",
+  "signature": "pub(super) fn last_start(text: &[u8], max: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while from < text.len() && matches!(text[from], 0x80..=0xbf) {",
+      "file": "proofs/asagiri-report-last-start-up.txt"
+    },
+    {
+      "anchor": "    while at < text.len() {",
+      "file": "proofs/asagiri-report-last-start-newline.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "cut-text-that-fits",
+      "before": "text.len() <= max",
+      "after": "text.len() < max"
+    },
+    {
+      "name": "window-one-byte-too-wide",
+      "before": "let mut from = text.len() - max;",
+      "after": "let mut from = text.len() - max - 1;"
+    },
+    {
+      "name": "keep-the-newline",
+      "before": "return at + 1;",
+      "after": "return at;"
+    },
+    {
+      "name": "keep-a-cut-line",
+      "before": "    from\n}",
+      "after": "    text.len() - max\n}"
+    },
+    {
+      "name": "drop-a-window-without-newline",
+      "before": "    from\n}",
+      "after": "    text.len()\n}"
+    },
+    {
+      "name": "old-drops-a-whole-first-line",
+      "before": "let mut at = from - 1;",
+      "after": "let mut at = from;"
+    },
+    {
+      "name": "review2-carriage-return",
+      "before": "if text[at] == b'\\n' {",
+      "after": "if text[at] == b'\\r' {"
+    },
+    {
+      "name": "review2-skip-a-byte",
+      "before": "        at += 1;",
+      "after": "        at += 2;"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,4 @@
+                        proof {
+                            digits_stay_rejected(b@, if b@[start as int] == 0x2bu8 { start + 1 } else { start as int }, l + 1, end as int);
+                        }
+                        y = u64::MAX;

@@ -1,0 +1,76 @@
+{
+  "summary": "A share's flag is accepted exactly when its UTF-8 bytes number 1 to 16, the first is a-z and each is a-z, 0-9 or -, and it is none of name, auth, no-reserve, json, help, h and port.",
+  "source": "crates/asagiri/src/plugins/manifest/valid_share_flag.rs",
+  "signature": "pub fn valid_share_flag(s: &str) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-manifest-valid-share-flag-bytes.txt"
+    },
+    {
+      "anchor": "    while taken < SHARE_FLAGS_TAKEN.len() {",
+      "file": "proofs/asagiri-manifest-valid-share-flag-taken.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-17-bytes",
+      "before": "bytes.len() > 16",
+      "after": "bytes.len() > 17"
+    },
+    {
+      "name": "refuse-16-bytes",
+      "before": "bytes.len() > 16",
+      "after": "bytes.len() > 15"
+    },
+    {
+      "name": "accept-leading-digit",
+      "before": "!matches!(bytes[0], b'a'..=b'z')",
+      "after": "!matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')"
+    },
+    {
+      "name": "accept-underscore",
+      "before": "b'0'..=b'9' | b'-')",
+      "after": "b'0'..=b'9' | b'-' | b'_')"
+    },
+    {
+      "name": "port-not-reserved",
+      "before": "\"h\", \"port\"]",
+      "after": "\"h\", \"pork\"]"
+    },
+    {
+      "name": "every-other-reserved-unchecked",
+      "before": "        taken += 1;",
+      "after": "        taken += 2;"
+    },
+    {
+      "name": "reserved-accepts",
+      "before": "        if SHARE_FLAGS_TAKEN[taken] == s {\n            return false;",
+      "after": "        if SHARE_FLAGS_TAKEN[taken] == s {\n            return true;"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "review2-last-reserved-unchecked",
+      "before": "if SHARE_FLAGS_TAKEN[taken] == s {",
+      "after": "if taken < 6 && SHARE_FLAGS_TAKEN[taken] == s {"
+    },
+    {
+      "name": "review2-reserved-name-renamed",
+      "before": "\"no-reserve\"",
+      "after": "\"no-reserved\""
+    }
+  ],
+  "retired_tests": []
+}

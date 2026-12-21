@@ -1,0 +1,69 @@
+{
+  "summary": "A path Windows gave back for an open file is read as UNC exactly when it starts with \\\\?\\UNC\\, as a drive path exactly when it starts with \\\\?\\ then an ASCII letter, ':' and '\\', and is kept as it is otherwise; the prefix cut is ASCII.",
+  "source": "crates/asagiri-win/src/setup/final_path_form.rs",
+  "signature": "pub(super) fn final_path_form(raw: &[u8]) -> FinalPath {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "any-second-byte",
+      "before": "raw[1] != b'\\\\' ||",
+      "after": "false ||"
+    },
+    {
+      "name": "device-prefix-too",
+      "before": "raw[2] != b'?'",
+      "after": "(raw[2] != b'?' && raw[2] != b'.')"
+    },
+    {
+      "name": "unc-without-backslash",
+      "before": "raw[6] == b'C' && raw[7] == b'\\\\'",
+      "after": "raw[6] == b'C'"
+    },
+    {
+      "name": "drive-without-backslash",
+      "before": "raw[5] == b':' && raw[6] == b'\\\\'",
+      "after": "raw[5] == b':'"
+    },
+    {
+      "name": "drive-letter-off-by-one",
+      "before": "b'A'..=b'Z' | b'a'..=b'z'",
+      "after": "b'@'..=b'Z' | b'a'..=b'z'"
+    },
+    {
+      "name": "lowercase-letters-refused",
+      "before": "b'A'..=b'Z' | b'a'..=b'z'",
+      "after": "b'A'..=b'Z'"
+    },
+    {
+      "name": "unc-is-drive",
+      "before": "        return FinalPath::Unc;",
+      "after": "        return FinalPath::Drive;"
+    },
+    {
+      "name": "drive-short-length",
+      "before": "raw.len() >= 7 &&",
+      "after": "raw.len() >= 6 &&"
+    },
+    {
+      "name": "rest-is-drive",
+      "before": "    }\n    FinalPath::Keep\n}",
+      "after": "    }\n    FinalPath::Drive\n}"
+    },
+    {
+      "name": "review-unc-read-past-end",
+      "before": "raw.len() >= 8 && raw[4] == b'U'",
+      "after": "raw.len() >= 7 && raw[4] == b'U'"
+    },
+    {
+      "name": "review-unc-any-case-u",
+      "before": "raw[4] == b'U' && raw[5]",
+      "after": "(raw[4] == b'U' || raw[4] == b'u') && raw[5]"
+    }
+  ],
+  "retired_tests": []
+}

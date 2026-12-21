@@ -1,0 +1,7 @@
+            // A `.` or `..` segment.
+            proof {
+                reveal(below_ok);
+                let r = cg@.subrange(start as int, end as int);
+                assert(dot_segment_at(r, seg - start));
+                assert(has_dot_segment(r));
+            }

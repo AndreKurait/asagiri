@@ -1,0 +1,80 @@
+{
+  "summary": "A container name is the machine container's exactly when the label is nonempty and the name, after every leading slash, is machine- followed by the label byte for byte (no other byte, case-sensitive).",
+  "source": "crates/asagiri/src/daemon/engine/names_machine.rs",
+  "signature": "pub(super) fn names_machine(name: &str, label: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while start < bytes.len() && bytes[start] == b'/' {",
+      "file": "proofs/asagiri-engine-names-machine-slashes.txt"
+    },
+    {
+      "anchor": "    let rest = bytes.len() - start;",
+      "file": "proofs/asagiri-engine-names-machine-start.txt"
+    },
+    {
+      "anchor": "    while index < rest {",
+      "file": "proofs/asagiri-engine-names-machine-compare.txt"
+    },
+    {
+      "anchor": "        if bytes[start + index] != expected {",
+      "file": "proofs/asagiri-engine-names-machine-differ.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }",
+      "file": "proofs/asagiri-engine-names-machine-done.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "two-per-slash",
+      "before": "start += 1;",
+      "after": "start += 2;"
+    },
+    {
+      "name": "empty-label-allowed",
+      "before": "tail.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "trailing-bytes-allowed",
+      "before": "rest - prefix.len() != tail.len()",
+      "after": "rest - prefix.len() < tail.len()"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "label-never-compared",
+      "before": "{ tail[index - prefix.len()] }",
+      "after": "{ bytes[start + index] }"
+    },
+    {
+      "name": "prefix-typo",
+      "before": "b'n', b'e', b'-'",
+      "after": "b'n', b'e', b'_'"
+    },
+    {
+      "name": "review2-reads-past-prefix",
+      "before": "let expected = if index < prefix.len()",
+      "after": "let expected = if index <= prefix.len()"
+    },
+    {
+      "name": "review2-slashes-refused",
+      "before": "    true\n}",
+      "after": "    start == 0\n}"
+    }
+  ],
+  "retired_tests": []
+}

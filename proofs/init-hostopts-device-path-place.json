@@ -1,0 +1,106 @@
+{
+  "summary": "An unprivileged container's device path is placed under /dev/ exactly when its UTF-8 bytes start with /dev/, are longer than it and have no '..' component, under /var/lib/kubelet/ by the same rule when not under /dev/, and outside otherwise (so /dev/, /var/lib/kubelet/ and any path with a '..' component are refused before the filesystem checks).",
+  "source": "crates/asagiri-init/src/linux/hostopts/device_path_place.rs",
+  "signature": "pub(super) fn device_path_place(path: &str) -> DevicePlace {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 0;\n    while index < bytes.len() {",
+      "file": "proofs/init-hostopts-device-path-place-parent.txt"
+    },
+    {
+      "anchor": "        {\n            return",
+      "file": "proofs/init-hostopts-device-path-place-found.txt"
+    },
+    {
+      "anchor": "    let mut at = 0;\n    while dev && at < DEV.len() {",
+      "file": "proofs/init-hostopts-device-path-place-dev.txt"
+    },
+    {
+      "anchor": "        dev = bytes[at] == DEV[at];",
+      "file": "proofs/init-hostopts-device-path-place-dev-step.txt"
+    },
+    {
+      "anchor": "    if dev {",
+      "file": "proofs/init-hostopts-device-path-place-dev-exit.txt"
+    },
+    {
+      "anchor": "    let mut at = 0;\n    while kubelet && at < KUBELET.len() {",
+      "file": "proofs/init-hostopts-device-path-place-kubelet.txt"
+    },
+    {
+      "anchor": "        kubelet = bytes[at] == KUBELET[at];",
+      "file": "proofs/init-hostopts-device-path-place-kubelet-step.txt"
+    },
+    {
+      "anchor": "    if kubelet {",
+      "file": "proofs/init-hostopts-device-path-place-kubelet-exit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "dev-dir-itself",
+      "before": "let mut dev = bytes.len() > DEV.len();",
+      "after": "let mut dev = bytes.len() >= DEV.len();"
+    },
+    {
+      "name": "kubelet-dir-itself",
+      "before": "let mut kubelet = bytes.len() > KUBELET.len();",
+      "after": "let mut kubelet = bytes.len() >= KUBELET.len();"
+    },
+    {
+      "name": "parent-ignored",
+      "before": "DevicePlace::Outside;\n        }\n        index += 1;",
+      "after": "DevicePlace::Dev;\n        }\n        index += 1;"
+    },
+    {
+      "name": "dotdot-inside-a-name",
+      "before": "            && (index == 0 || bytes[index - 1] == b'/')\n",
+      "after": ""
+    },
+    {
+      "name": "trailing-dotdot-missed",
+      "before": "(index + 2 == bytes.len() || bytes[index + 2] == b'/')",
+      "after": "(index + 2 < bytes.len() && bytes[index + 2] == b'/')"
+    },
+    {
+      "name": "dev-sibling",
+      "before": "const DEV: [u8; 5] = [b'/', b'd', b'e', b'v', b'/'];",
+      "after": "const DEV: [u8; 5] = [b'/', b'd', b'e', b'v', b'x'];"
+    },
+    {
+      "name": "kubelet-parent",
+      "before": "b'l', b'e', b't', b'/'];",
+      "after": "b'l', b'e', b't', b's'];"
+    },
+    {
+      "name": "kubelet-is-outside",
+      "before": "if kubelet { DevicePlace::Kubelet }",
+      "after": "if kubelet { DevicePlace::Outside }"
+    },
+    {
+      "name": "kubelet-is-dev",
+      "before": "if kubelet { DevicePlace::Kubelet }",
+      "after": "if kubelet { DevicePlace::Dev }"
+    },
+    {
+      "name": "review-dev-is-kubelet",
+      "before": "return DevicePlace::Dev;",
+      "after": "return DevicePlace::Kubelet;"
+    },
+    {
+      "name": "review-hidden-name-is-parent",
+      "before": "&& bytes[index + 1] == b'.'",
+      "after": "&& bytes[index + 1] != b'/'"
+    }
+  ],
+  "retired_tests": []
+}

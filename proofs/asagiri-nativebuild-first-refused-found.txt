@@ -1,0 +1,5 @@
+        proof {
+            assert(allowed@[listed as int]@ == e@);
+            assert(grantable(asked@[index as int]@, allowed@));
+        }
+        index += 1;

@@ -1,0 +1,8 @@
+        proof {
+            let ghost v = val;
+            assert((((v & 0x7fusize) as u8) | 0x80u8) == ((v % 128usize) as u8 + 128u8)) by (bit_vector);
+            assert((v >> 7usize) == v / 128usize) by (bit_vector);
+            assert(groups(v as nat) == seq![(v as nat % 128 + 128) as u8] + groups(v as nat / 128));
+            assert(out@.push((((v & 0x7fusize) as u8) | 0x80u8)) + groups((v / 128usize) as nat) =~= out@ + groups(v as nat));
+        }
+        out.push(((val & 0x7f) as u8)

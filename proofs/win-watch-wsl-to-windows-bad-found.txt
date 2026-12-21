@@ -1,0 +1,6 @@
+                proof {
+                    assert(bad(whole[index - (root_len + 2)]));
+                }
+                return None;
+            }
+            if index == start

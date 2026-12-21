@@ -807,10 +807,11 @@ pub fn plausible_email(email: &str) -> bool {
         && !e.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// A team's short name as the Share server spells it: lower-case letters, digits, `-`, `_` and `.`.
-fn valid_slug(s: &str) -> bool {
-    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
-}
+// A team's short name as the Share server spells it. A #[path] module:
+// asagiri-win mounts this file by path.
+#[path = "share/valid_slug.rs"]
+mod valid_slug;
+use valid_slug::valid_slug;
 
 /// A short, plain name from the Share server (a team's or a provider's), or none.
 fn plain_text(v: &Value, max: usize) -> Option<String> {
@@ -820,7 +821,7 @@ fn plain_text(v: &Value, max: usize) -> Option<String> {
 }
 
 fn parse_discovery(v: &Value) -> Discovery {
-    let team = v["team"]["slug"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| valid_slug(s)).map(|slug| DiscoveredTeam {
+    let team = v["team"]["slug"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| valid_slug(s.as_bytes())).map(|slug| DiscoveredTeam {
         name: plain_text(&v["team"]["name"], 80).unwrap_or_else(|| slug.clone()),
         slug,
     });
@@ -1123,14 +1124,20 @@ fn non_local_warning(t: &Target) -> Option<String> {
     })
 }
 
+// The port of a target, 1 to 65535. A #[path] module: asagiri-win mounts this
+// file by path.
+#[path = "share/port_number.rs"]
+mod port_number;
+use port_number::port_number;
+
 fn port_or_addr(arg: &str) -> Option<Target> {
     if !arg.is_empty() && arg.len() <= 5 && arg.bytes().all(|b| b.is_ascii_digit()) {
-        let port: u16 = arg.parse().ok().filter(|p| *p > 0)?;
+        let port: u16 = port_number(arg)?;
         let addr = format!("localhost:{port}");
         return Some(Target { addr: addr.clone(), label: String::new(), display: addr });
     }
     let (host, port) = arg.rsplit_once(':')?;
-    let port: u16 = port.parse().ok().filter(|p| *p > 0)?;
+    let port: u16 = port_number(port)?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if host.is_empty() {
         return None;
@@ -1251,6 +1258,11 @@ pub use parse_status_line::parse_status_line;
 
 // ---------------------------------------------------------------- tunnels
 
+// How a --auth value splits. A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/auth_split.rs"]
+mod auth_split;
+use auth_split::{AuthSplit, auth_split};
+
 /// Basic Auth credentials enforced by the local share proxy before dialing
 /// `target`.
 ///
@@ -1274,19 +1286,13 @@ impl ShareAuth {
     /// Parses `USER:PASS` or `PASSCODE`. Rejects empty passcodes, empty
     /// passwords after `:`, and control characters (`\r`, `\n`, `\0`).
     pub fn parse(raw: &str) -> io::Result<Self> {
-        if raw.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot be empty"));
-        }
-        if raw.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot contain control characters"));
-        }
-        if let Some((user, pass)) = raw.split_once(':') {
-            if pass.is_empty() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "auth password after ':' cannot be empty"));
-            }
-            Ok(Self { user: Some(user.to_owned()), pass: pass.to_owned() })
-        } else {
-            Ok(Self { user: None, pass: raw.to_owned() })
+        match auth_split(raw.as_bytes()) {
+            AuthSplit::Empty => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot be empty")),
+            AuthSplit::Control => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot contain control characters")),
+            AuthSplit::EmptyPassword => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth password after ':' cannot be empty")),
+            // `colon` is the index of an ASCII ':', so both slices are on char boundaries.
+            AuthSplit::UserPass(colon) => Ok(Self { user: Some(raw[..colon].to_owned()), pass: raw[colon + 1..].to_owned() }),
+            AuthSplit::Passcode => Ok(Self { user: None, pass: raw.to_owned() }),
         }
     }
 
@@ -1940,6 +1946,12 @@ enum BodyMode {
     Upgrade { initial_len: u64 },
 }
 
+// The size of the next chunk to the edge. A #[path] module: asagiri-win
+// mounts this file by path.
+#[path = "share/chunk_allowance.rs"]
+mod chunk_allowance;
+use chunk_allowance::chunk_allowance;
+
 // A #[path] module: asagiri-win mounts this file by path.
 #[path = "share/body_take.rs"]
 mod body_take;
@@ -1969,21 +1981,14 @@ fn header_has_token(val: &[u8], token: &str) -> bool {
     s.split(',').any(|part| part.trim_matches(|c: char| c == ' ' || c == '\t').eq_ignore_ascii_case(token))
 }
 
+// The lines of a head. A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/crlf_line_spans.rs"]
+mod crlf_line_spans;
+use crlf_line_spans::crlf_line_spans;
+
 fn split_crlf_lines(head: &[u8]) -> Option<Vec<&[u8]>> {
-    let mut out = Vec::new();
-    let mut parts = head.split(|&b| b == b'\n').peekable();
-    while let Some(raw) = parts.next() {
-        let line = if parts.peek().is_some() {
-            raw.strip_suffix(b"\r")?
-        } else {
-            raw
-        };
-        if line.is_empty() || line.contains(&b'\r') {
-            return None;
-        }
-        out.push(line);
-    }
-    (!out.is_empty()).then_some(out)
+    let spans = crlf_line_spans(head)?;
+    Some(spans.into_iter().map(|(start, end)| &head[start..end]).collect())
 }
 
 fn inspect_authed_request(head: &[u8], auth: &ShareAuth) -> RequestAuthVerdict {
@@ -2386,7 +2391,7 @@ impl Session {
                 if stream.reset.load(Ordering::Acquire) {
                     return false;
                 }
-                (*c as usize).min(proto::MAX_CHUNK).min(bytes.len())
+                chunk_allowance(*c, proto::MAX_CHUNK, bytes.len())
             };
             let chunk = &bytes[..allow];
             {
@@ -4346,9 +4351,8 @@ mod tests {
         assert!(!auth.matches_header("Basic cGFzcw")); // unpadded "pass"
         assert!(!auth.matches_header("Basic c==c"));
         assert!(!auth.matches_header("Basic cGFz!"));
-        assert!(decode_base64_strict(b"YWI=", base64_value).is_some());
-        // Non-canonical trailing bits in 2-byte padded group: 'a','b' with bottom 2 bits non-zero
-        assert!(decode_base64_strict(b"YWL=", base64_value).is_none());
+        // decode_base64_strict itself ("YWI=" accepted, "YWL=" refused) is
+        // proved by proofs/asagiri-share-decode-base64-strict.rs.
     }
 
     #[test]

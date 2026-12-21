@@ -13,6 +13,8 @@ use serde_json::json;
 use crate::client;
 use crate::flavor::CONTEXT;
 
+mod node_exit_decision;
+mod valid_manifest_name;
 mod valid_port;
 mod valid_version;
 // The port window a start searches, proved for every input
@@ -21,6 +23,8 @@ mod valid_version;
 mod first_available;
 
 use first_available::first_available;
+use node_exit_decision::node_exit_decision;
+use valid_manifest_name::valid_manifest_name;
 use valid_port::valid_port;
 use valid_version::valid_version;
 
@@ -571,18 +575,13 @@ fn exists() -> io::Result<bool> {
 /// `unless-stopped` policy (`RestartCount > initial_restarts`).
 pub(crate) fn node_exit_code(info: &serde_json::Value, initial_restarts: Option<u64>) -> Option<i64> {
     let state = &info["State"];
-    let exit_code = state["ExitCode"].as_i64().unwrap_or(1);
-    let running = state["Running"].as_bool();
-    let status = state["Status"].as_str();
-    if running == Some(false) || matches!(status, Some("exited" | "dead" | "created")) {
-        return Some(exit_code);
-    }
-    if let (Some(base), Some(cur)) = (initial_restarts, info["RestartCount"].as_u64())
-        && cur > base
-    {
-        return Some(exit_code);
-    }
-    None
+    node_exit_decision(
+        state["Running"].as_bool(),
+        state["Status"].as_str(),
+        state["ExitCode"].as_i64().unwrap_or(1),
+        initial_restarts,
+        info["RestartCount"].as_u64(),
+    )
 }
 
 /// Extracts the last `keep` non-empty lines from `/containers/{id}/logs` output,
@@ -887,19 +886,6 @@ const HOST_MANIFEST: &str = "asagiri-host-names.yaml";
 /// k3s's own built-in manifests (`coredns.yaml`, `local-storage.yaml`, etc.)
 /// or `asagiri-host-names.yaml`.
 const USER_MANIFESTS: &str = "/var/lib/rancher/k3s/server/manifests/asagiri-user";
-
-/// A safe filename in `~/.asagiri/k8s-manifests`: `*.yaml`, `*.yml`, or `*.json`
-/// with only ASCII letters, digits, `.`, `_`, or `-`, not starting with `.` or `-`.
-pub(crate) fn valid_manifest_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 128 || name.starts_with('.') || name.starts_with('-') || name.contains("..") {
-        return false;
-    }
-    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
-        return false;
-    }
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".yaml") || lower.ends_with(".yml") || lower.ends_with(".json")
-}
 
 /// Reads valid manifest files (`*.yaml`, `*.yml`, `*.json`) from `dir`, sorted by filename.
 pub(crate) fn collect_user_manifests(dir: &std::path::Path) -> io::Result<Vec<(String, String)>> {
@@ -1454,12 +1440,7 @@ mod tests {
     fn collects_user_manifests_without_clobbering_builtin_manifests() {
         assert_eq!(super::USER_MANIFESTS, "/var/lib/rancher/k3s/server/manifests/asagiri-user");
         assert_ne!(super::USER_MANIFESTS, super::MANIFESTS);
-        for ok in ["cilium.yaml", "01-cni.yml", " policy_v1.json".trim()] {
-            assert!(super::valid_manifest_name(ok), "{ok}");
-        }
-        for bad in ["", ".hidden.yaml", "-flag.yaml", "../evil.yaml", "a/b.yaml", "notes.txt", "a b.yaml"] {
-            assert!(!super::valid_manifest_name(bad), "{bad}");
-        }
+        // Which names pass is proved for every name (proofs/asagiri-k8s-valid-manifest-name.json).
 
         let dir = std::env::temp_dir().join(format!("asagiri-k8s-manifests-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -1,0 +1,29 @@
+{
+  "summary": "A CRI image volume sub-path, once its outer '/' are removed, is accepted for every byte string exactly when it is at most 1024 bytes, holds no ',', TAB, LF or NUL, and has no segment that is exactly '..' (names such as 'a..b' or '...' are taken).",
+  "source": "crates/asagiri/src/daemon/cri/containers/sub_path_ok.rs",
+  "signature": "pub(super) fn sub_path_ok(p: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < p.len() {", "file": "proofs/asagiri-cri-containers-sub-path-ok-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "comma-accepted", "before": "b',' | b'\\t' | b'\\n' | 0)", "after": "b'\\t' | b'\\n' | 0)"},
+    {"name": "length-off-by-one", "before": "MAX_SUB_PATH: usize = 1024;", "after": "MAX_SUB_PATH: usize = 1025;"},
+    {"name": "leading-dotdot-missed", "before": "(index == 0 || p[index - 1] == b'/')", "after": "(index > 0 && p[index - 1] == b'/')"},
+    {"name": "trailing-dotdot-missed", "before": "(index + 2 == p.len() || p[index + 2] == b'/')", "after": "(index + 2 < p.len() && p[index + 2] == b'/')"},
+    {"name": "dotdot-prefix-refused", "before": "(index + 2 == p.len() || p[index + 2] == b'/')", "after": "(index + 2 <= p.len())"},
+    {"name": "single-dot-refused", "before": "&& index + 1 < p.len() && p[index + 1] == b'.' &&", "after": "&& index + 1 <= p.len() &&"},
+    {"name": "nul-accepted", "before": "b'\\n' | 0)", "after": "b'\\n')"},
+    {"name": "review-cr-refused", "before": "b',' | b'\\t' | b'\\n' | 0)", "after": "b',' | b'\\t' | b'\\n' | b'\\r' | 0)"},
+    {"name": "review-dot-name-refused", "before": "p[index + 1] == b'.'", "after": "p[index + 1] != b'/'"}
+  ],
+  "retired_tests": []
+}

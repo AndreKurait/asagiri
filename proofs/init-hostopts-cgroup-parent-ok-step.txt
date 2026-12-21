@@ -1,0 +1,8 @@
+        index += 1;
+        proof {
+            assert forall|i: int| i < index implies !dot_segment_at(bytes@, i) by {
+                if i == index - 1 {
+                } else {
+                }
+            }
+        }

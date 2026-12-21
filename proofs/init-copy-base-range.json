@@ -1,0 +1,62 @@
+{
+  "summary": "For every byte string, the archive's base name is the last run of non-slash bytes, trailing slashes aside, starting at the beginning or after a slash (so . and .. are kept as given), and none exactly when the path has only slashes or is empty.",
+  "source": "crates/asagiri-init/src/linux/copy/base_range.rs",
+  "signature": "pub(super) fn base_range(path: &[u8]) -> Option<(usize, usize)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while end > 0 && path[end - 1] == b'/' {",
+      "file": "proofs/init-copy-base-range-trim.txt"
+    },
+    {
+      "anchor": "    while start > 0 && path[start - 1] != b'/' {",
+      "file": "proofs/init-copy-base-range-name.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "last-byte-dropped",
+      "before": "let mut end = path.len();",
+      "after": "let mut end = if path.is_empty() { 0 } else { path.len() - 1 };"
+    },
+    {
+      "name": "trailing-slash-empties",
+      "before": "        end -= 1;",
+      "after": "        end -= end;"
+    },
+    {
+      "name": "whole-path",
+      "before": "        start -= 1;",
+      "after": "        start = 0;"
+    },
+    {
+      "name": "first-byte-dropped",
+      "before": "Some((start, end))",
+      "after": "Some((start + 1, end))"
+    },
+    {
+      "name": "empty-name-given",
+      "before": "if start < end {",
+      "after": "if start <= end {"
+    },
+    {
+      "name": "review-scan-from-the-end",
+      "before": "let mut start = end;",
+      "after": "let mut start = path.len();"
+    },
+    {
+      "name": "review-trailing-slashes-included",
+      "before": "Some((start, end))",
+      "after": "Some((start, path.len()))"
+    }
+  ],
+  "retired_tests": []
+}

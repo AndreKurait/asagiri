@@ -1,0 +1,8 @@
+    while index < bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(id@),
+            1 <= bytes@.len() <= max,
+            0 <= index <= bytes@.len(),
+            forall|i: int| 0 <= i < index ==> !breaks_line(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

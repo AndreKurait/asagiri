@@ -1,0 +1,5 @@
+    }
+    proof {
+        decrement_value(v@, out@, i as int);
+    }
+    out

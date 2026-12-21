@@ -18,6 +18,9 @@ mod buildports;
 mod buildssh;
 mod caller;
 mod connection_limit_value;
+mod next_open;
+#[cfg(any(target_os = "linux", test))]
+mod sudo_uid_value;
 #[cfg(target_os = "linux")]
 mod wsl_sockets;
 mod builder;
@@ -102,6 +105,9 @@ use std::time::{Duration, Instant};
 
 use crate::diag;
 use connection_limit_value::connection_limit_value;
+use next_open::next_open;
+#[cfg(any(target_os = "linux", test))]
+use sudo_uid_value::sudo_uid_value;
 
 /// `~/.asagiri` (`~/.asagiri-dev` for Asagiri Dev): the daemon's state (the CA key, proxy settings). Always under
 /// HOME: `ASAGIRI_SOCKET` may point the socket anywhere, but it must not move
@@ -221,8 +227,7 @@ fn ensure_linux_root(euid: u32) -> io::Result<()> {
 
 #[cfg(any(target_os = "linux", test))]
 fn sudo_uid_from(raw: Option<&std::ffi::OsStr>) -> Option<u32> {
-    let uid: u32 = raw?.to_str()?.parse().ok()?;
-    (uid != 0 && uid != u32::MAX).then_some(uid)
+    sudo_uid_value(raw?.as_encoded_bytes())
 }
 
 #[cfg(target_os = "linux")]
@@ -780,7 +785,7 @@ impl ConnCap {
             .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
-                |n| (n < self.limit).then_some(n + 1),
+                |n| next_open(n, self.limit),
             )
             .ok()
             .map(|_| ConnPermit(self.clone()))

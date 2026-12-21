@@ -71,6 +71,8 @@ jobs:
             ${{ runner.temp }}/cargo-target
             ${{ runner.temp }}/cargo-registry
           key: linux-musl-v2-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'scripts/ci/images.json', 'scripts/ci/build-linux.sh') }}
+          # Pull requests fall back to main's newest dependencies (see platforms.yml).
+          restore-keys: ${{ github.event_name == 'pull_request' && format('linux-musl-v2-{0}-{1}-', runner.arch, env.RUSTUP_TOOLCHAIN) || '' }}
       - uses: ./.github/actions/container-cache # zizmor: ignore[self-repository] cache action from the measured checkout
       - name: Compile this commit
         run: sh scripts/ci/build-linux.sh "$RUNNER_TEMP/asagiri-bin" "$RUNNER_TEMP/cargo-target" "$RUNNER_TEMP/cargo-registry" build

@@ -11,6 +11,9 @@ mod linux;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod layer_tar;
 
+#[cfg(all(test, target_os = "linux"))]
+mod alone;
+
 #[cfg(target_os = "linux")]
 fn main() {
     linux::main();

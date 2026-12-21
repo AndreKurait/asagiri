@@ -1,0 +1,9 @@
+        rest = &rest[end..];
+        proof {
+            assert(frame_len(whole) == len as int);
+            assert(end as int == 8 + take(whole));
+            assert(text@ == before + whole.subrange(8, end as int));
+            assert(rest@ == whole.subrange(end as int, whole.len() as int));
+            assert(payloads(whole) == whole.subrange(8, end as int) + payloads(rest@));
+            assert(before + (whole.subrange(8, end as int) + payloads(rest@)) =~= text@ + payloads(rest@));
+        }

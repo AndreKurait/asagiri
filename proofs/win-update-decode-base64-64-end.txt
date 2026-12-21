@@ -1,0 +1,36 @@
+        }
+        proof {
+            let n = (index - 1) as int;
+            assert(6 * n == 8 * (6 * n / 8) + b0);
+            assert(w < 64);
+            if b0 == 0 {
+                assert(acc % 64 == w) by (bit_vector)
+                    requires acc == (a0 << 6) | w, w < 64;
+                assert(out@ == old_out);
+            } else if b0 == 2 {
+                assert(acc % 256 == (a0 % 4) * 64 + w) by (bit_vector)
+                    requires acc == (a0 << 6) | w, w < 64;
+                assert((((acc >> 0u32) & 0xffu32) as u8) as u32 == acc % 256) by (bit_vector);
+            } else if b0 == 4 {
+                assert(acc % 1024 == (a0 % 16) * 64 + w) by (bit_vector)
+                    requires acc == (a0 << 6) | w, w < 64;
+                assert(acc % 1024 == (((acc >> 2u32) & 0xffu32) as u8) as u32 * 4 + acc % 4) by (bit_vector);
+            } else {
+                assert(acc % 4096 == (a0 % 64) * 64 + w) by (bit_vector)
+                    requires acc == (a0 << 6) | w, w < 64;
+                assert(acc % 4096 == (((acc >> 4u32) & 0xffu32) as u8) as u32 * 16 + acc % 16) by (bit_vector);
+            }
+            if b0 > 0 {
+                assert(out@.drop_last() =~= old_out);
+                assert(bytes_number(out@) == big * 256 + out@.last());
+            }
+        }
+    }
+    proof {
+        lemma_p2_values();
+        assert(s@.subrange(0, s@.len() as int) =~= s@);
+        let p = p2(bits as int);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(
+            number(values(s@), 64), p, bytes_number(out@), (acc as int) % p);
+    }
+    Some(out)

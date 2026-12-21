@@ -1,0 +1,58 @@
+{
+  "summary": "A container action is done exactly on a 2xx or 304 answer, or on 404 when the action is exactly stop or remove; every other status is an error.",
+  "source": "crates/asagiri-win/src/engine/status_is_done.rs",
+  "signature": "pub(super) fn status_is_done(status: u16, action: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "redirects-done",
+      "before": "(200..300)",
+      "after": "(200..400)"
+    },
+    {
+      "name": "no-200",
+      "before": "(200..300)",
+      "after": "(201..300)"
+    },
+    {
+      "name": "no-304",
+      "before": "status == 304 ||",
+      "after": "status == 303 ||"
+    },
+    {
+      "name": "404-for-every-action",
+      "before": "(status == 404 && (action == \"stop\" || action == \"remove\"))",
+      "after": "status == 404"
+    },
+    {
+      "name": "404-for-start",
+      "before": "action == \"remove\"",
+      "after": "action == \"start\""
+    },
+    {
+      "name": "404-not-for-stop",
+      "before": "action == \"stop\" ||",
+      "after": "action == \"stops\" ||"
+    },
+    {
+      "name": "410-not-404",
+      "before": "status == 404",
+      "after": "status >= 404"
+    },
+    {
+      "name": "300-included",
+      "before": "(200..300)",
+      "after": "(200..=300)"
+    },
+    {
+      "name": "404-for-all-but-start",
+      "before": "action == \"stop\" ||",
+      "after": "action != \"start\" ||"
+    }
+  ],
+  "retired_tests": []
+}

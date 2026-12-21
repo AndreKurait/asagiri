@@ -1,0 +1,53 @@
+{
+  "summary": "The known Windows host addresses answer without a probe exactly as follows: loopback is always the host's; otherwise a list past its TTL never answers, a fresh list answers the mirrored-mode check with whether the address is listed, and answers an explicit bind yes for a listed address and no for an unlisted one only when ipconfig.exe (not asagiri-win) made it.",
+  "source": "crates/asagiri/src/daemon/ports/cached_host_ip_answer.rs",
+  "signature": "pub(super) fn cached_host_ip_answer(loopback: bool, listed: bool, from_windows: bool, fresh: bool, explicit_bind: bool) -> Option<bool> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "stale-hit-trusted",
+      "before": "if listed && fresh {",
+      "after": "if listed {"
+    },
+    {
+      "name": "pushed-miss-final",
+      "before": "!listed && !from_windows && fresh",
+      "after": "!listed && fresh"
+    },
+    {
+      "name": "stale-miss-final",
+      "before": "!listed && !from_windows && fresh",
+      "after": "!listed && !from_windows"
+    },
+    {
+      "name": "mirrored-answers-stale",
+      "before": "} else if fresh {",
+      "after": "} else if true {"
+    },
+    {
+      "name": "mirrored-always-yes",
+      "before": "        Some(listed)",
+      "after": "        Some(true)"
+    },
+    {
+      "name": "loopback-probed",
+      "before": "    if loopback {\n        return Some(true);",
+      "after": "    if loopback {\n        return None;"
+    },
+    {
+      "name": "review-loopback-needs-fresh",
+      "before": "    if loopback {",
+      "after": "    if loopback && fresh {"
+    },
+    {
+      "name": "review-explicit-flipped",
+      "before": "    if explicit_bind {",
+      "after": "    if !explicit_bind {"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,56 @@
+{
+  "summary": "A D-Bus u32 read from its 4 bytes is the little-endian value of them when the message is little-endian and the big-endian value otherwise, for every byte value and without panicking.",
+  "source": "crates/asagiri/src/daemon/cgroups/systemd/read_u32_raw.rs",
+  "signature": "pub(super) fn read_u32_raw(bytes: &[u8], le: bool) -> u32 {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": ", u32::from(bytes[3]));",
+      "file": "proofs/asagiri-systemd-read-u32-raw-bytes.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "orders-swapped",
+      "before": "if le { b0",
+      "after": "if !le { b0"
+    },
+    {
+      "name": "le-bytes-swapped",
+      "before": "b0 | (b1 << 8)",
+      "after": "b1 | (b0 << 8)"
+    },
+    {
+      "name": "be-third-byte-shift",
+      "before": "(b2 << 8) | b3",
+      "after": "(b2 << 9) | b3"
+    },
+    {
+      "name": "le-high-byte-low",
+      "before": "(b3 << 24) }",
+      "after": "(b3 << 16) }"
+    },
+    {
+      "name": "third-byte-read-twice",
+      "before": "u32::from(bytes[1]), u32::from(bytes[2])",
+      "after": "u32::from(bytes[1]), u32::from(bytes[1])"
+    },
+    {
+      "name": "panic-on-four-bytes",
+      "before": "bytes.len() != 4",
+      "after": "bytes.len() != 5"
+    },
+    {
+      "name": "le-low-byte-from-last",
+      "before": "if le { b0 | (b1",
+      "after": "if le { b3 | (b1"
+    }
+  ],
+  "retired_tests": []
+}

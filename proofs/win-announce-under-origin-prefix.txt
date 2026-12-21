@@ -1,0 +1,8 @@
+    while i < origin
+        invariant
+            0 < origin <= feed@.len(),
+            origin + 2 <= src@.len(),
+            0 <= i <= origin,
+            forall|k: int| 0 <= k < i ==> #[trigger] src@[k] == feed@[k],
+        decreases origin - i,
+    {

@@ -1,0 +1,7 @@
+        while end < n && line[end] != b','
+            invariant
+                start <= end <= n,
+                image_volume_line(line@) == (flags(line@, start as int, n as int) && (ro || has_ro(line@, start as int, n as int))),
+                next(line@, start as int, n as int, 0x2cu8) == next(line@, end as int, n as int, 0x2cu8),
+            decreases n - end,
+        {

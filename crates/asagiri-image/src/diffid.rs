@@ -45,6 +45,9 @@ use crate::store::{Image, Layer, Pin, Store, digest_hex, hex};
 // Proved by Verus (proofs/image-diffid-lowercase-sha256-bytes.json).
 mod lowercase_sha256_bytes;
 use lowercase_sha256_bytes::lowercase_sha256_bytes;
+// Proved by Verus (proofs/image-diffid-mtime-stamp.json).
+mod mtime_stamp;
+use mtime_stamp::mtime_stamp;
 
 /// Maximum worker threads decompressing unique layers of an image at once.
 pub const PARALLEL_DIFF_IDS: usize = 4;
@@ -150,20 +153,11 @@ fn sidecar_stamp(root: &Path) -> Option<(u64, Option<SystemTime>)> {
 
 fn blob_stamp(meta: &fs::Metadata) -> Option<(u64, i64, u32)> {
     let mtime = meta.modified().ok()?;
-    let (sec, nsec) = match mtime.duration_since(UNIX_EPOCH) {
-        Ok(d) => (i64::try_from(d.as_secs()).ok()?, d.subsec_nanos()),
-        Err(e) => {
-            let d = e.duration();
-            if d.subsec_nanos() == 0 {
-                (-i64::try_from(d.as_secs()).ok()?, 0)
-            } else {
-                (
-                    -i64::try_from(d.as_secs()).ok()?.checked_add(1)?,
-                    1_000_000_000 - d.subsec_nanos(),
-                )
-            }
-        }
+    let (d, before_epoch) = match mtime.duration_since(UNIX_EPOCH) {
+        Ok(d) => (d, false),
+        Err(e) => (e.duration(), true),
     };
+    let (sec, nsec) = mtime_stamp(d.as_secs(), d.subsec_nanos(), before_epoch)?;
     Some((meta.len(), sec, nsec))
 }
 

@@ -1,0 +1,133 @@
+{
+  "summary": "The in-use size of data.img is unknown without the guest's figure, otherwise the raw bytes plus a recorded metadata floor or (before one is recorded, from 1 GiB of files) ext4's static metadata bound, each lowered to what the host allocated beyond the raw bytes and saturating, the floor reported for recording exactly when it fell; the bound is nothing up to the filesystem size and at most a sixteenth of it plus 512 MiB.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/storage/max_ext4_overhead.rs",
+      "signature": "pub(super) fn max_ext4_overhead(logical_len: u64, capacity: u64) -> u64 {",
+      "marker": "max"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "signature": "pub(super) fn effective_vm_in_use(disk_host: Option<u64>, logical_len: Option<u64>, raw_in_use: Option<u64>, capacity: Option<u64>, recorded_overhead: Option<u64>, max_ext4_overhead: impl Fn(u64, u64) -> u64) -> (Option<u64>, Option<u64>) {",
+      "marker": "effective"
+    }
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let cap = ",
+      "file": "proofs/asagiri-storage-effective-vm-in-use-max.txt",
+      "source": "crates/asagiri/src/daemon/storage/max_ext4_overhead.rs"
+    },
+    {
+      "anchor": "            if raw ",
+      "file": "proofs/asagiri-storage-effective-vm-in-use-gib.txt",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "zero-capacity-counted",
+      "source": "crates/asagiri/src/daemon/storage/max_ext4_overhead.rs",
+      "before": "capacity == 0 ||",
+      "after": "false ||"
+    },
+    {
+      "name": "short-file-overhead",
+      "source": "crates/asagiri/src/daemon/storage/max_ext4_overhead.rs",
+      "before": "        return 0;",
+      "after": "        return 1;"
+    },
+    {
+      "name": "cap-an-eighth",
+      "source": "crates/asagiri/src/daemon/storage/max_ext4_overhead.rs",
+      "before": "(capacity >> 4)",
+      "after": "(capacity >> 3)"
+    },
+    {
+      "name": "cap-dropped",
+      "source": "crates/asagiri/src/daemon/storage/max_ext4_overhead.rs",
+      "before": "logical_len.saturating_sub(capacity).min(cap)",
+      "after": "logical_len.saturating_sub(capacity)"
+    },
+    {
+      "name": "cap-quarter-gib",
+      "source": "crates/asagiri/src/daemon/storage/max_ext4_overhead.rs",
+      "before": "saturating_add(512 << 20)",
+      "after": "saturating_add(256 << 20)"
+    },
+    {
+      "name": "floor-not-lowered",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "Some(host) => saved.min(host.saturating_sub(raw)),",
+      "after": "Some(host) => saved,"
+    },
+    {
+      "name": "bound-not-lowered",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "Some(host) => ext4_meta.min(host.saturating_sub(raw)),",
+      "after": "Some(host) => ext4_meta,"
+    },
+    {
+      "name": "young-disk-guessed",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "raw >= (1 << 30)",
+      "after": "raw > (1 << 30)"
+    },
+    {
+      "name": "young-disk-gets-bound",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "            } else {\n                0\n            }",
+      "after": "            } else {\n                ext4_meta\n            }"
+    },
+    {
+      "name": "equal-floor-recorded",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "if overhead < saved",
+      "after": "if overhead <= saved"
+    },
+    {
+      "name": "sizes-swapped",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "max_ext4_overhead(len, cap)",
+      "after": "max_ext4_overhead(cap, len)"
+    },
+    {
+      "name": "sum-wraps",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "raw.saturating_add(overhead)",
+      "after": "raw.wrapping_add(overhead)"
+    },
+    {
+      "name": "unknown-host-floor-dropped",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "None => saved,",
+      "after": "None => 0,"
+    },
+    {
+      "name": "review2-saturates-one-short",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "raw.saturating_add(overhead)",
+      "after": "raw.saturating_add(overhead).min(u64::MAX - 1)"
+    },
+    {
+      "name": "review2-reports-old-floor",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "if overhead < saved => Some(overhead)",
+      "after": "if overhead < saved => Some(saved)"
+    },
+    {
+      "name": "review2-unknown-host-bound-dropped",
+      "source": "crates/asagiri/src/daemon/storage/effective_vm_in_use.rs",
+      "before": "None => ext4_meta,",
+      "after": "None => 0,"
+    }
+  ],
+  "retired_tests": []
+}

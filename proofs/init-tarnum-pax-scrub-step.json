@@ -1,0 +1,26 @@
+{
+  "summary": "Each byte of the PAX newline scrub keeps the scan in a reachable state (so no step underflows), zeroes exactly a newline inside a value whose key is neither path nor linkpath before its record's closing newline, reads at most 20 length digits without overflow, breaks the scan for a record that does not fit what is left, a newline in a key or a missing closing newline, and keeps it broken.",
+  "source": "crates/asagiri-init/src/linux/tarnum/pax_scrub_step.rs",
+  "signature": "pub(super) fn pax_scrub_step(state: PaxScrub, b: u8, after: u64) -> (PaxScrub, bool) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "mutants": [
+    {"name": "closing-newline-scrubbed", "before": "if rem > 1 {\n                (PaxScrub::Value", "after": "if rem > 0 {\n                (PaxScrub::Value"},
+    {"name": "path-scrubbed", "before": "scrub_nl: !(path || linkpath)", "after": "scrub_nl: !path"},
+    {"name": "twenty-one-digits", "before": "digits < 20", "after": "digits <= 20"},
+    {"name": "record-past-the-payload", "before": "rem <= after", "after": "rem <= after + 1"},
+    {"name": "one-byte-record-tail", "before": "rem >= 2 && rem <= after", "after": "rem >= 1 && rem <= after"},
+    {"name": "newline-in-key-kept", "before": "} else if b == b'\\n' || rem <= 2 {", "after": "} else if rem <= 2 {"},
+    {"name": "tenth-key-byte-kept", "before": "if key_len < key_buf.len() {", "after": "if key_len <= key_buf.len() {"},
+    {"name": "broken-recovers", "before": "PaxScrub::Broken => (PaxScrub::Broken, false),", "after": "PaxScrub::Broken => (PaxScrub::Len { digits: 0, len: 0 }, false),"},
+    {"name": "review-key-byte-replaced", "before": "key_buf[key_len] = b;", "after": "key_buf[key_len] = b'x';"},
+    {"name": "review-next-record-starts-with-a-digit", "before": "(PaxScrub::Len { digits: 0, len: 0 }, false)", "after": "(PaxScrub::Len { digits: 1, len: 0 }, false)"}
+  ],
+  "retired_tests": []
+}

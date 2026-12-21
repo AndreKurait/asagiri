@@ -1,0 +1,49 @@
+{
+  "summary": "A chunk-size line is refused unless it ends in CR LF, then refused when an extension after the first ';' holds a control character, and otherwise is the exact hexadecimal u64 before that ';' or a bad size, for every line.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs",
+      "signature": "pub(super) fn chunk_size_line(line: &[u8], is_ctl: impl Fn(u8) -> bool, parse_number: impl Fn(&[u8], bool) -> Option<u64>) -> ChunkLine {",
+      "marker": "line"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/http/is_ctl.rs",
+      "signature": "pub(super) fn is_ctl(b: u8) -> bool {",
+      "marker": "ctl"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/http_number.rs",
+      "signature": "pub(super) fn parse_number(bytes: &[u8], hex: bool) -> Option<u64> {",
+      "marker": "number"
+    }
+  ],
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "assertion failed",
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while size_end < end && line[size_end] != b';' {", "file": "proofs/asagiri-http-chunk-size-line-size.txt", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"anchor": "    while index < end {", "file": "proofs/asagiri-http-chunk-size-line-ext.txt", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/http-number-loop.txt", "source": "crates/asagiri/src/daemon/http_number.rs"},
+    {"anchor": "                // Reject the first invalid digit without scanning the suffix.", "file": "proofs/http-number-invalid.txt", "source": "crates/asagiri/src/daemon/http_number.rs"},
+    {"anchor": "            // A later digit cannot make an overflowing prefix representable.", "file": "proofs/http-number-overflow.txt", "source": "crates/asagiri/src/daemon/http_number.rs"}
+  ],
+  "mutants": [
+    {"name": "accept-a-lone-lf", "before": "line[len - 2] != b'\\r' || ", "after": "", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "crlf-read-as-size", "before": "let end = len - 2;", "after": "let end = len - 1;", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "extensions-unchecked", "before": "if is_ctl(line[index]) {", "after": "if false && is_ctl(line[index]) {", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "size-checked-as-extension", "before": "let mut index = size_end + 1;", "after": "let mut index = 0;", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "size-takes-the-extensions", "before": "&line[..size_end]", "after": "&line[..end]", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "decimal-size", "before": "&line[..size_end], true)", "after": "&line[..size_end], false)", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "bad-size-as-last-chunk", "before": "None => ChunkLine::BadSize,", "after": "None => ChunkLine::Size(0),", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "bad-size-reported-as-extension", "before": "None => ChunkLine::BadSize,", "after": "None => ChunkLine::BadExtension,", "source": "crates/asagiri/src/daemon/http/chunk_size_line.rs"},
+    {"name": "del-allowed-by-is-ctl", "before": "|| b == 0x7f", "after": "|| b == 0x7e", "source": "crates/asagiri/src/daemon/http/is_ctl.rs"}
+  ],
+  "retired_tests": []
+}

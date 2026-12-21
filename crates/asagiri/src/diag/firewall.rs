@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+mod asagiri_bridge;
+mod interface;
+use asagiri_bridge::asagiri_bridge;
+use interface::interface;
+
 const LIMIT: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -177,9 +182,8 @@ fn inspect(mut query: impl FnMut(&str, &[&str]) -> io::Result<String>) -> (Strin
     if let Ok(routes) = routes {
         match routes.as_array() {
             Some(items) => for route in items {
-                if let Some(dev) = route["dev"].as_str().filter(|name| interface(name)) {
-                    if !uplinks.iter().any(|old| old == dev) { uplinks.push(dev.to_owned()); }
-                }
+                if let Some(dev) = route["dev"].as_str().filter(|name| interface(name))
+                    && !uplinks.iter().any(|old| old == dev) { uplinks.push(dev.to_owned()); }
             },
             None => { complete = false; text.push_str("UNKNOWN default routes: expected an iproute2 array\n"); }
         }
@@ -241,16 +245,6 @@ fn inspect(mut query: impl FnMut(&str, &[&str]) -> io::Result<String>) -> (Strin
     text.push_str("This IPv4 snapshot does not evaluate IPv6, policy routing, VPNs, rule counters or packet reachability. Reinspect after network recreation or firewall reload; persist allowances through the owning firewall manager.\n");
     text.push_str("Keep the global policy, unrelated bridges and unsolicited inbound traffic restricted. Guide: docs/linux-firewall.md\n");
     (text, complete)
-}
-
-fn asagiri_bridge(name: &str) -> bool {
-    name.strip_prefix("asagiri").is_some_and(|suffix| !suffix.is_empty()
-        && suffix.bytes().all(|b| b.is_ascii_digit())) && name.len() < 16
-}
-
-fn interface(name: &str) -> bool {
-    !name.is_empty() && name.len() < 16 && !name.starts_with('-')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 fn has_key(value: &Value, key: &str) -> bool {
@@ -330,8 +324,6 @@ mod tests {
             assert!(!text.contains("sudo iptables -I"));
             assert!(text.contains("No single default uplink"));
         }
-        assert!(!asagiri_bridge("asagiri+"));
-        assert!(!asagiri_bridge("asagiri2;id"));
     }
 
     #[test]

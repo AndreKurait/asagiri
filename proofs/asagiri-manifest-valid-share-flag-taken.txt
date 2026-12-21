@@ -1,0 +1,6 @@
+    while taken < SHARE_FLAGS_TAKEN.len()
+        invariant
+            0 <= taken <= 7,
+            forall|j: int| 0 <= j < taken ==> SHARE_FLAGS_TAKEN@[j]@ != s@,
+        decreases 7 - taken,
+    {

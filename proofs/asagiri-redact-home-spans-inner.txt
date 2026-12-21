@@ -1,0 +1,16 @@
+
+            invariant
+                0 <= i,
+                i + home@.len() <= s@.len(),
+                s@.len() <= usize::MAX,
+                home@.len() > 0,
+                0 <= k <= home@.len(),
+                forall|j: int| 0 <= j < k ==> same(s@[i + j], #[trigger] home@[j], any_case),
+                out@ + homes(s@, home@, any_case, i as int) == homes(s@, home@, any_case, 0),
+            decreases home@.len() - k,
+        {
+            proof {
+                lemma_same(s@[i + k], home@[k as int], any_case);
+            }
+            k += 1;
+        }

@@ -1,0 +1,5 @@
+    proof {
+        assert(capacity >> 4u64 == capacity / 16) by (bit_vector);
+        assert((512u64 << 20u64) == 536870912u64) by (bit_vector);
+    }
+    let cap = 

@@ -1,0 +1,27 @@
+        if end == path.len() {
+            proof {
+                if len > 1 || (len == 1 && path@[start as int] != 46u8) {
+                    assert(out@ =~= old_out + (seq![47u8] + c));
+                    assert(comps(path@, start as int) == Some(seq![47u8] + c));
+                } else {
+                    assert(out@ == old_out);
+                    assert(comps(path@, start as int) == Some(Seq::<u8>::empty()));
+                    assert(old_out + Seq::<u8>::empty() =~= old_out);
+                }
+                assert(out@ + Seq::<u8>::empty() =~= out@);
+            }
+            break;
+        }
+        proof {
+            if len > 1 || (len == 1 && path@[start as int] != 46u8) {
+                assert(out@ =~= old_out + (seq![47u8] + c));
+                match comps(path@, end + 1) {
+                    Some(r) => {
+                        assert(old_out + (seq![47u8] + c + r) =~= out@ + r);
+                    }
+                    None => {}
+                }
+            } else {
+                assert(out@ == old_out);
+            }
+        }

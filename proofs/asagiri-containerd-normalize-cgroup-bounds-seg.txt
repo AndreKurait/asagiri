@@ -1,0 +1,19 @@
+    proof {
+        lemma_trim(raw@, start as int, n as int);
+        assert(end as int == trim(raw@, start as int, n as int));
+    }
+    while i <= end
+        invariant
+            n == raw@.len(),
+            n <= isize::MAX,
+            start < end <= n,
+            raw@[start as int] == b'/',
+            start as int == start_of(raw@),
+            end as int == trim(raw@, start as int, n as int),
+            start + 1 <= seg <= i <= end + 1,
+            seg == start + 1 || seg == end + 1 || raw@[seg - 1] == b'/',
+            forall|k: int| seg <= k < i ==> k < end && raw@[k] != b'/',
+            forall|p: int| start + 1 <= p < seg && #[trigger] seg_start(raw@, start + 1, end as int, p) ==> !bad_seg(raw@, end as int, p),
+            i == end + 1 ==> seg == end + 1,
+        decreases end + 1 - i,
+    {

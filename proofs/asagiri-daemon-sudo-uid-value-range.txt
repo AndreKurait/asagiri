@@ -1,0 +1,6 @@
+            // A later digit cannot bring the value back into range.
+            proof {
+                if all_digits(raw@, start as int, raw@.len() as int) {
+                    value_grows(raw@, start as int, index as int + 1, raw@.len() as int);
+                }
+            }

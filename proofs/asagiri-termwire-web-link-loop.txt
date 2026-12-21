@@ -1,10 +1,11 @@
-    while index < url.len()
+    while index < bytes.len()
         invariant
-            0 <= index <= url@.len(),
-            address_start(url@) > 0,
-            address_start(url@) < url@.len(),
-            address_first(url@[address_start(url@)]),
-            url@.len() <= 2048,
-            forall|i: int| 0 <= i < index ==> 0x21 <= #[trigger] url@[i] <= 0x7e,
-        decreases url@.len() - index,
+            0 <= index <= bytes@.len(),
+            bytes@ == encode_utf8(url@),
+            address_start(bytes@) > 0,
+            address_start(bytes@) < bytes@.len(),
+            address_first(bytes@[address_start(bytes@)]),
+            bytes@.len() <= 2048,
+            forall|i: int| 0 <= i < index ==> 0x21 <= #[trigger] bytes@[i] <= 0x7e,
+        decreases bytes@.len() - index,
     {

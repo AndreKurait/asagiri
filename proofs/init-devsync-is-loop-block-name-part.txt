@@ -1,7 +1,6 @@
     index = part;
     while index < bytes.len() && matches!(bytes[index], b'0'..=b'9')
         invariant
-            bytes@ == encode_utf8(name@),
             5 <= bytes@.len() <= 32,
             bytes@[0] == b'l' && bytes@[1] == b'o' && bytes@[2] == b'o' && bytes@[3] == b'p',
             5 < part <= index <= bytes@.len(),

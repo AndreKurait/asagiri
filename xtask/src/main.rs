@@ -968,9 +968,11 @@ fn msi(root: &Path, arch: WinArch) -> io::Result<()> {
 mod cli_pins;
 mod ext4_template_flaw;
 mod guest_elf;
+mod json_escape_bytes;
 mod macho;
 use ext4_template_flaw::{Ext4Flaw, ext4_template_flaw};
 use guest_elf::guest_elf;
+use json_escape_bytes::json_escape_bytes;
 use cli_pins::{WIN_ARM64_BUILDX, WIN_ARM64_COMPOSE, WIN_ARM64_DOCKER_SRC, WIN_BUILDX, WIN_COMPOSE, WIN_DOCKER_CLI};
 
 /// Downloads `url` into the cache once; returns the cached path.
@@ -1400,20 +1402,11 @@ fn notarize(root: &Path, app: &Path, profile: &str, arch: Arch, lite: bool) -> i
 }
 
 /// A string's JSON form, without the quotes.
+///
+/// Every escape is ASCII and replaces one ASCII byte, and a UTF-8 sequence's
+/// bytes are all 0x80 or above and copied, so the result is UTF-8 again.
 fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out += "\\\"",
-            '\\' => out += "\\\\",
-            '\n' => out += "\\n",
-            '\r' => out += "\\r",
-            '\t' => out += "\\t",
-            c if (c as u32) < 0x20 => out += &format!("\\u{:04x}", c as u32),
-            c => out.push(c),
-        }
-    }
-    out
+    String::from_utf8(json_escape_bytes(s.as_bytes())).expect("JSON escaping keeps UTF-8 intact")
 }
 
 /// A release's announcement as the feed carries it: the file's JSON object,
@@ -1804,6 +1797,12 @@ mod macos_archive_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_escape_keeps_utf8_and_escapes_ascii() {
+        assert_eq!(json_escape("é \"a\\b\"\n\u{1f}✓"), "é \\\"a\\\\b\\\"\\n\\u001f✓");
+        assert_eq!(json_escape(""), "");
+    }
 
     #[test]
     fn the_folder_argument_is_the_first_that_is_not_the_architecture() {

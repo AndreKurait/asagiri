@@ -1,0 +1,17 @@
+            while k + 1 < end
+                invariant
+                    start + 4 <= k < end <= n,
+                    end as int == next(line@, start as int, n as int, 0x2cu8),
+                    image_volume_line(line@) == (flags(line@, start as int, n as int) && (ro || has_ro(line@, start as int, n as int))),
+                    !(line@.subrange(start as int, end as int) =~= utf8("ro")),
+                    !(line@.subrange(start as int, end as int) =~= utf8("image")),
+                    forall|j: int| start + 4 <= j < k ==> !#[trigger] dotdot_at(line@, start + 4, end as int, j),
+                decreases end - k,
+            {
+                proof {
+                    if dotdot_at(line@, start + 4, end as int, k as int) {
+                        assert(!no_dotdot(line@, start + 4, end as int));
+                        assert(!flag(line@, start as int, end as int));
+                        assert(!flags(line@, start as int, n as int));
+                    }
+                }

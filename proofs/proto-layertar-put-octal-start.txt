@@ -1,0 +1,7 @@
+    let mut i = field.len() - 1;
+    proof {
+        let w = field@.len();
+        let val = octal_value(w as nat, x as int);
+        assert(v as int == val);
+        if 0 <= x < pow8((w - 1) as nat) { lemma_below_pow8(val, (w - 1) as nat); } else { lemma_pow8_positive((w - 1) as nat); lemma_below_pow8(0, (w - 1) as nat); }
+    }

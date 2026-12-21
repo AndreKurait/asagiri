@@ -1,0 +1,41 @@
+{
+  "summary": "The share decoder reads a frame shorter than six bytes as truncated, every kind outside 1 to 17 as unknown, the string kinds as left to the caller, and Data, Window, Close, Reset, Ping, Pong, Challenge, Joined and Chunk as the exact little-endian fields at their fixed offsets (Data and Chunk taking the rest as data), truncated exactly when the payload is shorter than those fields, for every frame.",
+  "source": "crates/asagiri-share-proto/src/decode_fixed.rs",
+  "signature": "pub(super) fn decode_fixed(frame: &[u8]) -> Fixed<'_> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {"anchor": "            while i < 32 {\n", "file": "proofs/share-proto-lib-decode-fixed-nonce.txt"},
+    {"anchor": "            let value = low | (high << 32);\n", "file": "proofs/share-proto-lib-decode-fixed-ping.txt"}
+  ],
+  "mutants": [
+    {"name": "short-frame-accepted", "before": "if frame.len() < FRAME_HEADER {", "after": "if frame.len() < 5 {"},
+    {"name": "kind-bytes-swapped", "before": "let kind = (frame[4] as u16) | ((frame[5] as u16) << 8);", "after": "let kind = (frame[5] as u16) | ((frame[4] as u16) << 8);"},
+    {"name": "kind-high-byte-ignored", "before": "let kind = (frame[4] as u16) | ((frame[5] as u16) << 8);", "after": "let kind = frame[4] as u16;"},
+    {"name": "join-decoded-as-joined", "before": "OPEN | NOTICE | GOODBYE | ATTEST | JOIN =>", "after": "OPEN | NOTICE | GOODBYE | ATTEST =>"},
+    {"name": "chunk-needs-only-eight", "before": "CHUNK => 9,", "after": "CHUNK => 8,"},
+    {"name": "challenge-needs-only-31", "before": "CHALLENGE => 32,", "after": "CHALLENGE => 31,"},
+    {"name": "window-needs-only-four", "before": "DATA | CLOSE | RESET => 4,\n        WINDOW | PING", "after": "DATA | CLOSE | RESET | WINDOW => 4,\n        PING"},
+    {"name": "data-starts-at-stream", "before": "data: &p[4..n] }", "after": "data: &p[0..n] }"},
+    {"name": "chunk-data-includes-fin", "before": "data: &p[9..n] }", "after": "data: &p[8..n] }"},
+    {"name": "fin-inverted", "before": "fin: p[8] != 0,", "after": "fin: p[8] == 0,"},
+    {"name": "reset-read-as-close", "before": "} else if kind == CLOSE {", "after": "} else if kind == RESET || kind == CLOSE {"},
+    {"name": "ping-high-half-from-low", "before": "let high = (p[4] as u64)", "after": "let high = (p[3] as u64)"},
+    {"name": "ping-read-as-pong", "before": "if kind == PING { Fixed::Ping(value) }", "after": "if kind == PONG { Fixed::Ping(value) }"},
+    {"name": "nonce-repeats-first-byte", "before": "nonce[i] = p[i];", "after": "nonce[i] = p[0];"},
+    {"name": "stream-top-byte-shift", "before": "((p[3] as u32) << 24);\n            if kind == DATA", "after": "((p[3] as u32) << 16);\n            if kind == DATA"},
+    {"name": "seventeen-unknown", "before": "pub(super) const CHUNK: u16 = 17;", "after": "pub(super) const CHUNK: u16 = 18;"},
+    {"name": "payload-starts-at-kind", "before": "let p = &frame[FRAME_HEADER..frame.len()];", "after": "let p = &frame[4..frame.len()];"},
+    {"name": "unknown-left-to-string-decoder", "before": "_ => Fixed::UnknownKind(kind),", "after": "_ => Fixed::Strings(kind),"},
+    {"name": "empty-payload-truncated", "before": "        _ => 0,\n", "after": "        _ => 1,\n"}
+  ],
+  "retired_tests": []
+}

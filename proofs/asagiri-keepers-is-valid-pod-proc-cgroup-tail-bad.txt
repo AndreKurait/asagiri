@@ -1,0 +1,6 @@
+            // A nested cgroup.
+            proof {
+                reveal(below_ok);
+                let rest = cg@.subrange(start as int, end as int).subrange(p_len as int + 1, (end - start) as int);
+                assert(rest[tail - start - p_len - 1] == 0x2fu8);
+            }

@@ -1,0 +1,4 @@
+        proof {
+            assert(is_ctrl(raw@[index as int]) == (raw@[index as int] < 0x20 || raw@[index as int] == 0x7f));
+        }
+        if raw[index] < 0x20

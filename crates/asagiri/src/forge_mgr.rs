@@ -1518,8 +1518,15 @@ mod tests {
         (port, seen)
     }
 
+    /// It runs alone in a process of its own: the proxy it sets is the
+    /// process's, so the connections of tests beside it went through its
+    /// proxies (and theirs failed), and its port that must be closed could be
+    /// a port another test just opened.
     #[test]
     fn honours_relayed_daemon_proxy_custom_settings_no_proxy_and_cli_env() {
+        if !crate::alone::rerun("forge_mgr::tests::honours_relayed_daemon_proxy_custom_settings_no_proxy_and_cli_env") {
+            return;
+        }
         let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::daemon::proxy::reset_for_test();
         // Beside the test binary: the downloaded asagiri-forge is run, and /tmp

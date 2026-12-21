@@ -7,9 +7,12 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-const IDLE: u8 = 0;
-const RUNNING: u8 = 1;
-const RERUN: u8 = 2;
+// The state machine, proved for every state and event by
+// proofs/asagiri-singleflight-transition.rs. By path: builds.rs mounts this
+// file by path, and asagiri-win mounts builds.rs.
+#[path = "singleflight/transition.rs"]
+mod transition;
+use transition::{Event, IDLE, transition};
 
 #[derive(Debug)]
 pub struct SingleFlight {
@@ -45,31 +48,16 @@ impl SingleFlight {
     pub fn try_enter(&self) -> Option<FlightGuard<'_>> {
         let mut cur = self.state.load(Ordering::Acquire);
         loop {
-            match cur {
-                IDLE => match self.state.compare_exchange_weak(
-                    IDLE,
-                    RUNNING,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => {
-                        return Some(FlightGuard {
-                            flight: self,
-                            active: true,
-                        });
-                    }
-                    Err(next) => cur = next,
-                },
-                RUNNING => match self.state.compare_exchange_weak(
-                    RUNNING,
-                    RERUN,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => return None,
-                    Err(next) => cur = next,
-                },
-                _ => return None,
+            let (next, granted) = transition(cur, Event::Enter)?;
+            match self.state.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) if granted => {
+                    return Some(FlightGuard {
+                        flight: self,
+                        active: true,
+                    });
+                }
+                Ok(_) => return None,
+                Err(actual) => cur = actual,
             }
         }
     }
@@ -98,32 +86,18 @@ impl FlightGuard<'_> {
     pub fn rerun_or_finish(&mut self) -> bool {
         let mut cur = self.flight.state.load(Ordering::Acquire);
         loop {
-            match cur {
-                RERUN => match self.flight.state.compare_exchange_weak(
-                    RERUN,
-                    RUNNING,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => return true,
-                    Err(next) => cur = next,
-                },
-                RUNNING => match self.flight.state.compare_exchange_weak(
-                    RUNNING,
-                    IDLE,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => {
+            let Some((next, rerun)) = transition(cur, Event::Finish) else {
+                self.active = false;
+                return false;
+            };
+            match self.flight.state.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    if !rerun {
                         self.active = false;
-                        return false;
                     }
-                    Err(next) => cur = next,
-                },
-                _ => {
-                    self.active = false;
-                    return false;
+                    return rerun;
                 }
+                Err(actual) => cur = actual,
             }
         }
     }

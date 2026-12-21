@@ -1,0 +1,66 @@
+{
+  "summary": "The fallback close-on-exec sweep runs to 256 past the snapshot's highest descriptor (1024 for an empty snapshot), saturating at i32::MAX and kept within 1024..=16384, so every snapshot descriptor up to 16128 lies below it.",
+  "source": "crates/asagiri/src/fdclean/sweep_to.rs",
+  "signature": "pub(super) fn sweep_to(open_fds: &[i32]) -> i32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < open_fds.len() {",
+      "file": "proofs/asagiri-fdclean-sweep-to-loop.txt"
+    },
+    {
+      "anchor": "    let base = highest",
+      "file": "proofs/asagiri-fdclean-sweep-to-max.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "lowest-not-highest",
+      "before": "Some(h) if h >= fd",
+      "after": "Some(h) if h <= fd"
+    },
+    {
+      "name": "no-saturation",
+      "before": "base > i32::MAX - 256",
+      "after": "base > i32::MAX"
+    },
+    {
+      "name": "no-headroom",
+      "before": "{ base + 256 }",
+      "after": "{ base + 255 }"
+    },
+    {
+      "name": "lower-floor",
+      "before": "if to < 1024 {\n        1024",
+      "after": "if to < 1000 {\n        1000"
+    },
+    {
+      "name": "upper-bound-off-by-one",
+      "before": "} else if to > 16_384 {",
+      "after": "} else if to >= 16_384 {\n        16_383\n    } else if to > 16_384 {"
+    },
+    {
+      "name": "skip-first-fd",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "reviewer-empty-default-high",
+      "before": "unwrap_or(256)",
+      "after": "unwrap_or(16_200)"
+    },
+    {
+      "name": "reviewer-saturate-to-zero",
+      "before": "{ i32::MAX }",
+      "after": "{ 0 }"
+    }
+  ],
+  "retired_tests": []
+}

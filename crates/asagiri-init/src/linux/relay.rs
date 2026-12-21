@@ -1970,6 +1970,12 @@ mod tests {
 
     #[test]
     fn relay_retires_on_host_full_close_and_never_polls_zero_events() {
+        // It runs alone in a process of its own: a test beside it that forks
+        // while a socket here is open gives the child a copy, and the close
+        // this test makes is then not the last one.
+        if !crate::alone::rerun("linux::relay::tests::relay_retires_on_host_full_close_and_never_polls_zero_events") {
+            return;
+        }
         use std::io::{Read, Write};
         use std::net::Shutdown;
         use std::os::unix::net::UnixStream;
@@ -2653,6 +2659,11 @@ mod tests {
 
     #[test]
     fn stalled_half_closed_relay_is_retired_and_frees_its_descriptors() {
+        // It runs alone in a process of its own: it counts the process's
+        // open descriptors, which the tests beside it open and close too.
+        if !crate::alone::rerun("linux::relay::tests::stalled_half_closed_relay_is_retired_and_frees_its_descriptors") {
+            return;
+        }
         let (_host_peer, _target_peer, mut relay) = stalled_relay();
         relay.poll_peer_close();
         assert!(!relay.dead, "a fresh half-close keeps serving the client's upload");
@@ -2689,6 +2700,11 @@ mod tests {
 
     #[test]
     fn a_pile_of_stalled_half_closed_relays_gives_its_descriptors_back() {
+        // It runs alone in a process of its own: it counts the process's
+        // open descriptors, which the tests beside it open and close too.
+        if !crate::alone::rerun("linux::relay::tests::a_pile_of_stalled_half_closed_relays_gives_its_descriptors_back") {
+            return;
+        }
         // The incident in the guest: hundreds of FIN_WAIT2 peers never send
         // their FIN, and the worker's 1024 descriptors are all held by them.
         // Other tests in this process open descriptors too, so measure the

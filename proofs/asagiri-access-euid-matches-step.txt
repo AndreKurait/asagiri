@@ -1,0 +1,13 @@
+            proof {
+                if phase == 3 && valid {
+                    let d = digits_from(status@, word as int);
+                    assert(digits(status@, d, i as int));
+                    num_nonnegative(status@, d, i as int);
+                    if d <= i {
+                        assert(num(status@, d, i + 1) == num(status@, d, i as int) * 10 + (status@[i as int] - 48u8));
+                    } else {
+                        assert(num(status@, d, i + 1) == 0);
+                    }
+                }
+            }
+            i += 1;

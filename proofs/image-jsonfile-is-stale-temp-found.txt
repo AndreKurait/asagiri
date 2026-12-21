@@ -1,0 +1,5 @@
+        if k == CORRUPT.len() {
+            proof {
+                assert(file@.subrange(start as int, start + 9) =~= corrupt());
+                assert(occurs_at(file@, start as int, corrupt()));
+            }

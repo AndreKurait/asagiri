@@ -1,0 +1,5 @@
+        if a != b {
+            proof {
+                assert(lower(path@[index as int]) != lower(parent@[index as int]));
+                assert(!prefix_ci(path@, parent@));
+            }

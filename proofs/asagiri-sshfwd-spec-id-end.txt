@@ -1,0 +1,6 @@
+    while end < spec.len() && spec[end] != b'='
+        invariant
+            0 <= end <= spec@.len(),
+            forall|i: int| 0 <= i < end ==> #[trigger] spec@[i] != 61u8,
+        decreases spec@.len() - end,
+    {

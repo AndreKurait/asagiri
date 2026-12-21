@@ -1,0 +1,6 @@
+    while hex_prefix && i < key.len()
+        invariant
+            0 <= i <= key@.len(),
+            hex_prefix == (key@.len() >= 12 && forall|j: int| 0 <= j < i ==> hex(#[trigger] key@[j])),
+        decreases key@.len() - i,
+    {

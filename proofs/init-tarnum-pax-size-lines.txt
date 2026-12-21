@@ -1,0 +1,6 @@
+    while at < data.len()
+        invariant
+            at <= data@.len(),
+            pax_from(data@, 0) == pax_from(data@, at as int),
+        decreases data@.len() - at,
+    {

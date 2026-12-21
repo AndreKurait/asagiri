@@ -1,0 +1,4 @@
+    proof {
+        lemma_elem_bounds(after_subject@);
+    }
+    let (spki_tag, _, after_spki) = element(after_subject)?;

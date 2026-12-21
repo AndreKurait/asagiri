@@ -1,0 +1,53 @@
+{
+  "summary": "The single flight's step is exact for every state and event: entering from idle swaps in running and hands out the guard, entering while running queues one re-run without a guard, entering with a re-run queued or in an unknown state changes nothing; finishing with a re-run queued starts it, finishing a plain run goes idle, anything else changes nothing; and any number of requests during one run gives no guard and exactly one more run.",
+  "source": "crates/asagiri/src/singleflight/transition.rs",
+  "signature": "pub(super) fn transition(state: u8, event: Event) -> Option<(u8, bool)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "second-guard-while-running",
+      "before": "Some((RERUN, false))",
+      "after": "Some((RERUN, true))"
+    },
+    {
+      "name": "rerun-dropped",
+      "before": "Some((RUNNING, true))\n            } else if state == RUNNING {\n                Some((IDLE, false))",
+      "after": "Some((IDLE, false))\n            } else if state == RUNNING {\n                Some((IDLE, false))"
+    },
+    {
+      "name": "finish-stays-running",
+      "before": "Some((IDLE, false))",
+      "after": "Some((RUNNING, false))"
+    },
+    {
+      "name": "rerun-queued-twice",
+      "before": "            } else {\n                None\n            }\n        }\n        Event::Finish",
+      "after": "            } else if state == RERUN {\n                Some((RUNNING, true))\n            } else {\n                None\n            }\n        }\n        Event::Finish"
+    },
+    {
+      "name": "unknown-state-entered",
+      "before": "        Event::Enter => {\n            if state == IDLE {",
+      "after": "        Event::Enter => {\n            if state == IDLE || state > RERUN {"
+    },
+    {
+      "name": "rerun-value-is-running",
+      "before": "const RERUN: u8 = 2;",
+      "after": "const RERUN: u8 = 1;"
+    },
+    {
+      "name": "review-guard-withheld-from-idle",
+      "before": "            if state == IDLE {\n                Some((RUNNING, true))",
+      "after": "            if state == IDLE {\n                Some((RUNNING, false))"
+    },
+    {
+      "name": "review-idle-value-moved",
+      "before": "const IDLE: u8 = 0;",
+      "after": "const IDLE: u8 = 3;"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,6 @@
+        {
+            proof {
+                assert(bytes@.subrange(index as int, index + 9) =~= mac_tab());
+                assert(mac_at(bytes@, index as int));
+            }
+            return

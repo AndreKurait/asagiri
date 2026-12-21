@@ -1,0 +1,10 @@
+        while k < CORRUPT.len() && file[start + k] == CORRUPT[k]
+            invariant
+                CORRUPT@ == corrupt(),
+                CORRUPT@.len() == 9,
+                file@.len() <= usize::MAX,
+                start + 9 <= file@.len(),
+                0 <= k <= 9,
+                forall|j: int| 0 <= j < k ==> file@[start + j] == corrupt()[j],
+            decreases 9 - k,
+        {

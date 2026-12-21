@@ -28,6 +28,9 @@ use std::time::Duration;
 
 use asagiri_proto::{KeeperRecord, Msg, Stream};
 
+mod outbox_push;
+use outbox_push::{OutboxPush, outbox_push};
+
 /// Outbox byte budget per keeper link (256 KiB; design.md K14).
 pub const OUTBOX_BUDGET: usize = 256 * 1024;
 
@@ -104,16 +107,16 @@ impl OutboxState {
 
     /// Enqueues a whole frame atomically if it fits within `budget`.
     fn push_whole(&mut self, frame: &[u8]) -> Result<(), KeeperLinkError> {
-        if self.closed {
-            return Err(KeeperLinkError::Closed(
+        match outbox_push(self.closed, self.buf.len(), frame.len(), self.budget) {
+            OutboxPush::Closed => Err(KeeperLinkError::Closed(
                 self.close_reason.clone().unwrap_or_else(|| "link closed".into()),
-            ));
+            )),
+            OutboxPush::Full => Err(KeeperLinkError::Unavailable),
+            OutboxPush::Append => {
+                self.buf.extend(frame);
+                Ok(())
+            }
         }
-        if self.buf.len().saturating_add(frame.len()) > self.budget {
-            return Err(KeeperLinkError::Unavailable);
-        }
-        self.buf.extend(frame);
-        Ok(())
     }
 
     fn mark_closed(&mut self, reason: String) {

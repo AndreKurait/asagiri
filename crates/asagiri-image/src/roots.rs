@@ -57,6 +57,15 @@ use without_matching::without_matching;
 #[path = "roots/with_new.rs"]
 mod with_new;
 use with_new::with_new;
+#[path = "roots/hex_bytes.rs"]
+mod hex_bytes;
+use hex_bytes::hex_bytes;
+#[path = "roots/der_element.rs"]
+mod der_element;
+use der_element::der_element;
+#[path = "roots/identity_of.rs"]
+mod identity_of;
+use identity_of::identity_of;
 #[cfg(any(windows, test))]
 #[path = "roots/disallowed_matching.rs"]
 mod disallowed_matching;
@@ -96,56 +105,7 @@ type Identity<'a> = (&'a [u8], &'a [u8], &'a [u8]);
 /// it): what names a root, as opposed to one issue of it. None when `der`
 /// is not a certificate this can read.
 fn identity(der: &[u8]) -> Option<Identity<'_>> {
-    // One DER element: (tag, content, what follows).
-    fn element(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
-        let (&tag, rest) = b.split_first()?;
-        let (&first, rest) = rest.split_first()?;
-        let (len, rest) = if first < 0x80 {
-            (usize::from(first), rest)
-        } else {
-            let n = usize::from(first & 0x7f);
-            if n == 0 || n > 4 || rest.len() < n {
-                return None;
-            }
-            (rest[..n].iter().fold(0usize, |a, &x| a << 8 | usize::from(x)), &rest[n..])
-        };
-        (rest.len() >= len).then(|| (tag, &rest[..len], &rest[len..]))
-    }
-    // Certificate ::= SEQUENCE { tbsCertificate SEQUENCE { [0] version
-    // OPTIONAL, serial, signature, issuer, validity, subject, spki, ... } }
-    let (cert_tag, cert, tail) = element(der)?;
-    if cert_tag != 0x30 || !tail.is_empty() {
-        return None;
-    }
-    let (tbs_tag, tbs, _) = element(cert)?;
-    if tbs_tag != 0x30 {
-        return None;
-    }
-    let mut rest = tbs;
-    if let Some((0xa0, _, after_ver)) = element(rest) {
-        rest = after_ver;
-    }
-    // Serial number, signature algorithm, then issuer, validity, subject, spki.
-    for _ in 0..2 {
-        rest = element(rest)?.2;
-    }
-    let (issuer_tag, _, after_issuer) = element(rest)?;
-    if issuer_tag != 0x30 {
-        return None;
-    }
-    let issuer = &rest[..rest.len() - after_issuer.len()];
-    let after_validity = element(after_issuer)?.2;
-    let (subject_tag, _, after_subject) = element(after_validity)?;
-    if subject_tag != 0x30 {
-        return None;
-    }
-    let subject = &after_validity[..after_validity.len() - after_subject.len()];
-    let (spki_tag, _, after_spki) = element(after_subject)?;
-    if spki_tag != 0x30 {
-        return None;
-    }
-    let spki = &after_subject[..after_subject.len() - after_spki.len()];
-    Some((issuer, subject, spki))
+    identity_of(der, der_element)
 }
 
 /// Whether `c` is `d`, a distrusted certificate. A self-issued root is
@@ -230,13 +190,7 @@ impl Host {
 
 /// `der` as lowercase hex.
 pub fn hex(der: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(der.len().saturating_mul(2));
-    for b in der {
-        s.push(DIGITS[usize::from(b >> 4)] as char);
-        s.push(DIGITS[usize::from(b & 15)] as char);
-    }
-    s
+    hex_bytes(der).into_iter().map(char::from).collect()
 }
 
 /// The bytes `s` spells in hex, or none if it is not hex.

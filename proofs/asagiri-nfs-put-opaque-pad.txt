@@ -1,0 +1,12 @@
+    let ghost filled = out@;
+    proof {
+        assert(filled =~= old(out)@ + be4(v@.len() as u32) + v@);
+        assert(pad == pad_for(filled.len() as int)) by {
+            reveal(pad_for);
+        }
+        lemma_end(filled.len() as int);
+        if old(out)@.len() % 4 == 0 {
+            lemma_aligned(old(out)@.len() as int, v@.len() as int);
+        }
+    }
+    let mut padded = 0;

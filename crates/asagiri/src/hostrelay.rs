@@ -49,6 +49,24 @@ mod decode_frame_header;
 use decode_frame_header::decode_frame_header;
 use encode_frame_header::encode_frame_header;
 
+// Whether a /proc cmdline is `asagiri hostrelay`'s (proved for every input).
+#[path = "hostrelay/is_hostrelay_cmdline.rs"]
+mod is_hostrelay_cmdline;
+
+// Only Linux's hostrelay_pid_matches calls it.
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+use is_hostrelay_cmdline::is_hostrelay_cmdline;
+
+// The big-endian port in a frame's data (proved for every input).
+#[path = "hostrelay/port_of.rs"]
+mod port_of;
+
+use port_of::port_of;
+
+// Netlink's 4-byte padding, for host_net (proved for every buffer).
+#[path = "hostrelay/pad.rs"]
+mod pad;
+
 /// WSL → Windows: a connection to the proxy or host-gateway on the port in the data (u16 BE).
 pub const OPEN: u8 = 1;
 pub const DATA: u8 = 2;
@@ -94,15 +112,6 @@ pub fn is_wsl() -> bool {
 const HOST_LOCK_FILE: &str = "/run/asagiri-hostrelay.lock";
 #[cfg(unix)]
 const HOST_PID_FILE: &str = "/run/asagiri-hostrelay.pid";
-
-/// Checks whether a Linux `/proc/<pid>/cmdline` (NUL-separated argv) belongs
-/// to `asagiri hostrelay` (empty cmdline also excludes unreaped zombies).
-fn is_hostrelay_cmdline(cmdline: &[u8]) -> bool {
-    let mut args = cmdline.split(|&b| b == 0);
-    let Some(argv0) = args.next() else { return false };
-    let Some(argv1) = args.next() else { return false };
-    !argv0.is_empty() && argv1 == b"hostrelay"
-}
 
 #[cfg(unix)]
 fn read_pid_file(path: &std::path::Path) -> Option<u32> {
@@ -205,10 +214,6 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)?;
     Ok(Some((kind, id, data)))
-}
-
-fn port_of(data: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
 }
 
 enum Op {
@@ -729,6 +734,7 @@ fn start_host_gateway(addr: [u8; 4], conns: &Arc<Conns>, out: &Out, next: &Arc<A
 /// WSL distros with neither `ip` nor `nft` binaries).
 #[cfg(target_os = "linux")]
 mod host_net {
+    use super::pad::pad;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -762,12 +768,6 @@ mod host_net {
     pub struct Msg {
         pub buf: Vec<u8>,
         nests: Vec<usize>,
-    }
-
-    fn pad(buf: &mut Vec<u8>) {
-        while buf.len() % 4 != 0 {
-            buf.push(0);
-        }
     }
 
     impl Msg {
@@ -1500,6 +1500,11 @@ mod tests {
 
     #[test]
     fn broken_frame_output_pipe_cleans_up_the_connection() {
+        // It waits 500 ms for a close, so it runs alone in a process of its
+        // own: beside a hundred other tests the close came later than that.
+        if !crate::alone::rerun("hostrelay::tests::broken_frame_output_pipe_cleans_up_the_connection") {
+            return;
+        }
         let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = proxy.local_addr().unwrap().port();
         let (in_rx, in_tx) = io::pipe().unwrap();
@@ -1539,6 +1544,13 @@ mod tests {
 
     #[test]
     fn connections_attaching_or_arriving_after_close_all_are_shut_down() {
+        // It waits 500 ms for each close, and connects to a port it has let
+        // go, so it runs alone in a process of its own: beside a hundred
+        // other tests a close came later than that (once in 20 runs at 96
+        // threads), and the port can be the next one another test binds.
+        if !crate::alone::rerun("hostrelay::tests::connections_attaching_or_arriving_after_close_all_are_shut_down") {
+            return;
+        }
         let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = proxy.local_addr().unwrap().port();
         let (_out_rx, out_tx) = io::pipe().unwrap();
@@ -1694,7 +1706,7 @@ mod tests {
     }
 
     #[test]
-    fn host_gateway_liveness_detects_live_and_dead_pids_and_cmdline() {
+    fn host_gateway_liveness_detects_live_and_dead_pids() {
         let dir = std::env::temp_dir().join(format!("asagiri-hostrelay-live-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1719,13 +1731,8 @@ mod tests {
         write_pid_file(&pid_path, dead_pid).unwrap();
         assert!(!pid_file_alive(&pid_path, |_| true), "dead PID must be treated as inactive");
 
-        // Cmdline matching: accepts `asagiri hostrelay`, rejects zombies and reused PIDs.
-        assert!(is_hostrelay_cmdline(b"/usr/local/bin/asagiri\0hostrelay\0"));
-        assert!(is_hostrelay_cmdline(b"asagiri\0hostrelay"));
-        assert!(!is_hostrelay_cmdline(b"/usr/local/bin/asagiri\0daemon\0"));
-        assert!(!is_hostrelay_cmdline(b"/bin/sh\0-c\0hostrelay\0"));
-        assert!(!is_hostrelay_cmdline(b""));
-        assert!(!is_hostrelay_cmdline(b"\0hostrelay\0"));
+        // Which cmdlines are `asagiri hostrelay`'s is proved for every input
+        // by proofs/asagiri-hostrelay-is-hostrelay-cmdline.rs.
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1850,8 +1857,24 @@ mod teardown_tests {
         }
     }
 
+    /// The asagiri crate's `alone::rerun` on Unix. asagiri-win builds this
+    /// file too (on Windows), where there is no such helper: the test runs
+    /// in place there, as it always did.
+    fn rerun_alone(name: &str) -> bool {
+        #[cfg(unix)]
+        return crate::alone::rerun(name);
+        #[cfg(not(unix))]
+        return { let _ = name; true };
+    }
+
+    /// It runs alone in a process of its own: a port it let go can be the
+    /// next one another test binds, and then the connect it expects to fail
+    /// reaches that test.
     #[test]
     fn listener_port_is_released_on_eof_and_read_error() {
+        if !rerun_alone("hostrelay::teardown_tests::listener_port_is_released_on_eof_and_read_error") {
+            return;
+        }
         TcpListener::bind(("127.0.0.1", 0)).expect("loopback bind required");
         for tail in [&[][..], &[DATA][..]] {
             let (mut replies, output) = io::pipe().unwrap();

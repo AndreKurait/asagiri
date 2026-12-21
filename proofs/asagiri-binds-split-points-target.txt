@@ -1,0 +1,8 @@
+    while target_end < spec.len() && spec[target_end] != b':'
+        invariant
+            skip == skip_of(spec@, drive as int),
+            first_colon(spec@, skip as int, source_end as int),
+            source_end < target_end <= spec@.len(),
+            no_colon(spec@, source_end + 1, target_end as int),
+        decreases spec@.len() - target_end,
+    {

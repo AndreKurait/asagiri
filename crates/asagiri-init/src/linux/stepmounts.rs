@@ -37,9 +37,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::{inroot, layers, sys};
 
@@ -47,22 +47,15 @@ mod unhex_bytes;
 use unhex_bytes::unhex_bytes;
 mod hexs;
 use hexs::hexs;
+mod clean_in_stage_bytes;
+use clean_in_stage_bytes::clean_in_stage_bytes;
 
 /// `source=` as BuildKit takes it: cleaned as a path from the stage's root
 /// (`a/../b` is `b`, `..` at the root stays there) before any link is
-/// followed.
+/// followed. The bytes are `clean_in_stage_bytes`, proved for every input
+/// (proofs/init-stepmounts-clean-in-stage-bytes).
 fn clean_in_stage(src: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in src.components() {
-        match c {
-            Component::Normal(n) => out.push(n),
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
-        }
-    }
-    out
+    PathBuf::from(OsString::from_vec(clean_in_stage_bytes(src.as_os_str().as_bytes())))
 }
 
 /// What `inner` names in the tree at `tree`, every link in it resolved
@@ -556,6 +549,30 @@ mod tests {
     fn unhex_takes_any_text() {
         assert_eq!(unhex("00ff7A").unwrap(), [0, 255, 0x7a]);
         assert_eq!(unhex("€0").unwrap_err().to_string(), "bad secret");
+    }
+
+    /// The byte cleaning (proved: proofs/init-stepmounts-clean-in-stage-bytes)
+    /// gives what the component walk it replaced gave: `Path::components`,
+    /// `push` for a name, `pop` for `..`.
+    #[test]
+    fn clean_in_stage_is_the_component_walk() {
+        use std::path::Component;
+        fn walk(src: &Path) -> PathBuf {
+            let mut out = PathBuf::new();
+            for c in src.components() {
+                match c {
+                    Component::Normal(n) => out.push(n),
+                    Component::ParentDir => {
+                        out.pop();
+                    }
+                    Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+                }
+            }
+            out
+        }
+        for src in ["", "/", ".", "./", "..", "/..", "../..", "a", "/a/", "a//b", "./a/./b/.", "/data/../abs/x", "a/b/../../..", "../../a/b", "...", ".x/..y", "a/./../b", "//a//..//b//"] {
+            assert_eq!(clean_in_stage(Path::new(src)), walk(Path::new(src)), "{src:?}");
+        }
     }
 
     /// A cache another step is preparing (its lock held) is not pruned

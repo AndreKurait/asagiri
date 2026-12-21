@@ -1,0 +1,66 @@
+{
+  "summary": "A plugin job's time limit is 300000 ms for a kind starting sandbox., 2000 for check, 60000 for action and command and 10000 for any other kind, and a timeout_ms the job gives is held between 500 and that ceiling, so every limit is from 500 to 300000 ms.",
+  "source": "crates/asagiri/src/plugins/job_timeout.rs",
+  "signature": "pub(super) fn job_timeout_ms(kind: &[u8], timeout_ms: Option<u64>) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    match timeout_ms {",
+      "file": "proofs/asagiri-plugins-job-timeout-ceiling.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "sandbox-prefix-without-dot",
+      "before": "b'x', b'.'];",
+      "after": "b'x', b'-'];"
+    },
+    {
+      "name": "check-ceiling-wrong",
+      "before": "        2_000\n",
+      "after": "        3_000\n"
+    },
+    {
+      "name": "command-gets-default",
+      "before": " | [b'c', b'o', b'm', b'm', b'a', b'n', b'd']",
+      "after": ""
+    },
+    {
+      "name": "floor-off-by-one",
+      "before": "Some(ms) if ms < 500 => 500,",
+      "after": "Some(ms) if ms < 499 => 499,"
+    },
+    {
+      "name": "no-ceiling-for-given",
+      "before": "Some(ms) if ms > ceiling => ceiling,",
+      "after": "Some(ms) if ms > 300_000 => 300_000,"
+    },
+    {
+      "name": "default-ceiling-wrong",
+      "before": "        10_000\n",
+      "after": "        1_000\n"
+    },
+    {
+      "name": "none-gets-floor",
+      "before": "None => ceiling,",
+      "after": "None => 500,"
+    },
+    {
+      "name": "checks-also-two-seconds",
+      "before": "matches!(kind, [b'c', b'h', b'e', b'c', b'k'])",
+      "after": "matches!(kind, [b'c', b'h', b'e', b'c', b'k'] | [b'c', b'h', b'e', b'c', b'k', b's'])"
+    },
+    {
+      "name": "given-value-shaved",
+      "before": "Some(ms) => ms,",
+      "after": "Some(ms) => ms - 1,"
+    }
+  ],
+  "retired_tests": []
+}

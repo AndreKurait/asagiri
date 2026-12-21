@@ -1,0 +1,101 @@
+{
+  "summary": "A SPDY header block scans, for every byte string, to the exact (name, value) offsets of its big-endian count of at most 64 length-prefixed pairs laid end to end from byte 4, trailing bytes ignored, and is refused as short exactly when the count or a length field runs past the block and as malformed when there are too many pairs or a name or value runs past it, with no wrap for any 32-bit length.",
+  "source": "crates/asagiri/src/daemon/cri/spdy/scan_headers.rs",
+  "signature": "pub(super) fn scan_headers(b: &[u8]) -> Result<Vec<(usize, usize, usize, usize)>, Fault> {",
+  "minimum_verified": 10,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut out = Vec::with_capacity(n);",
+      "file": "proofs/asagiri-spdy-scan-headers-start.txt"
+    },
+    {
+      "anchor": "    while i < n {",
+      "file": "proofs/asagiri-spdy-scan-headers-loop.txt"
+    },
+    {
+      "anchor": "        // The name: its length, big endian, then its bytes.",
+      "file": "proofs/asagiri-spdy-scan-headers-step.txt"
+    },
+    {
+      "anchor": "        let key = at + 4;",
+      "file": "proofs/asagiri-spdy-scan-headers-name.txt"
+    },
+    {
+      "anchor": "        let value_at = key + key_len;",
+      "file": "proofs/asagiri-spdy-scan-headers-value-short.txt"
+    },
+    {
+      "anchor": "        let value = value_at + 4;",
+      "file": "proofs/asagiri-spdy-scan-headers-value.txt"
+    },
+    {
+      "anchor": "        out.push((key, key_len, value, value_len));",
+      "file": "proofs/asagiri-spdy-scan-headers-push.txt"
+    },
+    {
+      "anchor": "    Ok(out)",
+      "file": "proofs/asagiri-spdy-scan-headers-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "count-limit-off-by-one",
+      "before": "if n > MAX_HEADER_COUNT {",
+      "after": "if n >= MAX_HEADER_COUNT {"
+    },
+    {
+      "name": "count-little-endian",
+      "before": "((b[0] as u32) * 0x100_0000 + (b[1] as u32) * 0x1_0000 + (b[2] as u32) * 0x100 + (b[3] as u32))",
+      "after": "((b[3] as u32) * 0x100_0000 + (b[2] as u32) * 0x1_0000 + (b[1] as u32) * 0x100 + (b[0] as u32))"
+    },
+    {
+      "name": "name-may-run-one-past",
+      "before": "if b.len() - key < key_len {",
+      "after": "if b.len() - key + 1 < key_len {"
+    },
+    {
+      "name": "value-length-from-name-field",
+      "before": "(b[value_at + 3] as u32)) as usize;",
+      "after": "(b[value_at + 2] as u32)) as usize;"
+    },
+    {
+      "name": "short-value-length-malformed",
+      "before": "if b.len() - value_at < 4 {\n            return Err(Fault::Short);",
+      "after": "if b.len() - value_at < 4 {\n            return Err(Fault::Malformed);"
+    },
+    {
+      "name": "next-pair-overlaps",
+      "before": "at = value + value_len;",
+      "after": "at = value;"
+    },
+    {
+      "name": "skip-a-pair",
+      "before": "i += 1;",
+      "after": "i += 2;"
+    },
+    {
+      "name": "name-length-low-byte-repeated",
+      "before": "(b[at + 3] as u32)) as usize;",
+      "after": "(b[at + 2] as u32)) as usize;"
+    },
+    {
+      "name": "review-value-checked-against-name-length",
+      "before": "if b.len() - value < value_len {",
+      "after": "if b.len() - value < key_len {"
+    },
+    {
+      "name": "review-name-length-field-three-bytes",
+      "before": "if b.len() - at < 4 {",
+      "after": "if b.len() - at < 3 {"
+    }
+  ],
+  "retired_tests": []
+}

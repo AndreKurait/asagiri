@@ -1,0 +1,7 @@
+        let key = at + 4;
+        assert(key_len as int == be32(b@, at as int));
+        proof {
+            if b@.len() - key < key_len {
+                lemma_name_fails(b@, i as nat, n as nat, out@, at as int, Fault::Malformed);
+            }
+        }

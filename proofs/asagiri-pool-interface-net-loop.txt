@@ -1,0 +1,7 @@
+
+        invariant
+            bits <= 32,
+            forall|j: u8| j < bits ==> #[trigger] bit(mask, (31 - j) as u8),
+        decreases 32 - bits,
+    {
+        bits += 1;

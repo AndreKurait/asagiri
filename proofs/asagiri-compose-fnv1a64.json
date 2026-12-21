@@ -1,0 +1,63 @@
+{
+  "summary": "The compose file hash is the 64-bit FNV-1a value of the bytes (offset basis 0xcbf29ce484222325, each byte xored in and then multiplied by 0x100000001b3 modulo 2^64), for every byte slice.",
+  "source": "crates/asagiri/src/ui/compose/fnv1a64.rs",
+  "signature": "pub(super) fn fnv1a64(bytes: &[u8]) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < bytes.len() {",
+      "file": "proofs/asagiri-compose-fnv1a64-loop.txt"
+    },
+    {
+      "anchor": "    }\n    h",
+      "file": "proofs/asagiri-compose-fnv1a64-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "wrong-offset-basis",
+      "before": "0xcbf2_9ce4_8422_2325",
+      "after": "0xcbf2_9ce4_8422_2324"
+    },
+    {
+      "name": "wrong-prime",
+      "before": "0x0100_0000_01b3",
+      "after": "0x0100_0000_01b5"
+    },
+    {
+      "name": "fnv1-order",
+      "before": "        h ^= bytes[i] as u64;\n        h = h.wrapping_mul(0x0100_0000_01b3);",
+      "after": "        h = h.wrapping_mul(0x0100_0000_01b3);\n        h ^= bytes[i] as u64;"
+    },
+    {
+      "name": "or-not-xor",
+      "before": "h ^= bytes[i] as u64;",
+      "after": "h |= bytes[i] as u64;"
+    },
+    {
+      "name": "first-byte-skipped",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "review-every-other-byte",
+      "before": "i += 1;",
+      "after": "i += 2;"
+    },
+    {
+      "name": "review-high-bit-dropped",
+      "before": "h ^= bytes[i] as u64;",
+      "after": "h ^= (bytes[i] & 0x7f) as u64;"
+    }
+  ],
+  "retired_tests": []
+}

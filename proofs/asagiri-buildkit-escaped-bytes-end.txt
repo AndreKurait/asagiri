@@ -1,0 +1,5 @@
+    }
+    proof {
+        assert(bytes@.subrange(0, end as int) =~= kept(bytes@));
+    }
+    output

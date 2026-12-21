@@ -20,6 +20,31 @@ use checksum::checksum;
 mod base256;
 use base256::base256;
 
+// Where a PAX record's key, '=' and end lie (proofs/init-tarnum-pax-record-bounds.json).
+#[path = "tarnum/pax_record_bounds.rs"]
+mod pax_record_bounds;
+use pax_record_bounds::pax_record_bounds;
+
+// An empty number as 0, leading NULs as zeros (proofs/init-tarnum-fix-numeric-field.json).
+#[path = "tarnum/fix_numeric_field.rs"]
+mod fix_numeric_field;
+use fix_numeric_field::fix_numeric_field;
+
+// An octal number's value as from_str_radix gives it (proofs/init-tarnum-octal-digits.json).
+#[path = "tarnum/octal_digits.rs"]
+mod octal_digits;
+use octal_digits::octal_digits;
+
+// The first PAX `size` record, as tar-rs takes it (proofs/init-tarnum-pax-size.json).
+#[path = "tarnum/pax_size.rs"]
+mod pax_size;
+use pax_size::pax_size;
+
+// One byte of the PAX newline scrub (proofs/init-tarnum-pax-scrub-step.json).
+#[path = "tarnum/pax_scrub_step.rs"]
+mod pax_scrub_step;
+use pax_scrub_step::{PaxScrub, pax_scrub_step};
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -83,13 +108,6 @@ struct PaxCapture {
     state: PaxScrub,
 }
 
-enum PaxScrub {
-    Len { digits: usize, len: u64 },
-    Key { rem: u64, key_buf: [u8; 9], key_len: usize },
-    Value { rem: u64, scrub_nl: bool },
-    Broken,
-}
-
 impl PaxCapture {
     fn new(size: u64) -> Self {
         Self {
@@ -103,52 +121,11 @@ impl PaxCapture {
     fn feed(&mut self, chunk: &mut [u8]) {
         self.raw.extend_from_slice(chunk);
         for b in chunk.iter_mut() {
-            let after = self.left - 1;
-            self.state = match self.state {
-                PaxScrub::Len { digits, len } => {
-                    if b.is_ascii_digit() && digits < 20 {
-                        match len.checked_mul(10).and_then(|v| v.checked_add(u64::from(*b - b'0'))) {
-                            Some(next) => PaxScrub::Len { digits: digits + 1, len: next },
-                            None => PaxScrub::Broken,
-                        }
-                    } else if *b == b' ' && digits > 0 {
-                        match len.checked_sub(digits as u64 + 1) {
-                            Some(rem) if rem >= 2 && rem <= after => PaxScrub::Key { rem, key_buf: [0; 9], key_len: 0 },
-                            _ => PaxScrub::Broken,
-                        }
-                    } else {
-                        PaxScrub::Broken
-                    }
-                }
-                PaxScrub::Key { rem, mut key_buf, mut key_len } => {
-                    if *b == b'=' {
-                        let k = &key_buf[..key_len];
-                        let is_path = k == b"path" || k == b"linkpath";
-                        PaxScrub::Value { rem: rem - 1, scrub_nl: !is_path }
-                    } else if *b == b'\n' || rem <= 2 {
-                        PaxScrub::Broken
-                    } else {
-                        if key_len < key_buf.len() {
-                            key_buf[key_len] = *b;
-                            key_len += 1;
-                        }
-                        PaxScrub::Key { rem: rem - 1, key_buf, key_len }
-                    }
-                }
-                PaxScrub::Value { rem, scrub_nl } => {
-                    if rem > 1 {
-                        if scrub_nl && *b == b'\n' {
-                            *b = 0;
-                        }
-                        PaxScrub::Value { rem: rem - 1, scrub_nl }
-                    } else if *b == b'\n' {
-                        PaxScrub::Len { digits: 0, len: 0 }
-                    } else {
-                        PaxScrub::Broken
-                    }
-                }
-                PaxScrub::Broken => PaxScrub::Broken,
-            };
+            let (next, scrub) = pax_scrub_step(self.state, *b, self.left - 1);
+            if scrub {
+                *b = 0;
+            }
+            self.state = next;
             self.left -= 1;
         }
         self.scrubbed.extend_from_slice(chunk);
@@ -217,17 +194,7 @@ impl<R: Read> GoNumbers<R> {
         let realsize: &[(usize, usize)] = if sparse { &REALSIZE } else { &[] };
         let mut changed = false;
         for &(a, b) in std::iter::once(&SIZE).chain(entry).chain(devices).chain(realsize) {
-            let lead = h[a..b].iter().take_while(|&&c| c == 0 || c == b' ').count();
-            if lead == b - a {
-                h[a..b - 1].fill(b'0');
-                h[b - 1] = 0;
-                changed = true;
-            } else if h[a..a + lead].contains(&0) {
-                // Leading NULs before the digits: Go skips them (parseOctal
-                // trims " \x00"); tar-rs would stop at the first one.
-                h[a..a + lead].fill(b'0');
-                changed = true;
-            }
+            changed |= fix_numeric_field(h, a, b);
         }
         if changed {
             let sum = format!("{:06o}\0 ", checksum(h));
@@ -320,7 +287,7 @@ impl<R: Read> Read for GoNumbers<R> {
 /// An octal field as tar-rs reads it: up to its first NUL, spaces trimmed.
 fn octal(field: &[u8]) -> Option<u64> {
     let text = field.split(|&b| b == 0).next().unwrap_or_default();
-    u64::from_str_radix(std::str::from_utf8(text).ok()?.trim(), 8).ok()
+    octal_digits(std::str::from_utf8(text).ok()?.trim().as_bytes())
 }
 
 /// A numeric field, octal or (high bit set) base-256, as tar-rs reads it.
@@ -329,26 +296,6 @@ fn number(field: &[u8]) -> Option<u64> {
         return octal(field);
     }
     Some(base256(field))
-}
-
-/// The `size` record of PAX extension data, the first one, as tar-rs takes it.
-fn pax_size(data: &[u8]) -> Option<u64> {
-    for line in data.split(|&b| b == b'\n') {
-        if line.is_empty() {
-            break;
-        }
-        let space = line.iter().position(|&b| b == b' ')?;
-        let len: usize = std::str::from_utf8(&line[..space]).ok()?.parse().ok()?;
-        if line.len() + 1 != len {
-            return None;
-        }
-        let rest = &line[space + 1..];
-        let eq = rest.iter().position(|&b| b == b'=')?;
-        if &rest[..eq] == b"size" {
-            return std::str::from_utf8(&rest[eq + 1..]).ok()?.parse().ok();
-        }
-    }
-    None
 }
 
 fn malformed_pax() -> io::Error {
@@ -364,24 +311,8 @@ fn next_pax_record(rest: &[u8]) -> io::Result<Option<PaxRecord<'_>>> {
     if rest.is_empty() {
         return Ok(None);
     }
-    let sp = rest.iter().position(|&b| b == b' ').ok_or_else(malformed_pax)?;
-    if sp == 0 || sp > 20 || !rest[..sp].iter().all(u8::is_ascii_digit) {
-        return Err(malformed_pax());
-    }
-    let len: usize = std::str::from_utf8(&rest[..sp])
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(malformed_pax)?;
-    if len <= sp + 2 || len > rest.len() || rest[len - 1] != b'\n' {
-        return Err(malformed_pax());
-    }
-    let kv = &rest[sp + 1..len - 1];
-    let eq = kv.iter().position(|&b| b == b'=').ok_or_else(malformed_pax)?;
-    let key = &kv[..eq];
-    if key.is_empty() || key.contains(&b'\n') {
-        return Err(malformed_pax());
-    }
-    Ok(Some(((key, &kv[eq + 1..]), &rest[len..])))
+    let (key, eq, len) = pax_record_bounds(rest).ok_or_else(malformed_pax)?;
+    Ok(Some(((&rest[key..eq], &rest[eq + 1..len - 1]), &rest[len..])))
 }
 
 /// Extracts allowed `SCHILY.xattr.*` records from raw PAX `'x'` data by
@@ -507,19 +438,13 @@ mod tests {
     }
 
     #[test]
-    fn numbers_and_pax_records_parse_as_in_tar_rs() {
+    fn numbers_parse_as_in_tar_rs() {
         assert_eq!(octal(b"0000755\0"), Some(0o755));
         assert_eq!(octal(b" 755 \0\0\0"), Some(0o755));
         assert_eq!(octal(b"\0\0\0\0"), None);
         assert_eq!(number(&[0x80, 0, 0, 0, 0, 0, 1, 0]), Some(256));
         assert_eq!(number(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1]), Some(513));
-        assert_eq!(pax_size(b"20 path=a/b/c/d/e/f\n12 size=600\n"), Some(600));
-        assert_eq!(pax_size(b"12 size=600\n11 size=10\n"), Some(600));
-        assert_eq!(pax_size(b"28 mtime=1768240195.7895585\n\0\0\0"), None);
-        assert_eq!(pax_size(b"99 size=1\n"), None);
-        assert_eq!(pax_size(b"11 size=512"), None, "missing trailing newline");
-        assert_eq!(pax_size(b"24 comment=a\n12 size=512\n"), None, "embedded newline breaks line length");
-        assert_eq!(pax_size(b"11 foobar!\n12 size=512\n"), None, "record without '=' aborts parsing");
+        // pax_size's records: proofs/init-tarnum-pax-size.json, whose witnesses are these inputs.
     }
 
     /// A reader that yields at most `step` bytes at a time, and `Interrupted`

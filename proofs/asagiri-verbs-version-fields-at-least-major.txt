@@ -1,0 +1,17 @@
+    proof {
+        lemma_dot_end(ver@, 0);
+    }
+    while i < n && ver[i] != b'.'
+        invariant
+            n == ver@.len(),
+            n <= isize::MAX,
+            0 <= i <= dot_end(ver@, 0) <= n,
+            forall|k: int| 0 <= k < dot_end(ver@, 0) ==> ver@[k] != b'.',
+            dot_end(ver@, 0) == n || ver@[dot_end(ver@, 0)] == b'.',
+            major_digits <= i,
+            major_ok ==> prefix(ver@, if i > 0 && ver@[0] == b'+' { 1 } else { 0 }, i as int) == Some(major as int),
+            major_ok ==> major_digits as int == i as int - (if i > 0 && ver@[0] == b'+' { 1int } else { 0int }),
+            !major_ok ==> prefix(ver@, if i > 0 && ver@[0] == b'+' { 1 } else { 0 }, i as int) is None,
+            i == 0 ==> major_ok && major == 0,
+        decreases n - i,
+    {

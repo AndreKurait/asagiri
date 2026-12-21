@@ -16,11 +16,13 @@ use serde_json::Value;
 use super::syscall_table;
 
 mod action_value;
+mod branch_jumps;
 mod call;
 mod condition_keeps;
 mod tree;
 
 use action_value::{Act, ActionError, MAX_ERRNO, RET_ALLOW, RET_ERRNO, RET_KILL, RET_LOG, RET_TRACE, action_value};
+use branch_jumps::branch_jumps;
 use condition_keeps::condition_keeps;
 
 const LD_W_ABS: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
@@ -300,14 +302,15 @@ const fn ret(action: u32) -> libc::sock_filter {
 
 /// `then` if the comparison of the loaded word with `k` holds, `otherwise`
 /// if not. Both end in a return on every path, so nothing has to jump back
-/// out of them.
+/// out of them. Where the head's jumps land: [`branch_jumps`].
 fn branch(code: u16, k: u32, mut then: Vec<libc::sock_filter>, otherwise: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
     let mut out = Vec::with_capacity(then.len() + otherwise.len() + 2);
-    match u8::try_from(then.len()) {
-        Ok(skip) => out.push(libc::sock_filter { code, jt: 0, jf: skip, k }),
-        // A conditional jump reaches 255 instructions; an unconditional one
-        // goes the rest of the way.
-        Err(_) => out.extend([libc::sock_filter { code, jt: 1, jf: 0, k }, stmt(JA, then.len() as u32)]),
+    // A conditional jump reaches 255 instructions; an unconditional one
+    // goes the rest of the way.
+    let (jt, jf, far) = branch_jumps(then.len());
+    out.push(libc::sock_filter { code, jt, jf, k });
+    if let Some(skip) = far {
+        out.push(stmt(JA, skip));
     }
     out.append(&mut then);
     out.extend(otherwise);

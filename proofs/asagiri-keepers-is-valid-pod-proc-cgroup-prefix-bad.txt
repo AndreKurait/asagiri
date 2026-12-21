@@ -1,0 +1,4 @@
+                // Not `asagiri-`.
+                proof {
+                    assert(s@.subrange(from as int, to as int).subrange(0, 8)[k as int] != SCOPE_PREFIX@[k as int]);
+                }

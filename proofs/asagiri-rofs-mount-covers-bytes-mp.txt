@@ -1,0 +1,10 @@
+
+        invariant
+            m <= mp@.len(),
+            trim(mp@) == trim(mp@.subrange(0, m as int)),
+        decreases m,
+    {
+        proof {
+            lemma_trim_step(mp@, m as int);
+        }
+        m -= 1;

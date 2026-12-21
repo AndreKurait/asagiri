@@ -1,0 +1,8 @@
+    while i < text.len()
+        invariant
+            start(text@) <= i <= text@.len(),
+            start(text@) < text@.len(),
+            octal_run(text@, start(text@), i as int),
+            value as int == oct(text@, start(text@), i as int),
+        decreases text@.len() - i,
+    {

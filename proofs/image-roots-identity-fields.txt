@@ -1,0 +1,6 @@
+    proof {
+        lemma_elem_prefix(after_signature@);
+        lemma_elem_prefix(after_validity@);
+        lemma_elem_prefix(after_subject@);
+    }
+    Some((issuer, subject, spki))

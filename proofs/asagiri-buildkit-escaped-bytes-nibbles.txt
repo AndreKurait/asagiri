@@ -1,0 +1,4 @@
+            let (high, low) = (byte >> 4, byte & 15);
+            proof {
+                lemma_nibbles(byte);
+            }

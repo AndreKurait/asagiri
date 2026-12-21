@@ -1,0 +1,5 @@
+        proof {
+            words();
+            assert(line@.subrange(start as int, end as int) =~= line@.subrange(start as int, end as int));
+        }
+        if &line[start..end] == IMAGE.as_slice() {

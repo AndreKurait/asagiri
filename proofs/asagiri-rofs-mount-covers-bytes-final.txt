@@ -1,0 +1,12 @@
+        i += 1;
+    }
+    proof {
+        assert(norm(target@) == target@.subrange(0, t as int));
+        assert(norm(target@).subrange(0, m as int) =~= norm(mp@));
+        if t == m {
+            assert(norm(target@) =~= norm(mp@));
+        } else {
+            assert(norm(target@)[m as int] == target@[m as int]);
+            assert(norm(target@).len() != norm(mp@).len());
+        }
+    }

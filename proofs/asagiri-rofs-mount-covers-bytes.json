@@ -1,0 +1,93 @@
+{
+  "summary": "A mount point covers a path exactly as the engine's original rule over both without trailing slashes (empty is /): the root covers every path, and any other mount point covers itself and exactly the paths that continue it with a /, never a sibling such as /var/lib/asagiri2.",
+  "source": "crates/asagiri/src/daemon/rofs/mount_covers_bytes.rs",
+  "signature": "pub(super) fn mount_covers_bytes(mp: &[u8], target: &[u8]) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut m = mp.len();",
+      "file": "proofs/asagiri-rofs-mount-covers-bytes-mp-start.txt"
+    },
+    {
+      "anchor": "    let mut t = target.len();",
+      "file": "proofs/asagiri-rofs-mount-covers-bytes-target-start.txt"
+    },
+    {
+      "anchor": " {\n        m -= 1;",
+      "file": "proofs/asagiri-rofs-mount-covers-bytes-mp.txt"
+    },
+    {
+      "anchor": " {\n        t -= 1;",
+      "file": "proofs/asagiri-rofs-mount-covers-bytes-target.txt"
+    },
+    {
+      "anchor": "    if m == 0 {",
+      "file": "proofs/asagiri-rofs-mount-covers-bytes-trimmed.txt"
+    },
+    {
+      "anchor": " {\n        if mp[i] != target[i] {",
+      "file": "proofs/asagiri-rofs-mount-covers-bytes-prefix.txt"
+    },
+    {
+      "anchor": "        i += 1;\n    }",
+      "file": "proofs/asagiri-rofs-mount-covers-bytes-final.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "sibling-covered",
+      "before": "target[m] == b'/'",
+      "after": "true"
+    },
+    {
+      "name": "trailing-slash-kept",
+      "before": "while m > 0 && mp",
+      "after": "while m > 1 && mp"
+    },
+    {
+      "name": "root-not-special",
+      "before": "    if m == 0 {\n        return true;",
+      "after": "    if m == 0 {\n        return t == 0;"
+    },
+    {
+      "name": "last-byte-unchecked",
+      "before": "while i < m",
+      "after": "while i + 1 < m"
+    },
+    {
+      "name": "shorter-path-covered",
+      "before": "    if t < m {\n        return false;",
+      "after": "    if t < m {\n        return true;"
+    },
+    {
+      "name": "target-slashes-kept",
+      "before": "while t > 0 && target",
+      "after": "while t > 1 && target"
+    },
+    {
+      "name": "equal-length-refused",
+      "before": "t == m || target",
+      "after": "false || target"
+    },
+    {
+      "name": "review-backslash-separator",
+      "before": "target[m] == b'/'",
+      "after": "target[m] == b'/' || target[m] == b'\\\\'"
+    },
+    {
+      "name": "review-one-short-target",
+      "before": "    if t < m {",
+      "after": "    if t + 1 < m {"
+    }
+  ],
+  "retired_tests": []
+}

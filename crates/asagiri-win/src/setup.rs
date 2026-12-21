@@ -18,9 +18,15 @@ use sha2::{Digest, Sha256};
 use crate::app::Handle;
 use crate::engine::{tr, trf};
 
+mod final_path_form;
 mod needs_setup;
+mod ready_step_for;
+mod restart_after_admin;
 mod wsl_step;
+use final_path_form::{FinalPath, final_path_form};
 use needs_setup::needs_setup;
+use ready_step_for::ready_step_for;
+use restart_after_admin::restart_after_admin;
 use wsl_step::{Wsl, WslStep, wsl_step};
 
 /// A file setup downloads: what it is, from where, and what it must hash to.
@@ -252,15 +258,13 @@ fn is_disk_file(file: &std::fs::File) -> bool {
     unsafe { GetFileType(file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE) == FILE_TYPE_DISK }
 }
 
+/// The form is final_path_form's (setup/final_path_form.rs): its prefixes
+/// are ASCII, so the cuts below fall on character boundaries.
 fn normalize_final_path(raw: &str) -> PathBuf {
-    let normalized = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else if let Some(drive) = raw.strip_prefix(r"\\?\")
-        && matches!(drive.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..])
-    {
-        drive.to_owned()
-    } else {
-        raw.to_owned()
+    let normalized = match final_path_form(raw.as_bytes()) {
+        FinalPath::Unc => format!(r"\\{}", &raw[8..]),
+        FinalPath::Drive => raw[4..].to_owned(),
+        FinalPath::Keep => raw.to_owned(),
     };
     PathBuf::from(normalized)
 }
@@ -582,17 +586,9 @@ fn current_step(s: &Saved) -> (&'static str, Option<String>) {
 /// The step for a WSL that is ready, from what it lists: the engine or the
 /// tools once setup's distro is there (the engine again while the test
 /// container's pull has not worked), otherwise Choose a Linux.
+/// The decision is ready_step_for's (setup/ready_step_for.rs).
 fn ready_step(s: &Saved, listed: Option<&[String]>, alive: impl FnOnce() -> bool) -> &'static str {
-    match &s.distro {
-        Some(d) if listed.is_some_and(|l| l.contains(d)) => {
-            if s.test_error.is_none() && alive() {
-                "tools"
-            } else {
-                "engine"
-            }
-        }
-        _ => "choose",
-    }
+    ready_step_for(s.distro.as_deref(), listed, s.test_error.is_some(), alive)
 }
 
 /// What setup turned on and a restart did not bring.
@@ -857,14 +853,6 @@ fn admin_args(msi: Option<&str>) -> Vec<&str> {
         Some(msi) => vec!["-Wsl", "-Msi", msi, "-Sha256", WSL_MSI.sha256],
         None => vec!["-Components"],
     }
-}
-
-/// Whether step 1 ends at the restart rather than at Choose a Linux, once
-/// the elevated run succeeded: Windows asked for one (3010), WSL does not
-/// answer yet, or its optional components still read as off (they take
-/// effect at the restart).
-fn restart_after_admin(code: i32, answers: impl FnOnce() -> bool, components_off: impl FnOnce() -> bool) -> bool {
-    code == 3010 || !answers() || components_off()
 }
 
 /// Step 1: download WSL, then in one elevated run turn on WSL's optional
@@ -1461,6 +1449,7 @@ mod tests {
         use super::{needs_setup, ready_step, step_from, Saved, Wsl};
         let saved: Saved = serde_json::from_str(r#"{"done":false,"distro":"asagiri","lastError":"pull failed"}"#).unwrap();
         let installed = vec!["asagiri".to_owned()];
+        // Kept: it also checks that the persisted `"done":false` reads back as unfinished.
         assert!(needs_setup(saved.done, saved.distro.as_deref(), || panic!("unfinished setup must not wait for WSL")));
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(installed.as_slice()), || false)), ("engine", None));
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(installed.as_slice()), || true)), ("tools", None));
@@ -1469,12 +1458,9 @@ mod tests {
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || true, || panic!("repair the Windows component first")), ("welcome", None));
         let failed_pull = Saved { test_error: Some("proxy refused".into()), ..saved.clone() };
         assert_eq!(step_from(Wsl::There, &failed_pull, |_| true, || false, || ready_step(&failed_pull, Some(installed.as_slice()), || true)), ("engine", None));
+        // Whether the window opens on setup is needs_setup's
+        // (proofs/win-setup-needs-setup.rs).
         let complete = Saved { done: true, ..saved };
-        assert!(!needs_setup(complete.done, complete.distro.as_deref(), || Some(installed.clone())));
-        assert!(needs_setup(complete.done, complete.distro.as_deref(), || Some(Vec::new())));
-        // No wsl.exe at all lists nothing (listing_by): setup. WSL timing out
-        // or failing otherwise lists nothing known: not setup.
-        assert!(!needs_setup(complete.done, complete.distro.as_deref(), || None));
         let restarting = Saved { restart_after: Some(123), ..complete };
         assert_eq!(step_from(Wsl::Missing, &restarting, |_| panic!("WSL is absent"), || panic!("WSL is absent"), || panic!("WSL is absent")), ("welcome", None));
         assert_eq!(step_from(Wsl::There, &restarting, |at| { assert_eq!(at, 123); false }, || panic!("restart is pending"), || panic!("restart is pending")), ("restart", None));
@@ -1681,7 +1667,7 @@ mod tests {
 
     #[test]
     fn step_one_turns_on_the_components_alone_for_an_installed_wsl() {
-        use super::{admin_args, restart_after_admin, step_from, Saved, Wsl, COMPONENTS_STILL_OFF};
+        use super::{admin_args, step_from, Saved, Wsl, COMPONENTS_STILL_OFF};
         assert_eq!(admin_args(None), ["-Components"]);
         assert_eq!(admin_args(Some(r"C:\wsl.msi")), ["-Wsl", "-Msi", r"C:\wsl.msi", "-Sha256", super::WSL_MSI.sha256]);
 
@@ -1702,13 +1688,8 @@ mod tests {
         assert_eq!(step_from(Wsl::There, &waiting, always, || false, ready), ("engine", None));
         // Silent: Choose a Linux, saying why.
         assert_eq!(step_from(Wsl::Silent("slow".into()), &fresh, always, || panic!("asked"), ready), ("choose", Some("slow".into())));
-
-        // After the elevated run: restart on 3010, on a WSL that does not
-        // answer, or when the components still read as off.
-        assert!(restart_after_admin(3010, || panic!("asked"), || panic!("asked")));
-        assert!(restart_after_admin(0, || false, || panic!("asked")));
-        assert!(restart_after_admin(0, || true, || true));
-        assert!(!restart_after_admin(0, || true, || false));
+        // After the elevated run, restart_after_admin decides the restart
+        // (proofs/win-setup-restart-after-admin.rs).
     }
 
     /// Kiri-297: the component setup turned on still reads as off after the
@@ -1828,8 +1809,6 @@ mod tests {
         assert!(needs_setup(true, Some("asagiri"), || listed_by(quiet("cmd.exe").raw_arg("/c echo Ubuntu"), ten)));
         // No WSL at all lists nothing: setup.
         assert!(needs_setup(true, Some("asagiri"), || listed_by(&mut std::process::Command::new("asagiri-no-such-wsl.exe"), ten)));
-        // A first run never waits on WSL before the window opens.
-        assert!(needs_setup(false, Some("asagiri"), || panic!("asked WSL")));
     }
 
     #[test]
@@ -1901,7 +1880,6 @@ mod tests {
         assert!(loaded.done);
         assert_eq!(loaded.linux.as_deref(), Some("asagiri"));
         assert_eq!(loaded.distro.as_deref(), Some("asagiri"));
-        assert!(!super::needs_setup(loaded.done, loaded.distro.as_deref(), || Some(vec!["asagiri".to_owned()])));
         let disk = std::fs::read_to_string(&tmp).unwrap();
         assert!(!disk.contains("\\u0000") && !disk.contains('\0'), "{disk}");
         assert!(disk.contains(r#""distro": "asagiri""#), "{disk}");

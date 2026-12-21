@@ -1,0 +1,5 @@
+                    out.push(p[copied]);
+                    proof {
+                        assert(!sep(p@[copied as int]));
+                        assert(p@.subrange(start as int, copied + 1) =~= p@.subrange(start as int, copied as int).push(p@[copied as int]));
+                    }

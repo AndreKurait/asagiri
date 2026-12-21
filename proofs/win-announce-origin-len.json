@@ -1,0 +1,85 @@
+{
+  "summary": "The update feed's origin is https:// and a nonempty host of ASCII letters, digits and - . :, or http://127.0.0.1: or http://localhost: and a nonempty port of digits, each up to the first slash or the end; any other feed has none (length 0).",
+  "source": "crates/asagiri-win/src/announce/origin_len.rs",
+  "signature": "pub(super) fn origin_len(feed: &[u8]) -> usize {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while https && i < HTTPS.len() {",
+      "file": "proofs/win-announce-origin-len-https.txt"
+    },
+    {
+      "anchor": "    while (ip || name) && j < LOOPBACK.len() {",
+      "file": "proofs/win-announce-origin-len-test.txt"
+    },
+    {
+      "anchor": "    while end < feed.len() && feed[end] != b'/' {",
+      "file": "proofs/win-announce-origin-len-host.txt"
+    },
+    {
+      "anchor": "        if !ok {",
+      "file": "proofs/win-announce-origin-len-bad.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "plain-http-feed",
+      "before": "b'h', b't', b't', b'p', b's', b':', b'/', b'/'",
+      "after": "b'h', b't', b't', b'p', b':', b'/', b'/', b'/'"
+    },
+    {
+      "name": "userinfo-in-host",
+      "before": "b'-' | b'.' | b':')",
+      "after": "b'-' | b'.' | b':' | b'@')"
+    },
+    {
+      "name": "named-port",
+      "before": "            matches!(b, b'0'..=b'9')\n",
+      "after": "            matches!(b, b'0'..=b'z')\n"
+    },
+    {
+      "name": "other-loopback",
+      "before": "b'1', b'2', b'7', b'.', b'0', b'.', b'0', b'.', b'1'",
+      "after": "b'1', b'2', b'7', b'.', b'0', b'.', b'0', b'.', b'2'"
+    },
+    {
+      "name": "empty-host",
+      "before": "if end == start { 0 } else { end }",
+      "after": "end"
+    },
+    {
+      "name": "host-checked-as-port",
+      "before": "let ok = if https {",
+      "after": "let ok = if !https {"
+    },
+    {
+      "name": "first-host-byte-unchecked",
+      "before": "let mut end = start;",
+      "after": "let mut end = start + 1;"
+    },
+    {
+      "name": "scheme-byte-skipped",
+      "before": "https = feed[i] == HTTPS[i];",
+      "after": "https = feed[i] == HTTPS[i] || i == 4;"
+    },
+    {
+      "name": "no-localhost",
+      "before": "else if ip || name {",
+      "after": "else if ip {"
+    },
+    {
+      "name": "cut-at-a-bad-byte",
+      "before": "            return 0;\n        }\n        end += 1;",
+      "after": "            break;\n        }\n        end += 1;"
+    }
+  ],
+  "retired_tests": []
+}

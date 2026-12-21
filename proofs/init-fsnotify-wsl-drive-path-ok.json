@@ -1,0 +1,104 @@
+{
+  "summary": "A path is a file on a WSL drive exactly when the automount root starts and ends with a slash, the path's UTF-8 bytes hold no newline, carriage return or NUL, and they are the root, one ASCII letter, a slash, and a relative part with a non-slash byte and no '.' or '..' component; then the byte after the root is ASCII and the next a slash, so split_wsl_drive_path's slices (not themselves proved) are at char boundaries.",
+  "source": "crates/asagiri-init/src/linux/fsnotify/wsl_drive_path_ok.rs",
+  "signature": "pub(super) fn wsl_drive_path_ok(path: &str, automount_root: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 0;\n    while index < bytes.len() {",
+      "file": "proofs/init-fsnotify-wsl-drive-path-ok-clean.txt"
+    },
+    {
+      "anchor": "    while at < n {",
+      "file": "proofs/init-fsnotify-wsl-drive-path-ok-prefix.txt"
+    },
+    {
+      "anchor": "        if bytes[at] != root[at] {",
+      "file": "proofs/init-fsnotify-wsl-drive-path-ok-mismatch.txt"
+    },
+    {
+      "anchor": "    let mut k = n + 2;\n    while k < bytes.len() {",
+      "file": "proofs/init-fsnotify-wsl-drive-path-ok-rel.txt"
+    },
+    {
+      "anchor": "        {\n            return false;",
+      "file": "proofs/init-fsnotify-wsl-drive-path-ok-dot.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "root-without-trailing-slash",
+      "before": " || root[root.len() - 1] != b'/'",
+      "after": ""
+    },
+    {
+      "name": "relative-root",
+      "before": "root.is_empty() || root[0] != b'/' ||",
+      "after": "root.is_empty() ||"
+    },
+    {
+      "name": "nul-allowed",
+      "before": "|| bytes[index] == 0 {",
+      "after": "|| bytes[index] == 1 {"
+    },
+    {
+      "name": "one-byte-name-refused",
+      "before": "bytes.len() - n < 3",
+      "after": "bytes.len() - n < 4"
+    },
+    {
+      "name": "prefix-skips-first-byte",
+      "before": "let mut at = 0;",
+      "after": "let mut at = 1;"
+    },
+    {
+      "name": "digit-drive",
+      "before": "b'A'..=b'Z' | b'a'..=b'z'",
+      "after": "b'0'..=b'Z' | b'a'..=b'z'"
+    },
+    {
+      "name": "drive-without-slash",
+      "before": " || bytes[n + 1] != b'/'",
+      "after": ""
+    },
+    {
+      "name": "dot-allowed",
+      "before": "(k + 1 == bytes.len() || bytes[k + 1] == b'/' || (",
+      "after": "(("
+    },
+    {
+      "name": "dotdot-allowed",
+      "before": " || (bytes[k + 1] == b'.' && (k + 2 == bytes.len() || bytes[k + 2] == b'/'))",
+      "after": ""
+    },
+    {
+      "name": "dotdot-inside-a-name",
+      "before": "            && bytes[k - 1] == b'/'\n",
+      "after": ""
+    },
+    {
+      "name": "empty-relative-accepted",
+      "before": "    has_component\n}",
+      "after": "    true\n}"
+    },
+    {
+      "name": "review-slashes-count-as-component",
+      "before": "if bytes[k] != b'/' {",
+      "after": "if bytes[k] != b'.' {"
+    },
+    {
+      "name": "review-carriage-return-allowed",
+      "before": "bytes[index] == b'\\r'",
+      "after": "bytes[index] == b'\\t'"
+    }
+  ],
+  "retired_tests": []
+}

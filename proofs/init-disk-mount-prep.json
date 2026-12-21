@@ -1,0 +1,25 @@
+{
+  "summary": "Before mounting, the data disk is left alone exactly when its ext4 has no error state and already spans every whole block of the device, repaired when it has the error state, and grown (after e2fsck) exactly when the device holds at least one more whole block, to exactly bytes / block_size blocks.",
+  "source": "crates/asagiri-init/src/linux/disk/mount_prep.rs",
+  "signature": "pub(super) fn mount_prep(bytes: u64, blocks: u64, block_size: u64, has_errors: bool) -> MountPrep {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    let target_blocks = bytes / block_size;", "file": "proofs/init-disk-mount-prep-target.txt"}
+  ],
+  "mutants": [
+    {"name": "equal-size-grown", "before": "target_blocks > blocks;", "after": "target_blocks >= blocks;"},
+    {"name": "grow-one-block-too-far", "before": "(false, true) => MountPrep::Grow(target_blocks),", "after": "(false, true) => MountPrep::Grow(target_blocks + 1),"},
+    {"name": "error-state-skipped", "before": "(true, false) => MountPrep::Repair,", "after": "(true, false) => MountPrep::Ready,"},
+    {"name": "repair-forgotten-when-growing", "before": "(true, true) => MountPrep::RepairAndGrow(target_blocks),", "after": "(true, true) => MountPrep::Grow(target_blocks),"},
+    {"name": "clean-disk-checked", "before": "(false, false) => MountPrep::Ready,", "after": "(false, false) => MountPrep::Repair,"},
+    {"name": "grow-to-current-size", "before": "(true, true) => MountPrep::RepairAndGrow(target_blocks),", "after": "(true, true) => MountPrep::RepairAndGrow(blocks),"},
+    {"name": "review-grow-marks-repair", "before": "(false, true) => MountPrep::Grow(target_blocks),", "after": "(false, true) => MountPrep::RepairAndGrow(target_blocks),"},
+    {"name": "review-bytes-compared-to-blocks", "before": "let needs_grow = target_blocks > blocks;", "after": "let needs_grow = bytes > blocks;"}
+  ],
+  "retired_tests": []
+}

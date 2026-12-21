@@ -18,6 +18,11 @@ mod mac_share_path;
 
 use mac_share_path::is_mac_share_path;
 
+// Whether a guest's store id is 32 hex digits (proved for every input).
+mod is_store_id;
+
+use is_store_id::is_store_id;
+
 /// The virtiofs tag the guest mounts the Mac's folders under: `/mnt/mac`.
 pub const MAC_TAG: &str = "asagiri-mac";
 
@@ -564,7 +569,7 @@ fn unexpected(wanted: &str, got: &Msg<'_>) -> io::Error {
 
 /// Validates a 32-hex `store_id` from `Hello.store_id` and normalises it to lowercase.
 pub(crate) fn validate_store_id(store_id: &str) -> io::Result<String> {
-    if store_id.len() != 32 || !store_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_store_id(store_id.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("invalid guest store_id {store_id:?}")));
     }
     Ok(store_id.to_ascii_lowercase())

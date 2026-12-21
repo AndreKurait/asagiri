@@ -16,40 +16,16 @@ use sha2::{Digest, Sha256};
 use crate::update::Release;
 
 mod mime;
+mod src_ok;
 
 use mime::mime;
+use src_ok::src_ok;
 
 /// The biggest picture accepted.
 const MAX_IMAGE: u64 = 1 << 20;
 /// The last picture fetched and checked, by its SHA-256: the 6-hourly check
 /// finds the same release again and need not fetch it again.
 static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
-
-/// `http://127.0.0.1:<port>/` when the feed is a test feed on this machine
-/// (`ASAGIRI_UPDATE_URL`): its pictures may come from the same place.
-fn loopback_base(feed: Option<&str>) -> Option<String> {
-    let feed = feed?.trim();
-    let rest = feed.strip_prefix("http://127.0.0.1:").or_else(|| feed.strip_prefix("http://localhost:"))?;
-    let port = rest.split('/').next()?;
-    (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{}{port}/", &feed[..feed.len() - rest.len()]))
-}
-
-/// `https://<host>[:port]/` of the configured feed (`ASAGIRI_UPDATE_URL`):
-/// an announcement's pictures come from the feed's own origin only. None
-/// without a feed, so nothing is fetched.
-fn feed_base(feed: Option<&str>) -> Option<String> {
-    let rest = feed?.trim().strip_prefix("https://")?;
-    let host = rest.split('/').next()?;
-    (!host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:".contains(&b))).then(|| format!("https://{host}/"))
-}
-
-/// Whether a picture may be fetched from `src`: a plain path on the
-/// configured feed's origin, or under a local test feed.
-fn src_ok(src: &str, feed: Option<&str>) -> bool {
-    let path_ok = |rest: &str| !rest.is_empty() && !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b));
-    let under = |base: Option<String>| base.is_some_and(|base| src.strip_prefix(base.as_str()).is_some_and(path_ok));
-    under(feed_base(feed)) || under(loopback_base(feed))
-}
 
 /// The picture as a `data:` address, when it is the one the feed promised.
 fn data_url(bytes: &[u8], sha256: &str) -> Option<String> {
@@ -165,30 +141,23 @@ mod tests {
         Release { version: "0.3.0".into(), url: String::new(), sha256: String::new(), notes: String::new(), notes_url: String::new(), announce: Some(announce) }
     }
 
+    /// src_ok takes white space off the feed by its UTF-8 bytes (the Verus
+    /// contract asagiri-announce-src-ok lists them); this ties that list to
+    /// str::trim, which the check used to call.
     #[test]
-    fn pictures_come_only_from_the_feeds_origin_or_a_local_test_feed() {
-        assert!(src_ok("https://updates.example.org/announce/0.3.0/forge.png", Some(FEED)));
-        assert!(src_ok("http://127.0.0.1:4731/forge.png", Some("http://127.0.0.1:4731/latest-mac-arm64.json")));
-        for bad in [
-            "https://updates.example.org/",
-            "https://updates.example.org/a/../b.png",
-            "https://updates.example.org/a.png?x=1",
-            "https://updates.example.org.evil.example/a.png",
-            "http://updates.example.org/a.png",
-            "https://example.com/a.png",
-            "https://downloads.example.net/a.png",
-            "http://127.0.0.1:4731/forge.png",
-            "file:///etc/passwd",
-        ] {
-            assert!(!src_ok(bad, Some(FEED)), "{bad}");
+    fn the_white_space_around_the_feed_is_what_str_trim_takes() {
+        const SRC: &str = "https://updates.example.org/a.png";
+        let mut feed = String::new();
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            feed.clear();
+            feed.push(c);
+            feed.push_str("https://updates.example.org");
+            assert_eq!(src_ok(SRC, Some(&feed)), c.is_whitespace(), "before: U+{:04X}", c as u32);
+            feed.clear();
+            feed.push_str("https://updates.example.org");
+            feed.push(c);
+            assert_eq!(src_ok(SRC, Some(&feed)), src_ok(SRC, Some(feed.trim())), "after: U+{:04X}", c as u32);
         }
-        // No feed configured (the default): nothing is fetched from anywhere.
-        assert!(!src_ok("https://updates.example.org/a.png", None));
-        assert!(!src_ok("https://updates.example.org/a.png", Some("  ")));
-        assert!(!src_ok("https://updates.example.org/a.png", Some("http://updates.example.org/asagiri.json")));
-        assert!(!src_ok("https://evil.example/a.png", Some("https://user@evil.example/asagiri.json")));
-        assert!(!src_ok("http://127.0.0.1:9/forge.png", Some("http://127.0.0.1:4731/latest.json")));
-        assert!(!src_ok("http://127.0.0.1:4731/forge.png", Some(FEED)));
     }
 
     #[test]

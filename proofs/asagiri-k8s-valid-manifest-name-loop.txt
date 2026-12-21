@@ -1,0 +1,11 @@
+    while index < len
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(name@),
+            len == bytes@.len(),
+            1 <= len <= 128,
+            bytes@[0] != b'.' && bytes@[0] != b'-',
+            0 <= index <= len,
+            forall|i: int| 0 <= i < index ==> name_byte(#[trigger] bytes@[i]),
+            forall|i: int| #![trigger bytes@[i]] 0 <= i < index ==> !double_dot(bytes@, i),
+        decreases len - index,
+    {

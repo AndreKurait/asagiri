@@ -1,0 +1,20 @@
+
+        invariant
+            0 < m <= t <= target@.len(),
+            m <= mp@.len(),
+            i <= m,
+            norm(mp@) == mp@.subrange(0, m as int),
+            trim(target@) == target@.subrange(0, t as int),
+            mp@[m - 1] != 47u8,
+            forall|j: int| 0 <= j < i ==> mp@[j] == target@[j],
+        decreases m - i,
+    {
+        proof {
+            assert(norm(target@) == target@.subrange(0, t as int));
+            if mp@[i as int] != target@[i as int] {
+                assert(norm(target@)[i as int] != norm(mp@)[i as int]);
+                assert(norm(target@) != norm(mp@));
+                assert(norm(target@).subrange(0, m as int)[i as int] != norm(mp@)[i as int]);
+            }
+        }
+        if mp[i] != target[i] {

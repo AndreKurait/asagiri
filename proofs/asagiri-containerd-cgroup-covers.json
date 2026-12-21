@@ -1,0 +1,61 @@
+{
+  "summary": "A peer's cgroup v2 path is covered by a registered cgroup, for every pair of byte strings, exactly when it equals the registered path or continues it with '/', so a sibling that only shares a string prefix and a parent are never covered.",
+  "source": "crates/asagiri/src/daemon/containerd/cgroup_covers.rs",
+  "signature": "pub(super) fn cgroup_covers(peer: &[u8], cg: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < cg.len() {",
+      "file": "proofs/asagiri-containerd-cgroup-covers-loop.txt"
+    },
+    {
+      "anchor": "        if peer[i] != cg[i] {",
+      "file": "proofs/asagiri-containerd-cgroup-covers-diff.txt"
+    },
+    {
+      "anchor": "    }\n    peer.",
+      "file": "proofs/asagiri-containerd-cgroup-covers-tail.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "sibling-prefix-covered",
+      "before": " || peer[cg.len()] == b'/'",
+      "after": " || peer[cg.len()] != 0"
+    },
+    {
+      "name": "last-byte-unchecked",
+      "before": "        i += 1;\n",
+      "after": "        i += 2;\n"
+    },
+    {
+      "name": "parent-covered",
+      "before": "    if peer.len() < cg.len() {\n        return false;",
+      "after": "    if peer.len() < cg.len() {\n        return true;"
+    },
+    {
+      "name": "equal-not-covered",
+      "before": "peer.len() == cg.len() || ",
+      "after": "peer.len() + 1 == cg.len() || "
+    },
+    {
+      "name": "review-first-byte-unchecked",
+      "before": "let mut i = 0usize;",
+      "after": "let mut i = 1usize;"
+    },
+    {
+      "name": "review-slash-at-peer-end",
+      "before": "peer[cg.len()] == b'/'",
+      "after": "peer[peer.len() - 1] == b'/'"
+    }
+  ],
+  "retired_tests": []
+}

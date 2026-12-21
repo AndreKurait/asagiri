@@ -1,0 +1,54 @@
+{
+  "summary": "A port-forward writer refuses every chunk once stopped, takes an empty chunk with its count unchanged, and takes any other chunk exactly when the queued bytes plus its length, without wrapping, stay within 4 MiB, the count then growing by exactly that length; past the cap it stops, for every count and length.",
+  "source": "crates/asagiri/src/daemon/cri/stream/forward_admit.rs",
+  "signature": "pub(super) fn forward_admit(queued: usize, len: usize, closed: bool) -> Admit {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "cap-reached-is-overflow",
+      "before": "> MAX_FORWARD_WRITE_BYTES {",
+      "after": ">= MAX_FORWARD_WRITE_BYTES {"
+    },
+    {
+      "name": "stopped-writer-takes-chunks",
+      "before": "if closed {",
+      "after": "if false {"
+    },
+    {
+      "name": "count-not-grown",
+      "before": "Admit::Queue(queued + len)",
+      "after": "Admit::Queue(queued)"
+    },
+    {
+      "name": "wrapping-sum",
+      "before": "queued.saturating_add(len) >",
+      "after": "queued.wrapping_add(len) >"
+    },
+    {
+      "name": "empty-chunk-checked-against-cap",
+      "before": "if len == 0 {",
+      "after": "if false {"
+    },
+    {
+      "name": "cap-doubled",
+      "before": "4 * 1024 * 1024;",
+      "after": "8 * 1024 * 1024;"
+    },
+    {
+      "name": "review-stopped-writer-overflows",
+      "before": "return Admit::Closed;",
+      "after": "return Admit::Overflow;"
+    },
+    {
+      "name": "review-one-byte-chunk-dropped",
+      "before": "if len == 0 {",
+      "after": "if len <= 1 {"
+    }
+  ],
+  "retired_tests": []
+}

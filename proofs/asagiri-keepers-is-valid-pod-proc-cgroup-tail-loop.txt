@@ -1,0 +1,19 @@
+    while tail < end
+        invariant
+            cg@.len() > 0,
+            printable(cg@),
+            p_len <= parent@.len(),
+            parent@.subrange(0, p_len as int) == trimmed(parent@),
+            trimmed(parent@).len() > 0 ==> trimmed(parent@).last() != 0x2fu8,
+            1 <= p_len,
+            parent_ok(parent@.subrange(0, p_len as int)),
+            start <= end <= cg@.len(),
+            cg@.subrange(start as int, end as int) == relative(cg@),
+            !has_dot_segment(cg@.subrange(start as int, end as int)),
+            start + p_len + 1 < end,
+            cg@.subrange(start as int, end as int).subrange(0, p_len as int) == parent@.subrange(0, p_len as int),
+            cg@[start + p_len] == 0x2fu8,
+            start + p_len + 1 <= tail <= end,
+            forall|j: int| start + p_len + 1 <= j < tail ==> #[trigger] cg@[j] != 0x2fu8,
+        decreases end - tail,
+    {

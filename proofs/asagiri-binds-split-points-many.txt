@@ -1,0 +1,7 @@
+            if spec[rest] == b':' {
+                proof {
+                    assert(!no_colon(spec@, target_end + 1, spec@.len() as int)) by {
+                        assert(spec@[rest as int] == b':');
+                    }
+                    assert(first_colon(spec@, skip as int, source_end as int) && first_colon(spec@, source_end + 1, target_end as int));
+                }

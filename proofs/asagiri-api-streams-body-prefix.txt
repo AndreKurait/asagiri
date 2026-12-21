@@ -1,0 +1,17 @@
+    while index < prefix.len()
+        invariant
+            p@ == encode_utf8(path@),
+            encode_utf8("/containers/"@) == CONTAINERS@,
+            encode_utf8("/archive"@) == ARCHIVE@,
+            encode_utf8("/asagiri/containers/"@) == ASAGIRI_CONTAINERS@,
+            encode_utf8("/upper"@) == UPPER@,
+            "PUT"@ != "POST"@,
+            prefix.len() <= p.len(),
+            suffix.len() <= p.len(),
+            index <= prefix.len(),
+            forall|k: int| 0 <= k < index ==> p@[k] == prefix@[k],
+            (method@ == "PUT"@ && prefix@ == CONTAINERS@ && suffix@ == ARCHIVE@)
+                || (method@ == "POST"@ && !image_upload(method@, path@) && prefix@ == ASAGIRI_CONTAINERS@
+                    && suffix@ == UPPER@),
+        decreases prefix.len() - index,
+    {

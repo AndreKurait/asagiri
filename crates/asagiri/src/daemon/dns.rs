@@ -8,10 +8,12 @@
 //! (`serve_relay`): the guest agent sends them here over vsock, and they're
 //! asked of the Mac's own resolvers.
 
+mod nxdomain_reply;
 mod question_end;
 mod servfail_reply;
 mod standard_query;
 
+use nxdomain_reply::nxdomain_reply;
 use question_end::question_end;
 use servfail_reply::servfail_reply;
 use standard_query::standard_query;
@@ -354,18 +356,7 @@ fn servfail(query: &[u8]) -> Vec<u8> {
 /// NXDOMAIN for `query`: a DoH/DoT `Supplemental` resolver confirmed neither
 /// `A` nor `AAAA` records exist for the queried name (#1145).
 fn nxdomain(query: &[u8]) -> Vec<u8> {
-    let end = question_end(query).unwrap_or(12).min(query.len());
-    let mut r = query[..end].to_vec();
-    r[2] = 0x80 | (query[2] & 0x79); // QR, opcode and RD kept
-    r[3] = 0x80 | 3; // RA, NXDOMAIN
-    r[6..12].fill(0);
-    if end > 12 {
-        r[4] = 0;
-        r[5] = 1;
-    } else {
-        r[4..6].fill(0);
-    }
-    r
+    nxdomain_reply(query, question_end)
 }
 
 /// The first question's name, lowercase, without the trailing dot.
@@ -463,6 +454,7 @@ fn usable_nameserver_ip(s: &str) -> Option<IpAddr> {
 /// Parses `scutil --dns` output, extracting primary nameservers and domain-scoped
 /// (`Supplemental` VPN split-DNS) resolvers from the `DNS configuration` section
 /// while ignoring `mDNS`, `asagiri.local`, and `DNS configuration (for scoped queries)` (#1067).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_scutil_dns(text: &str) -> ScutilDns {
     #[derive(Default)]
     struct Stanza {
@@ -1179,9 +1171,17 @@ mod tests {
     #[test]
     fn a_truncated_udp_reply_is_retried_over_tcp() {
         use std::io::{Read, Write};
-        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let addr = udp.local_addr().unwrap();
-        let tcp = std::net::TcpListener::bind(addr).unwrap();
+        // A port free for both: the TCP port of the one the kernel gives
+        // the UDP socket can be in use by a test beside this one (as the
+        // local port of its connection), so another is tried then.
+        let (udp, tcp, addr) = (0..100)
+            .find_map(|_| {
+                let udp = UdpSocket::bind("127.0.0.1:0").ok()?;
+                let addr = udp.local_addr().ok()?;
+                let tcp = std::net::TcpListener::bind(addr).ok()?;
+                Some((udp, tcp, addr))
+            })
+            .expect("a loopback port free for UDP and TCP");
         let udp_srv = std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             let (n, from) = udp.recv_from(&mut buf).unwrap();

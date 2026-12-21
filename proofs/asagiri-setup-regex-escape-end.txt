@@ -1,0 +1,5 @@
+    }
+    proof {
+        assert(out@ =~= esc(s@));
+    }
+    out

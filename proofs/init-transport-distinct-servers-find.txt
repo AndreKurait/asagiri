@@ -1,0 +1,13 @@
+        while k < out.len() && !skip
+            invariant
+                0 <= j < found@.len(),
+                ip == found@[j as int],
+                0 <= k <= out@.len(),
+                out@ == kept(found@, allow_loopback, j as int),
+                forall|x: [u8; 4]| #[trigger] out@.contains(x) <==> (found@.subrange(0, j as int).contains(x) && passes(x, allow_loopback)),
+                no_dup(out@),
+                skip ==> (!passes(ip, allow_loopback) || out@.contains(ip)),
+                !skip ==> passes(ip, allow_loopback),
+                !skip ==> forall|m: int| 0 <= m < k ==> #[trigger] out@[m] != ip,
+            decreases out@.len() - k,
+        {

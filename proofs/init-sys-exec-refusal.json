@@ -1,0 +1,20 @@
+{
+  "summary": "A command execve refused ends 126 for EACCES (and EISDIR on a directory), 126 or 255 for ENOEXEC (under --init or not), 127 or 255 for ENOENT on an existing file, 127 for a missing one, ENOTDIR and every other errno or none, each with its runc message kind; 255 never under --init.",
+  "source": "crates/asagiri-init/src/linux/sys/exec_refusal.rs",
+  "signature": "pub(super) fn exec_refusal(errno: Option<i32>, exists: bool, dir: bool, init: bool) -> (i32, ExecRefusal) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "eacces-swapped-for-eperm", "before": "pub(super) const EACCES: i32 = 13;", "after": "pub(super) const EACCES: i32 = 1;"},
+    {"name": "enoexec-is-255-under-init", "before": "Some(ENOEXEC) if init =>", "after": "Some(ENOEXEC) if !init =>"},
+    {"name": "missing-file-has-no-interpreter", "before": "if exists && init =>", "after": "if init =>"},
+    {"name": "eisdir-on-a-file-is-126", "before": "Some(EISDIR) if dir", "after": "Some(EISDIR) if dir || !dir"},
+    {"name": "enotdir-is-126", "before": "Some(ENOTDIR) => (127,", "after": "Some(ENOTDIR) => (126,"},
+    {"name": "missing-after-start", "before": "Some(ENOENT) => (127,", "after": "Some(ENOENT) => (255,"},
+    {"name": "enoent-swapped-for-enotdir", "before": "pub(super) const ENOENT: i32 = 2;", "after": "pub(super) const ENOENT: i32 = 20;"},
+    {"name": "other-errno-denied", "before": "_ => (127, ExecRefusal::Other)", "after": "_ => (126, ExecRefusal::Other)"},
+    {"name": "review-format-gets-quoted-message", "before": "Some(ENOEXEC) => (255, ExecRefusal::Format)", "after": "Some(ENOEXEC) => (255, ExecRefusal::QuotedFormat)"},
+    {"name": "review-dir-guard-reads-exists", "before": "Some(EACCES) if dir =>", "after": "Some(EACCES) if exists =>"}
+  ],
+  "retired_tests": []
+}

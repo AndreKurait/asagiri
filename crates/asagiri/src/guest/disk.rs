@@ -228,36 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_u64_matches_std_parse() {
-        let alphabet = *b"019+- a.";
-        let mut inputs: Vec<Vec<u8>> = vec![Vec::new()];
-        for &first in &alphabet {
-            inputs.push(vec![first]);
-            for &second in &alphabet {
-                inputs.push(vec![first, second]);
-                for &third in &alphabet {
-                    inputs.push(vec![first, second, third]);
-                }
-            }
-        }
-        for text in [
-            "18446744073709551615",
-            "18446744073709551616",
-            "+18446744073709551615",
-            "0018446744073709551615",
-            "99999999999999999999",
-            "8589934591",
-        ] {
-            inputs.push(text.as_bytes().to_vec());
-        }
-        for bytes in inputs {
-            let text = std::str::from_utf8(&bytes).unwrap();
-            let expected = if text.starts_with('+') { None } else { text.parse::<u64>().ok() };
-            assert_eq!(parse_u64(&bytes), expected, "{text:?}");
-        }
-    }
-
-    #[test]
     fn env_precedence_over_vm_json_and_invalid_env_is_rejected() {
         // ASAGIRI_DISK_GB wins over vm.json.
         assert_eq!(
@@ -365,6 +335,12 @@ mod tests {
 
     #[test]
     fn wait_unlocked_and_grow_waits_for_flock_holder_releases_lock_and_times_out() {
+        // It runs alone in a process of its own: a test beside it that forks
+        // while a holder here is open gives the child a copy of the open
+        // file, and its lock then outlives the drop.
+        if !crate::alone::rerun("guest::disk::tests::wait_unlocked_and_grow_waits_for_flock_holder_releases_lock_and_times_out") {
+            return;
+        }
         let path = std::env::temp_dir().join(format!(
             "asagiri-disk-flock-{}-{}",
             std::process::id(),

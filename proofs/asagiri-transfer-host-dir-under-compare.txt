@@ -1,0 +1,11 @@
+                proof {
+                    lemma_comp_at(dir@, ds as int, de as int);
+                    assert(emit(dir@.subrange(ds as int, de as int)) == seq![dir@.subrange(ds as int, de as int)]);
+                    lemma_prefix_cons(
+                        root@.subrange(rs as int, r as int),
+                        dir@.subrange(ds as int, de as int),
+                        comps_acc(root@, r + 1, r + 1),
+                        comps_acc(dir@, de + 1, de + 1),
+                    );
+                }
+                let rpart = &root[rs..r];

@@ -23,7 +23,14 @@
     {"name": "first-pair-unchecked", "before": "index > prefix.len() &&", "after": "index > prefix.len() + 1 &&"},
     {"name": "short-address", "before": "bytes.len() < prefix.len()", "after": "bytes.len() + 1 < prefix.len()"},
     {"name": "review-first-byte-unchecked", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
-    {"name": "review-every-later-dot-refused", "before": "bytes[index - 1] == b'.'", "after": "true"}
+    {"name": "review-every-later-dot-refused", "before": "bytes[index - 1] == b'.'", "after": "true"},
+    {"name": "review-short-address-opens", "before": "        return false;\n    }\n    let mut index", "after": "        return true;\n    }\n    let mut index"},
+    {"name": "review-bracket-allowed", "before": "b'A'..=b'Z'", "after": "b'A'..=b'['"}
   ],
-  "retired_tests": []
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::notes_url_tests::only_asagiri_releases_open",
+      "covered_by": "ensures result == notes_ok(encode_utf8(url@)); each of the test's two accepted and eleven refused addresses is a witness in main asserting that exact result of notes_url_ok"
+    }
+  ]
 }

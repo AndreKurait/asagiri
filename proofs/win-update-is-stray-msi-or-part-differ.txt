@@ -1,0 +1,7 @@
+            proof {
+                assert(lower(name@[index as int]) != lower(keep@[index as int]));
+                assert(!eq_ci(name@, keep@));
+            }
+            return true;
+        }
+        index += 1;

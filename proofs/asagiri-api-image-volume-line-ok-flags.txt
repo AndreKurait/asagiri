@@ -1,0 +1,7 @@
+    let mut start = second + 1;
+    loop
+        invariant
+            second + 1 <= start <= n,
+            image_volume_line(line@) == (flags(line@, start as int, n as int) && (ro || has_ro(line@, start as int, n as int))),
+        decreases n - start,
+    {

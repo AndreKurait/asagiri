@@ -1,0 +1,17 @@
+            proof {
+                lemma_skip(p@, start as int, index as int, index as int);
+                let c = p@.subrange(start as int, index as int);
+                assert(!dotdot(c));
+                if kept(c) {
+                    if prev.len() == 0 {
+                        assert(out@ =~= c);
+                    } else {
+                        assert(out@ =~= prev.push(47u8) + c);
+                    }
+                } else {
+                    assert(out@ == prev);
+                }
+                assert(clean2(p@, index as int, index as int) == combine(Some(prev), c));
+                assert(clean2(p@, index as int, index as int) == Some(out@));
+            }
+            if index == p.len() {

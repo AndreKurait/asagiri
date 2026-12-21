@@ -1,0 +1,4 @@
+    }
+    assert(homes(s@, home@, any_case, i as int) == Seq::<usize>::empty());
+    assert(out@ =~= homes(s@, home@, any_case, 0));
+    out

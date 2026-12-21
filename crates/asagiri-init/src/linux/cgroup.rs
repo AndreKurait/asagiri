@@ -10,9 +10,11 @@ use asagiri_proto::{ContainerStats, Limits};
 
 use super::sys;
 
+mod keyed_value;
 mod limit_values;
 mod memory_numbers;
 
+use keyed_value::keyed_value;
 use limit_values::{Limit, LimitValues, limit_values};
 use memory_numbers::memory_numbers;
 
@@ -125,8 +127,11 @@ pub fn is_frozen(dir: &Path) -> bool {
     fs::read_to_string(dir.join("cgroup.events")).is_ok_and(|s| s.lines().any(|l| l == "frozen 1"))
 }
 
+/// The value on the first line of `text` that starts with `key` and a space,
+/// as `str::trim` and `str::parse::<u64>` read it (proved:
+/// proofs/init-cgroup-keyed-value.rs).
 fn keyed_opt(text: &str, key: &str) -> Option<u64> {
-    text.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix(' '))).and_then(|v| v.trim().parse().ok())
+    keyed_value(text.as_bytes(), key.as_bytes(), super::str_trim, super::decimal_u64)
 }
 
 fn keyed(text: &str, key: &str) -> u64 {

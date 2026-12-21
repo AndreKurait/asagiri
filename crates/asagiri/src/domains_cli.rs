@@ -21,9 +21,14 @@ enum Cmd {
     Reset,
 }
 
+// A port's value as str::parse::<u16> reads it, refusing 0, proved in
+// proofs/asagiri-domains-cli-port-value.rs.
+mod port_value;
+use port_value::port_value;
+
 fn port(flag: &str, v: Option<&str>) -> Result<u16, String> {
     let v = v.ok_or_else(|| format!("{flag} needs a port"))?;
-    v.parse::<u16>().ok().filter(|&p| p != 0).ok_or_else(|| format!("{flag}: not a port from 1 to 65535: {v}"))
+    port_value(v).ok_or_else(|| format!("{flag}: not a port from 1 to 65535: {v}"))
 }
 
 fn parse(args: &[String]) -> Result<Cmd, String> {

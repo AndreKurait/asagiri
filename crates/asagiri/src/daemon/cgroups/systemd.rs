@@ -11,9 +11,11 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 mod header_lengths;
+mod read_u32_raw;
 mod text_span;
 
 use header_lengths::{HeaderFault, header_lengths};
+use read_u32_raw::read_u32_raw;
 use text_span::{ReadFault, text_span};
 
 pub const SYSTEM_BUS_PATH: &str = "/run/dbus/system_bus_socket";
@@ -381,11 +383,6 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
-}
-
-fn read_u32_raw(bytes: &[u8], le: bool) -> u32 {
-    let arr: [u8; 4] = bytes.try_into().unwrap();
-    if le { u32::from_le_bytes(arr) } else { u32::from_be_bytes(arr) }
 }
 
 #[cfg(test)]

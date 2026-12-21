@@ -1,0 +1,13 @@
+        proof {
+            assert(next_tag(utf8(index), utf8("<script"), at as int) == i);
+            lemma_next_range(utf8(index), utf8("<script"), at as int);
+            lemma_gt_range(bytes@, i as int);
+        }
+        while gt < bytes.len() && bytes[gt] != b'>'
+            invariant
+                bytes@ == utf8(index),
+                i <= gt <= bytes@.len(),
+                i < bytes@.len(),
+                next_gt(bytes@, gt as int) == next_gt(bytes@, i as int),
+            decreases bytes@.len() - gt,
+        {

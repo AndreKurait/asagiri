@@ -1,0 +1,104 @@
+{
+  "summary": "A normalized path is a /proc magic-link traversal exactly when it is /proc, or /proc/ followed by a pid (self, thread-self or ASCII digits) that is alone, followed by root, cwd, fd, fdinfo or map_files, or by task with at most one more component or task/<pid>/<one of those links>.",
+  "source": "crates/asagiri/src/daemon/api/proc_magic_path.rs",
+  "signature": "pub(super) fn proc_magic_path(clean: &str) -> bool {",
+  "minimum_verified": 32,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let b = clean.as_bytes();",
+      "file": "proofs/asagiri-api-proc-magic-path-start.txt"
+    },
+    {
+      "anchor": "    loop {",
+      "file": "proofs/asagiri-api-proc-magic-path-outer.txt"
+    },
+    {
+      "anchor": "        while end < b.len() && b[end] != b'/' {",
+      "file": "proofs/asagiri-api-proc-magic-path-inner.txt"
+    },
+    {
+      "anchor": "    let first = &b[starts[0]..ends[0]];\n",
+      "file": "proofs/asagiri-api-proc-magic-path-first.txt"
+    },
+    {
+      "anchor": "    let second = &b[starts[1]..ends[1]];\n",
+      "file": "proofs/asagiri-api-proc-magic-path-second.txt"
+    },
+    {
+      "anchor": "    let fourth = &b[starts[3]..ends[3]];\n",
+      "file": "proofs/asagiri-api-proc-magic-path-fourth.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-pid",
+      "before": "(!first.is_empty() && digits[0])",
+      "after": "digits[0]"
+    },
+    {
+      "name": "task-any-length",
+      "before": "if count <= 3 {",
+      "after": "if count <= 4 {"
+    },
+    {
+      "name": "thread-self-not-a-pid",
+      "before": "let first_is_pid = first == SELF.as_slice() || first == THREAD_SELF.as_slice() ||",
+      "after": "let first_is_pid = first == SELF.as_slice() || false ||"
+    },
+    {
+      "name": "fd-not-a-link",
+      "before": "second == FD.as_slice() ||",
+      "after": "false ||"
+    },
+    {
+      "name": "nine-not-a-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'8'"
+    },
+    {
+      "name": "task-pid-unchecked",
+      "before": "(third == SELF.as_slice() || third == THREAD_SELF.as_slice() || (!third.is_empty() && digits[2]))",
+      "after": "true"
+    },
+    {
+      "name": "tasks-word",
+      "before": "[b't', b'a', b's', b'k']",
+      "after": "[b't', b'a', b's', b'h']"
+    },
+    {
+      "name": "slash-after-proc-unchecked",
+      "before": "if b.len() < PROC_SLASH.len() || &b[0..PROC_SLASH.len()] != PROC_SLASH.as_slice() {",
+      "after": "if b.len() < PROC_SLASH.len() {"
+    },
+    {
+      "name": "proc-itself-refused",
+      "before": "    if b == PROC.as_slice() {\n        return true;",
+      "after": "    if b == PROC.as_slice() {\n        return false;"
+    },
+    {
+      "name": "task-tid-alone-refused",
+      "before": "if count <= 3 {",
+      "after": "if count < 3 {"
+    },
+    {
+      "name": "reviewer-pid-alone-refused",
+      "before": "if count == 1 {\n        return true;",
+      "after": "if count == 1 {\n        return false;"
+    },
+    {
+      "name": "reviewer-task-pid-digits-of-first",
+      "before": "(!third.is_empty() && digits[2])",
+      "after": "(!third.is_empty() && digits[0])"
+    }
+  ],
+  "retired_tests": []
+}

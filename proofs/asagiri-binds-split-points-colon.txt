@@ -1,0 +1,8 @@
+    while colon < spec.len() && spec[colon] != b':'
+        invariant
+            drive <= colon,
+            drive <= spec@.len() ==> colon <= spec@.len(),
+            drive > spec@.len() ==> colon == drive,
+            no_colon(spec@, drive as int, colon as int),
+        decreases spec@.len() - colon,
+    {

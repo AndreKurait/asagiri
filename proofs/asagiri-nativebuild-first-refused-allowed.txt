@@ -1,0 +1,10 @@
+        while listed < allowed.len() && allowed[listed].as_str() != e
+            invariant
+                0 <= index < asked@.len(),
+                0 <= listed <= allowed@.len(),
+                e@ == asked@[index as int]@,
+                known(e@),
+                forall|k: int| 0 <= k < index ==> grantable((#[trigger] asked@[k])@, allowed@),
+                forall|j: int| 0 <= j < listed ==> (#[trigger] allowed@[j])@ != e@,
+            decreases allowed@.len() - listed,
+        {

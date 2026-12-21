@@ -1,0 +1,8 @@
+    while size_end < end && line[size_end] != b';'
+        invariant
+            end == line@.len() - 2,
+            terminated(line@),
+            0 <= size_end <= end,
+            semicolon(line@, size_end as int, end as int) == semicolon(line@, 0, end as int),
+        decreases end - size_end,
+    {

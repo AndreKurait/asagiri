@@ -1,0 +1,17 @@
+        proof {
+            lemma_component(wsl_path@, root_len + 2, start - (root_len + 2), len - (root_len + 2));
+            assert(!tail_ok(wsl_path@.subrange(root_len + 2, len as int)));
+        }
+        return None;
+    }
+    proof {
+        let base = root_len + 2;
+        let whole = wsl_path@.subrange(base as int, len as int);
+        lemma_component(wsl_path@, base as int, start - base, len - base);
+        assert(whole =~= wsl_path@.subrange(base as int, index as int));
+        assert forall|i: int| 0 <= i < whole.len() implies !bad(#[trigger] whole[i]) && !dot_comp(whole, i) by {
+            assert(whole[i] == wsl_path@[base + i]);
+        }
+        assert(tail_ok(whole));
+    }
+    Some(out)

@@ -1,0 +1,6 @@
+        proof {
+            let s = parent@.subrange(0, p_len as int);
+            assert(s.last() == 0x2fu8);
+            assert(s.drop_last() =~= parent@.subrange(0, p_len - 1));
+        }
+        p_len -= 1;

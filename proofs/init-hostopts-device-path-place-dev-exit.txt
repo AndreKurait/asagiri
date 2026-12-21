@@ -1,0 +1,5 @@
+    if dev {
+        proof {
+            assert(at == 5);
+            assert(dev_dir().subrange(0, 5) =~= dev_dir());
+        }

@@ -1,0 +1,10 @@
+        if start == len {
+            proof {
+                assert forall|p: int| !(#[trigger] line_start(status@, p) && uid_at(status@, p)) by {
+                    if 0 <= p <= start {
+                    } else {
+                        assert(!uid_at(status@, p));
+                    }
+                }
+                assert(!effective_uid_is(status@, want));
+            }

@@ -1,0 +1,6 @@
+    while end >= 8
+        invariant
+            0 <= end <= path@.len(),
+            forall|e: int| end < e <= path@.len() ==> !unit_end_at(path@, e),
+        decreases end,
+    {

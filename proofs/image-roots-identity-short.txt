@@ -1,0 +1,4 @@
+        proof {
+            assert(rest@ =~= b@.subrange(2, b@.len() as int));
+        }
+        (first as usize, rest)

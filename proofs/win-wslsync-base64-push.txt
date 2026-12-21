@@ -1,0 +1,7 @@
+            proof {
+                let g = (i / 3) as int;
+                let k = 4 * g + j;
+                assert(k / 4 == g && k % 4 == j);
+                assert((j <= len - 3 * g) == (j <= c));
+            }
+            out.push(digit as char);

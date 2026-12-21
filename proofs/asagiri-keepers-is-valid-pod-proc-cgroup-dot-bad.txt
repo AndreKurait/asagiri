@@ -1,0 +1,7 @@
+            // A `..` in the parent.
+            proof {
+                reveal(parent_ok);
+                let np = parent@.subrange(0, p_len as int);
+                assert(np[dot - 1] == 0x2eu8 && np[dot as int] == 0x2eu8);
+                assert(has_dotdot(np));
+            }

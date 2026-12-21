@@ -1,0 +1,9 @@
+    proof {
+        assert(container_path(path@) == match comps(path@, first) {
+            None => None,
+            Some(r) => Some(if r.len() == 0 { seq![47u8] } else { r }),
+        });
+        assert(out@ + Seq::<u8>::empty() =~= out@);
+        lemma_comps_clean(path@, first);
+    }
+    if out.is_empty() {

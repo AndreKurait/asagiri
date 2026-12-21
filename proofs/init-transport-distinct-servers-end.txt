@@ -1,0 +1,8 @@
+    }
+    proof {
+        assert(found@.subrange(0, found@.len() as int) =~= found@);
+        assert forall|k: int| 0 <= k < out@.len() implies passes(#[trigger] out@[k], allow_loopback) by {
+            assert(out@.contains(out@[k]));
+        }
+    }
+    out

@@ -142,6 +142,13 @@ fn is_engine_docker_output(spec: &str) -> bool {
     kind == Some("docker") && !has_dest
 }
 
+// The routing decision over the scanned flags, proved in
+// proofs/asagiri-builderswitch-forge-route.rs.
+#[cfg(any(unix, test))]
+mod forge_route;
+#[cfg(any(unix, test))]
+use forge_route::forge_route;
+
 /// How `asagiri forge <args>` (as a build invocation) should be routed on Unix.
 #[cfg(any(unix, test))]
 #[derive(Debug, PartialEq, Eq)]
@@ -199,20 +206,16 @@ fn classify_forge_build(args: &[String]) -> ForgeBuildRoute {
             _ => {}
         }
     }
-    let use_standalone = has_standalone_flag
-        || has_push
-        || has_oci_dir
-        || has_explicit_output
-        || has_cache
-        || multi_platform
-        || has_insecure_reg;
-    let add_load = use_standalone
-        && !has_load
-        && !has_explicit_output
-        && !has_push
-        && !has_oci_dir
-        && !has_standalone_flag
-        && !multi_platform;
+    let (use_standalone, add_load) = forge_route(
+        has_standalone_flag,
+        has_push,
+        has_oci_dir,
+        has_explicit_output,
+        has_cache,
+        multi_platform,
+        has_insecure_reg,
+        has_load,
+    );
     ForgeBuildRoute {
         build_args,
         use_standalone,

@@ -1,0 +1,134 @@
+{
+  "summary": "An announcement picture may be fetched exactly when a feed is configured and src is the feed's origin (after str::trim's white space comes off the feed: https:// and a host of ASCII letters, digits, -, . and :, or http://127.0.0.1: or http://localhost: and a digit port, up to the feed's first /), then /, then a nonempty path of ASCII letters, digits, -, ., _ and / holding no .., for every src and feed.",
+  "source": "crates/asagiri/src/ui/announce/src_ok.rs",
+  "signature": "pub(super) fn src_ok(src: &str, feed: Option<&str>) -> bool {",
+  "minimum_verified": 30,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while white {\n        let rest = f.len() - start;",
+      "file": "proofs/asagiri-announce-src-ok-lead.txt"
+    },
+    {
+      "anchor": "    while white {\n        let rest = end - start;",
+      "file": "proofs/asagiri-announce-src-ok-trail.txt"
+    },
+    {
+      "anchor": "    let https = t.starts_with(&HTTPS);",
+      "file": "proofs/asagiri-announce-src-ok-scheme.txt"
+    },
+    {
+      "anchor": "    while h < t.len() && t[h] != b'/' {",
+      "file": "proofs/asagiri-announce-src-ok-host.txt"
+    },
+    {
+      "anchor": "        if !ok {",
+      "file": "proofs/asagiri-announce-src-ok-host-refused.txt"
+    },
+    {
+      "anchor": "    // `src`: that origin, `/`, then the path.",
+      "file": "proofs/asagiri-announce-src-ok-origin.txt"
+    },
+    {
+      "anchor": "    while i < s.len() {",
+      "file": "proofs/asagiri-announce-src-ok-path.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-feed-allows",
+      "before": "None => return false,",
+      "after": "None => return true,"
+    },
+    {
+      "name": "empty-host-allowed",
+      "before": "    if h == p {",
+      "after": "    if h == p && false {"
+    },
+    {
+      "name": "leading-nbsp-kept",
+      "before": "matches!(f[start + 1], 0x85 | 0xa0)",
+      "after": "matches!(f[start + 1], 0x85)"
+    },
+    {
+      "name": "trailing-space-kept",
+      "before": "matches!(f[end - 1], b'\\t' | b'\\n' | 0x0b | 0x0c | b'\\r' | b' ')",
+      "after": "matches!(f[end - 1], b'\\t' | b'\\n' | 0x0b | 0x0c | b'\\r')"
+    },
+    {
+      "name": "userinfo-in-host",
+      "before": "b'-' | b'.' | b':')",
+      "after": "b'-' | b'.' | b':' | b'@')"
+    },
+    {
+      "name": "letters-in-port",
+      "before": "            matches!(b, b'0'..=b'9')\n",
+      "after": "            matches!(b, b'0'..=b'9' | b'a'..=b'z')\n"
+    },
+    {
+      "name": "dot-dot-allowed",
+      "before": "s[i + 1] == b'.' {",
+      "after": "s[i + 1] == b'.' && false {"
+    },
+    {
+      "name": "empty-path-allowed",
+      "before": "s.len() - h < 2",
+      "after": "s.len() - h < 1"
+    },
+    {
+      "name": "host-suffix-allowed",
+      "before": " || s[h] != b'/' {",
+      "after": " {"
+    },
+    {
+      "name": "query-allowed",
+      "before": "b'_' | b'/')",
+      "after": "b'_' | b'/' | b'?')"
+    },
+    {
+      "name": "scheme-only-compared",
+      "before": "!s.starts_with(&t[..h])",
+      "after": "!s.starts_with(&t[..p])"
+    },
+    {
+      "name": "loopback-any-host",
+      "before": "b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't', b':'];",
+      "after": "b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b'x', b':'];"
+    },
+    {
+      "name": "feed-not-trimmed",
+      "before": "let mut white = true;",
+      "after": "let mut white = false;"
+    },
+    {
+      "name": "first-path-byte-unchecked",
+      "before": "    let mut i = h + 1;",
+      "after": "    let mut i = h + 2;"
+    },
+    {
+      "name": "zero-width-space-trimmed-at-end",
+      "before": "f[end - 2] == 0x80 && matches!(f[end - 1], 0x80..=0x8a",
+      "after": "f[end - 2] == 0x80 && matches!(f[end - 1], 0x80..=0x8b"
+    },
+    {
+      "name": "nbsp-half-trimmed",
+      "before": "start += 2;",
+      "after": "start += 1;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::announce::tests::pictures_come_only_from_the_feeds_origin_or_a_local_test_feed",
+      "covered_by": "feed is None ==> !result and feed is Some ==> result == allowed(utf8(src), trimmed(utf8(feed.unwrap()))), for each of its sixteen inputs (each is a witness in the template: the same-origin path and the loopback feed as true; bare origin, .., query, look-alike host, http scheme, other host, other feed host, loopback src under the https feed, file://, no feed, blank feed, http feed, userinfo feed and other port as false)"
+    }
+  ]
+}

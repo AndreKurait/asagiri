@@ -1,0 +1,17 @@
+    proof {
+        assert(spec_gaps(written@, i as int, cursor as int, len) == (if len > cursor {
+            seq![(cursor, (len - cursor) as u64)]
+        } else {
+            Seq::<(u64, u64)>::empty()
+        }));
+        if wf(written@, len) {
+            assert forall|k: int| 0 <= k < written@.len() implies #[trigger] written@[k].1 <= cursor by {
+                if k < i - 1 {
+                    assert(written@[k].1 <= written@[i - 1].0);
+                }
+            }
+        }
+    }
+    let ghost pre_gaps = gaps@;
+    let ghost pre_cursor = cursor;
+    if len 

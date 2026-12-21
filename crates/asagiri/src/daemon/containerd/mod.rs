@@ -33,6 +33,8 @@
 //! 4), and the CRI's RuntimeService and ImageService (`super::cri`, phase
 //! 5). What is not answers `Unimplemented`.
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod cgroup_covers;
 mod cgroup_path_len;
 pub mod containers;
 mod content;
@@ -46,6 +48,8 @@ mod introspection;
 mod leases;
 pub mod moby;
 mod namespaces;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod normalize_cgroup_bounds;
 pub mod snapshots;
 pub mod streaming;
 pub mod tasks;
@@ -54,7 +58,9 @@ pub mod transfer;
 mod unified_cgroup_line;
 pub mod version;
 
+use cgroup_covers::cgroup_covers;
 use cgroup_path_len::cgroup_path_len;
+use normalize_cgroup_bounds::normalize_cgroup_bounds;
 use unified_cgroup_line::unified_cgroup_line;
 
 use std::collections::HashMap;
@@ -517,21 +523,10 @@ fn engine_peer(p: Peer) -> Result<Peer, &'static str> {
 /// and control characters.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn normalize_cgroup(raw: &str) -> Option<String> {
-    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return None;
-    }
-    let rel = match raw.strip_prefix("/sys/fs/cgroup") {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
-        _ => raw,
-    };
-    let rel = rel.trim_end_matches('/');
-    if !rel.starts_with('/') || rel.len() <= 1 {
-        return None;
-    }
-    if rel[1..].split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
-        return None;
-    }
-    Some(rel.to_owned())
+    // Both offsets sit beside ASCII bytes (after `/sys/fs/cgroup`, before a
+    // `/`) or at an end, so the slice is on char boundaries.
+    let (start, end) = normalize_cgroup_bounds(raw.as_bytes())?;
+    Some(raw[start..end].to_owned())
 }
 
 /// The unified cgroup v2 path (`0::...`) from a `/proc/<pid>/cgroup` snapshot.
@@ -613,8 +608,7 @@ fn container_of_registered<'a>(
         .into_iter()
         .filter_map(|(id, raw_cg)| {
             let cg = normalize_cgroup(raw_cg)?;
-            let matched = peer_path == cg || peer_path.strip_prefix(&cg).is_some_and(|rest| rest.starts_with('/'));
-            matched.then_some((cg.len(), id))
+            cgroup_covers(peer_path.as_bytes(), cg.as_bytes()).then_some((cg.len(), id))
         })
         .max_by_key(|(len, _)| *len)
         .map(|(_, id)| id.to_owned())

@@ -1,0 +1,6 @@
+    let fourth = &b[starts[3]..ends[3]];
+    proof {
+        assert(third@ =~= comp(b@, 2));
+        assert(fourth@ =~= comp(b@, 3));
+        digits_of(b@, starts[2] as int, ends[2] as int);
+    }

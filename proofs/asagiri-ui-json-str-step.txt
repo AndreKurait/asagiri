@@ -1,0 +1,6 @@
+        index += 1;
+        proof {
+            lemma_escape_push(v@.subrange(0, index - 1), byte);
+            assert(v@.subrange(0, index - 1).push(byte) =~= v@.subrange(0, index as int));
+            assert(out@ =~= seq![0x22u8] + escape(v@.subrange(0, index as int)));
+        }

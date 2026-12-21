@@ -19,13 +19,14 @@ use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, Permi
 use std::path::{Path, PathBuf};
 
 mod bytes_free;
+mod piece_len;
+mod unwritten_gaps;
 use bytes_free::bytes_free;
+use piece_len::piece_len;
+use unwritten_gaps::unwritten_gaps;
 
 /// How much is read at a time.
 const CHUNK: usize = 1 << 20;
-/// Zeros are skipped in runs of this size, at this alignment: what is left
-/// unwritten stays a hole on any filesystem with blocks up to 64 KiB.
-const BLOCK: usize = 64 << 10;
 
 /// Told the bytes just copied; an error it returns stops the copy.
 pub type Progress<'a> = dyn FnMut(u64) -> io::Result<()> + 'a;
@@ -54,15 +55,8 @@ pub fn copy_sparse(src: &Path, dst: &Path, progress: &mut Progress<'_>) -> io::R
 /// or short trailing zero blocks), and syncs to disk.
 fn finish_sparse(to: &File, len: u64, written: &[(u64, u64)]) -> io::Result<()> {
     to.set_len(len)?;
-    let mut cursor = 0u64;
-    for &(start, end) in written {
-        if start > cursor {
-            punch_hole(to, cursor, start - cursor);
-        }
-        cursor = cursor.max(end);
-    }
-    if len > cursor {
-        punch_hole(to, cursor, len - cursor);
+    for (offset, length) in unwritten_gaps(len, written) {
+        punch_hole(to, offset, length);
     }
     to.sync_all()
 }
@@ -131,9 +125,9 @@ fn copy_range(from: &File, to: &File, start: u64, end: u64, progress: &mut Progr
         }
         let mut off = 0;
         while off < n {
-            // Up to the next BLOCK boundary of the file, so holes line up.
+            // Up to the next 64 KiB boundary of the file, so holes line up.
             let file_off = at + off as u64;
-            let step = (BLOCK - (file_off % BLOCK as u64) as usize).min(n - off);
+            let step = piece_len(file_off, n - off);
             let piece = &buf[off..off + step];
             if piece.iter().any(|&b| b != 0) {
                 to.write_all_at(piece, file_off)?;

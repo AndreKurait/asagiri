@@ -1,0 +1,61 @@
+{
+  "summary": "A big-endian number minus one keeps its length: for a nonzero number the result is exactly one less, and zero wraps to all 0xff bytes.",
+  "source": "crates/asagiri/src/sshfwd/decrement.rs",
+  "signature": "pub(super) fn decrement(v: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 14,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i > 0 {",
+      "file": "proofs/asagiri-sshfwd-decrement-loop.txt"
+    },
+    {
+      "anchor": "        let b = out[i];",
+      "file": "proofs/asagiri-sshfwd-decrement-read.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/asagiri-sshfwd-decrement-value.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "borrow-not-set",
+      "before": "out[i] = 0xff;",
+      "after": "out[i] = 0;"
+    },
+    {
+      "name": "no-stop-after-borrow-ends",
+      "before": "            out[i] = b - 1;\n            break;",
+      "after": "            out[i] = b - 1;"
+    },
+    {
+      "name": "first-byte-decremented",
+      "before": "let mut i = out.len();",
+      "after": "let mut i = if out.is_empty() { 0 } else { 1 };"
+    },
+    {
+      "name": "zero-byte-decremented",
+      "before": "if b != 0 {",
+      "after": "if b != 1 {"
+    },
+    {
+      "name": "review-empty-grows",
+      "before": "    out.extend_from_slice(v);\n",
+      "after": "    out.extend_from_slice(v);\n    if out.is_empty() {\n        out.push(0xff);\n    }\n"
+    },
+    {
+      "name": "review-higher-byte-clobbered-on-borrow",
+      "before": "        out[i] = 0xff;\n",
+      "after": "        out[i] = 0xff;\n        if i > 0 {\n            out[i - 1] = 0;\n        }\n"
+    }
+  ],
+  "retired_tests": []
+}

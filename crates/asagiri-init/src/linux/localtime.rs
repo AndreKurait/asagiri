@@ -12,6 +12,11 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod kept_components;
+mod valid_tz_name;
+use kept_components::{Step, kept_components};
+pub use valid_tz_name::valid_tz_name;
+
 /// Canonical RFC 8536 `TZif2` binary for UTC (`UTC0`), 114 bytes:
 /// v1 header (44 B) + v1 data (10 B) + v2 header (44 B) + v2 data (10 B) +
 /// POSIX TZ footer (`\nUTC0\n`, 6 B).
@@ -47,34 +52,23 @@ pub const UTC_TZIF2: [u8; 114] = [
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Strict validation for relative IANA zone names from `TZ`: non-empty, no
-/// leading or trailing `/`, no `.` or `..` components, no `\` or `\0`, and
-/// only ASCII `[A-Za-z0-9_+.-/]`.
-pub fn valid_tz_name(tz: &str) -> bool {
-    if tz.is_empty() || tz.len() > 255 || tz.starts_with('/') || tz.ends_with('/') {
-        return false;
-    }
-    if !tz.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'.' | b'/')) {
-        return false;
-    }
-    tz.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
-}
-
+/// Lexically normalizes `rel` beneath `root`, returning `None` if `..` would
+/// escape above `root`.
 fn join_confined(root: &Path, rel: &Path) -> Option<PathBuf> {
     use std::path::Component;
-    let mut stack: Vec<std::ffi::OsString> = Vec::new();
-    for c in rel.components() {
-        match c {
-            Component::Normal(p) => stack.push(p.to_owned()),
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-            Component::ParentDir => {
-                stack.pop()?;
-            }
-        }
-    }
+    let components: Vec<Component<'_>> = rel.components().collect();
+    let steps: Vec<Step> = components
+        .iter()
+        .map(|c| match c {
+            Component::Normal(_) => Step::Name,
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => Step::Skip,
+            Component::ParentDir => Step::Parent,
+        })
+        .collect();
     let mut out = root.to_path_buf();
-    for s in stack {
-        out.push(s);
+    // Every kept position is a `Normal` component of `components`.
+    for index in kept_components(&steps)? {
+        out.push(components[index]);
     }
     Some(out)
 }

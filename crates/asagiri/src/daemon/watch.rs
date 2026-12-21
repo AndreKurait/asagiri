@@ -35,6 +35,8 @@ mod valid_path_bytes;
 use valid_path_bytes::valid_path_bytes;
 mod inside_root;
 use inside_root::inside_root;
+mod decide_lease_action;
+use decide_lease_action::{LeaseAction, decide_lease_action};
 
 /// Where the Mac's filesystem is mounted in the VM.
 const MAC_ROOT: &str = "/mnt/mac";
@@ -177,46 +179,11 @@ fn is_local_volume(path: &str) -> bool {
     probe_local_volume(path) == VolumeLocality::Local
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LeaseAction {
-    /// Leave the guest lease untouched.
-    None,
-    /// Renew the 15 s guest lease without bumping `fc->epoch`.
-    Renew,
-    /// Bump `fc->epoch` and clear the lease, then grant a fresh 15 s lease.
-    ExpireAndRenew,
-    /// Bump `fc->epoch` and clear the lease.
-    ExpireOnly,
-}
-
 fn roots_covered_by(new_roots: &[Root], old_roots: &[Root]) -> bool {
     !new_roots.is_empty()
         && new_roots
             .iter()
             .all(|r| old_roots.iter().any(|o| o.local && is_under_root(&r.path, &o.path)))
-}
-
-fn decide_lease_action(
-    lease_ok: bool,
-    had_live_lease: bool,
-    had_any_lease: bool,
-    renew_due: bool,
-    roots_changed: bool,
-    continuous_coverage: bool,
-) -> LeaseAction {
-    if lease_ok {
-        if !had_live_lease || (roots_changed && !continuous_coverage) {
-            LeaseAction::ExpireAndRenew
-        } else if renew_due {
-            LeaseAction::Renew
-        } else {
-            LeaseAction::None
-        }
-    } else if had_any_lease || roots_changed {
-        LeaseAction::ExpireOnly
-    } else {
-        LeaseAction::None
-    }
 }
 
 fn format_guest_batch(first: Vec<(String, u32)>, rx: &Receiver<Vec<(String, u32)>>, roots: &[Root], known: &mut Known, lease_ok: bool) -> (Vec<String>, bool) {
@@ -1479,7 +1446,7 @@ mod tests {
 
     #[test]
     fn retiring_a_root_or_deleting_a_local_dir_keeps_active_lease_without_expire() {
-        use super::{LeaseAction, VolumeLocality, decide_lease_action, roots_covered_by};
+        use super::{LeaseAction, VolumeLocality, roots_covered_by};
 
         let old = [root("/tmp/live", false, 10), root("/tmp/old", false, 20)];
         let after_retire = [root("/tmp/live", false, 10)];
@@ -1498,17 +1465,7 @@ mod tests {
         remote_old[0].local = false;
         assert!(!roots_covered_by(&after_retire, &remote_old));
 
-        // Pure retirement with an active lease and continuous stream avoids EXPIRE.
-        assert_eq!(decide_lease_action(true, true, true, false, true, true), LeaseAction::None);
-        assert_eq!(decide_lease_action(true, true, true, true, true, true), LeaseAction::Renew);
-        // Adding an uncovered root, starting without a live lease, or non-continuous stream must EXPIRE.
-        assert_eq!(decide_lease_action(true, true, true, false, true, false), LeaseAction::ExpireAndRenew);
-        assert_eq!(decide_lease_action(true, false, false, true, true, true), LeaseAction::ExpireAndRenew);
-        assert_eq!(decide_lease_action(true, false, true, true, true, true), LeaseAction::ExpireAndRenew);
-        // Losing lease eligibility revokes the lease.
-        assert_eq!(decide_lease_action(false, true, true, false, false, false), LeaseAction::ExpireOnly);
-        assert_eq!(decide_lease_action(false, false, false, false, true, false), LeaseAction::ExpireOnly);
-        assert_eq!(decide_lease_action(false, false, false, false, false, false), LeaseAction::None);
+        // decide_lease_action's truth table is the asagiri-watch-decide-lease-action contract.
 
         // Deleting a previously confirmed local directory (`ENOENT`) preserves
         // locality through `KEEP_RECENT`, while remote/unknown roots stay non-local.

@@ -1,0 +1,53 @@
+{
+  "summary": "For every input, the writable layer's marker counts as the agent's own exactly when it is a regular file, empty, owned by root:root, with permission bits (setuid, setgid and sticky included) exactly 0755 whatever its file-type bits.",
+  "source": "crates/asagiri-init/src/linux/copy/marker_untouched.rs",
+  "signature": "pub(super) fn marker_untouched(is_file: bool, len: u64, mode: u32, uid: u32, gid: u32) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "special-bits-ignored",
+      "before": "mode & 0o7777",
+      "after": "mode & 0o777"
+    },
+    {
+      "name": "written-marker-skipped",
+      "before": "len == 0",
+      "after": "len <= 1"
+    },
+    {
+      "name": "any-owner",
+      "before": "uid == 0 && gid",
+      "after": "uid >= 0 && gid"
+    },
+    {
+      "name": "group-one-allowed",
+      "before": "gid == 0",
+      "after": "gid <= 1"
+    },
+    {
+      "name": "directory-skipped",
+      "before": "is_file && len",
+      "after": "(is_file || len == 0) && len"
+    },
+    {
+      "name": "group-readable-mode",
+      "before": "== 0o755",
+      "after": "== 0o750"
+    },
+    {
+      "name": "review-file-type-bits-required",
+      "before": "mode & 0o7777 == 0o755",
+      "after": "mode & 0o177777 == 0o100755"
+    },
+    {
+      "name": "review-same-owner-and-group",
+      "before": "uid == 0 && gid == 0",
+      "after": "uid == gid"
+    }
+  ],
+  "retired_tests": []
+}

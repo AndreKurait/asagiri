@@ -1,0 +1,36 @@
+        chunks[word] |= bit;
+        proof {
+            assert(bit == 1u32 << ((cpu % 32) as u32));
+            assert(cpu as int == 32 * (word as int) + (cpu % 32) as int);
+            assert forall|k: int, b: int| 0 <= k < chunks@.len() && 0 <= b < 32 implies (#[trigger] bit_set(chunks@[k], b) <==>
+                exists|i: int| start <= i < index + 1 && #[trigger] online_cpus@[i] as int == 32 * k + b) by {
+                let hit = online_cpus@[index as int] as int == 32 * k + b;
+                assert(bit_set(before[k], b) <==> exists|i: int| start <= i < index && #[trigger] online_cpus@[i] as int == 32 * k + b);
+                if k == word as int {
+                    lemma_or_bit(before[k], (cpu % 32) as u32, b as u32);
+                    assert(chunks@[k] == before[k] | bit);
+                    assert(hit <==> b == (cpu % 32) as int);
+                    assert(bit_set(chunks@[k], b) <==> (bit_set(before[k], b) || hit));
+                } else {
+                    assert(chunks@[k] == before[k]);
+                    assert(!hit);
+                }
+                if bit_set(chunks@[k], b) {
+                    if bit_set(before[k], b) {
+                        let i = choose|i: int| start <= i < index && #[trigger] online_cpus@[i] as int == 32 * k + b;
+                        assert(start <= i < index + 1 && online_cpus@[i] as int == 32 * k + b);
+                    } else {
+                        assert(hit);
+                        assert(start <= index < index + 1 && online_cpus@[index as int] as int == 32 * k + b);
+                    }
+                }
+                if exists|i: int| start <= i < index + 1 && #[trigger] online_cpus@[i] as int == 32 * k + b {
+                    let i = choose|i: int| start <= i < index + 1 && #[trigger] online_cpus@[i] as int == 32 * k + b;
+                    if i < index {
+                        assert(bit_set(before[k], b));
+                    } else {
+                        assert(hit);
+                    }
+                }
+            }
+        }

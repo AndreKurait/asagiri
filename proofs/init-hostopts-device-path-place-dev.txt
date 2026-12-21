@@ -1,0 +1,21 @@
+    let mut at = 0;
+    proof {
+        assert(!has_parent(bytes@)) by {
+            assert forall|i: int| !dotdot_at(bytes@, i) by {
+                if 0 <= i < index {
+                } else {
+                }
+            }
+        }
+        assert(DEV@ == dev_dir());
+    }
+    while dev && at < DEV.len()
+        invariant
+            bytes@ == utf8(path),
+            !has_parent(bytes@),
+            DEV@ == dev_dir(),
+            0 <= at <= 5,
+            dev ==> bytes@.len() > 5 && bytes@.subrange(0, at as int) =~= dev_dir().subrange(0, at as int),
+            !dev ==> !under(bytes@, dev_dir()),
+        decreases 5 - at,
+    {

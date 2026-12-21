@@ -1,0 +1,80 @@
+{
+  "summary": "For every byte string, a stage bind's cleaned source is the names that remain after resolving each name between slashes in order (empty names and . dropped, .. removing the name kept before it and nothing at the stage's root) joined by /, so it never starts with /, never holds an empty, . or .. name, and never leads above the stage's root.",
+  "source": "crates/asagiri-init/src/linux/stepmounts/clean_in_stage_bytes.rs",
+  "signature": "pub(super) fn clean_in_stage_bytes(src: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut starts: Vec<usize> = Vec::new();",
+      "file": "proofs/init-stepmounts-clean-in-stage-bytes-ghost.txt"
+    },
+    {
+      "anchor": "    while index < src.len() {",
+      "file": "proofs/init-stepmounts-clean-in-stage-bytes-loop.txt"
+    },
+    {
+      "anchor": "        while index < src.len() && src[index] != b'/' {",
+      "file": "proofs/init-stepmounts-clean-in-stage-bytes-name.txt"
+    },
+    {
+      "anchor": "        // The name `src[start..index]` is resolved.",
+      "file": "proofs/init-stepmounts-clean-in-stage-bytes-resolve.txt"
+    },
+    {
+      "anchor": "        // The next name starts after the slash.",
+      "file": "proofs/init-stepmounts-clean-in-stage-bytes-next.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "dotdot-kept",
+      "before": "length == 2 && src[start] == b'.' && src[start + 1] == b'.'",
+      "after": "false"
+    },
+    {
+      "name": "dot-kept",
+      "before": "(length != 1 || src[start] != b'.')",
+      "after": "true"
+    },
+    {
+      "name": "empty-name-kept",
+      "before": "} else if length > 0 && (length",
+      "after": "} else if (length"
+    },
+    {
+      "name": "leading-slash",
+      "before": "            if !starts.is_empty() {\n                out.push(b'/');",
+      "after": "            if true {\n                out.push(b'/');"
+    },
+    {
+      "name": "parent-forgotten",
+      "before": "                out.truncate(at);",
+      "after": "                out.truncate(at + 1);"
+    },
+    {
+      "name": "two-dots-any",
+      "before": "src[start] == b'.' && src[start + 1] == b'.'",
+      "after": "src[start] == b'.'"
+    },
+    {
+      "name": "trailing-slash-kept",
+      "before": "    out\n}",
+      "after": "    if src.len() > 0 && src[src.len() - 1] == b'/' {\n        out.push(b'/');\n    }\n    out\n}"
+    },
+    {
+      "name": "one-byte-names-dropped",
+      "before": "(length != 1 || src[start] != b'.')",
+      "after": "(length != 1)"
+    }
+  ],
+  "retired_tests": []
+}

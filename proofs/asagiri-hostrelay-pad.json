@@ -1,0 +1,25 @@
+{
+  "summary": "Netlink padding appends exactly (4 - len % 4) % 4 zero bytes, so the buffer ends 4-aligned, grows by at most 3 bytes and keeps every byte it already held.",
+  "source": "crates/asagiri/src/hostrelay/pad.rs",
+  "signature": "pub(super) fn pad(buf: &mut Vec<u8>) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while buf.len() % 4 != 0 {", "file": "proofs/asagiri-hostrelay-pad-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "nonzero-padding", "before": "buf.push(0);", "after": "buf.push(1);"},
+    {"name": "no-padding", "before": "        buf.push(0);\n", "after": ""},
+    {"name": "pad-twice", "before": "buf.push(0);", "after": "buf.push(0);\n        buf.push(0);"},
+    {"name": "reviewer-overwrite-last-byte", "before": "buf.push(0);", "after": "buf.pop();\n        buf.push(0);\n        buf.push(0);"},
+    {"name": "reviewer-insert-at-front", "before": "buf.push(0);", "after": "buf.insert(0, 0);"}
+  ],
+  "retired_tests": []
+}

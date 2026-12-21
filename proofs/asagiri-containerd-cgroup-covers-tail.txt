@@ -1,0 +1,8 @@
+    }
+    proof {
+        assert(peer@.subrange(0, cg@.len() as int) =~= cg@);
+        if peer@.len() == cg@.len() {
+            assert(peer@ =~= cg@);
+        }
+    }
+    peer.

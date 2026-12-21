@@ -1,0 +1,4 @@
+    // The fraction: every byte a digit, the first nine counted.
+    proof {
+        assert(whole_value(value@, dot as int) == Some(seconds as int));
+    }

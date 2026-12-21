@@ -11,7 +11,9 @@ use std::sync::OnceLock;
 
 use super::sys;
 
+mod distinct_servers;
 mod merge_host_dns;
+use distinct_servers::distinct_servers;
 use merge_host_dns::merge_host_dns;
 
 const VMADDR_CID_HOST: u32 = 2;
@@ -146,17 +148,12 @@ fn host_dns_from(resolv_conf: &str, systemd_resolv_conf: &str) -> Vec<[u8; 4]> {
 /// interface, or on `lo` outside 127/8 (WSL's 10.255.255.254), is always
 /// kept: `net::local_resolver` tells it.
 fn dns_servers(contents: &str, allow_loopback: bool) -> Vec<[u8; 4]> {
-    let mut out = Vec::new();
-    for ip in contents.lines().filter_map(|line| {
+    let found: Vec<[u8; 4]> = contents.lines().filter_map(|line| {
         let mut fields = line.split_ascii_whitespace();
         if fields.next()? != "nameserver" { return None; }
         fields.next()?.parse::<std::net::Ipv4Addr>().ok()
-    }).filter(|ip| allow_loopback || !ip.is_loopback()).map(|ip| ip.octets()) {
-        if !out.contains(&ip) {
-            out.push(ip);
-        }
-    }
-    out
+    }).map(|ip| ip.octets()).collect();
+    distinct_servers(&found, allow_loopback)
 }
 
 #[cfg(test)]

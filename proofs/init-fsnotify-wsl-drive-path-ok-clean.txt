@@ -1,0 +1,14 @@
+    let mut index = 0;
+    proof {
+        assert(bytes@ == utf8(path));
+        assert(root@ == utf8(automount_root));
+    }
+    while index < bytes.len()
+        invariant
+            bytes@ == utf8(path),
+            root@ == utf8(automount_root),
+            root_ok(root@),
+            0 <= index <= bytes@.len(),
+            forall|i: int| 0 <= i < index ==> !control(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

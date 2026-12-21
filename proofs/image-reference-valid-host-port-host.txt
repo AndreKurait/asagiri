@@ -1,0 +1,13 @@
+    while index < host.len()
+        invariant
+            port_ok(port@),
+            0 <= index <= host@.len(),
+            run == label_len(host@, index as int),
+            run <= 63,
+            index > 0 && run > 0 ==> host@[index - 1] != 46u8,
+            forall|i: int| 0 <= i < index ==> #[trigger] host@[i] == 46u8 || alnum(host@[i]) || host@[i] == 45u8,
+            forall|i: int| 0 <= i < index && #[trigger] host@[i] == 46u8 ==> label_len(host@, i) >= 1 && host@[i - 1] != 45u8,
+            forall|i: int| 0 <= i < index && #[trigger] host@[i] == 45u8 ==> label_len(host@, i) >= 1,
+            forall|i: int| 0 <= i <= index ==> #[trigger] label_len(host@, i) <= 63,
+        decreases host@.len() - index,
+    {

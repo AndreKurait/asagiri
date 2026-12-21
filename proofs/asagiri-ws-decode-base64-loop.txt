@@ -1,0 +1,17 @@
+    while i < s.len()
+        invariant
+            0 <= i <= s@.len(),
+            i % 4 == 0,
+            s@.len() % 4 == 0,
+            s@.len() > 0,
+            dec(s@) == prepend(out@, dec(s@.subrange(i as int, s@.len() as int))),
+            forall|x: u8| value.requires((x,)),
+            forall|x: u8, r: Option<u8>| value.ensures((x,), r) ==> r == digit_value(x),
+            forall|w: Seq<u8>| w.len() > 0 && #[trigger] encode(w) == s@ ==> dec(s@) == Some(w),
+        decreases s@.len() - i,
+    {
+        proof {
+            let t = s@.subrange(i as int, s@.len() as int);
+            assert(t.len() >= 4);
+            assert(t[0] == s@[i as int] && t[1] == s@[i + 1] && t[2] == s@[i + 2] && t[3] == s@[i + 3]);
+        }

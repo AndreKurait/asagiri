@@ -1,0 +1,12 @@
+    let mut index = 0;
+    proof {
+        assert(bytes@ == utf8(line));
+    }
+    while index < bytes.len() && bytes.len() - index >= 9
+        invariant
+            bytes@ == utf8(line),
+            queued >= MAX_PENDING,
+            0 <= index <= bytes@.len(),
+            forall|i: int| 0 <= i < index ==> !#[trigger] mac_at(bytes@, i),
+        decreases bytes@.len() - index,
+    {

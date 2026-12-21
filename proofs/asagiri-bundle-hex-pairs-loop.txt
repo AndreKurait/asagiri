@@ -1,0 +1,9 @@
+    while index < bytes.len()
+        invariant
+            index % 2 == 0,
+            0 <= index <= bytes@.len(),
+            out@.len() * 2 == index,
+            forall|i: int| 0 <= i < index ==> digit(#[trigger] bytes@[i]),
+            forall|j: int| 0 <= j < out@.len() ==> #[trigger] out@[j] == pair(bytes@, j),
+        decreases bytes@.len() - index,
+    {
