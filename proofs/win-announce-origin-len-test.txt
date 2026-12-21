@@ -1,0 +1,15 @@
+    proof {
+        assert(https == starts_with(feed@, https_seq()));
+    }
+    while (ip || name) && j < LOOPBACK.len()
+        invariant
+            0 <= j <= 17,
+            LOOPBACK@ =~= loopback_seq(),
+            LOCALHOST@ =~= localhost_seq(),
+            https == starts_with(feed@, https_seq()),
+            ip == (feed@.len() >= 17 && forall|k: int| 0 <= k < j ==> #[trigger] feed@[k] == loopback_seq()[k]),
+            name == (feed@.len() >= 17 && forall|k: int| 0 <= k < j ==> #[trigger] feed@[k] == localhost_seq()[k]),
+            !ip ==> !starts_with(feed@, loopback_seq()),
+            !name ==> !starts_with(feed@, localhost_seq()),
+        decreases 17 - j,
+    {

@@ -1,0 +1,18 @@
+    proof {
+        assert(ip == starts_with(feed@, loopback_seq()));
+        assert(name == starts_with(feed@, localhost_seq()));
+        lemma_auth_end(feed@, start as int);
+    }
+    while end < feed.len() && feed[end] != b'/'
+        invariant
+            start == 8 || start == 17,
+            https ==> start == 8,
+            !https ==> start == 17,
+            start <= end <= feed@.len(),
+            https == starts_with(feed@, https_seq()),
+            !https ==> (starts_with(feed@, loopback_seq()) || starts_with(feed@, localhost_seq())),
+            auth_end(feed@, start as int) == auth_end(feed@, end as int),
+            https ==> forall|k: int| start <= k < end ==> host_byte(#[trigger] feed@[k]),
+            !https ==> forall|k: int| start <= k < end ==> digit(#[trigger] feed@[k]),
+        decreases feed@.len() - end,
+    {

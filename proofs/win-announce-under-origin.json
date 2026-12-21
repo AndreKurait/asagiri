@@ -1,0 +1,81 @@
+{
+  "summary": "A picture's address may be fetched exactly when it starts with the feed's nonzero origin and a slash, and the rest is nonempty, has no '..', and every byte is an ASCII letter, digit or one of - . _ /.",
+  "source": "crates/asagiri-win/src/announce/under_origin.rs",
+  "signature": "pub(super) fn under_origin(src: &[u8], feed: &[u8], origin: usize) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < origin {",
+      "file": "proofs/win-announce-under-origin-prefix.txt"
+    },
+    {
+      "anchor": "    while j < src.len() {",
+      "file": "proofs/win-announce-under-origin-path.txt"
+    },
+    {
+      "anchor": "            return false;\n        }\n        j += 1;",
+      "file": "proofs/win-announce-under-origin-pair.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-origin-anywhere",
+      "before": "if origin == 0 || ",
+      "after": "if "
+    },
+    {
+      "name": "empty-path",
+      "before": "src.len() - origin < 2",
+      "after": "src.len() - origin < 1"
+    },
+    {
+      "name": "look-alike-host",
+      "before": "    if src[origin] != b'/' {\n        return false;",
+      "after": "    if src[origin] == 0 {\n        return false;"
+    },
+    {
+      "name": "last-origin-byte-unchecked",
+      "before": "        if src[i] != feed[i] {",
+      "after": "        if src[i] != feed[i] && i + 1 < origin {"
+    },
+    {
+      "name": "query-kept",
+      "before": "b'_' | b'/')",
+      "after": "b'_' | b'/' | b'?')"
+    },
+    {
+      "name": "traversal-kept",
+      "before": "&& src[j + 1] == b'.'",
+      "after": "&& src[j + 1] == b'/'"
+    },
+    {
+      "name": "traversal-at-end-missed",
+      "before": "j + 1 < src.len() && src[j + 1]",
+      "after": "j + 2 < src.len() && src[j + 1]"
+    },
+    {
+      "name": "first-path-byte-unchecked",
+      "before": "let mut j = origin + 1;",
+      "after": "let mut j = origin + 2;"
+    },
+    {
+      "name": "scheme-first-byte-unchecked",
+      "before": "let mut i = 0usize;",
+      "after": "let mut i = 1usize;"
+    },
+    {
+      "name": "slash-dot-not-dot-dot",
+      "before": "if b == b'.' && j + 1",
+      "after": "if b == b'/' && j + 1"
+    }
+  ],
+  "retired_tests": []
+}

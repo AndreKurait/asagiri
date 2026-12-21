@@ -1,0 +1,20 @@
+    proof {
+        assert(POST@ =~= post_w());
+        assert(DELETE@ =~= delete_w());
+        assert(post == same(method@, post_w()));
+        assert(delete == same(method@, delete_w()));
+    }
+    while i < path.len()
+        invariant
+            forall|s: &[u8], i: usize, p: &[u8]| at.requires((s, i, p)),
+            forall|s: &[u8], i: usize, p: &[u8], r: bool| at.ensures((s, i, p), r) ==> r == at_spec(s@, i as int, p@),
+            CONTAINERS@ =~= containers_w(),
+            NETWORKS@ =~= networks_w(),
+            post == same(method@, post_w()),
+            delete == same(method@, delete_w()),
+            post || delete,
+            0 <= i <= path@.len(),
+            containers == exists|j: int| 0 <= j < i && #[trigger] at_spec(path@, j, containers_w()),
+            networks == exists|j: int| 0 <= j < i && #[trigger] at_spec(path@, j, networks_w()),
+        decreases path@.len() - i,
+    {
