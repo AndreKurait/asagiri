@@ -1446,10 +1446,9 @@ pub fn on_message(msg: &str) {
 mod tests {
     #[test]
     fn incomplete_setup_resumes_from_persisted_state() {
-        use super::{needs_setup, ready_step, step_from, Saved, Wsl};
+        use super::{ready_step, step_from, Saved, Wsl};
         let saved: Saved = serde_json::from_str(r#"{"done":false,"distro":"asagiri","lastError":"pull failed"}"#).unwrap();
         let installed = vec!["asagiri".to_owned()];
-        assert!(needs_setup(saved.done, saved.distro.as_deref(), || panic!("unfinished setup must not wait for WSL")));
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(installed.as_slice()), || false)), ("engine", None));
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(installed.as_slice()), || true)), ("tools", None));
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(&[][..]), || panic!("no daemon probe without a distro"))), ("choose", None));
@@ -1457,12 +1456,9 @@ mod tests {
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || true, || panic!("repair the Windows component first")), ("welcome", None));
         let failed_pull = Saved { test_error: Some("proxy refused".into()), ..saved.clone() };
         assert_eq!(step_from(Wsl::There, &failed_pull, |_| true, || false, || ready_step(&failed_pull, Some(installed.as_slice()), || true)), ("engine", None));
+        // Whether the window opens on setup is needs_setup's
+        // (proofs/win-setup-needs-setup.rs).
         let complete = Saved { done: true, ..saved };
-        assert!(!needs_setup(complete.done, complete.distro.as_deref(), || Some(installed.clone())));
-        assert!(needs_setup(complete.done, complete.distro.as_deref(), || Some(Vec::new())));
-        // No wsl.exe at all lists nothing (listing_by): setup. WSL timing out
-        // or failing otherwise lists nothing known: not setup.
-        assert!(!needs_setup(complete.done, complete.distro.as_deref(), || None));
         let restarting = Saved { restart_after: Some(123), ..complete };
         assert_eq!(step_from(Wsl::Missing, &restarting, |_| panic!("WSL is absent"), || panic!("WSL is absent"), || panic!("WSL is absent")), ("welcome", None));
         assert_eq!(step_from(Wsl::There, &restarting, |at| { assert_eq!(at, 123); false }, || panic!("restart is pending"), || panic!("restart is pending")), ("restart", None));
@@ -1811,8 +1807,6 @@ mod tests {
         assert!(needs_setup(true, Some("asagiri"), || listed_by(quiet("cmd.exe").raw_arg("/c echo Ubuntu"), ten)));
         // No WSL at all lists nothing: setup.
         assert!(needs_setup(true, Some("asagiri"), || listed_by(&mut std::process::Command::new("asagiri-no-such-wsl.exe"), ten)));
-        // A first run never waits on WSL before the window opens.
-        assert!(needs_setup(false, Some("asagiri"), || panic!("asked WSL")));
     }
 
     #[test]
@@ -1884,7 +1878,6 @@ mod tests {
         assert!(loaded.done);
         assert_eq!(loaded.linux.as_deref(), Some("asagiri"));
         assert_eq!(loaded.distro.as_deref(), Some("asagiri"));
-        assert!(!super::needs_setup(loaded.done, loaded.distro.as_deref(), || Some(vec!["asagiri".to_owned()])));
         let disk = std::fs::read_to_string(&tmp).unwrap();
         assert!(!disk.contains("\\u0000") && !disk.contains('\0'), "{disk}");
         assert!(disk.contains(r#""distro": "asagiri""#), "{disk}");
