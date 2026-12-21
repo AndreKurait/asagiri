@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::client;
 use crate::flavor::CONTEXT;
 
+mod node_exit_decision;
 mod valid_manifest_name;
 mod valid_port;
 mod valid_version;
@@ -22,6 +23,7 @@ mod valid_version;
 mod first_available;
 
 use first_available::first_available;
+use node_exit_decision::node_exit_decision;
 use valid_manifest_name::valid_manifest_name;
 use valid_port::valid_port;
 use valid_version::valid_version;
@@ -573,18 +575,13 @@ fn exists() -> io::Result<bool> {
 /// `unless-stopped` policy (`RestartCount > initial_restarts`).
 pub(crate) fn node_exit_code(info: &serde_json::Value, initial_restarts: Option<u64>) -> Option<i64> {
     let state = &info["State"];
-    let exit_code = state["ExitCode"].as_i64().unwrap_or(1);
-    let running = state["Running"].as_bool();
-    let status = state["Status"].as_str();
-    if running == Some(false) || matches!(status, Some("exited" | "dead" | "created")) {
-        return Some(exit_code);
-    }
-    if let (Some(base), Some(cur)) = (initial_restarts, info["RestartCount"].as_u64())
-        && cur > base
-    {
-        return Some(exit_code);
-    }
-    None
+    node_exit_decision(
+        state["Running"].as_bool(),
+        state["Status"].as_str(),
+        state["ExitCode"].as_i64().unwrap_or(1),
+        initial_restarts,
+        info["RestartCount"].as_u64(),
+    )
 }
 
 /// Extracts the last `keep` non-empty lines from `/containers/{id}/logs` output,

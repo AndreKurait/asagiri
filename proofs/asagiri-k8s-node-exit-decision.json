@@ -1,0 +1,53 @@
+{
+  "summary": "The node container is reported stopped with its exit code exactly when Running is false, Status is exited, dead or created, or both restart counts are known and the current one is above the initial one; a running node at or below its initial restart count never is.",
+  "source": "crates/asagiri/src/k8s/node_exit_decision.rs",
+  "signature": "pub(super) fn node_exit_decision(running: Option<bool>, status: Option<&str>, exit_code: i64, initial_restarts: Option<u64>, restarts: Option<u64>) -> Option<i64> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "running-true-stops",
+      "before": "matches!(running, Some(false))",
+      "after": "matches!(running, Some(_))"
+    },
+    {
+      "name": "ignore-running",
+      "before": "matches!(running, Some(false)) || stopped",
+      "after": "stopped"
+    },
+    {
+      "name": "drop-dead",
+      "before": " || s == \"dead\"",
+      "after": ""
+    },
+    {
+      "name": "drop-created",
+      "before": " || s == \"created\"",
+      "after": ""
+    },
+    {
+      "name": "running-status-stops",
+      "before": "s == \"exited\" ||",
+      "after": "s == \"running\" || s == \"exited\" ||"
+    },
+    {
+      "name": "equal-count-crashed",
+      "before": "if cur > base",
+      "after": "if cur >= base"
+    },
+    {
+      "name": "unknown-base-crashed",
+      "before": "(Some(base), Some(cur)) if cur > base => Some(exit_code),",
+      "after": "(Some(base), Some(cur)) if cur > base => Some(exit_code),\n        (None, Some(cur)) if cur > 0 => Some(exit_code),"
+    },
+    {
+      "name": "wrong-code",
+      "before": "    if matches!(running, Some(false)) || stopped {\n        return Some(exit_code);",
+      "after": "    if matches!(running, Some(false)) || stopped {\n        return Some(1);"
+    }
+  ],
+  "retired_tests": []
+}
