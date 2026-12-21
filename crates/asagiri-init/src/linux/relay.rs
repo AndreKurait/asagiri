@@ -2400,10 +2400,8 @@ mod tests {
     /// `ip[4] port[2]` header then two datagrams answered as `pong <text>`;
     /// then for a while any further connection counts against the test.
     /// Reports the two headers and that count on `report`: 13 bytes.
-    fn host_relay_process(sock: &std::path::Path, report: &std::os::fd::OwnedFd) -> i32 {
+    fn host_relay_process(mac: std::os::unix::net::UnixListener, report: &std::os::fd::OwnedFd) -> i32 {
         use std::io::{Read, Write};
-        use std::os::unix::net::UnixListener;
-        let Ok(mac) = UnixListener::bind(sock) else { return 1 };
         let mut out = Vec::new();
         for _ in 0..2 {
             let Ok((mut s, _)) = mac.accept() else { return 1 };
@@ -2524,12 +2522,19 @@ mod tests {
             // The Mac's relay: a process of its own, as the fork below needs
             // a single-threaded process.
             let (report_r, report_w) = sys::pipe().unwrap();
+            // Listening before the fork, as the TCP test's stand-ins are: the
+            // worker dials this socket for the first datagram, and a
+            // stand-in that bound it only once it ran could lose that race
+            // (the connect failed, the datagram was dropped and the client's
+            // read timed out).
+            let mac = std::os::unix::net::UnixListener::bind(&host_sock).unwrap();
             let host_srv = unsafe { libc::fork() };
             assert!(host_srv >= 0);
             if host_srv == 0 {
                 // SAFETY: exiting the stand-in without running destructors.
-                unsafe { libc::_exit(host_relay_process(&host_sock, &report_w)) };
+                unsafe { libc::_exit(host_relay_process(mac, &report_w)) };
             }
+            drop(mac);
             drop(report_w);
 
             let host_l = super::listen_host_bound(net::HOST_RELAY_PORT).unwrap();
