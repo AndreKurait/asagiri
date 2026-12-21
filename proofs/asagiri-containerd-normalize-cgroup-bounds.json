@@ -68,6 +68,16 @@
       "name": "one-trailing-slash-kept",
       "before": "        end -= 1;\n",
       "after": "        end -= 1;\n        break;\n"
+    },
+    {
+      "name": "review-dot-refused-only-last",
+      "before": "(len == 1 && raw[seg] == b'.')",
+      "after": "(len == 1 && raw[seg] == b'.' && i == end)"
+    },
+    {
+      "name": "review-sysfs-last-letter-unchecked",
+      "before": "        && raw[13] == b'p'\n",
+      "after": ""
     }
   ],
   "retired_tests": []

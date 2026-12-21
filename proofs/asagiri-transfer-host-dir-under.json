@@ -75,6 +75,16 @@
       "name": "relative-dir-accepted",
       "before": "dir.is_empty() || dir[0] != b'/'",
       "after": "dir.is_empty()"
+    },
+    {
+      "name": "review-parts-compared-by-length",
+      "before": "if dpart != rpart {",
+      "after": "if dpart.len() != rpart.len() {"
+    },
+    {
+      "name": "review-dot-x-taken-for-dotdot",
+      "before": "dir[seg + 1] == b'.'",
+      "after": "dir[seg + 1] != b'/'"
     }
   ],
   "retired_tests": []

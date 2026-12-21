@@ -68,6 +68,16 @@
       "name": "last-group-marked-continuing",
       "before": "out.push(val as u8);",
       "after": "out.push(val as u8 | 0x80);"
+    },
+    {
+      "name": "review-short-form-falls-through",
+      "before": "        return;\n",
+      "after": ""
+    },
+    {
+      "name": "review-short-form-only-zero",
+      "before": "if val < mask {",
+      "after": "if val < 1 {"
     }
   ],
   "retired_tests": []

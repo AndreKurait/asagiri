@@ -45,6 +45,16 @@
       "name": "equal-not-covered",
       "before": "peer.len() == cg.len() || ",
       "after": "peer.len() + 1 == cg.len() || "
+    },
+    {
+      "name": "review-first-byte-unchecked",
+      "before": "let mut i = 0usize;",
+      "after": "let mut i = 1usize;"
+    },
+    {
+      "name": "review-slash-at-peer-end",
+      "before": "peer[cg.len()] == b'/'",
+      "after": "peer[peer.len() - 1] == b'/'"
     }
   ],
   "retired_tests": []

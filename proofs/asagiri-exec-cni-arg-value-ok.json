@@ -47,6 +47,16 @@
       "name": "every-other-byte",
       "before": "index += 1;",
       "after": "index += 2;"
+    },
+    {
+      "name": "review-tab-also-refused",
+      "before": "b == b'\\n'",
+      "after": "b == b'\\n' || b == 9"
+    },
+    {
+      "name": "review-first-byte-skipped",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
     }
   ],
   "retired_tests": []

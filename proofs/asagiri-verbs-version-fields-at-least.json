@@ -68,6 +68,16 @@
       "name": "hex-digit-accepted",
       "before": "            if matches!(b, b'0'..=b'9') {\n                let next = major",
       "after": "            if matches!(b, b'0'..=b'9' | b'a') {\n                let next = major"
+    },
+    {
+      "name": "review-u32-max-refused",
+      "before": "if next > u32::MAX as u64 {\n                    major_ok",
+      "after": "if next >= u32::MAX as u64 {\n                    major_ok"
+    },
+    {
+      "name": "review-minor-digits-uncounted",
+      "before": "minor_digits += 1;",
+      "after": "minor_digits += 0;"
     }
   ],
   "retired_tests": []

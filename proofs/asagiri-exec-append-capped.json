@@ -10,11 +10,41 @@
     "precondition not satisfied"
   ],
   "mutants": [
-    {"name": "fit-marked-truncated", "before": "if chunk.len() > room {", "after": "if chunk.len() >= room {"},
-    {"name": "overflow-kept", "before": "&chunk[..chunk.len().min(room)]", "after": "&chunk[..chunk.len()]"},
-    {"name": "mark-cleared", "before": "if chunk.len() > room { *trunc = true; }", "after": "*trunc = chunk.len() > room;"},
-    {"name": "room-ignores-kept", "before": "let room = cap.saturating_sub(dst.len());", "after": "let room = cap;"},
-    {"name": "one-byte-less", "before": "&chunk[..chunk.len().min(room)]", "after": "&chunk[..chunk.len().min(room - 1)]"}
+    {
+      "name": "fit-marked-truncated",
+      "before": "if chunk.len() > room {",
+      "after": "if chunk.len() >= room {"
+    },
+    {
+      "name": "overflow-kept",
+      "before": "&chunk[..chunk.len().min(room)]",
+      "after": "&chunk[..chunk.len()]"
+    },
+    {
+      "name": "mark-cleared",
+      "before": "if chunk.len() > room { *trunc = true; }",
+      "after": "*trunc = chunk.len() > room;"
+    },
+    {
+      "name": "room-ignores-kept",
+      "before": "let room = cap.saturating_sub(dst.len());",
+      "after": "let room = cap;"
+    },
+    {
+      "name": "one-byte-less",
+      "before": "&chunk[..chunk.len().min(room)]",
+      "after": "&chunk[..chunk.len().min(room - 1)]"
+    },
+    {
+      "name": "review-one-byte-room-ignored",
+      "before": "if room > 0 {",
+      "after": "if room > 1 {"
+    },
+    {
+      "name": "review-full-buffer-always-truncated",
+      "before": "if chunk.len() > room {",
+      "after": "if chunk.len() > room || room == 0 {"
+    }
   ],
   "retired_tests": []
 }
