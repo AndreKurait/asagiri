@@ -56,6 +56,16 @@
       "name": "reviewer-parent-pops-two",
       "before": "                stack.pop()?;\n",
       "after": "                stack.pop()?;\n                stack.pop();\n"
+    },
+    {
+      "name": "reviewer-skip-pops",
+      "before": "Step::Skip => {}",
+      "after": "Step::Skip => {\n                stack.pop();\n            }"
+    },
+    {
+      "name": "reviewer-stops-after-two",
+      "before": "        index += 1;\n",
+      "after": "        index += 1;\n        if index == 2 {\n            break;\n        }\n"
     }
   ],
   "retired_tests": []

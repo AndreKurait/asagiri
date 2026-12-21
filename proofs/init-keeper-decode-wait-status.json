@@ -54,6 +54,16 @@
       "name": "stopped-reads-as-signal-zero",
       "before": "    } else {\n        255\n",
       "after": "    } else {\n        128\n"
+    },
+    {
+      "name": "reviewer-negative-status-read-as-exit",
+      "before": "if (status & 0x7f) == 0 {",
+      "after": "if (status & 0x7f) == 0 || status < 0 {"
+    },
+    {
+      "name": "reviewer-realtime-signal-read-as-stopped",
+      "before": "} else if (status & 0x7f) != 0x7f {",
+      "after": "} else if (status & 0x7f) != 0x7f && (status & 0x7f) < 64 {"
     }
   ],
   "retired_tests": []

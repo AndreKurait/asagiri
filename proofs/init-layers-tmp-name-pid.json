@@ -82,6 +82,16 @@
       "name": "mark-without-dash",
       "before": "if start == 10 {",
       "after": "if start == 9 {"
+    },
+    {
+      "name": "reviewer-mark-k-unchecked",
+      "before": "bytes[8] == b'k' && ",
+      "after": ""
+    },
+    {
+      "name": "reviewer-field-runs-to-end",
+      "before": "        end = start;\n",
+      "after": "        end = len;\n"
     }
   ],
   "retired_tests": []

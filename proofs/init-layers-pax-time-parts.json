@@ -114,6 +114,16 @@
       "name": "fraction-keeps-the-dot",
       "before": "{ dot + 1 } else { len }",
       "after": "{ dot } else { len }"
+    },
+    {
+      "name": "reviewer-borrow-from-negative-seconds",
+      "before": "if negative && nanos != 0 {",
+      "after": "if seconds < 0 && nanos != 0 {"
+    },
+    {
+      "name": "reviewer-unsigned-first-digit-skipped",
+      "before": "{ 1 } else { 0 }",
+      "after": "{ 1 } else { 1 }"
     }
   ],
   "retired_tests": []

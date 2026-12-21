@@ -66,6 +66,16 @@
       "name": "accept-non-ascii",
       "before": "b'0'..=b'9'",
       "after": "b'0'..=b'9' | 0x80..=0xff"
+    },
+    {
+      "name": "reviewer-refuse-z",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'Y'"
+    },
+    {
+      "name": "reviewer-component-keeps-slash",
+      "before": "start = index + 1;",
+      "after": "start = index;"
     }
   ],
   "retired_tests": []
