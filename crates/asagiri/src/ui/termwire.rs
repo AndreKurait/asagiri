@@ -22,13 +22,12 @@ mod b64_bytes;
 mod terminal_size;
 #[path = "termwire/valid_id_bytes.rs"]
 mod valid_id_bytes;
-#[path = "termwire/web_link_bytes.rs"]
-mod web_link_bytes;
+#[path = "termwire/web_link.rs"]
+mod web_link;
 
 use b64_bytes::b64_bytes;
 use terminal_size::terminal_size;
 use valid_id_bytes::valid_id_bytes;
-use web_link_bytes::web_link_bytes;
 
 /// A shell the terminal can start: `id` is what the page asks for, so a
 /// page can only start a shell from this list, never a program it names.
@@ -71,10 +70,8 @@ pub fn paste(id: &str, text: &str) -> String {
 
 /// A link the terminal may open: http or https with a host that starts with
 /// an ASCII letter, digit or `[`, and nothing that would read as more than
-/// one address.
-pub fn web_link(url: &str) -> bool {
-    web_link_bytes(url.as_bytes())
-}
+/// one address (proved for every link in web_link.rs).
+pub use web_link::web_link;
 
 /// The most a copy may put on the clipboard: a whole screen of scrollback.
 pub const COPY_MAX: usize = 4 << 20;
@@ -122,19 +119,6 @@ mod tests {
         }
         assert_eq!(b64(b"Asagiri"), "QXNhZ2lyaQ==");
         assert_eq!(unb64("not base64!"), None);
-    }
-
-    #[test]
-    fn a_web_link_address_starts_with_a_letter_digit_or_bracket() {
-        for ok in ["https://example.com", "http://Example.com/x", "http://9.9.9.9:80/", "https://[::1]:8080/", "http://localhost"] {
-            assert!(web_link(ok), "{ok}");
-        }
-        for bad in [
-            "https:///x", "http://:80", "https://.example.com", "http://-x", "https://@evil", "http://%2e",
-            "https://?q", "http://#x", "https://\\host", "http://_x", "https://]", "http://~x",
-        ] {
-            assert!(!web_link(bad), "{bad}");
-        }
     }
 
     #[test]
