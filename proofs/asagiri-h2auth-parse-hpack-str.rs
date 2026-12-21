@@ -93,6 +93,9 @@ fn parse_hpack_str(buf: &[u8], decode_int: impl Fn(&[u8], u8) -> Option<(usize, 
 /* EXECUTABLE_BODY:parse_hpack_str */
 }
 
+// The witnesses get a prover of their own: checked after a rejected body in the same solver,
+// they ran out of its resource limit at 30% of the default budget on x86-64 Linux.
+#[verifier::spinoff_prover]
 fn main() {
     // RFC 7541 C.1.1: 10 in a 5-bit prefix.
     let ten: [u8; 1] = [10];
