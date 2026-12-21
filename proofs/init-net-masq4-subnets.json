@@ -42,6 +42,16 @@
       "name": "wrong-subnet",
       "before": "out.push(subnet);",
       "after": "out.push((subnet.0, 0));"
+    },
+    {
+      "name": "review-keep-first-only",
+      "before": "out.push(subnet);",
+      "after": "if out.len() < 1 { out.push(subnet); }"
+    },
+    {
+      "name": "review-require-gateway",
+      "before": "(records[index].internal, records[index].subnet4)",
+      "after": "(records[index].internal || records[index].gw4.is_none(), records[index].subnet4)"
     }
   ],
   "retired_tests": []

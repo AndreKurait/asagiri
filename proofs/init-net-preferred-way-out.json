@@ -20,7 +20,9 @@
     {"name": "equal-replaces-installed", "before": "Some(first) if ways[best].priority > ways[first].priority => Some(best),", "after": "Some(first) if ways[best].priority >= ways[first].priority => Some(best),"},
     {"name": "families-swapped", "before": "let eligible = if v6 { ways[index].gateway6.is_some() } else { ways[index].gateway.is_some() };", "after": "let eligible = if v6 { ways[index].gateway.is_some() } else { ways[index].gateway6.is_some() };"},
     {"name": "every-way-counts", "before": "        if eligible {\n", "after": "        if eligible || true {\n"},
-    {"name": "last-eligible-is-first", "before": "                    first = Some(index);\n                    best = index;\n                }\n                Some(_) => {", "after": "                    first = Some(index);\n                    best = index;\n                }\n                Some(_) => {\n                    first = Some(index);"}
+    {"name": "last-eligible-is-first", "before": "                    first = Some(index);\n                    best = index;\n                }\n                Some(_) => {", "after": "                    first = Some(index);\n                    best = index;\n                }\n                Some(_) => {\n                    first = Some(index);"},
+    {"name": "review-returns-installed", "before": "Some(first) if ways[best].priority > ways[first].priority => Some(best),", "after": "Some(first) if ways[best].priority > ways[first].priority => Some(first),"},
+    {"name": "review-compare-with-first", "before": "if ways[index].priority > ways[best].priority {", "after": "if ways[index].priority > ways[first.unwrap_or(0)].priority {"}
   ],
   "retired_tests": []
 }

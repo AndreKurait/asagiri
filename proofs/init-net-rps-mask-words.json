@@ -64,6 +64,16 @@
       "name": "extra-word",
       "before": "let words = max_cpu / 32 + 1;",
       "after": "let words = max_cpu / 32 + 2;"
+    },
+    {
+      "name": "review-bit-zero-always",
+      "before": "let bit = 1u32 << (cpu % 32);",
+      "after": "let bit = 1u32 << (cpu % 32) | 1;"
+    },
+    {
+      "name": "review-max-from-cpu-zero",
+      "before": "let mut max_cpu = online_cpus[start];",
+      "after": "let mut max_cpu = online_cpus[0];"
     }
   ],
   "retired_tests": []

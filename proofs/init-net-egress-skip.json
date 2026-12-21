@@ -56,6 +56,16 @@
       "name": "search-skips-entries",
       "before": "listed += 1;",
       "after": "listed += 2;"
+    },
+    {
+      "name": "review-fixed-order-swapped",
+      "before": "vec![([127, 0, 0, 0], 8), ([169, 254, 0, 0], 16)",
+      "after": "vec![([169, 254, 0, 0], 16), ([127, 0, 0, 0], 8)"
+    },
+    {
+      "name": "review-host-routes-dropped",
+      "before": "if listed == skip.len() {",
+      "after": "if listed == skip.len() && sub.1 != 32 {"
     }
   ],
   "retired_tests": []

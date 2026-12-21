@@ -20,7 +20,9 @@
     {"name": "one-half-is-enough", "before": "default || (low_half && high_half)", "after": "default || low_half || high_half"},
     {"name": "wrong-high-half", "before": "net == [128, 0, 0, 0]", "after": "net == [127, 0, 0, 0]"},
     {"name": "half-prefix-two", "before": "if !bypass && prefix == 1 && net == [0, 0, 0, 0] {", "after": "if !bypass && prefix <= 2 && net == [0, 0, 0, 0] {"},
-    {"name": "bypassed-half-counts", "before": "if !bypass && prefix == 1 && net == [128, 0, 0, 0] {", "after": "if prefix == 1 && net == [128, 0, 0, 0] {"}
+    {"name": "bypassed-half-counts", "before": "if !bypass && prefix == 1 && net == [128, 0, 0, 0] {", "after": "if prefix == 1 && net == [128, 0, 0, 0] {"},
+    {"name": "review-many-rules-count", "before": "default || (low_half && high_half)", "after": "default || (low_half && high_half) || rules.len() > 3"},
+    {"name": "review-low-half-any-net", "before": "net == [0, 0, 0, 0]", "after": "net[0] == 0"}
   ],
   "retired_tests": []
 }

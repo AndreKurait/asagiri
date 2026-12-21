@@ -11,7 +11,9 @@
     {"name": "reuse-instead-of-add-v6", "before": "(None, Some(_)) => BridgePlan::AddV6(i),", "after": "(None, Some(_)) => BridgePlan::Reuse(i),"},
     {"name": "drop-v6-when-not-asked", "before": "(Some(_), None) => BridgePlan::Reuse(i),", "after": "(Some(_), None) => BridgePlan::Recreate,"},
     {"name": "reuse-other-v6-subnet", "before": "(Some(a), Some(b)) if a == b => BridgePlan::Reuse(i),", "after": "(Some(_), Some(_)) => BridgePlan::Reuse(i),"},
-    {"name": "wrong-index", "before": "(None, None) => BridgePlan::Reuse(i),", "after": "(None, None) => BridgePlan::Reuse(0),"}
+    {"name": "wrong-index", "before": "(None, None) => BridgePlan::Reuse(i),", "after": "(None, None) => BridgePlan::Reuse(0),"},
+    {"name": "review-v6-prefix-ignored", "before": "(Some(a), Some(b)) if a == b =>", "after": "(Some(a), Some(b)) if a.0 == b.0 =>"},
+    {"name": "review-ignore-gateway", "before": "(g, p, apart) == (gateway, prefix, internal)", "after": "(p, apart) == (prefix, internal)"}
   ],
   "retired_tests": []
 }
