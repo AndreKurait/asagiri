@@ -9,9 +9,11 @@ use std::path::Path;
 
 mod close_fds_ranges;
 mod exec_refusal;
+mod mount_covers_bytes;
 mod one_line_bytes;
 use close_fds_ranges::close_fds_ranges;
 use exec_refusal::{ExecRefusal, exec_refusal};
+use mount_covers_bytes::mount_covers_bytes;
 use one_line_bytes::one_line_bytes;
 
 // exec_refusal names the errno values itself (proofs/init-sys-exec-refusal.json);
@@ -403,10 +405,9 @@ fn norm_mount_path(p: &str) -> &str {
     if trimmed.is_empty() { "/" } else { trimmed }
 }
 
+/// Whether the mountpoint `mp` covers `target` (proofs/init-sys-mount-covers-bytes.json).
 fn mount_covers(mp: &str, target: &str) -> bool {
-    let mp = norm_mount_path(mp);
-    let target = norm_mount_path(target);
-    mp == "/" || target == mp || (target.starts_with(mp) && target.as_bytes().get(mp.len()) == Some(&b'/'))
+    mount_covers_bytes(mp.as_bytes(), target.as_bytes())
 }
 
 /// Parses comma-separated mount options (`rw,...,emergency_ro` or `ro,...`)

@@ -1,0 +1,70 @@
+{
+  "summary": "A mountpoint covers a path exactly when, trailing slashes dropped (slashes only being /), the mountpoint is /, or it is the path's first bytes followed by the path's end or a slash, so /var/lib covers /var/lib/x and /var/lib/ but not /var/library or /.",
+  "source": "crates/asagiri-init/src/linux/sys/mount_covers_bytes.rs",
+  "signature": "pub(super) fn mount_covers_bytes(mp: &[u8], target: &[u8]) -> bool {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while m > 0 && mp[m - 1] == b'/' {",
+      "file": "proofs/init-sys-mount-covers-bytes-mp.txt"
+    },
+    {
+      "anchor": "    // `/` covers every path.",
+      "file": "proofs/init-sys-mount-covers-bytes-root.txt"
+    },
+    {
+      "anchor": "    while t > 0 && target[t - 1] == b'/' {",
+      "file": "proofs/init-sys-mount-covers-bytes-target.txt"
+    },
+    {
+      "anchor": "    // A target of slashes only is `/`, which no other mountpoint covers.",
+      "file": "proofs/init-sys-mount-covers-bytes-slashes.txt"
+    },
+    {
+      "anchor": "    while i < m {",
+      "file": "proofs/init-sys-mount-covers-bytes-compare.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "plain-prefix-covers",
+      "before": "t == m || target[m] == b'/'",
+      "after": "true"
+    },
+    {
+      "name": "only-one-slash-of-target-dropped",
+      "before": "        t -= 1;\n",
+      "after": "        t -= 1;\n        break;\n"
+    },
+    {
+      "name": "root-covers-nothing",
+      "before": "        return true;\n",
+      "after": "        return false;\n"
+    },
+    {
+      "name": "first-byte-not-compared",
+      "before": "if mp[i] != target[i] {",
+      "after": "if i > 0 && mp[i] != target[i] {"
+    },
+    {
+      "name": "shorter-target-read",
+      "before": "if t < m {",
+      "after": "if t + 1 < m {"
+    },
+    {
+      "name": "only-one-slash-dropped",
+      "before": "        m -= 1;\n",
+      "after": "        m -= 1;\n        break;\n"
+    }
+  ],
+  "retired_tests": []
+}
