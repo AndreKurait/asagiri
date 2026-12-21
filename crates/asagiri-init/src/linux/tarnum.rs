@@ -20,6 +20,11 @@ use checksum::checksum;
 mod base256;
 use base256::base256;
 
+// Where a PAX record's key, '=' and end lie (proofs/init-tarnum-pax-record-bounds.json).
+#[path = "tarnum/pax_record_bounds.rs"]
+mod pax_record_bounds;
+use pax_record_bounds::pax_record_bounds;
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -364,24 +369,8 @@ fn next_pax_record(rest: &[u8]) -> io::Result<Option<PaxRecord<'_>>> {
     if rest.is_empty() {
         return Ok(None);
     }
-    let sp = rest.iter().position(|&b| b == b' ').ok_or_else(malformed_pax)?;
-    if sp == 0 || sp > 20 || !rest[..sp].iter().all(u8::is_ascii_digit) {
-        return Err(malformed_pax());
-    }
-    let len: usize = std::str::from_utf8(&rest[..sp])
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(malformed_pax)?;
-    if len <= sp + 2 || len > rest.len() || rest[len - 1] != b'\n' {
-        return Err(malformed_pax());
-    }
-    let kv = &rest[sp + 1..len - 1];
-    let eq = kv.iter().position(|&b| b == b'=').ok_or_else(malformed_pax)?;
-    let key = &kv[..eq];
-    if key.is_empty() || key.contains(&b'\n') {
-        return Err(malformed_pax());
-    }
-    Ok(Some(((key, &kv[eq + 1..]), &rest[len..])))
+    let (key, eq, len) = pax_record_bounds(rest).ok_or_else(malformed_pax)?;
+    Ok(Some(((&rest[key..eq], &rest[eq + 1..len - 1]), &rest[len..])))
 }
 
 /// Extracts allowed `SCHILY.xattr.*` records from raw PAX `'x'` data by

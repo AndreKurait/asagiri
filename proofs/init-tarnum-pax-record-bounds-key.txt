@@ -1,0 +1,18 @@
+    while k < eq
+        invariant
+            1 <= sp <= 20,
+            sp < rest@.len(),
+            rest@[sp as int] == 32u8,
+            sp as int == find(rest@, 32, 0, rest@.len() as int),
+            all_digits(rest@, sp as int),
+            len as int == dec(rest@, sp as int),
+            sp + 2 < len <= rest@.len(),
+            rest@[len - 1] == 10u8,
+            sp + 1 < eq < len - 1,
+            rest@[eq as int] == 61u8,
+            eq as int == find(rest@, 61, sp + 1, len - 1),
+            no_byte(rest@, 61, sp + 1, eq as int),
+            sp + 1 <= k <= eq,
+            no_byte(rest@, 10, sp + 1, k as int),
+        decreases eq - k,
+    {
