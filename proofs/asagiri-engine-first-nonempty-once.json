@@ -1,0 +1,63 @@
+{
+  "summary": "Of a list of names, exactly the nonempty ones that no earlier name equals byte for byte are kept, as their indices in increasing order.",
+  "source": "crates/asagiri/src/daemon/engine/first_nonempty_once.rs",
+  "signature": "pub(super) fn first_nonempty_once(names: &[&[u8]]) -> Vec<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < names.len() {",
+      "file": "proofs/asagiri-engine-first-nonempty-once-outer.txt"
+    },
+    {
+      "anchor": "        while earlier < index {",
+      "file": "proofs/asagiri-engine-first-nonempty-once-inner.txt"
+    },
+    {
+      "anchor": "                while at < name.len() && other[at] == name[at] {",
+      "file": "proofs/asagiri-engine-first-nonempty-once-bytes.txt"
+    },
+    {
+      "anchor": "                if at == name.len() {",
+      "file": "proofs/asagiri-engine-first-nonempty-once-after.txt"
+    },
+    {
+      "anchor": "            earlier += 1;",
+      "file": "proofs/asagiri-engine-first-nonempty-once-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-kept",
+      "before": "!name.is_empty() && !seen",
+      "after": "!seen"
+    },
+    {
+      "name": "duplicates-kept",
+      "before": "!name.is_empty() && !seen",
+      "after": "!name.is_empty()"
+    },
+    {
+      "name": "first-name-not-compared",
+      "before": "let mut earlier = 0;",
+      "after": "let mut earlier = 1;"
+    },
+    {
+      "name": "prefix-counts-as-same",
+      "before": "if other.len() == name.len() {",
+      "after": "if other.len() >= name.len() {"
+    },
+    {
+      "name": "last-byte-ignored",
+      "before": "let mut at = 0;",
+      "after": "let mut at = 1;"
+    }
+  ],
+  "retired_tests": []
+}

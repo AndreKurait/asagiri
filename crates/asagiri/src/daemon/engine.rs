@@ -27,6 +27,7 @@ mod cpu_wire;
 mod dns_kept;
 mod drop_ifnum;
 mod exec_caps_within;
+mod first_nonempty_once;
 mod free_ifnum;
 mod hex_lower;
 mod in_k8s_ranges;
@@ -54,6 +55,7 @@ use cpu_wire::cpu_wire;
 use dns_kept::dns_kept;
 use drop_ifnum::drop_ifnum;
 use exec_caps_within::exec_caps_within;
+use first_nonempty_once::first_nonempty_once;
 use free_ifnum::free_ifnum;
 use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
@@ -962,13 +964,9 @@ impl Spec {
 /// lists them in an endpoint's `DNSNames`: its name, the endpoint's aliases,
 /// its short id and its hostname, each once.
 pub fn endpoint_names(name: &str, aliases: &[String], id: &str, hostname: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for n in [name].into_iter().chain(aliases.iter().map(String::as_str)).chain([id.get(..12).unwrap_or(id), hostname]) {
-        if !n.is_empty() && !out.iter().any(|o| o == n) {
-            out.push(n.to_owned());
-        }
-    }
-    out
+    let all: Vec<&str> = [name].into_iter().chain(aliases.iter().map(String::as_str)).chain([id.get(..12).unwrap_or(id), hostname]).collect();
+    let bytes: Vec<&[u8]> = all.iter().map(|n| n.as_bytes()).collect();
+    first_nonempty_once(&bytes).into_iter().map(|i| all[i].to_owned()).collect()
 }
 
 /// A container on a network: (id, name, ip, IPv6 ip, the MAC address it
