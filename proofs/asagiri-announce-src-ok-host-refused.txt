@@ -1,0 +1,6 @@
+        if !ok {
+            proof {
+                lemma_slash_from(t@, h as int + 1);
+                assert(h < slash_from(t@, p as int));
+                assert(!host_char(t@[h as int], p == 8));
+            }

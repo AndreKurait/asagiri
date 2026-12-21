@@ -1,0 +1,18 @@
+    while i < s.len()
+        invariant
+            t@ == trimmed(utf8(feed.unwrap())),
+            feed is Some,
+            s@ == utf8(src),
+            p as int == scheme(t@),
+            p > 0,
+            h as int == slash_from(t@, p as int),
+            h > p,
+            forall|j: int| p <= j < h ==> host_char(#[trigger] t@[j], p == 8),
+            h + 1 < s@.len(),
+            s@.subrange(0, h as int) == t@.subrange(0, h as int),
+            s@[h as int] == b'/',
+            h + 1 <= i <= s@.len(),
+            forall|j: int| h + 1 <= j < i ==> path_char(#[trigger] s@[j]),
+            forall|j: int| h + 1 <= j && j + 1 < s@.len() && j < i ==> !(#[trigger] s@[j] == b'.' && s@[j + 1] == b'.'),
+        decreases s@.len() - i,
+    {

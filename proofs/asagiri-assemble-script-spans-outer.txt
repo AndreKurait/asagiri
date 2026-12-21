@@ -1,0 +1,14 @@
+    while let Some(i) = find(index, "<script", at)
+        invariant
+            forall|t: &str, n: &str, f: usize| n@.len() >= 1 ==> #[trigger] find.requires((t, n, f)),
+            forall|t: &str, n: &str, f: usize, r: Option<usize>| n@.len() >= 1 && #[trigger] find.ensures((t, n, f), r) ==> found(utf8(t), utf8(n), f as int, r),
+            bytes@ == utf8(index),
+            "<script"@.len() >= 1,
+            "</script"@.len() >= 1,
+            forall|r: Option<usize>| #[trigger] found(utf8(index), utf8("<script"), at as int, r) ==> next_tag(utf8(index), utf8("<script"), at as int) == next_of(r),
+            pairs(out@) + spans(utf8(index), utf8("<script"), utf8("</script"), at as int) == spans(utf8(index), utf8("<script"), utf8("</script"), from as int),
+        ensures
+            pairs(out@) + spans(utf8(index), utf8("<script"), utf8("</script"), at as int) == spans(utf8(index), utf8("<script"), utf8("</script"), from as int),
+            spans(utf8(index), utf8("<script"), utf8("</script"), at as int).len() == 0,
+        decreases bytes@.len() - at,
+    {

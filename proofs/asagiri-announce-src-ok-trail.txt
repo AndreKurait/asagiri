@@ -1,0 +1,12 @@
+    while white
+        invariant
+            f@ == utf8(feed.unwrap()),
+            feed is Some,
+            s@ == utf8(src),
+            start as int == skip_lead(f@, 0),
+            start <= end <= f@.len(),
+            skip_trail(f@, start as int, end as int) == skip_trail(f@, start as int, f@.len() as int),
+            !white ==> end as int == skip_trail(f@, start as int, f@.len() as int),
+        decreases end - start + if white { 1int } else { 0int },
+    {
+        let rest = end - start;
