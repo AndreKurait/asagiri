@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 use std::io;
 
+mod integer;
 mod varint_at;
+use integer::integer;
 use varint_at::{VarintFault, varint_at};
 
 fn invalid(message: &'static str) -> io::Error {
@@ -27,14 +29,6 @@ fn varint(input: &[u8], at: &mut usize) -> io::Result<u64> {
         VarintFault::Truncated => invalid("truncated protobuf integer"),
         VarintFault::Overflow => invalid("protobuf integer overflow"),
     })
-}
-
-fn integer(output: &mut Vec<u8>, mut value: u64) {
-    while value >= 128 {
-        output.push((value as u8 & 127) | 128);
-        value >>= 7;
-    }
-    output.push(value as u8);
 }
 
 fn fields(input: &[u8]) -> io::Result<Vec<Field<'_>>> {

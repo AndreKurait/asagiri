@@ -1,0 +1,51 @@
+{
+  "summary": "Appending a protobuf integer adds exactly the shortest base-128 encoding of the value after the existing bytes: 1 to 10 bytes, the continuation bit on all but the last, whose seven-bit digits read back as the value, for every u64.",
+  "source": "crates/asagiri/src/daemon/buildkit/wire/integer.rs",
+  "signature": "pub(super) fn integer(output: &mut Vec<u8>, mut value: u64) {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while value",
+      "file": "proofs/asagiri-wire-integer-start.txt"
+    },
+    {
+      "anchor": " {\n        output.push(",
+      "file": "proofs/asagiri-wire-integer-loop.txt"
+    },
+    {
+      "anchor": "    output.push(value as u8);",
+      "file": "proofs/asagiri-wire-integer-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-continuation-bit",
+      "before": "& 127) | 128);",
+      "after": "& 127) | 0);"
+    },
+    {
+      "name": "eight-bit-digits",
+      "before": "value >>= 7;",
+      "after": "value >>= 8;"
+    },
+    {
+      "name": "keep-high-bit",
+      "before": "(value as u8 & 127)",
+      "after": "(value as u8 & 255)"
+    },
+    {
+      "name": "one-byte-too-long",
+      "before": "value >= 128",
+      "after": "value >= 127"
+    }
+  ],
+  "retired_tests": []
+}
