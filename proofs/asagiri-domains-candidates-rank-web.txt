@@ -1,0 +1,6 @@
+    while index < WEB_PORTS.len()
+        invariant
+            0 <= index <= 14,
+            web_index(p, index as int) == web_index(p, 0),
+        decreases 14 - index,
+    {

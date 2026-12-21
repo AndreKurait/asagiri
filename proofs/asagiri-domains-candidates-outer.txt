@@ -1,0 +1,13 @@
+    while phase < 2
+        invariant
+            0 <= phase <= 2,
+            forall|p: u16| rank.requires((p,)),
+            forall|p: u16, r: usize| rank.ensures((p,), r) ==> r as int == rank_of(p),
+            phase == 0 ==> out@.len() == 0,
+            phase >= 1 ==> 0 <= npub <= out@.len(),
+            phase >= 1 ==> ranked(out@.subrange(0, npub), published@, Seq::<u16>::empty()),
+            phase >= 1 ==> sure == (npub == 1),
+            phase == 1 ==> npub == out@.len(),
+            phase == 2 ==> ranked(out@.subrange(npub, out@.len() as int), exposed@, published@),
+        decreases 2 - phase,
+    {

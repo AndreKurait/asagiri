@@ -1,0 +1,17 @@
+            proof {
+                if best is None {
+                    let s = out@.subrange(start, out@.len() as int);
+                    assert forall|x: u16| s.contains(x) <==> (list@.contains(x) && !skip.contains(x)) by {
+                        if s.contains(x) {
+                            let m = choose|m: int| 0 <= m < s.len() && s[m] == x;
+                            assert(out@[start + m] == x);
+                        }
+                        if list@.contains(x) && !skip.contains(x) {
+                            let k = choose|k: int| 0 <= k < list@.len() && list@[k] == x;
+                            assert(!(!skip.contains(list@[k]) && (last matches Some(l) ==> less(l.1, list@[k]))));
+                        }
+                    }
+                }
+            }
+            let ghost old_out = out@;
+            match best {

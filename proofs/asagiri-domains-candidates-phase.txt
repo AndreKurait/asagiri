@@ -1,0 +1,2 @@
+    let mut phase = 0;
+    let ghost mut npub: int = 0;
