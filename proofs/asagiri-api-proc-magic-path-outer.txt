@@ -1,0 +1,21 @@
+    loop
+        invariant_except_break
+            count < 4,
+            start == comp_start(b@, count as nat),
+            present(b@, count as nat),
+            forall|j: int| 0 <= j < count ==> #[trigger] ends[j] < b@.len(),
+        invariant
+            6 <= start <= b@.len(),
+            b@ == utf8(clean),
+            under_proc(b@),
+            count <= 4,
+            forall|j: int| 0 <= j < count ==> #[trigger] starts[j] == comp_start(b@, j as nat)
+                && ends[j] == comp_end(b@, starts[j] as int) && present(b@, j as nat)
+                && starts[j] <= ends[j] <= b@.len()
+                && digits[j] == (forall|i: int| starts[j] <= i < ends[j] ==> digit(#[trigger] b@[i])),
+        ensures
+            1 <= count <= 4,
+            forall|j: int| 0 <= j < count - 1 ==> #[trigger] ends[j] < b@.len(),
+            count < 4 ==> ends[count - 1] == b@.len(),
+        decreases 4 - count,
+    {

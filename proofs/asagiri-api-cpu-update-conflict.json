@@ -1,0 +1,21 @@
+{
+  "summary": "A resource update is refused, with Docker's message, exactly when it sets NanoCpus above zero over a saved CpuPeriod or CpuQuota above zero, or a CpuPeriod or CpuQuota above zero over saved NanoCpus above zero, naming the first conflict in Docker's order.",
+  "source": "crates/asagiri/src/daemon/api/cpu_update_conflict.rs",
+  "signature": "pub(super) fn cpu_update_conflict(nano: Option<i64>, period: Option<i64>, quota: Option<i64>, saved_period: u32, saved_quota: i64, saved_nano: i64) -> Option<&'static str> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "zero-nano-sets", "before": "matches!(nano, Some(v) if v > 0)", "after": "matches!(nano, Some(v) if v >= 0)"},
+    {"name": "quota-before-period", "before": "if sets_nano && saved_period > 0 {", "after": "if sets_nano && saved_quota > 0 {"},
+    {"name": "period-checked-against-quota", "before": "} else if sets_period && saved_nano > 0 {", "after": "} else if sets_period && saved_quota > 0 {"},
+    {"name": "quota-conflict-dropped", "before": "} else if sets_quota && saved_nano > 0 {", "after": "} else if false {"},
+    {"name": "negative-quota-sets", "before": "matches!(quota, Some(v) if v > 0)", "after": "matches!(quota, Some(v) if v != 0)"},
+    {"name": "period-message-for-quota", "before": "Some(\"CPU Quota cannot be updated as NanoCPUs has already been set\")", "after": "Some(\"CPU Period cannot be updated as NanoCPUs has already been set\")"},
+    {"name": "reviewer-period-one-ignored", "before": "matches!(period, Some(v) if v > 0)", "after": "matches!(period, Some(v) if v > 1)"},
+    {"name": "reviewer-saved-quota-refuses-any-update", "before": "} else if sets_nano && saved_quota > 0 {", "after": "} else if saved_quota > 0 {"}
+  ],
+  "retired_tests": []
+}

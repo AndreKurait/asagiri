@@ -1,0 +1,5 @@
+    let first = &b[starts[0]..ends[0]];
+    proof {
+        assert(first@ =~= comp(b@, 0));
+        digits_of(b@, starts[0] as int, ends[0] as int);
+    }

@@ -1,0 +1,6 @@
+    while first < n && line[first] != b'\t'
+        invariant
+            0 <= first <= n,
+            next(line@, 0, n as int, 9u8) == next(line@, first as int, n as int, 9u8),
+        decreases n - first,
+    {

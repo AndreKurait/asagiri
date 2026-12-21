@@ -22,11 +22,21 @@ use super::time;
 mod binfmt_runs_amd64_bytes;
 mod command_words;
 mod container_may;
+mod cpu_refusal;
+mod cpu_update;
+mod cpu_update_conflict;
+mod go_file_mode;
 mod host_only_control_label;
 mod image_reserved_label;
+mod image_volume_line_is;
+mod image_volume_line_ok;
 mod label_word;
+mod memory_refusal;
+mod memory_update;
 mod parse_link_bounds;
 mod path_within;
+mod proc_magic_path;
+mod streams_body;
 mod unpack_cap_want;
 mod upload_compression;
 mod valid_hostname_bytes;
@@ -38,11 +48,21 @@ mod wsl_may;
 use binfmt_runs_amd64_bytes::binfmt_runs_amd64_bytes;
 use command_words::command_words;
 use container_may::container_may;
+use cpu_refusal::{CpuRefusal, cpu_refusal};
+use cpu_update::cpu_update;
+use cpu_update_conflict::cpu_update_conflict;
+use go_file_mode::go_file_mode;
 use host_only_control_label::host_only_control_label;
 use image_reserved_label::image_reserved_label;
+use image_volume_line_is::image_volume_line_is;
+use image_volume_line_ok::image_volume_line_ok;
 use label_word::label_word;
+use memory_refusal::memory_refusal;
+use memory_update::memory_update;
 use parse_link_bounds::parse_link_bounds;
 use path_within::path_within;
+use proc_magic_path::proc_magic_path;
+use streams_body::streams_body;
 use unpack_cap_want::unpack_cap_want;
 use upload_compression::{Upload, upload_compression};
 use valid_hostname_bytes::valid_hostname_bytes;
@@ -129,15 +149,6 @@ pub fn serve_as(stream: UnixStream, engine: Arc<Engine>, caller: Caller) -> io::
         // Re-arm the idle timeout for the next request on this connection.
         let _ = r.get_ref().set_read_timeout(Some(HEADER_TIMEOUT));
     }
-}
-
-/// Requests whose bodies can be any size: archives and image tarballs
-/// (`/images/create` is `docker import`'s; a pull's, when a client sends
-/// one, is read out after it, by `http::finish_body`).
-fn streams_body(method: &str, path: &str) -> bool {
-    matches!((method, path), ("PUT", p) if p.starts_with("/containers/") && p.ends_with("/archive"))
-        || matches!((method, path), ("POST", p) if p.starts_with("/asagiri/containers/") && p.ends_with("/upper"))
-        || (method == "POST" && matches!(path, "/images/load" | "/images/create" | "/build"))
 }
 
 pub(super) enum Next {
@@ -2911,46 +2922,20 @@ fn fresh_bind_sources_with(guest: &[String], info: &[Value], engine_socket: impl
 }
 
 /// A guest mount line for a CRI image volume: three fields, the last with
-/// `image` among its flags.
+/// `image` among its flags (image_volume_line_is.rs, proved for every line).
 fn is_image_volume_line(line: &str) -> bool {
-    let f: Vec<&str> = line.split('\t').collect();
-    f.len() == 3 && f[2].split(',').any(|w| w == "image")
+    image_volume_line_is(line.as_bytes())
 }
 
 /// An image volume line is what the CRI service writes and nothing more:
 /// layer digests, an absolute target, and only `image`, `ro` and a relative
-/// `sub=` path as flags.
+/// `sub=` path as flags (image_volume_line_ok.rs, proved for every line).
 fn check_image_volume_line(line: &str) -> Result<(), Error> {
-    let bad = || Error::BadRequest(format!("invalid image volume mount line {line:?}"));
-    if line.bytes().any(|b| matches!(b, b'\n' | b'\r' | 0)) {
-        return Err(bad());
+    if image_volume_line_ok(line.as_bytes()) {
+        Ok(())
+    } else {
+        Err(Error::BadRequest(format!("invalid image volume mount line {line:?}")))
     }
-    let f: Vec<&str> = line.split('\t').collect();
-    let [layers, dst, flags] = f[..] else { return Err(bad()) };
-    let digest = |d: &str| d.strip_prefix("sha256:").is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-    if layers.is_empty() || !layers.split(',').all(digest) {
-        return Err(bad());
-    }
-    if !dst.starts_with('/') || dst.split('/').any(|c| c == "..") {
-        return Err(bad());
-    }
-    let mut ro = false;
-    for w in flags.split(',') {
-        match w {
-            "image" => {}
-            "ro" => ro = true,
-            _ => {
-                let Some(sub) = w.strip_prefix("sub=") else { return Err(bad()) };
-                if sub.is_empty() || sub.starts_with('/') || sub.split('/').any(|c| c == "..") {
-                    return Err(bad());
-                }
-            }
-        }
-    }
-    if !ro {
-        return Err(bad());
-    }
-    Ok(())
 }
 
 /// Revalidates stored `spec.mounts` and `spec.mount_info` at container `start`
@@ -3387,29 +3372,6 @@ fn volumes_from_mounts(guest: &[String], info: &[Value], ro: bool) -> Vec<(Strin
         .collect()
 }
 
-/// Whether a lexically normalized `/proc/...` path is `/proc` itself or
-/// traverses `/proc/<pid|self|thread-self>` magic links (`root`, `cwd`, `fd`,
-/// `fdinfo`, `map_files`, or `task/<tid>/...`).
-fn is_proc_magic_path(clean: &str) -> bool {
-    if clean == "/proc" {
-        return true;
-    }
-    let Some(rest) = clean.strip_prefix("/proc/") else { return false };
-    let parts: Vec<&str> = rest.split('/').collect();
-    let is_pid = |s: &str| matches!(s, "self" | "thread-self") || (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-    if !parts.first().is_some_and(|p| is_pid(p)) {
-        return false;
-    }
-    if parts.len() == 1 || matches!(parts[1], "root" | "cwd" | "fd" | "fdinfo" | "map_files") {
-        return true;
-    }
-    if parts[1] == "task" {
-        return parts.len() <= 3
-            || (is_pid(parts[2]) && matches!(parts[3], "root" | "cwd" | "fd" | "fdinfo" | "map_files"));
-    }
-    false
-}
-
 /// Whether `src` names the mount point the guest keeps the Mac's folders at,
 /// an ancestor of it (`/` or `/mnt`), or a `/proc/<pid>/root` traversal that
 /// could reach it inside the VM.
@@ -3426,7 +3388,7 @@ fn guest_share_path(src: &str, root: &str) -> bool {
     path_within(clean.as_bytes(), r.as_bytes())
         || clean == "/"
         || path_within(r.as_bytes(), clean.as_bytes())
-        || is_proc_magic_path(&clean)
+        || proc_magic_path(&clean)
 }
 
 /// An absolute path with empty and `.` components dropped and `..` applied.
@@ -4508,57 +4470,29 @@ pub(super) fn limits_from(h: &Value, base: super::engine::Limits) -> Result<supe
     // Normalize pre-Kiri-545 containers (`memory_max > 0, memory_swap == 0`) to
     // Docker's effective `2 * memory` limit before checking updates against it.
     l.memory_swap = l.memory_swap();
-    // Docker's checks for `--memory-swap`, in Docker's words.
-    let swap = h["MemorySwap"].as_i64().filter(|s| *s != 0);
     // A negative reservation is none, as in Docker.
     if let Some(v) = h["MemoryReservation"].as_i64().filter(|v| *v != 0) { l.memory_reservation = v.max(0) as u64; }
     if let Some(v) = h["CpusetCpus"].as_str().filter(|v| !v.is_empty()) { l.cpuset_cpus = v.to_owned(); }
     if let Some(v) = h["CpusetMems"].as_str().filter(|v| !v.is_empty()) { l.cpuset_mems = v.to_owned(); }
-    if let Some(m) = h["Memory"].as_u64().filter(|m| *m > 0) {
-        if swap.is_none() && l.memory_swap > 0 && m > l.memory_swap as u64 {
-            return Err(Error::BadRequest("Memory limit should be smaller than already set memoryswap limit, update the memoryswap at the same time".into()));
-        }
-        l.memory_max = m;
-    }
-    if let Some(s) = swap {
-        if s > 0 && l.memory_max == 0 {
-            return Err(Error::BadRequest("You should always set the Memory limit when using Memoryswap limit, see usage".into()));
-        }
-        if s > 0 && (s as u64) < l.memory_max {
-            return Err(Error::BadRequest("Minimum memoryswap limit should be larger than memory limit, see usage".into()));
-        }
-        l.memory_swap = s.max(-1);
-    }
+    // Docker's checks for `--memory-swap`, in Docker's words
+    // (memory_update.rs, proved for every value).
+    (l.memory_max, l.memory_swap) = memory_update(h["Memory"].as_u64(), h["MemorySwap"].as_i64(), l.memory_max, l.memory_swap).map_err(|m| Error::BadRequest(m.into()))?;
     // Only a memory limit: as much swap again, which Docker writes down.
     // Otherwise kept as given: inspect must return what create accepts again.
     l.memory_swap = l.memory_swap();
     // Docker's checks of these (validate_limits, and update_conflict for an
     // update) ran before: here they only replace what they stand for.
-    if let Some(n) = h["NanoCpus"].as_i64().filter(|n| *n > 0) {
-        // Any positive value is taken, as Asagiri always did (the
-        // resource-limits probe: values Docker accepts and reads as no limit
-        // are not refused). Under 10000 the guest's quota rounds down to
-        // zero, which the guest writes as "max": no limit, not an error.
-        // --cpus 1.5 -> 150 ms of CPU time every 100 ms on the guest wire;
-        // it replaces a quota and period.
-        l.nano_cpus = n;
-        l.cpu_quota = 0;
-        l.cpu_period = 0;
-    }
-    match h["CpuQuota"].as_i64() {
-        Some(q) if q > 0 => l.cpu_quota = q,
-        // A negative quota removes the CPU limit, however it was set; inspect
-        // shows it as given, as Docker's does.
-        Some(q) if q < 0 => {
-            l.cpu_quota = q;
-            l.nano_cpus = 0;
-        }
-        _ => {}
-    }
-    // A period alone keeps the quota it applies to.
-    if let Some(period) = h["CpuPeriod"].as_u64().filter(|p| *p > 0) {
-        l.cpu_period = u32::try_from(period).map_err(|_| Error::BadRequest("CpuPeriod is too large".into()))?;
-    }
+    // Any positive NanoCpus is taken, as Asagiri always did (the
+    // resource-limits probe: values Docker accepts and reads as no limit
+    // are not refused). Under 10000 the guest's quota rounds down to
+    // zero, which the guest writes as "max": no limit, not an error.
+    // --cpus 1.5 -> 150 ms of CPU time every 100 ms on the guest wire;
+    // it replaces a quota and period. A negative quota removes the CPU
+    // limit, however it was set; inspect shows it as given, as Docker's
+    // does. A period alone keeps the quota it applies to. All of it is
+    // cpu_update.rs, proved for every value.
+    (l.nano_cpus, l.cpu_quota, l.cpu_period) =
+        cpu_update(h["NanoCpus"].as_i64(), h["CpuQuota"].as_i64(), h["CpuPeriod"].as_u64(), l.nano_cpus, l.cpu_quota, l.cpu_period).map_err(|m| Error::BadRequest(m.into()))?;
     if let Some(shares) = h["CpuShares"].as_u64().filter(|s| *s > 0) {
         l.cpu_shares = shares;
         l.cpu_weight = cpu_weight(shares);
@@ -4597,7 +4531,6 @@ fn cpuset_list(value: &str) -> Result<(), String> {
 /// request that sets NanoCpus: the answer costs system calls. An update may
 /// name MemorySwap alone: the container's Memory stands.
 pub(super) fn validate_limits(h: &Value, cpus: impl FnOnce() -> usize, update: bool) -> Result<Vec<&'static str>, Error> {
-    const MIN_MEMORY: i64 = 6 << 20;
     let int = |key: &str| match &h[key] {
         Value::Null => Ok(0),
         v => v.as_i64().ok_or_else(|| Error::BadRequest(format!("{key} must be a signed integer"))),
@@ -4605,20 +4538,9 @@ pub(super) fn validate_limits(h: &Value, cpus: impl FnOnce() -> usize, update: b
     let (memory, swap, reservation) = (int("Memory")?, int("MemorySwap")?, int("MemoryReservation")?);
     let (nano, quota, period, shares, pids) = (int("NanoCpus")?, int("CpuQuota")?, int("CpuPeriod")?, int("CpuShares")?, int("PidsLimit")?);
     let bad = |message: &str| Err(Error::BadRequest(message.to_owned()));
-    if memory != 0 && memory < MIN_MEMORY {
-        return bad("Minimum memory limit allowed is 6MB");
-    }
-    if memory > 0 && swap > 0 && swap < memory {
-        return bad("Minimum memoryswap limit should be larger than memory limit, see usage");
-    }
-    if memory == 0 && swap > 0 && !update {
-        return bad("You should always set the Memory limit when using Memoryswap limit, see usage");
-    }
-    if reservation > 0 && reservation < MIN_MEMORY {
-        return bad("Minimum memory reservation allowed is 6MB");
-    }
-    if memory > 0 && reservation > memory {
-        return bad("Minimum memory limit can not be less than memory reservation limit, see usage");
+    // The memory rules are memory_refusal.rs, proved for every value.
+    if let Some(message) = memory_refusal(memory, swap, reservation, update) {
+        return bad(message);
     }
     let mut warnings = super::hostopts::resource_warnings(h).map_err(Error::BadRequest)?;
     // A create applies OomScoreAdj in the guest (Kiri's CRI work); an update
@@ -4633,30 +4555,18 @@ pub(super) fn validate_limits(h: &Value, cpus: impl FnOnce() -> usize, update: b
         Value::Bool(true) => warnings.push("Your kernel does not support OomKillDisable. OomKillDisable discarded."),
         _ => return bad("OomKillDisable must be a boolean"),
     }
-    // pids.max cannot hold more; non-positive values mean no limit.
-    if pids > i64::from(u32::MAX) {
-        return bad(&format!("invalid PidsLimit: {pids}"));
-    }
-    if nano > 0 && period > 0 {
-        return bad("Conflicting options: Nano CPUs and CPU Period cannot both be set");
-    }
-    if nano > 0 && quota > 0 {
-        return bad("Conflicting options: Nano CPUs and CPU Quota cannot both be set");
-    }
-    if nano != 0 {
-        let cpus = cpus();
-        if nano < 0 || nano as u128 > cpus as u128 * 1_000_000_000 {
-            return bad(&format!("range of CPUs is from 0.01 to {cpus}.00, as there are only {cpus} CPUs available"));
-        }
-    }
-    if shares < 0 {
-        return bad(&format!("invalid CPU shares ({shares}): value must be a positive integer"));
-    }
-    if period != 0 && !(1000..=1_000_000).contains(&period) {
-        return bad("CPU cfs period can not be less than 1ms (i.e. 1000) or larger than 1s (i.e. 1000000)");
-    }
-    if quota > 0 && quota < 1000 {
-        return bad("CPU cfs quota can not be less than 1ms (i.e. 1000)");
+    // pids.max cannot hold more; non-positive values mean no limit. The
+    // PID and CPU rules are cpu_refusal.rs, proved for every value; these
+    // are Docker's messages for them.
+    match cpu_refusal(nano, quota, period, shares, pids, cpus) {
+        None => {}
+        Some(CpuRefusal::PidsTooLarge) => return bad(&format!("invalid PidsLimit: {pids}")),
+        Some(CpuRefusal::NanoAndPeriod) => return bad("Conflicting options: Nano CPUs and CPU Period cannot both be set"),
+        Some(CpuRefusal::NanoAndQuota) => return bad("Conflicting options: Nano CPUs and CPU Quota cannot both be set"),
+        Some(CpuRefusal::NanoRange(cpus)) => return bad(&format!("range of CPUs is from 0.01 to {cpus}.00, as there are only {cpus} CPUs available")),
+        Some(CpuRefusal::NegativeShares) => return bad(&format!("invalid CPU shares ({shares}): value must be a positive integer")),
+        Some(CpuRefusal::PeriodRange) => return bad("CPU cfs period can not be less than 1ms (i.e. 1000) or larger than 1s (i.e. 1000000)"),
+        Some(CpuRefusal::QuotaTooSmall) => return bad("CPU cfs quota can not be less than 1ms (i.e. 1000)"),
     }
     for (key, what) in [("CpusetCpus", "cpus"), ("CpusetMems", "mems")] {
         let value = match &h[key] {
@@ -4672,19 +4582,9 @@ pub(super) fn validate_limits(h: &Value, cpus: impl FnOnce() -> usize, update: b
 
 /// Why Docker refuses an update that mixes `--cpus` with a quota or period:
 /// each replaces the other in the kernel, so the saved one would be wrong.
+/// The decision is cpu_update_conflict.rs, proved for every value.
 pub(super) fn update_conflict(h: &Value, saved: &super::engine::Limits) -> Option<&'static str> {
-    let sets = |key: &str| h[key].as_i64().is_some_and(|v| v > 0);
-    if sets("NanoCpus") && saved.cpu_period > 0 {
-        Some("Nano CPUs cannot be updated as CPU Period has already been set")
-    } else if sets("NanoCpus") && saved.cpu_quota > 0 {
-        Some("Nano CPUs cannot be updated as CPU Quota has already been set")
-    } else if sets("CpuPeriod") && saved.nano_cpus > 0 {
-        Some("CPU Period cannot be updated as NanoCPUs has already been set")
-    } else if sets("CpuQuota") && saved.nano_cpus > 0 {
-        Some("CPU Quota cannot be updated as NanoCPUs has already been set")
-    } else {
-        None
-    }
+    cpu_update_conflict(h["NanoCpus"].as_i64(), h["CpuPeriod"].as_i64(), h["CpuQuota"].as_i64(), saved.cpu_period, saved.cpu_quota, saved.nano_cpus)
 }
 
 /// Docker's checks on a restart policy, in its order and with its messages.
@@ -6526,30 +6426,6 @@ pub(super) fn copy_error(m: &str) -> Error {
     } else {
         Error::BadRequest(m.to_owned())
     }
-}
-
-/// Go's `os.FileMode` bits, which the CLI reads from the stat header.
-fn go_file_mode(mode: u32) -> u32 {
-    let mut m = mode & 0o777;
-    m |= match mode & 0o170000 {
-        0o040000 => 1 << 31,
-        0o120000 => 1 << 27,
-        0o060000 => 1 << 26,
-        0o020000 => (1 << 26) | (1 << 21),
-        0o010000 => 1 << 25,
-        0o140000 => 1 << 24,
-        _ => 0,
-    };
-    if mode & 0o4000 != 0 {
-        m |= 1 << 23;
-    }
-    if mode & 0o2000 != 0 {
-        m |= 1 << 22;
-    }
-    if mode & 0o1000 != 0 {
-        m |= 1 << 20;
-    }
-    m
 }
 
 fn path_stat_header(e: &asagiri_proto::FsEntry<'_>, link: &str) -> String {

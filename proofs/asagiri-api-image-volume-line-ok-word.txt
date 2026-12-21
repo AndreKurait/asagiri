@@ -1,0 +1,7 @@
+        let w = &line[start..end];
+        proof {
+            assert(w@ =~= line@.subrange(start as int, end as int));
+            if w@.len() > 4 {
+                assert(w@.subrange(0, 4) =~= line@.subrange(start as int, start + 4));
+            }
+        }

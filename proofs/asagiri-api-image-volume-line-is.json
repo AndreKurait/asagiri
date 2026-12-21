@@ -1,0 +1,83 @@
+{
+  "summary": "A guest mount line is a CRI image volume line exactly when it has exactly three tab-separated fields and image is one of the comma items of the last.",
+  "source": "crates/asagiri/src/daemon/api/image_volume_line_is.rs",
+  "signature": "pub(super) fn image_volume_line_is(line: &[u8]) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let n = line.len();",
+      "file": "proofs/asagiri-api-image-volume-line-is-start.txt"
+    },
+    {
+      "anchor": "    while first < n && line[first] != b'\\t' {",
+      "file": "proofs/asagiri-api-image-volume-line-is-first.txt"
+    },
+    {
+      "anchor": "    while second < n && line[second] != b'\\t' {",
+      "file": "proofs/asagiri-api-image-volume-line-is-second.txt"
+    },
+    {
+      "anchor": "    while third < n && line[third] != b'\\t' {",
+      "file": "proofs/asagiri-api-image-volume-line-is-third.txt"
+    },
+    {
+      "anchor": "    let mut start = second + 1;\n    loop {",
+      "file": "proofs/asagiri-api-image-volume-line-is-flags.txt"
+    },
+    {
+      "anchor": "        while end < n && line[end] != b',' {",
+      "file": "proofs/asagiri-api-image-volume-line-is-item.txt"
+    },
+    {
+      "anchor": "        if &line[start..end] == IMAGE.as_slice() {",
+      "file": "proofs/asagiri-api-image-volume-line-is-word.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "four-fields-taken",
+      "before": "if third != n {",
+      "after": "if false {"
+    },
+    {
+      "name": "first-flag-only",
+      "before": "        if end == n {\n            return false;",
+      "after": "        if end == n || true {\n            return false;"
+    },
+    {
+      "name": "two-fields-taken",
+      "before": "if second == n {\n        return false;",
+      "after": "if second == n {\n        return first + 1 < n;"
+    },
+    {
+      "name": "images-word",
+      "before": "[b'i', b'm', b'a', b'g', b'e']",
+      "after": "[b'i', b'm', b'a', b'g', b'o']"
+    },
+    {
+      "name": "last-flag-skipped",
+      "before": "        if end == n {\n            return false;\n        }\n        start = end + 1;",
+      "after": "        if end + 1 >= n {\n            return false;\n        }\n        start = end + 1;"
+    },
+    {
+      "name": "reviewer-second-field-searched",
+      "before": "let mut second = first + 1;",
+      "after": "let mut second = first;"
+    },
+    {
+      "name": "reviewer-no-tab-is-a-volume",
+      "before": "if first == n {\n        return false;",
+      "after": "if first == n {\n        return true;"
+    }
+  ],
+  "retired_tests": []
+}
