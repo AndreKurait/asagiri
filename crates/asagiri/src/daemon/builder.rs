@@ -1363,6 +1363,18 @@ fn sniff(head: &[u8]) -> Context {
     }
 }
 
+/// The address `host-gateway` means in a build on the bridge network, the
+/// same for `POST /build` and the docker driver's ListWorkers label: the
+/// Windows host relay's on WSL 2 when it is up, else the host address the
+/// mirror is reached at.
+pub(super) fn host_gateway(engine: &Engine) -> String {
+    gateway_choice(crate::hostrelay::wsl_host_active(), || super::mirror::host_addr(engine))
+}
+
+fn gateway_choice(wsl_relay: bool, host_addr: impl FnOnce() -> String) -> String {
+    if wsl_relay { crate::hostrelay::WSL_HOST_ADDR_STR.to_owned() } else { host_addr() }
+}
+
 /// `POST /build`: the classic builder API, run in the managed BuildKit.
 pub fn build(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
     let mut o = match Options::parse(req) {
@@ -1376,12 +1388,11 @@ pub fn build(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r: &mut Bu
     // host relay active it's 192.168.65.254, and on a plain Linux host it's the
     // bridge gateway, or 127.0.0.1 for `--network host`, as `docker run` gives
     // (asagiri-init maps it there).
-    let host = if crate::hostrelay::wsl_host_active() {
-        crate::hostrelay::WSL_HOST_ADDR_STR.to_owned()
-    } else if cfg!(target_os = "linux") && o.network == "host" {
+    let wsl_relay = crate::hostrelay::wsl_host_active();
+    let host = if !wsl_relay && cfg!(target_os = "linux") && o.network == "host" {
         "127.0.0.1".to_owned()
     } else {
-        super::mirror::host_addr(engine)
+        gateway_choice(wsl_relay, || super::mirror::host_addr(engine))
     };
     if host != super::ports::HOST_ADDR {
         let mac = format!("={}", super::ports::HOST_ADDR);
@@ -1885,6 +1896,15 @@ fn du_rows(text: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_gateway_label_uses_the_wsl_relay_address_like_post_build() {
+        // The docker driver's ListWorkers label and POST /build share this
+        // choice, so `--add-host x:host-gateway` agrees with `docker run`.
+        assert_eq!(gateway_choice(true, || unreachable!("the relay wins on WSL 2")), "192.168.65.254");
+        assert_eq!(gateway_choice(true, String::new), crate::hostrelay::WSL_HOST_ADDR_STR);
+        assert_eq!(gateway_choice(false, || "172.17.0.1".into()), "172.17.0.1");
+    }
 
     #[test]
     fn idle_power_changes_exclude_native_builds_and_new_admission() {
