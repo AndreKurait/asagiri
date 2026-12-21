@@ -13,6 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+mod append_capped;
+#[cfg(target_os = "linux")]
+use append_capped::append_capped;
+
 pub const MAX_STDOUT: usize = 1 << 20;
 pub const MAX_STDERR: usize = 64 << 10;
 pub const MAX_CONCURRENT: usize = 8;
@@ -405,10 +410,7 @@ fn drain_fd(
     loop {
         let r = unsafe { libc::read(fd, scratch.as_mut_ptr() as *mut libc::c_void, scratch.len()) };
         if r > 0 {
-            let chunk = &scratch[..r as usize];
-            let room = cap.saturating_sub(dst.len());
-            if room > 0 { dst.extend_from_slice(&chunk[..chunk.len().min(room)]); }
-            if chunk.len() > room { *trunc = true; }
+            append_capped(dst, cap, &scratch[..r as usize], trunc);
         } else if r == 0 {
             return true;
         } else {
