@@ -26,10 +26,12 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 mod decode_int;
+mod encode_int;
 mod header_block_bounds;
 mod parse_hpack_str;
 mod sanitize_authority_bytes;
 use decode_int::decode_int;
+use encode_int::encode_int;
 use header_block_bounds::{FRAME_HEADER_LEN, FRAME_TYPE_HEADERS, header_block_bounds};
 use sanitize_authority_bytes::sanitize_authority_bytes;
 
@@ -384,22 +386,6 @@ fn sanitize_authority(raw: &[u8]) -> Vec<u8> {
     } else {
         vec![b'x'; raw.len()]
     }
-}
-
-/// Encodes an HPACK integer with an `N`-bit prefix and fixed high bits.
-fn encode_int(out: &mut Vec<u8>, high_bits: u8, prefix_bits: u8, mut val: usize) {
-    let mask = (1usize << prefix_bits) - 1;
-    if val < mask {
-        out.push(high_bits | (val as u8));
-        return;
-    }
-    out.push(high_bits | (mask as u8));
-    val -= mask;
-    while val >= 128 {
-        out.push(((val & 0x7f) as u8) | 0x80);
-        val >>= 7;
-    }
-    out.push(val as u8);
 }
 
 /// Parses an HPACK string literal (RFC 7541 §5.2), returning

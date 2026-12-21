@@ -1,0 +1,8 @@
+    proof {
+        assert(out@ + groups(val as nat) =~= old(out)@ + encoding(high_bits, prefix_bits, original as nat));
+    }
+    while val >= 128
+        invariant
+            out@ + groups(val as nat) == old(out)@ + encoding(high_bits, prefix_bits, original as nat),
+        decreases val,
+    {
