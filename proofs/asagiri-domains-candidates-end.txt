@@ -1,8 +1,0 @@
-    proof {
-        assert(0 <= npub <= out@.len()
-            && ranked(out@.subrange(0, npub), published@, Seq::<u16>::empty())
-            && ranked(out@.subrange(npub, out@.len() as int), exposed@, published@)
-            && sure == (npub == 1));
-        assert(split_ranked(out@, sure, published@, exposed@));
-    }
-    (out, sure)

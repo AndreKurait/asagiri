@@ -1,4 +1,0 @@
-        proof {
-            assert(out@ =~= seq![p]);
-        }
-        return (out, true);

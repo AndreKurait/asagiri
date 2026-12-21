@@ -1,7 +1,0 @@
-        let mut last: Option<(usize, u16)> = None;
-        let ghost start = out@.len() as int;
-        let ghost before = out@;
-        let ghost skip = if phase == 0 { Seq::<u16>::empty() } else { published@ };
-        proof {
-            assert(out@.subrange(0, start) =~= before);
-        }
