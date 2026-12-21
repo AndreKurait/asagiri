@@ -18,7 +18,9 @@
     {"name": "one-byte-record-tail", "before": "rem >= 2 && rem <= after", "after": "rem >= 1 && rem <= after"},
     {"name": "newline-in-key-kept", "before": "} else if b == b'\\n' || rem <= 2 {", "after": "} else if rem <= 2 {"},
     {"name": "tenth-key-byte-kept", "before": "if key_len < key_buf.len() {", "after": "if key_len <= key_buf.len() {"},
-    {"name": "broken-recovers", "before": "PaxScrub::Broken => (PaxScrub::Broken, false),", "after": "PaxScrub::Broken => (PaxScrub::Len { digits: 0, len: 0 }, false),"}
+    {"name": "broken-recovers", "before": "PaxScrub::Broken => (PaxScrub::Broken, false),", "after": "PaxScrub::Broken => (PaxScrub::Len { digits: 0, len: 0 }, false),"},
+    {"name": "review-key-byte-replaced", "before": "key_buf[key_len] = b;", "after": "key_buf[key_len] = b'x';"},
+    {"name": "review-next-record-starts-with-a-digit", "before": "(PaxScrub::Len { digits: 0, len: 0 }, false)", "after": "(PaxScrub::Len { digits: 1, len: 0 }, false)"}
   ],
   "retired_tests": []
 }

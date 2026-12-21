@@ -22,7 +22,9 @@
     {"name": "no-closing-nul", "before": "h[b - 1] = 0;", "after": "h[b - 1] = b'0';"},
     {"name": "one-digit-field-is-empty", "before": "if lead == b - a {", "after": "if lead + 1 >= b - a {"},
     {"name": "spaces-only-lead-mended", "before": "} else if nul {", "after": "} else if lead > 0 {"},
-    {"name": "unchanged-says-changed", "before": "    } else {\n        false\n    }", "after": "    } else {\n        true\n    }"}
+    {"name": "unchanged-says-changed", "before": "    } else {\n        false\n    }", "after": "    } else {\n        true\n    }"},
+    {"name": "review-leading-nul-not-noted", "before": "            nul = true;", "after": "            nul = lead > 0;"},
+    {"name": "review-empty-field-says-unchanged", "before": "        h[b - 1] = 0;\n        true\n", "after": "        h[b - 1] = 0;\n        false\n"}
   ],
   "retired_tests": []
 }

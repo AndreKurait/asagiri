@@ -64,7 +64,9 @@
       "name": "only-one-slash-dropped",
       "before": "        m -= 1;\n",
       "after": "        m -= 1;\n        break;\n"
-    }
+    },
+    {"name": "review-prefix-compared-reversed", "before": "if mp[i] != target[i] {", "after": "if mp[i] != target[m - 1 - i] {"},
+    {"name": "review-boundary-read-at-end", "before": "t == m || target[m] == b'/'", "after": "t == m || target[t - 1] == b'/'"}
   ],
   "retired_tests": []
 }

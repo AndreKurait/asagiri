@@ -86,7 +86,9 @@
       "name": "next-line-skips-a-byte",
       "before": "at = end + 1;",
       "after": "at = end + 2;"
-    }
+    },
+    {"name": "review-key-sizz-matches", "before": "data[space + 4] == b'e'", "after": "data[space + 4] == b'z'"},
+    {"name": "review-length-minus-skipped", "before": "if data[i] == b'+' {", "after": "if data[i] == b'-' {"}
   ],
   "retired_tests": []
 }

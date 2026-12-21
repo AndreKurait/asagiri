@@ -163,7 +163,7 @@ fn main() {
     let sign: [u8; 7] = [43, 54, 32, 107, 61, 118, 10];
     let r8 = pax_record_bounds(&sign);
     assert(r8 is None);
-    // "06 k=v\n" with a leading zero is 6, which is too short for "06 " and the rest.
+    // Nothing at all.
     let empty: [u8; 0] = [];
     let r9 = pax_record_bounds(&empty);
     assert(r9 is None);

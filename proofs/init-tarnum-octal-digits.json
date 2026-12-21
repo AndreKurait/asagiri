@@ -21,7 +21,9 @@
     {"name": "sign-alone-is-zero", "before": "    if i == text.len() {\n        return None;\n    }\n", "after": ""},
     {"name": "minus-taken-as-plus", "before": "text[0] == b'+'", "after": "(text[0] == b'+' || text[0] == b'-')"},
     {"name": "decimal-reading", "before": "checked_mul(8)", "after": "checked_mul(10)"},
-    {"name": "wrapping-on-overflow", "before": "value.checked_mul(8)?.checked_add((text[i] - b'0') as u64)?", "after": "value.wrapping_mul(8).wrapping_add((text[i] - b'0') as u64)"}
+    {"name": "wrapping-on-overflow", "before": "value.checked_mul(8)?.checked_add((text[i] - b'0') as u64)?", "after": "value.wrapping_mul(8).wrapping_add((text[i] - b'0') as u64)"},
+    {"name": "review-plus-not-skipped", "before": "        i = 1;\n", "after": "        i = 0;\n"},
+    {"name": "review-low-bit-set", "before": "Some(value)", "after": "Some(value | 1)"}
   ],
   "retired_tests": []
 }

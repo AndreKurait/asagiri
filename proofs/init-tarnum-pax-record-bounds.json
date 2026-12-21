@@ -28,7 +28,9 @@
     {"name": "newline-in-key", "before": "        if rest[k] == b'\\n' {", "after": "        if rest[k] == b'\\t' {"},
     {"name": "nine-is-no-digit", "before": "rest[i] > b'9'", "after": "rest[i] > b'8'"},
     {"name": "hex-reading", "before": "checked_mul(10)", "after": "checked_mul(16)"},
-    {"name": "key-starts-at-space", "before": "Some((sp + 1, eq, len))", "after": "Some((sp, eq, len))"}
+    {"name": "key-starts-at-space", "before": "Some((sp + 1, eq, len))", "after": "Some((sp, eq, len))"},
+    {"name": "review-long-record-refused", "before": "len > rest.len() ||", "after": "len > rest.len() || len > 64 ||"},
+    {"name": "review-first-key-byte-unchecked", "before": "let mut k = sp + 1;", "after": "let mut k = sp + 2;"}
   ],
   "retired_tests": []
 }
