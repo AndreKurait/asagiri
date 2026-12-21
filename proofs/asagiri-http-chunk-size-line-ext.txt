@@ -1,0 +1,12 @@
+    while index < end
+        invariant
+            end == line@.len() - 2,
+            terminated(line@),
+            size_end == size_stop(line@),
+            0 <= size_end <= end,
+            size_end + 1 <= index <= if size_end + 1 > end { size_end + 1 } else { end as int },
+            forall|k: int| size_end < k < index ==> !ctl(#[trigger] line@[k]),
+            forall|b: u8| is_ctl.requires((b,)),
+            forall|b: u8, r: bool| #[trigger] is_ctl.ensures((b,), r) ==> r == ctl(b),
+        decreases end - index,
+    {

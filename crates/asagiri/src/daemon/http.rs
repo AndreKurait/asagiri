@@ -10,6 +10,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::http_number::parse_number;
 
+mod adds_connection_close;
+mod chunk_size_line;
+mod compare_versions;
 mod escapes_are_valid;
 mod framing_verdict;
 mod is_ctl;
@@ -17,6 +20,10 @@ mod is_token;
 mod mux_header;
 mod percent_decode_bytes;
 mod version_prefix_len;
+mod version_range;
+use adds_connection_close::adds_connection_close;
+use chunk_size_line::{ChunkLine, chunk_size_line};
+use compare_versions::compare_versions;
 use escapes_are_valid::escapes_are_valid;
 use framing_verdict::{Framing, framing_verdict};
 use is_ctl::is_ctl;
@@ -24,6 +31,7 @@ use is_token::is_token;
 use mux_header::mux_header;
 use percent_decode_bytes::percent_decode_bytes;
 use version_prefix_len::version_prefix_len;
+use version_range::{VersionRange, version_range};
 
 /// API version this daemon speaks. The Docker CLI negotiates down to it.
 pub const API_VERSION: &str = "1.48";
@@ -217,14 +225,11 @@ impl Request {
     }
 
     pub fn version_error(&self) -> Option<String> {
-        use std::cmp::Ordering::{Greater, Less};
         let version = self.api_version.as_deref()?;
-        if compare_versions(version, MIN_API_VERSION) == Less {
-            Some(format!("client version {version} is too old. Minimum supported API version is {MIN_API_VERSION}, please upgrade your client to a newer version"))
-        } else if compare_versions(version, API_VERSION) == Greater {
-            Some(format!("client version {version} is too new. Maximum supported API version is {API_VERSION}"))
-        } else {
-            None
+        match version_range(version, MIN_API_VERSION, API_VERSION, compare_versions) {
+            VersionRange::TooOld => Some(format!("client version {version} is too old. Minimum supported API version is {MIN_API_VERSION}, please upgrade your client to a newer version")),
+            VersionRange::TooNew => Some(format!("client version {version} is too new. Maximum supported API version is {API_VERSION}")),
+            VersionRange::Supported => None,
         }
     }
 
@@ -549,20 +554,13 @@ impl Read for Body<'_> {
             if let Err(e) = (&mut *self.r).take(MAX_CHUNK_LINE).read_line(&mut line) {
                 return Err(self.fail(e));
             }
-            // The line ends in CRLF and nothing else: a lone LF, or space
-            // around the size, would let two parsers disagree on the chunk.
-            let Some(size) = line.strip_suffix("\r\n") else {
-                return Err(self.fail(Refused::Malformed("invalid chunk-size line").into()));
-            };
-            // A chunk size may carry extensions after a semicolon; none of
-            // them may hold a control character (RFC 9112 §7.1.1).
-            let (size, ext) = size.split_once(';').unwrap_or((size, ""));
-            if ext.bytes().any(is_ctl) {
-                return Err(self.fail(Refused::Malformed("bad chunk extension").into()));
-            }
-            self.left = match parse_number(size.as_bytes(), true) {
-                Some(n) => n,
-                None => return Err(self.fail(Refused::Malformed("bad chunk size").into())),
+            // The line ends in CRLF and nothing else, and its extensions
+            // hold no control character (see `chunk_size_line`).
+            self.left = match chunk_size_line(line.as_bytes(), is_ctl, parse_number) {
+                ChunkLine::Size(n) => n,
+                ChunkLine::Unterminated => return Err(self.fail(Refused::Malformed("invalid chunk-size line").into())),
+                ChunkLine::BadExtension => return Err(self.fail(Refused::Malformed("bad chunk extension").into())),
+                ChunkLine::BadSize => return Err(self.fail(Refused::Malformed("bad chunk size").into())),
             };
             if self.left == 0 {
                 // Trailers, then the blank line.
@@ -647,26 +645,6 @@ fn valid_authority(authority: &str) -> bool {
 /// so always on a character boundary.
 fn strip_version(path: &str) -> &str {
     &path[version_prefix_len(path.as_bytes())..]
-}
-
-/// Orders two versions the way Docker does: number by number between the
-/// dots, a missing or empty one counting as 0, so `1.47.0` is `1.47` and
-/// `1.` is `1.0`.
-fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    // A prefix holds digits and dots only: a number that does not fit is
-    // simply larger than any real version.
-    let number = |part: Option<&str>| part.filter(|p| !p.is_empty()).map_or(0, |p| p.parse::<u64>().unwrap_or(u64::MAX));
-    let (mut a, mut b) = (a.split('.'), b.split('.'));
-    loop {
-        let (x, y) = (a.next(), b.next());
-        if x.is_none() && y.is_none() {
-            return std::cmp::Ordering::Equal;
-        }
-        let order = number(x).cmp(&number(y));
-        if order.is_ne() {
-            return order;
-        }
-    }
 }
 
 /// Percent-decodes a path or (in form mode) a query key or value; bytes that
@@ -766,12 +744,7 @@ fn head_and(w: &mut impl Write, status: u16, extra: &str, body: &[u8]) -> io::Re
     // A response that names its own Connection (an upgrade, `CLOSE`) keeps
     // it; an interim one (101) is not the response that ends the request.
     let closing = CLOSE_RESPONSE.with(|close| close.get()) || PENDING_CONTINUE.with(|pending| pending.get());
-    let close = if status >= 200 && closing
-        && !extra.lines().any(|line| line.split_once(':').is_some_and(|(key, _)| key.eq_ignore_ascii_case("Connection"))) {
-        CLOSE
-    } else {
-        ""
-    };
+    let close = if adds_connection_close(status, closing, extra.as_bytes()) { CLOSE } else { "" };
     let mut out = format!(
         "HTTP/1.1 {status} {}\r\nApi-Version: {API_VERSION}\r\nDocker-Experimental: false\r\nOstype: linux\r\nServer: Asagiri/{} (linux)\r\n{extra}{close}\r\n",
         reason(status),
@@ -1459,28 +1432,60 @@ mod tests {
         }
     }
 
+    /// The proof of adds_connection_close scans the bytes for a line that
+    /// starts with a Connection name and a `:`; this checks that scan against
+    /// `str::lines`, `split_once(':')` and `eq_ignore_ascii_case` themselves,
+    /// for every text of up to four pieces from a small set.
     #[test]
-    fn versions_compare_number_by_number() {
-        use std::cmp::Ordering::{Equal, Greater, Less};
-        for (a, b, order) in [
-            ("1.47", "1.47", Equal),
-            ("1.47.0", "1.47", Equal),
-            ("1.047", "1.47", Equal),
-            ("01.47", "1.47", Equal),
-            ("1.47.1", "1.47", Greater),
-            ("1.100", "1.47", Greater),
-            ("2", "1.47", Greater),
-            ("1.99999999999999999999", "1.47", Greater),
-            ("99999999999999999999.1", "1.47", Greater),
-            ("1.9", "1.24", Less),
-            ("1", "1.24", Less),
-            ("1.", "1.24", Less),
-            (".47", "1.24", Less),
-            (".", "1.24", Less),
-            ("1..47", "1.24", Less),
-        ] {
-            assert_eq!(compare_versions(a, b), order, "{a} against {b}");
-            assert_eq!(compare_versions(b, a), order.reverse(), "{b} against {a}");
+    fn connection_lines_read_as_str_lines_reads_them() {
+        let names = |extra: &str| extra.lines().any(|line| line.split_once(':').is_some_and(|(key, _)| key.eq_ignore_ascii_case("Connection")));
+        let pieces = ["Connection", "connection:", "CONNECTION", "Connectio", ":", "\r\n", "\n", "\r", "x", " "];
+        let mut texts = vec![String::new()];
+        let mut longest = vec![String::new()];
+        for _ in 0..4 {
+            longest = longest.iter().flat_map(|t| pieces.iter().map(move |p| format!("{t}{p}"))).collect();
+            texts.extend(longest.iter().cloned());
+        }
+        for extra in &texts {
+            assert_eq!(adds_connection_close(200, true, extra.as_bytes()), !names(extra), "{extra:?}");
+        }
+    }
+
+    /// The proof of compare_versions reads each number as its contract's
+    /// `number` does; this checks that reading against `str::split` and
+    /// `str::parse::<u64>` themselves, for every version of up to five
+    /// characters from a small alphabet and the edges of u64.
+    #[test]
+    fn version_numbers_read_as_str_parse_reads_them() {
+        let reference = |a: &str, b: &str| {
+            let number = |part: Option<&str>| part.filter(|p| !p.is_empty()).map_or(0, |p| p.parse::<u64>().unwrap_or(u64::MAX));
+            let (mut a, mut b) = (a.split('.'), b.split('.'));
+            loop {
+                let (x, y) = (a.next(), b.next());
+                if x.is_none() && y.is_none() {
+                    return std::cmp::Ordering::Equal;
+                }
+                let order = number(x).cmp(&number(y));
+                if order.is_ne() {
+                    return order;
+                }
+            }
+        };
+        let alphabet = ["0", "1", "9", ".", "+", "-", "x", "é"];
+        let mut versions = vec![String::new()];
+        let mut longest = vec![String::new()];
+        for _ in 0..5 {
+            longest = longest.iter().flat_map(|v| alphabet.iter().map(move |c| format!("{v}{c}"))).collect();
+            versions.extend(longest.iter().cloned());
+        }
+        for edge in ["18446744073709551615", "18446744073709551616", "+18446744073709551615", "1.18446744073709551615.1", "99999999999999999999999", "1.24", "1.48"] {
+            versions.push(edge.to_owned());
+        }
+        for a in &versions {
+            for b in ["", "0", "1", "1.24", "1.48", "+1", ".", "18446744073709551615", "1.x"] {
+                assert_eq!(compare_versions(a, b), reference(a, b), "{a} against {b}");
+                assert_eq!(compare_versions(b, a), reference(b, a), "{b} against {a}");
+            }
         }
     }
 

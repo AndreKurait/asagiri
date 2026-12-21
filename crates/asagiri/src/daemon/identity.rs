@@ -3,6 +3,10 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+mod valid_daemon_id;
+
+use valid_daemon_id::valid_daemon_id;
+
 pub fn hostname() -> String {
     let mut name = [0u8; 256];
     // SAFETY: a writable buffer of the stated length.
@@ -19,7 +23,7 @@ pub fn hostname() -> String {
 fn read_id(path: &Path) -> io::Result<String> {
     let value = std::fs::read_to_string(path)?;
     let id = value.trim();
-    if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-:".contains(&b)) {
+    if !valid_daemon_id(id.as_bytes()) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid daemon ID"));
     }
     Ok(id.to_owned())

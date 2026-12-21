@@ -1,0 +1,17 @@
+{
+  "summary": "A build step's ulimit pair reads every negative soft or hard value as RLIM_INFINITY (u64::MAX) and every other value unchanged, and is refused exactly when the soft limit is then above the hard one.",
+  "source": "crates/asagiri/src/daemon/hostopts/rlimit_pair.rs",
+  "signature": "pub(super) fn rlimit_pair(soft: i64, hard: i64) -> Option<(u64, u64)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "only-minus-one-unlimited", "before": "if soft < 0 {", "after": "if soft == -1 {"},
+    {"name": "hard-unlimited-as-zero", "before": "if hard < 0 { u64::MAX }", "after": "if hard < 0 { 0 }"},
+    {"name": "equal-limits-refused", "before": "if soft > hard {", "after": "if soft >= hard {"},
+    {"name": "order-unchecked", "before": "if soft > hard {", "after": "if false {"},
+    {"name": "swapped-pair", "before": "Some((soft, hard))", "after": "Some((hard, soft))"},
+    {"name": "zero-read-as-unlimited", "before": "if soft < 0 {", "after": "if soft <= 0 {"},
+    {"name": "hard-truncated-to-u32", "before": "hard as u64", "after": "(hard as u32) as u64"}
+  ],
+  "retired_tests": []
+}

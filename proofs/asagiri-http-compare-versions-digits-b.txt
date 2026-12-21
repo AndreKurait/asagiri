@@ -1,0 +1,14 @@
+                while l < end
+                    invariant
+                        start < end <= b@.len(),
+                        end == dot(b@, start as int),
+                        (if b@[start as int] == 0x2bu8 { start + 1 } else { start as int }) <= l <= end,
+                        ((if b@[start as int] == 0x2bu8 { start + 1 } else { start as int }) == end && y == u64::MAX)
+                        || ((if b@[start as int] == 0x2bu8 { start + 1 } else { start as int }) < end
+                            && (digits(b@, if b@[start as int] == 0x2bu8 { start + 1 } else { start as int }, l as int) matches Some(v)
+                            && y as int == if v <= u64::MAX { v } else { u64::MAX as int }))
+                        || ((if b@[start as int] == 0x2bu8 { start + 1 } else { start as int }) < end && l == end
+                            && digits(b@, if b@[start as int] == 0x2bu8 { start + 1 } else { start as int }, end as int) is None
+                            && y == u64::MAX),
+                    decreases end - l,
+                {
