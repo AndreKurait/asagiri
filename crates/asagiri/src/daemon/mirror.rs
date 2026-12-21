@@ -846,6 +846,7 @@ fn lookup_with_engine(
 
 #[cfg(test)]
 mod tests {
+    use super::remembered_in::MAX_SEEN;
     use super::*;
 
     /// A registry the store named once keeps its builder table after its
@@ -863,6 +864,23 @@ mod tests {
         let config = render_config(vec![("10.77.0.9:5000".into(), Vec::new()), ("ghcr.io".into(), Vec::new())], vec![], &settings);
         assert_eq!(config.matches("[registry.\"10.77.0.9:5000\"]").count(), 1);
         assert_eq!(config.matches("insecure = true").count(), 1);
+    }
+
+    /// However many registries were seen before, every one the store names
+    /// now has its table; the oldest gone from the store make room.
+    #[test]
+    fn a_full_memory_still_takes_the_stores_registries() {
+        let mut seen = Vec::new();
+        // One image at a time, each removed before the next is pulled.
+        for i in 0..MAX_SEEN + 40 {
+            remembered_in(&mut seen, vec![format!("old-{i}.lan:5000")]);
+        }
+        assert_eq!(seen.len(), MAX_SEEN);
+        let names = remembered_in(&mut seen, vec!["docker.io".into(), "new.lan:5000".into()]);
+        assert!(names.contains(&"new.lan:5000".to_owned()), "the new registry has its table");
+        assert_eq!(names.iter().filter(|n| *n == "docker.io").count(), 1);
+        assert!(seen.len() <= MAX_SEEN && !seen.contains(&"docker.io".to_owned()));
+        assert!(!seen.contains(&"old-40.lan:5000".to_owned()) && seen.contains(&format!("old-{}.lan:5000", MAX_SEEN + 39)), "the oldest went");
     }
 
     #[test]
