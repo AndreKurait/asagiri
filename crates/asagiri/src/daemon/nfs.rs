@@ -32,11 +32,13 @@ mod encode_fh;
 mod handle_slot;
 mod put_opaque;
 mod read_opaque;
+mod rpc_header;
 use decode_fh::decode_fh;
 use encode_fh::encode_fh;
 use handle_slot::{Slot, handle_slot};
 use put_opaque::put_opaque;
 use read_opaque::read_opaque;
+use rpc_header::{Header, rpc_header};
 
 /// Handles kept before the table starts over.
 const MAX_HANDLES: usize = 50_000;
@@ -491,24 +493,20 @@ impl Server<'_> {
     }
 
     fn call(&mut self, record: &[u8]) -> Option<Vec<u8>> {
-        let mut a = Args { b: record, pos: 0 };
-        let xid = a.u32()?;
-        if a.u32()? != 0 {
-            return None; // not a CALL
-        }
+        // The fixed header, through the credential and the verifier (rpc_header.rs).
+        let (xid, prog, vers, proc_, pos) = match rpc_header(record, read_opaque) {
+            Header::Drop => return None, // too short, or not a CALL
+            Header::Mismatch(xid) => {
+                // RPC_MISMATCH is a denied reply.
+                let mut d = Out::default();
+                d.u32(xid).u32(1).u32(1).u32(0).u32(2).u32(2);
+                return Some(d.0);
+            }
+            Header::Call(xid, prog, vers, proc_, pos) => (xid, prog, vers, proc_, pos),
+        };
+        let mut a = Args { b: record, pos };
         let mut o = Out::default();
         o.u32(xid).u32(1).u32(0); // REPLY, MSG_ACCEPTED
-        if a.u32()? != 2 {
-            // RPC_MISMATCH is a denied reply.
-            let mut d = Out::default();
-            d.u32(xid).u32(1).u32(1).u32(0).u32(2).u32(2);
-            return Some(d.0);
-        }
-        let (prog, vers, proc_) = (a.u32()?, a.u32()?, a.u32()?);
-        a.u32()?; // credential flavor
-        a.opaque()?;
-        a.u32()?; // verifier flavor
-        a.opaque()?;
         o.u32(0).u32(0); // AUTH_NONE verifier
         match (prog, vers) {
             (PROG_NFS, 3) => {

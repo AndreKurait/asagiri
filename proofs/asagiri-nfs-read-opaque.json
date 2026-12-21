@@ -1,8 +1,18 @@
 {
-  "summary": "An NFS call's XDR opaque is read exactly: for every buffer (of at most isize::MAX bytes, as every Rust slice is) and position, its big-endian length, exactly those bytes and the position after the padding when they fit; otherwise nothing, without overflow or an out-of-bounds index.",
-  "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs",
-  "signature": "pub(super) fn read_opaque(b: &[u8], pos: usize) -> (usize, Option<&[u8]>) {",
-  "minimum_verified": 2,
+  "summary": "An NFS call's XDR opaque is read exactly: for every buffer (of at most isize::MAX bytes, as every Rust slice is) and position, its big-endian length, exactly those bytes and the position after the padding when they fit; otherwise nothing, without overflow or an out-of-bounds index. A call record's header is read exactly too: dropped when too short or not a CALL, an RPC_MISMATCH for its xid when not version 2, else its xid, program, version, procedure and the position after the credential and verifier.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs",
+      "signature": "pub(super) fn read_opaque(b: &[u8], pos: usize) -> (usize, Option<&[u8]>) {",
+      "marker": "read"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "signature": "pub(super) fn rpc_header(record: &[u8], read_opaque: impl Fn(&[u8], usize) -> (usize, Option<&[u8]>)) -> Header {",
+      "marker": "header"
+    }
+  ],
+  "minimum_verified": 5,
   "negative_diagnostics": [
     "postcondition not satisfied",
     "possible arithmetic underflow/overflow",
@@ -10,18 +20,126 @@
     "precondition not satisfied",
     "assertion failed"
   ],
+  "annotations": [
+    {
+      "anchor": "    if record.len() < 12 {",
+      "file": "proofs/asagiri-nfs-read-opaque-xid.txt",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs"
+    },
+    {
+      "anchor": "    let (credential_end, credential) = read_opaque(record, 28);",
+      "file": "proofs/asagiri-nfs-read-opaque-credential.txt",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs"
+    },
+    {
+      "anchor": "    if verifier.is_none() {",
+      "file": "proofs/asagiri-nfs-read-opaque-verifier.txt",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs"
+    }
+  ],
   "mutants": [
-    {"name": "length-word-one-short", "before": "b.len() - pos < 4", "after": "b.len() - pos < 3"},
-    {"name": "accept-one-byte-past-end", "before": "if len > b.len() - start {", "after": "if len > b.len() - start + 1 {"},
-    {"name": "refuse-exact-fit", "before": "if len > b.len() - start {", "after": "if len >= b.len() - start {"},
-    {"name": "little-endian-length", "before": "(b[pos] as usize) * 0x100_0000 + (b[pos + 1] as usize) * 0x1_0000 + (b[pos + 2] as usize) * 0x100 + b[pos + 3] as usize", "after": "(b[pos + 3] as usize) * 0x100_0000 + (b[pos + 2] as usize) * 0x1_0000 + (b[pos + 1] as usize) * 0x100 + b[pos] as usize"},
-    {"name": "no-padding", "before": "(end + (4 - len % 4) % 4, Some(&b[start..end]))", "after": "(end, Some(&b[start..end]))"},
-    {"name": "always-pad", "before": "(end + (4 - len % 4) % 4, Some(&b[start..end]))", "after": "(end + (4 - len % 4), Some(&b[start..end]))"},
-    {"name": "bytes-include-the-word", "before": "Some(&b[start..end])", "after": "Some(&b[pos..end])"},
-    {"name": "lose-position-on-short-body", "before": "        return (start, None);", "after": "        return (pos, None);"},
-    {"name": "reviewer-pad-modulo-eight", "before": "(end + (4 - len % 4) % 4", "after": "(end + (4 - len % 4) % 8"},
-    {"name": "reviewer-wrong-middle-weight", "before": "* 0x1_0000 +", "after": "* 0x1_0001 +"},
-    {"name": "reviewer-overflowing-bound-check", "before": "pos > b.len() || b.len() - pos < 4", "after": "b.len() < pos + 4"}
+    {
+      "name": "length-word-one-short",
+      "before": "b.len() - pos < 4",
+      "after": "b.len() - pos < 3",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "accept-one-byte-past-end",
+      "before": "if len > b.len() - start {",
+      "after": "if len > b.len() - start + 1 {",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "refuse-exact-fit",
+      "before": "if len > b.len() - start {",
+      "after": "if len >= b.len() - start {",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "little-endian-length",
+      "before": "(b[pos] as usize) * 0x100_0000 + (b[pos + 1] as usize) * 0x1_0000 + (b[pos + 2] as usize) * 0x100 + b[pos + 3] as usize",
+      "after": "(b[pos + 3] as usize) * 0x100_0000 + (b[pos + 2] as usize) * 0x1_0000 + (b[pos + 1] as usize) * 0x100 + b[pos] as usize",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "no-padding",
+      "before": "(end + (4 - len % 4) % 4, Some(&b[start..end]))",
+      "after": "(end, Some(&b[start..end]))",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "always-pad",
+      "before": "(end + (4 - len % 4) % 4, Some(&b[start..end]))",
+      "after": "(end + (4 - len % 4), Some(&b[start..end]))",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "bytes-include-the-word",
+      "before": "Some(&b[start..end])",
+      "after": "Some(&b[pos..end])",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "lose-position-on-short-body",
+      "before": "        return (start, None);",
+      "after": "        return (pos, None);",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "reviewer-pad-modulo-eight",
+      "before": "(end + (4 - len % 4) % 4",
+      "after": "(end + (4 - len % 4) % 8",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "reviewer-wrong-middle-weight",
+      "before": "* 0x1_0000 +",
+      "after": "* 0x1_0001 +",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "reviewer-overflowing-bound-check",
+      "before": "pos > b.len() || b.len() - pos < 4",
+      "after": "b.len() < pos + 4",
+      "source": "crates/asagiri/src/daemon/nfs/read_opaque.rs"
+    },
+    {
+      "name": "message-type-low-byte-ignored",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "before": "|| record[6] != 0 || record[7] != 0 {",
+      "after": "|| record[6] != 0 {"
+    },
+    {
+      "name": "rpc-version-three",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "before": "|| record[11] != 2 {",
+      "after": "|| record[11] != 3 {"
+    },
+    {
+      "name": "mismatch-dropped",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "before": "return Header::Mismatch(xid);",
+      "after": "return Header::Drop;"
+    },
+    {
+      "name": "verifier-flavor-skipped",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "before": "read_opaque(record, credential_end + 4)",
+      "after": "read_opaque(record, credential_end)"
+    },
+    {
+      "name": "credential-unchecked",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "before": "if credential.is_none() || ",
+      "after": "if "
+    },
+    {
+      "name": "program-and-version-swapped",
+      "source": "crates/asagiri/src/daemon/nfs/rpc_header.rs",
+      "before": "Header::Call(xid, prog, vers, proc_, verifier_end)",
+      "after": "Header::Call(xid, vers, prog, proc_, verifier_end)"
+    }
   ],
   "retired_tests": []
 }
