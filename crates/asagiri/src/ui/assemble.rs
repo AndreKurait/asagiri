@@ -19,9 +19,12 @@
 mod b64_bytes;
 #[path = "assemble/find_tag.rs"]
 mod find_tag;
+#[path = "assemble/script_spans.rs"]
+mod script_spans;
 
 use b64_bytes::b64_bytes;
 use find_tag::find_tag;
+use script_spans::script_spans;
 
 const ICONS_JS: &str = include_str!("icons.js");
 /// The languages and the first start's language step, which both pages show.
@@ -337,15 +340,7 @@ fn scan(script: &str, mut marks: Option<&mut Vec<S>>) -> (Vec<S>, bool) {
 /// Each `<script>`'s text after the stylesheet, as HTML reads it: from the
 /// tag's `>` to the first `</script>`, whatever string that is in.
 fn scripts(index: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut at = style_span(index).map_or(0, |(_, e)| e);
-    while let Some(i) = find_tag(index, "<script", at) {
-        let Some(open) = index[i..].find('>').map(|j| i + j + 1) else { break };
-        let close = find_tag(index, "</script", open).unwrap_or(index.len());
-        out.push((open, close));
-        at = close;
-    }
-    out
+    script_spans(index, style_span(index).map_or(0, |(_, e)| e), find_tag)
 }
 
 /// The page without the indentation of its stylesheet's and scripts' lines

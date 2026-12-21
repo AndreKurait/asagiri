@@ -1,0 +1,9 @@
+    let bytes = index.as_bytes();
+    proof {
+        reveal_strlit("<script");
+        reveal_strlit("</script");
+        vstd::utf8::is_ascii_chars_encode_utf8("<script"@);
+        vstd::utf8::is_ascii_chars_encode_utf8("</script"@);
+        lemma_spans_wf(utf8(index), utf8("<script"), utf8("</script"), from as int);
+        lemma_found(utf8(index), utf8("<script"), from as int);
+    }

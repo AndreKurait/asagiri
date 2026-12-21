@@ -1,0 +1,113 @@
+{
+  "summary": "The window's script spans (what its Content-Security-Policy hashes and its indentation stripper reads) are, for every page and start, exactly HTML's reading: from the > ending each <script tag found by find_tag to the next </script tag or the end, searching on after it, each span inside the page, after the start, beginning after a > and ending at a < or the end, in order and not overlapping.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/ui/assemble/find_tag.rs",
+      "signature": "pub(super) fn find_tag(text: &str, name: &str, from: usize) -> Option<usize> {",
+      "marker": "find"
+    },
+    {
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs",
+      "signature": "pub(super) fn script_spans(index: &str, from: usize, find: impl Fn(&str, &str, usize) -> Option<usize>) -> Vec<(usize, usize)> {",
+      "marker": "spans"
+    }
+  ],
+  "minimum_verified": 9,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let want = name.as_bytes();",
+      "file": "proofs/asagiri-assemble-find-tag-names.txt",
+      "source": "crates/asagiri/src/ui/assemble/find_tag.rs"
+    },
+    {
+      "anchor": "    while i < end {",
+      "file": "proofs/asagiri-assemble-find-tag-outer.txt",
+      "source": "crates/asagiri/src/ui/assemble/find_tag.rs"
+    },
+    {
+      "anchor": "        while same && j < n {",
+      "file": "proofs/asagiri-assemble-find-tag-inner.txt",
+      "source": "crates/asagiri/src/ui/assemble/find_tag.rs"
+    },
+    {
+      "anchor": "    let bytes = index.as_bytes();",
+      "file": "proofs/asagiri-assemble-script-spans-start.txt",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "anchor": "    while let Some(i) = find(index, \"<script\", at) {",
+      "file": "proofs/asagiri-assemble-script-spans-outer.txt",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "anchor": "        while gt < bytes.len() && bytes[gt] != b'>' {",
+      "file": "proofs/asagiri-assemble-script-spans-gt.txt",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "anchor": "        out.push((open, close));",
+      "file": "proofs/asagiri-assemble-script-spans-step.txt",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "anchor": "\n    out",
+      "file": "proofs/asagiri-assemble-script-spans-end.txt",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "open-at-the-gt",
+      "before": "let open = gt + 1;",
+      "after": "let open = gt;",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "name": "unclosed-ends-at-open",
+      "before": "unwrap_or(bytes.len())",
+      "after": "unwrap_or(open)",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "name": "search-on-inside-the-script",
+      "before": "at = close;",
+      "after": "at = open;",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "name": "close-at-an-opening-tag",
+      "before": "find(index, \"</script\", open)",
+      "after": "find(index, \"<script\", open)",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "gt += 1;",
+      "after": "gt += 2;",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "name": "close-searched-from-tag",
+      "before": "find(index, \"</script\", open)",
+      "after": "find(index, \"</script\", i)",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    },
+    {
+      "name": "gt-at-end-off-by-one",
+      "before": "if gt == bytes.len() {",
+      "after": "if gt + 1 == bytes.len() {",
+      "source": "crates/asagiri/src/ui/assemble/script_spans.rs"
+    }
+  ],
+  "retired_tests": []
+}
