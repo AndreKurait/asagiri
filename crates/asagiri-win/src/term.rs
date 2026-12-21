@@ -20,8 +20,10 @@ use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
+mod listable_distro;
 #[path = "../../asagiri/src/ui/termwire.rs"]
 mod termwire;
+use listable_distro::listable_distro;
 use termwire::Shell;
 
 pub use termwire::{COPY_MAX, paste as paste_event, web_link};
@@ -337,9 +339,9 @@ fn host_shells() -> Vec<Shell> {
 fn shells() -> Vec<Shell> {
     let mut list = host_shells();
     // Asagiri's own distro runs the engine; Docker Desktop's aren't for logging into.
+    // The names offered are listable_distro's (term/listable_distro.rs).
     for d in crate::setup::distros().unwrap_or_default() {
-        let lower = d.to_ascii_lowercase();
-        if !lower.starts_with("asagiri") && !lower.starts_with("docker-desktop") && d.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        if listable_distro(d.as_bytes()) {
             list.push(Shell { id: format!("wsl:{d}"), label: format!("WSL · {d}"), group: "WSL" });
         }
     }
