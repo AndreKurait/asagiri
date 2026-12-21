@@ -1,0 +1,14 @@
+        let parts = [(n >> 18) & 63, (n >> 12) & 63, (n >> 6) & 63, n & 63];
+        proof {
+            let g = (i / 3) as int;
+            lemma_group(bytes@, i as int, c as int, b0, b1, b2, n);
+            lemma_parts(n);
+            assert(parts@[0] as int == part(group(bytes@, g), 0));
+            assert(parts@[1] as int == part(group(bytes@, g), 1));
+            assert(parts@[2] as int == part(group(bytes@, g), 2));
+            assert(parts@[3] as int == part(group(bytes@, g), 3));
+            assert forall|jj: int| 0 <= jj < 4 implies #[trigger] parts@[jj] as int == part(group(bytes@, g), jj) && parts@[jj] < 64 by {
+                if jj == 0 {} else if jj == 1 {} else if jj == 2 {} else {}
+            }
+            assert(out@.len() == 4 * g);
+        }
