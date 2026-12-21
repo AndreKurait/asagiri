@@ -57,6 +57,12 @@ mod k3s_comment_start;
 
 use k3s_comment_start::k3s_comment_start;
 
+// The first control character an untrusted k3s.yaml may not hold.
+#[path = "kubeconfig/first_offender.rs"]
+mod first_offender;
+
+use first_offender::{Offender, first_offender};
+
 /// The lists a context lives in.
 const LISTS: [&str; 3] = ["clusters", "contexts", "users"];
 
@@ -100,20 +106,15 @@ pub fn from_k3s_named(raw: &str, name: &str, port: u16) -> Result<String, String
     }
     // Reject tabs, NUL, DEL, and all ASCII/Unicode control characters except LF and CR,
     // and reject bare CR not followed by LF.
-    let bytes = raw.as_bytes();
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'\t' {
-            return Err(format!("tab character at byte {idx} is not allowed in k3s kubeconfig"));
-        }
-        if b == b'\r' && bytes.get(idx + 1) != Some(&b'\n') {
-            return Err(format!("bare CR at byte {idx} is not allowed in k3s kubeconfig"));
-        }
-        if (b < 0x20 && b != b'\n' && b != b'\r') || b == 0x7f {
+    match first_offender(raw.as_bytes()) {
+        Some((idx, Offender::Tab)) => return Err(format!("tab character at byte {idx} is not allowed in k3s kubeconfig")),
+        Some((idx, Offender::BareCr)) => return Err(format!("bare CR at byte {idx} is not allowed in k3s kubeconfig")),
+        Some((idx, Offender::Control)) => {
+            let b = raw.as_bytes()[idx];
             return Err(format!("control character 0x{b:02x} is not allowed in k3s kubeconfig"));
         }
-    }
-    if raw.chars().any(|c| c != '\n' && c != '\r' && c.is_control()) {
-        return Err("control characters are not allowed in k3s kubeconfig".into());
+        Some((_, Offender::UnicodeControl)) => return Err("control characters are not allowed in k3s kubeconfig".into()),
+        None => {}
     }
 
     #[derive(Default)]
@@ -1313,6 +1314,18 @@ users:
         // No temporary files left beside it.
         assert_eq!(std::fs::read_dir(dir.join(".kube")).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_c1_byte_scan_finds_exactly_the_non_ascii_controls() {
+        // first_offender reads Unicode controls as the UTF-8 bytes C2 80..=C2 9F
+        // (proofs/asagiri-kubeconfig-first-offender.json); over every char that is
+        // exactly the non-ASCII `char::is_control` the prescan used to ask.
+        for c in (0..=0x10_ffff).filter_map(char::from_u32) {
+            let text = c.to_string();
+            let found = first_offender(text.as_bytes()) == Some((0, Offender::UnicodeControl));
+            assert_eq!(found, c.is_control() && !c.is_ascii(), "{c:?}");
+        }
     }
 
     #[test]
