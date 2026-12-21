@@ -45,6 +45,16 @@
       "name": "one-byte-too-long",
       "before": "value >= 128",
       "after": "value >= 127"
+    },
+    {
+      "name": "single-byte-128",
+      "before": "value >= 128",
+      "after": "value > 128"
+    },
+    {
+      "name": "sixth-bit-dropped",
+      "before": "& 127) | 128);",
+      "after": "& 63) | 128);"
     }
   ],
   "retired_tests": []

@@ -3,17 +3,60 @@
   "source": "crates/asagiri/src/daemon/buildkit/valid_session_id.rs",
   "signature": "pub(super) fn valid_session_id(id: &str) -> bool {",
   "minimum_verified": 2,
-  "negative_diagnostics": ["postcondition not satisfied", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "assertion failed", "precondition not met: index in bounds for this access"],
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
   "annotations": [
-    {"anchor": "    while index < bytes.len() {", "file": "proofs/asagiri-buildkit-valid-session-id-loop.txt"}
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-buildkit-valid-session-id-loop.txt"
+    }
   ],
   "mutants": [
-    {"name": "accept-257-bytes", "before": "bytes.len() > 256", "after": "bytes.len() > 257"},
-    {"name": "accept-empty", "before": "bytes.is_empty() || ", "after": ""},
-    {"name": "accept-slash", "before": "b'-' | b'_' | b'.') {", "after": "b'-' | b'_' | b'.' | b'/') {"},
-    {"name": "reject-uppercase", "before": "b'A'..=b'Z' | ", "after": ""},
-    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
-    {"name": "skip-first-byte", "before": "let mut index = 0;", "after": "let mut index = 1;"}
+    {
+      "name": "accept-257-bytes",
+      "before": "bytes.len() > 256",
+      "after": "bytes.len() > 257"
+    },
+    {
+      "name": "accept-empty",
+      "before": "bytes.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'-' | b'_' | b'.') {",
+      "after": "b'-' | b'_' | b'.' | b'/') {"
+    },
+    {
+      "name": "reject-uppercase",
+      "before": "b'A'..=b'Z' | ",
+      "after": ""
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "accept-colon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "first-good-byte-accepts",
+      "before": "            return false;",
+      "after": "            return true;"
+    }
   ],
   "retired_tests": []
 }

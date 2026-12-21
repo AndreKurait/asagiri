@@ -40,6 +40,16 @@
       "name": "third-byte-read-twice",
       "before": "u32::from(bytes[1]), u32::from(bytes[2])",
       "after": "u32::from(bytes[1]), u32::from(bytes[1])"
+    },
+    {
+      "name": "panic-on-four-bytes",
+      "before": "bytes.len() != 4",
+      "after": "bytes.len() != 5"
+    },
+    {
+      "name": "le-low-byte-from-last",
+      "before": "if le { b0 | (b1",
+      "after": "if le { b3 | (b1"
     }
   ],
   "retired_tests": []

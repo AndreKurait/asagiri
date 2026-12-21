@@ -3,13 +3,46 @@
   "source": "crates/asagiri/src/daemon/watch/decide_lease_action.rs",
   "signature": "pub(super) fn decide_lease_action(\n    lease_ok: bool,\n    had_live_lease: bool,\n    had_any_lease: bool,\n    renew_due: bool,\n    roots_changed: bool,\n    continuous_coverage: bool,\n) -> LeaseAction {",
   "minimum_verified": 2,
-  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
   "mutants": [
-    {"name": "covered-change-ignored", "before": "(roots_changed && !continuous_coverage)", "after": "roots_changed"},
-    {"name": "uncovered-change-ignored", "before": "!had_live_lease || (roots_changed && !continuous_coverage)", "after": "!had_live_lease"},
-    {"name": "renew-when-not-due", "before": "} else if renew_due {", "after": "} else if true {"},
-    {"name": "keep-lease-when-ineligible", "before": "} else if had_any_lease || roots_changed {", "after": "} else if roots_changed {"},
-    {"name": "renew-when-ineligible", "before": "        LeaseAction::ExpireOnly\n    } else {", "after": "        LeaseAction::Renew\n    } else {"}
+    {
+      "name": "covered-change-ignored",
+      "before": "(roots_changed && !continuous_coverage)",
+      "after": "roots_changed"
+    },
+    {
+      "name": "uncovered-change-ignored",
+      "before": "!had_live_lease || (roots_changed && !continuous_coverage)",
+      "after": "!had_live_lease"
+    },
+    {
+      "name": "renew-when-not-due",
+      "before": "} else if renew_due {",
+      "after": "} else if true {"
+    },
+    {
+      "name": "keep-lease-when-ineligible",
+      "before": "} else if had_any_lease || roots_changed {",
+      "after": "} else if roots_changed {"
+    },
+    {
+      "name": "renew-when-ineligible",
+      "before": "        LeaseAction::ExpireOnly\n    } else {",
+      "after": "        LeaseAction::Renew\n    } else {"
+    },
+    {
+      "name": "eligible-change-never-regrants",
+      "before": "LeaseAction::ExpireAndRenew",
+      "after": "LeaseAction::ExpireOnly"
+    },
+    {
+      "name": "lapsed-lease-not-revoked",
+      "before": "} else if had_any_lease || roots_changed {",
+      "after": "} else if had_live_lease || roots_changed {"
+    }
   ],
   "retired_tests": []
 }

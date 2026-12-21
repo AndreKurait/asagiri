@@ -56,6 +56,16 @@
       "name": "nine-bytes-only",
       "before": "if shift == 63 && byte > 1",
       "after": "if shift == 56 && byte > 1"
+    },
+    {
+      "name": "read-past-end",
+      "before": "*at >= input.len()",
+      "after": "*at > input.len()"
+    },
+    {
+      "name": "top-bit-refused",
+      "before": "byte > 1",
+      "after": "byte > 0"
     }
   ],
   "retired_tests": []

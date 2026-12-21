@@ -92,6 +92,18 @@
       "before": "u32::MAX << (32 - u32::from(prefix))",
       "after": "u32::MAX >> (32 - u32::from(prefix))",
       "source": "crates/asagiri/src/daemon/vmnet/mask_from_prefix.rs"
+    },
+    {
+      "name": "low-bit-forced",
+      "before": "(u32::from(mask[1]) << 16)",
+      "after": "(u32::from(mask[1]) << 16) | 1",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "name": "top-bit-dropped",
+      "before": "u32::MAX << (32 - u32::from(prefix))",
+      "after": "0x7fff_ffff << (32 - u32::from(prefix))",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_from_prefix.rs"
     }
   ],
   "retired_tests": [
