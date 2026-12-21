@@ -44,10 +44,12 @@ use super::meta::{self, Error, Nanos};
 mod hex_digits;
 mod room_left;
 mod sweep_verdict;
+mod write_admission;
 use hex_digits::hex_digits;
 pub use room_left::FREE_FLOOR;
 use room_left::room_left;
 use sweep_verdict::{SweepVerdict, sweep_verdict};
+use write_admission::{WriteAdmission, write_admission};
 
 pub const MAX_PER_NAMESPACE: usize = 64;
 pub const MAX_TOTAL: usize = 256;
@@ -381,11 +383,12 @@ impl Writer {
     /// Appends `data`. Refused past a declared total or into the last GiB.
     pub fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         let (offset, total) = self.entry(|e| (e.offset, e.side.total))?;
-        if total > 0 && offset + data.len() as i64 > total {
-            return Err(Error::Invalid(format!("write of {} bytes at {offset} goes past the declared size {total}", data.len())));
-        }
-        if offset as u64 + data.len() as u64 > asagiri_image::oci::MAX_BLOB {
-            return Err(Error::Invalid("content too large".into()));
+        match write_admission(offset, total, data.len(), asagiri_image::oci::MAX_BLOB) {
+            WriteAdmission::Accepted => {}
+            WriteAdmission::PastTotal => {
+                return Err(Error::Invalid(format!("write of {} bytes at {offset} goes past the declared size {total}", data.len())));
+            }
+            WriteAdmission::TooLarge => return Err(Error::Invalid("content too large".into())),
         }
         room_for(&self.ingests.dir, data.len() as u64)?;
         let f = self.file.as_mut().ok_or_else(|| Error::Io("closed".into()))?;
