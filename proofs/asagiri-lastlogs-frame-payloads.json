@@ -1,0 +1,58 @@
+{
+  "summary": "A non-TTY container log answer becomes the payloads of its frames one after another (an 8-byte header with the big-endian length in bytes 4 to 7; the last payload cut where the body ends; a tail under 8 bytes dropped), never longer than the body, for every byte string.",
+  "source": "crates/asagiri/src/ui/lastlogs/frame_payloads.rs",
+  "signature": "pub(super) fn frame_payloads(body: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while rest.len() >= 8 {",
+      "file": "proofs/asagiri-lastlogs-frame-payloads-loop.txt"
+    },
+    {
+      "anchor": "        rest = &rest[end..];",
+      "file": "proofs/asagiri-lastlogs-frame-payloads-step.txt"
+    },
+    {
+      "anchor": "    }\n    text",
+      "file": "proofs/asagiri-lastlogs-frame-payloads-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "little-endian-length",
+      "before": "(rest[4] as usize) * 0x100_0000 + (rest[5] as usize) * 0x1_0000 + (rest[6] as usize) * 0x100 + rest[7] as usize",
+      "after": "(rest[7] as usize) * 0x100_0000 + (rest[6] as usize) * 0x1_0000 + (rest[5] as usize) * 0x100 + rest[4] as usize"
+    },
+    {
+      "name": "header-half-kept",
+      "before": "&rest[8..end]",
+      "after": "&rest[4..end]"
+    },
+    {
+      "name": "length-not-capped",
+      "before": "8 + std::cmp::min(len, rest.len() - 8)",
+      "after": "8 + len"
+    },
+    {
+      "name": "cap-off-by-one",
+      "before": "rest.len() - 8)",
+      "after": "rest.len() - 7)"
+    },
+    {
+      "name": "low-length-byte-dropped",
+      "before": " + rest[7] as usize",
+      "after": ""
+    }
+  ],
+  "retired_tests": []
+}

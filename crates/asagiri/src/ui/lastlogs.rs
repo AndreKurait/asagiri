@@ -13,6 +13,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in lastlogs/.
+#[path = "lastlogs/frame_payloads.rs"]
+mod frame_payloads;
+
+use frame_payloads::frame_payloads;
+
 /// How many lines the page gets: enough for an image's whole start-up error.
 pub const KEEP: usize = 60;
 
@@ -294,19 +301,7 @@ pub fn run_paced_loop(
 /// The text of a `/containers/{id}/logs` answer, without Docker's 8-byte
 /// frame headers unless the container has a TTY, as its last `keep` lines.
 pub fn lines(body: &[u8], tty: bool, keep: usize) -> Vec<String> {
-    let mut text = Vec::with_capacity(body.len());
-    if tty {
-        text.extend_from_slice(body);
-    } else {
-        // [stream, 0, 0, 0, length u32 BE] then the data.
-        let mut rest = body;
-        while rest.len() >= 8 {
-            let len = u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-            let end = (8 + len).min(rest.len());
-            text.extend_from_slice(&rest[8..end]);
-            rest = &rest[end..];
-        }
-    }
+    let text = if tty { body.to_vec() } else { frame_payloads(body) };
     let text = String::from_utf8_lossy(&text);
     let all: Vec<String> = text.split('\n').map(|l| l.trim_end_matches('\r').to_owned()).filter(|l| !l.trim().is_empty()).collect();
     all[all.len().saturating_sub(keep)..].to_vec()
