@@ -27,6 +27,10 @@ use super::network::{ip_str, parse_ip};
 
 mod block;
 pub use block::block;
+mod cidr_base;
+use cidr_base::cidr_base;
+mod interface_net;
+use interface_net::interface_net;
 mod private_base;
 use private_base::private_base;
 
@@ -77,8 +81,8 @@ pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
     if !bits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
-    let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
+    let bits: u8 = bits.parse().ok()?;
+    let base = cidr_base(u32::from_be_bytes(ip), bits)?.to_be_bytes();
     Some((base, bits))
 }
 
@@ -230,9 +234,9 @@ pub fn read_list(v: &Value) -> Vec<HostNet> {
             if !bits.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            let bits: u8 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
+            let bits: u8 = bits.parse().ok()?;
             let ip = parse_ip(ip)?;
-            let base = (u32::from_be_bytes(ip) & (u32::MAX << (32 - bits))).to_be_bytes();
+            let base = cidr_base(u32::from_be_bytes(ip), bits)?.to_be_bytes();
             let name: String = n["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(128).collect();
             Some(HostNet { name, net: (base, bits) })
         })
@@ -328,18 +332,15 @@ fn interfaces() -> Vec<(String, ([u8; 4], u8))> {
             continue;
         };
         let (addr, mask) = (u32::from_be(sin.sin_addr.s_addr), u32::from_be(sinm.sin_addr.s_addr));
-        let bits = mask.leading_ones() as u8;
-        let expected = u32::MAX.checked_shl(32 - u32::from(bits)).unwrap_or(0);
-        if bits == 0 || mask != expected {
+        let Some((net, bits)) = interface_net(addr, mask) else {
             continue;
-        }
+        };
         // SAFETY: ifa_name is a NUL-terminated string while the list lives.
         let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
-        let first = addr.to_be_bytes();
-        if first[0] == 127 || (first[0] == 169 && first[1] == 254) || name.starts_with("asagiri") {
+        if name.starts_with("asagiri") {
             continue;
         }
-        let net = ((addr & mask).to_be_bytes(), bits);
+        let net = (net.to_be_bytes(), bits);
         if !out.iter().any(|(_, n)| *n == net) {
             out.push((name, net));
         }

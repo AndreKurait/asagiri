@@ -1,0 +1,15 @@
+    proof {
+        assert(mp@.subrange(0, mp@.len() as int) =~= mp@);
+        assert(target@.subrange(0, target@.len() as int) =~= target@);
+        lemma_trim_stop(mp@, m as int);
+        lemma_trim_stop(target@, t as int);
+        assert(trim(mp@) == mp@.subrange(0, m as int));
+        assert(trim(target@) == target@.subrange(0, t as int));
+        if m > 0 {
+            assert(norm(mp@) == mp@.subrange(0, m as int));
+            assert(norm(mp@) != seq![47u8]) by {
+                if m == 1 { assert(norm(mp@)[0] != 47u8); }
+            }
+        }
+    }
+    if m == 0 {

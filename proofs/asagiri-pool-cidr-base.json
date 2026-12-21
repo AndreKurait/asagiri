@@ -1,0 +1,56 @@
+{
+  "summary": "An IPv4 CIDR length is accepted exactly from /1 to /32, and its network address is the address rounded down to a multiple of 2^(32 - bits): at most the address, less than 2^(32 - bits) below it, the address itself at /32 and only its top bit at /1.",
+  "source": "crates/asagiri/src/daemon/pool/cidr_base.rs",
+  "signature": "pub(super) fn cidr_base(ip: u32, bits: u8) -> Option<u32> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "        return None;\n    }",
+      "file": "proofs/asagiri-pool-cidr-base-facts.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "slash-1-refused",
+      "before": "1..=32",
+      "after": "2..=32"
+    },
+    {
+      "name": "slash-32-refused",
+      "before": "1..=32",
+      "after": "1..=31"
+    },
+    {
+      "name": "one-host-bit-short",
+      "before": "(32 - bits)",
+      "after": "(31 - bits)"
+    },
+    {
+      "name": "network-bits-cleared",
+      "before": "u32::MAX << (32 - bits)",
+      "after": "u32::MAX >> (32 - bits)"
+    },
+    {
+      "name": "address-kept",
+      "before": "Some(ip & (u32::MAX",
+      "after": "Some(ip | (u32::MAX"
+    },
+    {
+      "name": "review-zero-address-refused",
+      "before": "if !matches!(bits, 1..=32) {",
+      "after": "if !matches!(bits, 1..=32) || ip == 0 {"
+    },
+    {
+      "name": "review-low-bit-dropped",
+      "before": "Some(ip & (u32::MAX << (32 - bits)))",
+      "after": "Some(ip & (u32::MAX << (32 - bits)) & 0xffff_fffe)"
+    }
+  ],
+  "retired_tests": []
+}
