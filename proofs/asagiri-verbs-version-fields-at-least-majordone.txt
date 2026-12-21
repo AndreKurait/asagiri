@@ -1,0 +1,8 @@
+    proof {
+        assert(i as int == dot_end(ver@, 0));
+        if i == 1 && ver@[0] == b'+' {
+            assert(prefix(ver@, 0, 1) is None);
+        }
+        assert(major as int == major_of(ver@));
+    }
+    let mut minor = 0u32;

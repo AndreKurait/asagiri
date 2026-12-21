@@ -1,0 +1,74 @@
+{
+  "summary": "A CNI version is at least min_major.min_minor, for every byte string and both bounds, exactly when its (major, minor) pair is at least that pair, the major being the first '.'-separated field and the minor the second, each read as str::parse::<u32> reads it (one optional leading '+', then at least one ASCII digit, a value that fits in a u32) and 0 when it is missing or not such a number.",
+  "source": "crates/asagiri/src/daemon/cni/verbs/version_fields_at_least.rs",
+  "signature": "pub(super) fn version_fields_at_least(ver: &[u8], min_major: u32, min_minor: u32) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < n && ver[i] != b'.' {",
+      "file": "proofs/asagiri-verbs-version-fields-at-least-major.txt"
+    },
+    {
+      "anchor": "    let mut minor = 0u32;",
+      "file": "proofs/asagiri-verbs-version-fields-at-least-majordone.txt"
+    },
+    {
+      "anchor": "        while j < n && ver[j] != b'.' {",
+      "file": "proofs/asagiri-verbs-version-fields-at-least-minor.txt"
+    },
+    {
+      "anchor": "            minor = 0;\n        }",
+      "file": "proofs/asagiri-verbs-version-fields-at-least-minordone.txt"
+    },
+    {
+      "anchor": "    major > min_major",
+      "file": "proofs/asagiri-verbs-version-fields-at-least-final.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "minor-compared-strictly",
+      "before": "minor >= min_minor)",
+      "after": "minor > min_minor)"
+    },
+    {
+      "name": "plus-anywhere",
+      "before": "!(i == 0 && b == b'+')",
+      "after": "!(b == b'+')"
+    },
+    {
+      "name": "second-plus-skipped",
+      "before": "!(i == 0 && b == b'+')",
+      "after": "!(i <= 1 && b == b'+')"
+    },
+    {
+      "name": "overflow-wraps",
+      "before": "                if next > u32::MAX as u64 {\n                    major_ok = false;",
+      "after": "                if next > u64::MAX {\n                    major_ok = false;"
+    },
+    {
+      "name": "minor-from-dot",
+      "before": "let start = i + 1;",
+      "after": "let start = i;"
+    },
+    {
+      "name": "bad-minor-kept",
+      "before": "        if !(minor_ok && minor_digits > 0) {",
+      "after": "        if !minor_ok && minor_digits > 0 {"
+    },
+    {
+      "name": "hex-digit-accepted",
+      "before": "            if matches!(b, b'0'..=b'9') {\n                let next = major",
+      "after": "            if matches!(b, b'0'..=b'9' | b'a') {\n                let next = major"
+    }
+  ],
+  "retired_tests": []
+}
