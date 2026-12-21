@@ -1,0 +1,7 @@
+        proof {
+            assert(hi < 16 && lo < 16);
+            assert(hi < 16u8 && lo < 16u8 ==> ((hi << 4) | lo) == ((hi * 16 + lo) as u8)) by (bit_vector);
+            assert(digit(bytes@[index as int]) && digit(bytes@[index + 1]));
+            assert(2 * (out@.len() as int) == index);
+        }
+        out.push(

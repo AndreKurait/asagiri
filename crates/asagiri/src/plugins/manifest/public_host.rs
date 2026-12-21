@@ -33,8 +33,14 @@ const HOME_ARPA: [u8; 9] = [b'h', b'o', b'm', b'e', b'.', b'a', b'r', b'p', b'a'
 #[allow(clippy::byte_char_slices)]
 const UNDER_HOME_ARPA: [u8; 10] = [b'.', b'h', b'o', b'm', b'e', b'.', b'a', b'r', b'p', b'a'];
 
+/// A public DNS host name: at least two lowercase a-z/0-9/"-" labels with no
+/// leading or trailing "-", a last label of at least two a-z letters or an
+/// `xn--` IDN top level, no `localhost`, `localhost4` or `localhost6` label,
+/// and not `.localdomain`, `.localhost`, `.local`, `.internal`, `.lan`,
+/// `.home`, `.corp`, `home.arpa` or `.home.arpa`.
 #[allow(clippy::manual_is_ascii_check)]
-pub(super) fn public_host_bytes(s: &[u8]) -> bool {
+pub fn public_host(s: &str) -> bool {
+    let s = s.as_bytes();
     if s.len() > 253 {
         return false;
     }

@@ -96,6 +96,18 @@ fn main() {
     let suffix = [b'6', b'4', b'G'];
     let parsed = parse_u64(&suffix);
     assert(parsed == None::<u64>);
+    max_witnesses();
+}
+
+// The largest value, and one more: the overflow edge.
+fn max_witnesses() {
+    reveal_with_fuel(decimal, 21);
+    let largest = [b'1', b'8', b'4', b'4', b'6', b'7', b'4', b'4', b'0', b'7', b'3', b'7', b'0', b'9', b'5', b'5', b'1', b'6', b'1', b'5'];
+    let parsed = parse_u64(&largest);
+    assert(parsed == Some(u64::MAX));
+    let past = [b'1', b'8', b'4', b'4', b'6', b'7', b'4', b'4', b'0', b'7', b'3', b'7', b'0', b'9', b'5', b'5', b'1', b'6', b'1', b'6'];
+    let parsed = parse_u64(&past);
+    assert(parsed == None::<u64>);
 }
 
 }

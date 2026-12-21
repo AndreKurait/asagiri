@@ -1,0 +1,82 @@
+{
+  "summary": "A plugin's run image is accepted as an image reference exactly when its UTF-8 bytes number 1 to 255, each is an ASCII letter, digit, ., _, -, /, : or @, and the first is not -, /, . or :.",
+  "source": "crates/asagiri/src/plugins/manifest/image_ref.rs",
+  "signature": "pub(super) fn image_ref(s: &str) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/asagiri-manifest-image-ref-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-256-bytes",
+      "before": "s.len() > 255",
+      "after": "s.len() > 256"
+    },
+    {
+      "name": "refuse-255-bytes",
+      "before": "s.len() > 255",
+      "after": "s.len() > 254"
+    },
+    {
+      "name": "accept-empty",
+      "before": "s.is_empty() ||",
+      "after": "false ||"
+    },
+    {
+      "name": "accept-leading-hyphen",
+      "before": "matches!(s[0], b'-' | b'/' | b'.' | b':')",
+      "after": "matches!(s[0], b'/' | b'.' | b':')"
+    },
+    {
+      "name": "accept-leading-colon",
+      "before": "matches!(s[0], b'-' | b'/' | b'.' | b':')",
+      "after": "matches!(s[0], b'-' | b'/' | b'.')"
+    },
+    {
+      "name": "accept-space",
+      "before": "| b':' | b'@')",
+      "after": "| b':' | b'@' | b' ')"
+    },
+    {
+      "name": "refuse-at",
+      "before": "| b':' | b'@')",
+      "after": "| b':')"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
+    },
+    {
+      "name": "upper-range-to-lower-z",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'z'"
+    },
+    {
+      "name": "review2-refuse-zero",
+      "before": "b'0'..=b'9'",
+      "after": "b'1'..=b'9'"
+    },
+    {
+      "name": "review2-check-last-not-first",
+      "before": "s[0]",
+      "after": "s[s.len() - 1]"
+    }
+  ],
+  "retired_tests": []
+}
