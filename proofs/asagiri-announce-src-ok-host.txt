@@ -1,0 +1,17 @@
+    proof {
+        assert(p as int == scheme(t@));
+        lemma_slash_from(t@, p as int);
+    }
+    while h < t.len() && t[h] != b'/'
+        invariant
+            t@ == trimmed(utf8(feed.unwrap())),
+            feed is Some,
+            s@ == utf8(src),
+            p as int == scheme(t@),
+            p == 8 || p == 17,
+            https == (p == 8),
+            p <= h <= t@.len(),
+            slash_from(t@, h as int) == slash_from(t@, p as int),
+            forall|j: int| p <= j < h ==> host_char(#[trigger] t@[j], https),
+        decreases t@.len() - h,
+    {

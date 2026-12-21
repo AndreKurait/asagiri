@@ -1,0 +1,11 @@
+    while white
+        invariant
+            f@ == utf8(feed.unwrap()),
+            feed is Some,
+            s@ == utf8(src),
+            0 <= start <= f@.len(),
+            skip_lead(f@, start as int) == skip_lead(f@, 0),
+            !white ==> start as int == skip_lead(f@, 0),
+        decreases f@.len() - start + if white { 1int } else { 0int },
+    {
+        let rest = f.len() - start;
