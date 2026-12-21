@@ -1,0 +1,5 @@
+    proof {
+        lemma_byte(value);
+        assert(enc(value as nat) =~= seq![value as u8]);
+    }
+    output.push(value as u8);

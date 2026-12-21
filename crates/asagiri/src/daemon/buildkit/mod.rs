@@ -5,7 +5,9 @@
 //! RPC. Proxy its context/auth/secret/SSH services unchanged; only a Moby
 //! local-image export is received here and streamed into the image store.
 
+mod escaped_bytes;
 mod transport;
+mod valid_session_id;
 mod wire;
 
 use std::collections::HashMap;
@@ -25,7 +27,9 @@ use tokio::sync::{Semaphore, mpsc};
 use super::api::Next;
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
+use escaped_bytes::escaped_bytes;
 use transport::{MAX_DATA_MESSAGE, Prefixed, error};
+use valid_session_id::valid_session_id;
 
 const SOLVE: &str = "/moby.buildkit.v1.Control/Solve";
 const WORKERS: &str = "/moby.buildkit.v1.Control/ListWorkers";
@@ -59,7 +63,7 @@ impl Drop for SessionConnection {
 fn register(metadata: &HeaderMap) -> io::Result<SessionConnection> {
     let mut ids = metadata.get_all(SESSION_ID).iter();
     let id = ids.next().and_then(|id| id.to_str().ok()).unwrap_or_default();
-    if ids.next().is_some() || id.is_empty() || id.len() > 256 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) {
+    if ids.next().is_some() || !valid_session_id(id) {
         return Err(error("invalid BuildKit session ID"));
     }
     let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -331,16 +335,7 @@ where C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 }
 
 fn escaped(message: &str) -> String {
-    let mut output = String::new();
-    for byte in message.bytes().take(1024) {
-        if (32..127).contains(&byte) && byte != b'%' {
-            output.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut output, "%{byte:02X}");
-        }
-    }
-    output
+    escaped_bytes(message).into_iter().map(char::from).collect()
 }
 
 fn status(respond: &mut SendResponse<Bytes>, code: u8, message: &str) -> io::Result<()> {

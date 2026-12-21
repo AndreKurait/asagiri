@@ -1,0 +1,7 @@
+    let ghost start = output@;
+    let ghost original = value;
+    proof {
+        lemma_enc(value as nat);
+        assert(p128(10) == 1180591620717411303424) by { reveal_with_fuel(p128, 11); };
+    }
+    while value
