@@ -1,0 +1,4 @@
+        proof {
+            lemma_push_word(words@, index as int, before, m@);
+        }
+        index += 1;
