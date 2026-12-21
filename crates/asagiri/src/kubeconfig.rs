@@ -39,6 +39,12 @@ mod valid_context_name;
 
 use valid_context_name::valid_context_name;
 
+// A plain scalar name: letters, digits and - _ . :.
+#[path = "kubeconfig/valid_scalar_ident.rs"]
+mod valid_scalar_ident;
+
+use valid_scalar_ident::valid_scalar_ident;
+
 /// The lists a context lives in.
 const LISTS: [&str; 3] = ["clusters", "contexts", "users"];
 
@@ -612,12 +618,6 @@ pub fn from_k3s_named(raw: &str, name: &str, port: u16) -> Result<String, String
 
 fn valid_dns_label(s: &str) -> bool {
     valid_context_name(s)
-}
-
-fn valid_scalar_ident(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 253
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
 fn strip_k3s_comment(line: &str) -> Result<&str, &'static str> {
