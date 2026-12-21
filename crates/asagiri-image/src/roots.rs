@@ -57,6 +57,9 @@ use without_matching::without_matching;
 #[path = "roots/with_new.rs"]
 mod with_new;
 use with_new::with_new;
+#[path = "roots/hex_bytes.rs"]
+mod hex_bytes;
+use hex_bytes::hex_bytes;
 #[cfg(any(windows, test))]
 #[path = "roots/disallowed_matching.rs"]
 mod disallowed_matching;
@@ -230,13 +233,7 @@ impl Host {
 
 /// `der` as lowercase hex.
 pub fn hex(der: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(der.len().saturating_mul(2));
-    for b in der {
-        s.push(DIGITS[usize::from(b >> 4)] as char);
-        s.push(DIGITS[usize::from(b & 15)] as char);
-    }
-    s
+    hex_bytes(der).into_iter().map(char::from).collect()
 }
 
 /// The bytes `s` spells in hex, or none if it is not hex.
