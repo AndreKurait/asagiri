@@ -1,0 +1,32 @@
+{
+  "summary": "A page event's JSON string literal is a quote, the text with each byte escaped (quote and backslash by a backslash, newline as \\n, every other byte below 0x20 as \\u00 and two lowercase hex digits, every other byte copied) and a quote, so its body decodes back to exactly the text and it holds no raw control byte.",
+  "source": "crates/asagiri/src/ui/json_str_bytes.rs",
+  "signature": "pub(super) fn json_str_bytes(v: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {"anchor": "    while index < v.len() {", "file": "proofs/asagiri-ui-json-str-loop.txt"},
+    {"anchor": "        index += 1;", "file": "proofs/asagiri-ui-json-str-step.txt"},
+    {"anchor": "    }\n    out.push(b'\"');", "file": "proofs/asagiri-ui-json-str-end.txt"},
+    {"anchor": "    out.push(b'\"');\n    out", "file": "proofs/asagiri-ui-json-str-close.txt"}
+  ],
+  "mutants": [
+    {"name": "quote-unescaped", "before": "if byte == b'\"' || byte == b'\\\\' {", "after": "if byte == b'\\\\' {"},
+    {"name": "backslash-unescaped", "before": "if byte == b'\"' || byte == b'\\\\' {", "after": "if byte == b'\"' {"},
+    {"name": "newline-raw", "before": "} else if byte == b'\\n' {\n            out.push(b'\\\\');\n            out.push(b'n');", "after": "} else if byte == b'\\n' {\n            out.push(byte);"},
+    {"name": "last-control-byte-raw", "before": "} else if byte < 0x20 {", "after": "} else if byte < 0x1f {"},
+    {"name": "uppercase-hex", "before": "b'a' + low - 10", "after": "b'A' + low - 10"},
+    {"name": "hex-off-by-one", "before": "if low < 10 { b'0' + low }", "after": "if low < 9 { b'0' + low }"},
+    {"name": "high-digit-wrong", "before": "if byte < 16 { b'0' } else { b'1' }", "after": "if byte < 15 { b'0' } else { b'1' }"},
+    {"name": "no-opening-quote", "before": "Vec::new();\n    out.push(b'\"');", "after": "Vec::new();"},
+    {"name": "review-low-digit-off-by-one", "before": "byte - 16", "after": "byte - 15"},
+    {"name": "review-delete-dropped", "before": "} else {\n            out.push(byte);", "after": "} else if byte != 0x7f {\n            out.push(byte);"}
+  ],
+  "retired_tests": []
+}

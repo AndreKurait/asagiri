@@ -1,0 +1,6 @@
+    while index < v.len()
+        invariant
+            0 <= index <= v@.len(),
+            out@ == seq![0x22u8] + escape(v@.subrange(0, index as int)),
+        decreases v@.len() - index,
+    {

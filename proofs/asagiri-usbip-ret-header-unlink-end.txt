@@ -1,0 +1,15 @@
+    }
+    proof {
+        let words_spec = unlink_words(seq, status);
+        assert(words@.subrange(0, 12) =~= words_spec);
+        lemma_read_back(m@, 0, words_spec[0]);
+        lemma_read_back(m@, 4, words_spec[1]);
+        lemma_read_back(m@, 20, words_spec[5]);
+        assert forall|j: int| (8 <= j < 20 || 24 <= j < 48) implies #[trigger] m@[j] == 0 by {
+            assert(words_spec[j / 4] == 0u32);
+            assert(be_byte(0u32, j % 4) == 0) by {
+                assert((0u32 >> 24u32) as u8 == 0u8 && (0u32 >> 16u32) as u8 == 0u8 && (0u32 >> 8u32) as u8 == 0u8) by (bit_vector);
+            }
+        }
+    }
+    m

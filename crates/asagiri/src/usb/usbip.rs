@@ -29,11 +29,15 @@ use std::time::Duration;
 
 mod route;
 use route::{Route, route};
+// RET_SUBMIT's header and the whole RET_UNLINK, proved for every input by
+// proofs/asagiri-usbip-ret-header.rs.
+mod ret_submit_header;
+mod ret_unlink_header;
+use ret_submit_header::ret_submit_header;
+use ret_unlink_header::ret_unlink_header;
 
 const CMD_SUBMIT: u32 = 1;
 const CMD_UNLINK: u32 = 2;
-const RET_SUBMIT: u32 = 3;
-const RET_UNLINK: u32 = 4;
 const DIR_IN: u32 = 1;
 
 pub const EPIPE: i32 = 32;
@@ -149,26 +153,13 @@ impl<B: Backend + ?Sized> Session<B> {
     }
 
     fn ret_submit(&self, seq: u32, d: &Done) {
-        let mut m = Vec::with_capacity(48 + d.data.len());
-        for v in [RET_SUBMIT, seq, 0, 0, 0] {
-            m.extend_from_slice(&v.to_be_bytes());
-        }
-        for v in [d.status, d.actual as i32, 0, 0, 0] {
-            m.extend_from_slice(&v.to_be_bytes());
-        }
-        m.extend_from_slice(&[0; 8]);
+        let mut m = ret_submit_header(seq, d.status, d.actual);
         m.extend_from_slice(&d.data);
         self.send(&m);
     }
 
     fn ret_unlink(&self, seq: u32, status: i32) {
-        let mut m = Vec::with_capacity(48);
-        for v in [RET_UNLINK, seq, 0, 0, 0] {
-            m.extend_from_slice(&v.to_be_bytes());
-        }
-        m.extend_from_slice(&status.to_be_bytes());
-        m.extend_from_slice(&[0; 24]);
-        self.send(&m);
+        self.send(&ret_unlink_header(seq, status));
     }
 
     fn run(&self, u: Urb) {
@@ -370,6 +361,8 @@ pub(super) fn connect_rejoin(socket: &Path, location: &str, name: &str, speed: u
 
 #[cfg(test)]
 mod tests {
+    use super::ret_submit_header::RET_SUBMIT;
+    use super::ret_unlink_header::RET_UNLINK;
     use super::*;
     use std::sync::Condvar;
     use std::time::Instant;

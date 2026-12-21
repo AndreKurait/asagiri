@@ -1,0 +1,7 @@
+    }
+    proof {
+        assert(v@.subrange(0, v@.len() as int) =~= v@);
+        lemma_decode_escape(v@);
+        lemma_escape_shape(v@);
+    }
+    out.push(b'"');
