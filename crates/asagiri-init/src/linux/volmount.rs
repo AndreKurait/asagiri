@@ -624,12 +624,11 @@ mod tests {
     fn only_inside_the_volume_store() {
         assert!(ensure("/etc", "tmpfs", "tmpfs", "0", "").is_err());
         assert!(ensure("/var/lib/asagiri/volumes/../../etc/_data", "tmpfs", "tmpfs", "0", "").is_err());
-        // The store root, however it is spelled, would cover every volume.
+        // The store root, however it is spelled, would cover every volume
+        // (in_volume_store's verdicts: proofs/init-volmount-in-volume-store.rs).
         for root in ["/var/lib/asagiri/volumes/", "/var/lib/asagiri/volumes/./", "/var/lib/asagiri/volumes//x", "/var/lib/asagiri/volumes/.x/_data"] {
-            assert!(!in_volume_store(root), "{root}");
             assert!(ensure(root, "tmpfs", "tmpfs", "0", "").is_err(), "{root}");
         }
-        assert!(in_volume_store("/var/lib/asagiri/volumes/v1/_data"));
     }
 
     #[test]
