@@ -1,0 +1,48 @@
+{
+  "summary": "Offline domains set: for every request, current pair and environment, the wanted ports are the request or else the current ones; 0 in either is refused first, then equal ports, then an environment port for HTTP and then for HTTPS that differs from the wanted one (an equal one is accepted); otherwise exactly the wanted pair is returned.",
+  "source": "crates/asagiri/src/daemon/domains/checked_ports.rs",
+  "signature": "pub(super) fn checked_ports(http: Option<u16>, https: Option<u16>, current: (u16, u16), env_http: Option<u16>, env_https: Option<u16>) -> Result<(u16, u16), PortRefusal> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "zero-https-accepted",
+      "before": "if http == 0 || https == 0 {",
+      "after": "if http == 0 {"
+    },
+    {
+      "name": "same-ports-accepted",
+      "before": "if http == https {",
+      "after": "if http == https && http == 80 {"
+    },
+    {
+      "name": "https-request-ignored",
+      "before": "let https = https.unwrap_or(current.1);",
+      "after": "let https = current.1;"
+    },
+    {
+      "name": "current-ports-swapped",
+      "before": "let http = http.unwrap_or(current.0);",
+      "after": "let http = http.unwrap_or(current.1);"
+    },
+    {
+      "name": "equal-env-refused",
+      "before": "(Some(p), _) if p != http =>",
+      "after": "(Some(p), _) if p != 0 =>"
+    },
+    {
+      "name": "https-env-checked-against-http",
+      "before": "(_, Some(p)) if p != https =>",
+      "after": "(_, Some(p)) if p != http =>"
+    },
+    {
+      "name": "https-env-reported-as-http",
+      "before": "Err(PortRefusal::HttpsEnv(p)),",
+      "after": "Err(PortRefusal::HttpEnv(p)),"
+    }
+  ],
+  "retired_tests": []
+}

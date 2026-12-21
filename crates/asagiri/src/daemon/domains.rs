@@ -6,6 +6,7 @@
 //! the wildcard address, so serving needs no root. Only connections from
 //! this Mac are served.
 
+mod checked_ports;
 mod html_escaped;
 mod listened_port;
 mod start_ports;
@@ -18,6 +19,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::engine::Engine;
+use checked_ports::{PortRefusal, checked_ports};
 use html_escaped::html_escaped;
 use listened_port::listened_port;
 use start_ports::start_ports;
@@ -302,21 +304,13 @@ fn set_ports_offline_at(
 ) -> Result<serde_json::Value, String> {
     let cur_http = env(Kind::Http).or_else(|| saved_port_at(path, Kind::Http)).unwrap_or(Kind::Http.default());
     let cur_https = env(Kind::Https).or_else(|| saved_port_at(path, Kind::Https)).unwrap_or(Kind::Https.default());
-    let http = http.unwrap_or(cur_http);
-    let https = https.unwrap_or(cur_https);
-    if http == 0 || https == 0 {
-        return Err("ports must be 1 to 65535".into());
-    }
-    if http == https {
-        return Err("HTTP and HTTPS need different ports".into());
-    }
-    for (kind, want) in [(Kind::Http, http), (Kind::Https, https)] {
-        if let Some(p) = env(kind)
-            && p != want
-        {
-            return Err(format!("{} sets this port to {p}; remove it to choose the port here", kind.var()));
-        }
-    }
+    let (http, https) = match checked_ports(http, https, (cur_http, cur_https), env(Kind::Http), env(Kind::Https)) {
+        Ok(ports) => ports,
+        Err(PortRefusal::Zero) => return Err("ports must be 1 to 65535".into()),
+        Err(PortRefusal::Same) => return Err("HTTP and HTTPS need different ports".into()),
+        Err(PortRefusal::HttpEnv(p)) => return Err(env_refusal(Kind::Http, p)),
+        Err(PortRefusal::HttpsEnv(p)) => return Err(env_refusal(Kind::Https, p)),
+    };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -325,6 +319,11 @@ fn set_ports_offline_at(
         .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| e.to_string())?;
     Ok(offline_report_at(path, env))
+}
+
+/// Why the environment's port for `kind`, `p`, refuses another one.
+fn env_refusal(kind: Kind, p: u16) -> String {
+    format!("{} sets this port to {p}; remove it to choose the port here", kind.var())
 }
 
 fn reset_offline_at(
