@@ -2421,6 +2421,7 @@ mod tests {
                 None,
                 &[],
                 true,
+                true,
             )
             .unwrap();
 

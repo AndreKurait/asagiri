@@ -808,7 +808,10 @@ fn serve_loop(mut conn: File, paths: &Paths, node_daemon: Option<super::keeper::
                             .ok();
                     }
                     dns.prefer_relay = !host_process && net::egress_prefers_dns_relay(&parsed);
-                    if let Err(e) = net::set_egress_routes(parsed) {
+                    // ICMP echo is queued for the host only when it says it
+                    // listens for it; else ping goes through NAT as before.
+                    let icmp = !host_process && net::egress_icmp_offered(routes);
+                    if let Err(e) = net::set_egress_routes(parsed, icmp) {
                         eprintln!("asagiri-init: egress routes: {e}");
                     }
                     continue;

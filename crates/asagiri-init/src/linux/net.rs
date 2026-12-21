@@ -469,6 +469,10 @@ struct BridgeRecord {
 static NAT: std::sync::Mutex<Option<Nat>> = std::sync::Mutex::new(None);
 /// Egress IPv4 CIDR rules (`redirect` and narrower `!cidr` `accept` bypasses).
 static EGRESS_ROUTES: std::sync::Mutex<Vec<netlink::EgressRule>> = std::sync::Mutex::new(Vec::new());
+/// Whether the host relays ICMP echo (`asagiri_proto::EGRESS_ICMP_TOKEN` in the
+/// last `SetEgressRoutes`): only then are echo requests to egress routes queued
+/// for the relay. Read and written under the `EGRESS_ROUTES` lock.
+static EGRESS_ICMP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Active bridges with their IPv4/IPv6 gateways and `--internal` status.
 static BRIDGE_SUBNETS: std::sync::Mutex<Vec<BridgeRecord>> = std::sync::Mutex::new(Vec::new());
 /// The VM uplink's IPv4 subnet `(network, prefix)`, exempt from egress redirect.
@@ -554,6 +558,17 @@ fn parse_egress_route_strs<'a>(list: impl IntoIterator<Item = &'a str>) -> Vec<n
     out
 }
 
+/// Whether the host's `SetEgressRoutes` list says it relays ICMP echo
+/// (`asagiri_proto::EGRESS_ICMP_TOKEN`, which `parse_egress_routes` skips as
+/// it is not a CIDR). Without it no ICMP is queued: ping goes through NAT.
+pub fn egress_icmp_offered(list: asagiri_proto::StrList<'_>) -> bool {
+    egress_icmp_offered_in(list.iter())
+}
+
+fn egress_icmp_offered_in<'a>(list: impl IntoIterator<Item = &'a str>) -> bool {
+    list.into_iter().any(|s| s.trim() == asagiri_proto::EGRESS_ICMP_TOKEN)
+}
+
 pub fn has_active_egress(routes: &[netlink::EgressRule]) -> bool {
     routes.iter().any(|r| !r.bypass)
 }
@@ -571,10 +586,17 @@ pub fn egress_prefers_dns_relay(routes: &[netlink::EgressRule]) -> bool {
 /// Updates the IPv4 CIDR rules redirected to (or exempted from) the host
 /// egress dialer and rebuilds Asagiri's IPv4 nftables table. Rolls `EGRESS_ROUTES`
 /// back on failure so a refused batch never blocks subsequent bridge startups (#1158).
-pub fn set_egress_routes(routes: Vec<netlink::EgressRule>) -> io::Result<()> {
-    let prev = std::mem::replace(&mut *EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()), routes);
+/// `icmp`: the host relays ICMP echo ([`egress_icmp_offered`]), so echo
+/// requests to the redirected prefixes are queued for it.
+pub fn set_egress_routes(routes: Vec<netlink::EgressRule>, icmp: bool) -> io::Result<()> {
+    let prev = {
+        let mut held = EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner());
+        (std::mem::replace(&mut *held, routes), EGRESS_ICMP.swap(icmp, std::sync::atomic::Ordering::Relaxed))
+    };
     if let Err(e) = refresh_nat() {
-        *EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()) = prev;
+        let mut held = EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner());
+        *held = prev.0;
+        EGRESS_ICMP.store(prev.1, std::sync::atomic::Ordering::Relaxed);
         return Err(e);
     }
     Ok(())
@@ -652,7 +674,10 @@ fn install_nat_with_fallbacks(
 fn install_nat(nat: Nat) -> io::Result<()> {
     let bridges = MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let apart = APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let egress = EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (egress, icmp) = {
+        let held = EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner());
+        (held.clone(), EGRESS_ICMP.load(std::sync::atomic::Ordering::Relaxed))
+    };
     let skip = if !has_active_egress(&egress) { Vec::new() } else { egress_skip_subnets() };
     let any_addr = nat.dnat.iter().any(|d| d.host_ip == [0; 4]);
     let wsl_host = (!nat.redirect && is_wsl()).then_some(WSL_HOST_ADDR);
@@ -692,6 +717,7 @@ fn install_nat(nat: Nat) -> io::Result<()> {
                     wsl_host,
                     subnets,
                     allow_prerouting_dnat,
+                    icmp,
                 )
             },
         )
@@ -711,7 +737,7 @@ fn install_nat(nat: Nat) -> io::Result<()> {
         let redirect = nat.redirect;
         *NAT.lock().unwrap_or_else(|e| e.into_inner()) = Some(nat);
         if redirect {
-            if let Err(e) = netlink::install_icmp_bridge_mark(has_active_egress(&egress)) {
+            if let Err(e) = netlink::install_icmp_bridge_mark(icmp && has_active_egress(&egress)) {
                 eprintln!("asagiri-init: bridge ICMP ingress mark unavailable: {e}");
             }
             install_tproxy_routing();
@@ -1565,6 +1591,7 @@ pub fn remove_host_network(preserve_ipv6_forwarding: bool) {
     APART_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    EGRESS_ICMP.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut nl) = Netlink::open(libc::NETLINK_ROUTE) {
         for name in names {
             let _ = netlink::delete_link(&mut nl, &name);
@@ -2356,14 +2383,35 @@ mod tests {
     }
 
     #[test]
+    fn the_icmp_token_turns_the_echo_relay_on_and_is_not_a_route() {
+        // The daemon leads with `EGRESS_ICMP_TOKEN` only while it listens on
+        // EGRESS_ICMP_PORT (`ASAGIRI_EGRESS_ICMP=on`).
+        let on = ["icmp", "198.18.0.0/15", "!10.0.1.0/24"];
+        assert!(egress_icmp_offered_in(on));
+        assert_eq!(parse_egress_route_strs(on), parse_egress_route_strs(["198.18.0.0/15", "!10.0.1.0/24"]), "the token is no route");
+        // Off (the default): the same routes without it; nothing is queued.
+        assert!(!egress_icmp_offered_in(["198.18.0.0/15", "!10.0.1.0/24"]));
+        assert!(!egress_icmp_offered_in(["0.0.0.0/0"]));
+        assert!(!egress_icmp_offered_in(["icmp6", "!icmp", "icmp/32"]), "only the exact token");
+        // Through the wire as the agent reads it.
+        let mut buf = Vec::new();
+        asagiri_proto::encode_set_egress_routes(&mut buf, &on);
+        let asagiri_proto::Msg::SetEgressRoutes(list) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+        assert!(egress_icmp_offered(list));
+        assert_eq!(parse_egress_routes(list).len(), 2);
+    }
+
+    #[test]
     fn set_egress_routes_rolls_back_on_failed_refresh() {
         if unsafe { libc::geteuid() } != 0 {
             let good = vec![netlink::EgressRule { net: [10, 44, 0, 0], prefix: 16, bypass: false }];
             *EGRESS_ROUTES.lock().unwrap() = good.clone();
+            EGRESS_ICMP.store(false, std::sync::atomic::Ordering::Relaxed);
             *NAT.lock().unwrap() = Some(Nat { uplink: 0, redirect: false, dnat: Vec::new(), gateway: [0; 4] });
             let attempted = vec![netlink::EgressRule { net: [198, 18, 0, 0], prefix: 15, bypass: false }];
-            assert!(set_egress_routes(attempted).is_err(), "unprivileged refresh_nat must fail");
+            assert!(set_egress_routes(attempted, true).is_err(), "unprivileged refresh_nat must fail");
             assert_eq!(&*EGRESS_ROUTES.lock().unwrap(), &good, "failed set_egress_routes must roll EGRESS_ROUTES back");
+            assert!(!EGRESS_ICMP.load(std::sync::atomic::Ordering::Relaxed), "and the ICMP relay flag");
             assert!(NAT.lock().unwrap().is_some(), "failed refresh_nat must preserve NAT");
             *EGRESS_ROUTES.lock().unwrap() = Vec::new();
             *NAT.lock().unwrap() = None;
@@ -2380,6 +2428,7 @@ mod tests {
             }
             let good = vec![netlink::EgressRule { net: [10, 44, 0, 0], prefix: 16, bypass: false }];
             *EGRESS_ROUTES.lock().unwrap() = good.clone();
+            EGRESS_ICMP.store(false, std::sync::atomic::Ordering::Relaxed);
             *NAT.lock().unwrap() = Some(Nat { uplink: 0, redirect: false, dnat: Vec::new(), gateway: [0; 4] });
             #[repr(C)]
             struct CapHeader {
@@ -2397,8 +2446,9 @@ mod tests {
             let data = [CapData { effective: 0, permitted: 0, inheritable: 0 }; 2];
             assert_eq!(unsafe { libc::syscall(libc::SYS_capset, &hdr as *const CapHeader, data.as_ptr()) }, 0);
             let attempted = vec![netlink::EgressRule { net: [198, 18, 0, 0], prefix: 15, bypass: false }];
-            assert!(set_egress_routes(attempted).is_err(), "refresh_nat without CAP_NET_ADMIN must fail");
+            assert!(set_egress_routes(attempted, true).is_err(), "refresh_nat without CAP_NET_ADMIN must fail");
             assert_eq!(&*EGRESS_ROUTES.lock().unwrap(), &good, "failed set_egress_routes must roll EGRESS_ROUTES back");
+            assert!(!EGRESS_ICMP.load(std::sync::atomic::Ordering::Relaxed), "and the ICMP relay flag");
             assert!(NAT.lock().unwrap().is_some(), "failed refresh_nat must preserve NAT");
             unsafe { libc::_exit(0) };
         }

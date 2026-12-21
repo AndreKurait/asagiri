@@ -127,7 +127,10 @@ pub const ROOT_CLEANUP_PENDING: &str = "container root cleanup is pending";
 /// agent refuses a `vm` option as a bad host option.
 /// 23 adds the host's ICMP echo relay for host egress on
 /// [`EGRESS_ICMP_PORT`] (Kiri-1413) and its frame bounds: an older host
-/// never listens there, and an older agent never dials it.
+/// never listens there, and an older agent never dials it. The host says it
+/// listens there with [`EGRESS_ICMP_TOKEN`] in `SetEgressRoutes`, and only
+/// then does the agent queue ICMP echo to it; an older agent skips the token
+/// as an entry that is not a CIDR.
 /// Upgrade host and guest together.
 pub const PROTOCOL: u16 = 23;
 
@@ -733,8 +736,15 @@ pub const EGRESS_TCP_PORT: u32 = 1038;
 /// `ip_b` = target dst); host -> guest carries Echo Reply / Unreachable / Time
 /// Exceeded (`ip_a` = responder src, `ip_b` = guest/container dst). The
 /// daemon listens on it only on macOS with `ASAGIRI_EGRESS_ICMP=on` (off by
-/// default). Kiri has the same number; it is free in Asagiri.
+/// default), and then sends [`EGRESS_ICMP_TOKEN`]. Kiri has the same number;
+/// it is free in Asagiri.
 pub const EGRESS_ICMP_PORT: u32 = 1039;
+
+/// An entry of `SetEgressRoutes` that is not a route: the host listens on
+/// [`EGRESS_ICMP_PORT`], so the agent may queue containers' ICMP echo
+/// requests to egress routes for it. Without it the agent queues none and
+/// ping goes through the VM's NAT. Sent first in the list.
+pub const EGRESS_ICMP_TOKEN: &str = "icmp";
 
 /// Maximum ICMP relay frame body size (`10`-byte header + ICMP payload).
 pub const EGRESS_ICMP_MAX_FRAME: usize = 1600;

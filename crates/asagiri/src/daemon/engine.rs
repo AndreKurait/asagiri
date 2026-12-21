@@ -312,8 +312,9 @@ pub fn userspace_nat() -> bool {
 /// Whether the daemon relays a container's outbound ICMP echo over host
 /// egress on macOS (Kiri-1413): off unless `ASAGIRI_EGRESS_ICMP=on` (or `1`,
 /// `true`, `yes`) is in the daemon's environment. Off, the daemon does not
-/// listen on `EGRESS_ICMP_PORT` and the guest's dial is refused, so such
-/// pings go unanswered under host egress, as before.
+/// listen on `EGRESS_ICMP_PORT` and leaves `EGRESS_ICMP_TOKEN` out of
+/// `SetEgressRoutes`, so the guest queues no ICMP and ping takes the VM's
+/// NAT, as before.
 pub fn egress_icmp_relay() -> bool {
     cfg!(target_os = "macos") && std::env::var("ASAGIRI_EGRESS_ICMP").ok().and_then(|v| parse_bool_env(&v)).unwrap_or(false)
 }
@@ -3469,7 +3470,7 @@ impl Engine {
                 Err(e) => crate::diag::debug!("VM uplink not known yet", error = e),
             }
         }
-        super::ports::sync_egress_routes(&vm);
+        super::ports::sync_egress_routes(&vm, relays && egress_icmp_relay());
         // Everything else on the guest's disk belongs to containers that are
         // gone, unless the container list was damaged: then a container
         // missing from it may still be someone's, and so may the layers only

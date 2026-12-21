@@ -2450,7 +2450,7 @@ pub fn install_nat_with_egress(
         .iter()
         .map(|&(net, prefix)| EgressRule { net, prefix, bypass: false })
         .collect();
-    install_nat_full(uplink_index, host_addr, host_port, redirect, dnat, gateway, bridges, &[], &[], local, egress_port, &rules, egress_skip, None, &[], true)
+    install_nat_full(uplink_index, host_addr, host_port, redirect, dnat, gateway, bridges, &[], &[], local, egress_port, &rules, egress_skip, None, &[], true, true)
 }
 
 const NFPROTO_BRIDGE: u8 = 7;
@@ -2520,6 +2520,7 @@ pub fn install_nat_full(
     wsl_host: Option<[u8; 4]>,
     bridge_subnets: &[([u8; 4], u8)],
     allow_prerouting_dnat: bool,
+    icmp_relay: bool,
 ) -> io::Result<()> {
     let mut nl = Netlink::open(libc::NETLINK_NETFILTER)?;
     let mut msgs = build_nat_batch(
@@ -2539,6 +2540,7 @@ pub fn install_nat_full(
         wsl_host,
         bridge_subnets,
         allow_prerouting_dnat,
+        icmp_relay,
     );
     nl.request(&mut msgs)
 }
@@ -2563,6 +2565,7 @@ fn build_nat_batch(
     wsl_host: Option<[u8; 4]>,
     bridge_subnets: &[([u8; 4], u8)],
     allow_prerouting_dnat: bool,
+    icmp_relay: bool,
 ) -> Vec<Msg> {
     let host_udp = host_udp_taken();
     build_nat_batch_with(
@@ -2583,11 +2586,14 @@ fn build_nat_batch(
         bridge_subnets,
         allow_prerouting_dnat,
         host_udp,
+        icmp_relay,
     )
 }
 
 /// `build_nat_batch`, with `host_udp` saying whether UDP for the host address
-/// is taken at all.
+/// is taken at all. `icmp_relay`: the host relays ICMP echo
+/// (`asagiri_proto::EGRESS_ICMP_TOKEN`), so echo requests to egress routes are
+/// queued for it; otherwise no ICMP is queued and ping goes through NAT.
 #[allow(clippy::too_many_arguments)]
 fn build_nat_batch_with(
     uplink_index: i32,
@@ -2607,6 +2613,7 @@ fn build_nat_batch_with(
     bridge_subnets: &[([u8; 4], u8)],
     allow_prerouting_dnat: bool,
     host_udp: bool,
+    icmp_relay: bool,
 ) -> Vec<Msg> {
     // The table is replaced, not appended to (on a Linux host it outlives
     // the agent and changes with every published port): see `replace_table`.
@@ -2766,10 +2773,14 @@ fn build_nat_batch_with(
                 msgs.push(redirect_prefix_rule("output", r.net, r.prefix, egress_port, false));
             }
         }
+    }
+    if have_egress && icmp_relay {
         // ICMP echo relay (Kiri-1413): filter chains at priority -150 (mangle) so
         // every echo request (not only the first packet of a flow) reaches
         // NFQUEUE, while local/bridge/bypass destinations and injected replies
-        // (marked ICMP_REPLY_MARK) are accepted untouched.
+        // (marked ICMP_REPLY_MARK) are accepted untouched. Only while the host
+        // listens for them: queued with no listener, each would cost a refused
+        // dial and be dropped.
         msgs.push(filter_chain("icmp_egress_pre", 0, -150));
         msgs.push(filter_chain("icmp_egress_out", 3, -150));
         msgs.push(icmp_mark_accept_rule("icmp_egress_pre", super::icmp_relay::ICMP_REPLY_MARK));
@@ -3322,7 +3333,7 @@ mod tests {
     fn the_vm_table_takes_udp_for_the_host_address_ahead_of_nat() {
         let internal = [InternalBridge { name: "asagiri1".into(), gw4: None, gw6: None }];
         for (redirect, host_udp) in [(true, true), (true, false), (false, true)] {
-            let batch = build_nat_batch_with(0, [198, 19, 248, 254], 1026, redirect, &[], [0; 4], &["asagiri0".to_owned()], &[], &internal, None, 0, &[], &[], None, &[], true, host_udp);
+            let batch = build_nat_batch_with(0, [198, 19, 248, 254], 1026, redirect, &[], [0; 4], &["asagiri0".to_owned()], &[], &internal, None, 0, &[], &[], None, &[], true, host_udp, true);
             let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
             // A chain names itself, a rule names its chain.
             let chain_of = |m: &Msg| attrs(&m.buf[20..]).into_iter().find(|(t, _)| *t == 2 || *t == 3).map(|(_, d)| nl_str(d));
@@ -3474,6 +3485,7 @@ mod tests {
             None,
             &[],
             true,
+            true,
         );
         let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
         let newchain = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN;
@@ -3515,8 +3527,8 @@ mod tests {
     fn linux_host_masq_uses_bridge_subnets_and_skips_prerouting_when_forwarding_blocked() {
         let host_addr = crate::linux::net::HOST_ADDR;
         let d = Dnat { udp: false, host_ip: [0; 4], host_port: 8080, to_ip: [172, 17, 0, 2], to_port: 80 };
-        let open = build_nat_batch(0, host_addr, 1026, false, &[d], [0; 4], &["asagiri0".to_owned()], &[], &[], None, 0, &[], &[], None, &[([172, 17, 0, 0], 16)], true);
-        let blocked = build_nat_batch(0, host_addr, 1026, false, &[d], [0; 4], &["asagiri0".to_owned()], &[], &[], None, 0, &[], &[], None, &[([172, 17, 0, 0], 16)], false);
+        let open = build_nat_batch(0, host_addr, 1026, false, &[d], [0; 4], &["asagiri0".to_owned()], &[], &[], None, 0, &[], &[], None, &[([172, 17, 0, 0], 16)], true, true);
+        let blocked = build_nat_batch(0, host_addr, 1026, false, &[d], [0; 4], &["asagiri0".to_owned()], &[], &[], None, 0, &[], &[], None, &[([172, 17, 0, 0], 16)], false, true);
         let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
         let newrule = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE;
         let chain_of = |r: &Msg| nl_str(get(&attrs(&r.buf[20..]), 2));
@@ -3639,6 +3651,7 @@ mod tests {
                 (!redirect).then_some([192, 168, 65, 254]),
                 &[([172, 17, 0, 0], 16)],
                 true,
+                true,
             );
             let pre_rules: Vec<&Msg> = batch.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting").collect();
             assert!(pre_rules.len() >= 4, "redirect={redirect}");
@@ -3730,6 +3743,7 @@ mod tests {
             None,
             &[],
             true,
+            true,
         );
         let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
         let newrule = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE;
@@ -3748,6 +3762,66 @@ mod tests {
             assert_eq!(verdict(last3[1]), libc::NF_ACCEPT as u32, "{chain}: /24 LAN bypass accepts second");
             assert!(names(last3[2]).contains(&"queue".to_owned()), "{chain}: /12 tunnel route queues third");
         }
+    }
+
+    #[test]
+    fn icmp_echo_is_queued_only_while_the_host_relays_it() {
+        // Host egress (`0.0.0.0/0`, as under userspace NAT): TCP is redirected
+        // either way; ICMP echo goes to NFQUEUE only with the host's relay on
+        // (`EGRESS_ICMP_TOKEN`). Off, no ICMP chain or queue rule at all, so no
+        // echo request reaches the relay and none costs a dial: ping goes
+        // through NAT as before Kiri-1505.
+        let egress = [EgressRule { net: [0, 0, 0, 0], prefix: 0, bypass: false }, EgressRule { net: [10, 0, 1, 0], prefix: 24, bypass: true }];
+        let internal = [InternalBridge { name: "asagiri1".into(), gw4: None, gw6: None }];
+        let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
+        let newrule = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE;
+        let newchain = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN;
+        let chain_of = |m: &Msg| attrs(&m.buf[20..]).into_iter().find(|(t, _)| *t == 2 || *t == 3).map(|(_, d)| nl_str(d));
+        let is_icmp_chain = |c: &Option<String>| c.as_deref().is_some_and(|c| c.starts_with("icmp_egress"));
+        for host_udp in [true, false] {
+            for icmp_relay in [false, true] {
+                let batch = build_nat_batch_with(
+                    2,
+                    [198, 19, 248, 254],
+                    1026,
+                    true,
+                    &[],
+                    [192, 168, 64, 1],
+                    &["asagiri0".into(), "asagiri1".into()],
+                    &[],
+                    &internal,
+                    None,
+                    1038,
+                    &egress,
+                    &[([127, 0, 0, 0], 8)],
+                    None,
+                    &[],
+                    true,
+                    host_udp,
+                    icmp_relay,
+                );
+                let redirects = batch.iter().filter(|m| msg_ty(m) == newrule && names(m).contains(&"redir".to_owned())).count();
+                assert!(redirects >= 2, "icmp_relay={icmp_relay}: TCP egress is redirected either way");
+                let queues: Vec<&Msg> = batch.iter().filter(|m| msg_ty(m) == newrule && names(m).contains(&"queue".to_owned())).collect();
+                let icmp_chains = batch.iter().filter(|m| msg_ty(m) == newchain && is_icmp_chain(&chain_of(m))).count();
+                let icmp_rules = batch.iter().filter(|m| msg_ty(m) == newrule && is_icmp_chain(&chain_of(m))).count();
+                if icmp_relay {
+                    assert_eq!(icmp_chains, 2, "relay on: icmp_egress_pre and icmp_egress_out");
+                    assert_eq!(queues.len(), 2, "relay on: one queue rule per ICMP chain for 0.0.0.0/0");
+                    for q in &queues {
+                        assert!(is_icmp_chain(&chain_of(q)), "queue rules live in the ICMP chains only");
+                    }
+                    assert!(icmp_rules > queues.len(), "relay on: mark, internal-bridge and bypass accepts too");
+                } else {
+                    assert_eq!(icmp_chains, 0, "relay off: no ICMP egress chain");
+                    assert_eq!(icmp_rules, 0, "relay off: no ICMP egress rule");
+                    assert!(queues.is_empty(), "relay off: nothing is queued for the ICMP relay");
+                }
+            }
+        }
+        // The bridge ingress mark the relay's source check needs goes with it
+        // (`install_nat` passes `icmp && has_active_egress`).
+        assert!(build_icmp_bridge_mark_batch(false).iter().all(|m| msg_ty(m) != newrule), "no ingress mark without the relay");
     }
 
     #[test]
@@ -3974,6 +4048,7 @@ mod tests {
                     None,
                     &[],
                     true,
+                    true,
                 );
                 let total_bytes: usize = batch.iter().map(|m| m.buf.len()).sum();
                 assert!(total_bytes > 350_000, "600-CIDR batch must exceed 212 KiB wmem_default, got {total_bytes}");
@@ -3993,6 +4068,7 @@ mod tests {
                     &[([127, 0, 0, 0], 8), ([172, 17, 0, 0], 16)],
                     None,
                     &[],
+                    true,
                     true,
                 ) {
                     eprintln!("600-CIDR install_nat_full failed: {e}");
@@ -4032,6 +4108,7 @@ mod tests {
             &[([127, 0, 0, 0], 8)],
             None,
             &[],
+            true,
             true,
         );
         let msg_ty = |m: &Msg| u16::from_ne_bytes([m.buf[4], m.buf[5]]);
@@ -4093,7 +4170,7 @@ mod tests {
         // embedded TCP/UDP DNS on bridge gateways is never intercepted (#1352),
         // while still keeping the output loopback redirect for `--network host`.
         let dns53 = Dnat { udp: false, host_ip: [0; 4], host_port: 53, to_ip: [172, 18, 0, 2], to_port: 53 };
-        let b53 = build_nat_batch(0, host_addr, 1026, true, &[dns53], [0; 4], &["asagiri0".into()], &[], &[], None, 1038, &[], &[], None, &[], true);
+        let b53 = build_nat_batch(0, host_addr, 1026, true, &[dns53], [0; 4], &["asagiri0".into()], &[], &[], None, 1038, &[], &[], None, &[], true, true);
         assert!(
             !b53.iter().any(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())),
             "wildcard TCP/53 must never install bridge prerouting DNAT"
@@ -4108,7 +4185,7 @@ mod tests {
         // 1038 still get prerouting bridge DNAT.
         let p1026 = Dnat { udp: false, host_ip: [0; 4], host_port: 1026, to_ip: [172, 18, 0, 2], to_port: 80 };
         let p1038 = Dnat { udp: false, host_ip: [0; 4], host_port: 1038, to_ip: [172, 18, 0, 2], to_port: 81 };
-        let bcol = build_nat_batch(0, host_addr, 1026, true, &[p1026, p1038], [0; 4], &["asagiri0".into()], &[], &[], None, 1038, &[], &[], None, &[], true);
+        let bcol = build_nat_batch(0, host_addr, 1026, true, &[p1026, p1038], [0; 4], &["asagiri0".into()], &[], &[], None, 1038, &[], &[], None, &[], true, true);
         let col_pre: Vec<&Msg> = bcol.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())).collect();
         assert_eq!(col_pre.len(), 2, "ports 1026 and 1038 both get prerouting bridge DNAT");
         let col_out: Vec<u16> = bcol
@@ -4121,7 +4198,7 @@ mod tests {
         // NO_FIB4 fallback (`local = Some(addrs)`): emits per-address bridge DNAT
         // excluding loopback and `host_addr`.
         let addrs = [[127, 0, 0, 1], host_addr, [172, 18, 0, 1], [172, 19, 0, 1]];
-        let b_nofib = build_nat_batch(0, host_addr, 1026, true, &[wild], [0; 4], &["asagiri0".into()], &[], &[], Some(&addrs), 1038, &[], &[], None, &[], true);
+        let b_nofib = build_nat_batch(0, host_addr, 1026, true, &[wild], [0; 4], &["asagiri0".into()], &[], &[], Some(&addrs), 1038, &[], &[], None, &[], true, true);
         let nofib_pre: Vec<&Msg> = b_nofib.iter().filter(|m| msg_ty(m) == newrule && chain_of(m) == "prerouting" && names(m).contains(&"nat".to_owned())).collect();
         assert_eq!(nofib_pre.len(), 2, "NO_FIB4 emits one bridge DNAT rule per non-loopback non-host_addr local IP");
     }

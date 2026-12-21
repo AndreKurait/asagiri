@@ -4361,22 +4361,36 @@ pub fn current_egress_routes() -> Vec<String> {
 /// Sends the initial egress routes to `vm` and, on macOS, watches `PF_ROUTE`
 /// for routing table changes (a VPN connecting or disconnecting while Asagiri
 /// runs) so `Msg::SetEgressRoutes` stays current without restarting the VM.
-pub fn sync_egress_routes(vm: &Arc<VmLink>) {
+/// `icmp`: the daemon listens on `EGRESS_ICMP_PORT` for this VM, so the
+/// guest may queue ICMP echo to it ([`egress_routes_for_guest`]).
+pub fn sync_egress_routes(vm: &Arc<VmLink>, icmp: bool) {
     let initial = current_egress_routes();
     if !initial.is_empty() {
-        let _ = vm.set_egress_routes(&initial);
+        let _ = vm.set_egress_routes(&egress_routes_for_guest(&initial, icmp));
     }
     #[cfg(target_os = "macos")]
     {
         let weak = Arc::downgrade(vm);
         let _ = std::thread::Builder::new().name("asagiri-route-watch".into()).spawn(move || {
-            watch_macos_routes(weak, initial);
+            watch_macos_routes(weak, initial, icmp);
         });
     }
 }
 
+/// The `SetEgressRoutes` list for the guest: `routes`, led by
+/// [`asagiri_proto::EGRESS_ICMP_TOKEN`] when the daemon relays ICMP echo
+/// (`ASAGIRI_EGRESS_ICMP=on`). Without the token the guest queues no ICMP
+/// at all, so with the relay off ping takes the VM's NAT as before
+/// Kiri-1505. First, so a list too long for one frame never loses it; an
+/// agent that does not know it skips it as it skips any entry that is not
+/// a CIDR.
+fn egress_routes_for_guest(routes: &[String], icmp: bool) -> Vec<String> {
+    let token = (icmp && !routes.is_empty()).then(|| asagiri_proto::EGRESS_ICMP_TOKEN.to_owned());
+    token.into_iter().chain(routes.iter().cloned()).collect()
+}
+
 #[cfg(target_os = "macos")]
-fn watch_macos_routes(weak: std::sync::Weak<VmLink>, mut last: Vec<String>) {
+fn watch_macos_routes(weak: std::sync::Weak<VmLink>, mut last: Vec<String>, icmp: bool) {
     // SAFETY: opening a raw PF_ROUTE socket to hear kernel routing changes.
     let fd = unsafe { libc::socket(libc::PF_ROUTE, libc::SOCK_RAW, libc::AF_UNSPEC) };
     let sock = if fd >= 0 {
@@ -4420,7 +4434,7 @@ fn watch_macos_routes(weak: std::sync::Weak<VmLink>, mut last: Vec<String>) {
         let next = current_egress_routes();
         if next != last {
             last = next;
-            let _ = vm.set_egress_routes(&last);
+            let _ = vm.set_egress_routes(&egress_routes_for_guest(&last, icmp));
         }
     }
 }
@@ -8272,6 +8286,23 @@ tcp4       0      0  *.53                   *.*                    LISTEN      1
             super::host_egress_routes_with_bypass(Some("10.0.0.0/12,!10.0.1.0/24"), true, false, &[], &[], true),
             vec!["10.0.0.0/12", "!10.0.1.0/24"]
         );
+    }
+
+    #[test]
+    fn the_guest_is_told_of_the_icmp_relay_only_while_it_is_on() {
+        let routes: Vec<String> = vec!["198.18.0.0/15".into(), "!10.0.1.0/24".into()];
+        // Off (the default): the routes as they are, so the guest queues no
+        // ICMP and ping goes through the VM's NAT.
+        assert_eq!(super::egress_routes_for_guest(&routes, false), routes);
+        assert!(!super::egress_routes_for_guest(&routes, false).iter().any(|r| r == asagiri_proto::EGRESS_ICMP_TOKEN));
+        // On: the token first, where a list too long for one frame keeps it.
+        assert_eq!(super::egress_routes_for_guest(&routes, true), vec!["icmp", "198.18.0.0/15", "!10.0.1.0/24"]);
+        // No routes: nothing to send, with or without the relay.
+        assert!(super::egress_routes_for_guest(&[], true).is_empty());
+        let mut buf = Vec::new();
+        assert_eq!(asagiri_proto::encode_set_egress_routes(&mut buf, &super::egress_routes_for_guest(&routes, true)), 0);
+        let asagiri_proto::Msg::SetEgressRoutes(list) = asagiri_proto::decode(&buf).unwrap() else { panic!() };
+        assert_eq!(list.iter().next(), Some(asagiri_proto::EGRESS_ICMP_TOKEN));
     }
 
     #[test]
