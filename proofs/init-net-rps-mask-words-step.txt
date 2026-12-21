@@ -1,0 +1,2 @@
+        let word = cpu / 32;
+        let ghost before = chunks@;

@@ -15,6 +15,7 @@ mod egress_skip;
 mod full_tunnel_egress;
 mod masq4_subnets;
 mod preferred_way_out;
+mod rps_mask_words;
 mod valid_uplink;
 mod way_out_gateways;
 use bridge_plan::{BridgePlan, bridge_plan};
@@ -23,6 +24,7 @@ use full_tunnel_egress::full_tunnel_egress;
 use masq4_subnets::{BridgeRecord, masq4_subnets};
 pub use preferred_way_out::WayOut;
 use preferred_way_out::preferred_way_out;
+use rps_mask_words::rps_mask_words;
 use valid_uplink::valid_uplink;
 use way_out_gateways::way_out_gateways;
 
@@ -857,16 +859,7 @@ pub(crate) fn rx_queue_count(iface: &str) -> usize {
 /// softirq work; with 2-3 CPUs, includes all online CPUs so steering still fans
 /// out across multiple cores.
 fn format_rps_cpu_mask(online_cpus: &[usize]) -> Option<String> {
-    if online_cpus.len() <= 1 {
-        return None;
-    }
-    let selected = if online_cpus.len() >= 4 { &online_cpus[1..] } else { online_cpus };
-    let max_cpu = *selected.iter().max()?;
-    let words = max_cpu / 32 + 1;
-    let mut chunks = vec![0u32; words];
-    for &cpu in selected {
-        chunks[cpu / 32] |= 1u32 << (cpu % 32);
-    }
+    let chunks = rps_mask_words(online_cpus)?;
     let mut out = String::new();
     for &bits in chunks.iter().rev() {
         if out.is_empty() {

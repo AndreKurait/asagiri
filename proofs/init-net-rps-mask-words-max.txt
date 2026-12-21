@@ -1,0 +1,10 @@
+    let mut index = start + 1;
+    while index < online_cpus.len()
+        invariant
+            start == first(online_cpus@.len() as int),
+            online_cpus@.len() >= 2,
+            start + 1 <= index <= online_cpus@.len(),
+            forall|i: int| start <= i < index ==> (#[trigger] online_cpus@[i]) <= max_cpu,
+            exists|i: int| start <= i < index && (#[trigger] online_cpus@[i]) == max_cpu,
+        decreases online_cpus@.len() - index,
+    {

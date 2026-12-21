@@ -1,0 +1,11 @@
+    while chunks.len() < words
+        invariant
+            start == first(online_cpus@.len() as int),
+            online_cpus@.len() >= 2,
+            words == max_cpu / 32 + 1,
+            chunks@.len() <= words,
+            forall|k: int| 0 <= k < chunks@.len() ==> #[trigger] chunks@[k] == 0u32,
+            forall|i: int| start <= i < online_cpus@.len() ==> (#[trigger] online_cpus@[i]) <= max_cpu,
+            exists|i: int| start <= i < online_cpus@.len() && (#[trigger] online_cpus@[i]) == max_cpu,
+        decreases words - chunks@.len(),
+    {
