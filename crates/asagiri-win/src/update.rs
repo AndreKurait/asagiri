@@ -61,6 +61,7 @@ mod msi_name;
 mod msi_url;
 mod platform_part;
 mod sha256_hex;
+mod stray_name;
 mod wsl;
 
 use base64_digits::base64_digits_bytes;
@@ -70,6 +71,7 @@ use msi_name::valid_msi_name;
 use msi_url::{MsiUrl, msi_url_name};
 use platform_part::platform_part_matches;
 use sha256_hex::sha256_hex_digits;
+use stray_name::stray_msi_or_part;
 
 /// Where an unsigned build that cannot verify an update sends the user.
 #[cfg(windows)]
@@ -254,13 +256,7 @@ fn staged_in(dir: &Path) -> Option<String> {
 }
 
 fn is_stray_msi_or_part(name: &str, keep_msi: Option<&str>) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".part") {
-        return true;
-    }
-    lower.starts_with("asagiri-")
-        && lower.ends_with(".msi")
-        && keep_msi.is_none_or(|keep| !lower.eq_ignore_ascii_case(keep))
+    stray_msi_or_part(name.as_bytes(), keep_msi.map(str::as_bytes))
 }
 
 /// Cleans stale installers and partial downloads from `dir`:
