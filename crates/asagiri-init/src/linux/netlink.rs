@@ -9,13 +9,17 @@ use super::sys;
 
 mod attr_next;
 mod bridge_mac;
+mod frame_next;
 mod ipv4_mask;
 mod nfgen;
+mod seq_in_batch;
 
 use attr_next::attr_next;
 use bridge_mac::bridge_mac;
+use frame_next::frame_next;
 use ipv4_mask::ipv4_mask;
 use nfgen::nfgen;
+use seq_in_batch::seq_in_batch;
 
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
@@ -257,9 +261,9 @@ fn dump_with(
                 let len = u32::from_ne_bytes(buf[off..off + 4].try_into().expect("4")) as usize;
                 let ty = u16::from_ne_bytes(buf[off + 4..off + 6].try_into().expect("2"));
                 let got = u32::from_ne_bytes(buf[off + 8..off + 12].try_into().expect("4"));
-                if len < 16 || off + len > n {
+                let Some(next) = frame_next(len, off, n) else {
                     break;
-                }
+                };
                 if got == seq {
                     match ty {
                         NLMSG_DONE => {
@@ -281,7 +285,7 @@ fn dump_with(
                         _ => payloads.push(buf[off + 16..off + len].to_vec()),
                     }
                 }
-                off += (len + 3) & !3;
+                off = next;
             }
             if finished {
                 break true;
@@ -332,14 +336,10 @@ fn request_with(
             let len = u32::from_ne_bytes(buf[off..off + 4].try_into().expect("4")) as usize;
             let ty = u16::from_ne_bytes(buf[off + 4..off + 6].try_into().expect("2"));
             let seq = u32::from_ne_bytes(buf[off + 8..off + 12].try_into().expect("4"));
-            if len < 16 || off + len > n {
+            let Some(next) = frame_next(len, off, n) else {
                 break;
-            }
-            let in_batch = if first <= end_seq {
-                seq >= first && seq < end_seq
-            } else {
-                seq >= first || seq < end_seq
             };
+            let in_batch = seq_in_batch(first, end_seq, seq);
             if ty == NLMSG_ERROR && len >= 20 && in_batch {
                 let code = i32::from_ne_bytes(buf[off + 16..off + 20].try_into().expect("4"));
                 acked += 1;
@@ -350,7 +350,7 @@ fn request_with(
             } else if ty == NLMSG_DONE && in_batch {
                 acked = want;
             }
-            off += (len + 3) & !3;
+            off = next;
         }
     }
     Ok(())
