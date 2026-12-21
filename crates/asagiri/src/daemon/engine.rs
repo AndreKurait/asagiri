@@ -1008,7 +1008,6 @@ pub(super) fn seccomp_lines(options: &[String]) -> Result<Vec<String>, Error> {
 
 #[cfg(test)]
 mod exec_caps_tests {
-    use super::container_exec_caps::ALL_CAPS;
     use super::*;
 
     /// Docker's three cases (lead s3b answer 3): an exec into a container
@@ -1016,11 +1015,11 @@ mod exec_caps_tests {
     /// is the PRIVILEGED flag (all of them in the guest); a plain exec into
     /// any other container has exactly that container's set, as on main.
     #[test]
-    fn all_caps_count_41_and_a_cri_exec_keeps_to_the_default_set() {
-        // The rest of Docker's three cases is proved for every input:
-        // proofs/asagiri-engine-container-exec-caps.rs and
+    fn a_cri_exec_keeps_to_the_default_set() {
+        // The rest of Docker's three cases, and ALL_CAPS being the low 41
+        // bits (CAP_CHOWN, 0, to CAP_CHECKPOINT_RESTORE, 40), are proved for
+        // every input: proofs/asagiri-engine-container-exec-caps.rs and
         // proofs/asagiri-engine-exec-caps-within.rs.
-        assert_eq!(ALL_CAPS.count_ones(), 41, "CAP_CHOWN (0) to CAP_CHECKPOINT_RESTORE (40)");
         // exec_caps passes the guest's default set for a container's 0.
         let sys_admin = 1u64 << 21;
         assert_eq!(exec_caps(container_exec_caps(false, 0), Some(sys_admin)), 1u64 << 63, "SYS_ADMIN is not in the default set");
