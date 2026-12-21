@@ -1446,9 +1446,11 @@ pub fn on_message(msg: &str) {
 mod tests {
     #[test]
     fn incomplete_setup_resumes_from_persisted_state() {
-        use super::{ready_step, step_from, Saved, Wsl};
+        use super::{needs_setup, ready_step, step_from, Saved, Wsl};
         let saved: Saved = serde_json::from_str(r#"{"done":false,"distro":"asagiri","lastError":"pull failed"}"#).unwrap();
         let installed = vec!["asagiri".to_owned()];
+        // Kept: it also checks that the persisted `"done":false` reads back as unfinished.
+        assert!(needs_setup(saved.done, saved.distro.as_deref(), || panic!("unfinished setup must not wait for WSL")));
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(installed.as_slice()), || false)), ("engine", None));
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(installed.as_slice()), || true)), ("tools", None));
         assert_eq!(step_from(Wsl::There, &saved, |_| true, || false, || ready_step(&saved, Some(&[][..]), || panic!("no daemon probe without a distro"))), ("choose", None));

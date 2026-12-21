@@ -57,6 +57,16 @@
       "name": "short-names-are-ours",
       "before": "let mut ours = name.len() >= ASAGIRI.len();",
       "after": "let mut ours = name.len() + 1 >= ASAGIRI.len();"
+    },
+    {
+      "name": "review-underscore-refused",
+      "before": "b'.' | b'_' | b'-')",
+      "after": "b'.' | b'-')"
+    },
+    {
+      "name": "review-docker-case-sensitive",
+      "before": "&& low != DOCKER_DESKTOP[index]",
+      "after": "&& b != DOCKER_DESKTOP[index]"
     }
   ],
   "retired_tests": []

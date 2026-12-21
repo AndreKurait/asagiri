@@ -53,6 +53,16 @@
       "name": "rest-is-drive",
       "before": "    }\n    FinalPath::Keep\n}",
       "after": "    }\n    FinalPath::Drive\n}"
+    },
+    {
+      "name": "review-unc-read-past-end",
+      "before": "raw.len() >= 8 && raw[4] == b'U'",
+      "after": "raw.len() >= 7 && raw[4] == b'U'"
+    },
+    {
+      "name": "review-unc-any-case-u",
+      "before": "raw[4] == b'U' && raw[5]",
+      "after": "(raw[4] == b'U' || raw[4] == b'u') && raw[5]"
     }
   ],
   "retired_tests": []

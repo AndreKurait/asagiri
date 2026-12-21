@@ -47,6 +47,16 @@
       "name": "unknown-is-lists",
       "before": "    }\n    None\n}",
       "after": "    }\n    Some(COALESCED[0])\n}"
+    },
+    {
+      "name": "review-length-only-match",
+      "before": "if COALESCED[index] == ty {",
+      "after": "if COALESCED[index].len() == ty.len() {"
+    },
+    {
+      "name": "review-stride-two",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
     }
   ],
   "retired_tests": []

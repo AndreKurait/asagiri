@@ -53,6 +53,16 @@
       "name": "first-name-skipped",
       "before": "let mut index = 0usize;",
       "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-later-name-is-tools",
+      "before": "if !test_failed && alive() {",
+      "after": "if !test_failed && (alive() || index > 0) {"
+    },
+    {
+      "name": "review-second-name-matches",
+      "before": "if names[index].as_str() == name {",
+      "after": "if names[index].as_str() == name || (test_failed && index == 1) {"
     }
   ],
   "retired_tests": []

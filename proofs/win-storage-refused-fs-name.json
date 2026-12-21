@@ -62,6 +62,16 @@
       "name": "skip-a-byte",
       "before": "        index += 1;",
       "after": "        index += 2;"
+    },
+    {
+      "name": "review-fat-middle-unread",
+      "before": "let fat = low[0] == b'f' && low[1] == b'a' && low[2] == b't';",
+      "after": "let fat = low[0] == b'f' && low[2] == b't';"
+    },
+    {
+      "name": "review-fat16-refused",
+      "before": "(fat && low[3] == b'3' && low[4] == b'2')",
+      "after": "(fat && low[3] == b'3' && low[4] == b'2') || (fat && low[3] == b'1' && low[4] == b'6')"
     }
   ],
   "retired_tests": []
