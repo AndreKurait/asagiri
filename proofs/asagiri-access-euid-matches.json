@@ -1,0 +1,91 @@
+{
+  "summary": "A /proc status file gives the wanted effective uid exactly when its first line starting with Uid: has a second word, split at Unicode white space, made of an optional + and ASCII digits whose value is the wanted uid; with no such line, a missing second word, any other byte or a value beyond u32 it does not.",
+  "source": "crates/asagiri/src/daemon/access/euid_matches.rs",
+  "signature": "pub(super) fn euid_matches(status: &[u8], want: u32) -> bool {",
+  "minimum_verified": 14,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    loop {",
+      "file": "proofs/asagiri-access-euid-matches-find.txt"
+    },
+    {
+      "anchor": "        while start < len && status[start] != b'\\n' {",
+      "file": "proofs/asagiri-access-euid-matches-next.txt"
+    },
+    {
+      "anchor": "        if start == len {",
+      "file": "proofs/asagiri-access-euid-matches-none.txt"
+    },
+    {
+      "anchor": "    while end < len && status[end] != b'\\n' {",
+      "file": "proofs/asagiri-access-euid-matches-end.txt"
+    },
+    {
+      "anchor": "    while i < end {",
+      "file": "proofs/asagiri-access-euid-matches-words.txt"
+    },
+    {
+      "anchor": "        if space == 0 {",
+      "file": "proofs/asagiri-access-euid-matches-space.txt"
+    },
+    {
+      "anchor": "            i += 1;",
+      "file": "proofs/asagiri-access-euid-matches-step.txt"
+    },
+    {
+      "anchor": "    phase == 3 && valid && any && value == want as u64",
+      "file": "proofs/asagiri-access-euid-matches-result.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "real-uid-read",
+      "before": "            if phase == 1 {\n                phase = 2;",
+      "after": "            if phase == 1 {\n                phase = 3;"
+    },
+    {
+      "name": "next-line-start-skipped",
+      "before": "        start += 1;\n    }\n    let mut end",
+      "after": "        start += 2;\n    }\n    let mut end"
+    },
+    {
+      "name": "plus-anywhere",
+      "before": "b != b'+' || i != word",
+      "after": "b != b'+'"
+    },
+    {
+      "name": "overflow-unchecked",
+      "before": "if value <= u32::MAX as u64 {",
+      "after": "if true {"
+    },
+    {
+      "name": "no-break-space-not-space",
+      "before": "(status[i + 1] == 0x85 || status[i + 1] == 0xa0)",
+      "after": "status[i + 1] == 0x85"
+    },
+    {
+      "name": "ideographic-space-dropped",
+      "before": "                || (b == 0xe3 && status[i + 1] == 0x80 && status[i + 2] == 0x80))",
+      "after": "                || (b == 0xe3 && status[i + 1] == 0x80 && status[i + 2] == 0x81))"
+    },
+    {
+      "name": "lone-plus-accepted",
+      "before": "let mut any = false;",
+      "after": "let mut any = true;"
+    },
+    {
+      "name": "trailing-word-ignored",
+      "before": "            if phase == 3 {\n                break;",
+      "after": "            if phase == 3 {\n                phase = 3;"
+    }
+  ],
+  "retired_tests": []
+}

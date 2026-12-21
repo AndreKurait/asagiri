@@ -33,10 +33,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod cached_admission;
+mod euid_matches;
 mod is_group_member;
 mod nss_step;
 mod peer_holds_gid;
 use cached_admission::cached_admission;
+use euid_matches::euid_matches;
 use is_group_member::is_group_member;
 use nss_step::{NssStep, nss_step};
 use peer_holds_gid::peer_holds_gid;
@@ -218,13 +220,9 @@ fn status_groups_contain(status: &str, want_gid: u32) -> bool {
 
 /// Verifies that the effective UID in `/proc/<pid>/status` (`Uid:\treal\teff...`)
 /// matches `want_uid` from `SO_PEERCRED`, defeating PID-reuse races.
+/// The byte rule is `euid_matches` (proved for every input).
 fn status_euid_matches(status: &str, want_uid: u32) -> bool {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|tok| tok.parse::<u32>().ok())
-        == Some(want_uid)
+    euid_matches(status.as_bytes(), want_uid)
 }
 
 /// The most of a `/proc/<pid>` file read. A longer file reads as unreadable
