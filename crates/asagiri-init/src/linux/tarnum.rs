@@ -35,6 +35,11 @@ use fix_numeric_field::fix_numeric_field;
 mod octal_digits;
 use octal_digits::octal_digits;
 
+// The first PAX `size` record, as tar-rs takes it (proofs/init-tarnum-pax-size.json).
+#[path = "tarnum/pax_size.rs"]
+mod pax_size;
+use pax_size::pax_size;
+
 const BLOCK: usize = 512;
 
 /// Upper bound on one PAX `x` extension payload (1 MiB), as Go's
@@ -336,26 +341,6 @@ fn number(field: &[u8]) -> Option<u64> {
     Some(base256(field))
 }
 
-/// The `size` record of PAX extension data, the first one, as tar-rs takes it.
-fn pax_size(data: &[u8]) -> Option<u64> {
-    for line in data.split(|&b| b == b'\n') {
-        if line.is_empty() {
-            break;
-        }
-        let space = line.iter().position(|&b| b == b' ')?;
-        let len: usize = std::str::from_utf8(&line[..space]).ok()?.parse().ok()?;
-        if line.len() + 1 != len {
-            return None;
-        }
-        let rest = &line[space + 1..];
-        let eq = rest.iter().position(|&b| b == b'=')?;
-        if &rest[..eq] == b"size" {
-            return std::str::from_utf8(&rest[eq + 1..]).ok()?.parse().ok();
-        }
-    }
-    None
-}
-
 fn malformed_pax() -> io::Error {
     io::Error::other("malformed pax extension")
 }
@@ -496,19 +481,13 @@ mod tests {
     }
 
     #[test]
-    fn numbers_and_pax_records_parse_as_in_tar_rs() {
+    fn numbers_parse_as_in_tar_rs() {
         assert_eq!(octal(b"0000755\0"), Some(0o755));
         assert_eq!(octal(b" 755 \0\0\0"), Some(0o755));
         assert_eq!(octal(b"\0\0\0\0"), None);
         assert_eq!(number(&[0x80, 0, 0, 0, 0, 0, 1, 0]), Some(256));
         assert_eq!(number(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1]), Some(513));
-        assert_eq!(pax_size(b"20 path=a/b/c/d/e/f\n12 size=600\n"), Some(600));
-        assert_eq!(pax_size(b"12 size=600\n11 size=10\n"), Some(600));
-        assert_eq!(pax_size(b"28 mtime=1768240195.7895585\n\0\0\0"), None);
-        assert_eq!(pax_size(b"99 size=1\n"), None);
-        assert_eq!(pax_size(b"11 size=512"), None, "missing trailing newline");
-        assert_eq!(pax_size(b"24 comment=a\n12 size=512\n"), None, "embedded newline breaks line length");
-        assert_eq!(pax_size(b"11 foobar!\n12 size=512\n"), None, "record without '=' aborts parsing");
+        // pax_size's records: proofs/init-tarnum-pax-size.json, whose witnesses are these inputs.
     }
 
     /// A reader that yields at most `step` bytes at a time, and `Interrupted`

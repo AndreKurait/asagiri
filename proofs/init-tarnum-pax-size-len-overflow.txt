@@ -1,0 +1,4 @@
+            // A length too large for a usize does not parse.
+            proof {
+                lemma_dec_upto(data@, plus(data@, at as int, space as int), (i + 1) as int, space as int);
+            }

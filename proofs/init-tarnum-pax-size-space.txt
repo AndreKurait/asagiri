@@ -1,0 +1,10 @@
+        while space < end && data[space] != b' '
+            invariant
+                at < data@.len(),
+                pax_from(data@, 0) == pax_from(data@, at as int),
+                at < end <= data@.len(),
+                end as int == find(data@, 10, at as int, data@.len() as int),
+                at <= space <= end,
+                find(data@, 32, at as int, end as int) == find(data@, 32, space as int, end as int),
+            decreases end - space,
+        {
