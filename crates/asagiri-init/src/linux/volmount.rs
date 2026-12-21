@@ -23,11 +23,13 @@ use std::time::Duration;
 mod has_wire_sep;
 mod in_volume_store;
 mod is_dev_path;
+mod loop_file_name;
 mod mount_verdict;
 
 use has_wire_sep::has_wire_sep;
 use in_volume_store::in_volume_store;
 use is_dev_path::is_dev_path;
+use loop_file_name::{LO_NAME_SIZE, loop_file_name};
 use mount_verdict::{MountVerdict, mount_verdict};
 
 /// Data directory of Asagiri's Kubernetes (`k3s`) named volume.
@@ -49,7 +51,6 @@ const LOOP_SET_STATUS64: libc::Ioctl = 0x4C04 as libc::Ioctl;
 const LOOP_GET_STATUS64: libc::Ioctl = 0x4C05 as libc::Ioctl;
 const LOOP_CTL_GET_FREE: libc::Ioctl = 0x4C82 as libc::Ioctl;
 const LO_FLAGS_AUTOCLEAR: u32 = 4;
-const LO_NAME_SIZE: usize = 64;
 const LO_KEY_SIZE: usize = 32;
 const LOOP_MAJOR: u32 = 7;
 
@@ -267,10 +268,7 @@ fn ensure_ext4_image(img_path: &Path, size_bytes: u64) -> io::Result<()> {
 /// copy of `backing` (truncated to fit `LO_NAME_SIZE - 1` bytes).
 fn make_loop_info64(mut info: LoopInfo64, backing: &Path) -> LoopInfo64 {
     info.lo_flags |= LO_FLAGS_AUTOCLEAR;
-    info.lo_file_name = [0u8; LO_NAME_SIZE];
-    let bytes = backing.as_os_str().as_bytes();
-    let n = bytes.len().min(LO_NAME_SIZE - 1);
-    info.lo_file_name[..n].copy_from_slice(&bytes[..n]);
+    info.lo_file_name = loop_file_name(backing.as_os_str().as_bytes());
     info
 }
 

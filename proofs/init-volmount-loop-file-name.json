@@ -1,0 +1,42 @@
+{
+  "summary": "A loop device's lo_file_name holds the first min(len, 63) bytes of the backing path and zeros after them, so byte 63 is always the terminating NUL and no index is out of bounds.",
+  "source": "crates/asagiri-init/src/linux/volmount/loop_file_name.rs",
+  "signature": "pub(super) fn loop_file_name(backing: &[u8]) -> [u8; LO_NAME_SIZE] {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < n {",
+      "file": "proofs/init-volmount-loop-file-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-room-for-nul",
+      "before": "LO_NAME_SIZE - 1);",
+      "after": "LO_NAME_SIZE);"
+    },
+    {
+      "name": "first-byte-skipped",
+      "before": "    let mut index = 0;",
+      "after": "    let mut index = 1;"
+    },
+    {
+      "name": "one-byte-short",
+      "before": "LO_NAME_SIZE - 1);",
+      "after": "LO_NAME_SIZE - 2);"
+    },
+    {
+      "name": "shifted-copy",
+      "before": "name[index] = backing[index];",
+      "after": "name[index] = backing[n - 1 - index];"
+    }
+  ],
+  "retired_tests": []
+}
