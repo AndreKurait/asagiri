@@ -446,11 +446,13 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     selinux::init();
     mirror::init_listener();
-    // The opt-in HVF backend (`ASAGIRI_VMM=hvf`) maps the guest gateway to
-    // this Mac's loopback: it refuses the container-domain router ports, as
-    // the host.docker.internal relay does (ports::host_bound_allowed).
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    asagiri_vmm::hvf::net::set_gateway_port_refused(domains::routes);
+    // The userspace NAT (opt-in `ASAGIRI_USERSPACE_NAT`, and the HVF
+    // backend's network on Apple silicon) maps the guest gateway to this
+    // Mac's loopback: it refuses the container-domain router ports, as the
+    // host.docker.internal relay does (ports::host_bound_allowed). Intel Macs
+    // run the same userspace NAT, so the hook is installed on every Mac.
+    #[cfg(target_os = "macos")]
+    asagiri_vmm::usernet::set_gateway_port_refused(domains::routes);
     let engine = engine::Engine::boot(store)
         .map_err(|e| enrich_rofs(e, Some(&root)))
         .inspect_err(|e| diag::error!("engine did not start", error = e))?;
