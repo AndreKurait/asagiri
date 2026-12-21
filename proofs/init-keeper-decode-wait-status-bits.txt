@@ -1,0 +1,6 @@
+    // WIFEXITED: the low seven bits are zero; WEXITSTATUS is bits 8 to 15.
+    proof {
+        assert(0 <= status & 0x7f <= 0x7f) by (bit_vector);
+        assert(0 <= (status >> 8) & 0xff <= 0xff) by (bit_vector);
+        assert(((status >> 8) & 0xff) as u32 == ((status as u32) >> 8u32) & 0xffu32) by (bit_vector);
+    }
