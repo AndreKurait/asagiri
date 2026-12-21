@@ -1,0 +1,11 @@
+
+        invariant
+            1 <= ones <= 31,
+            bits as int == be(mask),
+            forall|q: int| 1 <= q < ones ==> be(mask) != #[trigger] top_ones(q),
+        decreases 31 - ones,
+    {
+        proof {
+            lemma_shifted((32 - ones) as u32);
+        }
+        if bits == u32::MAX << (32 - ones) {
