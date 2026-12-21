@@ -1,0 +1,15 @@
+{
+  "summary": "For every body length, the head of a seccomp two-way branch sends a holding comparison to the body's first instruction and a failing one just past the body, with one conditional jump exactly when the body is at most 255 instructions long and a conditional jump over an unconditional one otherwise.",
+  "source": "crates/asagiri-init/src/linux/custom_seccomp/branch_jumps.rs",
+  "signature": "pub(super) fn branch_jumps(then_len: usize) -> (u8, u8, Option<u32>) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "true-edge-skips-body", "before": "Ok(skip) => (0, skip, None)", "after": "Ok(skip) => (1, skip, None)"},
+    {"name": "false-edge-halved", "before": "Ok(skip) => (0, skip, None)", "after": "Ok(skip) => (0, skip / 2, None)"},
+    {"name": "true-edge-into-far-jump", "before": "Err(_) => (1, 0,", "after": "Err(_) => (0, 0,"},
+    {"name": "far-jump-one-past", "before": "Some(then_len as u32)", "after": "Some((then_len as u32).wrapping_add(1))"},
+    {"name": "far-jump-lands-on-body", "before": "Err(_) => (1, 0,", "after": "Err(_) => (1, 1,"}
+  ],
+  "retired_tests": []
+}
