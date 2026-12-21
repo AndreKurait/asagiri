@@ -1,0 +1,26 @@
+{
+  "summary": "A feature app's id (the bundle identifier after dev.asagiri.app.) is accepted exactly when it is non-empty and every byte is a-z or 0-9, so no accepted id holds a dot, slash, dash, NUL, uppercase or non-ASCII byte.",
+  "source": "crates/asagiri/src/flavor/is_feature_id.rs",
+  "signature": "pub(super) fn is_feature_id(f: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < f.len() {", "file": "proofs/asagiri-flavor-is-feature-id-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "    if f.is_empty() {\n        return false;", "after": "    if f.is_empty() {\n        return true;"},
+    {"name": "accept-uppercase", "before": "b'a'..=b'z' | b'0'..=b'9'", "after": "b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9'"},
+    {"name": "accept-brace", "before": "b'a'..=b'z'", "after": "b'a'..=b'{'"},
+    {"name": "accept-dash", "before": "b'0'..=b'9'", "after": "b'-'..=b'9'"},
+    {"name": "drop-zero", "before": "b'0'..=b'9'", "after": "b'1'..=b'9'"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "accept-anything", "before": "            return false;\n        }\n        index", "after": "            return true;\n        }\n        index"}
+  ],
+  "retired_tests": []
+}
