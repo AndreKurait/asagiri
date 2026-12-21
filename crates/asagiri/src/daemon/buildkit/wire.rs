@@ -7,6 +7,9 @@
 use std::collections::BTreeMap;
 use std::io;
 
+mod varint_at;
+use varint_at::{VarintFault, varint_at};
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -20,19 +23,10 @@ struct Field<'a> {
 }
 
 fn varint(input: &[u8], at: &mut usize) -> io::Result<u64> {
-    let mut value = 0;
-    for shift in (0..70).step_by(7) {
-        let byte = *input.get(*at).ok_or_else(|| invalid("truncated protobuf integer"))?;
-        *at += 1;
-        if shift == 63 && byte > 1 {
-            return Err(invalid("protobuf integer overflow"));
-        }
-        value |= u64::from(byte & 127) << shift;
-        if byte < 128 {
-            return Ok(value);
-        }
-    }
-    Err(invalid("protobuf integer overflow"))
+    varint_at(input, at).map_err(|fault| match fault {
+        VarintFault::Truncated => invalid("truncated protobuf integer"),
+        VarintFault::Overflow => invalid("protobuf integer overflow"),
+    })
 }
 
 fn integer(output: &mut Vec<u8>, mut value: u64) {

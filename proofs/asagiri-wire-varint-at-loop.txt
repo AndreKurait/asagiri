@@ -1,0 +1,12 @@
+    while shift < 70
+        invariant
+            a == *old(at) as int,
+            a <= *at,
+            *at as int - a <= 9,
+            shift as int == 7 * (*at as int - a),
+            *at > a ==> *at <= input@.len(),
+            more(input@, a, *at as int - a),
+            value as int == val(input@, a, (*at as int - a) as nat),
+            value < pow2(shift as nat),
+        decreases 70 - shift,
+    {

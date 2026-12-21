@@ -1,0 +1,8 @@
+            return Err(VarintFault::Overflow);
+        }
+        proof {
+            let k = (*at as int - a - 1) as nat;
+            assert((byte & 127u8) as int == byte as int % 128) by (bit_vector);
+            lemma_digit(value, (byte & 127) as u64, shift, k);
+            lemma_weights(k);
+        }
