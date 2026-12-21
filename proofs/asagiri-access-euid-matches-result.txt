@@ -1,0 +1,21 @@
+    proof {
+        let a = start + 4;
+        assert forall|p: int, e: int| #[trigger] uid_line(status@, p, e) implies p == start && e == end by {
+            first_uid_unique(status@, p, start as int);
+            eol_unique(status@, start + 4, e, end as int);
+        }
+        skip_bounds(status@, end as int, end as int);
+        if phase == 3 {
+            if valid {
+                num_nonnegative(status@, digits_from(status@, word as int), i as int);
+            }
+            assert(second_word_is(status@, a, end as int, want) == (valid && any && value == want as u64));
+        } else {
+            assert(!second_word_is(status@, a, end as int, want));
+        }
+        if phase == 3 && valid && any && value == want as u64 {
+            assert(uid_line(status@, start as int, end as int) && second_word_is(status@, a, end as int, want));
+            assert(effective_uid_is(status@, want));
+        }
+    }
+    phase == 3 && valid && any && value == want as u64

@@ -1,0 +1,61 @@
+{
+  "summary": "A big-endian number becomes exactly n bytes: for every slice no longer than n the result is n minus its length zero bytes followed by its bytes, standing for the same number, and a longer slice gives nothing.",
+  "source": "crates/asagiri/src/sshfwd/left_pad.rs",
+  "signature": "pub(super) fn left_pad(v: &[u8], n: usize) -> Option<Vec<u8>> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while out.len() < n - v.len() {",
+      "file": "proofs/asagiri-sshfwd-left-pad-loop.txt"
+    },
+    {
+      "anchor": "    Some(out)",
+      "file": "proofs/asagiri-sshfwd-left-pad-value.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "exact-fit-refused",
+      "before": "if v.len() > n {",
+      "after": "if v.len() >= n {"
+    },
+    {
+      "name": "one-zero-too-many",
+      "before": "    out.extend_from_slice(v);",
+      "after": "    out.push(0);\n    out.extend_from_slice(v);"
+    },
+    {
+      "name": "pad-with-ones",
+      "before": "out.push(0);",
+      "after": "out.push(1);"
+    },
+    {
+      "name": "number-dropped",
+      "before": "out.extend_from_slice(v);",
+      "after": "out.extend_from_slice(&v[..0]);"
+    },
+    {
+      "name": "overlong-accepted",
+      "before": "        return None;",
+      "after": "        return Some(Vec::new());"
+    },
+    {
+      "name": "review-one-zero-too-few",
+      "before": "    while out.len() < n - v.len() {\n        out.push(0);",
+      "after": "    while out.len() < n - v.len() {\n        if out.len() + 1 == n - v.len() {\n            break;\n        }\n        out.push(0);"
+    },
+    {
+      "name": "review-zero-width-refused",
+      "before": "if v.len() > n {",
+      "after": "if v.len() > n || n == 0 {"
+    }
+  ],
+  "retired_tests": []
+}

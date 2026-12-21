@@ -1,0 +1,5 @@
+        proof {
+            white_width(status@, i as int, end as int);
+            assert(space as int == white(status@, i as int, end as int));
+        }
+        if space == 0 {
