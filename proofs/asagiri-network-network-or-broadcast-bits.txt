@@ -1,0 +1,7 @@
+        proof {
+            lemma_be(ip[0] as u32, ip[1] as u32, ip[2] as u32, ip[3] as u32, address);
+            lemma_be(net[0] as u32, net[1] as u32, net[2] as u32, net[3] as u32, network);
+            lemma_ones(prefix as u32);
+            vstd::arithmetic::power2::lemma2_to64();
+        }
+        return host

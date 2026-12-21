@@ -1,0 +1,4 @@
+    proof {
+        lemma_read(record@, credential_end + 4, verifier_end as int, verifier is Some);
+    }
+    if verifier.is_none() {

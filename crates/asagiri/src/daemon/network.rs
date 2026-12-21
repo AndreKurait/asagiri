@@ -24,8 +24,16 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+mod host_bounds;
 mod in_subnet;
+mod in_subnet6_with;
+mod mask6;
+mod network_or_broadcast;
+use host_bounds::host_bounds;
 pub use in_subnet::in_subnet;
+use in_subnet6_with::in_subnet6_with;
+use mask6::mask6;
+use network_or_broadcast::network_or_broadcast;
 
 /// Merge ordered host parts without copying the occupied tree or scanning
 /// entries before an IP range. Duplicates are fine for `first_gap`.
@@ -118,17 +126,10 @@ pub fn parse_ip6(s: &str) -> Option<[u8; 16]> {
     s.parse::<std::net::Ipv6Addr>().ok().map(|a| a.octets())
 }
 
-fn mask6(prefix: u8) -> u128 {
-    match prefix {
-        // Not parsed this way (and never serialized), but `networks.json`
-        // holds plain bytes and a bad one must not panic the shifts.
-        0 | 129.. => 0,
-        p => u128::MAX << (128 - p as u32),
-    }
-}
-
+/// Whether `ip` lies in `subnet`/`prefix` (in_subnet6_with.rs, with this
+/// file's `mask6`).
 pub fn in_subnet6(ip: [u8; 16], subnet: [u8; 16], prefix: u8) -> bool {
-    u128::from_be_bytes(ip) & mask6(prefix) == u128::from_be_bytes(subnet)
+    in_subnet6_with(ip, subnet, prefix, mask6)
 }
 
 pub fn overlaps6(a: ([u8; 16], u8), b: ([u8; 16], u8)) -> bool {
@@ -289,26 +290,9 @@ impl Network {
     /// The next free address, skipping the network, broadcast, gateway and
     /// auxiliary addresses and `avoid`; only from `--ip-range` when one is set.
     fn allocate_avoiding(&mut self, avoid: &[[u8; 4]]) -> Option<[u8; 4]> {
-        let base = u32::from_be_bytes(self.subnet) as u64;
-        // In `u64`, with the size clamped, because `networks.json` holds plain
-        // bytes: a prefix past /32 (or the /0 the request path refuses) must
-        // not panic the shift, and a subnet too small for host parts must run
-        // out of addresses, not underflow. The request path already checks
-        // both (`parse_ipam`, /8..=/30).
-        let size = 1u64 << (32 - self.prefix.min(32) as u32);
-        let max_host = size.saturating_sub(2).min((u32::MAX as u64).saturating_sub(base));
-        let (first, last) = match self.ip_range {
-            Some((r, p)) => {
-                let start = (u32::from_be_bytes(r).wrapping_sub(base as u32)) as u64;
-                (start.max(1), (start + (1u64 << (32 - p.min(32) as u32)) - 1).min(max_host))
-            }
-            None => (1, max_host),
-        };
-        if first > last {
-            return None;
-        }
-        // `last <= max_host`: every host part, and `base` plus it, fits in u32.
-        let (base, first, last) = (base as u32, first as u32, last as u32);
+        // Every host part from `first` to `last`, and `base` plus it, fits in
+        // u32, for every saved prefix byte and range (host_bounds.rs).
+        let (base, first, last) = host_bounds(self.subnet, self.prefix, self.ip_range)?;
         let fast_last = first.saturating_add(15).min(last);
         let fast = (first..=fast_last).find(|h| !self.used.contains(h) && !self.reserved((base + h).to_be_bytes()) && !avoid.contains(&(base + h).to_be_bytes()));
         let host = match fast {
@@ -790,11 +774,8 @@ fn parse_ipam6(c: &serde_json::Value, subnet: &str) -> Result<Ipam6, String> {
 /// addresses for IPAM gateway and auxiliary addresses on subnets with `prefix < 31`
 /// (guarding `prefix < 31` so `/31` and `/32` never overflow the shift).
 fn check_ipam_host_addr(ip: [u8; 4], net: [u8; 4], prefix: u8, what: &str, s: &str, subnet: &str) -> Result<(), String> {
-    if prefix < 31 {
-        let host = u32::from_be_bytes(ip).wrapping_sub(u32::from_be_bytes(net));
-        if host == 0 || host == (u32::MAX >> u32::from(prefix)) {
-            return Err(format!("invalid {what} {s}: it is the network or broadcast address of subnet {subnet}"));
-        }
+    if network_or_broadcast(ip, net, prefix) {
+        return Err(format!("invalid {what} {s}: it is the network or broadcast address of subnet {subnet}"));
     }
     Ok(())
 }
@@ -836,7 +817,7 @@ pub fn parse_ipam_both(v: &serde_json::Value) -> Result<(Option<Ipam>, Option<Ip
         if out.is_some() {
             return Err("Asagiri supports one IPv4 subnet per network".into());
         }
-        if prefix > 30 || prefix < 8 {
+        if !(8..=30).contains(&prefix) {
             return Err(format!("invalid subnet {subnet}: Asagiri supports prefixes from /8 to /30"));
         }
         let inside = |ip: [u8; 4]| in_subnet(ip, net, prefix);
@@ -1920,15 +1901,11 @@ mod tests {
     /// `u32::MAX` / `u128::MAX`) never panic shifts or wrap into bad addresses.
     #[test]
     fn malformed_saved_network_fields_do_not_panic_or_hand_out_bad_ips() {
-        assert_eq!(mask6(0), 0);
-        assert_eq!(mask6(64), u128::MAX << 64);
-        assert_eq!(mask6(128), u128::MAX);
-        assert_eq!(mask6(129), 0);
-        assert_eq!(mask6(255), 0);
+        // mask6 for every byte: proofs/asagiri-network-in-subnet6.rs; in_subnet for
+        // every prefix byte: proofs/asagiri-network-in-subnet.rs. These go through
+        // the in_subnet6 front, which passes mask6 in.
         assert!(!in_subnet6([0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], [0xfd, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 200));
 
-        assert!(in_subnet([10, 5, 0, 1], [10, 5, 0, 1], 33));
-        assert!(!in_subnet([10, 5, 0, 2], [10, 5, 0, 1], 200));
         assert_eq!(mask4(200), u32::MAX);
 
         // IPv4: prefixes /31, /32, /33, /255 never underflow `size - 2` or panic shifts.

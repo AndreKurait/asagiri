@@ -1,0 +1,5 @@
+            let start = (range.wrapping_sub(base as u32)) as u64;
+            proof {
+                lemma_be(r[0] as u32, r[1] as u32, r[2] as u32, r[3] as u32, range);
+                assert(start as int == range_start(r, subnet));
+            }

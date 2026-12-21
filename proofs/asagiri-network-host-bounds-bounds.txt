@@ -1,0 +1,6 @@
+    };
+    proof {
+        assert(1 <= first);
+        assert(first as int == first_host(subnet, ip_range));
+        assert(last as int == last_host(subnet, prefix, ip_range));
+    }
