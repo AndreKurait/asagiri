@@ -974,6 +974,13 @@ fn moved(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
 /// Repoints any symlinks in `docker_dir/cli-plugins` under `old` to `new`, and
 /// drops any legacy Asagiri `cliPluginsExtraDirs` entry left in `config.json`.
 fn relink_cli_plugins_in(docker_dir: &Path, old: &Path, new: &Path) -> io::Result<()> {
+    let system_dirs: Vec<&Path> = SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
+    relink_cli_plugins_with(docker_dir, old, new, &system_dirs)
+}
+
+/// [`relink_cli_plugins_in`] with the system plugin folders given, so that a
+/// test can pass folders of its own instead of the machine's.
+fn relink_cli_plugins_with(docker_dir: &Path, old: &Path, new: &Path, system_dirs: &[&Path]) -> io::Result<()> {
     let user_plugins_dir = docker_dir.join("cli-plugins");
     if let Ok(entries) = std::fs::read_dir(&user_plugins_dir) {
         for entry in entries.flatten() {
@@ -990,9 +997,8 @@ fn relink_cli_plugins_in(docker_dir: &Path, old: &Path, new: &Path) -> io::Resul
     let old_plugins = old.join("cli/cli-plugins");
     let new_plugins = new.join("cli/cli-plugins");
     if new_plugins.is_dir() {
-        let system_dirs: Vec<&Path> = SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
         let mut sink = io::sink();
-        setup_cli_plugins_in(docker_dir, &new_plugins, &[old_plugins, new_plugins.clone()], &system_dirs, &mut sink)?;
+        setup_cli_plugins_in(docker_dir, &new_plugins, &[old_plugins, new_plugins.clone()], system_dirs, &mut sink)?;
     } else {
         let _ = clean_asagiri_plugin_dirs_in_config(&docker_dir.join("config.json"), None, &[old_plugins, new_plugins])?;
     }
@@ -3675,7 +3681,7 @@ mod tests {
             }),
         )
         .unwrap();
-        super::relink_cli_plugins_in(&docker_3, &old, &new).unwrap();
+        super::relink_cli_plugins_with(&docker_3, &old, &new, &sys_dirs).unwrap();
         assert!(crate::dockerctx::read_json(&cfg_3).unwrap().get("cliPluginsExtraDirs").is_none());
         assert_eq!(
             std::fs::read_link(docker_3.join("cli-plugins/docker-compose")).unwrap(),
