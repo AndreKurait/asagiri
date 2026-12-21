@@ -1,0 +1,55 @@
+{
+  "summary": "The length a certificate's DER header claims is, for every byte slice, nothing below four bytes or without the SEQUENCE tag 0x30, two plus a short length below 0x80, and the header size plus the one, two or three big-endian bytes after 0x81, 0x82 or 0x83 (three needing a fifth byte), anything else refused, without overflow or an out-of-bounds read.",
+  "source": "crates/asagiri/src/daemon/tls/der_total_len.rs",
+  "signature": "pub(super) fn der_total_len(der: &[u8]) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "three-bytes-accepted",
+      "before": "der.len() < 4 ||",
+      "after": "der.len() < 3 ||"
+    },
+    {
+      "name": "any-tag",
+      "before": " || der[0] != 0x30 {",
+      "after": " || false {"
+    },
+    {
+      "name": "indefinite-short",
+      "before": "if n < 0x80 {",
+      "after": "if n <= 0x80 {"
+    },
+    {
+      "name": "short-header-uncounted",
+      "before": "Some(2 + n as usize)",
+      "after": "Some(1 + n as usize)"
+    },
+    {
+      "name": "two-bytes-little-endian",
+      "before": "Some(4 + der[2] as usize * 0x100 + der[3] as usize)",
+      "after": "Some(4 + der[3] as usize * 0x100 + der[2] as usize)"
+    },
+    {
+      "name": "three-bytes-unchecked",
+      "before": "n == 0x83 && der.len() >= 5",
+      "after": "n == 0x83 && der.len() >= 4"
+    },
+    {
+      "name": "middle-byte-dropped",
+      "before": " + der[3] as usize * 0x100 + der[4] as usize)",
+      "after": " + der[4] as usize)"
+    },
+    {
+      "name": "one-byte-header-short",
+      "before": "Some(3 + der[2] as usize)",
+      "after": "Some(2 + der[2] as usize)"
+    }
+  ],
+  "retired_tests": []
+}
