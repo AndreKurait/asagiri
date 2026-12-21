@@ -1,0 +1,15 @@
+{
+  "summary": "Only the IN, OUT and STAT copy ops carry the container's mounts; IN adds READONLY_ROOTFS (16) to the flags exactly when the container is read-only, and every other op and setting sends the flags unchanged.",
+  "source": "crates/asagiri/src/daemon/engine/copy_op_flags.rs",
+  "signature": "pub(super) fn copy_op_flags(op: u8, flags: u32, readonly_rootfs: bool) -> Option<u32> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "read-only-dropped", "before": "op == COPY_IN && readonly_rootfs", "after": "op == COPY_IN && !readonly_rootfs"},
+    {"name": "read-only-on-out", "before": "op == COPY_IN && readonly_rootfs", "after": "op != COPY_STAT && readonly_rootfs"},
+    {"name": "stat-without-mounts", "before": "COPY_IN | COPY_OUT | COPY_STAT)", "after": "COPY_IN | COPY_OUT)"},
+    {"name": "wrong-flag", "before": "COPY_READONLY_ROOTFS: u32 = 16;", "after": "COPY_READONLY_ROOTFS: u32 = 8;"},
+    {"name": "export-mounts", "before": "COPY_STAT: u8 = 3;", "after": "COPY_STAT: u8 = 4;"}
+  ],
+  "retired_tests": []
+}

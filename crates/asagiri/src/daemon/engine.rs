@@ -22,6 +22,7 @@ use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
 mod container_exec_caps;
+mod copy_op_flags;
 mod cpu_wire;
 mod dns_kept;
 mod drop_ifnum;
@@ -48,6 +49,7 @@ mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
 use container_exec_caps::container_exec_caps;
+use copy_op_flags::copy_op_flags;
 use cpu_wire::cpu_wire;
 use dns_kept::dns_kept;
 use drop_ifnum::drop_ifnum;
@@ -11501,17 +11503,20 @@ fn start_error(e: io::Error) -> Error {
 /// sources) and `READONLY_ROOTFS` for `IN`; `EXPORT`, `DIFF`, `COMMIT` and
 /// `UPPER` operate on the container's rootfs/layer alone, without mounts.
 fn copy_mounts_and_flags(engine: &Engine, spec: &Spec, op: u8, flags: u32) -> Result<(Vec<String>, u32), Error> {
-    if !matches!(op, asagiri_proto::copy_op::IN | asagiri_proto::copy_op::OUT | asagiri_proto::copy_op::STAT) {
+    let Some(sent) = copy_op_flags(op, flags, spec.readonly_rootfs) else {
         return Ok((Vec::new(), flags));
-    }
-    let mounts = super::api::revalidate_and_refresh_mounts(engine, &spec.mounts, &spec.mount_info, !spec.mount_label.is_empty(), spec.owner.is_some())?;
-    let flags = if op == asagiri_proto::copy_op::IN && spec.readonly_rootfs {
-        flags | asagiri_proto::copy_flags::READONLY_ROOTFS
-    } else {
-        flags
     };
-    Ok((mounts, flags))
+    let mounts = super::api::revalidate_and_refresh_mounts(engine, &spec.mounts, &spec.mount_info, !spec.mount_label.is_empty(), spec.owner.is_some())?;
+    Ok((mounts, sent))
 }
+
+// copy_op_flags restates these protocol values so its proof can read them.
+const _: () = assert!(
+    copy_op_flags::COPY_IN == asagiri_proto::copy_op::IN
+        && copy_op_flags::COPY_OUT == asagiri_proto::copy_op::OUT
+        && copy_op_flags::COPY_STAT == asagiri_proto::copy_op::STAT
+        && copy_op_flags::COPY_READONLY_ROOTFS == asagiri_proto::copy_flags::READONLY_ROOTFS
+);
 
 pub(super) fn error_text(e: &Error) -> String {
     match e {
