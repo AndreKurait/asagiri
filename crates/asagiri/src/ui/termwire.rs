@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 
 // The paths are spelled out: asagiri-win includes this file with #[path],
 // and its children are then looked for beside it, not in termwire/.
+#[path = "termwire/b64_bytes.rs"]
+mod b64_bytes;
 #[path = "termwire/terminal_size.rs"]
 mod terminal_size;
 #[path = "termwire/valid_id_bytes.rs"]
@@ -23,6 +25,7 @@ mod valid_id_bytes;
 #[path = "termwire/web_link_bytes.rs"]
 mod web_link_bytes;
 
+use b64_bytes::b64_bytes;
 use terminal_size::terminal_size;
 use valid_id_bytes::valid_id_bytes;
 use web_link_bytes::web_link_bytes;
@@ -78,15 +81,10 @@ pub const COPY_MAX: usize = 4 << 20;
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/// `bytes` in standard base64 with padding: b64_bytes's digits (proved for
+/// every input), which are ASCII, so the conversion never fails.
 pub fn b64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
+    String::from_utf8(b64_bytes(bytes)).unwrap_or_default()
 }
 
 pub fn unb64(s: &str) -> Option<Vec<u8>> {
