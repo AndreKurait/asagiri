@@ -1,0 +1,91 @@
+{
+  "summary": "A container.log record is written as its length 9 + data.len() as a big-endian u32, the stream byte, the time as a big-endian u64, the data and the length again, and a 13-byte head is read back as that length (refused outside 9 to max), stream byte and time, so every record the writer makes up to max is read back whole with a matching tail.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/logfile/record_frame.rs",
+      "signature": "pub(super) fn record_frame(out: &mut Vec<u8>, stream: u8, time: u64, data: &[u8]) {",
+      "marker": "frame"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
+      "signature": "pub(super) fn record_head(head: [u8; 13], max: u32) -> Option<(u32, u8, u64)> {",
+      "marker": "head"
+    }
+  ],
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "length-off-by-one",
+      "source": "crates/asagiri/src/daemon/logfile/record_frame.rs",
+      "before": "let len = (9 + data.len()) as u32;",
+      "after": "let len = (8 + data.len()) as u32;"
+    },
+    {
+      "name": "length-little-endian",
+      "source": "crates/asagiri/src/daemon/logfile/record_frame.rs",
+      "before": "// The length first, as `u32::to_be_bytes`.\n    out.extend_from_slice(&[(len >> 24) as u8, (len >> 16) as u8, (len >> 8) as u8, len as u8]);",
+      "after": "// The length first, as `u32::to_be_bytes`.\n    out.extend_from_slice(&[len as u8, (len >> 8) as u8, (len >> 16) as u8, (len >> 24) as u8]);"
+    },
+    {
+      "name": "tail-length-dropped",
+      "source": "crates/asagiri/src/daemon/logfile/record_frame.rs",
+      "before": "// The length again, last.\n    out.extend_from_slice(&[(len >> 24) as u8, (len >> 16) as u8, (len >> 8) as u8, len as u8]);",
+      "after": "// The length again, last.\n    out.extend_from_slice(&[(len >> 24) as u8, (len >> 16) as u8, (len >> 8) as u8]);"
+    },
+    {
+      "name": "time-byte-repeated",
+      "source": "crates/asagiri/src/daemon/logfile/record_frame.rs",
+      "before": "(time >> 40) as u8",
+      "after": "(time >> 48) as u8"
+    },
+    {
+      "name": "stream-byte-changed",
+      "source": "crates/asagiri/src/daemon/logfile/record_frame.rs",
+      "before": "out.push(stream);",
+      "after": "out.push(stream ^ 1);"
+    },
+    {
+      "name": "shortest-refused",
+      "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
+      "before": "if n < 9 ||",
+      "after": "if n < 10 ||"
+    },
+    {
+      "name": "too-short-taken",
+      "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
+      "before": "if n < 9 ||",
+      "after": "if n < 8 ||"
+    },
+    {
+      "name": "longest-refused",
+      "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
+      "before": "n > max",
+      "after": "n >= max"
+    },
+    {
+      "name": "head-little-endian",
+      "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
+      "before": "(head[0] as u32) << 24 | (head[1] as u32) << 16 | (head[2] as u32) << 8 | head[3] as u32",
+      "after": "(head[3] as u32) << 24 | (head[2] as u32) << 16 | (head[1] as u32) << 8 | head[0] as u32"
+    },
+    {
+      "name": "stream-from-time",
+      "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
+      "before": "Some((n, head[4], time))",
+      "after": "Some((n, head[5], time))"
+    },
+    {
+      "name": "time-low-byte-dropped",
+      "source": "crates/asagiri/src/daemon/logfile/record_head.rs",
+      "before": "        | head[12] as u64;",
+      "after": "        | 0;"
+    }
+  ],
+  "retired_tests": []
+}
