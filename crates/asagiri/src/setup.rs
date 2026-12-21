@@ -413,12 +413,9 @@ fn validate_plist_path_arg<'a>(path: &'a Path, what: &str) -> io::Result<&'a str
     Ok(s)
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+// The plist's XML entities.
+mod xml_escape;
+use xml_escape::xml_escape;
 
 fn docker_socket_plist_xml_for(ours: &Path, helper_path: &Path, app_id: &str) -> io::Result<String> {
     let ours_s = validate_plist_path_arg(ours, "socket path")?;
@@ -1493,15 +1490,9 @@ fn stop_others() {
     }
 }
 
-fn regex_escape(s: &str) -> String {
-    s.chars().fold(String::new(), |mut out, c| {
-        if "\\.^$|?*+()[]{}".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-        out
-    })
-}
+// The pgrep pattern's literal text.
+mod regex_escape;
+use regex_escape::regex_escape;
 
 /// The marked lines Asagiri adds to shell profiles, and removes on uninstall.
 const PROFILE_MARK: &str = "# Added by Asagiri: its docker and asagiri commands (asagiri setup --uninstall removes this)";
@@ -1786,12 +1777,16 @@ const KEEP_ALIVE_ON: &str = "<key>KeepAlive</key><dict><key>SuccessfulExit</key>
 /// after a crash only, and RunAtLoad false is honoured.
 const KEEP_ALIVE_OFF: &str = "<key>KeepAlive</key><dict><key>Crashed</key><true/></dict>";
 
+// A path as LaunchAgent plist text.
+mod agent_plist_text;
+use agent_plist_text::agent_plist_text;
+
 /// A LaunchAgent for `asagiri daemon`: started at login when `run_at_load` is
 /// true, restarted if it crashes, never restarted after a clean exit. When
 /// `run_at_load` is false the job is not started at load (KeepAlive then only
 /// covers crashes, as `SuccessfulExit` would force RunAtLoad on).
 pub(crate) fn agent_plist_xml(exe: &Path, log: &Path, run_at_load: bool) -> String {
-    let esc = |p: &Path| p.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
+    let esc = |p: &Path| agent_plist_text(&p.to_string_lossy());
     let run = if run_at_load { "true" } else { "false" };
     let keep = if run_at_load { KEEP_ALIVE_ON } else { KEEP_ALIVE_OFF };
     format!(

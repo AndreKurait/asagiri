@@ -1,0 +1,7 @@
+    while i < s.len()
+        invariant
+            1 <= s@.len() <= 64,
+            0 <= i <= s@.len(),
+            forall|j: int| 0 <= j < i ==> slug_byte(#[trigger] s@[j]),
+        decreases s@.len() - i,
+    {
