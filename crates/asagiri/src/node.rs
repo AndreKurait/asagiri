@@ -18,6 +18,13 @@
 
 use std::io;
 
+// Where a cgroup path's systemd unit ends, proved for every path
+// (proofs/asagiri-node-unit-end.json).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod unit_end;
+
+use unit_end::unit_end;
+
 /// The node's CRI settings.
 pub const CRI_TOML: &str = "/etc/asagiri/cri.toml";
 
@@ -174,11 +181,7 @@ pub fn node_mode() -> bool {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn unit_cgroup(proc_cgroup: &str) -> String {
     let own = proc_cgroup.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("/").trim();
-    let parts: Vec<&str> = own.split('/').collect();
-    match parts.iter().rposition(|p| p.ends_with(".service")) {
-        Some(i) => parts[..=i].join("/"),
-        None => own.to_owned(),
-    }
+    own[..unit_end(own.as_bytes())].to_owned()
 }
 
 /// The controllers enabled in a cgroup (relative to the cgroup2 root) for

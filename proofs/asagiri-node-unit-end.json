@@ -1,0 +1,58 @@
+{
+  "summary": "The systemd unit's part of a cgroup path ends at the end of the deepest component ending in .service (the whole path when none does), and the cut is always at a '/' or the end of the path.",
+  "source": "crates/asagiri/src/node/unit_end.rs",
+  "signature": "pub(super) fn unit_end(path: &[u8]) -> usize {",
+  "minimum_verified": 10,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while end >= 8 {",
+      "file": "proofs/asagiri-node-unit-end-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "match-inside-component",
+      "before": "(end == path.len() || path[end] == b'/')",
+      "after": "true"
+    },
+    {
+      "name": "only-last-component",
+      "before": "(end == path.len() || path[end] == b'/')",
+      "after": "end == path.len()"
+    },
+    {
+      "name": "no-dot",
+      "before": "            && path[end - 8] == b'.'\n",
+      "after": ""
+    },
+    {
+      "name": "services-suffix",
+      "before": "path[end - 1] == b'e'",
+      "after": "path[end - 1] == b's'"
+    },
+    {
+      "name": "shallowest-first",
+      "before": "            return end;",
+      "after": "            return end - 8;"
+    },
+    {
+      "name": "skip-a-position",
+      "before": "        end -= 1;",
+      "after": "        end -= 2;"
+    },
+    {
+      "name": "none-is-root",
+      "before": "    path.len()\n}",
+      "after": "    0\n}"
+    }
+  ],
+  "retired_tests": []
+}
