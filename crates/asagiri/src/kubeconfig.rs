@@ -51,6 +51,12 @@ mod validate_base64;
 
 use validate_base64::validate_base64;
 
+// Where a k3s.yaml line's comment starts, quotes considered.
+#[path = "kubeconfig/k3s_comment_start.rs"]
+mod k3s_comment_start;
+
+use k3s_comment_start::k3s_comment_start;
+
 /// The lists a context lives in.
 const LISTS: [&str; 3] = ["clusters", "contexts", "users"];
 
@@ -627,33 +633,7 @@ fn valid_dns_label(s: &str) -> bool {
 }
 
 fn strip_k3s_comment(line: &str) -> Result<&str, &'static str> {
-    let bytes = line.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' && q == b'"' {
-                return Err("backslash escapes in double-quoted strings are not allowed");
-            }
-            if b == q {
-                if q == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-        } else if b == b'\'' || b == b'"' {
-            quote = Some(b);
-        } else if b == b'#' && (i == 0 || bytes[i - 1] == b' ') {
-            return Ok(&line[..i]);
-        }
-        i += 1;
-    }
-    if quote.is_some() {
-        return Err("unclosed quote");
-    }
-    Ok(line)
+    k3s_comment_start(line.as_bytes()).map(|end| &line[..end])
 }
 
 fn strip_list_dash(after_indent: &str) -> Option<&str> {
