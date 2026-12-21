@@ -18,7 +18,9 @@
     {"name": "offset-check-dropped", "before": "off > n ||", "after": "false ||"},
     {"name": "no-padding", "before": "(len + 3) & !3", "after": "len & !3"},
     {"name": "pad-to-eight", "before": "(len + 3) & !3", "after": "(len + 7) & !7"},
-    {"name": "next-from-zero", "before": "Some(off + ((len", "after": "Some(0 + ((len"}
+    {"name": "next-from-zero", "before": "Some(off + ((len", "after": "Some(0 + ((len"},
+    {"name": "review-remaining-gap-ignored", "before": "len > n - off", "after": "len > n"},
+    {"name": "review-aligned-overpadded", "before": "(len + 3) & !3", "after": "(len + 4) & !3"}
   ],
   "retired_tests": []
 }

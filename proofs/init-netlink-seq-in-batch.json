@@ -13,7 +13,9 @@
     {"name": "empty-batch-takes-all", "before": "if first <= end_seq {", "after": "if first < end_seq {"},
     {"name": "wrap-needs-both-sides", "before": "seq >= first || seq < end_seq", "after": "seq >= first && seq < end_seq"},
     {"name": "wrap-end-included", "before": "seq >= first || seq < end_seq", "after": "seq >= first || seq <= end_seq"},
-    {"name": "wrap-ignored", "before": "if first <= end_seq {", "after": "if true {"}
+    {"name": "wrap-ignored", "before": "if first <= end_seq {", "after": "if true {"},
+    {"name": "review-wrap-window-inverted", "before": "seq >= first || seq < end_seq", "after": "seq >= end_seq || seq < first"},
+    {"name": "review-branch-on-seq", "before": "if first <= end_seq {", "after": "if first <= seq {"}
   ],
   "retired_tests": []
 }
