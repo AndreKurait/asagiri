@@ -16,6 +16,13 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+mod device_name_ok;
+mod permissions_ok;
+mod vendor_or_class_ok;
+use device_name_ok::device_name_ok;
+use permissions_ok::permissions_ok;
+use vendor_or_class_ok::vendor_or_class_ok;
+
 /// Default CDI specification directories in ascending precedence order.
 pub const DEFAULT_SPEC_DIRS: [&str; 2] = ["/etc/cdi", "/var/run/cdi"];
 
@@ -166,14 +173,7 @@ pub fn parse_qualified_name(raw: &str) -> Result<(&str, &str), String> {
 }
 
 fn validate_vendor_or_class(s: &str, what: &str) -> Result<(), String> {
-    if s.is_empty() || s.len() > 128 {
-        return Err(format!("invalid CDI {what} {s:?}"));
-    }
-    let bytes = s.as_bytes();
-    if !bytes[0].is_ascii_alphabetic() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
-        return Err(format!("invalid CDI {what} {s:?}"));
-    }
-    if !bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
+    if !vendor_or_class_ok(s.as_bytes()) {
         return Err(format!("invalid CDI {what} {s:?}"));
     }
     Ok(())
@@ -191,14 +191,7 @@ fn validate_kind(kind: &str) -> Result<(), String> {
 }
 
 fn validate_device_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > 128 {
-        return Err(format!("invalid CDI device name {name:?}"));
-    }
-    let bytes = name.as_bytes();
-    if !bytes[0].is_ascii_alphanumeric() {
-        return Err(format!("invalid CDI device name {name:?}"));
-    }
-    if !bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':')) {
+    if !device_name_ok(name.as_bytes()) {
         return Err(format!("invalid CDI device name {name:?}"));
     }
     Ok(())
@@ -231,14 +224,8 @@ fn check_perms(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Ok("rwm".to_owned());
     }
-    let (mut r, mut w, mut m) = (false, false, false);
-    for ch in raw.chars() {
-        match ch {
-            'r' if !r => r = true,
-            'w' if !w => w = true,
-            'm' if !m => m = true,
-            _ => return Err(format!("invalid CDI device permissions {raw:?}")),
-        }
+    if !permissions_ok(raw.as_bytes()) {
+        return Err(format!("invalid CDI device permissions {raw:?}"));
     }
     Ok(raw.to_owned())
 }

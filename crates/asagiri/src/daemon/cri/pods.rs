@@ -14,7 +14,9 @@ use super::NS;
 use crate::daemon::containerd::Ctx;
 use crate::daemon::engine::{self, Owner, Spec};
 
+mod port_entry;
 mod userns_mode;
+use port_entry::{port_entry, PortEntry, Transport};
 use userns_mode::{userns_mode, UsernsAsk, UsernsMode};
 
 fn invalid(m: impl Into<String>) -> Status {
@@ -66,21 +68,20 @@ fn validate_port_mappings(
 ) -> Result<Vec<crate::daemon::cni::CniPortMapping>, Status> {
     let mut out = Vec::new();
     for p in mappings {
-        if p.host_port == 0 {
-            continue;
-        }
-        let proto = match pb::Protocol::try_from(p.protocol) {
-            Ok(pb::Protocol::Tcp) => "tcp",
-            Ok(pb::Protocol::Udp) => "udp",
-            Ok(pb::Protocol::Sctp) if allow_sctp => "sctp",
-            _ => return Err(invalid("port mappings: only TCP and UDP are supported by Asagiri")),
+        let protocol = match pb::Protocol::try_from(p.protocol) {
+            Ok(pb::Protocol::Tcp) => Some(Transport::Tcp),
+            Ok(pb::Protocol::Udp) => Some(Transport::Udp),
+            Ok(pb::Protocol::Sctp) => Some(Transport::Sctp),
+            Err(_) => None,
         };
-        let (Ok(cp), Ok(hp)) = (u16::try_from(p.container_port), u16::try_from(p.host_port)) else {
-            return Err(invalid(format!("port mapping {}:{}: out of range", p.host_port, p.container_port)));
+        let (hp, cp, proto) = match port_entry(p.container_port, p.host_port, protocol, allow_sctp) {
+            PortEntry::Skip => continue,
+            PortEntry::BadProtocol => return Err(invalid("port mappings: only TCP and UDP are supported by Asagiri")),
+            PortEntry::OutOfRange => return Err(invalid(format!("port mapping {}:{}: out of range", p.host_port, p.container_port))),
+            PortEntry::Keep(hp, cp, Transport::Tcp) => (hp, cp, "tcp"),
+            PortEntry::Keep(hp, cp, Transport::Udp) => (hp, cp, "udp"),
+            PortEntry::Keep(hp, cp, Transport::Sctp) => (hp, cp, "sctp"),
         };
-        if cp == 0 || hp == 0 {
-            return Err(invalid(format!("port mapping {}:{}: out of range", p.host_port, p.container_port)));
-        }
         if !p.host_ip.is_empty() && p.host_ip.parse::<std::net::IpAddr>().is_err() {
             return Err(invalid(format!("port mapping host IP {:?}: not an address", p.host_ip)));
         }

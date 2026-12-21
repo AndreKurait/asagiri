@@ -1,0 +1,31 @@
+{
+  "summary": "A CRI user or group token is, for every byte string, a name unless after one optional '+' or '-' it is nonempty and all decimal digits; such a number is refused when signed or at least u32::MAX (4294967295) and is otherwise the id of exactly its decimal value, leading zeroes allowed.",
+  "source": "crates/asagiri/src/daemon/cri/containers/user_token.rs",
+  "signature": "pub(super) fn user_token(tok: &[u8]) -> UserToken {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < tok.len() {", "file": "proofs/asagiri-cri-containers-user-token-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "invalid-uid-accepted", "before": "    if signed || value >= ID_LIMIT {\n", "after": "    if signed || value > ID_LIMIT {\n"},
+    {"name": "sign-accepted", "before": "    if signed || value >= ID_LIMIT {\n", "after": "    if value >= ID_LIMIT {\n"},
+    {"name": "plus-not-a-sign", "before": "(tok[0] == b'+' || tok[0] == b'-')", "after": "tok[0] == b'-'"},
+    {"name": "limit-raised", "before": "ID_LIMIT: u64 = 4_294_967_295;", "after": "ID_LIMIT: u64 = 4_294_967_296;"},
+    {"name": "overflow-wraps", "before": "        if value < ID_LIMIT {\n            value = value * 10 + (tok[index] - b'0') as u64;\n        }\n", "after": "        value = (value * 10 + (tok[index] - b'0') as u64) % 4294967296;\n"},
+    {"name": "lone-sign-refused", "before": "    if start == tok.len() {\n        return UserToken::Name;", "after": "    if start == tok.len() {\n        return UserToken::OutOfRange;"},
+    {"name": "name-with-digits-refused", "before": "        if !matches!(tok[index], b'0'..=b'9') {\n            return UserToken::Name;", "after": "        if !matches!(tok[index], b'0'..=b'9') {\n            return UserToken::OutOfRange;"},
+    {"name": "sign-not-skipped", "before": "let start = if signed { 1 } else { 0 };", "after": "let start = if signed { 0 } else { 0 };"},
+    {"name": "drop-a-digit", "before": "value = value * 10 + (tok[index] - b'0') as u64;", "after": "value = value * 10;"},
+    {"name": "review-sign-read-as-digit", "before": "let mut index = start;", "after": "let mut index = 0;"},
+    {"name": "review-accumulation-stops-early", "before": "        if value < ID_LIMIT {\n", "after": "        if value < 100 {\n"}
+  ],
+  "retired_tests": []
+}

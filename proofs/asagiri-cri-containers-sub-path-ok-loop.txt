@@ -1,0 +1,12 @@
+    while index < p.len()
+        invariant
+            0 <= index <= p@.len(),
+            p@.len() <= MAX_SUB_PATH,
+            forall|j: int| 0 <= j < index ==> !forbidden(#[trigger] p@[j]),
+            forall|j: int| 0 <= j < index ==> !dotdot_at(p@, j),
+        decreases p@.len() - index,
+    {
+        proof {
+            assert(forbidden(p@[index as int]) ==> !acceptable(p@));
+            assert(dotdot_at(p@, index as int) ==> !acceptable(p@));
+        }

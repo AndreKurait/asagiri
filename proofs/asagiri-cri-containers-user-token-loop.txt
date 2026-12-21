@@ -1,0 +1,12 @@
+    while index < tok.len()
+        invariant
+            start == digits_start(tok@),
+            signed == has_sign(tok@),
+            start < tok@.len(),
+            start <= index <= tok@.len(),
+            forall|j: int| start <= j < index ==> digit(#[trigger] tok@[j]),
+            value < ID_LIMIT ==> value == decimal(tok@, start as int, index as int),
+            value >= ID_LIMIT ==> decimal(tok@, start as int, index as int) >= 4294967295,
+            value < 42949672960,
+        decreases tok@.len() - index,
+    {
