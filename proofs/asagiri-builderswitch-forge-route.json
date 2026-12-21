@@ -1,0 +1,43 @@
+{
+  "summary": "asagiri forge build uses the standalone builder exactly for --standalone, --push, --oci-dir, an explicit output, a cache flag, several platforms or an insecure registry, and adds --load exactly when a cache flag or an insecure registry is the only reason and --load is not given.",
+  "source": "crates/asagiri/src/builderswitch/forge_route.rs",
+  "signature": "pub(super) fn forge_route(standalone: bool, push: bool, oci_dir: bool, explicit_output: bool, cache: bool, multi_platform: bool, insecure_reg: bool, load: bool) -> (bool, bool) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "insecure-registry-not-standalone",
+      "before": " || multi_platform || insecure_reg;",
+      "after": " || multi_platform;"
+    },
+    {
+      "name": "load-doubled",
+      "before": "use_standalone && !load && ",
+      "after": "use_standalone && "
+    },
+    {
+      "name": "load-added-to-push",
+      "before": " && !push && !oci_dir && !standalone",
+      "after": " && !oci_dir && !standalone"
+    },
+    {
+      "name": "load-added-to-multi-platform",
+      "before": " && !multi_platform;",
+      "after": ";"
+    },
+    {
+      "name": "load-without-standalone",
+      "before": "let add_load = use_standalone && ",
+      "after": "let add_load = "
+    },
+    {
+      "name": "output-not-standalone",
+      "before": "oci_dir || explicit_output || cache",
+      "after": "oci_dir || cache"
+    }
+  ],
+  "retired_tests": []
+}
