@@ -1,0 +1,9 @@
+    while index < v4.len()
+        invariant
+            0 <= index <= v4@.len(),
+            kept@.len() == index,
+            forall|j: int| 0 <= j < index ==> kept@[j] == (same_before(v4@, j, v4@[j]) < MAX_DNS_SERVERS),
+            kept4 == capped(same_before(v4@, index as int, true)),
+            kept_other == capped(same_before(v4@, index as int, false)),
+        decreases v4@.len() - index,
+    {

@@ -1,0 +1,8 @@
+    let n = word.len();
+    proof {
+        if n >= 1 { assert(lower[0] == lower_byte(word@[0])); }
+        if n >= 2 { assert(lower[1] == lower_byte(word@[1])); }
+        if n >= 3 { assert(lower[2] == lower_byte(word@[2])); }
+        if n >= 4 { assert(lower[3] == lower_byte(word@[3])); }
+        if n >= 5 { assert(lower[4] == lower_byte(word@[4])); }
+    }

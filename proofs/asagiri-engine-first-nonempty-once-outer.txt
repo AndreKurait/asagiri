@@ -1,0 +1,6 @@
+    while index < names.len()
+        invariant
+            0 <= index <= names@.len(),
+            kept@ == kept_upto(names@, index as int),
+        decreases names@.len() - index,
+    {

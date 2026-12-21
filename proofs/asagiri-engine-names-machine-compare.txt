@@ -1,0 +1,16 @@
+    proof {
+        assert(prefix@ =~= machine_prefix());
+        assert(bytes@.len() <= usize::MAX);
+    }
+    while index < rest
+        invariant
+            bytes@ == utf8(name),
+            tail@ == utf8(label),
+            prefix@ == machine_prefix(),
+            start + rest == bytes@.len(),
+            bytes@.len() <= usize::MAX,
+            rest == 8 + tail@.len(),
+            0 <= index <= rest,
+            forall|i: int| 0 <= i < index ==> bytes@[start + i] == wanted(tail@)[i],
+        decreases rest - index,
+    {

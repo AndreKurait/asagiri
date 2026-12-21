@@ -1,0 +1,58 @@
+{
+  "summary": "Each --dns server is kept, in its place, exactly when fewer than MAX_DNS_SERVERS = 3 earlier servers of its own family (IPv4 or other) exist, so the first three of each family are kept and neither family displaces the other.",
+  "source": "crates/asagiri/src/daemon/engine/dns_kept.rs",
+  "signature": "pub(super) fn dns_kept(v4: &[bool]) -> Vec<bool> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < v4.len() {",
+      "file": "proofs/asagiri-engine-dns-kept-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "four-servers",
+      "before": "MAX_DNS_SERVERS: usize = 3;",
+      "after": "MAX_DNS_SERVERS: usize = 4;"
+    },
+    {
+      "name": "one-v4-too-many",
+      "before": "if kept4 < MAX_DNS_SERVERS {",
+      "after": "if kept4 <= MAX_DNS_SERVERS {"
+    },
+    {
+      "name": "shared-count",
+      "before": "} else if kept_other < MAX_DNS_SERVERS {\n            kept_other += 1;",
+      "after": "} else if kept4 < MAX_DNS_SERVERS {\n            kept4 += 1;"
+    },
+    {
+      "name": "overflow-kept",
+      "before": "        } else {\n            kept.push(false);\n        }\n        index += 1;",
+      "after": "        } else {\n            kept.push(true);\n        }\n        index += 1;"
+    },
+    {
+      "name": "v4-not-counted",
+      "before": "                kept4 += 1;\n",
+      "after": ""
+    },
+    {
+      "name": "review2-other-starts-at-one",
+      "before": "let mut kept_other = 0usize;",
+      "after": "let mut kept_other = 1usize;"
+    },
+    {
+      "name": "review2-first-counts-as-v4",
+      "before": "if v4[index] {",
+      "after": "if v4[index] || index == 0 {"
+    }
+  ],
+  "retired_tests": []
+}

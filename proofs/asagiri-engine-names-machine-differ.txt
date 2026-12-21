@@ -1,0 +1,4 @@
+        if bytes[start + index] != expected {
+            proof {
+                assert(bytes@.subrange(start as int, bytes@.len() as int)[index as int] != wanted(tail@)[index as int]);
+            }
