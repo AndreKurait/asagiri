@@ -36,9 +36,12 @@ mod length_code;
 use length_code::{LENGTH_BASE, LENGTH_EXTRA_BITS, length_code};
 mod offset_code;
 use offset_code::{OFFSET_BASE, OFFSET_EXTRA_BITS, offset_code};
-// hash4 (with HASH_BITS) is proved by proofs/image-goflate-hash4.json.
+// hash4 (with HASH_BITS) and match_len are proved by
+// proofs/image-goflate-hash4.json and proofs/image-goflate-match-len.json.
 mod hash4;
 use hash4::{HASH_BITS, hash4};
+mod match_len;
+use match_len::match_len;
 
 const OFFSET_MASK: u32 = (1 << LENGTH_SHIFT) - 1;
 
@@ -653,10 +656,6 @@ fn level_params(level: u32) -> Level {
         _ => (32, 258, 258, 4096, SKIP_NEVER),
     };
     Level { good, lazy, nice, chain, fast_skip_hashing }
-}
-
-fn match_len(a: &[u8], b: &[u8], max: usize) -> usize {
-    a[..max].iter().zip(&b[..max]).position(|(x, y)| x != y).unwrap_or(max)
 }
 
 /// A raw DEFLATE stream writer, byte for byte Go's `flate.NewWriter(w,

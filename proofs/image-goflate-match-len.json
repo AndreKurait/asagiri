@@ -1,0 +1,18 @@
+{
+  "summary": "A flate match's length is the number of leading bytes two inputs share, capped at max: never above max, every byte before it equal, and the byte at it different unless it is max.",
+  "source": "crates/asagiri-image/src/goflate/match_len.rs",
+  "signature": "pub(super) fn match_len(a: &[u8], b: &[u8], max: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    while index < max {", "file": "proofs/image-goflate-match-len-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "stops-one-early", "before": "            return index;", "after": "            return index - (index > 0) as usize;"},
+    {"name": "counts-the-mismatch", "before": "            return index;", "after": "            return index + 1;"},
+    {"name": "first-byte-skipped", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "stops-at-equal", "before": "a[index] != b[index]", "after": "a[index] == b[index]"},
+    {"name": "runs-past-max", "before": "    max\n}", "after": "    max + 1\n}"}
+  ],
+  "retired_tests": []
+}
