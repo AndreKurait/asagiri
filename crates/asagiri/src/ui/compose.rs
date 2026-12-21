@@ -35,9 +35,12 @@ use crate::client;
 mod fnv1a64;
 #[path = "compose/var_ok.rs"]
 mod var_ok;
+#[path = "compose/verbatim_kind.rs"]
+mod verbatim_kind;
 
 use fnv1a64::fnv1a64;
 use var_ok::var_ok;
+use verbatim_kind::{Verbatim, verbatim_kind};
 
 /// A docker CLI command that reaches Asagiri: the shell makes it (DOCKER_HOST
 /// on the Mac and Linux; the Asagiri context and no console window on Windows).
@@ -173,15 +176,11 @@ pub const NO_COMPOSE_FILE: &str = "Made without a compose file";
 /// `\\server\share\x` (as the `dunce` crate does); any other is as it is.
 pub fn plain_path(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        if rest.as_bytes().get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"UNC\")) {
-            return PathBuf::from(format!(r"\\{}", &rest[4..]));
-        }
-        if rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
-            return PathBuf::from(rest);
-        }
+    match verbatim_kind(s.as_bytes()) {
+        Verbatim::Unc => PathBuf::from(format!(r"\\{}", &s[8..])),
+        Verbatim::Drive => PathBuf::from(&s[4..]),
+        Verbatim::Plain => p,
     }
-    p
 }
 
 /// [`std::fs::canonicalize`], as [`plain_path`] writes it.
