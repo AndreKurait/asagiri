@@ -703,22 +703,23 @@ pub fn ipv6_disabled(opts: &Value, ifname: &str) -> Option<bool> {
     state
 }
 
-/// The socket buffer sizes the kernel keeps once for every network namespace,
-/// so a container cannot write them in its own (Kiri-1288). The guest raises
-/// them for the whole VM instead, never lowering them, and refuses them on a
-/// Linux host, where they are the host's own.
+/// The socket buffer sizes a stock Linux kernel keeps once for every network
+/// namespace (Kiri-1288). They go to the guest as the `vm` kind (the name is
+/// from when the guest wrote them for the whole VM; kept so the wire does not
+/// change). Asagiri's VM kernel keeps them per network namespace (guest
+/// kernel patch 0026, Kiri-1504), so the guest writes them in the container's
+/// own namespace; on a Linux host or in WSL, where they are the host's own
+/// for every namespace, the guest refuses them.
 const VM_WIDE: [&str; 4] = ["net.core.rmem_default", "net.core.rmem_max", "net.core.wmem_default", "net.core.wmem_max"];
 
-/// The highest value a container may raise a [`VM_WIDE`] key to: 64 MiB.
-/// The raise is the whole VM's and is never undone while the VM runs, so one
-/// container must not be able to set every other socket's buffer limit to
-/// whatever it likes. The guest checks the same bound (`VM_WIDE_MAX` in
-/// asagiri-init's hostopts.rs).
+/// The highest value a container may set a [`VM_WIDE`] key to: 64 MiB,
+/// Asagiri's bound, kept now that the value is the container's own. The
+/// guest checks the same bound (`VM_WIDE_MAX` in asagiri-init's hostopts.rs).
 const VM_WIDE_MAX: i64 = 67_108_864;
 
 /// The error for a [`VM_WIDE`] value above [`VM_WIDE_MAX`], naming the bound.
 fn vm_wide_too_large(key: &str) -> String {
-    format!("sysctl {key:?} is above Asagiri's limit of {VM_WIDE_MAX} (64 MiB): it is raised for the whole VM, so a container may ask for at most that")
+    format!("sysctl {key:?} is above Asagiri's limit of {VM_WIDE_MAX} (64 MiB): a container may ask for at most that")
 }
 
 /// Which namespace a sysctl belongs to (`net`, `ipc` or `uts`, or `vm` for
@@ -965,8 +966,11 @@ mod tests {
     }
 
     #[test]
-    fn socket_buffer_sizes_go_to_the_whole_vm() {
-        // Kiri-1288: the kernel has one of each for every network namespace.
+    fn socket_buffer_sizes_go_as_the_vm_kind() {
+        // Kiri-1288 / Kiri-1504: the four keys keep the `vm` kind on the wire
+        // on every host platform (the line does not depend on the OS); the
+        // guest writes them in the container's network namespace in the VM
+        // and refuses them on a Linux host or in WSL.
         let line = |k: &str, v: serde_json::Value, net_host| guest_lines(&json!({"Sysctls": {k: v}}), net_host).map(|l| l[1].clone());
         assert_eq!(line("net.core.rmem_max", json!("7500000"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_max\t7500000");
         assert_eq!(line("net.core.wmem_max", json!(7500000), false).unwrap(), "sysctl\tvm\tnet/core/wmem_max\t7500000");
@@ -977,13 +981,13 @@ mod tests {
         for bad in ["", "big", "-1", "1.5", "2147483648"] {
             assert_eq!(line("net.core.rmem_max", json!(bad), false).unwrap_err(), "invalid value for sysctl \"net.core.rmem_max\"", "{bad}");
         }
-        // Capped at 64 MiB: the raise is the whole VM's. The bound itself is taken.
+        // Capped at 64 MiB. The bound itself is taken.
         assert_eq!(line("net.core.rmem_max", json!("67108864"), false).unwrap(), "sysctl\tvm\tnet/core/rmem_max\t67108864");
         for key in ["net.core.rmem_max", "net.core.wmem_max", "net.core.rmem_default", "net/core/wmem_default"] {
             for too_big in [json!("67108865"), json!(134217728), json!(" 2147483647 ")] {
                 assert_eq!(
                     line(key, too_big.clone(), false).unwrap_err(),
-                    format!("sysctl {key:?} is above Asagiri's limit of 67108864 (64 MiB): it is raised for the whole VM, so a container may ask for at most that"),
+                    format!("sysctl {key:?} is above Asagiri's limit of 67108864 (64 MiB): a container may ask for at most that"),
                     "{key} {too_big}"
                 );
             }

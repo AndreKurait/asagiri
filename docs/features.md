@@ -364,19 +364,15 @@ The builder's `ADD <url>` downloads, What's new pictures and the native builder'
   "Prevent automatic sleeping when the display is off" in System Settings
   (Battery › Options on a laptop, Energy on a desktop Mac).
 
-- **`--sysctl net.core.rmem_max` and its three neighbours apply to the
-  whole VM.** Linux keeps `net.core.rmem_max`, `net.core.wmem_max`,
-  `net.core.rmem_default` and `net.core.wmem_default` once for every
-  network namespace, so no container can have its own. In the VM (Mac)
-  Asagiri raises the VM's value to the one a container asks for, as Caddy
-  and other QUIC servers need, and never lowers it: every container then
-  gets the highest value any container asked for, until the VM restarts.
-  A container may ask for at most 67108864 (64 MiB); a higher value is
-  refused when the container is created, with an error that names the limit.
-  On Linux, and on Windows where the engine runs in its WSL distro, there
-  is no VM of Asagiri's own: these are the host's (or WSL's) limits, so
-  Asagiri refuses them with an error that says so; set them there with
-  `sysctl -w` instead. As with Docker, they are refused with `--network host`.
+- **`--sysctl net.core.rmem_max` and its three neighbours are refused on
+  Linux and Windows.** On a Mac, Asagiri's VM kernel keeps
+  `net.core.rmem_max`, `wmem_max`, `rmem_default` and `wmem_default` per
+  network namespace, so a container's value is its own and other
+  containers keep the default; at most 67108864 (64 MiB), refused at
+  create above that. On Linux, and on Windows where the engine runs in its
+  WSL distro, the host kernel keeps one value for every namespace: Asagiri
+  refuses them with an error that says so; set them there with
+  `sysctl -w`. As with Docker, they are refused with `--network host`.
 
 - **`docker build --add-host name:host-gateway` fails on a docker-container
   builder** with `host-gateway is not supported by the docker-container

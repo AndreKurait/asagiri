@@ -121,10 +121,11 @@ pub const ROOT_CLEANUP_PENDING: &str = "container root cleanup is pending";
 /// containers need, and the per-pod keeper messages (`SpawnKeeper` to
 /// `Resume`): an older agent would run a held container's program at once
 /// and run a pod's containers in namespaces of their own.
-/// 22 adds the `vm` host option kind, for the socket buffer sysctls the
-/// agent raises for the whole VM (Kiri issue 1288), and the host's UDP relay
-/// for `host.docker.internal` on [`HOST_UDP_PORT`] (Kiri PR 1329): an older
-/// agent refuses a `vm` option as a bad host option.
+/// 22 adds the `vm` host option kind, for the socket buffer sysctls
+/// (Kiri issue 1288; the VM kernel keeps them per network namespace, so the
+/// agent writes them in the container's, Kiri issue 1504), and the host's
+/// UDP relay for `host.docker.internal` on [`HOST_UDP_PORT`] (Kiri PR 1329):
+/// an older agent refuses a `vm` option as a bad host option.
 /// 23 adds the host's ICMP echo relay for host egress on
 /// [`EGRESS_ICMP_PORT`] (Kiri-1413) and its frame bounds: an older host
 /// never listens there, and an older agent never dials it. The host says it
