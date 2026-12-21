@@ -11,9 +11,11 @@ use super::netlink::{self, Netlink};
 use super::sys;
 
 mod bridge_plan;
+mod masq4_subnets;
 mod valid_uplink;
 mod way_out_gateways;
 use bridge_plan::{BridgePlan, bridge_plan};
+use masq4_subnets::{BridgeRecord, masq4_subnets};
 use valid_uplink::valid_uplink;
 use way_out_gateways::way_out_gateways;
 
@@ -459,15 +461,6 @@ struct Nat {
     gateway: [u8; 4],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct BridgeRecord {
-    name: String,
-    subnet4: Option<([u8; 4], u8)>,
-    gw4: Option<[u8; 4]>,
-    gw6: Option<[u8; 16]>,
-    internal: bool,
-}
-
 static NAT: std::sync::Mutex<Option<Nat>> = std::sync::Mutex::new(None);
 /// Egress IPv4 CIDR rules (`redirect` and narrower `!cidr` `accept` bypasses).
 static EGRESS_ROUTES: std::sync::Mutex<Vec<netlink::EgressRule>> = std::sync::Mutex::new(Vec::new());
@@ -494,10 +487,6 @@ fn in_init_netns() -> bool {
 
 fn has_internal_bridges() -> bool {
     BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r.internal)
-}
-
-fn masq4_subnets(records: &[BridgeRecord]) -> Vec<([u8; 4], u8)> {
-    records.iter().filter(|r| !r.internal).filter_map(|r| r.subnet4).collect()
 }
 
 fn internal_bridges_of(records: &[BridgeRecord]) -> Vec<netlink::InternalBridge> {
@@ -2158,7 +2147,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_bridges_are_recorded_and_excluded_from_ipv4_and_ipv6_masquerade() {
+    fn internal_bridges_are_recorded_and_excluded_from_ipv6_masquerade() {
         let gw6_ext = [0xfd, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
         let gw6_int = [0xfd, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
         let records = vec![
@@ -2167,7 +2156,7 @@ mod tests {
             BridgeRecord { name: "asagiri2".into(), subnet4: None, gw4: None, gw6: None, internal: true },
             BridgeRecord { name: "asagiri3".into(), subnet4: None, gw4: None, gw6: Some(gw6_int), internal: true },
         ];
-        assert_eq!(masq4_subnets(&records), vec![([172, 17, 0, 0], 16)], "internal subnets are never masqueraded in IPv4");
+        // IPv4 masquerade (masq4_subnets) is the init-net-masq4-subnets contract.
         assert_eq!(
             internal_bridges_of(&records),
             vec![

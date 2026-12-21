@@ -1,0 +1,6 @@
+    while index < records.len()
+        invariant
+            0 <= index <= records@.len(),
+            out@ == masq(records@, index as int),
+        decreases records@.len() - index,
+    {
