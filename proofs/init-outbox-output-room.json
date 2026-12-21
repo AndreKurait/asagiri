@@ -28,6 +28,16 @@
       "name": "one-byte-over",
       "before": "budget.saturating_sub(buf_len).saturating_sub(overhead)",
       "after": "budget.saturating_sub(buf_len).saturating_sub(overhead).saturating_add(1)"
+    },
+    {
+      "name": "room-capped",
+      "before": "budget.saturating_sub(buf_len).saturating_sub(overhead)",
+      "after": "budget.saturating_sub(buf_len).saturating_sub(overhead).min(65536)"
+    },
+    {
+      "name": "empty-ignores-overhead",
+      "before": "budget.saturating_sub(buf_len).saturating_sub(overhead)",
+      "after": "if buf_len == 0 { budget } else { budget.saturating_sub(buf_len).saturating_sub(overhead) }"
     }
   ],
   "retired_tests": []

@@ -64,6 +64,16 @@
       "name": "two-dots-any",
       "before": "src[start] == b'.' && src[start + 1] == b'.'",
       "after": "src[start] == b'.'"
+    },
+    {
+      "name": "trailing-slash-kept",
+      "before": "    out\n}",
+      "after": "    if src.len() > 0 && src[src.len() - 1] == b'/' {\n        out.push(b'/');\n    }\n    out\n}"
+    },
+    {
+      "name": "one-byte-names-dropped",
+      "before": "(length != 1 || src[start] != b'.')",
+      "after": "(length != 1)"
     }
   ],
   "retired_tests": []

@@ -47,6 +47,16 @@
       "name": "nanosecond-verdict-swapped",
       "before": "{ Verdict::Same } else { Verdict::Changed }",
       "after": "{ Verdict::Changed } else { Verdict::Same }"
+    },
+    {
+      "name": "empty-link-same",
+      "before": "    if is_link {",
+      "after": "    if is_link && upper.0 != 0 {"
+    },
+    {
+      "name": "equal-nanoseconds-fall-through",
+      "before": "below.2 != 0 || upper.2 != 0",
+      "after": "below.2 != upper.2"
     }
   ],
   "retired_tests": []

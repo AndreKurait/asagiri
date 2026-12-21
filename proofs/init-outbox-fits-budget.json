@@ -23,6 +23,16 @@
       "name": "frame-ignored",
       "before": "buf_len.saturating_add(frame_len) <= budget",
       "after": "buf_len <= budget"
+    },
+    {
+      "name": "overflow-refused-at-max",
+      "before": "buf_len.saturating_add(frame_len) <= budget",
+      "after": "match buf_len.checked_add(frame_len) { Some(sum) => sum <= budget, None => false }"
+    },
+    {
+      "name": "empty-frame-always-fits",
+      "before": "buf_len.saturating_add(frame_len) <= budget",
+      "after": "frame_len == 0 || buf_len.saturating_add(frame_len) <= budget"
     }
   ],
   "retired_tests": []

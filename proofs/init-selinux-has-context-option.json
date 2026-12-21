@@ -56,6 +56,16 @@
       "name": "found-reported-missing",
       "before": "    false\n}",
       "after": "    true\n}"
+    },
+    {
+      "name": "space-also-separates",
+      "before": "opts[index - 1] == b','",
+      "after": "(opts[index - 1] == b',' || opts[index - 1] == b' ')"
+    },
+    {
+      "name": "bare-context-at-end-missed",
+      "before": "rest.len() >= CONTEXT.len()",
+      "after": "rest.len() > CONTEXT.len()"
     }
   ],
   "retired_tests": []
