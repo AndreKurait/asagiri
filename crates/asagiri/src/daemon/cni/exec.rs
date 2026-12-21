@@ -15,8 +15,10 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 mod append_capped;
+mod cni_arg_value_ok;
 #[cfg(target_os = "linux")]
 use append_capped::append_capped;
+use cni_arg_value_ok::cni_arg_value_ok;
 
 pub const MAX_STDOUT: usize = 1 << 20;
 pub const MAX_STDERR: usize = 64 << 10;
@@ -63,7 +65,7 @@ impl PodArgs {
             ("K8S_POD_INFRA_CONTAINER_ID", &self.container_id),
             ("K8S_POD_UID", &self.uid),
         ] {
-            if v.contains([';', '=', '\0', '\r', '\n']) {
+            if !cni_arg_value_ok(v.as_bytes()) {
                 return Err(format!("invalid {k} for CNI_ARGS: contains forbidden character"));
             }
             if !v.is_empty() {
