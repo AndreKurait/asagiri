@@ -64,6 +64,16 @@
       "name": "prefix-typo",
       "before": "b'n', b'e', b'-'",
       "after": "b'n', b'e', b'_'"
+    },
+    {
+      "name": "review2-reads-past-prefix",
+      "before": "let expected = if index < prefix.len()",
+      "after": "let expected = if index <= prefix.len()"
+    },
+    {
+      "name": "review2-slashes-refused",
+      "before": "    true\n}",
+      "after": "    start == 0\n}"
     }
   ],
   "retired_tests": []

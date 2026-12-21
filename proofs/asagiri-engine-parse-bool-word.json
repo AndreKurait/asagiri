@@ -52,6 +52,16 @@
       "name": "long-input-cut",
       "before": "if word.len() > 5 {",
       "after": "if word.len() > 6 {"
+    },
+    {
+      "name": "review2-five-byte-word-refused",
+      "before": "if word.len() > 5 {",
+      "after": "if word.len() > 4 {"
+    },
+    {
+      "name": "review2-n-alone-is-false",
+      "before": "lower[0] == b'n' && lower[1] == b'o'",
+      "after": "lower[0] == b'n'"
     }
   ],
   "retired_tests": []

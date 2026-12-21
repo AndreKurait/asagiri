@@ -3,12 +3,41 @@
   "source": "crates/asagiri/src/daemon/engine/refuse_after_wait.rs",
   "signature": "pub(super) fn refuse_after_wait(halted_at_claim: bool, halting: bool, vm_gone: bool) -> bool {",
   "minimum_verified": 2,
-  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
   "mutants": [
-    {"name": "claim-ignored", "before": "(halting && !halted_at_claim)", "after": "halting"},
-    {"name": "vm-loss-ignored", "before": "|| vm_gone", "after": "|| false"},
-    {"name": "halting-ignored", "before": "(halting && !halted_at_claim)", "after": "!halted_at_claim"},
-    {"name": "vm-loss-needs-halting", "before": "(halting && !halted_at_claim) || vm_gone", "after": "(halting && !halted_at_claim) || (vm_gone && halting)"}
+    {
+      "name": "claim-ignored",
+      "before": "(halting && !halted_at_claim)",
+      "after": "halting"
+    },
+    {
+      "name": "vm-loss-ignored",
+      "before": "|| vm_gone",
+      "after": "|| false"
+    },
+    {
+      "name": "halting-ignored",
+      "before": "(halting && !halted_at_claim)",
+      "after": "!halted_at_claim"
+    },
+    {
+      "name": "vm-loss-needs-halting",
+      "before": "(halting && !halted_at_claim) || vm_gone",
+      "after": "(halting && !halted_at_claim) || (vm_gone && halting)"
+    },
+    {
+      "name": "review2-either-not-both",
+      "before": "|| vm_gone",
+      "after": "^ vm_gone"
+    },
+    {
+      "name": "review2-claim-inverted",
+      "before": "!halted_at_claim)",
+      "after": "halted_at_claim)"
+    }
   ],
   "retired_tests": []
 }

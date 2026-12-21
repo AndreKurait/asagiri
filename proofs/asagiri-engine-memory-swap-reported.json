@@ -33,6 +33,16 @@
       "name": "given-swap-doubled",
       "before": "memory_swap == 0 {",
       "after": "memory_swap >= 0 {"
+    },
+    {
+      "name": "review2-saturates-one-short",
+      "before": "{ i64::MAX }",
+      "after": "{ i64::MAX - 1 }"
+    },
+    {
+      "name": "review2-negatives-become-unlimited",
+      "before": "        memory_swap\n    }",
+      "after": "        if memory_swap < -1 { -1 } else { memory_swap }\n    }"
     }
   ],
   "retired_tests": []

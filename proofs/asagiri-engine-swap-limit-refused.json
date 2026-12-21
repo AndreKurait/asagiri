@@ -3,13 +3,46 @@
   "source": "crates/asagiri/src/daemon/engine/swap_limit_refused.rs",
   "signature": "pub(super) fn swap_limit_refused(memory_max: u64, memory_swap: i64) -> bool {",
   "minimum_verified": 2,
-  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
   "mutants": [
-    {"name": "equal-refused", "before": "(memory_swap as u64) < memory_max", "after": "(memory_swap as u64) <= memory_max"},
-    {"name": "zero-refused", "before": "memory_swap > 0", "after": "memory_swap >= 0"},
-    {"name": "no-memory-accepted", "before": "memory_max == 0 || ", "after": ""},
-    {"name": "unlimited-refused", "before": "memory_swap > 0", "after": "memory_swap != 0"},
-    {"name": "below-accepted", "before": "(memory_swap as u64) < memory_max", "after": "false"}
+    {
+      "name": "equal-refused",
+      "before": "(memory_swap as u64) < memory_max",
+      "after": "(memory_swap as u64) <= memory_max"
+    },
+    {
+      "name": "zero-refused",
+      "before": "memory_swap > 0",
+      "after": "memory_swap >= 0"
+    },
+    {
+      "name": "no-memory-accepted",
+      "before": "memory_max == 0 || ",
+      "after": ""
+    },
+    {
+      "name": "unlimited-refused",
+      "before": "memory_swap > 0",
+      "after": "memory_swap != 0"
+    },
+    {
+      "name": "below-accepted",
+      "before": "(memory_swap as u64) < memory_max",
+      "after": "false"
+    },
+    {
+      "name": "review2-half-memory-enough",
+      "before": "(memory_swap as u64) < memory_max",
+      "after": "(memory_swap as u64) < memory_max / 2"
+    },
+    {
+      "name": "review2-one-byte-memory-unset",
+      "before": "memory_max == 0 ||",
+      "after": "memory_max == 1 ||"
+    }
   ],
   "retired_tests": []
 }

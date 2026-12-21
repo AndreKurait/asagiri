@@ -57,6 +57,16 @@
       "name": "last-byte-ignored",
       "before": "let mut at = 0;",
       "after": "let mut at = 1;"
+    },
+    {
+      "name": "review2-pushes-first-index",
+      "before": "kept.push(index);",
+      "after": "kept.push(0);"
+    },
+    {
+      "name": "review2-one-byte-duplicates-kept",
+      "before": "seen = true;",
+      "after": "seen = name.len() > 1;"
     }
   ],
   "retired_tests": []

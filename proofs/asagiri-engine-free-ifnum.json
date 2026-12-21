@@ -98,6 +98,18 @@
       "source": "crates/asagiri/src/daemon/engine/record_ifnum.rs",
       "before": "network.to_owned()",
       "after": "String::new()"
+    },
+    {
+      "name": "review2-records-twice",
+      "before": "taken.push((network.to_owned(), n));",
+      "after": "taken.push((network.to_owned(), n));\n    taken.push((network.to_owned(), n));",
+      "source": "crates/asagiri/src/daemon/engine/record_ifnum.rs"
+    },
+    {
+      "name": "review2-records-at-the-front",
+      "before": "taken.push((network.to_owned(), n));",
+      "after": "taken.insert(0, (network.to_owned(), n));",
+      "source": "crates/asagiri/src/daemon/engine/record_ifnum.rs"
     }
   ],
   "retired_tests": [

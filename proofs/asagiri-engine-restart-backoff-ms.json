@@ -40,6 +40,16 @@
       "name": "cap-ten-minutes",
       "before": "RESTART_CAP_MS: u64 = 60_000;",
       "after": "RESTART_CAP_MS: u64 = 600_000;"
+    },
+    {
+      "name": "review2-cap-one-ms-short",
+      "before": "std::cmp::min(delay, RESTART_CAP_MS)",
+      "after": "std::cmp::min(delay, RESTART_CAP_MS - 1)"
+    },
+    {
+      "name": "review2-half-the-doublings",
+      "before": "std::cmp::min(attempt, 10) as u64",
+      "after": "(std::cmp::min(attempt, 10) / 2) as u64"
     }
   ],
   "retired_tests": []
