@@ -1,0 +1,56 @@
+{
+  "summary": "An XDR opaque in an NFS reply is its length as a big-endian u32, its bytes and zero bytes to the next multiple of four of the whole reply, at most three, so a reply always ends aligned.",
+  "source": "crates/asagiri/src/daemon/nfs/put_opaque.rs",
+  "signature": "pub(super) fn put_opaque(out: &mut Vec<u8>, v: &[u8]) {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    out.push((n >> 24) as u8);",
+      "file": "proofs/asagiri-nfs-put-opaque-be.txt"
+    },
+    {
+      "anchor": "    let mut padded = 0;",
+      "file": "proofs/asagiri-nfs-put-opaque-pad.txt"
+    },
+    {
+      "anchor": "    while padded < pad {",
+      "file": "proofs/asagiri-nfs-put-opaque-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "pad-to-eight",
+      "before": "let pad = (4 - out.len() % 4) % 4;",
+      "after": "let pad = (8 - out.len() % 8) % 8;"
+    },
+    {
+      "name": "four-bytes-when-aligned",
+      "before": "let pad = (4 - out.len() % 4) % 4;",
+      "after": "let pad = 4 - out.len() % 4;"
+    },
+    {
+      "name": "byte-order-swapped",
+      "before": "out.push((n >> 8) as u8);",
+      "after": "out.push((n >> 16) as u8);"
+    },
+    {
+      "name": "length-of-the-reply",
+      "before": "let n = v.len() as u32;",
+      "after": "let n = out.len() as u32;"
+    },
+    {
+      "name": "pad-with-ones",
+      "before": "        out.push(0);",
+      "after": "        out.push(1);"
+    }
+  ],
+  "retired_tests": []
+}

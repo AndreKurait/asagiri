@@ -30,10 +30,12 @@ use super::vmlink::FileInfo;
 mod decode_fh;
 mod encode_fh;
 mod handle_slot;
+mod put_opaque;
 mod read_opaque;
 use decode_fh::decode_fh;
 use encode_fh::encode_fh;
 use handle_slot::{Slot, handle_slot};
+use put_opaque::put_opaque;
 use read_opaque::read_opaque;
 
 /// Handles kept before the table starts over.
@@ -380,10 +382,9 @@ impl Out {
         self.u32(u32::from(v))
     }
 
+    /// Length, bytes and zero padding to a multiple of four (put_opaque.rs).
     fn opaque(&mut self, v: &[u8]) -> &mut Self {
-        self.u32(v.len() as u32);
-        self.0.extend_from_slice(v);
-        self.0.resize(self.0.len().div_ceil(4) * 4, 0);
+        put_opaque(&mut self.0, v);
         self
     }
 }

@@ -1,0 +1,7 @@
+    while padded < pad
+        invariant
+            pad <= 3,
+            0 <= padded <= pad,
+            out@ == filled + zeros(padded as int),
+        decreases pad - padded,
+    {
