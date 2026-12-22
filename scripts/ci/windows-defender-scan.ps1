@@ -222,9 +222,20 @@ function Wait-DefenderStatus([string] $After) {
           $wait.recovery = "Start-Service WinDefend: $_"
         }
       } else {
-        Write-Host 'Asking MpCmdRun for a signature update, which reloads the engine'
-        & $scanner -SignatureUpdate 2>&1 | ForEach-Object { "$_" } | Out-Host
-        $wait.recovery = "MpCmdRun -SignatureUpdate: exit $LASTEXITCODE"
+        # The update gets only the time left in this run's wait; one that
+        # runs past it is stopped with its children.
+        $left = [math]::Floor(($deadline - (Get-Date)).TotalMilliseconds)
+        Write-Host "Asking MpCmdRun for a signature update, which reloads the engine (at most $([math]::Round($left / 1000, 1)) s)"
+        try {
+          $update = Start-Process -FilePath $scanner -ArgumentList '-SignatureUpdate' -NoNewWindow -PassThru
+          $null = $update.Handle
+          if ($update.WaitForExit([int][math]::Max(0, $left))) {
+            $wait.recovery = "MpCmdRun -SignatureUpdate: exit $($update.ExitCode)"
+          } else {
+            if (-not $update.HasExited) { $update.Kill($true) }
+            $wait.recovery = "MpCmdRun -SignatureUpdate: stopped at the deadline"
+          }
+        } catch { $wait.recovery = "MpCmdRun -SignatureUpdate: $_" }
       }
     }
     Start-Sleep -Milliseconds ([int]($StatusPollSeconds * 1000))
@@ -251,7 +262,7 @@ function Invoke-DefenderScan {
   $status = Wait-DefenderStatus 'signature update'
   # A restart during the update cuts the call off; now that Defender answers,
   # try once more, then wait for it again.
-  if ((Test-DefenderRunning $status) -and $record.signature_update_error) {
+  if ($record.status_waits[-1].running -and $record.signature_update_error) {
     $record.signature_update_retried = $true
     $retryStarted = Get-Date
     try { Update-MpSignature } catch {
@@ -366,7 +377,7 @@ function Invoke-DefenderScan {
       $record.scan_recovery = $recovery
       Write-Host "Microsoft Defender stopped while scanning $($file.Name) ($($scan.EngineGone)); waiting for it to run again"
       $again = Wait-DefenderStatus "scan failure of $($file.Name)"
-      if (Test-DefenderRunning $again) {
+      if ($record.status_waits[-1].running) {
         $recovery.engine = $again.AMEngineVersion
         $recovery.signatures = $again.AntivirusSignatureVersion
         $recovery.control = Invoke-Control $controlRoot

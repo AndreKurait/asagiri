@@ -24,10 +24,15 @@ EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-" + "ANTIVIRUS-TEST-FI
 # looking for a file under a remaining exclusion, and refuse a scan that would
 # remediate (move or delete) the file under test. RPCONCE fails the first scan
 # of that file, RPCALWAYS every scan, the way the runner's did when the engine
-# went away (logged as "rpc down"); -SignatureUpdate is logged and succeeds.
+# went away (logged as "rpc down"); -SignatureUpdate is logged and succeeds,
+# or with STUB_MPCMDRUN_UPDATE_HANGS hangs in a child process.
 SCANNER = """#!/bin/sh
 case " $* " in *" -SignatureUpdate "*)
-  echo "mpcmdrun update" >> "$STUB_CALLS"; echo "Signature update finished."; exit 0 ;; esac
+  echo "mpcmdrun update" >> "$STUB_CALLS"
+  if [ -n "${STUB_MPCMDRUN_UPDATE_HANGS:-}" ]; then
+    sleep 60 & echo "$!" > "$STUB_CALLS.child"; wait; echo "mpcmdrun update finished" >> "$STUB_CALLS"
+  fi
+  echo "Signature update finished."; exit 0 ;; esac
 case " $* " in *" -DisableRemediation "*) ;; *) echo "remediation not disabled"; exit 9 ;; esac
 while [ "$#" -gt 0 ]; do [ "$1" = -File ] && file=$2; shift; done
 printf '%s\\n' "$file" >> "$STUB_SCANNED"
@@ -350,6 +355,26 @@ class DefenderScanTests(unittest.TestCase):
         self.assertEqual((wait["running"], wait["recovery"], wait["error"]),
                          (True, "MpCmdRun -SignatureUpdate: exit 0", self.NOT_RUNNING))
         self.assertTrue(record["control"]["detected"])
+
+    def test_a_hanging_mpcmdrun_update_is_stopped_with_its_child_at_the_deadline(self):
+        started = time.monotonic()
+        result = self.scan(env={"STUB_NOT_RUNNING": "always", "STUB_MPCMDRUN_UPDATE_HANGS": "1"})
+        elapsed = time.monotonic() - started
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("recovery: MpCmdRun -SignatureUpdate: stopped at the deadline", result.stdout)
+        self.assertLess(elapsed, 30, "the update must not outlast the wait budget")
+        calls = self.calls.read_text().splitlines()
+        self.assertNotIn("mpcmdrun update finished", calls)
+        child = int(Path(f"{self.calls}.child").read_text())
+        with self.assertRaises(ProcessLookupError, msg="the update's child must be stopped too"):
+            os.kill(child, 0)
+
+    def test_a_failed_wait_with_a_stopped_service_does_not_retry_the_update(self):
+        result = self.scan(env={"STUB_UPDATE_RPC": "1", "STUB_SERVICE_STOPPED": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(calls.count("update"), 1, "Defender never ran, so the failed update is not retried")
+        self.assertEqual(self.scanned_paths(), [])
 
     def test_a_stopped_defender_service_is_started(self):
         result = self.scan(env={"STUB_SERVICE_STOPPED": "1", "STUB_SERVICE_STARTS": "1"})
