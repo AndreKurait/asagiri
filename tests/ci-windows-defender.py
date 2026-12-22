@@ -389,7 +389,8 @@ class DefenderScanTests(unittest.TestCase):
         result = self.scan({msi: "RPCONCE"}, env={"STUB_NOT_RUNNING_AFTER_RPC": "2"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Microsoft Defender stopped while scanning {msi} (CmdTool: Failed with hr = 0x800106ba.", result.stdout)
-        self.assertIn("signatures 1.463.418.0: no threats in 6 files", result.stdout)
+        self.assertIn(f"signatures 1.463.418.0; from {msi} on, after an engine restart: Defender 1.1.26100.4, "
+                      "signatures 1.463.418.0: no threats in 6 files", result.stdout)
         record = json.loads(self.record.read_text(encoding="utf-8-sig"))
         recovery = record["scan_recovery"]
         self.assertEqual((recovery["file"], recovery["defender_exit"], recovery["retry_exit"]), (msi, 2, 0))
@@ -455,7 +456,8 @@ class DefenderScanTests(unittest.TestCase):
         self.assertEqual(record["scan_recovery"]["retry_exit"], 0)
         summary = self.summary.read_text(encoding="utf-8-sig")
         self.assertIn("| Engine stopped during the scans | probe/asagiri-win.exe: CmdTool: Failed with hr = 0x800106ba.", summary)
-        self.assertIn("EICAR control detected again, rescan MpCmdRun exit 0 |", summary)
+        self.assertIn("engine 1.1.26100.4, signatures 1.463.418.0 afterwards; EICAR control detected again, "
+                      "rescan MpCmdRun exit 0 |", summary)
         self.assertIn("| Defender status | after the signature update: running, 1 attempt(s) in ", summary)
         self.assertIn("after the scan failure of probe/asagiri-win.exe: running, 2 attempt(s) in ", summary)
 

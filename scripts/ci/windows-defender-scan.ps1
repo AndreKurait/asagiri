@@ -238,7 +238,8 @@ function Wait-DefenderStatus([string] $After) {
         } catch { $wait.recovery = "MpCmdRun -SignatureUpdate: $_" }
       }
     }
-    Start-Sleep -Milliseconds ([int]($StatusPollSeconds * 1000))
+    $left = ($deadline - (Get-Date)).TotalMilliseconds
+    Start-Sleep -Milliseconds ([int][math]::Max(0, [math]::Min($StatusPollSeconds * 1000, $left)))
   }
   $wait.seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
   if ($wait.running -and $wait.attempts -gt 1) {
@@ -421,7 +422,12 @@ function Invoke-DefenderScan {
     throw "Defender scan failed: $($threats.Count) threat(s), $($failed.Count) failed scan(s) in $($results.Count) files; see $Output"
   }
   if (-not $warnings.Count) {
-    Write-Host "Microsoft Defender $($status.AMEngineVersion), signatures $($status.AntivirusSignatureVersion): no threats in $($results.Count) files"
+    # After an engine restart the files from the retried one on were scanned
+    # by the restarted engine, whose versions may differ.
+    $restarted = if ($record.scan_recovery -and $record.scan_recovery.control) {
+      "; from $($record.scan_recovery.file) on, after an engine restart: Defender $($record.scan_recovery.engine), signatures $($record.scan_recovery.signatures)"
+    } else { '' }
+    Write-Host "Microsoft Defender $($status.AMEngineVersion), signatures $($status.AntivirusSignatureVersion)$($restarted): no threats in $($results.Count) files"
   }
 }
 
@@ -452,7 +458,7 @@ function Get-ProbeSummary {
   $recoveryText = if (-not $recovery) { 'none' }
     elseif (-not $recovery.control) { "$($recovery.file): $($recovery.error); Defender did not run again" }
     elseif (-not $recovery.control.detected) { "$($recovery.file): $($recovery.error); EICAR control not detected afterwards" }
-    else { "$($recovery.file): $($recovery.error); EICAR control detected again, rescan MpCmdRun exit $($recovery.retry_exit)" }
+    else { "$($recovery.file): $($recovery.error); engine $($recovery.engine), signatures $($recovery.signatures) afterwards; EICAR control detected again, rescan MpCmdRun exit $($recovery.retry_exit)" }
   $rows = [ordered]@{
     'Defender service, antivirus' = "$($record.service_enabled), $($record.antivirus_enabled)"
     'Running mode' = "$($record.running_mode)"
