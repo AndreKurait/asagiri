@@ -3060,7 +3060,7 @@ mod tests {
                 host_path: bad.into(),
                 ..Default::default()
             });
-            assert!(make("c_gpu_smuggle", &pod, &cfg_gpu_smuggle, &image, &no_lh).is_err(), "{bad}");
+            assert!(make("c_gpu_smuggle", &pod, &cfg_gpu_smuggle, &image).is_err(), "{bad}");
         }
 
         // Built-in Asagiri virtual GPU CDI maps to CtrRec.gpu_device_requests cleanly.
@@ -3072,7 +3072,7 @@ mod tests {
         };
         cfg_vgpu.cdi_devices = vec![pb::CdiDevice { name: want_cdi.into() }];
         if !cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-            let made_vgpu = make("c_vgpu", &pod, &cfg_vgpu, &image, &no_lh).unwrap();
+            let made_vgpu = make("c_vgpu", &pod, &cfg_vgpu, &image).unwrap();
             assert!(made_vgpu.rec.gpu_device_requests.is_some());
             if want_cdi == "gpu.asagiri.dev/apple=metal" {
                 let vgpu_env: Vec<&str> = made_vgpu.oci["process"]["env"]

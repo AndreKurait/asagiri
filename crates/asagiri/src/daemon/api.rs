@@ -14733,6 +14733,7 @@ mod ps_port_filter_tests {
         let image = asagiri_image::Image {
             mirror: None,
             name: "gpu-test:local".into(),
+            local_tag: true,
             digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
             index_digest: None,
             config_digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
