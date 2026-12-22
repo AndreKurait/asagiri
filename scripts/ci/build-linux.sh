@@ -46,13 +46,21 @@ fi
     [ "$#" -eq 2 ] && [ -f "$2" ]
     mode=$1
     engine=${2#crates/}; engine=${engine%/Cargo.toml}; engine=${engine%-init}
+    # Every workspace crate is compiled afresh, so a shared target directory
+    # never gives one checkout the build of a crate from another: the sources
+    # of a second checkout can be older than the outputs of the first, and
+    # Cargo then takes those outputs as current. Only registry dependencies
+    # are reused. Each comparison baseline cleans the crates it has.
     clean_workspace() {
-      set -- -p "$engine" -p "$engine-init" -p "$engine-image" \
-        -p "$engine-proto" -p "$engine-vmm"
-      # Older comparison baselines predate the shared protocol crate.
-      if [ -f "crates/$engine-share-proto/Cargo.toml" ]; then
-        set -- "$@" -p "$engine-share-proto"
-      fi
+      set --
+      for manifest in crates/*/Cargo.toml; do
+        name=$(sed -n "s/^name = \"\(.*\)\"\$/\1/p" "$manifest" | head -n 1)
+        [ -n "$name" ]
+        if grep -qx "name = \"$name\"" Cargo.lock; then
+          set -- "$@" -p "$name"
+        fi
+      done
+      [ "$#" -gt 0 ]
       cargo clean --locked "$@"
       cargo clean --locked --release "$@"
     }
