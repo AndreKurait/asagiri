@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the release Defender scan against a stub Defender: clean, threat, failed scan, a scan error
-behind exit 2, unavailable, the EICAR positive control, drive exclusions, and the pull-request probe
-that never fails."""
+behind exit 2, unavailable, a Defender that answers only after a wait or not at all, the EICAR
+positive control, drive exclusions, and the pull-request probe that never fails."""
 import hashlib
 import json
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,10 +46,27 @@ grep -q SCANERROR "$file" && scan_error
 grep -q BROKEN "$file" && exit 1
 exit 0
 """
+# The stand-in Defender cmdlets. STUB_UPDATE_RPC fails the first update the way
+# the hosted runner did, STUB_STATUS_FAILURES=N fails the first N status
+# queries, and STUB_CALLS keeps one line per call so the tests see the order.
 DEFENDER = """
-function Update-MpSignature { if ($env:STUB_UPDATE_FAILS) { throw 'update server unreachable' } }
+function Update-MpSignature {
+  $first = -not @([IO.File]::ReadAllLines($env:STUB_CALLS) | Where-Object { $_ -eq 'update' }).Count
+  [IO.File]::AppendAllLines($env:STUB_CALLS, [string[]]'update')
+  if ($env:STUB_UPDATE_FAILS) { throw 'update server unreachable' }
+  if ($env:STUB_UPDATE_RPC -and $first) { throw 'The remote procedure call failed.' }
+}
+function Get-Service([string] $Name) {
+  [pscustomobject]@{ Name = $Name; Status = if ($env:STUB_SERVICE_STOPPED) { 'Stopped' } else { 'Running' } }
+}
 function Get-MpComputerStatus {
+  $failed = @([IO.File]::ReadAllLines($env:STUB_CALLS) | Where-Object { $_ -eq 'status failed' }).Count
   if ($env:STUB_STATUS_FAILS) { throw 'Defender module not loaded' }
+  if ($failed -lt [int]$env:STUB_STATUS_FAILURES) {
+    [IO.File]::AppendAllLines($env:STUB_CALLS, [string[]]'status failed')
+    throw 'Provider load failure'
+  }
+  [IO.File]::AppendAllLines($env:STUB_CALLS, [string[]]'status')
   [pscustomobject]@{ AMServiceEnabled = $true; AntivirusEnabled = -not $env:STUB_DISABLED; AMRunningMode = 'Normal'
     RealTimeProtectionEnabled = $false; AMEngineVersion = '1.1.26100.4'; AntivirusSignatureVersion = '1.463.418.0'
     AntivirusSignatureLastUpdated = [datetime]'2026-12-18T05:00:00Z' }
@@ -71,7 +89,8 @@ PROBE_FILES = {"bin/asagiri-win.exe": "launcher", "bin/SHA256SUMS": "sums"}
 
 @unittest.skipUnless(PWSH or os.environ.get("GITHUB_ACTIONS"), "PowerShell is not installed")
 class DefenderScanTests(unittest.TestCase):
-    def scan(self, contents=None, env=None, omit=(), exclusions=(), probe=False):
+    def scan(self, contents=None, env=None, omit=(), exclusions=(), probe=False,
+             wait="-StatusWaitSeconds 2 -StatusPollSeconds 0.05"):
         self.temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         scanner = self.temporary / "ProgramFiles/Windows Defender/MpCmdRun.exe"
         scanner.parent.mkdir(parents=True)
@@ -87,17 +106,20 @@ class DefenderScanTests(unittest.TestCase):
         self.exclusions = [item.format(tmp=self.temporary) for item in exclusions]
         (stub / "exclusions").write_text("".join(f"{item}\n" for item in self.exclusions))
         self.removals, self.scanned, self.summary = stub / "removals", stub / "scanned", stub / "summary.md"
+        self.calls = stub / "calls"
+        self.calls.write_text("")
         self.record = self.temporary / "defender/defender-x86_64.json"
         if probe:
-            command = DEFENDER + f"& '{SCRIPT}' -Probe -ProbePath '{self.temporary / 'bin'}'"
+            command = DEFENDER + f"& '{SCRIPT}' -Probe -ProbePath '{self.temporary / 'bin'}' {wait}"
         else:
             command = (DEFENDER + f"& '{SCRIPT}' -Packages '{self.temporary / 'packages'}' "
-                       f"-Bundle '{self.temporary / 'bundle'}' -Output '{self.record}'")
+                       f"-Bundle '{self.temporary / 'bundle'}' -Output '{self.record}' {wait}")
         return subprocess.run([PWSH or "pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
                               env={**os.environ, "NO_COLOR": "1",
                                    "ProgramFiles": str(self.temporary / "ProgramFiles"),
                                    "STUB_EXCLUSIONS": str(stub / "exclusions"), "STUB_REMOVALS": str(self.removals),
                                    "STUB_SCANNED": str(self.scanned), "STUB_EICAR": EICAR,
+                                   "STUB_CALLS": str(self.calls), "STUB_STATUS_FAILURES": "0",
                                    "GITHUB_STEP_SUMMARY": str(self.summary), **(env or {})},
                               capture_output=True, text=True, timeout=120)
 
@@ -123,6 +145,10 @@ class DefenderScanTests(unittest.TestCase):
         record = json.loads(self.record.read_text(encoding="utf-8-sig"))
         self.assertEqual((record["engine"], record["signatures"]), ("1.1.26100.4", "1.463.418.0"))
         self.assertIsNone(record["signature_update_error"])
+        self.assertFalse(record["signature_update_retried"])
+        self.assertEqual([(wait["after"], wait["attempts"], wait["answered"], wait["error"])
+                          for wait in record["status_waits"]], [("signature update", 1, True, None)])
+        self.assertEqual(self.calls.read_text().splitlines(), ["update", "status"])
         self.assertEqual(record["mode"], "release")
         self.assertEqual(record["running_mode"], "Normal")
         self.assertTrue(record["archive_scanning_disabled"])
@@ -194,6 +220,57 @@ class DefenderScanTests(unittest.TestCase):
         self.assertIn("Defender signature update failed", result.stdout + result.stderr)
         record = json.loads(self.record.read_text(encoding="utf-8-sig"))
         self.assertIn("update server unreachable", record["signature_update_error"])
+        self.assertTrue(record["signature_update_retried"])
+        self.assertIn("update server unreachable", record["signature_update_retry_error"])
+        self.assertEqual(self.calls.read_text().splitlines(), ["update", "status", "update", "status"])
+
+    def test_a_defender_restart_after_the_update_is_waited_for_and_recorded(self):
+        result = self.scan(env={"STUB_UPDATE_RPC": "1", "STUB_STATUS_FAILURES": "3"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Microsoft Defender is not answering yet (attempt 1, WinDefend Running): Provider load failure",
+                      result.stdout)
+        self.assertIn("Microsoft Defender answered after 4 attempts in ", result.stdout)
+        self.assertIn("signatures 1.463.418.0: no threats in 6 files", result.stdout)
+        self.assertNotIn("::error::", result.stdout)
+        record = json.loads(self.record.read_text(encoding="utf-8-sig"))
+        self.assertEqual(record["signature_update_error"], "The remote procedure call failed.")
+        self.assertTrue(record["signature_update_retried"])
+        self.assertIsNone(record["signature_update_retry_error"])
+        first, second = record["status_waits"]
+        self.assertEqual((first["after"], first["attempts"], first["answered"], first["error"], first["service"]),
+                         ("signature update", 4, True, "Provider load failure", "Running"))
+        self.assertEqual((second["after"], second["attempts"], second["answered"], second["error"]),
+                         ("signature update retry", 1, True, None))
+        self.assertEqual(self.calls.read_text().splitlines(),
+                         ["update"] + ["status failed"] * 3 + ["status", "update", "status"])
+        self.assertTrue(record["control"]["detected"])
+        self.assertEqual(len(record["files"]), 6)
+
+    def test_a_defender_that_never_answers_fails_at_the_deadline_naming_the_error(self):
+        started = time.monotonic()
+        result = self.scan(env={"STUB_UPDATE_RPC": "1", "STUB_STATUS_FAILURES": "1000"},
+                           wait="-StatusWaitSeconds 1 -StatusPollSeconds 0.05")
+        self.assertLess(time.monotonic() - started, 60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stdout, r"::error::Microsoft Defender did not answer within 1 s after the signature "
+                         r"update \(\d+ attempt\(s\), WinDefend service: Running, last error: Provider load failure\); "
+                         r"the packages were not scanned")
+        self.assertNotIn("no threats", result.stdout)
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(calls.count("update"), 1, "no retry without an answer")
+        self.assertNotIn("status", calls)
+        self.assertGreater(calls.count("status failed"), 1, "the status query must be retried")
+        self.assertEqual(self.scanned_paths(), [], "nothing may be scanned without Defender")
+        self.assertFalse(self.record.exists())
+
+    def test_a_stopped_defender_service_fails_at_the_deadline(self):
+        result = self.scan(env={"STUB_SERVICE_STOPPED": "1"}, wait="-StatusWaitSeconds 0.5 -StatusPollSeconds 0.05")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("WinDefend service: Stopped, last error: the WinDefend service is Stopped); "
+                      "the packages were not scanned", result.stdout)
+        self.assertNotIn("no threats", result.stdout)
+        self.assertEqual(self.scanned_paths(), [])
+        self.assertFalse(self.record.exists())
 
     def test_a_missing_launcher_is_not_a_pass(self):
         result = self.scan(omit={"bundle/asagiri-win.exe"})
@@ -248,6 +325,22 @@ class DefenderScanTests(unittest.TestCase):
         self.assertIn(f"| Exclusions removed | {self.temporary} |", summary)
         self.assertIn("| Probe scan | 2 files, MpCmdRun exit codes: 0 x2 |", summary)
         self.assertIn("| Warnings | none |", summary)
+        self.assertIn("| Defender status | after the signature update: answered, 1 attempt(s) in ", summary)
+
+    def test_the_probe_waits_for_a_restarting_defender_too(self):
+        result = self.scan(probe=True, env={"STUB_UPDATE_RPC": "1", "STUB_STATUS_FAILURES": "2"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("::warning::", result.stdout)
+        record = self.probe_record(result.stdout)
+        self.assertEqual([(wait["attempts"], wait["answered"]) for wait in record["status_waits"]],
+                         [(3, True), (1, True)])
+        self.assertTrue(record["control"]["detected"])
+        summary = self.summary.read_text(encoding="utf-8-sig")
+        self.assertIn("| Signature update | failed after ", summary)
+        self.assertIn("The remote procedure call failed.; retry ", summary)
+        self.assertIn("| Defender status | after the signature update: answered, 3 attempt(s) in ", summary)
+        self.assertIn("last error: Provider load failure, after the signature update retry: answered, 1 attempt(s) in ",
+                      summary)
 
     def test_the_probe_turns_every_failure_into_a_warning_and_passes(self):
         result = self.scan({"bin/asagiri-win.exe": "THREAT", "bin/broken": "BROKEN", "bin/error": "SCANERROR"}, probe=True,
@@ -268,6 +361,7 @@ class DefenderScanTests(unittest.TestCase):
     def test_the_probe_passes_when_defender_cannot_be_queried(self):
         result = self.scan(probe=True, env={"STUB_STATUS_FAILS": "1"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("::warning::Microsoft Defender did not answer within 2 s after the signature update (", result.stdout)
         self.assertIn("::warning::The Microsoft Defender probe stopped early: Defender module not loaded", result.stdout)
         self.assertNotIn("::error::", result.stdout)
         self.assertIsNone(self.probe_record(result.stdout)["control"])

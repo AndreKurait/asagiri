@@ -10,6 +10,16 @@
 # mode, the exclusions and archive-scanning setting, the control result, and
 # each file's SHA-256, Authenticode status and scan result.
 #
+# A signature update can leave the Defender service briefly unreachable: on
+# the hosted runner Update-MpSignature has failed with "The remote procedure
+# call failed" and the next Get-MpComputerStatus with "Provider load
+# failure". So after the update the script waits, up to -StatusWaitSeconds
+# (120 s), until the WinDefend service is Running and Get-MpComputerStatus
+# answers, asking every -StatusPollSeconds (5 s); after a failed update that
+# Defender recovered from, it updates and waits once more. The record keeps
+# each wait's attempts, seconds, service state and last error. If Defender
+# does not answer by the deadline, the build fails naming the last error.
+#
 # -Probe -ProbePath DIR runs the same checks on DIR for pull requests. It is
 # evidence, not a gate: it prints the record, adds a table to the job summary,
 # reports every problem as a warning and always exits 0.
@@ -20,7 +30,10 @@ param(
   [Parameter(Mandatory, ParameterSetName = 'Release')]
   [Parameter(ParameterSetName = 'Probe')] [string] $Output,
   [Parameter(ParameterSetName = 'Probe')] [switch] $Probe,
-  [Parameter(Mandatory, ParameterSetName = 'Probe')] [string] $ProbePath
+  [Parameter(Mandatory, ParameterSetName = 'Probe')] [string] $ProbePath,
+  # The tests shorten the wait; the workflows use these defaults.
+  [ValidateRange(0, 600)] [double] $StatusWaitSeconds = 120,
+  [ValidateRange(0.01, 60)] [double] $StatusPollSeconds = 5
 )
 $ErrorActionPreference = 'Stop'
 # Exit codes are checked explicitly below.
@@ -38,6 +51,10 @@ $record = [ordered]@{
   signatures_updated = $null
   signature_update_error = $null
   signature_update_seconds = $null
+  signature_update_retried = $false
+  signature_update_retry_error = $null
+  signature_update_retry_seconds = $null
+  status_waits = @()
   service_enabled = $null
   antivirus_enabled = $null
   running_mode = $null
@@ -104,6 +121,39 @@ function Save-Record {
   ConvertTo-Json -InputObject $record -Depth 5 | Set-Content -Encoding utf8 $Output
 }
 
+# Asks until the WinDefend service is Running and Get-MpComputerStatus
+# answers, or the deadline passes, and returns the status or $null. The
+# record keeps the attempts, the seconds, the last service state and the
+# last error seen, also when a later attempt answered.
+function Wait-DefenderStatus([string] $After) {
+  $wait = [ordered]@{ after = $After; attempts = 0; seconds = $null; service = $null; error = $null; answered = $false }
+  $record.status_waits += $wait
+  $started = Get-Date
+  $deadline = $started.AddSeconds($StatusWaitSeconds)
+  while ($true) {
+    $wait.attempts += 1
+    $status = $null
+    try { $wait.service = "$((Get-Service -Name WinDefend).Status)" } catch { $wait.service = "unknown: $_" }
+    try {
+      $status = Get-MpComputerStatus
+      if (-not $status) { $wait.error = 'Get-MpComputerStatus returned nothing' }
+    } catch { $wait.error = "$_" }
+    if ($status -and $wait.service -ne 'Running') {
+      $wait.error = "the WinDefend service is $($wait.service)"
+      $status = $null
+    }
+    if ($status -or (Get-Date) -ge $deadline) { break }
+    Write-Host "Microsoft Defender is not answering yet (attempt $($wait.attempts), WinDefend $($wait.service)): $($wait.error)"
+    Start-Sleep -Milliseconds ([int]($StatusPollSeconds * 1000))
+  }
+  $wait.seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
+  $wait.answered = [bool]$status
+  if ($status -and $wait.attempts -gt 1) {
+    Write-Host "Microsoft Defender answered after $($wait.attempts) attempts in $($wait.seconds) s"
+  }
+  $status
+}
+
 function Invoke-DefenderScan {
   $updateStarted = Get-Date
   try { Update-MpSignature } catch {
@@ -111,7 +161,26 @@ function Invoke-DefenderScan {
     Write-Warning "Defender signature update failed; scanning with the installed signatures: $_"
   }
   $record.signature_update_seconds = [math]::Round(((Get-Date) - $updateStarted).TotalSeconds, 1)
-  $status = Get-MpComputerStatus
+  $status = Wait-DefenderStatus 'signature update'
+  # A restart during the update cuts the call off; now that Defender answers,
+  # try once more, then wait for it again.
+  if ($status -and $record.signature_update_error) {
+    $record.signature_update_retried = $true
+    $retryStarted = Get-Date
+    try { Update-MpSignature } catch {
+      $record.signature_update_retry_error = "$_"
+      Write-Warning "Defender signature update failed again; scanning with the installed signatures: $_"
+    }
+    $record.signature_update_retry_seconds = [math]::Round(((Get-Date) - $retryStarted).TotalSeconds, 1)
+    $status = Wait-DefenderStatus 'signature update retry'
+  }
+  if (-not $status) {
+    $wait = $record.status_waits[-1]
+    Stop-Scan ("Microsoft Defender did not answer within $StatusWaitSeconds s after the $($wait.after) " +
+      "($($wait.attempts) attempt(s), WinDefend service: $($wait.service), last error: $($wait.error)); the packages were not scanned")
+    # The probe stops here too: nothing can be scanned without Defender.
+    throw $wait.error
+  }
   $status | Select-Object AMServiceEnabled, AntivirusEnabled, AMRunningMode, RealTimeProtectionEnabled, AMEngineVersion,
     AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-Host
   $record.engine = $status.AMEngineVersion
@@ -263,12 +332,23 @@ function Get-ProbeSummary {
   } else { 'no files scanned' }
   $removedText = if ($record.exclusion_removal_error) { "removal failed: $($record.exclusion_removal_error)" } else { Join-Values $record.exclusions_removed }
   $updateText = if ($record.signature_update_error) { "failed after $($record.signature_update_seconds) s: $($record.signature_update_error)" } else { "$($record.signature_update_seconds) s" }
+  if ($record.signature_update_retried) {
+    $updateText += if ($record.signature_update_retry_error) {
+      "; retry failed after $($record.signature_update_retry_seconds) s: $($record.signature_update_retry_error)"
+    } else { "; retry $($record.signature_update_retry_seconds) s" }
+  }
+  $waitText = Join-Values @($record.status_waits | ForEach-Object {
+    $state = if ($_.answered) { 'answered' } else { 'no answer' }
+    $last = if ($_.error) { ", last error: $($_.error)" } else { '' }
+    "after the $($_.after): $state, $($_.attempts) attempt(s) in $($_.seconds) s$last"
+  })
   $rows = [ordered]@{
     'Defender service, antivirus' = "$($record.service_enabled), $($record.antivirus_enabled)"
     'Running mode' = "$($record.running_mode)"
     'Real-time protection' = "$($record.real_time_protection)"
     'Engine, signatures' = "$($record.engine), $($record.signatures) (updated $($record.signatures_updated))"
     'Signature update' = $updateText
+    'Defender status' = $waitText
     'Exclusions found' = Join-Values $record.exclusions
     'Exclusions removed' = $removedText
     'Exclusions left' = Join-Values $record.exclusions_after

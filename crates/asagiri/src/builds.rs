@@ -1089,14 +1089,30 @@ mod tests {
     #[test]
     fn a_follower_gives_what_it_printed_and_is_stopped_with_its_children() {
         let marker = format!("asagiri-builds-follow-{}", std::process::id());
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", &format!("echo '{{\"a\":1}}' >&2; sh -c 'exec sleep 30 {marker}' 2>/dev/null & sleep 30; wait")]);
-        let started = std::time::Instant::now();
-        let out = stderr_for(cmd, std::time::Duration::from_millis(500)).unwrap();
-        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
-        assert_eq!(values(&out), vec![json!({"a": 1})]);
-        let left = Command::new("pgrep").args(["-f", &marker]).output().unwrap();
-        assert!(left.stdout.is_empty(), "left running: {}", String::from_utf8_lossy(&left.stdout));
+        // The follower touches `printed` once it has printed and started its
+        // child. A machine slow enough (CI's Intel build under Rosetta) can
+        // reach the limit before the shell has even started: then nothing
+        // was printed, and nothing is the right answer. That round proves
+        // nothing about what is given, so it goes again with twice the limit.
+        let printed = std::env::temp_dir().join(format!("{marker}-printed"));
+        let mut limit = std::time::Duration::from_millis(500);
+        loop {
+            let _ = std::fs::remove_file(&printed);
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &format!("echo '{{\"a\":1}}' >&2; sh -c 'exec sleep 30 {marker}' 2>/dev/null & touch '{}'; sleep 30; wait", printed.display())]);
+            let started = std::time::Instant::now();
+            let out = stderr_for(cmd, limit).unwrap();
+            assert!(started.elapsed() < limit + std::time::Duration::from_millis(2500), "{:?}", started.elapsed());
+            let left = Command::new("pgrep").args(["-f", &marker]).output().unwrap();
+            assert!(left.stdout.is_empty(), "left running: {}", String::from_utf8_lossy(&left.stdout));
+            if printed.exists() {
+                let _ = std::fs::remove_file(&printed);
+                assert_eq!(values(&out), vec![json!({"a": 1})]);
+                break;
+            }
+            assert!(limit < std::time::Duration::from_secs(8), "the follower never printed within {limit:?}");
+            limit *= 2;
+        }
     }
 
     /// A build already removed (a second click, or several removed at once)
