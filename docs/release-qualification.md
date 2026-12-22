@@ -32,12 +32,15 @@ is not uploaded) and removes it afterwards. Hosted runner images can exclude
 whole drives from scanning, which would make every scan come back clean
 without examining anything, so on these disposable runners the script first
 removes any Defender exclusion that covers the scanned paths and records that
-it did. The job fails on a detection, on a failed scan, when the control is not
-detected, or when the Defender service is unavailable. A `defender-scan-<arch>`
-artifact keeps the versions, the running mode, the exclusions found and
-removed, whether archive scanning is disabled, the control result and each
-file's SHA-256, signature status and scan result; the release assets do not
-change.
+it did. A signature update can leave Defender briefly unreachable, so the
+script waits up to two minutes for the service to answer again, retries a
+failed update once it does, and records each wait. The job fails on a
+detection, on a failed scan, when the control is not detected, or when the
+Defender service is unavailable or still not answering after that wait. A
+`defender-scan-<arch>` artifact keeps the versions, the running mode, the
+exclusions found and removed, whether archive scanning is disabled, the
+control result, each wait for Defender, and each file's SHA-256, signature
+status and scan result; the release assets do not change.
 
 The release step itself runs only in Release packaging, so its first real run
 is the next release build. Pull requests run the same script with `-Probe` in
