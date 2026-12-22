@@ -175,6 +175,26 @@ fn probe_inference_reachable(url: &str) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
+/// Whether a `--gpus` container's `/v1/info` may probe the inference server:
+/// only when Asagiri's host-loopback rules would let it reach that port,
+/// so the probe tells it nothing the proxy would refuse.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+fn container_may_probe_inference(url: &str, allowed: impl Fn(u16) -> bool) -> bool {
+    parse_loopback_addr(url).is_some_and(|(addr, _)| allowed(addr.port()))
+}
+
+/// The largest request body the bridge reads for a route, before it reads
+/// any: the compute route takes up to 16 MiB, the inference routes up to
+/// 4 MiB, and every other request none.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+fn bridge_body_limit(method: &str, path: &str) -> usize {
+    match (method, path) {
+        ("POST", "/v1/metal/compute") => 16 << 20,
+        ("POST", "/v1/chat/completions" | "/v1/completions" | "/v1/embeddings") => 4 << 20,
+        _ => 0,
+    }
+}
+
 fn decode_chunked_body(raw: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -1590,6 +1610,12 @@ pub(crate) mod server {
         }
 
         let content_len = content_len.unwrap_or(0);
+        // Refuse a body the route does not take before reading any of it, so
+        // a GET or an unknown path cannot hold daemon memory.
+        if content_len > super::bridge_body_limit(&method, &path) {
+            let _ = write_json(&stream, 413, &json!({"error": format!("request body too large for {method} {path}")}));
+            return;
+        }
         // Acquire the single Metal compute permit BEFORE allocating or parsing
         // a large compute body so concurrent callers cannot exhaust daemon RAM.
         let compute_permit = if method == "POST" && path == "/v1/metal/compute" {
@@ -1655,7 +1681,10 @@ pub(crate) mod server {
             ("GET", "/v1/info" | "/health") => {
                 let info = super::metal::device_info();
                 let inf_url = super::effective_inference_url();
-                let inf_ok = inf_url.as_deref().is_some_and(super::probe_inference_reachable);
+                let inf_ok = inf_url.as_deref().is_some_and(|u| {
+                    super::container_may_probe_inference(u, crate::daemon::ports::inference_loopback_allowed)
+                        && super::probe_inference_reachable(u)
+                });
                 let payload = match info {
                     Some(d) => json!({
                         "ok": true,
@@ -1831,6 +1860,27 @@ pub(crate) mod server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bridge_reads_a_body_only_for_routes_that_take_one() {
+        assert_eq!(bridge_body_limit("POST", "/v1/metal/compute"), 16 << 20);
+        for path in ["/v1/chat/completions", "/v1/completions", "/v1/embeddings"] {
+            assert_eq!(bridge_body_limit("POST", path), 4 << 20, "{path}");
+        }
+        for (method, path) in [("GET", "/v1/info"), ("GET", "/health"), ("GET", "/v1/models"), ("POST", "/v1/info"),
+            ("PUT", "/v1/metal/compute"), ("POST", "/v1/unknown"), ("GET", "/v1/chat/completions")]
+        {
+            assert_eq!(bridge_body_limit(method, path), 0, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn a_container_probes_the_inference_port_only_where_loopback_rules_allow() {
+        assert!(container_may_probe_inference("http://127.0.0.1:8080", |p| p == 8080));
+        assert!(!container_may_probe_inference("http://127.0.0.1:8080", |_| false));
+        assert!(!container_may_probe_inference("http://127.0.0.1:8080", |p| p == 11434));
+        assert!(!container_may_probe_inference("http://192.0.2.1:8080", |_| true));
+    }
 
     #[test]
     fn gpu_support_is_off_unless_turned_on() {
