@@ -775,6 +775,21 @@ pub const CONTAINERD_API_PORT: u32 = 1044;
 /// Kiri numbers it 1042, which is Asagiri's `BUILDKIT_PORT`.
 pub const HOST_UDP_PORT: u32 = 1045;
 
+/// vsock port of the host's Apple Silicon GPU socket relay (`--gpus` on macOS,
+/// Kiri-1546). Each connection to [`GPU_BRIDGE_GUEST_SOCK`] inside the VM is
+/// relayed to `~/.asagiri/run/gpu.sock` on the Mac, only while GPU support is
+/// on. Kiri numbers it 1043, which is Asagiri's `BUILD_SSH_PORT`.
+pub const GPU_BRIDGE_PORT: u32 = 1046;
+
+/// Path where the guest agent listens for GPU bridge connections (inside a
+/// root-only `0700` directory in the VM). Bind-mounted ONLY into containers
+/// created with `--gpus`, never visible to other containers.
+pub const GPU_BRIDGE_GUEST_SOCK: &str = "/run/asagiri-gpu/gpu.sock";
+
+/// Path inside a `--gpus` container on macOS where [`GPU_BRIDGE_GUEST_SOCK`]
+/// is bind-mounted (and advertised via `ASAGIRI_GPU_BRIDGE`).
+pub const GPU_BRIDGE_CONTAINER_SOCK: &str = "/run/asagiri/gpu.sock";
+
 pub mod crilog;
 pub mod layertar;
 
@@ -3040,6 +3055,17 @@ mod tests {
             assert!(ports[i + 1..].iter().all(|b| b != a), "vsock port {a} is used twice");
         }
         const { assert!(EGRESS_ICMP_MIN_FRAME <= EGRESS_ICMP_MAX_FRAME) };
+    }
+
+    #[test]
+    fn the_gpu_bridge_takes_its_own_vsock_number() {
+        // Kiri's 1043 is Asagiri's BUILD_SSH_PORT; the GPU bridge takes the
+        // next free Asagiri number.
+        let ports = [HOST_PORT, COPY_PORT, DNS_RELAY_PORT, EGRESS_TCP_PORT, EGRESS_ICMP_PORT, USB_PORT, LAYER_PORT, BUILDKIT_PORT, BUILD_SSH_PORT, CONTAINERD_API_PORT, HOST_UDP_PORT, GPU_BRIDGE_PORT];
+        assert_eq!(GPU_BRIDGE_PORT, 1046);
+        for (i, a) in ports.iter().enumerate() {
+            assert!(ports[i + 1..].iter().all(|b| b != a), "vsock port {a} is used twice");
+        }
     }
 
     #[test]

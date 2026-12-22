@@ -2548,6 +2548,20 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
             let body = c.value;
             crate::win::spawn_logged("asagiri-rtr-set", move || router_ports(Some(body)));
         }
+        // Settings -> GPU: passthrough state, live self-test, inference probe.
+        "gpu" => {
+            crate::win::spawn_logged("asagiri-gpu-get", || gpu_status(None));
+        }
+        "setgpu" => {
+            let body = c.value;
+            crate::win::spawn_logged("asagiri-gpu-set", move || gpu_status(Some(body)));
+        }
+        "gputest" => {
+            crate::win::spawn_logged("asagiri-gpu-test", gpu_test);
+        }
+        "gpudetect" => {
+            crate::win::spawn_logged("asagiri-gpu-detect", gpu_detect);
+        }
         // The USB view: usbipd-win's devices, and which are in WSL.
         "usb" => {
             crate::win::spawn_logged("asagiri-usb-list", || emit(crate::usb::list().to_string()));
@@ -2982,6 +2996,52 @@ fn router_ports(set: Option<Value>) {
     }
     let mut v = client::get("/asagiri/domains").unwrap_or_else(|e| json!({"error": e.to_string()}));
     v["type"] = json!("routerports");
+    emit(v.to_string());
+}
+
+/// Settings -> GPU: reads (or updates, then reads) GPU passthrough state.
+fn gpu_status(set: Option<Value>) {
+    let saved = if let Some(body) = set {
+        match expect_ok(client::request("POST", "/asagiri/gpu", Some(&body))) {
+            Ok(()) => {
+                emit(notice("ok", &tr("GPU settings saved")));
+                Some(true)
+            }
+            Err(e) => {
+                emit(notice("error", &trf("Could not save: {error}", &[("error", &e)])));
+                Some(false)
+            }
+        }
+    } else {
+        None
+    };
+    let mut v = client::get("/asagiri/gpu").unwrap_or_else(|e| json!({"error": e.to_string()}));
+    v["type"] = json!("gpu");
+    if let Some(ok) = saved {
+        v["saved"] = json!(ok);
+    }
+    emit(v.to_string());
+}
+
+/// Settings > GPU: runs the engine's live GPU self-test.
+fn gpu_test() {
+    let mut v = match client::request("POST", "/asagiri/gpu/test", Some(&json!({}))) {
+        Ok(r) if r.ok() => r.json(),
+        Ok(r) => json!({"ok": false, "error": r.error()}),
+        Err(e) => json!({"ok": false, "error": e.to_string()}),
+    };
+    v["type"] = json!("gputest");
+    emit(v.to_string());
+}
+
+/// Settings -> GPU: probes local loopback ports for inference servers.
+fn gpu_detect() {
+    let mut v = match client::request("POST", "/asagiri/gpu/detect", Some(&json!({}))) {
+        Ok(r) if r.ok() => r.json(),
+        Ok(r) => json!({"error": r.error()}),
+        Err(e) => json!({"error": e.to_string()}),
+    };
+    v["type"] = json!("gpudetect");
     emit(v.to_string());
 }
 
