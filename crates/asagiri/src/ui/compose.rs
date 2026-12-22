@@ -9836,9 +9836,12 @@ include: &inc
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// The list reads its projects side by side: each project's Compose run
-    /// here waits until another project's is going too, which never happens
-    /// when the rows are read one after another.
+    /// The list reads its projects side by side: each project's first
+    /// `config --variables` run here waits until another project's is going
+    /// too, which never happens when the rows are read one after another.
+    /// Only the first: a project can ask again in its own reading (an older
+    /// Compose's table after its JSON; a slow machine, past the names' few
+    /// seconds), and such a run can meet the other's just as well.
     #[cfg(unix)]
     #[test]
     fn the_list_reads_its_projects_side_by_side() {
@@ -9850,6 +9853,8 @@ include: &inc
             let (d, docker) = (dir(), std::path::Path::new(&docker).display().to_string());
             let script = format!(
                 "case \"$*\" in *'config --variables'*) ;; *) exec '{docker}' \"$@\";; esac\n\
+                 p=; n=; for a; do if [ -n \"$n\" ]; then p=$a; break; fi; [ \"$a\" = -p ] && n=1; done\n\
+                 mkdir '{d}/first.'\"$p\" 2>/dev/null || exec '{docker}' \"$@\"\n\
                  : > '{d}/in.'$$\ni=0\n\
                  while [ \"$(ls '{d}' | grep -c '^in\\.')\" -lt 2 ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done\n\
                  [ \"$(ls '{d}' | grep -c '^in\\.')\" -ge 2 ] && echo met >> '{d}/met'\n\
