@@ -33,7 +33,7 @@ static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Persisted GPU preferences in `~/.asagiri/gpu.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuConfig {
     /// Whether Asagiri's GPU support is on: `--gpus`, CDI device names,
     /// DeviceRequests and (on Apple silicon) the built-in Metal bridge and its
@@ -47,15 +47,6 @@ pub struct GpuConfig {
     /// `/run/asagiri/gpu.sock`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_url: Option<String>,
-}
-
-impl Default for GpuConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            inference_url: None,
-        }
-    }
 }
 
 /// Validates an inference upstream URL: strictly loopback HTTP
@@ -1840,6 +1831,14 @@ pub(crate) mod server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_support_is_off_unless_turned_on() {
+        // No gpu.json, or one without `enabled`: off, as Asagiri ships it.
+        assert!(!GpuConfig::default().enabled);
+        assert!(!serde_json::from_str::<GpuConfig>("{}").unwrap().enabled);
+        assert!(serde_json::from_str::<GpuConfig>(r#"{"enabled":true}"#).unwrap().enabled);
+    }
 
     #[test]
     fn inference_url_allows_only_loopback_http() {
