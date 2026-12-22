@@ -15,6 +15,7 @@ mod firewall;
 mod fsview;
 mod holder_is_orphan;
 mod hostopts;
+mod icmp_relay;
 mod inroot;
 mod keeper;
 mod layers;

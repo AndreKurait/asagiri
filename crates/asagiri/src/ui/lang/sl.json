@@ -726,6 +726,7 @@
   "{dev} is available natively on this host for containers started with {flag}.": "{dev} je neposredno na voljo na tem gostitelju za zabojnike, zagnane z {flag}.",
   "Enable {opt} in {file} and restart WSL to expose {dev}.": "Omogočite {opt} v {file} in znova zaženite WSL, da izpostavite {dev}.",
   "Unavailable on this host ({dev} not found).": "Ni na voljo na tem gostitelju ({dev} ni bil najden).",
+  "Userspace NAT is enabled ({source}). Turn it off to choose macOS NAT or Host relay.": "Userspace NAT je omogočen ({source}). Izklopite ga, če želite izbrati macOS NAT ali posredovanje gostitelja.",
   "Networks": "Omrežja",
   "Networks you create with <code>docker network create</code> show up here.": "Omrežja, ki jih ustvarite z <code>docker network create</code>, se prikažejo tukaj.",
   "Networks you have keep their addresses.": "Omrežja, ki jih že imate, obdržijo svoje naslove.",

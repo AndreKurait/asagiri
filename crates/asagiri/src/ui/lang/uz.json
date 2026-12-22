@@ -650,6 +650,7 @@
   "{dev} is available natively on this host for containers started with {flag}.": "{dev} uşbu xostda {flag} bilan işga tuşirilgan konteynerlar uçun bevosita mavjud.",
   "Enable {opt} in {file} and restart WSL to expose {dev}.": "{dev} ni oçiş uçun {file} faylida {opt} ni yoqing va WSLni qayta işga tuşiring.",
   "Unavailable on this host ({dev} not found).": "Uşbu xostda mavjud emas ({dev} topilmadi).",
+  "Userspace NAT is enabled ({source}). Turn it off to choose macOS NAT or Host relay.": "Userspace NAT yoqilgan ({source}). macOS NAT yoki xost releysini tanlash uchun uni o'chiring.",
   "Networks": "Tarmoqlar",
   "Networks you create with <code>docker network create</code> show up here.": "<code>docker network create</code> orqali yaratgan tarmoqlaringiz şu yerda körinadi.",
   "Networks you have keep their addresses.": "Mavjud tarmoqlaringiz öz manzillarini saqlab qoladi.",

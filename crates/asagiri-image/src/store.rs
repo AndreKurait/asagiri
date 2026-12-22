@@ -447,6 +447,7 @@ impl Store {
     }
 
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Store> {
+        let _ = process_started();
         let root = root.into();
         let blobs = root.join("blobs/sha256");
         if !blobs.is_dir() {
@@ -2431,18 +2432,107 @@ fn entry_bytes(path: &Path) -> u64 {
     total
 }
 
+static PROCESS_STARTED: OnceLock<std::time::SystemTime> = OnceLock::new();
+/// Clock slack when comparing a same-PID temp file's mtime against this
+/// process's start time (covers coarse kernel timestamps such as Linux
+/// `CLOCK_REALTIME_COARSE` and 1s filesystem timestamp granularity).
+const PID_REUSE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn process_started() -> std::time::SystemTime {
+    *PROCESS_STARTED.get_or_init(std::time::SystemTime::now)
+}
+
+/// Extracts the writing process's PID from a store temp filename:
+/// `ingest.<pid>.<n>[.<nanos>]`, `layertar.<hex64>.<pid>.<n>`,
+/// `<hex64>.<pid>.<n>`, `<file>.<pid>.<n>.tmp`, or `scan-<pid>-<hex>`.
+/// Validates the full known format before accepting PID 1 (when the daemon
+/// runs as PID 1 in a container/namespace, Kiri-1516); for any other name the
+/// first number is the id, and a first number of 0 or 1 gives none, so an
+/// unrecognised or malformed filename with `1` is never mistaken for PID 1
+/// and the write counter after it is never taken for the writer.
+fn leftover_pid(name: &str) -> Option<u32> {
+    let parse_known_pid = |s: &str| s.parse::<u32>().ok().filter(|n| *n >= 1 && s.len() < 11);
+    let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let is_hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_hex64 = |s: &str| s.len() == 64 && is_hex(s);
+
+    if let Some(rest) = name.strip_prefix("ingest.") {
+        let parts: Vec<&str> = rest.split('.').collect();
+        if ((parts.len() == 2 && is_digits(parts[1])) || (parts.len() == 3 && is_digits(parts[1]) && is_digits(parts[2])))
+            && let Some(p) = parse_known_pid(parts[0])
+        {
+            return Some(p);
+        }
+    }
+    if let Some(rest) = name.strip_prefix("layertar.") {
+        let parts: Vec<&str> = rest.split('.').collect();
+        if parts.len() == 3
+            && is_hex64(parts[0])
+            && is_digits(parts[2])
+            && let Some(p) = parse_known_pid(parts[1])
+        {
+            return Some(p);
+        }
+    }
+    if let Some(rest) = name.strip_prefix("scan-") {
+        let parts: Vec<&str> = rest.split('-').collect();
+        if parts.len() == 2
+            && is_hex(parts[1])
+            && let Some(p) = parse_known_pid(parts[0])
+        {
+            return Some(p);
+        }
+    }
+    if let Some(stem) = name.strip_suffix(".tmp") {
+        // `jsonfile::replace_at` writes `<name>.<pid>.<seq>.tmp`.
+        let mut rev = stem.rsplitn(3, '.');
+        if let (Some(seq), Some(pid), Some(prefix)) = (rev.next(), rev.next(), rev.next())
+            && !prefix.is_empty()
+            && is_digits(seq)
+            && let Some(p) = parse_known_pid(pid)
+        {
+            return Some(p);
+        }
+    }
+    let parts: Vec<&str> = name.split('.').collect();
+    if parts.len() == 3
+        && is_hex64(parts[0])
+        && is_digits(parts[2])
+        && let Some(p) = parse_known_pid(parts[1])
+    {
+        return Some(p);
+    }
+    // Otherwise the first number is the id, never the counter after an id
+    // of 0 or 1 (then the name carries none and its age decides).
+    name.split(['.', '-']).filter(|p| p.len() < 11).find_map(|p| p.parse::<u32>().ok()).filter(|n| *n > 1)
+}
+
 /// Whether a file in `tmp/` (or a `*.tmp` beside the index) is what a write
 /// that never finished left: its name carries the writing process's id
 /// (`<hex>.<pid>.<n>`, `ingest.<pid>.<n>`, `images.json.<pid>.<n>.tmp`,
-/// `scan-<pid>-<hex>`), and that process is gone. A name that carries no id
-/// is gone enough when a day old.
+/// `scan-<pid>-<hex>`), and that process is gone. When the recorded PID
+/// equals this process's own PID (such as PID 1 after a container restart),
+/// a file modified before this process started is treated as a leftover from
+/// an earlier incarnation. A name that carries no id is gone enough when a
+/// day old.
+pub fn is_leftover_tmp(name: &str, path: &Path) -> bool {
+    leftover(name, path)
+}
+
 fn leftover(name: &str, path: &Path) -> bool {
-    let pid = name.split(['.', '-']).filter(|p| p.len() < 11).find_map(|p| p.parse::<u32>().ok());
-    let old = || fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86_400);
-    match pid {
-        Some(p) if p == std::process::id() => false,
-        // 0 or 1 that is not this process is no writer to ask (1 is init,
-        // always alive): its age decides, never the counter after it.
+    leftover_for_pid(name, path, std::process::id(), process_started())
+}
+
+fn leftover_for_pid(name: &str, path: &Path, my_pid: u32, started: std::time::SystemTime) -> bool {
+    let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+    let old = || mtime.and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86_400);
+    match leftover_pid(name) {
+        Some(p) if p == my_pid => {
+            let from_prior_run = mtime.is_some_and(|t| started.checked_sub(PID_REUSE_GRACE).is_some_and(|cutoff| t < cutoff));
+            from_prior_run || old()
+        }
+        // 1 that is not this process is no writer to ask (1 is init,
+        // always alive): its age decides.
         Some(p) if p > 1 => !crate::proc::alive(p),
         _ => old(),
     }
@@ -4048,6 +4138,52 @@ mod integ_tests {
     }
 
     #[test]
+    fn leftover_keeps_live_temp_files_when_daemon_is_pid_1() {
+        let (root, _store) = fresh("leftover-pid1");
+        let started_now = std::time::SystemTime::now();
+        let hex64 = "a".repeat(64);
+        let pid1_live = [
+            "ingest.1.0".to_owned(),
+            "ingest.1.1".to_owned(),
+            "ingest.1.42".to_owned(),
+            "ingest.1.42.01234567".to_owned(),
+            format!("layertar.{hex64}.1.42"),
+            format!("{hex64}.1.42"),
+            "images.json.1.42.tmp".to_owned(),
+            "scan-1-abcdef".to_owned(),
+        ];
+        for name in &pid1_live {
+            let path = root.join("tmp").join(name);
+            fs::write(&path, b"in-flight").unwrap();
+            assert_eq!(leftover_pid(name), Some(1), "expected PID 1 for {name}");
+            assert!(
+                !leftover_for_pid(name, &path, 1, started_now),
+                "PID 1 daemon must never treat its own temp file {name} as leftover (Kiri-1516)"
+            );
+            // A file left behind by an earlier crashed PID 1 daemon (mtime older
+            // than this incarnation's start time) MUST still be swept.
+            let later_start = started_now + std::time::Duration::from_secs(60);
+            assert!(
+                leftover_for_pid(name, &path, 1, later_start),
+                "prior PID 1 daemon's leftover {name} must be swept after restart"
+            );
+        }
+        // Fallback and malformed names must not treat `1` as PID 1.
+        assert_eq!(leftover_pid("custom.1.blob"), None);
+        assert_eq!(leftover_pid("custom-1-blob"), None);
+        assert_eq!(leftover_pid("ingest.1"), None);
+        assert_eq!(leftover_pid("custom.1.blob.tmp"), None);
+        assert_eq!(leftover_pid(&format!("{hex64}.1")), None);
+        assert_eq!(leftover_pid("scan-1-nothex!"), None);
+
+        let dead = root.join("tmp").join("ingest.999999999.2");
+        fs::write(&dead, b"aborted").unwrap();
+        assert_eq!(leftover_pid("ingest.999999999.2"), Some(999_999_999));
+        assert!(leftover_for_pid("ingest.999999999.2", &dead, 1, started_now), "dead PID temp file must still be swept");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn layer_tar_lru_eviction_keeps_newest_and_pinned_and_regenerates_evicted() {
         let (root, store) = fresh("layer-tar-lru");
         let p1 = vec![b'1'; 16_384];
@@ -4415,6 +4551,58 @@ mod integ_tests {
         assert!(!store.blob_path(&shared.0).unwrap().exists());
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_local_load_keeps_its_blob_from_eviction() {
+        // Upstream's form of this test (Kiri-1478) also recorded a pulled
+        // image with the same layer and expected the blob kept. In Asagiri a
+        // loaded layer that a pull also brought takes that pull's repository
+        // (fill_layer_sources), so its blob may go and is fetched again (see
+        // the test above). What must hold under the race is the case with no
+        // registry to ask: a load publishing its image while evictions run.
+        use std::sync::{Arc, Barrier};
+
+        for iter in 0..32 {
+            let (root, store) = fresh(&format!("concurrent-local-{iter}"));
+            let store = Arc::new(store);
+            let blob = put_blob(&store, b"layer bytes only a local load has");
+
+            // Local load holds a pin until after its image is published to images.json.
+            let local_pin = store.pin(&blob.0);
+            let mut local = image(&store, "local-loaded:1", std::slice::from_ref(&blob));
+            local.digest = local.config_digest.clone();
+            local.layers[0].source = None;
+
+            let barrier = Arc::new(Barrier::new(3));
+            let evictors: Vec<_> = (0..2)
+                .map(|_| {
+                    let s = Arc::clone(&store);
+                    let b = Arc::clone(&barrier);
+                    let d = blob.0.clone();
+                    std::thread::spawn(move || {
+                        b.wait();
+                        for _ in 0..16 {
+                            s.evict_unpacked_blob(&d);
+                        }
+                    })
+                })
+                .collect();
+
+            barrier.wait();
+            store.put_image(local).unwrap();
+            drop(local_pin);
+            for t in evictors {
+                t.join().unwrap();
+            }
+
+            assert!(
+                store.blob_path(&blob.0).unwrap().exists(),
+                "iter {iter}: the blob of a locally loaded layer was evicted while its image was published"
+            );
+            assert_eq!(store.evict_unpacked_blob(&blob.0), 0, "iter {iter}: kept after the load too");
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     /// The kill tests run the write in a child process (this test binary

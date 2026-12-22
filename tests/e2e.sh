@@ -344,6 +344,48 @@ t image-inspect-rootfs-diffid "same" bash -c "cfg=blobs/sha256/\$($D image inspe
 # A pulled layer Asagiri dropped once unpacked comes back from its registry for
 # a save: rebuilt from the guest, the saved config and image ID changed (#1424).
 t save-keeps-pulled-config "same" bash -c "f=\$(mktemp); $D save alpine > \$f; cfg=\$(tar -xOf \$f manifest.json | sed -n 's/.*\"Config\":\"blobs\/sha256\/\([0-9a-f]*\)\".*/\1/p'); [ \"sha256:\$cfg\" = \"\$($D image inspect -f '{{.Id}}' alpine)\" ] && tar -tf \$f | grep -qx index.json && tar -tf \$f | grep -qx oci-layout && echo same; rm -f \$f"
+# Locally loaded/built layers have no registry source to re-fetch from: keep
+# their compressed blobs after container create so docker save preserves exact
+# rootfs.diff_ids and config digest (Paketo Buildpacks / Spring Boot, Kiri-1478).
+t save-loaded-keeps-diffid "same" bash -c "
+  set -e
+  td=\$(mktemp -d)
+  trap 'rm -rf \"\$td\"; $D rm -f asagiri-1478-c >/dev/null 2>&1 || true; $D rmi -f asagiri-test/nc-1478:1 >/dev/null 2>&1 || true' EXIT
+  python3 - \"\$td/img.tar\" <<'PY'
+import gzip, hashlib, io, json, sys, tarfile
+lb = io.BytesIO()
+with tarfile.open(fileobj=lb, mode='w', format=tarfile.USTAR_FORMAT) as tf:
+    for name, body in [('b.txt', b'two\n'), ('a.txt', b'one\n')]:
+        ti = tarfile.TarInfo(name)
+        ti.size = len(body); ti.mode = 0o644; ti.mtime = 315532800; ti.uname = 'root'; ti.gname = 'root'
+        tf.addfile(ti, io.BytesIO(body))
+raw = lb.getvalue()
+diff_id = 'sha256:' + hashlib.sha256(raw).hexdigest()
+gz = gzip.compress(raw, mtime=0)
+cfg = json.dumps({'os': 'linux', 'architecture': 'amd64', 'config': {}, 'rootfs': {'type': 'layers', 'diff_ids': [diff_id]}}).encode()
+cfg_h = hashlib.sha256(cfg).hexdigest()
+man = json.dumps([{'Config': f'{cfg_h}.json', 'RepoTags': ['asagiri-test/nc-1478:1'], 'Layers': ['layer.tar.gz']}]).encode()
+with tarfile.open(sys.argv[1], 'w') as out:
+    for n, b in [(f'{cfg_h}.json', cfg), ('layer.tar.gz', gz), ('manifest.json', man)]:
+        ti = tarfile.TarInfo(n); ti.size = len(b); ti.mode = 0o644; out.addfile(ti, io.BytesIO(b))
+PY
+  $D load -i \"\$td/img.tar\" >/dev/null
+  want_id=\$($D image inspect -f '{{.Id}}' asagiri-test/nc-1478:1)
+  want_diff=\$($D image inspect -f '{{index .RootFS.Layers 0}}' asagiri-test/nc-1478:1)
+  $D create --name asagiri-1478-c asagiri-test/nc-1478:1 /bin/true >/dev/null
+  $D save asagiri-test/nc-1478:1 -o \"\$td/saved.tar\"
+  python3 - \"\$td/saved.tar\" \"\$want_id\" \"\$want_diff\" <<'PY'
+import hashlib, json, sys, tarfile
+with tarfile.open(sys.argv[1], 'r') as tf:
+    man = json.loads(tf.extractfile('manifest.json').read())
+    cfg_bytes = tf.extractfile(man[0]['Config']).read()
+cfg_id = 'sha256:' + hashlib.sha256(cfg_bytes).hexdigest()
+diff = json.loads(cfg_bytes)['rootfs']['diff_ids'][0]
+assert cfg_id == sys.argv[2], f'id {cfg_id} != {sys.argv[2]}'
+assert diff == sys.argv[3], f'diff {diff} != {sys.argv[3]}'
+print('same')
+PY
+"
 code pull-missing 1 $D pull "$ASAGIRI_REG/asagiri-does-not-exist/nope:none"
 t rmi "Untagged" $D rmi "$ASAGIRI_REG/alpine:3.21"
 code rmi-missing 1 $D rmi "$ASAGIRI_REG/alpine:3.21"
@@ -695,11 +737,9 @@ t on-failure "2" bash -c "$D run -d --name flaky --restart on-failure:2 alpine s
 t always "true" bash -c "$D run -d --name alw --restart always alpine sh -c 'sleep 0.2' >/dev/null; sleep 1.5; $D inspect -f '{{gt .RestartCount 0}}' alw"
 t stop-ends-always "Exited" bash -c "$D stop alw >/dev/null; sleep 1; $D ps -a --filter name=alw --format '{{.Status}}'"
 code rm-with-restart-refused 125 $D run --rm --restart always alpine true
-# Single-copy layer loss recovery contract: when a host layer blob was already
-# evicted after durable guest unpack, deleting the single unpacked copy from
-# the guest disk makes `docker start` refuse with `Conflict` (`is gone from
-# the engine`) rather than silently reading a vanished host blob, without
-# affecting shared base layers.
+# Locally loaded layers keep their host blobs (Kiri-1478), so deleting the unpacked
+# copy from the guest disk lets `docker start` restore the layer from the host
+# blob and succeed without affecting shared base layers.
 RELAYER_PY='import hashlib, io, json, sys, tarfile
 tag, arch, base_diff = sys.argv[1:4]
 def add(tf, name, data):
@@ -718,9 +758,9 @@ with tarfile.open(fileobj=out, mode="w") as tf:
     add(tf, "manifest.json", json.dumps([{"Config": "config.json", "RepoTags": [tag], "Layers": ["base.tar", "top.tar"]}]).encode())
 sys.stdout.buffer.write(out.getvalue())'
 if [ "$SYS" = mac ]; then
-  t start-restores-layer "conflict-ok: " bash -c "set -o pipefail; $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; arch=\$($D version --format '{{.Server.Arch}}'); bdiff=\$($D image inspect -f '{{index .RootFS.Layers 0}}' busybox:1.36); if python3 -c \"\$1\" e2e-relayer-img:1 \"\$arch\" \"\$bdiff\" | $D load -q >/dev/null && $D run --name relayer e2e-relayer-img:1 sh -c 'cat /relayer-marker >/dev/null' && $D run --rm --privileged alpine sh -c 'mkdir -p /m && mount -t ext4 /dev/vda /m && for d in /m/layers/*/; do [ -e \$d/relayer-marker ] && rm -rf \$d \${d%/}.done; done; umount /m'; then out=\$($D start -a relayer 2>&1); rc=\$?; $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; [ \"\$rc\" -ne 0 ] && [[ \"\$out\" == *\"is gone from the engine\"* ]] && echo \"conflict-ok: \$out\" || echo \"unexpected(rc=\$rc): \$out\"; else $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; echo setup-failed; fi" _ "$RELAYER_PY"
+  t start-restores-layer "restored-ok: marker" bash -c "set -o pipefail; $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; arch=\$($D version --format '{{.Server.Arch}}'); bdiff=\$($D image inspect -f '{{index .RootFS.Layers 0}}' busybox:1.36); if python3 -c \"\$1\" e2e-relayer-img:1 \"\$arch\" \"\$bdiff\" | $D load -q >/dev/null && $D run --name relayer e2e-relayer-img:1 sh -c 'cat /relayer-marker' >/dev/null && $D run --rm --privileged alpine sh -c 'mkdir -p /m && mount -t ext4 /dev/vda /m && for d in /m/layers/*/; do [ -e \$d/relayer-marker ] && rm -rf \$d \${d%/}.done; done; umount /m'; then out=\$($D start -a relayer 2>&1); rc=\$?; $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; [ \"\$rc\" -eq 0 ] && echo \"restored-ok: \$out\" || echo \"unexpected(rc=\$rc): \$out\"; else $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; echo setup-failed; fi" _ "$RELAYER_PY"
 else
-  t start-restores-layer "conflict-ok: " bash -c "set -o pipefail; $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; arch=\$($D version --format '{{.Server.Arch}}'); bdiff=\$($D image inspect -f '{{index .RootFS.Layers 0}}' busybox:1.36); if python3 -c \"\$1\" e2e-relayer-img:1 \"\$arch\" \"\$bdiff\" | $D load -q >/dev/null && $D run --name relayer e2e-relayer-img:1 sh -c 'cat /relayer-marker >/dev/null' && $D run --rm --privileged --pid host alpine nsenter -t 1 -m -- sh -c 'for d in /var/lib/asagiri/layers/*/; do [ -e \$d/relayer-marker ] && rm -rf \$d \${d%/}.done; done; true'; then out=\$($D start -a relayer 2>&1); rc=\$?; $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; [ \"\$rc\" -ne 0 ] && [[ \"\$out\" == *\"is gone from the engine\"* ]] && echo \"conflict-ok: \$out\" || echo \"unexpected(rc=\$rc): \$out\"; else $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; echo setup-failed; fi" _ "$RELAYER_PY"
+  t start-restores-layer "restored-ok: marker" bash -c "set -o pipefail; $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; arch=\$($D version --format '{{.Server.Arch}}'); bdiff=\$($D image inspect -f '{{index .RootFS.Layers 0}}' busybox:1.36); if python3 -c \"\$1\" e2e-relayer-img:1 \"\$arch\" \"\$bdiff\" | $D load -q >/dev/null && $D run --name relayer e2e-relayer-img:1 sh -c 'cat /relayer-marker' >/dev/null && $D run --rm --privileged --pid host alpine nsenter -t 1 -m -- sh -c 'for d in /var/lib/asagiri/layers/*/; do [ -e \$d/relayer-marker ] && rm -rf \$d \${d%/}.done; done; true'; then out=\$($D start -a relayer 2>&1); rc=\$?; $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; [ \"\$rc\" -eq 0 ] && echo \"restored-ok: \$out\" || echo \"unexpected(rc=\$rc): \$out\"; else $D rm -f relayer >/dev/null 2>&1; $D rmi -f e2e-relayer-img:1 >/dev/null 2>&1; echo setup-failed; fi" _ "$RELAYER_PY"
 fi
 
 section "engine Stop and Start"
@@ -1280,7 +1320,7 @@ fi
 only mac t relay-worker-nofile "nofile=raised" $D run --rm --network host --pid host --privileged busybox:1.37 sh -c '
   pid=$(ps | grep asagiri-relay | grep -v grep | awk "{print \$1}" | head -1)
   [ -z "$pid" ] && { echo "asagiri-relay missing"; exit 1; }
-  grep "Max open files" /proc/$pid/limits | awk "{print (\$4 == \$5 ? \"nofile=raised\" : \"nofile=soft=\" \$4 \" hard=\" \$5)}"'
+  grep "Max open files" /proc/$pid/limits | awk "{print (\$4 > 1024 && \$4 == \$5 ? \"nofile=raised\" : \"nofile=soft=\" \$4 \" hard=\" \$5)}"'
 # More than the kernel's 128 inotify instances for one user, as parallel .NET
 # test hosts need (#1454). On a Linux host the limit is the host's own.
 only mac t inotify-instances "held=1500" $D run --rm alpine sh -c '
@@ -1562,6 +1602,49 @@ s3 = os.stat(\"/w/g\")
 print(\"sync=%d:%d->%d:%d\" % (s2.st_uid, s2.st_gid, s3.st_uid, s3.st_gid))")
   rm -rf "$BIND/ka"
   echo "$out $sync"
+'
+# Apple's virtiofs server does not negotiate FUSE_POSIX_ACL, so forwarding
+# system.posix_acl_* writes stored inert xattrs without updating file modes;
+# GNU cp -p / cp -a / sed -i then left files at 0700/0600 instead of falling
+# back to fchmod (guest/kernel/patches/0027, Kiri-1513).
+only mac t bind-no-posix-acl-xattr "set_acc=EOPNOTSUPP set_def=EOPNOTSUPP rm_acc=EOPNOTSUPP rm_def=EOPNOTSUPP user=ok clean=yes gnu=755:755:755:644" env D="$D" BIND="$BIND" bash -c '
+  mkdir -p "$BIND/acl"
+  out=$($D run --rm -v "$BIND/acl:/w" python:3.13-alpine python3 -c "
+import errno, os, struct
+p = \"/w/a.sh\"
+d = \"/w/d\"
+with open(p, \"wb\") as f:
+    f.write(b\"#!/bin/sh\\n\")
+os.chmod(p, 0o755)
+os.mkdir(d)
+# Minimal v2 POSIX ACL (USER_OBJ rwx, GROUP_OBJ r-x, OTHER r-x) as gnulib writes.
+acl = struct.pack(\"<I HHI HHI HHI\", 2, 0x01, 7, 0xffffffff, 0x04, 5, 0xffffffff, 0x20, 5, 0xffffffff)
+def check(fn):
+    try:
+        fn()
+        return \"OK\"
+    except OSError as e:
+        return \"EOPNOTSUPP\" if e.errno == errno.EOPNOTSUPP else f\"ERR_{e.errno}\"
+sa = check(lambda: os.setxattr(p, \"system.posix_acl_access\", acl))
+sd = check(lambda: os.setxattr(d, \"system.posix_acl_default\", acl))
+ra = check(lambda: os.removexattr(p, \"system.posix_acl_access\"))
+rd = check(lambda: os.removexattr(d, \"system.posix_acl_default\"))
+os.setxattr(p, \"user.asagiri_acl_keep\", b\"yes\")
+uok = \"ok\" if os.getxattr(p, \"user.asagiri_acl_keep\") == b\"yes\" else \"bad\"
+lx = os.listxattr(p) + os.listxattr(d)
+clean = \"yes\" if not any(x.startswith(\"system.posix_acl_\") for x in lx) else \"no\"
+print(f\"set_acc={sa} set_def={sd} rm_acc={ra} rm_def={rd} user={uok} clean={clean}\")
+")
+  gnu=$($D run --rm -v "$BIND/acl:/w" valkey/valkey sh -eu -c "
+printf \"#!/bin/sh\\necho hi\\n\" > /w/src.sh && chmod 755 /w/src.sh
+printf \"hello\\n\" > /w/f.txt && chmod 644 /w/f.txt
+cp -p /w/src.sh /w/cp-p.sh
+cp -a /w/src.sh /w/cp-a.sh
+sed -i s/hello/world/ /w/f.txt
+printf \"%s:%s:%s:%s\" \$(stat -c %a /w/src.sh) \$(stat -c %a /w/cp-p.sh) \$(stat -c %a /w/cp-a.sh) \$(stat -c %a /w/f.txt)
+")
+  rm -rf "$BIND/acl"
+  echo "$out gnu=$gnu"
 '
 # On an exFAT volume, opening an existing file with O_TRUNC overwrites it: it
 # used to empty the file and then fail with ESTALE (guest/kernel/patches/0017,
@@ -2282,6 +2365,11 @@ t load-oci-platform-json "linux/arm64" bash -c "curl -s -X POST --unix-socket '$
 t load-oci-no-platform "not found" curl -s -X POST --unix-socket "$SOCK" 'http://localhost/v1.47/images/load?platform=linux%2Fs390x' --data-binary @"$IMD/oci-multi.tar"
 t save-platform "ok" bash -c "curl -sf -X POST --unix-socket '$SOCK' 'http://localhost/v1.48/images/load?platform=linux%2Famd64' --data-binary @'$IMD/oci-multi.tar' >/dev/null && $D save --platform linux/amd64 asagiri-test/oci-multi:1 | tar -t >/dev/null && echo ok"
 code save-platform-mismatch 1 $D save --platform linux/s390x -o /dev/null asagiri-test/oci-multi:1
+t history-platform "ok" bash -c "$D history --platform linux/amd64 asagiri-test/oci-multi:1 >/dev/null && echo ok"
+code history-platform-mismatch 1 $D history --platform linux/arm64 asagiri-test/oci-multi:1
+history_url=http://localhost/v1.48/images/asagiri-test/oci-multi:1/history
+t history-platform-http-mismatch "404" curl -sS --unix-socket "$SOCK" -o /dev/null -w '%{http_code}' "$history_url?platform=linux%2Farm64"
+t history-platform-http-invalid "400" curl -sS --unix-socket "$SOCK" -o /dev/null -w '%{http_code}' "$history_url?platform=%7B"
 printf 'FROM %s/alpine:latest\nRUN echo oci-works > /msg\nCMD ["cat","/msg"]\n' "$ASAGIRI_REG" > "$IMD/Dockerfile"
 needs buildx t load-oci-buildx "Loaded image: asagiri-test/oci-bx:1" bash -c "cd '$IMD' && BUILDX_BUILDER='$BX' perl -e 'alarm 300; exec @ARGV' docker buildx build --output type=oci,dest='$IMD/bx.tar' -t asagiri-test/oci-bx:1 . >/dev/null 2>&1 && $D load -i '$IMD/bx.tar'"
 needs buildx t load-oci-buildx-runs "oci-works" $D run --rm asagiri-test/oci-bx:1
@@ -2561,6 +2649,14 @@ needs buildx t build-dns "Address" bash -c "cd $BD && printf 'FROM $FA\nRUN nslo
 # A step has no process or core-size limit either, as on Docker Engine.
 needs buildx t build-ulimits "Max core file size unlimited unlimited bytes Max processes unlimited unlimited processes" bash -c "cd $BD && printf 'FROM $FA\nRUN %s\n' \"$LIMS\" > Dockerfile.lim && BUILDX_BUILDER=$BX perl -e 'alarm 300; exec @ARGV' $D build --no-cache --progress plain -f Dockerfile.lim . 2>&1"
 t build-fails "exit code: 3" bash -c "cd $BD && printf 'FROM $FA\nRUN exit 3\n' > Dockerfile.bad && BUILDX_BUILDER=$BX $D build -f Dockerfile.bad . 2>&1"
+# buildx's docker driver (the context's own builder, no docker-container
+# builder: what `docker buildx build` does on a fresh install) builds through
+# the engine's /grpc and /session (Kiri-49). The CLI's `default` builder is
+# bound to this engine's socket.
+needs buildx t buildx-docker-driver-load "docker-driver-ok" bash -c "cd $BD && printf 'FROM $FA\nRUN echo docker-driver-ok > /ok\nCMD [\"cat\",\"/ok\"]\n' > Dockerfile.dd && env -u DOCKER_CONTEXT DOCKER_HOST=unix://$(printf %q "$SOCK") BUILDX_BUILDER=default perl -e 'alarm 300; exec @ARGV' $D buildx build --load --no-cache -f Dockerfile.dd -t asagiri-test/dd . >/dev/null 2>&1 && $D run --rm asagiri-test/dd"
+# host-gateway in --add-host is the host's address in a build too (Kiri-49): the
+# worker label the build needs is host-gateway-ip, as for a container's.
+needs buildx t buildx-docker-driver-add-host-gateway "gw-ok" bash -c "cd $BD && printf 'FROM $FA\nRUN grep -E \"^[0-9.]+[[:space:]]+foo\" /etc/hosts\n' > Dockerfile.gw && want=\$($D run --rm --add-host foo:host-gateway $FA sh -c 'grep -E \"^[0-9.]+[[:space:]]+foo\" /etc/hosts | cut -d\" \" -f1 | cut -f1') && [ -n \"\$want\" ] && env -u DOCKER_CONTEXT DOCKER_HOST=unix://$(printf %q "$SOCK") BUILDX_BUILDER=default perl -e 'alarm 300; exec @ARGV' $D buildx build --no-cache --progress plain --add-host foo:host-gateway -f Dockerfile.gw . 2>&1 | grep -qE \"^#[0-9]+ [0-9.]+ \$want[[:space:]]+foo\" && echo gw-ok"
 # An image of 65 layers (alpine and 64 RUN lines) starts (#253): the
 # overlay's options naming each layer by digest no longer fit in one page.
 { echo "FROM $FA"; for i in $(seq 1 64); do echo "RUN echo $i > /layer-$i"; done; } > "$BD/Dockerfile.layers"
@@ -2575,7 +2671,7 @@ t build-no-layers-run "no such file" bash -c "cd $BD && printf 'FROM scratch\nLA
 code build-zero-layer-image 0 env BUILDX_BUILDER="$BX" $D build -q -f "$BD/Dockerfile.empty" -t asagiri-test/nolayers "$BD"
 code inspect-zero-layer-image 0 bash -c "layers=\$($D image inspect --format '{{len .RootFS.Layers}}' asagiri-test/nolayers) && [[ \$layers == 0 ]]"
 code run-zero-layer-root 0 bash -c "output=\$($D run --rm asagiri-test/nolayers 2>&1); status=\$?; [[ \$status == 127 && \$output == *'stat /nothing: no such file'* ]]"
-$D rmi asagiri-test/built asagiri-test/net asagiri-test/layers65 asagiri-test/nolayers >/dev/null 2>&1; rm -rf "$BD"
+$D rmi asagiri-test/built asagiri-test/net asagiri-test/dd asagiri-test/layers65 asagiri-test/nolayers >/dev/null 2>&1; rm -rf "$BD"
 
 section "registry: login, push, pull"
 REG=$(mktemp -d)
@@ -3150,6 +3246,24 @@ t unpriv-ping-range "0	2147483647" $D run --rm alpine cat /proc/sys/net/ipv4/pin
 t unpriv-listen-80 "listening" $D run --rm -u 1000 alpine sh -c 'nc -lk -p 80 >/dev/null 2>&1 & sleep 0.5; netstat -ltn | grep -q ":80 " && echo listening'
 t unpriv-sysctl-wins "1024" $D run --rm --sysctl net.ipv4.ip_unprivileged_port_start=1024 alpine cat /proc/sys/net/ipv4/ip_unprivileged_port_start
 t unpriv-port-host-net "$HOST_UPS" $D run --rm --network host alpine cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+# Per-netns socket buffer sysctls in Asagiri's guest kernel (Kiri-1288): --sysctl
+# net.core.{r,w}mem_{max,default} applies inside the container's netns (raising
+# SO_RCVBUF/SO_SNDBUF clamps), stays isolated from other containers, and stays
+# refused with --network host.
+only mac t sysctl-netns-rmem "7500000" $D run --rm --sysctl net.core.rmem_max=7500000 alpine cat /proc/sys/net/core/rmem_max
+only mac t sysctl-netns-rmem-isolated "4194304" $D run --rm alpine cat /proc/sys/net/core/rmem_max
+only mac t sysctl-netns-rmem-effective "effective-ok" $D run --rm --sysctl net.core.rmem_max=7500000 --sysctl net.core.wmem_max=7500000 python:3.13-alpine python -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 7500000)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 7500000)
+got_r = s.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+got_w = s.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+assert got_r >= 15000000, f"expected doubled SO_RCVBUF >= 15000000, got {got_r}"
+assert got_w >= 15000000, f"expected doubled SO_SNDBUF >= 15000000, got {got_w}"
+print("effective-ok")
+'
+only mac t sysctl-netns-rmem-host-refused "not allowed in host network namespace" $D run --rm --network host --sysctl net.core.rmem_max=7500000 alpine true
 t seccomp-on "Seccomp:	2" $D run --rm alpine grep Seccomp: /proc/self/status
 t seccomp-userns "not permitted" $D run --rm alpine unshare -U true
 t seccomp-keyctl "not permitted" bash -c "$D run --rm alpine sh -c 'apk add -q keyutils >/dev/null 2>&1; keyctl show 2>&1'"

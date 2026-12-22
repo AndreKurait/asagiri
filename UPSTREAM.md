@@ -72,7 +72,7 @@ These merges are in the first-parent history, oldest first:
 | Area | Asagiri | Upstream |
 | --- | --- | --- |
 | Hosts, feeds and keys | No default update feed, no Kiri host, no Kiri key | `runkiri.com` feeds, directory, forum, share and SSO hosts |
-| Wire protocol | Asagiri's own numbers: `PROTOCOL` 22; kinds 78, 79, 81 and 84 exist only in Asagiri, `FS_EVENTS` is 80, and upstream's later kinds sit at 85-107 | upstream's numbers |
+| Wire protocol | Asagiri's own numbers: `PROTOCOL` 23; kinds 78, 79, 81 and 84 exist only in Asagiri, `FS_EVENTS` is 80, and upstream's later kinds sit at 85-107 | upstream's numbers |
 | Vsock ports | build SSH 1043, containerd API 1044, UDP host relay 1045 | 1041, 1037, 1042 |
 | Published ports | loopback only on Windows when no address is given; no implicit wildcard listener | wildcard fallback for macOS low ports |
 | HTTPS trust | the platform trust store (rustls-platform-verifier) | its own merged root store |

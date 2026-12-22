@@ -4,4 +4,3 @@
 close to tray toggle | Linux only: Windows and macOS already close to the tray, so the setting has nothing to do there
 setting appearance: Close the window to the tray | Linux only: Windows and macOS already close to the tray, so the setting has nothing to do there
 setting appearance: Stop the engine when Asagiri quits | Windows and Linux only in Appearance: macOS has the same switch under Resources (stopEngineOnQuit), beside the VM it stops
-welcome start at sign-in | the Mac asks about its LaunchAgent in the welcome; Windows and Linux have no such step there (Kiri-1055)

@@ -606,9 +606,17 @@ mod tests {
         assert!(out.contains("DONE42"), "{out}");
 
         handle("resize", "t1", &serde_json::json!({"cols": 120, "rows": 30}), record);
-        typed("stty size; echo AGAIN$((1+1))\n");
-        let (out, _) = output_until(&rx, "t1", "AGAIN2");
-        assert!(out.contains("30 120"), "{out}");
+        // macOS may put the old size back for a moment (`keep_size`): ask until it stays.
+        // Elsewhere nothing puts it back: the first answer is the new size.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            typed("stty size; echo AGAIN$((1+1))\n");
+            let (out, _) = output_until(&rx, "t1", "AGAIN2");
+            if out.contains("30 120") {
+                break;
+            }
+            assert!(cfg!(target_os = "macos") && Instant::now() < deadline, "{out}");
+        }
 
         typed("exit 7\n");
         let (_, exit) = output_until(&rx, "t1", "\u{0}never");

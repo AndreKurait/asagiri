@@ -1235,6 +1235,16 @@ mod tests {
             assert!(std::fs::symlink_metadata(f).unwrap().is_file());
             assert_eq!(std::fs::metadata(f).unwrap().len(), 0);
         }
+        // Nor made from the process id: such a name holds the id's digits at
+        // the same place in both names. Random hex holds a 3-digit id at the
+        // same place in both about once in 500,000 runs; a shorter id is
+        // there by chance too often to tell, so it is not looked for.
+        let pid = std::process::id().to_string();
+        let random = |f: &std::path::Path| f.parent().unwrap().file_name().unwrap().to_str().unwrap()["asagiri-build-".len()..].to_owned();
+        let (ra, rb) = (random(&a), random(&b));
+        if pid.len() >= 3 {
+            assert!(!(0..=ra.len() - pid.len()).any(|i| ra[i..].starts_with(&pid) && rb[i..].starts_with(&pid)), "{ra} and {rb} hold the process id {pid}");
+        }
         remove_private_iid_file(&a);
         assert!(!a.exists() && !a.parent().unwrap().exists());
         remove_private_iid_file(&b);

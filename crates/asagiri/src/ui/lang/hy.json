@@ -726,6 +726,7 @@
   "{dev} is available natively on this host for containers started with {flag}.": "{dev}-ը բնիկ կերպով հասանելի է այս համակարգչում {flag}-ով գործարկված կոնտեյներների համար։",
   "Enable {opt} in {file} and restart WSL to expose {dev}.": "Միացրեք {opt}-ը {file}-ում և վերագործարկեք WSL-ը՝ {dev}-ը հասանելի դարձնելու համար։",
   "Unavailable on this host ({dev} not found).": "Այս համակարգչում հասանելի չէ ({dev}-ը չի գտնվել)։",
+  "Userspace NAT is enabled ({source}). Turn it off to choose macOS NAT or Host relay.": "Userspace NAT-ը միացված է ({source})։ Անջատեք այն՝ macOS NAT կամ հյուրընկալողի վերահղում ընտրելու համար։",
   "Networks": "Ցանցեր",
   "Networks you create with <code>docker network create</code> show up here.": "Այստեղ են հայտնվում <code>docker network create</code> հրամանով ձեր ստեղծած ցանցերը։",
   "Networks you have keep their addresses.": "Առկա ցանցերը պահպանում են իրենց հասցեները։",

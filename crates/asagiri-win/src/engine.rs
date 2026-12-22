@@ -2275,6 +2275,12 @@ fn ready_background() {
     });
 }
 
+/// The link number a page command names. `sharing` numbers links from 1, so
+/// a missing, zero, or unparseable id is refused instead of turning into link 0.
+fn link_id(s: &str) -> Option<u64> {
+    s.trim().parse::<u64>().ok().filter(|n| *n > 0)
+}
+
 /// Handles one message from the page, on the window's thread: quick things
 /// here, the rest on the engine thread or a thread of their own.
 pub fn on_message(msg: &str) {
@@ -2380,7 +2386,11 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
         "share" => sharing::open_cmd(c.name, &c.value, c.action == "reserve"),
         // A Kubernetes service or pod: value {ip, port, label, name?, auth?}.
         "k8sshare" => sharing::open_k8s_cmd(c.name, &c.value),
-        "sharelock" => sharing::set_auth(c.id.parse().unwrap_or(0), c.value.as_str().map(str::to_owned)),
+        "sharelock" => {
+            if let Some(id) = link_id(&c.id) {
+                sharing::set_auth(id, c.value.as_str().map(str::to_owned));
+            }
+        }
         "shareusage" => sharing::usage(),
         // The account's live tunnels from every computer, and closing one this window didn't open.
         "sharetunnels" => sharing::tunnels(),
@@ -2390,8 +2400,16 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
         }
         "sharestop" => sharing::stop_tunnel(c.name),
         "sharebrowse" => sharing::browse_tunnel(&c.name),
-        "unshare" => sharing::close(c.id.parse().unwrap_or(0)),
-        "shareopen" => sharing::browse(c.id.parse().unwrap_or(0)),
+        "unshare" => {
+            if let Some(id) = link_id(&c.id) {
+                sharing::close(id);
+            }
+        }
+        "shareopen" => {
+            if let Some(id) = link_id(&c.id) {
+                sharing::browse(id);
+            }
+        }
         "sharelogin" => sharing::sign_in(),
         "sharecancel" => sharing::cancel_sign_in(),
         "sharelogout" => sharing::sign_out(),
@@ -3003,7 +3021,7 @@ fn forge_check() {
 pub fn forge_check_bg(manual: bool) {
     // No update feed (Asagiri has none by default): no background check.
     let feed = crate::update::feed::configured();
-    if !manual && (!feed || prefs()["updateAuto"] == false || crate::serve::is_stopped()) {
+    if !manual && (!feed || prefs()["updateAuto"] == false || crate::update::no_update_check_env() || crate::serve::is_stopped()) {
         return;
     }
     if let Ok(mut v) = client::get_background("/asagiri/builder/check") {
@@ -3400,6 +3418,17 @@ mod plugin_open_tests {
     fn a_host_with_a_colon_left_after_the_port_is_refused() {
         assert_eq!(safe_plugin_url_host("https://a:b:443/x"), None);
         assert_eq!(safe_plugin_url_host("https://web-80.example.com:443/x").as_deref(), Some("web-80.example.com"));
+    }
+
+    #[test]
+    fn windows_share_commands_need_a_real_link_number() {
+        use super::link_id;
+        assert_eq!(link_id("1"), Some(1));
+        assert_eq!(link_id(" 42 "), Some(42));
+        assert_eq!(link_id("0"), None, "sharing numbers links from 1");
+        assert_eq!(link_id(""), None);
+        assert_eq!(link_id("one"), None);
+        assert_eq!(link_id("-1"), None);
     }
 
     #[test]

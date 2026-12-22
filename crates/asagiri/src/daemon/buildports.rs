@@ -1432,7 +1432,12 @@ impl Ports {
             let found = images
                 .iter()
                 .find(|i| i.name == name || i.digest == name || r.as_ref().is_some_and(|r| i.matches(r)))
-                .filter(|i| platforms.contains(&i.platform.as_str()))
+                .filter(|i| {
+                    platforms.iter().any(|p| {
+                        asagiri_image::Platform::parse_with_variant(p)
+                            .is_some_and(|spec| asagiri_image::Platform::matches_spec(&i.platform, &spec))
+                    })
+                })
                 .cloned()?;
             self.pin(&found.config_digest);
             for l in &found.layers {
@@ -1539,10 +1544,13 @@ impl Ports {
                     }
                     _ => {
                         let writer_c = Arc::clone(&writer);
-                        scope.spawn(move || {
+                        let started = std::thread::Builder::new().spawn_scoped(scope, move || {
                             let res = self.handle_rpc(req_id, &method, &params, fds, &writer_c);
                             send_rpc_reply(&writer_c, req_id, res);
                         });
+                        if let Err(e) = started {
+                            send_rpc_reply(&writer, req_id, Err(e.into()));
+                        }
                     }
                 }
             }
@@ -3241,10 +3249,31 @@ mod tests {
             .unwrap();
         assert_eq!(rpc_tar, base_tar);
 
-        // Pin `step_digest` inside `Ports.pins`, record a synchronous durable
-        // guest unpack, then record an image using the evicted base layer and
-        // committed step layer: `record_image` queues eviction on drop, keeps the
-        // pinned blob intact until `Ports` drops, and evicts once `Ports::drop` runs.
+        // Pin `step_digest` and a pulled layer `pulled_digest` inside `Ports.pins`,
+        // record synchronous durable guest unpacks, then record `child:built`:
+        // `Ports::drop` must keep the locally built `step_digest` (no registry
+        // source, needed by `docker save`, Kiri issue 1478) while evicting the pulled layer
+        // once `Ports::drop` clears its pin.
+        let pulled_tar = make_tar("pulled.txt", b"pulled-refetchable-layer");
+        let pulled_diff = asagiri_image::store::sha256_digest(&pulled_tar);
+        let (pulled_digest, pulled_size) = put(&pulled_tar);
+        let pulled_cfg = json!({
+            "os": "linux",
+            "architecture": asagiri_image::Platform::host_linux().architecture,
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&pulled_diff]},
+        });
+        let (pulled_cfg_digest, _) = put(&serde_json::to_vec(&pulled_cfg).unwrap());
+        let mut pulled_layer = asagiri_image::Layer::new(pulled_digest.clone(), pulled_size, TAR.into());
+        pulled_layer.diff_id = Some(pulled_diff.clone());
+        pulled_layer.source = Some("registry.example/pulled".into());
+        let mut pulled_img = asagiri_image::archive::from_config("registry.example/pulled:1".into(), &pulled_cfg_digest, &pulled_cfg, vec![pulled_layer]);
+        pulled_img.digest = asagiri_image::store::sha256_digest(b"pulled-manifest");
+        engine.store.put_image(pulled_img).unwrap();
+        ports.pins.lock().unwrap().push(engine.store.pin(&pulled_digest));
+        ports.evict_on_drop.lock().unwrap().push(pulled_digest.clone());
+        assert_eq!(engine.store.evict_unpacked_blob(&pulled_digest), 0);
+
         ports
             .pins
             .lock()
@@ -3284,6 +3313,10 @@ mod tests {
         assert!(
             engine.store.has_blob(&step_digest, step_size),
             "a built layer stays once Ports::drop clears pins: no registry can give it back (Kiri issue 1478)"
+        );
+        assert!(
+            !engine.store.blob_path(&pulled_digest).unwrap().exists(),
+            "queued pulled layer must be evicted once Ports::drop clears pins"
         );
 
         // Blocking #2: an uncommitted `.staging` layer (`staged_layers`) whose

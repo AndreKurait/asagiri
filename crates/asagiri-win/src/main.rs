@@ -302,6 +302,7 @@ fn main() -> std::process::ExitCode {
     // an explicit Start wakes an engine the user stopped.
     if background && !setup {
         engine::send(engine::Cmd::Revive);
+        update::start_background_recheck();
     }
     engine::seed_last_seen();
     let result = app::run(

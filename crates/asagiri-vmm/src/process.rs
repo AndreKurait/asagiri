@@ -37,6 +37,8 @@ pub struct Config {
     pub emulator: Option<(PathBuf, String)>,
     pub rosetta_tag: Option<String>,
     pub nat_mac: Option<String>,
+    pub nat_userspace: bool,
+    pub host_loopback: bool,
     pub nested_virtualization: bool,
 }
 

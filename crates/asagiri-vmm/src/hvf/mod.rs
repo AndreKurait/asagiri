@@ -43,7 +43,7 @@ use fs::VirtioFs;
 use gic_layout::{VIRTIO_MMIO_STRIDE, gic_layout};
 use initrd_start::initrd_start;
 use mem::{AllocKind, GuestMemory, RAM_BASE, ReclaimMode};
-use net::{NetHost, VirtioNet, parse_mac, spawn_net_worker};
+use net::{NetHost, VirtioLink, VirtioNet, parse_mac, spawn_net_worker};
 use rng::VirtioRng;
 use vcpu::{CpuStart, CpuWakeSlot, VmShared, run_vcpu};
 use virtio::{VirtioBalloon, VirtioConsole, VirtioMmio};
@@ -306,7 +306,7 @@ impl HvfVm {
                     let mac = parse_mac(mac_str)?;
                     let net_base = layout.virtio_base + VIRTIO_MMIO_STRIDE * 5;
                     slots.push(VirtioSlot { base: net_base, size: VIRTIO_MMIO_STRIDE, spi: net_intid - 32 });
-                    let (nh, nwake_r) = NetHost::new(mac)?;
+                    let (nh, nwake_r) = NetHost::new(mac, cfg.host_loopback)?;
                     let nm = Arc::new(Mutex::new(VirtioMmio::new(
                         net_base,
                         VIRTIO_MMIO_STRIDE,
@@ -315,7 +315,7 @@ impl HvfVm {
                         Arc::clone(&mem),
                         VirtioNet::new(mac, Arc::clone(&nh)),
                     )));
-                    let nt = spawn_net_worker(Arc::clone(&nh), nwake_r, Arc::clone(&nm))?;
+                    let nt = spawn_net_worker(Arc::clone(&nh), nwake_r, VirtioLink(Arc::clone(&nm)))?;
                     (Some(nh), Some(nm), Some(nt))
                 }
                 None => (None, None, None),
@@ -797,6 +797,8 @@ mod tests {
             rosetta_tag: None,
             emulator: None,
             nat_mac: None,
+            nat_userspace: false,
+            host_loopback: true,
             nested_virtualization: true,
         };
         let e = HvfVm::start(cfg).err().expect("refused");

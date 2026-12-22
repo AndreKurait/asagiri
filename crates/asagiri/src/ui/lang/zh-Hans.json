@@ -726,6 +726,7 @@
   "{dev} is available natively on this host for containers started with {flag}.": "{dev} 在此主机上已原生可用于通过 {flag} 启动的容器。",
   "Enable {opt} in {file} and restart WSL to expose {dev}.": "在 {file} 中启用 {opt} 并重启 WSL 以暴露 {dev}。",
   "Unavailable on this host ({dev} not found).": "此主机上不可用（未找到 {dev}）。",
+  "Userspace NAT is enabled ({source}). Turn it off to choose macOS NAT or Host relay.": "已启用 Userspace NAT（{source}）。关闭后可选择 macOS NAT 或宿主机中继。",
   "Networks": "网络",
   "Networks you create with <code>docker network create</code> show up here.": "通过 <code>docker network create</code> 创建的网络会显示在这里。",
   "Networks you have keep their addresses.": "你已有的网络保留原来的地址。",
