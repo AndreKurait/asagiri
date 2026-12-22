@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The commands passed to the engine in WSL.
-pub const COMMANDS: &[&str] = &["k8s", "machine", "diag", "usb", "domains", "proxy", "addresses", "registry", "scan", "storage"];
+pub const COMMANDS: &[&str] = &["k8s", "machine", "diag", "usb", "gpu", "domains", "proxy", "addresses", "registry", "scan", "storage"];
 
 /// In Asagiri Linux, asagiri-start wakes the engine if it isn't up (`domains` skips
 /// waking so `asagiri domains` reports when stopped and `set`/`reset` edit
@@ -869,7 +869,7 @@ pub(crate) fn help_for(args: &[String]) -> Option<&'static str> {
     };
     let has_flag = sub[..scan_end].iter().any(|a| matches!(a.as_str(), "-h" | "--help"));
     let help_word = sub.first().map(String::as_str) == Some("help")
-        && matches!(cmd, "k8s" | "machine" | "diag" | "usb" | "domains" | "proxy" | "addresses" | "registry" | "storage");
+        && matches!(cmd, "k8s" | "machine" | "diag" | "usb" | "gpu" | "domains" | "proxy" | "addresses" | "registry" | "storage");
     if !has_flag && !help_word {
         return None;
     }
@@ -889,6 +889,12 @@ pub(crate) fn help_for(args: &[String]) -> Option<&'static str> {
         ),
         "usb" => Some(
             "usage: asagiri usb [list [--json]] | attach DEVICE | detach DEVICE\n    DEVICE is a location (0x02114000), vendor:product (1532:00d7) or part of the name",
+        ),
+        "gpu" if sub.first().map(String::as_str) == Some("dra-plugin") => Some(
+            "usage: asagiri gpu dra-plugin [--driver NAME] [--node-name NAME]\n                           [--kubeconfig PATH] [--cdi-dir PATH]\n                           [--registrar-socket PATH] [--plugin-socket PATH]\n                           [--state-dir PATH]",
+        ),
+        "gpu" => Some(
+            "usage: asagiri gpu [status] [--json]                         show detected GPUs and bridge/CDI readiness\n       asagiri gpu enable | disable [--json]                 enable or disable GPU passthrough (gpu.json)\n       asagiri gpu setup [--output PATH] [--dry-run] [--force]   generate hook-free Linux CDI spec (/etc/cdi/asagiri-*.yaml)\n       asagiri gpu inference --url http://127.0.0.1:8080     proxy a local llama.cpp / OpenAI server over gpu.sock (Apple Silicon)\n       asagiri gpu inference --detect                        auto-detect local loopback inference servers (Ollama, llama.cpp, LM Studio)\n       asagiri gpu inference --off                           disable host inference proxying\n       asagiri gpu dra-plugin [OPTIONS]                      run Asagiri's Kubernetes 1.37 DRA kubelet plugin (NodePrepareResources)\n       asagiri gpu dra-manifest [--node NAME] [--driver D]   print Kubernetes 1.37 DRA DeviceClass and ResourceSlice YAML\n       asagiri gpu test [--json]                             run a live GPU self-test (Metal compute on Apple Silicon)",
         ),
         "domains" => Some(
             "usage: asagiri domains                          the routers' ports, and whether each runs\n       asagiri domains set [--http N] [--https N]   move them (no restart)\n       asagiri domains reset                    back to the ports a start gives (a test copy's: off)\n       --json, with any of them, prints the engine's answer as one line of JSON",
@@ -1715,6 +1721,14 @@ mod tests {
     fn help_for_intercepts_wsl_commands_without_intercepting_container_help() {
         use super::help_for;
         let s = |list: &[&str]| list.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        assert_eq!(help_for(&s(&["gpu", "dra-plugin", "--help"])), Some(
+            "usage: asagiri gpu dra-plugin [--driver NAME] [--node-name NAME]\n                           [--kubeconfig PATH] [--cdi-dir PATH]\n                           [--registrar-socket PATH] [--plugin-socket PATH]\n                           [--state-dir PATH]",
+        ));
+        #[cfg(unix)]
+        assert_eq!(
+            help_for(&s(&["gpu", "dra-plugin", "--help"])),
+            Some(crate::dra_plugin::USAGE)
+        );
         for cmd in [
             &["start", "--help"][..],
             &["start", "-h"],
@@ -1731,6 +1745,8 @@ mod tests {
             &["diag", "logs", "-h"],
             &["usb", "--help"],
             &["usb", "attach", "-h"],
+            &["gpu", "--help"],
+            &["gpu", "dra-plugin", "--help"],
             &["domains", "--help"],
             &["proxy", "--help"],
             &["proxy", "set", "-h"],
