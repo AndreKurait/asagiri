@@ -17,6 +17,8 @@ Asagiri is an independent Docker-compatible engine derived from Kiri.
 - This closes #111, #123, #141, #147, #149, #164, #173, #180, #184, #229, #238 and #240 (#547).
 - Verus now checks 485 production function contracts for every input, up from 5, and CI requires the prover to reject 4,058 deliberately broken variants. 83 unit tests that a contract fully covers were removed. `docs/verified-contracts.md` lists each contract; `docs/verified-runtime.md` says what is and is not proved (#548).
 - Writing those contracts found inputs the code handled wrongly, fixed in 94 commits: wrapping or truncating arithmetic (memory ceilings, stop timeouts, resize and console sizes, free space, swap size); parsers that accepted a sign or an out-of-range number (prefix lengths, ports, chunk sizes, Content-Length, MAC groups, tar sizes); allocation sized by a length the peer only claims (the window's HTTP reader and streamed answers, virtio-blk discard); and path checks that accepted a sibling or a dot-only component (containerd diff mounts, CDI paths, CRI device and log paths) (#548).
+- Verus now checks 711 production function contracts, and CI requires the prover to reject 6,140 broken variants; 94 unit tests that a contract fully covers are retired. Proving found one more bug: the diagnostic report's log section dropped the first line of its window when the window started exactly at that line (#552).
+- Linux unit tests that measured process-wide state run alone in a process of their own, so they no longer fail because of a test beside them; their assertions are unchanged (#552).
 
 ## Earlier releases
 
