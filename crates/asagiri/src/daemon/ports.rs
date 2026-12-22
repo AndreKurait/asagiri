@@ -5036,7 +5036,7 @@ pub fn serve_ssh_agent(stream: asagiri_vmm::VsockStream) {
 }
 
 /// vsock port the guest dials for the macOS Apple Silicon per-container GPU
-/// socket channel (`--gpus`, #356).
+/// socket channel (`--gpus`, Kiri-356).
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const GPU_BRIDGE_PORT: u32 = asagiri_proto::GPU_BRIDGE_PORT;
 
@@ -5282,7 +5282,7 @@ pub(crate) fn gpu_bridge_available() -> bool {
 }
 
 /// One container connection to `/run/asagiri/gpu.sock`, relayed over vsock to
-/// `~/.asagiri/run/gpu.sock` (or `ASAGIRI_GPU_SOCK`) on Apple Silicon (#356).
+/// `~/.asagiri/run/gpu.sock` (or `ASAGIRI_GPU_SOCK`) on Apple Silicon (Kiri-356).
 /// Uses a dedicated connection cap separate from TCP port forwarding and
 /// authenticates the connected peer UID via `getpeereid` before relaying.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

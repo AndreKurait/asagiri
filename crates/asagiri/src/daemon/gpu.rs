@@ -5,15 +5,15 @@
 //! validates requests at `POST /containers/create` and resolves live edits on
 //! every container `start` so host driver upgrades and revoked CDI specs take
 //! effect immediately and runtime GPU env never leaks into `docker commit`:
-//! - **Linux native (#922):** resolves `--gpus` and CDI `--device` entries
+//! - **Linux native (Kiri-922):** resolves `--gpus` and CDI `--device` entries
 //!   against a single validated snapshot of the host's CNCF CDI specs
 //!   (`.json`, `.yaml`, `.yml`) via [`super::cri::cdi`], preserving Asagiri's
 //!   no-host-hooks boundary.
-//! - **Windows WSL2 (#922):** injects `/dev/dxg`, recursive read-only
+//! - **Windows WSL2 (Kiri-922):** injects `/dev/dxg`, recursive read-only
 //!   `/usr/lib/wsl`, and `LD_LIBRARY_PATH=/usr/lib/wsl/lib` directly without
 //!   requiring `nvidia-ctk` or CDI hooks (while still supporting hook-free CDI
 //!   specs passed explicitly via `--device` or `driver=cdi`).
-//! - **macOS Apple Silicon (#356):** exposes a mount-namespace-isolated Unix
+//! - **macOS Apple Silicon (Kiri-356):** exposes a mount-namespace-isolated Unix
 //!   socket (`/run/asagiri/gpu.sock`, advertised via `ASAGIRI_GPU_BRIDGE`) relayed
 //!   over vsock (`asagiri_proto::GPU_BRIDGE_PORT`) to a validated host GPU bridge
 //!   at `~/.asagiri/run/gpu.sock` (or `ASAGIRI_GPU_SOCK`). Refuses `--gpus` cleanly

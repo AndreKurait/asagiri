@@ -1,6 +1,6 @@
 //! Built-in host GPU bridge and cross-platform GPU configuration (`~/.asagiri/gpu.json`).
 //!
-//! On macOS Apple Silicon (#356), serves a local Unix socket at
+//! On macOS Apple Silicon (Kiri-356), serves a local Unix socket at
 //! `~/.asagiri/run/gpu.sock` (mode `0600` in a `0700` directory, verifying
 //! `getpeereid` on every connection) that vsock port 1046 (`GPU_BRIDGE_PORT`) relays into
 //! `--gpus` containers and Kubernetes DRA pods as `/run/asagiri/gpu.sock`:

@@ -963,7 +963,7 @@ fn listen_ssh_agent_at(sock_path: &str) -> io::Result<OwnedFd> {
     listen_host_relay_sock(sock_path, 0o777)
 }
 
-/// GPU socket relay on macOS Apple Silicon (#356): lives in a root-only `0700`
+/// GPU socket relay on macOS Apple Silicon (Kiri-356): lives in a root-only `0700`
 /// directory inside the VM and is bind-mounted ONLY into containers created
 /// with `--gpus`.
 pub const GPU_BRIDGE_SOCK: &str = asagiri_proto::GPU_BRIDGE_GUEST_SOCK;
