@@ -1,0 +1,14 @@
+    loop
+        invariant_except_break
+            is_block == block_before(packet@, start as int),
+            is_loop == loop_before(packet@, start as int),
+        invariant
+            0 <= start <= packet@.len(),
+            start == 0 || packet@[start - 1] == 0u8,
+            forall|d: &[u8]| loop_name.requires((d,)),
+            forall|d: &[u8], r: bool| loop_name.ensures((d,), r) ==> r == loop_block_name(d@),
+        ensures
+            is_block == has_block(packet@),
+            is_loop == has_loop(packet@),
+        decreases packet@.len() - start,
+    {

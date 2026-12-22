@@ -1,0 +1,4 @@
+    proof {
+        lemma_be(record[0] as u32, record[1] as u32, record[2] as u32, record[3] as u32, xid);
+    }
+    if record.len() < 12 {

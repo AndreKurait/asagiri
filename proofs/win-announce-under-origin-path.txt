@@ -1,0 +1,11 @@
+    while j < src.len()
+        invariant
+            0 < origin <= feed@.len(),
+            origin + 2 <= src@.len(),
+            origin < j <= src@.len(),
+            forall|k: int| 0 <= k < origin ==> #[trigger] src@[k] == feed@[k],
+            src@[origin as int] == 47u8,
+            forall|k: int| origin < k < j ==> path_byte(#[trigger] src@[k]),
+            forall|k: int| origin < k < j ==> !(#[trigger] dot_pair(src@, k)),
+        decreases src@.len() - j,
+    {

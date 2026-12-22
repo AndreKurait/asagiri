@@ -1,0 +1,11 @@
+    proof {
+        assert(!has_control(raw@));
+    }
+    while colon < raw.len()
+        invariant
+            raw@.len() > 0,
+            !has_control(raw@),
+            0 <= colon <= raw@.len(),
+            forall|j: int| 0 <= j < colon ==> #[trigger] raw@[j] != 58,
+        decreases raw@.len() - colon,
+    {

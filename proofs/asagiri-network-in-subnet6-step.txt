@@ -1,0 +1,9 @@
+        proof {
+            lemma_be_bound(ip@, index as int);
+            lemma_be_bound(subnet@, index as int);
+            lemma_p256_15();
+            lemma_p256_mono(index as int, 15);
+            lemma_step(address, ip[index as int] as u128);
+            lemma_step(network, subnet[index as int] as u128);
+        }
+        address = (address << 8) | ip[index] as u128;

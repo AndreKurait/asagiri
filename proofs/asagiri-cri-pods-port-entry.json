@@ -1,0 +1,23 @@
+{
+  "summary": "A CRI pod port mapping is, for every pair of i32 ports, protocol and SCTP setting: skipped when the host port is 0 (nothing else checked), else refused for an unknown protocol or SCTP where not allowed, else refused unless both ports are 1 to 65535, else kept with exactly those ports and that protocol.",
+  "source": "crates/asagiri/src/daemon/cri/pods/port_entry.rs",
+  "signature": "pub(super) fn port_entry(container_port: i32, host_port: i32, protocol: Option<Transport>, allow_sctp: bool) -> PortEntry {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "sctp-always-allowed", "before": "Some(Transport::Sctp) if !allow_sctp =>", "after": "Some(Transport::Sctp) if false =>"},
+    {"name": "port-zero-container-kept", "before": "!matches!(container_port, 1..=65535)", "after": "!matches!(container_port, 0..=65535)"},
+    {"name": "host-port-past-65535", "before": "!matches!(host_port, 1..=65535)", "after": "!matches!(host_port, 1..=65536)"},
+    {"name": "ports-swapped", "before": "PortEntry::Keep(host_port as u16, container_port as u16, transport)", "after": "PortEntry::Keep(container_port as u16, host_port as u16, transport)"},
+    {"name": "unknown-protocol-skipped", "before": "None => PortEntry::BadProtocol,", "after": "None => PortEntry::Skip,"},
+    {"name": "skip-checks-protocol-first", "before": "    if host_port == 0 {\n        return PortEntry::Skip;", "after": "    if host_port == 0 && protocol.is_some() {\n        return PortEntry::Skip;"},
+    {"name": "range-checked-before-protocol", "before": "        None => PortEntry::BadProtocol,", "after": "        None if !matches!(container_port, 1..=65535) => PortEntry::OutOfRange,\n        None => PortEntry::BadProtocol,"},
+    {"name": "review-protocol-forced-tcp", "before": "container_port as u16, transport)", "after": "container_port as u16, Transport::Tcp)"},
+    {"name": "review-negative-host-port-skipped", "before": "    if host_port == 0 {\n", "after": "    if host_port <= 0 {\n"}
+  ],
+  "retired_tests": []
+}

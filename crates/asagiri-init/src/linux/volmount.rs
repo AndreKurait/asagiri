@@ -21,13 +21,17 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 mod has_wire_sep;
+mod holders_after_release;
 mod in_volume_store;
 mod is_dev_path;
+mod loop_file_name;
 mod mount_verdict;
 
 use has_wire_sep::has_wire_sep;
+use holders_after_release::holders_after_release;
 use in_volume_store::in_volume_store;
 use is_dev_path::is_dev_path;
+use loop_file_name::{LO_NAME_SIZE, loop_file_name};
 use mount_verdict::{MountVerdict, mount_verdict};
 
 /// Data directory of Asagiri's Kubernetes (`k3s`) named volume.
@@ -49,7 +53,6 @@ const LOOP_SET_STATUS64: libc::Ioctl = 0x4C04 as libc::Ioctl;
 const LOOP_GET_STATUS64: libc::Ioctl = 0x4C05 as libc::Ioctl;
 const LOOP_CTL_GET_FREE: libc::Ioctl = 0x4C82 as libc::Ioctl;
 const LO_FLAGS_AUTOCLEAR: u32 = 4;
-const LO_NAME_SIZE: usize = 64;
 const LO_KEY_SIZE: usize = 32;
 const LOOP_MAJOR: u32 = 7;
 
@@ -91,16 +94,14 @@ impl LoopRefs {
     /// Releases one holder; returns true when no holders remain and the mount
     /// should be unmounted.
     fn release(&mut self, path: &str) -> bool {
-        match self.counts.get_mut(path) {
-            Some(n) if *n > 1 => {
-                *n -= 1;
-                false
-            }
-            _ => {
-                self.counts.remove(path);
-                true
-            }
+        if let Some(n) = self.counts.get_mut(path)
+            && let Some(left) = holders_after_release(*n)
+        {
+            *n = left;
+            return false;
         }
+        self.counts.remove(path);
+        true
     }
 
     fn clear(&mut self, path: &str) {
@@ -267,10 +268,7 @@ fn ensure_ext4_image(img_path: &Path, size_bytes: u64) -> io::Result<()> {
 /// copy of `backing` (truncated to fit `LO_NAME_SIZE - 1` bytes).
 fn make_loop_info64(mut info: LoopInfo64, backing: &Path) -> LoopInfo64 {
     info.lo_flags |= LO_FLAGS_AUTOCLEAR;
-    info.lo_file_name = [0u8; LO_NAME_SIZE];
-    let bytes = backing.as_os_str().as_bytes();
-    let n = bytes.len().min(LO_NAME_SIZE - 1);
-    info.lo_file_name[..n].copy_from_slice(&bytes[..n]);
+    info.lo_file_name = loop_file_name(backing.as_os_str().as_bytes());
     info
 }
 
@@ -624,12 +622,11 @@ mod tests {
     fn only_inside_the_volume_store() {
         assert!(ensure("/etc", "tmpfs", "tmpfs", "0", "").is_err());
         assert!(ensure("/var/lib/asagiri/volumes/../../etc/_data", "tmpfs", "tmpfs", "0", "").is_err());
-        // The store root, however it is spelled, would cover every volume.
+        // The store root, however it is spelled, would cover every volume
+        // (in_volume_store's verdicts: proofs/init-volmount-in-volume-store.rs).
         for root in ["/var/lib/asagiri/volumes/", "/var/lib/asagiri/volumes/./", "/var/lib/asagiri/volumes//x", "/var/lib/asagiri/volumes/.x/_data"] {
-            assert!(!in_volume_store(root), "{root}");
             assert!(ensure(root, "tmpfs", "tmpfs", "0", "").is_err(), "{root}");
         }
-        assert!(in_volume_store("/var/lib/asagiri/volumes/v1/_data"));
     }
 
     #[test]

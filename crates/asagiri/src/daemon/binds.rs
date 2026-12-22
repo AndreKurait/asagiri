@@ -12,10 +12,14 @@ pub use crate::wsl_paths::{valid_distro_name, wsl_asagiri_dir};
 use crate::wsl_paths::WSL_ASAGIRI_DIR;
 
 mod clean_bytes;
-mod wsl_drive_path_bytes;
+mod drive_prefix;
+mod is_wsl_drive_path;
+mod split_points;
 
 use clean_bytes::clean_bytes;
-use wsl_drive_path_bytes::wsl_drive_path_bytes;
+use drive_prefix::drive_prefix;
+pub use is_wsl_drive_path::is_wsl_drive_path;
+use split_points::split_points;
 
 fn wsl_roots_dir() -> String {
     format!("{}/roots", wsl_asagiri_dir())
@@ -198,19 +202,15 @@ pub fn split(spec: &str, wsl: Option<&Wsl>) -> Result<(String, String, String), 
 /// [`split`], translating Linux paths from an integrated WSL distro
 /// (`wsl_distro = Some("<NAME>")`) into `/mnt/wsl/asagiri/roots/<NAME>/…`.
 pub fn split_for(spec: &str, wsl: Option<&Wsl>, wsl_distro: Option<&str>, windows_compose: bool) -> Result<(String, String, String), Error> {
-    let bad = || Error::BadRequest(format!("invalid volume specification: {spec}"));
     // `c:/app` is the volume `c` at /app, as in moby's Windows parser: a
     // drive is the source only when an absolute target follows it.
-    let has_drive = (wsl.is_some() || wsl_distro.is_some())
-        && spec[drive_prefix(spec)..].split(':').nth(1).is_some_and(|d| d.starts_with('/'));
-    let skip = if has_drive { drive_prefix(spec) } else { 0 };
-    let Some(i) = spec[skip..].find(':').map(|i| skip + i) else { return Err(bad()) };
-    let (src, rest) = (&spec[..i], &spec[i + 1..]);
-    let (dst, opts) = match rest.split(':').collect::<Vec<_>>().as_slice() {
-        [d] => (*d, ""),
-        [d, o] => (*d, *o),
-        _ => return Err(bad()),
+    let drive = if wsl.is_some() || wsl_distro.is_some() { drive_prefix(spec) } else { 0 };
+    let Some((i, j)) = split_points(spec.as_bytes(), drive) else {
+        return Err(Error::BadRequest(format!("invalid volume specification: {spec}")));
     };
+    // `i` and `j` are at a `:` (or `j` at the end): both are char boundaries.
+    let (src, dst) = (&spec[..i], &spec[i + 1..j]);
+    let opts = if j < spec.len() { &spec[j + 1..] } else { "" };
     let src = if src.starts_with('/') || looks_windows(src) {
         mount_source(src, wsl, wsl_distro, windows_compose)?
     } else {
@@ -415,14 +415,6 @@ fn resolve_in_root(root: &Path, path: &str) -> Option<(String, bool)> {
     Some((format!("/{}", done.join("/")), absolute))
 }
 
-/// How many leading bytes hold a colon that is not a separator: `C:` and
-/// `\\?\C:` (moby's Windows parser allows both).
-fn drive_prefix(spec: &str) -> usize {
-    let long = [r"\\?\", "//?/"].iter().find(|p| spec.starts_with(**p)).map_or(0, |p| p.len());
-    let b = &spec.as_bytes()[long..];
-    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') { long + 2 } else { 0 }
-}
-
 /// A source in one of Windows' spellings, rather than a Linux path or a
 /// volume name.
 fn looks_windows(src: &str) -> bool {
@@ -488,13 +480,6 @@ pub fn source_with_roots(src: &str, wsl: &Wsl, distro_root: impl Fn(&str) -> Opt
 /// drive's root, as Windows resolves `C:\..` to `C:\`.
 fn drive(wsl: &Wsl, letter: u8, rest: &str) -> String {
     confine_to_root(&format!("{}{}", wsl.root, letter.to_ascii_lowercase() as char), &rest.replace('\\', "/"))
-}
-
-/// Whether `path` is under WSL's automount root (`<automount_root><drive>/...`,
-/// or `<automount_root><drive>` when `allow_drive_root` is true), with no
-/// control characters and no `.` or `..` traversal components.
-pub fn is_wsl_drive_path(path: &str, automount_root: &str, allow_drive_root: bool) -> bool {
-    wsl_drive_path_bytes(path.as_bytes(), automount_root.as_bytes(), allow_drive_root)
 }
 
 /// Single slashes, none at the end.
@@ -932,19 +917,6 @@ mod tests {
         assert_eq!(containerd_socket_for("/run/containerd//containerd.sock", own, |_: &str| false).as_deref(), Some(want));
         assert_eq!(containerd_socket_for("/run/containerd/other.sock", own, |_: &str| false), None);
         assert_eq!(engine_socket_for("/srv/app.sock", "/x/docker.sock", &itself), None);
-    }
-
-    #[test]
-    fn wsl_drive_path_validation() {
-        assert!(is_wsl_drive_path("/mnt/c/Users/me/app", "/mnt/", false));
-        assert!(is_wsl_drive_path("/mnt/c", "/mnt/", true));
-        assert!(!is_wsl_drive_path("/mnt/c", "/mnt/", false));
-        assert!(!is_wsl_drive_path("/mnt/c/", "/mnt/", false));
-        assert!(!is_wsl_drive_path("/mnt/mac/Users/a", "/mnt/", true));
-        assert!(!is_wsl_drive_path("/etc/passwd", "/mnt/", true));
-        assert!(!is_wsl_drive_path("/mnt/c/../etc/passwd", "/mnt/", true));
-        assert!(!is_wsl_drive_path("/mnt/c/a\nb", "/mnt/", true));
-        assert!(is_wsl_drive_path("/windows/d/proj", "/windows/", false));
     }
 
     #[test]

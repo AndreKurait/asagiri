@@ -1,0 +1,4 @@
+        if !ok {
+            proof {
+                lemma_auth_end(feed@, end as int + 1);
+            }

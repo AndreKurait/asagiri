@@ -1,0 +1,11 @@
+    while index < raw.len()
+        invariant
+            0 <= index <= raw@.len(),
+            forall|j: int| 0 <= j < index ==> perm(#[trigger] raw@[j]),
+            forall|i: int, j: int| 0 <= i < j < index ==> #[trigger] raw@[i] != #[trigger] raw@[j],
+            r == seen(raw@, index as int, 114u8),
+            w == seen(raw@, index as int, 119u8),
+            m == seen(raw@, index as int, 109u8),
+            index as int == (if r { 1int } else { 0int }) + (if w { 1int } else { 0int }) + (if m { 1int } else { 0int }),
+        decreases raw@.len() - index,
+    {

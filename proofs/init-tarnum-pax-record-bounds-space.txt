@@ -1,0 +1,6 @@
+    while sp < rest.len() && rest[sp] != b' '
+        invariant
+            sp <= rest@.len(),
+            find(rest@, 32, 0, rest@.len() as int) == find(rest@, 32, sp as int, rest@.len() as int),
+        decreases rest@.len() - sp,
+    {

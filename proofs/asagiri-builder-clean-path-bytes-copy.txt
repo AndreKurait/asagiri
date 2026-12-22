@@ -1,0 +1,14 @@
+                let ghost base = out@;
+                let mut copied = start;
+                while copied < index
+                    invariant
+                        0 <= start <= copied <= index <= p@.len(),
+                        no_sep(p@, start as int, index as int),
+                        out@ == base + p@.subrange(start as int, copied as int),
+                        forall|k: int| 0 <= k < base.len() ==> #[trigger] base[k] != 92u8,
+                        base.len() == 0 || base[0] != 47u8,
+                        forall|k: int| 0 <= k < out@.len() ==> #[trigger] out@[k] != 92u8,
+                        out@.len() == 0 || out@[0] != 47u8,
+                        copied > start ==> out@[out@.len() - 1] != 47u8,
+                    decreases index - copied,
+                {

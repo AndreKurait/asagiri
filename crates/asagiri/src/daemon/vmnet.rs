@@ -7,9 +7,13 @@ use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
+mod mask_from_prefix;
+use mask_from_prefix::mask_from_prefix;
+mod mask_to_prefix;
+use mask_to_prefix::mask_to_prefix;
 mod parse_bsd_sockaddr_ipv4;
-// Called only by the macOS getifaddrs walk and the tests.
-#[cfg(any(target_os = "macos", test))]
+// Called only by the macOS getifaddrs walk.
+#[cfg(target_os = "macos")]
 use parse_bsd_sockaddr_ipv4::parse_bsd_sockaddr_ipv4;
 
 /// A host bridge interface serving Apple's shared NAT network (`bridge100`, …).
@@ -18,16 +22,6 @@ pub struct Bridge {
     pub name: String,
     pub gateway: [u8; 4],
     pub prefix: u8,
-}
-
-pub fn mask_to_prefix(mask: [u8; 4]) -> Option<u8> {
-    let bits = u32::from_be_bytes(mask);
-    let ones = bits.leading_ones();
-    ((1..=30).contains(&ones) && bits == (u32::MAX << (32 - ones))).then_some(ones as u8)
-}
-
-fn mask_from_prefix(prefix: u8) -> u32 {
-    if prefix == 0 { 0 } else { u32::MAX << (32 - u32::from(prefix)) }
 }
 
 fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
@@ -397,12 +391,5 @@ mod tests {
         assert_eq!(parse_mac("f6:49:47:3e:68:51"), Some([0xf6, 0x49, 0x47, 0x3e, 0x68, 0x51]));
         assert_eq!(parse_mac("+1:+2:+3:+4:+5:+6"), None);
         assert_eq!(parse_mac("f6:49:47:3e:68:+5"), None);
-    }
-
-    #[test]
-    fn decodes_truncated_bsd_netmask_sockaddrs() {
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[5, 2, 0, 0, 255], 5).and_then(mask_to_prefix), Some(8));
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[7, 2, 0, 0, 255, 255, 255], 5).and_then(mask_to_prefix), Some(24));
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[8, 2, 0, 0, 255, 255, 255, 252], 5).and_then(mask_to_prefix), Some(30));
     }
 }

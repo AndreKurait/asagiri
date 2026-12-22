@@ -1,0 +1,25 @@
+    proof {
+        assert(t@ == trimmed(utf8(feed.unwrap())));
+        assert(HTTPS@ =~= https());
+        assert(LOOPBACK_IP@ =~= loopback_ip());
+        assert(LOOPBACK_NAME@ =~= loopback_name());
+        if t@.len() >= 8 && forall|j: int| 0 <= j < 8 ==> t@[j] == #[trigger] HTTPS@[j] {
+            assert(t@.subrange(0, 8) =~= https());
+        }
+        if starts(t@, https()) {
+            assert(t@.subrange(0, 8) =~= HTTPS@);
+        }
+        if t@.len() >= 17 && forall|j: int| 0 <= j < 17 ==> t@[j] == #[trigger] LOOPBACK_IP@[j] {
+            assert(t@.subrange(0, 17) =~= loopback_ip());
+        }
+        if starts(t@, loopback_ip()) {
+            assert(t@.subrange(0, 17) =~= LOOPBACK_IP@);
+        }
+        if t@.len() >= 17 && forall|j: int| 0 <= j < 17 ==> t@[j] == #[trigger] LOOPBACK_NAME@[j] {
+            assert(t@.subrange(0, 17) =~= loopback_name());
+        }
+        if starts(t@, loopback_name()) {
+            assert(t@.subrange(0, 17) =~= LOOPBACK_NAME@);
+        }
+    }
+    let https = t.starts_with(&HTTPS);

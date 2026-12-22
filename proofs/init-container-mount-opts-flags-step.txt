@@ -1,0 +1,14 @@
+        proof {
+            assert(w@ =~= opts@.subrange(start as int, end as int));
+            assert(word_end(opts@, end as int) == end);
+            or_zero(old_f);
+            assert(f == old_f | word_flag(w@));
+            let rest = if end < opts@.len() { flags_from(opts@, end + 1) } else { 0u64 };
+            or_assoc(old_f, word_flag(w@), rest);
+            if end == opts@.len() {
+                or_zero(old_f | word_flag(w@));
+                or_zero(word_flag(w@));
+            }
+            flags_from_known(opts@, 0);
+        }
+        if end == opts.len() {

@@ -1,0 +1,4 @@
+    proof {
+        zeros_keep_value((n - v@.len()) as nat, v@);
+    }
+    Some(out)

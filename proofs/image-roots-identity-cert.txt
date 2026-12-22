@@ -1,0 +1,4 @@
+    proof {
+        lemma_elem_bounds(der@);
+    }
+    let (cert_tag, cert, tail) = element(der)?;

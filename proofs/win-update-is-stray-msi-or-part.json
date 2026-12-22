@@ -1,0 +1,80 @@
+{
+  "summary": "Update clean-up selects a file name exactly when it ends in .part, or it is asagiri-*.msi and not the staged update to keep, every comparison up to ASCII case.",
+  "source": "crates/asagiri-win/src/update/stray_name.rs",
+  "signature": "pub(super) fn stray_msi_or_part(name: &[u8], keep: Option<&[u8]>) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let len = name.len();",
+      "file": "proofs/win-update-is-stray-msi-or-part-len.txt"
+    },
+    {
+      "anchor": "    let keep = match keep {",
+      "file": "proofs/win-update-is-stray-msi-or-part-keep.txt"
+    },
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/win-update-is-stray-msi-or-part-loop.txt"
+    },
+    {
+      "anchor": "            return true;\n        }\n        index += 1;",
+      "file": "proofs/win-update-is-stray-msi-or-part-differ.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "part-case-sensitive",
+      "before": "matches!(name[len - 4], b'p' | b'P')",
+      "after": "matches!(name[len - 4], b'p')"
+    },
+    {
+      "name": "part-without-dot",
+      "before": "    if len >= 5\n        && name[len - 5] == b'.'\n",
+      "after": "    if len >= 5\n"
+    },
+    {
+      "name": "msi-prefix-dash-dropped",
+      "before": "        && name[7] == b'-';",
+      "after": "        && name[7] != 0;"
+    },
+    {
+      "name": "keep-ignored",
+      "before": "        None => return true,\n    };\n    if keep.len() != len {",
+      "after": "        None => return true,\n    };\n    if keep.len() == len {"
+    },
+    {
+      "name": "keep-case-sensitive",
+      "before": "        let b = match keep[index] {\n            c @ b'A'..=b'Z' => c + 32,",
+      "after": "        let b = match keep[index] {\n            c @ b'A'..=b'Y' => c + 32,"
+    },
+    {
+      "name": "compare-skips-first",
+      "before": "if a != b {",
+      "after": "if a != b && index > 0 {"
+    },
+    {
+      "name": "no-keep-spares-all",
+      "before": "None => return true,",
+      "after": "None => return false,"
+    },
+    {
+      "name": "review-bare-part-spared",
+      "before": "if len >= 5",
+      "after": "if len >= 6"
+    },
+    {
+      "name": "review-msi-dot-unchecked",
+      "before": "name[len - 4] == b'.'",
+      "after": "name[len - 4] != 0"
+    }
+  ],
+  "retired_tests": []
+}

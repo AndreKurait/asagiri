@@ -1,0 +1,13 @@
+        let len = end - start;
+        let ghost c = path@.subrange(start as int, end as int);
+        let ghost old_out = out@;
+        proof {
+            assert(seg_end(path@, end as int) == end as int);
+            assert(c.len() == len as int);
+            if len == 2 {
+                assert(c[0] == path@[start as int] && c[1] == path@[start + 1]);
+            }
+            if len == 1 {
+                assert(c[0] == path@[start as int]);
+            }
+        }

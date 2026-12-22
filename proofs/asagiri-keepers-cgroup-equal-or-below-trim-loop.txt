@@ -1,0 +1,7 @@
+path[end - 1] == b'/'
+        invariant
+            start <= end <= path@.len(),
+            start == (if has_mount(path@) { 14usize } else { 0usize }),
+            trimmed(path@.subrange(start as int, end as int)) == relative(path@),
+        decreases end,
+    {

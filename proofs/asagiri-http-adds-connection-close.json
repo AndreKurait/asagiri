@@ -1,0 +1,31 @@
+{
+  "summary": "A response head gets Connection: close exactly when its status is 200 or more, the request closes its connection, and no line of its extra headers starts with Connection (any ASCII case) followed by ':', for every status and every extra text.",
+  "source": "crates/asagiri/src/daemon/http/adds_connection_close.rs",
+  "signature": "pub(super) fn adds_connection_close(status: u16, closing: bool, extra: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "assertion failed",
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while start < extra.len() {", "file": "proofs/asagiri-http-adds-connection-close-lines.txt"},
+    {"anchor": "            while k < CONNECTION.len() && (extra[start + k] == CONNECTION[k] || extra[start + k] == CONNECTION[k] - 32) {", "file": "proofs/asagiri-http-adds-connection-close-name.txt"},
+    {"anchor": "                // This line names its own Connection header.", "file": "proofs/asagiri-http-adds-connection-close-named.txt"}
+  ],
+  "mutants": [
+    {"name": "interim-response-closes", "before": "if status < 200 || !closing {", "after": "if status < 100 || !closing {"},
+    {"name": "closing-ignored", "before": "if status < 200 || !closing {", "after": "if status < 200 {"},
+    {"name": "name-inside-a-line", "before": "(start == 0 || extra[start - 1] == b'\\n')", "after": "(start == 0 || extra[start - 1] != b'\\r')"},
+    {"name": "name-prefix-is-enough", "before": "extra[start + CONNECTION.len()] == b':'", "after": "extra[start + CONNECTION.len()] != b'\\n'"},
+    {"name": "first-line-only", "before": "        start += 1;", "after": "        start += extra.len();"},
+    {"name": "name-of-nine-letters", "before": "if k == CONNECTION.len() {", "after": "if k + 1 >= CONNECTION.len() {"},
+    {"name": "misspelt-name", "before": "b'c', b'o', b'n', b'n', b'e'", "after": "b'c', b'o', b'n', b'e', b'e'"},
+    {"name": "status-200-not-final", "before": "if status < 200 || !closing {", "after": "if status <= 200 || !closing {"},
+    {"name": "first-line-skipped", "before": "let mut start = 0usize;", "after": "let mut start = 1usize;"}
+  ],
+  "retired_tests": []
+}

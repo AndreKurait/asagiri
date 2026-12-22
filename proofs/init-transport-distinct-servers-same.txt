@@ -1,0 +1,7 @@
+            proof {
+                if skip {
+                    assert(out@[k as int]@ =~= ip@);
+                    assert(out@[k as int] =~= ip);
+                }
+            }
+            k += 1;

@@ -1,0 +1,7 @@
+    while i < raw.len()
+        invariant
+            raw@.len() > 0,
+            0 <= i <= raw@.len(),
+            forall|j: int| 0 <= j < i ==> !control(#[trigger] raw@[j]),
+        decreases raw@.len() - i,
+    {

@@ -1,0 +1,63 @@
+{
+  "summary": "crlf_line_spans, the core of the share proxy's head splitter, returns line spans exactly when the head is nonempty lines joined by CR LF with no other CR or LF (no empty line, bare CR or bare LF), and then the spans are those lines in order, for every byte string.",
+  "source": "crates/asagiri/src/share/crlf_line_spans.rs",
+  "signature": "pub(super) fn crlf_line_spans(head: &[u8]) -> Option<Vec<(usize, usize)>> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < head.len() {",
+      "file": "proofs/asagiri-share-crlf-line-spans-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-line-accepted",
+      "before": "if i == start || i + 1",
+      "after": "if i + 1"
+    },
+    {
+      "name": "bare-cr-accepted",
+      "before": " || head[i + 1] != b'\\n' {",
+      "after": " {"
+    },
+    {
+      "name": "bare-lf-skipped",
+      "before": "            // A bare LF.\n            return None;",
+      "after": "            // A bare LF.\n            i += 1;"
+    },
+    {
+      "name": "empty-last-line-accepted",
+      "before": "    if start == head.len() {\n        return None;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "line-keeps-cr",
+      "before": "out.push((start, i));",
+      "after": "out.push((start, i + 1));"
+    },
+    {
+      "name": "next-line-starts-at-lf",
+      "before": "start = i + 2;",
+      "after": "start = i + 1;"
+    },
+    {
+      "name": "review-next-line-first-byte-unchecked",
+      "before": "i += 2;",
+      "after": "i += 3;"
+    },
+    {
+      "name": "review-last-line-loses-a-byte",
+      "before": "out.push((start, head.len()));",
+      "after": "out.push((start, head.len() - 1));"
+    }
+  ],
+  "retired_tests": []
+}

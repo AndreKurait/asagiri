@@ -1,0 +1,6 @@
+    while end > 0 && path[end - 1] == b'/'
+        invariant
+            0 <= end <= path@.len(),
+            forall|i: int| end <= i < path@.len() ==> #[trigger] path@[i] == b'/',
+        decreases end,
+    {

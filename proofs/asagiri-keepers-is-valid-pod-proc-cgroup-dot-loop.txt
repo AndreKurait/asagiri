@@ -1,0 +1,12 @@
+    while dot < p_len
+        invariant
+            cg@.len() > 0,
+            printable(cg@),
+            p_len <= parent@.len(),
+            parent@.subrange(0, p_len as int) == trimmed(parent@),
+            trimmed(parent@).len() > 0 ==> trimmed(parent@).last() != 0x2fu8,
+            1 <= dot <= p_len,
+            parent@[0] == 0x2fu8,
+            forall|i: int| 0 < i < dot ==> !(parent@.subrange(0, p_len as int)[i - 1] == 0x2eu8 && #[trigger] parent@.subrange(0, p_len as int)[i] == 0x2eu8),
+        decreases p_len - dot,
+    {

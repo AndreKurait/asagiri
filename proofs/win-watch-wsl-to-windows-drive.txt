@@ -1,0 +1,5 @@
+    proof {
+        assert(no_ctrl(wsl_path@));
+        assert(wsl_path@.subrange(0, root_len as int) =~= automount_root@);
+    }
+    let drive = match wsl_path[root_len] {

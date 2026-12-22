@@ -1,0 +1,6 @@
+        while end < opts.len() && opts[end] != b','
+            invariant
+                start <= end <= opts@.len(),
+                word_end(opts@, end as int) == word_end(opts@, start as int),
+            decreases opts@.len() - end,
+        {

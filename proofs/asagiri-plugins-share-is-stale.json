@@ -1,0 +1,78 @@
+{
+  "summary": "A plugin share record is pruned for a stopped container exactly when its trimmed key is the container's nonempty id, a prefix of that id of at least 12 hexadecimal digits, or the container's nonempty name, so a short key such as a never matches an unrelated container.",
+  "source": "crates/asagiri/src/plugins/share_is_stale.rs",
+  "signature": "pub(super) fn share_is_stale(key: &[u8], cid: &[u8], cname: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while hex_prefix && i < key.len() {",
+      "file": "proofs/asagiri-plugins-share-is-stale-loop.txt"
+    },
+    {
+      "anchor": "    match_id || match_name",
+      "file": "proofs/asagiri-plugins-share-is-stale-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "eleven-digit-prefix",
+      "before": "key.len() >= 12;",
+      "after": "key.len() >= 11;"
+    },
+    {
+      "name": "any-prefix",
+      "before": "(hex_prefix && cid.starts_with(key))",
+      "after": "cid.starts_with(key)"
+    },
+    {
+      "name": "hex-to-g",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "upper-hex-refused",
+      "before": " | b'A'..=b'F')",
+      "after": ")"
+    },
+    {
+      "name": "empty-name-matches",
+      "before": "!cname.is_empty() && key == cname",
+      "after": "key == cname"
+    },
+    {
+      "name": "empty-id-matches",
+      "before": "!cid.is_empty() && (key == cid",
+      "after": "(key == cid"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "name-ignored",
+      "before": "let match_name = !cname",
+      "after": "let match_name = false && !cname"
+    },
+    {
+      "name": "prefix-reversed",
+      "before": "cid.starts_with(key)",
+      "after": "key.starts_with(cid)"
+    },
+    {
+      "name": "name-compared-with-id",
+      "before": "key == cname;",
+      "after": "cid == cname;"
+    }
+  ],
+  "retired_tests": []
+}

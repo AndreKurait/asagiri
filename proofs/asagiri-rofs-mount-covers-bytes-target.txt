@@ -1,0 +1,10 @@
+
+        invariant
+            t <= target@.len(),
+            trim(target@) == trim(target@.subrange(0, t as int)),
+        decreases t,
+    {
+        proof {
+            lemma_trim_step(target@, t as int);
+        }
+        t -= 1;

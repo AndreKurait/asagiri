@@ -12,6 +12,7 @@ crates/asagiri-win/src/setup.html, instead of the main window).
     python3 scripts/ui-test.py [tests/ui/switch.js ...]
 """
 import base64, hashlib, html, json, os, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -405,11 +406,18 @@ def main():
         return
     tests = sys.argv[1:] or sorted(os.path.join(ROOT, "tests/ui", f) for f in os.listdir(os.path.join(ROOT, "tests/ui")) if f.endswith(".js") and f != "fixture.js")
     failed = 0
-    for test in tests:
-        print(os.path.relpath(test, ROOT))
-        for line in run(test):
-            print("  " + line)
-            failed += line.startswith("FAIL")
+    # Each test runs in its own Chrome with its own profile and page files, so
+    # ASAGIRI_UI_JOBS of them may run at once; results still print in test order.
+    jobs = int(os.environ.get("ASAGIRI_UI_JOBS") or 1)
+    if jobs < 1:
+        sys.exit("ASAGIRI_UI_JOBS must be at least 1")
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        results = pool.map(run, tests) if jobs > 1 else map(run, tests)
+        for test in tests:
+            print(os.path.relpath(test, ROOT))
+            for line in next(results):
+                print("  " + line)
+                failed += line.startswith("FAIL")
     sys.exit(1 if failed else 0)
 
 

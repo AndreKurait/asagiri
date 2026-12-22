@@ -1,0 +1,10 @@
+    proof {
+        assert forall|k: int| after_slashes(bytes@, k) implies k == start by {
+            if k < start {
+                assert(bytes@[k] == 47u8);
+            } else if k > start {
+                assert(bytes@[start as int] == 47u8);
+            }
+        }
+    }
+    let rest = bytes.len() - start;

@@ -1,0 +1,9 @@
+
+        invariant
+            text@.len() > max,
+            0 <= to <= max,
+            start_at_or_below(text@, to as int) == start_at_or_below(text@, max as int),
+            forall|k: int| to < k <= max ==> continuation(#[trigger] text@[k]),
+        decreases to,
+    {
+        to -= 1;

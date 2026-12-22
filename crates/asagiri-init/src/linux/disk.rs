@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod grow_plan;
+mod mount_prep;
 mod superblock;
 use grow_plan::{GrowPlan, grow_plan};
+use mount_prep::{MountPrep, mount_prep};
 use superblock::{EXT4_SUPER_LEN, Invalid, Superblock, parse_superblock};
 
 const EXT4_SUPER_OFFSET: u64 = 1024;
@@ -168,12 +170,23 @@ fn prepare_before_mount_with_tools(
     resize2fs_candidates: &[&Path],
 ) -> io::Result<Option<String>> {
     let (bytes, sb) = read_device_superblock(device)?;
-    let target_blocks = bytes / sb.block_size;
-    let has_errors = sb.has_errors();
-    let needs_grow = target_blocks > sb.blocks;
-    if !has_errors && !needs_grow {
-        return Ok(None);
-    }
+    // Proved: proofs/init-disk-mount-prep.rs (sb.block_size >= 1024 by
+    // proofs/init-disk-superblock-parse.rs, so the division cannot fail).
+    let (needs_grow, summary) = match mount_prep(bytes, sb.blocks, sb.block_size, sb.has_errors()) {
+        MountPrep::Ready => return Ok(None),
+        MountPrep::Repair => (false, String::from("repaired ext4 error state")),
+        MountPrep::Grow(target_blocks) => (
+            true,
+            format!("grew ext4 filesystem from {} to {} blocks", sb.blocks, target_blocks),
+        ),
+        MountPrep::RepairAndGrow(target_blocks) => (
+            true,
+            format!(
+                "repaired ext4 error state and grew filesystem from {} to {} blocks",
+                sb.blocks, target_blocks
+            ),
+        ),
+    };
     let e2fsck = find_executable(e2fsck_candidates).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -190,15 +203,6 @@ fn prepare_before_mount_with_tools(
         })?;
         run_resize2fs(&resize2fs, device)?;
     }
-    let summary = match (has_errors, needs_grow) {
-        (true, true) => format!(
-            "repaired ext4 error state and grew filesystem from {} to {} blocks",
-            sb.blocks, target_blocks
-        ),
-        (true, false) => String::from("repaired ext4 error state"),
-        (false, true) => format!("grew ext4 filesystem from {} to {} blocks", sb.blocks, target_blocks),
-        (false, false) => unreachable!(),
-    };
     Ok(Some(summary))
 }
 

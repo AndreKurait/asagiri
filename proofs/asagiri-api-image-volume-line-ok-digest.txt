@@ -1,0 +1,17 @@
+        while end < first && line[end] != b','
+            invariant
+                start <= end <= first,
+                first < second < n,
+                image_volume_line(line@) == (digests(line@, start as int, first as int) && after_layers(line@, first as int, second as int)),
+                next(line@, start as int, first as int, 0x2cu8) == next(line@, end as int, first as int, 0x2cu8),
+                forall|k: int| start <= k < end ==> #[trigger] digest_byte(line@, start as int, k),
+            decreases first - end,
+        {
+            proof {
+                words();
+                next_bounds(line@, end as int + 1, first as int, 0x2cu8);
+                if !digest_byte(line@, start as int, end as int) {
+                    assert(!digest(line@, start as int, next(line@, start as int, first as int, 0x2cu8)));
+                    assert(!digests(line@, start as int, first as int));
+                }
+            }

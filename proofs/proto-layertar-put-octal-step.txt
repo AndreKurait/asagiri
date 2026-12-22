@@ -1,0 +1,2 @@
+        v /= 8;
+        proof { lemma_drop_one_more(octal_value(field@.len() as nat, x as int), (field@.len() - 2 - i) as nat); }

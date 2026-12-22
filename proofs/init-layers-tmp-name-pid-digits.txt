@@ -1,0 +1,14 @@
+    while start < end
+        invariant
+            bytes@ == utf8(name),
+            len == bytes@.len(),
+            end <= len,
+            pid_field(bytes@, field_start, end as int),
+            forall|s: int, e: int| #[trigger] pid_field(bytes@, s, e) ==> s == field_start && e == end,
+            digits_start(bytes@, field_start, end as int) <= start <= end,
+            digits_start(bytes@, field_start, end as int) < end,
+            digits(bytes@, digits_start(bytes@, field_start, end as int), start as int),
+            pid as int == decimal(bytes@, digits_start(bytes@, field_start, end as int), start as int),
+            0 <= pid,
+        decreases end - start,
+    {

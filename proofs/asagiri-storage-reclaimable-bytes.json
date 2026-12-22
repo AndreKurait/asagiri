@@ -1,0 +1,59 @@
+{
+  "summary": "Reclaimable data.img space is unknown when either size is unknown, the host allocation beyond the in-use bytes when that excess is strictly more than 64 MiB, and zero otherwise (in-use at or above the allocation included), without overflow.",
+  "source": "crates/asagiri/src/daemon/storage/reclaimable_bytes.rs",
+  "signature": "pub(super) fn reclaimable_bytes(disk_host: Option<u64>, disk_in_use: Option<u64>) -> Option<u64> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "threshold-inclusive",
+      "before": "diff > RECLAIM_THRESHOLD",
+      "after": "diff >= RECLAIM_THRESHOLD"
+    },
+    {
+      "name": "threshold-mebibyte-off",
+      "before": "64 << 20",
+      "after": "63 << 20"
+    },
+    {
+      "name": "below-threshold-reported",
+      "before": "{ diff } else { 0 }",
+      "after": "{ diff } else { diff }"
+    },
+    {
+      "name": "unsaturated-difference",
+      "before": "disk_host?.saturating_sub(disk_in_use?)",
+      "after": "disk_host?.wrapping_sub(disk_in_use?)"
+    },
+    {
+      "name": "excess-off-by-one",
+      "before": "{ diff } else",
+      "after": "{ diff - 1 } else"
+    },
+    {
+      "name": "review-operands-swapped",
+      "before": "disk_host?.saturating_sub(disk_in_use?)",
+      "after": "disk_in_use?.saturating_sub(disk_host?)"
+    },
+    {
+      "name": "review-small-excess-one",
+      "before": "else { 0 }",
+      "after": "else { 1 }"
+    },
+    {
+      "name": "review2-threshold-raised-by-one",
+      "before": "diff > RECLAIM_THRESHOLD",
+      "after": "diff > RECLAIM_THRESHOLD + 1"
+    },
+    {
+      "name": "review2-excess-rounded-even",
+      "before": "{ diff } else",
+      "after": "{ diff / 2 * 2 } else"
+    }
+  ],
+  "retired_tests": []
+}

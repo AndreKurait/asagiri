@@ -1,0 +1,48 @@
+{
+  "summary": "A container comes back when the daemon starts exactly when it is not --rm and its policy is always, or unless-stopped and the user did not stop it; no, on-failure, empty and unknown policies never do.",
+  "source": "crates/asagiri/src/daemon/engine/policy_comes_back.rs",
+  "signature": "pub(super) fn policy_comes_back(policy: &str, stopped_by_user: bool, auto_remove: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "user-stop-ignored",
+      "before": "(policy == \"unless-stopped\" && !stopped_by_user)",
+      "after": "policy == \"unless-stopped\""
+    },
+    {
+      "name": "rm-ignored",
+      "before": ") && !auto_remove",
+      "after": ")"
+    },
+    {
+      "name": "always-respects-user-stop",
+      "before": "(policy == \"always\" || (policy == \"unless-stopped\" && !stopped_by_user))",
+      "after": "((policy == \"always\" || policy == \"unless-stopped\") && !stopped_by_user)"
+    },
+    {
+      "name": "on-failure-comes-back",
+      "before": "policy == \"always\" ||",
+      "after": "policy == \"always\" || policy == \"on-failure\" ||"
+    },
+    {
+      "name": "always-dropped",
+      "before": "policy == \"always\" ||",
+      "after": "policy == \"alway\" ||"
+    },
+    {
+      "name": "review2-underscore-spelling",
+      "before": "policy == \"unless-stopped\"",
+      "after": "policy == \"unless_stopped\""
+    },
+    {
+      "name": "review2-rm-or",
+      "before": "&& !auto_remove",
+      "after": "|| !auto_remove"
+    }
+  ],
+  "retired_tests": []
+}

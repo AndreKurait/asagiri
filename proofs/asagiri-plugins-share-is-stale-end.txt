@@ -1,0 +1,16 @@
+    proof {
+        // Slice equality and starts_with, element by element.
+        if key@.len() == cid@.len() && forall|j: int| 0 <= j < key@.len() ==> key@[j] == #[trigger] cid@[j] {
+            assert(key@ =~= cid@);
+        }
+        if key@.len() == cname@.len() && forall|j: int| 0 <= j < key@.len() ==> key@[j] == #[trigger] cname@[j] {
+            assert(key@ =~= cname@);
+        }
+        if key@.len() <= cid@.len() && forall|j: int| 0 <= j < key@.len() ==> key@[j] == #[trigger] cid@[j] {
+            assert(cid@.subrange(0, key@.len() as int) =~= key@);
+        }
+        if key@.len() <= cid@.len() && cid@.subrange(0, key@.len() as int) == key@ {
+            assert(forall|j: int| 0 <= j < key@.len() ==> key@[j] == #[trigger] cid@[j]);
+        }
+    }
+    match_id || match_name

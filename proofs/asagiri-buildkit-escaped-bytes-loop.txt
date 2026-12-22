@@ -1,0 +1,11 @@
+    while index < end
+        invariant
+            bytes@ == utf8(message),
+            end as int == kept(bytes@).len(),
+            end <= bytes@.len(),
+            0 <= index <= end,
+            output@ == escape(bytes@.subrange(0, index as int)),
+            forall|i: int| 0 <= i < output@.len() ==> 32 <= #[trigger] output@[i] <= 126,
+            index <= output@.len() <= 3 * index,
+        decreases end - index,
+    {

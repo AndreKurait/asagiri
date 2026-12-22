@@ -1,0 +1,13 @@
+    while index < dot
+        invariant
+            len == value@.len(),
+            dot as int == dot_at(value@, 0),
+            0 < dot <= len,
+            negative == (value@[0] == b'-'),
+            sign_len(value@, dot as int) <= index <= dot,
+            sign_len(value@, dot as int) < dot,
+            digits(value@, sign_len(value@, dot as int), index as int),
+            negative ==> seconds as int == -decimal(value@, sign_len(value@, dot as int), index as int),
+            !negative ==> seconds as int == decimal(value@, sign_len(value@, dot as int), index as int),
+        decreases dot - index,
+    {

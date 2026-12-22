@@ -1,0 +1,17 @@
+    let ghost first = start as int;
+    proof {
+        assert(lead_end(path@, start as int) == start as int);
+    }
+    while start < path.len()
+        invariant_except_break
+            comps(path@, first) == prefixed(out@, comps(path@, start as int)),
+        invariant
+            0 <= first <= start <= path@.len(),
+            lead_end(path@, 0) == first,
+        ensures
+            comps(path@, first) == prefixed(out@, Some(Seq::<u8>::empty())),
+        decreases path@.len() - start,
+    {
+        proof {
+            lemma_seg_end(path@, start as int);
+        }

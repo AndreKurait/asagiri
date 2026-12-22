@@ -50,22 +50,16 @@ pub fn parse_major_minor(text: &str) -> Option<(u32, u32)> {
     parse_major_minor_bytes(text.trim().as_bytes())
 }
 
+/// The NUL-separated fields of a uevent datagram: one exactly
+/// `SUBSYSTEM=block` and one `DEVNAME=` with a name `loop_name` takes
+/// (proved: proofs/init-devsync-is-loop-block-name.rs).
+mod loop_block_uevent;
+use loop_block_uevent::loop_block_uevent;
+
 /// True when a NUL-separated kernel `NETLINK_KOBJECT_UEVENT` datagram reports a
 /// `SUBSYSTEM=block` event for a `loopN` or `loopNpM` device.
 pub fn is_loop_block_uevent(packet: &[u8]) -> bool {
-    let mut is_block = false;
-    let mut is_loop = false;
-    for field in packet.split(|&b| b == 0) {
-        if field == b"SUBSYSTEM=block" {
-            is_block = true;
-        } else if let Some(devname) = field.strip_prefix(b"DEVNAME=")
-            && let Ok(s) = std::str::from_utf8(devname)
-            && is_loop_block_name(s)
-        {
-            is_loop = true;
-        }
-    }
-    is_block && is_loop
+    loop_block_uevent(packet, is_loop_block_name)
 }
 
 /// True when `/proc/self/uid_map`'s first line shows a non-initial user namespace (`#597`).
@@ -98,7 +92,7 @@ pub fn read_sysfs_loops(sys_block_dir: &Path) -> BTreeMap<String, (u32, u32)> {
     };
     for entry in entries.flatten() {
         let fname = entry.file_name();
-        let Some(name) = fname.to_str().filter(|s| is_loop_block_name(s)) else {
+        let Some(name) = fname.to_str().filter(|s| is_loop_block_name(s.as_bytes())) else {
             continue;
         };
         if let Ok(dev_text) = fs::read_to_string(entry.path().join("dev"))
@@ -245,7 +239,7 @@ pub fn sync_dev_dir(
     let entries = fs::read_dir(format!("/proc/self/fd/{}", dev_dir.as_raw_fd()))?;
     for entry in entries.flatten() {
         let fname = entry.file_name();
-        let Some(name) = fname.to_str().filter(|s| is_loop_block_name(s)) else {
+        let Some(name) = fname.to_str().filter(|s| is_loop_block_name(s.as_bytes())) else {
             continue;
         };
         if desired.contains_key(name) {
@@ -263,7 +257,7 @@ pub fn sync_dev_dir(
     }
 
     for (name, &(maj, min)) in desired {
-        if !is_loop_block_name(name) {
+        if !is_loop_block_name(name.as_bytes()) {
             continue;
         }
         let Ok(name_c) = CString::new(name.as_str()) else {

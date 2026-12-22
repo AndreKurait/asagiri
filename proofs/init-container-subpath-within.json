@@ -1,0 +1,78 @@
+{
+  "summary": "In the guest, a volume subpath is accepted exactly when it is nonempty, does not begin with '/', holds no backslash, NUL, tab, LF or CR, and its '/'-separated segments ('..' up, empty and '.' staying, any other down) never climb above the volume root.",
+  "source": "crates/asagiri-init/src/linux/container/subpath_within.rs",
+  "signature": "pub(super) fn subpath_within(subpath: &[u8]) -> bool {",
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < subpath.len() {",
+      "file": "proofs/init-container-subpath-within-bytes.txt"
+    },
+    {
+      "anchor": "    loop {",
+      "file": "proofs/init-container-subpath-within-walk.txt"
+    },
+    {
+      "anchor": "        while end < subpath.len() && subpath[end] != b'/' {",
+      "file": "proofs/init-container-subpath-within-segment.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "absolute-accepted",
+      "before": "if subpath.is_empty() || subpath[0] == b'/' {",
+      "after": "if subpath.is_empty() {"
+    },
+    {
+      "name": "backslash-accepted",
+      "before": "b'\\\\' | 0 | b'\\t'",
+      "after": "0 | b'\\t'"
+    },
+    {
+      "name": "escape-at-root-allowed",
+      "before": "            if depth == 0 {\n                return false;\n            }\n            depth -= 1;",
+      "after": "            if depth > 0 {\n                depth -= 1;\n            }"
+    },
+    {
+      "name": "dot-goes-down",
+      "before": "(len == 1 && subpath[start] == b'.')",
+      "after": "(len == 1 && subpath[start] == b'x')"
+    },
+    {
+      "name": "empty-segment-goes-down",
+      "before": "let stays = len == 0 || ",
+      "after": "let stays = "
+    },
+    {
+      "name": "dotdot-prefix-goes-up",
+      "before": "if len == 2 && subpath[start] == b'.'",
+      "after": "if len >= 2 && subpath[start] == b'.'"
+    },
+    {
+      "name": "last-segment-skipped",
+      "before": "        if end == subpath.len() {\n            return true;\n        }\n        start = end + 1;",
+      "after": "        if end + 3 >= subpath.len() {\n            return true;\n        }\n        start = end + 1;"
+    },
+    {
+      "name": "review-name-goes-down-two",
+      "before": "        } else if !stays {\n            depth += 1;",
+      "after": "        } else if !stays {\n            depth += 2;"
+    },
+    {
+      "name": "review-skips-a-byte-after-slash",
+      "before": "        start = end + 1;",
+      "after": "        start = end + 2;"
+    },
+    {"name": "review-first-byte-unchecked", "before": "    let mut index = 0usize;", "after": "    let mut index = 1usize;"},
+    {"name": "review-root-itself-refused", "before": "            return true;", "after": "            return depth > 0;"}
+  ],
+  "retired_tests": []
+}

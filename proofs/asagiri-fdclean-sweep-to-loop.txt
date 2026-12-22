@@ -1,0 +1,11 @@
+    while index < open_fds.len()
+        invariant
+            0 <= index <= open_fds@.len(),
+            match highest {
+                None => index == 0,
+                Some(h) => index > 0
+                    && (exists|j: int| 0 <= j < index && #[trigger] open_fds@[j] == h)
+                    && (forall|k: int| 0 <= k < index ==> #[trigger] open_fds@[k] <= h),
+            },
+        decreases open_fds@.len() - index,
+    {

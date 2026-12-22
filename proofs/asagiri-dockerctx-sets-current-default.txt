@@ -1,0 +1,4 @@
+    proof {
+        reveal_strlit("default");
+    }
+    let want_ours =

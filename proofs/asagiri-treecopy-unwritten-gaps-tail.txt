@@ -1,0 +1,27 @@
+    }
+    proof {
+        assert forall|j: int| 0 <= j < pre_gaps.len() implies #[trigger] gaps@[j] == pre_gaps[j] by {}
+        if wf(written@, len) {
+            assert forall|j: int, k: int| 0 <= j < gaps@.len() && 0 <= k < written@.len()
+                implies apart(#[trigger] gaps@[j], #[trigger] written@[k]) by {
+                if j < pre_gaps.len() {
+                    assert(gaps@[j] == pre_gaps[j]);
+                } else {
+                    assert(written@[k].1 <= pre_cursor);
+                }
+            }
+            assert forall|x: int| 0 <= x < len implies #[trigger] covered(written@, gaps@, x) by {
+                if x < pre_cursor {
+                    assert(covered(written@, pre_gaps, x));
+                    if exists|j: int| 0 <= j < pre_gaps.len() && #[trigger] in_gap(pre_gaps[j], x) {
+                        let j = choose|j: int| 0 <= j < pre_gaps.len() && #[trigger] in_gap(pre_gaps[j], x);
+                        assert(gaps@[j] == pre_gaps[j]);
+                        assert(in_gap(gaps@[j], x));
+                    }
+                } else {
+                    assert(in_gap(gaps@[gaps@.len() - 1], x));
+                }
+            }
+        }
+    }
+    gaps

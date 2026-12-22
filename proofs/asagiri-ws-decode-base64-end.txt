@@ -1,0 +1,5 @@
+    proof {
+        assert(s@.subrange(i as int, s@.len() as int) =~= Seq::<u8>::empty());
+        assert(out@ + Seq::<u8>::empty() =~= out@);
+    }
+    Some(out)

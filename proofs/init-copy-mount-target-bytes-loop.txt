@@ -1,0 +1,8 @@
+    while index < target.len()
+        invariant
+            0 <= index <= target@.len(),
+            cleaned@ == render(kept),
+            forall|k: int| 0 <= k < kept.len() ==> #[trigger] kept[k].len() > 0,
+            kept_from(target@, index as int, kept) == names(target@),
+        decreases target@.len() - index,
+    {

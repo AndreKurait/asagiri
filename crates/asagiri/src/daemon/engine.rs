@@ -22,17 +22,28 @@ use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
 mod container_exec_caps;
+mod copy_op_flags;
 mod cpu_wire;
+mod dns_kept;
 mod drop_ifnum;
 mod exec_caps_within;
+mod first_nonempty_once;
 mod free_ifnum;
 mod hex_lower;
 mod in_k8s_ranges;
 mod is_missing_unpacked_layer_error;
+mod memory_swap_reported;
+mod names_machine;
+mod parse_bool_word;
+mod policy_comes_back;
 mod port_forward_target_for;
 mod pressure_is_shortage;
+mod record_ifnum;
+mod refuse_after_wait;
+mod restart_backoff_ms;
 mod restart_next_count;
 mod stop_wait_secs;
+mod swap_limit_refused;
 mod swap_mib_from;
 mod unpack_matches;
 mod valid_container_name;
@@ -40,17 +51,28 @@ mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
 use container_exec_caps::container_exec_caps;
+use copy_op_flags::copy_op_flags;
 use cpu_wire::cpu_wire;
+use dns_kept::dns_kept;
 use drop_ifnum::drop_ifnum;
 use exec_caps_within::exec_caps_within;
+use first_nonempty_once::first_nonempty_once;
 use free_ifnum::free_ifnum;
 use hex_lower::hex_lower;
 pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
 use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
+use memory_swap_reported::memory_swap_reported;
+use names_machine::names_machine;
+use parse_bool_word::parse_bool_word;
+use policy_comes_back::policy_comes_back;
 use port_forward_target_for::port_forward_target_for;
 use pressure_is_shortage::pressure_is_shortage;
+use record_ifnum::record_ifnum;
+use refuse_after_wait::refuse_after_wait;
+use restart_backoff_ms::restart_backoff_ms;
 use restart_next_count::restart_next_count;
 use stop_wait_secs::stop_wait_secs;
+use swap_limit_refused::swap_limit_refused;
 pub use swap_mib_from::MAX_SWAP_MIB;
 use swap_mib_from::swap_mib_from;
 use unpack_matches::unpack_matches;
@@ -255,13 +277,11 @@ pub fn resources() -> serde_json::Value {
     resources_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(serde_json::Value::Null)
 }
 
-/// Parses a boolean environment flag (`1`/`on`/`true`/`yes` or `0`/`off`/`false`/`no`).
+/// Parses a boolean environment flag (`1`/`on`/`true`/`yes` or `0`/`off`/`false`/`no`,
+/// in any ASCII case) after trimming whitespace as `str::trim` does; the
+/// word itself is `parse_bool_word`, proved for every byte string.
 pub fn parse_bool_env(raw: &str) -> Option<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "yes" => Some(true),
-        "0" | "off" | "false" | "no" => Some(false),
-        _ => None,
-    }
+    parse_bool_word(raw.trim().as_bytes())
 }
 
 /// Configured `shared_nat` from `vm.json`, if present.
@@ -450,10 +470,6 @@ fn physical_memory() -> u64 {
     info.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).map_or(4 << 30, |k| k << 10)
 }
 
-/// Docker's restart backoff: 100 ms doubling, capped at one minute.
-const RESTART_BASE: Duration = Duration::from_millis(100);
-const RESTART_CAP: Duration = Duration::from_secs(60);
-
 /// Whether the host still keeps a copy of layer blob `digest` that eviction
 /// could free: the blob, or its unpacked tar (whatever is at either path,
 /// a dangling link included, as the removal takes it).
@@ -485,8 +501,10 @@ mod host_copy_tests {
     }
 }
 
+/// Docker's restart backoff: 100 ms doubling, capped at one minute
+/// (`restart_backoff_ms`, proved for every attempt).
 fn restart_backoff(attempt: u32) -> Duration {
-    RESTART_BASE.saturating_mul(1 << attempt.min(10)).min(RESTART_CAP)
+    Duration::from_millis(restart_backoff_ms(attempt))
 }
 
 /// A VM up this long before it crashed starts the crash backoff over, as
@@ -816,15 +834,11 @@ impl Limits {
     /// when only that was given (containers saved before `memory_swap` too).
     /// The guest gives such a container as much swap again (memory.swap.max).
     pub fn memory_swap(&self) -> i64 {
-        if self.memory_max > 0 && self.memory_swap == 0 {
-            i64::try_from(self.memory_max).unwrap_or(i64::MAX).saturating_mul(2)
-        } else {
-            self.memory_swap
-        }
+        memory_swap_reported(self.memory_max, self.memory_swap)
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        if self.memory_swap > 0 && (self.memory_max == 0 || (self.memory_swap as u64) < self.memory_max) {
+        if swap_limit_refused(self.memory_max, self.memory_swap) {
             return Err(Error::BadRequest("MemorySwap requires Memory and must be at least Memory".into()));
         }
         Ok(())
@@ -981,13 +995,9 @@ impl Spec {
 /// lists them in an endpoint's `DNSNames`: its name, the endpoint's aliases,
 /// its short id and its hostname, each once.
 pub fn endpoint_names(name: &str, aliases: &[String], id: &str, hostname: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for n in [name].into_iter().chain(aliases.iter().map(String::as_str)).chain([id.get(..12).unwrap_or(id), hostname]) {
-        if !n.is_empty() && !out.iter().any(|o| o == n) {
-            out.push(n.to_owned());
-        }
-    }
-    out
+    let all: Vec<&str> = [name].into_iter().chain(aliases.iter().map(String::as_str)).chain([id.get(..12).unwrap_or(id), hostname]).collect();
+    let bytes: Vec<&[u8]> = all.iter().map(|n| n.as_bytes()).collect();
+    first_nonempty_once(&bytes).into_iter().map(|i| all[i].to_owned()).collect()
 }
 
 /// A container on a network: (id, name, ip, IPv6 ip, the MAC address it
@@ -1027,7 +1037,6 @@ pub(super) fn seccomp_lines(options: &[String]) -> Result<Vec<String>, Error> {
 
 #[cfg(test)]
 mod exec_caps_tests {
-    use super::container_exec_caps::ALL_CAPS;
     use super::*;
 
     /// Docker's three cases (lead s3b answer 3): an exec into a container
@@ -1035,11 +1044,11 @@ mod exec_caps_tests {
     /// is the PRIVILEGED flag (all of them in the guest); a plain exec into
     /// any other container has exactly that container's set, as on main.
     #[test]
-    fn all_caps_count_41_and_a_cri_exec_keeps_to_the_default_set() {
-        // The rest of Docker's three cases is proved for every input:
-        // proofs/asagiri-engine-container-exec-caps.rs and
+    fn a_cri_exec_keeps_to_the_default_set() {
+        // The rest of Docker's three cases, and ALL_CAPS being the low 41
+        // bits (CAP_CHOWN, 0, to CAP_CHECKPOINT_RESTORE, 40), are proved for
+        // every input: proofs/asagiri-engine-container-exec-caps.rs and
         // proofs/asagiri-engine-exec-caps-within.rs.
-        assert_eq!(ALL_CAPS.count_ones(), 41, "CAP_CHOWN (0) to CAP_CHECKPOINT_RESTORE (40)");
         // exec_caps passes the guest's default set for a container's 0.
         let sys_admin = 1u64 << 21;
         assert_eq!(exec_caps(container_exec_caps(false, 0), Some(sys_admin)), 1u64 << 63, "SYS_ADMIN is not in the default set");
@@ -10602,9 +10611,7 @@ fn take_network_address<T>(addresses: &mut Vec<(String, T)>, network: &str) -> O
 
 /// Takes the lowest free interface number for `network`.
 fn take_ifnum(taken: &mut Vec<(String, u32)>, network: &str) -> u32 {
-    let n = free_ifnum(taken);
-    taken.push((network.to_owned(), n));
-    n
+    record_ifnum(taken, network, free_ifnum)
 }
 
 /// Keep explicit host mappings and links in order. A mapped host name must
@@ -10729,9 +10736,6 @@ mod hosts_tests {
     }
 }
 
-/// The `--dns` servers a container uses, as with Docker.
-const MAX_DNS_SERVERS: usize = 3;
-
 /// A Docker event in Asagiri's log: containers and images coming and going,
 /// with name, image and exit code; never labels (they can hold anything).
 /// A BuildKit container's exec is a build session (`docker build`).
@@ -10749,20 +10753,15 @@ fn net_opts(spec: &Spec, joined: Option<&str>, domainname: &str) -> Vec<String> 
     // does: later IPv4 ones are left out. IPv6 ones (for resolv.conf, which
     // the embedded DNS doesn't ask) don't take an IPv4 server's place, and
     // are bounded to three as well.
-    let is_v4 = |d: &&String| d.parse::<std::net::Ipv4Addr>().is_ok();
-    let v4 = spec.dns.iter().filter(is_v4).count();
-    let other = spec.dns.len() - v4;
-    if v4 > MAX_DNS_SERVERS || other > MAX_DNS_SERVERS {
+    let v4: Vec<bool> = spec.dns.iter().map(|d| d.parse::<std::net::Ipv4Addr>().is_ok()).collect();
+    let kept = dns_kept(&v4);
+    if kept.contains(&false) {
         crate::diag::warn!("more than three IPv4 or other --dns servers: only the first three of each are used", given = spec.dns.len());
     }
-    let (mut kept4, mut kept_other) = (0, 0);
-    for d in &spec.dns {
-        let kept = if is_v4(&d) { &mut kept4 } else { &mut kept_other };
-        if *kept == MAX_DNS_SERVERS {
-            continue;
+    for (d, keep) in spec.dns.iter().zip(&kept) {
+        if *keep {
+            opts.push(format!("{}={d}", k::NAMESERVER));
         }
-        *kept += 1;
-        opts.push(format!("{}={d}", k::NAMESERVER));
     }
     opts.extend(spec.dns_search.iter().map(|d| format!("{}={d}", k::SEARCH)));
     opts.extend(spec.dns_options.iter().map(|d| format!("{}={d}", k::OPTION)));
@@ -10802,10 +10801,10 @@ fn now_secs() -> u64 {
 
 /// Whether the container's restart policy starts it when the daemon comes
 /// up, or on Start after Stop: `always`, and `unless-stopped` unless the
-/// user stopped it (`docker stop`), as Docker's daemon does.
+/// user stopped it (`docker stop`), as Docker's daemon does
+/// (`policy_comes_back`, proved for every input).
 fn comes_back(c: &Container) -> bool {
-    let policy = c.spec.restart.name.as_str();
-    (policy == "always" || (policy == "unless-stopped" && !c.stopped_by_user)) && !c.spec.auto_remove
+    policy_comes_back(&c.spec.restart.name, c.stopped_by_user, c.spec.auto_remove)
 }
 
 /// Containers that join another's network or PID namespace, or link to
@@ -10903,14 +10902,6 @@ fn shared_volume_gates(st: &State, id: &str, spec: &Spec) -> Vec<Arc<StartGate>>
         .filter(|c| c.id != id && c.start_gate.is_shut() && volume_names(&c.spec).iter().any(|v| mine.contains(v)))
         .map(|c| c.start_gate.clone())
         .collect()
-}
-
-/// Whether a start that waited for other starts must not run its container
-/// after all: Asagiri began to stop meanwhile (not already when the start was
-/// claimed: Stop's signals reach the guest only for containers it knows,
-/// which this one was not), or the VM is gone.
-fn refuse_after_wait(halted_at_claim: bool, halting: bool, vm_gone: bool) -> bool {
-    (halting && !halted_at_claim) || vm_gone
 }
 
 /// The error for a container removed while a call waited for its start.
@@ -11577,17 +11568,20 @@ fn start_error(e: io::Error) -> Error {
 /// sources) and `READONLY_ROOTFS` for `IN`; `EXPORT`, `DIFF`, `COMMIT` and
 /// `UPPER` operate on the container's rootfs/layer alone, without mounts.
 fn copy_mounts_and_flags(engine: &Engine, spec: &Spec, op: u8, flags: u32) -> Result<(Vec<String>, u32), Error> {
-    if !matches!(op, asagiri_proto::copy_op::IN | asagiri_proto::copy_op::OUT | asagiri_proto::copy_op::STAT) {
+    let Some(sent) = copy_op_flags(op, flags, spec.readonly_rootfs) else {
         return Ok((Vec::new(), flags));
-    }
-    let mounts = super::api::revalidate_and_refresh_mounts(engine, &spec.mounts, &spec.mount_info, !spec.mount_label.is_empty(), spec.owner.is_some())?;
-    let flags = if op == asagiri_proto::copy_op::IN && spec.readonly_rootfs {
-        flags | asagiri_proto::copy_flags::READONLY_ROOTFS
-    } else {
-        flags
     };
-    Ok((mounts, flags))
+    let mounts = super::api::revalidate_and_refresh_mounts(engine, &spec.mounts, &spec.mount_info, !spec.mount_label.is_empty(), spec.owner.is_some())?;
+    Ok((mounts, sent))
 }
+
+// copy_op_flags restates these protocol values so its proof can read them.
+const _: () = assert!(
+    copy_op_flags::COPY_IN == asagiri_proto::copy_op::IN
+        && copy_op_flags::COPY_OUT == asagiri_proto::copy_op::OUT
+        && copy_op_flags::COPY_STAT == asagiri_proto::copy_op::STAT
+        && copy_op_flags::COPY_READONLY_ROOTFS == asagiri_proto::copy_flags::READONLY_ROOTFS
+);
 
 pub(super) fn error_text(e: &Error) -> String {
     match e {
@@ -12306,6 +12300,7 @@ mod vm_recovery_tests {
 
     #[test]
     fn vm_loss_recovers_running_policies_but_preserves_user_stops() {
+        const RESTART_BASE: Duration = Duration::from_millis(super::restart_backoff_ms::RESTART_BASE_MS);
         let dir = std::env::temp_dir().join(format!("asagiri-vm-recovery-{}-{}", std::process::id(), random_hex(8)));
         // A fresh, exclusively created store cannot contain restart records.
         // Engine::boot therefore cannot launch a VM before stopped is set.
@@ -14757,20 +14752,12 @@ mod start_wait_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A start that waited ends instead of running when Asagiri began to stop
-    /// meanwhile or the VM went; not when it was stopping already at the
-    /// claim (its signals did not reach it, as before), and not when it had
-    /// nothing to wait for (the caller does not look).
+    /// What a start that waited reads as Asagiri halting: stopped or
+    /// parking. Whether it then refuses (Asagiri began to stop meanwhile, or
+    /// the VM went; not when it was stopping already at the claim) is proved
+    /// for every input by proofs/asagiri-engine-refuse-after-wait.rs.
     #[test]
-    fn a_start_that_waited_does_not_run_after_a_stop() {
-        // (halted at claim, halting now, vm gone) -> refuse
-        assert!(refuse_after_wait(false, true, false), "Asagiri began to stop while it waited");
-        assert!(refuse_after_wait(false, false, true), "the VM went");
-        assert!(refuse_after_wait(true, true, true));
-        assert!(!refuse_after_wait(false, false, false));
-        assert!(!refuse_after_wait(true, true, false), "stopping before the claim: as it was");
-        assert!(!refuse_after_wait(true, false, false));
-        // The flags it reads.
+    fn a_waited_start_reads_halting_from_stopped_and_parking() {
         let (engine, _id, dir) = engine("halting");
         engine.stopped.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(!engine.halting());
@@ -17691,13 +17678,10 @@ fn k8s_rootfs_rshared_opt(name: &str, spec: &Spec) -> Option<String> {
     is_k8s_node_spec(name, spec).then(|| "rootfs_prop\trshared".to_owned())
 }
 
+/// A privileged container whose name is `machine-<label>` for its nonempty
+/// `dev.asagiri.machine` label (`names_machine`, proved for every name).
 fn is_privileged_machine_spec(name: &str, spec: &Spec) -> bool {
-    spec.privileged
-        && spec
-            .labels
-            .get(crate::machine::LABEL)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| !m.is_empty() && name.trim_start_matches('/') == format!("machine-{m}"))
+    spec.privileged && spec.labels.get(crate::machine::LABEL).and_then(serde_json::Value::as_str).is_some_and(|m| names_machine(name, m))
 }
 
 fn machine_devsync_opt(name: &str, spec: &Spec) -> Option<String> {

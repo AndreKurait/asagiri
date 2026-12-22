@@ -1,0 +1,71 @@
+{
+  "summary": "HTML escaping for the domain router's pages: for every byte string the result is each input byte in order with & < > \" replaced by &amp; &lt; &gt; &quot; and every other byte (the single quote and non-ASCII included) kept, so it never contains a raw <, > or \" and text without the four is unchanged.",
+  "source": "crates/asagiri/src/daemon/domains/html_escaped.rs",
+  "signature": "pub(super) fn html_escaped(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < s.len() {",
+      "file": "proofs/asagiri-domains-escape-loop.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-domains-escape-step.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/asagiri-domains-escape-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "ampersand-kept",
+      "before": "out.extend_from_slice(AMP.as_slice());",
+      "after": "out.push(b);"
+    },
+    {
+      "name": "single-quote-instead-of-double",
+      "before": "} else if b == b'\"' {",
+      "after": "} else if b == b'\\'' {"
+    },
+    {
+      "name": "lt-misspelled",
+      "before": "[b'&', b'l', b't', b';']",
+      "after": "[b'&', b'l', b'e', b';']"
+    },
+    {
+      "name": "lt-and-gt-swapped",
+      "before": "out.extend_from_slice(LT.as_slice());",
+      "after": "out.extend_from_slice(GT.as_slice());"
+    },
+    {
+      "name": "first-byte-skipped",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "quot-semicolon-dropped",
+      "before": "[b'&', b'q', b'u', b'o', b't', b';']",
+      "after": "[b'&', b'q', b'u', b'o', b't', b' ']"
+    },
+    {
+      "name": "review-non-ascii-dropped",
+      "before": "out.push(b);",
+      "after": "if b < 128 {\n                out.push(b);\n            }"
+    },
+    {
+      "name": "review-gt-passed-raw",
+      "before": "} else if b == b'>' {",
+      "after": "} else if b == b'<' {"
+    }
+  ],
+  "retired_tests": []
+}

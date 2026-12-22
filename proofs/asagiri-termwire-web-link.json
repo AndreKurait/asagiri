@@ -1,7 +1,7 @@
 {
   "summary": "The terminal opens a link exactly when it is http:// or https:// followed by an address starting with an ASCII letter, digit or '[', is at most 2048 bytes, and is visible ASCII throughout.",
-  "source": "crates/asagiri/src/ui/termwire/web_link_bytes.rs",
-  "signature": "pub(super) fn web_link_bytes(url: &[u8]) -> bool {",
+  "source": "crates/asagiri/src/ui/termwire/web_link.rs",
+  "signature": "pub fn web_link(url: &str) -> bool {",
   "minimum_verified": 2,
   "negative_diagnostics": [
     "postcondition not satisfied",
@@ -12,15 +12,15 @@
   ],
   "annotations": [
     {
-      "anchor": "    while index < url.len() {",
+      "anchor": "    while index < bytes.len() {",
       "file": "proofs/asagiri-termwire-web-link-loop.txt"
     }
   ],
   "mutants": [
     {
       "name": "allow-empty-address",
-      "before": "rest >= url.len()",
-      "after": "rest > url.len()"
+      "before": "rest >= bytes.len()",
+      "after": "rest > bytes.len()"
     },
     {
       "name": "allow-leading-slash",
@@ -29,7 +29,7 @@
     },
     {
       "name": "drop-address-first-byte-check",
-      "before": " || !matches!(url[rest], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'[')",
+      "before": " || !matches!(bytes[rest], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'[')",
       "after": ""
     },
     {
@@ -49,8 +49,8 @@
     },
     {
       "name": "length-off-by-one",
-      "before": "url.len() > 2048",
-      "after": "url.len() > 2049"
+      "before": "bytes.len() > 2048",
+      "after": "bytes.len() > 2049"
     },
     {
       "name": "allow-space",
@@ -64,7 +64,7 @@
     },
     {
       "name": "any-https-scheme",
-      "before": "&& url[4] == b's'\n",
+      "before": "&& bytes[4] == b's'\n",
       "after": "\n"
     },
     {
@@ -81,12 +81,26 @@
       "name": "review-bad-byte-breaks-instead",
       "before": "            return false;\n        }\n        index += 1;",
       "after": "            break;\n        }\n        index += 1;"
+    },
+    {
+      "name": "review-http-second-slash-unchecked",
+      "before": "bytes[6] == b'/'\n    {",
+      "after": "bytes[6] != 0\n    {"
+    },
+    {
+      "name": "review-longest-refused",
+      "before": "bytes.len() > 2048",
+      "after": "bytes.len() >= 2048"
     }
   ],
   "retired_tests": [
     {
       "test": "asagiri::ui::termwire::tests::only_web_links_open",
-      "covered_by": "ensures result == openable(url@) for web_link_bytes, which termwire::web_link calls on url.as_bytes(); the test's two accepted links start with https:// or http://, continue with a letter, are under 2048 bytes and visible ASCII; its seven rejected ones lack the scheme, have an empty address, start it with '/', or hold a space"
+      "covered_by": "ensures result == openable(encode_utf8(url@)) for termwire::web_link itself (the &str function is the bound source); the test's two accepted links start with https:// or http://, continue with a letter, are under 2048 bytes and visible ASCII; its seven rejected ones lack the scheme, have an empty address, start it with '/', or hold a space"
+    },
+    {
+      "test": "asagiri::ui::termwire::tests::a_web_link_address_starts_with_a_letter_digit_or_bracket",
+      "covered_by": "ensures result == openable(encode_utf8(url@)) for termwire::web_link; each of the test's five accepted and twelve refused links is a witness in the template asserting that exact result of web_link"
     }
   ]
 }

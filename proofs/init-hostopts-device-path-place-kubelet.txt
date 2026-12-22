@@ -1,0 +1,19 @@
+    let mut at = 0;
+    proof {
+        assert(KUBELET@ == kubelet_dir());
+        assert(!under(bytes@, dev_dir())) by {
+            if dev {
+            }
+        }
+    }
+    while kubelet && at < KUBELET.len()
+        invariant
+            bytes@ == utf8(path),
+            !has_parent(bytes@),
+            !under(bytes@, dev_dir()),
+            KUBELET@ == kubelet_dir(),
+            0 <= at <= 17,
+            kubelet ==> bytes@.len() > 17 && bytes@.subrange(0, at as int) =~= kubelet_dir().subrange(0, at as int),
+            !kubelet ==> !under(bytes@, kubelet_dir()),
+        decreases 17 - at,
+    {

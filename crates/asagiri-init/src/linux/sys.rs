@@ -8,9 +8,23 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 mod close_fds_ranges;
+mod exec_refusal;
+mod mount_covers_bytes;
 mod one_line_bytes;
 use close_fds_ranges::close_fds_ranges;
+use exec_refusal::{ExecRefusal, exec_refusal};
+use mount_covers_bytes::mount_covers_bytes;
 use one_line_bytes::one_line_bytes;
+
+// exec_refusal names the errno values itself (proofs/init-sys-exec-refusal.json);
+// they are Linux's.
+const _: () = assert!(
+    exec_refusal::ENOENT == libc::ENOENT
+        && exec_refusal::ENOEXEC == libc::ENOEXEC
+        && exec_refusal::EACCES == libc::EACCES
+        && exec_refusal::ENOTDIR == libc::ENOTDIR
+        && exec_refusal::EISDIR == libc::EISDIR
+);
 
 pub fn boottime_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -391,10 +405,9 @@ fn norm_mount_path(p: &str) -> &str {
     if trimmed.is_empty() { "/" } else { trimmed }
 }
 
+/// Whether the mountpoint `mp` covers `target` (proofs/init-sys-mount-covers-bytes.json).
 fn mount_covers(mp: &str, target: &str) -> bool {
-    let mp = norm_mount_path(mp);
-    let target = norm_mount_path(target);
-    mp == "/" || target == mp || (target.starts_with(mp) && target.as_bytes().get(mp.len()) == Some(&b'/'))
+    mount_covers_bytes(mp.as_bytes(), target.as_bytes())
 }
 
 /// Parses comma-separated mount options (`rw,...,emergency_ro` or `ro,...`)
@@ -925,17 +938,18 @@ pub struct Found {
 /// directory` when the file is there but its interpreter isn't.
 /// Under `--init` (tini), a missing interpreter is 127 and the rest 126.
 pub fn exec_failure(exe: &str, err: &io::Error, found: Found, init: bool) -> (i32, String) {
-    match err.raw_os_error() {
-        Some(libc::EACCES | libc::EISDIR) if found.dir => (126, format!("exec: \"{exe}\": is a directory: permission denied")),
-        Some(libc::EACCES) => (126, format!("exec: \"{exe}\": permission denied")),
-        Some(libc::ENOEXEC) if init => (126, format!("exec: \"{exe}\": exec format error")),
-        Some(libc::ENOEXEC) => (255, format!("exec {exe}: exec format error")),
-        Some(libc::ENOENT) if found.exists && init => (127, format!("exec {exe}: no such file or directory")),
-        Some(libc::ENOENT) if found.exists => (255, format!("exec {exe}: no such file or directory")),
-        Some(libc::ENOENT) => (127, format!("exec: \"{exe}\": stat {exe}: no such file or directory")),
-        Some(libc::ENOTDIR) => (127, format!("exec: \"{exe}\": stat {exe}: not a directory")),
-        _ => (127, format!("exec: \"{exe}\": {err}")),
-    }
+    let (code, refusal) = exec_refusal(err.raw_os_error(), found.exists, found.dir, init);
+    let why = match refusal {
+        ExecRefusal::DirDenied => format!("exec: \"{exe}\": is a directory: permission denied"),
+        ExecRefusal::Denied => format!("exec: \"{exe}\": permission denied"),
+        ExecRefusal::QuotedFormat => format!("exec: \"{exe}\": exec format error"),
+        ExecRefusal::Format => format!("exec {exe}: exec format error"),
+        ExecRefusal::InterpreterMissing => format!("exec {exe}: no such file or directory"),
+        ExecRefusal::Missing => format!("exec: \"{exe}\": stat {exe}: no such file or directory"),
+        ExecRefusal::NotDir => format!("exec: \"{exe}\": stat {exe}: not a directory"),
+        ExecRefusal::Other => format!("exec: \"{exe}\": {err}"),
+    };
+    (code, why)
 }
 
 pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {

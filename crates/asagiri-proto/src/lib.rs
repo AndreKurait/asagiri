@@ -955,7 +955,7 @@ pub fn encode_fs_list(out: &mut Vec<u8>, entries: &[FsEntry<'_>]) {
         for entry in entries {
             // Name length prefix, mode, size, mtime, mtime_nsec and inode.
             const FIXED: usize = 4 + 4 + 8 + 8 + 4 + 8;
-            let Some(left) = remaining.checked_sub(FIXED).and_then(|n| n.checked_sub(entry.name.len())) else {
+            let Some(left) = budget_left(*remaining, FIXED, entry.name.len()) else {
                 return false;
             };
             *remaining = left;
@@ -1757,6 +1757,9 @@ pub fn encode_dns_rename<S: AsRef<str>>(out: &mut Vec<u8>, id: &str, bridge: &st
     });
 }
 
+mod budget_left;
+use budget_left::budget_left;
+
 // Every item consumes at least four bytes, so an accepted count and all
 // length prefixes fit in u32. Reserve the header and count before writing
 // any records. On failure roll back just this frame, including its count.
@@ -1786,7 +1789,7 @@ fn encode_reply_lines<S: AsRef<str>>(out: &mut Vec<u8>, kind: u16, lines: &[S]) 
     bounded_reply(out, kind, lines.len(), |o, remaining| {
         for line in lines {
             let line = line.as_ref();
-            let Some(left) = remaining.checked_sub(4).and_then(|n| n.checked_sub(line.len())) else {
+            let Some(left) = budget_left(*remaining, 4, line.len()) else {
                 return false;
             };
             *remaining = left;
@@ -2263,7 +2266,9 @@ impl Msg<'_> {
     }
 }
 
+mod reader_list;
 mod reader_take;
+use reader_list::list_end;
 use reader_take::take_bytes;
 
 struct Reader<'a> {
@@ -2307,10 +2312,10 @@ impl<'a> Reader<'a> {
     fn list(&mut self) -> Result<StrList<'a>, DecodeError> {
         let count = self.u32()?;
         let start = self.pos;
-        for _ in 0..count {
-            self.str()?;
-        }
-        Ok(StrList { count, raw: &self.buf[start..self.pos] })
+        let buf = self.buf;
+        // Each item is a `str` (proto-lib-reader-list walks them).
+        self.pos = list_end(buf, start, count, |from, to| core::str::from_utf8(&buf[from..to]).is_ok())?;
+        Ok(StrList { count, raw: &buf[start..self.pos] })
     }
 
     fn run_network(&mut self) -> Result<(u32, NetSpec<'a>), DecodeError> {

@@ -1,0 +1,72 @@
+{
+  "summary": "A protobuf base-128 integer is read as the exact sum of its 1 to 10 bytes' seven-bit digits, ending at the first byte without the continuation bit; input that ends first is truncated, a 10th byte above 1 overflows, and *at advances by exactly the bytes read and never past the input.",
+  "source": "crates/asagiri/src/daemon/buildkit/wire/varint_at.rs",
+  "signature": "pub(super) fn varint_at(input: &[u8], at: &mut usize) -> Result<u64, VarintFault> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut value: u64 = 0;",
+      "file": "proofs/asagiri-wire-varint-at-start.txt"
+    },
+    {
+      "anchor": "    while shift < 70 {",
+      "file": "proofs/asagiri-wire-varint-at-loop.txt"
+    },
+    {
+      "anchor": "            return Err(VarintFault::Overflow);\n        }",
+      "file": "proofs/asagiri-wire-varint-at-digit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "tenth-byte-unchecked",
+      "before": "if shift == 63 && byte > 1 {",
+      "after": "if shift == 63 && byte > 3 {"
+    },
+    {
+      "name": "continuation-bit-kept",
+      "before": "u64::from(byte & 127)",
+      "after": "u64::from(byte & 255)"
+    },
+    {
+      "name": "ends-on-continuation",
+      "before": "if byte < 128 {",
+      "after": "if byte <= 128 {"
+    },
+    {
+      "name": "six-bit-digits",
+      "before": "shift += 7;",
+      "after": "shift += 6;"
+    },
+    {
+      "name": "truncated-not-consumed",
+      "before": "*at += 1;",
+      "after": "*at += 2;"
+    },
+    {
+      "name": "nine-bytes-only",
+      "before": "if shift == 63 && byte > 1",
+      "after": "if shift == 56 && byte > 1"
+    },
+    {
+      "name": "read-past-end",
+      "before": "*at >= input.len()",
+      "after": "*at > input.len()"
+    },
+    {
+      "name": "top-bit-refused",
+      "before": "byte > 1",
+      "after": "byte > 0"
+    }
+  ],
+  "retired_tests": []
+}

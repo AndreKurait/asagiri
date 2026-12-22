@@ -1,0 +1,7 @@
+        let value_at = key + key_len;
+        assert(field(b@, at as int) == Ok::<(int, int), Fault>((key as int, key_len as int)));
+        proof {
+            if b@.len() - value_at < 4 {
+                lemma_value_fails(b@, i as nat, n as nat, out@, at as int, key as int, key_len as int, Fault::Short);
+            }
+        }

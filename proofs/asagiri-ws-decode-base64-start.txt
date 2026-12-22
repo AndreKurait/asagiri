@@ -1,0 +1,10 @@
+    proof {
+        assert forall|w: Seq<u8>| w.len() > 0 && #[trigger] encode(w) == s@ implies dec(s@) == Some(w) by {
+            lemma_dec_complete(w);
+        }
+        if s@.len() % 4 != 0 {
+            lemma_dec_len(s@);
+        }
+        assert(s@.subrange(0, s@.len() as int) =~= s@);
+    }
+    if s.is_empty() {

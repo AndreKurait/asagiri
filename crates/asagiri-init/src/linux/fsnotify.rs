@@ -27,13 +27,16 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
 mod line_accepted;
+mod pending_admit;
+mod wsl_drive_path_ok;
 
 use line_accepted::line_accepted;
+#[cfg(test)]
+use pending_admit::MAX_PENDING;
+use pending_admit::{Admit, pending_admit};
+use wsl_drive_path_ok::wsl_drive_path_ok;
 
 const PROC: &str = "/proc/asagiri-fsnotify";
-/// Lines waiting to be raised; past this, new ones are dropped (a watcher
-/// that missed a change in a storm hears of the next one).
-const MAX_PENDING: usize = 8192;
 /// Lines raised per turn of the agent's loop, so a storm of changes on the
 /// host doesn't hold up its other messages.
 const PER_TURN: usize = 64;
@@ -65,10 +68,10 @@ impl Pending {
     /// sender merges each batch.
     pub fn add<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
         for line in valid(lines) {
-            if self.lines.len() < MAX_PENDING {
-                self.lines.push_back(line);
-            } else if line.contains("\t/mnt/mac") {
-                self.overflow_expire = true;
+            match pending_admit(self.lines.len(), &line) {
+                Admit::Queue => self.lines.push_back(line),
+                Admit::Expire => self.overflow_expire = true,
+                Admit::Discard => {}
             }
         }
     }
@@ -153,34 +156,14 @@ fn wsl_automount_root() -> &'static str {
 /// Splits a validated WSL automount path (`/mnt/c/Users/a/app.js`) into
 /// `(drive_root, rel_path)` (`("/mnt/c", "Users/a/app.js")`).
 /// Rejects paths outside `<automount_root><drive>/...`, empty relative paths,
-/// control characters (`\n`, `\r`, `\0`), and `.` or `..` traversal components.
+/// control characters (`\n`, `\r`, `\0`), and `.` or `..` traversal components
+/// (`wsl_drive_path_ok`, proved for every input). An accepted path has an
+/// ASCII letter and `/` after the root, so both slices are at char boundaries.
 fn split_wsl_drive_path<'a>(path: &'a str, automount_root: &str) -> Option<(&'a str, &'a str)> {
-    if !automount_root.starts_with('/') || !automount_root.ends_with('/') {
+    if !wsl_drive_path_ok(path, automount_root) {
         return None;
     }
-    if path.contains(['\n', '\r', '\0']) {
-        return None;
-    }
-    let rest = path.strip_prefix(automount_root)?;
-    let bytes = rest.as_bytes();
-    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b'/' {
-        return None;
-    }
-    let rel = &rest[2..];
-    let mut has_component = false;
-    for part in rel.split('/') {
-        if part.is_empty() {
-            continue;
-        }
-        if part == "." || part == ".." {
-            return None;
-        }
-        has_component = true;
-    }
-    if !has_component {
-        return None;
-    }
-    Some((&path[..automount_root.len() + 1], rel))
+    Some((&path[..automount_root.len() + 1], &path[automount_root.len() + 2..]))
 }
 
 /// The lines the raiser accepts, each ending in a newline: `C`, `M`, `A` or

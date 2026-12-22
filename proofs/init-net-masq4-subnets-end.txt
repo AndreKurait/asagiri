@@ -1,0 +1,5 @@
+        index += 1;
+    }
+    proof {
+        lemma_masq_from_external(records@, records@.len() as int);
+    }

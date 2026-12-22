@@ -1,0 +1,5 @@
+    let ghost a: int = *at as int;
+    proof {
+        vstd::arithmetic::power2::lemma2_to64();
+    }
+    let mut value: u64 = 0;

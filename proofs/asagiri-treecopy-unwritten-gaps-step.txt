@@ -1,0 +1,36 @@
+        proof {
+            assert(spec_gaps(written@, i as int, old_cursor as int, len) == (if start > old_cursor {
+                seq![(old_cursor, (start - old_cursor) as u64)]
+            } else {
+                Seq::<(u64, u64)>::empty()
+            }) + spec_gaps(written@, i + 1, cursor as int, len));
+            assert(gaps@ + spec_gaps(written@, i + 1, cursor as int, len) == spec_gaps(written@, 0, 0, len));
+            assert forall|j: int| 0 <= j < old_gaps.len() implies #[trigger] gaps@[j] == old_gaps[j] by {}
+            if wf(written@, len) {
+                assert forall|j: int, k: int| 0 <= j < gaps@.len() && 0 <= k < written@.len()
+                    implies apart(#[trigger] gaps@[j], #[trigger] written@[k]) by {
+                    if j < old_gaps.len() {
+                        assert(gaps@[j] == old_gaps[j]);
+                    } else if k < i - 1 {
+                        assert(written@[k].1 <= written@[i - 1].0);
+                    } else if k > i {
+                        assert(written@[i as int].1 <= written@[k].0);
+                    }
+                }
+                assert forall|x: int| 0 <= x < cursor implies #[trigger] covered(written@, gaps@, x) by {
+                    if x < old_cursor {
+                        assert(covered(written@, old_gaps, x));
+                        if exists|j: int| 0 <= j < old_gaps.len() && #[trigger] in_gap(old_gaps[j], x) {
+                            let j = choose|j: int| 0 <= j < old_gaps.len() && #[trigger] in_gap(old_gaps[j], x);
+                            assert(gaps@[j] == old_gaps[j]);
+                            assert(in_gap(gaps@[j], x));
+                        }
+                    } else if x < start {
+                        assert(in_gap(gaps@[gaps@.len() - 1], x));
+                    } else {
+                        assert(in_range(written@[i as int], x));
+                    }
+                }
+            }
+        }
+        i += 1;

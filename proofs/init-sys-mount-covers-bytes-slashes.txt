@@ -1,0 +1,4 @@
+    // A target of slashes only is `/`, which no other mountpoint covers.
+    proof {
+        lemma_strip_len(target@, t as int);
+    }

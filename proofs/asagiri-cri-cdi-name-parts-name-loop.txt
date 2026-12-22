@@ -1,0 +1,8 @@
+    while index < name.len()
+        invariant
+            0 <= index <= name@.len(),
+            1 <= name@.len() <= 128,
+            alnum(name@[0]),
+            forall|j: int| 0 <= j < index ==> name_byte(#[trigger] name@[j]),
+        decreases name@.len() - index,
+    {

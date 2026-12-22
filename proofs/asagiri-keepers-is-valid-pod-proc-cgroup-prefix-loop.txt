@@ -1,0 +1,9 @@
+        while k < 8
+            invariant
+                from <= to <= s@.len(),
+                len == to - from,
+                len == 78,
+                k <= 8,
+                forall|i: int| 0 <= i < k ==> #[trigger] s@[from + i] == SCOPE_PREFIX@[i],
+            decreases 8 - k,
+        {

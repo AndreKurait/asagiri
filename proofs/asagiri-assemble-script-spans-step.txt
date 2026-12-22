@@ -1,0 +1,16 @@
+        proof {
+            let t = utf8(index);
+            let s = utf8("<script");
+            let e = utf8("</script");
+            assert(gt as int == next_gt(t, i as int));
+            lemma_found(t, e, open as int);
+            lemma_next_range(t, e, open as int);
+            assert(close as int == close_of(t, e, open as int));
+            assert(at < close && close <= t.len());
+            assert(spans(t, s, e, at as int) == seq![(open as int, close as int)] + spans(t, s, e, close as int));
+            let old = pairs(out@);
+            assert(pairs(out@.push((open, close))) =~= old.push((open as int, close as int)));
+            assert(old.push((open as int, close as int)) + spans(t, s, e, close as int) =~= old + (seq![(open as int, close as int)] + spans(t, s, e, close as int)));
+            lemma_found(t, s, close as int);
+        }
+        out.push((open, close));

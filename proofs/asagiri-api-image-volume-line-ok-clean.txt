@@ -1,0 +1,7 @@
+    while i < n
+        invariant
+            n == line@.len(),
+            0 <= i <= n,
+            forall|j: int| 0 <= j < i ==> line@[j] != 10u8 && line@[j] != 13u8 && line@[j] != 0u8,
+        decreases n - i,
+    {

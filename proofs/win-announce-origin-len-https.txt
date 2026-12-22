@@ -1,0 +1,8 @@
+    while https && i < HTTPS.len()
+        invariant
+            0 <= i <= 8,
+            HTTPS@ =~= https_seq(),
+            https == (feed@.len() >= 8 && forall|k: int| 0 <= k < i ==> #[trigger] feed@[k] == https_seq()[k]),
+            !https ==> !starts_with(feed@, https_seq()),
+        decreases 8 - i,
+    {

@@ -1,0 +1,2 @@
+    let ghost m3 = m;
+    if mode & 0o1000 != 0 {

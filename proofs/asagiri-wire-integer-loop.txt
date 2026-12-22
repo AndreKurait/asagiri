@@ -1,0 +1,12 @@
+
+        invariant
+            output@ + enc(value as nat) == start + enc(original as nat),
+        decreases value,
+    {
+        proof {
+            lemma_byte(value);
+            let s = seq![(value as nat % 128 + 128) as u8] + enc(value as nat / 128);
+            assert(enc(value as nat) == s);
+            assert(output@.push(((value as u8 & 127u8) | 128u8)) + enc(value as nat / 128) =~= output@ + s);
+        }
+        output.push(

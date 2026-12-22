@@ -1,0 +1,11 @@
+    while at < text.len()
+        invariant
+            text@.len() > max,
+            1 <= text@.len() - max <= from <= text@.len(),
+            from - 1 <= at <= text@.len(),
+            from == start_at_or_above(text@, text@.len() - max),
+            from == text@.len() || !continuation(text@[from as int]),
+            newline_at_or_above(text@, at as int) == newline_at_or_above(text@, from - 1),
+            forall|k: int| from - 1 <= k < at ==> #[trigger] text@[k] != 10,
+        decreases text@.len() - at,
+    {

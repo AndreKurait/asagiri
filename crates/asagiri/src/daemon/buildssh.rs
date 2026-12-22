@@ -33,6 +33,12 @@ use serde_json::{Value, json};
 use super::api::Next;
 use super::http::{self, Request};
 
+mod id_ok;
+mod token_ok;
+
+use id_ok::id_ok;
+use token_ok::token_ok;
+
 /// vsock port the guest dials for each connection a build step makes to
 /// its ssh agent socket: `<step token>\n`, then the agent's bytes.
 pub const BUILD_SSH_PORT: u32 = asagiri_proto::BUILD_SSH_PORT;
@@ -129,7 +135,7 @@ fn token() -> io::Result<String> {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= crate::sshfwd::MAX_ID && !id.contains(['\n', '\r', '\0'])
+    id_ok(id, crate::sshfwd::MAX_ID)
 }
 
 /// `POST /asagiri/build/ssh` `{"ids": [...]}`: opens a session, answers with
@@ -280,7 +286,7 @@ impl Drop for Counted {
 fn read_token(r: &mut impl Read) -> Option<String> {
     let mut b = [0u8; 33];
     r.read_exact(&mut b).ok()?;
-    (b[32] == b'\n' && b[..32].iter().all(u8::is_ascii_hexdigit)).then(|| String::from_utf8_lossy(&b[..32]).into_owned())
+    token_ok(&b).then(|| String::from_utf8_lossy(&b[..32]).into_owned())
 }
 
 /// One guest connection on [`BUILD_SSH_PORT`]: relayed to the agent of the
@@ -527,5 +533,13 @@ mod tests {
         assert!(connect(&step.token).is_none());
         drop(held);
         assert!(connect(&step.token).is_some());
+    }
+
+    /// `valid_id` passes sshfwd's MAX_ID to the proved `id_ok`
+    /// (asagiri-buildssh-id-ok): an id of MAX_ID bytes is one, a longer one not.
+    #[test]
+    fn an_id_is_at_most_max_id_bytes() {
+        assert!(valid_id(&"a".repeat(crate::sshfwd::MAX_ID)));
+        assert!(!valid_id(&"a".repeat(crate::sshfwd::MAX_ID + 1)));
     }
 }

@@ -17,6 +17,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 
+// Proved by Verus (proofs/image-jsonfile-is-stale-temp.json).
+mod is_stale_temp;
+use is_stale_temp::is_stale_temp;
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
@@ -202,9 +206,8 @@ pub fn kept_copies(path: &Path) -> io::Result<Vec<PathBuf>> {
 /// writes, at its start.
 pub fn remove_stale_temps(path: &Path) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return };
-    let prefix = format!("{name}.");
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-        if e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".tmp") && !n.contains(".corrupt-")) {
+        if e.file_name().to_str().is_some_and(|n| is_stale_temp(n.as_bytes(), name.as_bytes())) {
             let _ = fs::remove_file(e.path());
         }
     }

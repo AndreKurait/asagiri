@@ -1,0 +1,6 @@
+    } else {
+        proof {
+            lemma_pow2_128();
+            vstd::arithmetic::power2::lemma2_to64();
+            lemma_round(0, (128 - prefix) as u128);
+        }

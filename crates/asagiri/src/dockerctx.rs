@@ -18,6 +18,11 @@ use serde_json::{Value, json};
 #[path = "dockerctx/valid_name.rs"]
 mod valid_name;
 pub use valid_name::valid_name;
+// Whether the Windows repair sets currentContext, proved in
+// proofs/asagiri-dockerctx-sets-current.rs.
+#[path = "dockerctx/sets_current.rs"]
+mod sets_current;
+use sets_current::sets_current;
 
 /// Who serves docker's default endpoint.
 #[derive(Debug, Clone, PartialEq)]
@@ -964,15 +969,8 @@ pub fn repair_windows_config(dir: &Path, opts: WindowsRepairOpts<'_>) -> io::Res
     }
 
     let cur = cfg.get("currentContext").and_then(Value::as_str).map(str::trim).unwrap_or("").to_owned();
-    let dangling = !cur.is_empty()
-        && cur != "default"
-        && cur != opts.ours
-        && (!valid_name(&cur)
-            || !context_meta(dir, &cur).join("meta.json").is_file()
-            || (cur == "desktop-linux" && !opts.desktop_installed));
-    let want_ours =
-        opts.force_use || (opts.set_current_if_empty && (dangling || (cur.is_empty() && !opts.desktop_installed)));
-    if want_ours && cur != opts.ours {
+    let meta_exists = || context_meta(dir, &cur).join("meta.json").is_file();
+    if sets_current(opts.force_use, opts.set_current_if_empty, &cur, opts.ours, opts.desktop_installed, valid_name(&cur), meta_exists) {
         cfg["currentContext"] = Value::String(opts.ours.to_owned());
         out.current_context_set = true;
         cfg_changed = true;

@@ -1,0 +1,84 @@
+{
+  "summary": "An HPACK integer (RFC 7541 5.1) is appended, for every value and prefix of 1 to 8 bits under high bits clear of the prefix, as the value itself below the all-ones prefix and otherwise as the all-ones prefix followed by the value's remainder in 7-bit groups, least significant first and all but the last with bit 7 set, leaving the bytes already in the buffer untouched; the decoder's spec reads every such encoding back to the same value and length whenever the remainder is below 2^28.",
+  "source": "crates/asagiri/src/daemon/containerd/h2auth/encode_int.rs",
+  "signature": "pub(super) fn encode_int(out: &mut Vec<u8>, high_bits: u8, prefix_bits: u8, mut val: usize) {",
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mask = (1usize << ",
+      "file": "proofs/asagiri-h2auth-encode-int-start.txt"
+    },
+    {
+      "anchor": "        out.push(high_bits | (val as u8));",
+      "file": "proofs/asagiri-h2auth-encode-int-short.txt"
+    },
+    {
+      "anchor": "    out.push(high_bits | (mask as u8));",
+      "file": "proofs/asagiri-h2auth-encode-int-full.txt"
+    },
+    {
+      "anchor": "    while val >= 128 {",
+      "file": "proofs/asagiri-h2auth-encode-int-loop.txt"
+    },
+    {
+      "anchor": "        out.push(((val & 0x7f) as u8)",
+      "file": "proofs/asagiri-h2auth-encode-int-step.txt"
+    },
+    {
+      "anchor": "    out.push(val as u8",
+      "file": "proofs/asagiri-h2auth-encode-int-last.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "all-ones-prefix-holds-value",
+      "before": "if val < mask {",
+      "after": "if val <= mask {"
+    },
+    {
+      "name": "remainder-not-reduced",
+      "before": "    val -= mask;\n",
+      "after": "    val -= mask - 1;\n"
+    },
+    {
+      "name": "continuation-bit-dropped",
+      "before": "as u8) | 0x80);",
+      "after": "as u8) | 0x00);"
+    },
+    {
+      "name": "eight-bit-groups",
+      "before": "val >>= 7;",
+      "after": "val >>= 8;"
+    },
+    {
+      "name": "prefix-one-bit-short",
+      "before": "let mask = (1usize << prefix_bits) - 1;",
+      "after": "let mask = (1usize << (prefix_bits - 1)) - 1;"
+    },
+    {
+      "name": "last-group-marked-continuing",
+      "before": "out.push(val as u8);",
+      "after": "out.push(val as u8 | 0x80);"
+    },
+    {
+      "name": "review-short-form-falls-through",
+      "before": "        return;\n",
+      "after": ""
+    },
+    {
+      "name": "review-short-form-only-zero",
+      "before": "if val < mask {",
+      "after": "if val < 1 {"
+    }
+  ],
+  "retired_tests": []
+}

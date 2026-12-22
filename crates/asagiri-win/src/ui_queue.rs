@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+mod coalesce_key_for_type;
 mod mux_step;
+pub use coalesce_key_for_type::coalesce_key_for_type;
 use mux_step::{MuxStep, mux_step};
 
 /// Maximum queued streaming (non-replaceable) scripts waiting for the UI thread.
@@ -36,27 +38,6 @@ pub const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
 pub fn coalesce_key_for_json(json: &str) -> Option<&'static str> {
     let ty = extract_json_type(json.as_bytes())?;
     coalesce_key_for_type(ty)
-}
-
-pub fn coalesce_key_for_type(ty: &str) -> Option<&'static str> {
-    match ty {
-        "lists" => Some("lists"),
-        "vm" => Some("vm"),
-        "state" => Some("state"),
-        "status" => Some("status"),
-        "dockersock" => Some("dockersock"),
-        "docker_state" => Some("docker_state"),
-        "usage" => Some("usage"),
-        "storage" => Some("storage"),
-        "domains" => Some("domains"),
-        "prefs" => Some("prefs"),
-        "k8s" => Some("k8s"),
-        "builds" => Some("builds"),
-        "volumesizes" => Some("volumesizes"),
-        "diskusage" => Some("diskusage"),
-        "updatestate" => Some("updatestate"),
-        _ => None,
-    }
 }
 
 /// Scans `bytes` for a top-level `"type":"<value>"` or `"type": "<value>"` field.

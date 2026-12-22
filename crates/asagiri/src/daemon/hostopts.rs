@@ -5,10 +5,12 @@
 //! the `opts` lines of `Run` and `Exec` (see [`asagiri_proto::RunSpec::opts`]).
 //! `Tmpfs` is also retained for inspect; the mount records apply its options.
 
+mod rlimit_pair;
 mod userns_range_invalid;
 
 use serde_json::{Value, json};
 
+use rlimit_pair::rlimit_pair;
 use userns_range_invalid::userns_range_invalid;
 
 /// The HostConfig keys kept with a container.
@@ -267,13 +269,11 @@ enum RlimitError {
     Order,
 }
 
-/// The guest's `rlimit` line for one ulimit (RLIM_INFINITY as u64::MAX),
-/// with its RLIMIT_* number.
-fn rlimit_line(name: &str, soft: u64, hard: u64) -> Result<(u32, String), RlimitError> {
+/// The guest's `rlimit` line for one ulimit (-1 unlimited, written as
+/// RLIM_INFINITY, u64::MAX), with its RLIMIT_* number.
+fn rlimit_line(name: &str, soft: i64, hard: i64) -> Result<(u32, String), RlimitError> {
     let res = RLIMITS.iter().find(|(n, _)| *n == name).map(|(_, r)| *r).ok_or(RlimitError::Name)?;
-    if soft > hard {
-        return Err(RlimitError::Order);
-    }
+    let (soft, hard) = rlimit_pair(soft, hard).ok_or(RlimitError::Order)?;
     Ok((res, format!("rlimit\t{res}\t{soft}\t{hard}")))
 }
 
@@ -281,11 +281,10 @@ fn rlimit_line(name: &str, soft: u64, hard: u64) -> Result<(u32, String), Rlimit
 /// Docker's default `nofile` when the step does not set one (matching
 /// [`guest_lines`] without raising `LimitNOFILE` on the unit or agent).
 pub fn step_rlimit_lines(ulimits: &[crate::forge_rpc::Ulimit]) -> Result<Vec<String>, String> {
-    let n = |v: i64| if v < 0 { UNLIMITED } else { v as u64 };
     let mut out = Vec::with_capacity(ulimits.len() + 1);
     let mut nofile = false;
     for u in ulimits {
-        let (res, line) = rlimit_line(&u.name, n(u.soft), n(u.hard)).map_err(|e| match e {
+        let (res, line) = rlimit_line(&u.name, u.soft, u.hard).map_err(|e| match e {
             RlimitError::Name => format!("invalid ulimit type: {}", u.name),
             RlimitError::Order => format!("ulimit soft limit must be less than or equal to hard limit: {} > {}", u.soft, u.hard),
         })?;

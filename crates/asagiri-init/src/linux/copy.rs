@@ -107,10 +107,14 @@ struct MountAccess {
     tmpfs: bool,
 }
 
+mod mount_target_bytes;
+use mount_target_bytes::mount_target_bytes;
+
 /// Normalizes an absolute mount target path (`"/data/"` → `"/data"`, `"/"` stays `"/"`).
+/// The bytes are `mount_target_bytes` (proved: proofs/init-copy-mount-target-bytes.rs).
 fn clean_mount_target(target: &str) -> String {
-    let parts: Vec<&str> = target.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
-    format!("/{}", parts.join("/"))
+    // Whole names of a str joined by `/` are UTF-8: nothing is replaced.
+    String::from_utf8_lossy(&mount_target_bytes(target.as_bytes())).into_owned()
 }
 
 /// Pure parsing of `CopySpec::mounts` (no filesystem I/O): validates each line
@@ -525,7 +529,8 @@ impl<R: Read> Read for Chunks<R> {
     }
 }
 
-const PACED_CHUNK: usize = 64 * 1024;
+mod paced_take;
+use paced_take::{PACED_CHUNK, paced_take};
 
 /// A `copy_flags::PACED` writer: sends the archive in `<= 64 KiB` chunks
 /// (`len: u32 LE | bytes`), waiting for a 1-byte credit ack from the host
@@ -572,8 +577,8 @@ impl<S: Read + Write> Write for PacedWriter<S> {
         if self.buf.len() - 4 == PACED_CHUNK {
             self.flush_chunk()?;
         }
-        let room = PACED_CHUNK - (self.buf.len() - 4);
-        let n = data.len().min(room);
+        // At most the chunk's room (proved: proofs/init-copy-paced-take.rs).
+        let n = paced_take(self.buf.len() - 4, data.len());
         self.buf.extend_from_slice(&data[..n]);
         Ok(n)
     }
@@ -646,10 +651,18 @@ fn copy_out(conn: &mut (impl Read + Write), spec: &CopySpec<'_>) -> io::Result<(
     })
 }
 
+mod base_range;
+use base_range::base_range;
+
 /// The last component of `path` as Docker names it: "." and ".." are kept,
-/// and the root is "/".
+/// and the root is "/". Where it lies is `base_range` (proved:
+/// proofs/init-copy-base-range.rs); its ends are next to a `/` or at an end
+/// of `path`, so they are character boundaries.
 fn base(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("/")
+    match base_range(path.as_bytes()) {
+        Some((start, end)) => &path[start..end],
+        None => "/",
+    }
 }
 
 /// The path an archive is read from: `path` with its dots resolved by name.
@@ -845,8 +858,13 @@ fn is_marker(rel: &std::path::Path, m: &fs::Metadata) -> bool {
     is_marker_attr(rel, m.file_type().is_file(), m.len(), m.mode(), m.uid(), m.gid())
 }
 
+mod marker_untouched;
+use marker_untouched::marker_untouched;
+
+/// The attributes' part is `marker_untouched` (proved:
+/// proofs/init-copy-marker-untouched.rs).
 fn is_marker_attr(rel: &std::path::Path, is_file: bool, len: u64, mode: u32, uid: u32, gid: u32) -> bool {
-    at_marker(rel) && is_file && len == 0 && mode & 0o7777 == 0o755 && uid == 0 && gid == 0
+    at_marker(rel) && marker_untouched(is_file, len, mode, uid, gid)
 }
 
 fn in_lower_layers(lowers: &[OwnedFd], rel: &std::path::Path) -> bool {

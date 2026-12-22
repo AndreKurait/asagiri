@@ -1,0 +1,6 @@
+    while index < opts.len()
+        invariant
+            0 <= index <= opts@.len(),
+            forall|j: int| 0 <= j < index ==> !(#[trigger] option_start(opts@, j) && context_at(opts@, j)),
+        decreases opts@.len() - index,
+    {

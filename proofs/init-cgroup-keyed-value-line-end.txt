@@ -1,0 +1,12 @@
+        while end < text.len() && text[end] != b'\n'
+            invariant
+                forall|x: &[u8]| trim.requires((x,)),
+                forall|x: &[u8], r: &[u8]| trim.ensures((x,), r) ==> r@ == trimmed(x@),
+                forall|x: &[u8]| parse.requires((x,)),
+                forall|x: &[u8], r: Option<u64>| parse.ensures((x,), r) ==> r == decimal(x@),
+                line < text@.len(),
+                line <= end <= text@.len(),
+                forall|k: int| line <= k < end ==> #[trigger] text@[k] != b'\n',
+                first_value(text@, key@, line as int) == first_value(text@, key@, 0),
+            decreases text@.len() - end,
+        {

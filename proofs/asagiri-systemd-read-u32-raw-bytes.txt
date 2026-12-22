@@ -1,0 +1,5 @@
+, u32::from(bytes[3]));
+    proof {
+        lemma_le(b0, b1, b2, b3);
+        lemma_be(b0, b1, b2, b3);
+    }

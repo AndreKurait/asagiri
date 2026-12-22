@@ -29,6 +29,9 @@ use super::outbox::{CONTROLLER_BUDGET, OUTPUT_FRAME_OVERHEAD, Outbox, READER_BUD
 use super::peer::{self, VerifiedPeer};
 use super::{cgroup, dns, hostopts, sys};
 
+mod decode_wait_status;
+use decode_wait_status::decode_wait_status;
+
 /// How long liveness waits when `lock` is held but `keeper` is missing or empty
 /// (the keeper is still starting up).
 pub const STARTING_WAIT: Duration = Duration::from_secs(10);
@@ -1595,16 +1598,6 @@ fn kill_and_reap_all(
                 );
             }
         }
-    }
-}
-
-fn decode_wait_status(status: libc::c_int) -> i32 {
-    if libc::WIFEXITED(status) {
-        libc::WEXITSTATUS(status)
-    } else if libc::WIFSIGNALED(status) {
-        128 + libc::WTERMSIG(status)
-    } else {
-        255
     }
 }
 

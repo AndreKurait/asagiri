@@ -1,0 +1,65 @@
+{
+  "summary": "A guest TCP ACK releases exactly the acknowledged queued bytes (never more than are queued), advances the send base by them modulo 2^32 plus one for an acknowledged FIN, closes the flow only when both FINs are done, and leaves the flow unchanged for an ACK that is not 1 to 2^31 - 1 ahead, for every sequence number pair.",
+  "source": "crates/asagiri-vmm/src/hvf/net/ack_progress.rs",
+  "signature": "pub(super) fn ack_progress(ack: u32, base: u32, unacked_len: usize, fin_seq: Option<u32>, guest_fin: bool) -> (usize, u32, bool) {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let acked = ",
+      "file": "proofs/vmm-net-ack-progress-sign.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "one-byte-ack-ignored",
+      "before": "if acked <= 0 {",
+      "after": "if acked <= 1 {"
+    },
+    {
+      "name": "unsigned-window",
+      "before": "ack.wrapping_sub(base) as i32",
+      "after": "ack.wrapping_sub(base) as i64"
+    },
+    {
+      "name": "drain-ignores-queue",
+      "before": "std::cmp::min(rem, unacked_len)",
+      "after": "rem"
+    },
+    {
+      "name": "fin-without-extra-ack",
+      "before": "if rem > 0 && fin_seq",
+      "after": "if rem >= 0 && fin_seq"
+    },
+    {
+      "name": "close-without-guest-fin",
+      "before": "closed = guest_fin;",
+      "after": "closed = true;"
+    },
+    {
+      "name": "fin-not-consumed",
+      "before": "new_base = new_base.wrapping_add(1);",
+      "after": "new_base = new_base.wrapping_add(0);"
+    },
+    {
+      "name": "fin-at-old-base",
+      "before": "fin_seq == Some(new_base)",
+      "after": "fin_seq == Some(base)"
+    },
+    {
+      "name": "drain-truncated-to-u16",
+      "before": "base.wrapping_add(drain as u32)",
+      "after": "base.wrapping_add(drain as u16 as u32)"
+    },
+    {
+      "name": "old-ack-moves-base",
+      "before": "return (0, base, false);",
+      "after": "return (0, ack, false);"
+    }
+  ],
+  "retired_tests": []
+}

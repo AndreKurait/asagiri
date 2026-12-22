@@ -1,0 +1,7 @@
+    while end0 < cmdline.len() && cmdline[end0] != 0
+        invariant
+            0 <= end0 <= cmdline@.len(),
+            field_end(cmdline@, 0) == field_end(cmdline@, end0 as int),
+            forall|q: int| 0 <= q < end0 ==> #[trigger] cmdline@[q] != 0,
+        decreases cmdline@.len() - end0,
+    {

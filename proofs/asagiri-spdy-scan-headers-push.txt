@@ -1,0 +1,17 @@
+        assert(field(b@, value_at as int) == Ok::<(int, int), Fault>((value as int, value_len as int)));
+        proof {
+            lemma_pair_fits(b@, i as nat, out@, at as int, key as int, key_len as int, value as int, value_len as int);
+        }
+        let ghost before = out@;
+        out.push((key, key_len, value, value_len));
+        proof {
+            assert forall|j: int| 0 <= j < out@.len() implies #[trigger] placed(b@, out@, j, (value + value_len) as int) by {
+                if j < before.len() {
+                    assert(out@[j] == before[j]);
+                    assert(placed(b@, before, j, at as int));
+                    if j > 0 {
+                        assert(out@[j - 1] == before[j - 1]);
+                    }
+                }
+            }
+        }

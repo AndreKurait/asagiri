@@ -7,7 +7,6 @@
 //! `webkit.messageHandlers.asagiri.postMessage('{"cmd":"start"}')`, and the
 //! engine thread pushes JSON events back with `asagiri.on({...})`.
 
-use std::fmt::Write as _;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -85,6 +84,14 @@ use link_number::link_number;
 // every queue by proofs/asagiri-ui-queue-or-pass.rs.
 mod queue_or_pass;
 use queue_or_pass::queue_or_pass;
+// Which statuses finish a container action (expect_done), proved for every
+// status by proofs/asagiri-ui-done-status.rs.
+mod done_status;
+use done_status::done_status;
+// A JSON string literal for the page's events (json_str), proved for every
+// input by proofs/asagiri-ui-json-str.rs.
+mod json_str_bytes;
+use json_str_bytes::json_str_bytes;
 // A name escaped for the engine's API paths (path_escape), proved for every
 // input by proofs/asagiri-ui-path-escape.rs.
 mod path_escape_bytes;
@@ -356,21 +363,12 @@ fn state(name: &str, error: Option<&str>) -> String {
     s
 }
 
-/// Appends `v` as a JSON string literal.
+/// Appends `v` as a JSON string literal: json_str_bytes's, proved to decode
+/// back to exactly `v` for every input. It replaces only ASCII bytes, by
+/// ASCII escapes, so the result is still the UTF-8 it was given and the
+/// lossy conversion never replaces anything.
 fn json_str(out: &mut String, v: &str) {
-    out.push('"');
-    for c in v.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    out.push_str(&String::from_utf8_lossy(&json_str_bytes(v.as_bytes())));
 }
 
 fn spawn_op(f: impl FnOnce() + Send + 'static) {
@@ -839,7 +837,7 @@ fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
 /// likewise already stopped.
 fn expect_done(action: &str, r: io::Result<client::Response>) -> io::Result<()> {
     let r = r?;
-    if r.ok() || r.status == 304 || (action == "stop" && r.status == 404) {
+    if done_status(action == "stop", r.status) {
         Ok(())
     } else {
         Err(io::Error::other(r.error()))
@@ -4820,28 +4818,8 @@ mod update_guard_tests {
 
 #[cfg(test)]
 mod notes_url_tests {
-    use super::notes_url_ok;
-
-    #[test]
-    fn only_asagiri_releases_open() {
-        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/tag/v0.1.18"));
-        assert!(notes_url_ok("https://github.com/AndreKurait/asagiri/releases/"));
-        for bad in [
-            "https://github.com/other/repo",
-            "https://github.com/AndreKurait/asagiri/issues/1",
-            "https://github.com/AndreKurait/asagiri-other/releases/x",
-            "https://github.com/AndreKurait/asagiri/releases/../../../other/repo",
-            "https://github.com.evil.example/AndreKurait/asagiri/releases/",
-            "http://github.com/AndreKurait/asagiri/releases/x",
-            "https://github.com/AndreKurait/asagiri/releases/x?y",
-            "https://github.com/AndreKurait/asagiri/releases/@x",
-            "https://runkiri.com/blog/asagiri-0-3-0/",
-            "https://github.com/libracoder/kiri/releases/tag/v0.3.0",
-            "https://github.com/libracoder/kiri-forge",
-        ] {
-            assert!(!notes_url_ok(bad), "{bad}");
-        }
-    }
+    // Which addresses What's new opens is proved for every address by the
+    // asagiri-ui-notes-url-ok contract.
 }
 
 #[cfg(test)]

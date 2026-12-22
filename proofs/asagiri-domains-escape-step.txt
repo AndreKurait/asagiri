@@ -1,0 +1,5 @@
+        proof {
+            entities();
+            assert(s@.subrange(0, index + 1).drop_last() =~= s@.subrange(0, index as int));
+        }
+        index += 1;

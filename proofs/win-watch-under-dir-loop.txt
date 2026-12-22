@@ -1,0 +1,8 @@
+    while index < plen
+        invariant
+            plen == parent@.len(),
+            plen <= path@.len(),
+            0 <= index <= plen,
+            forall|i: int| 0 <= i < index ==> lower(#[trigger] path@[i]) == lower(parent@[i]),
+        decreases plen - index,
+    {

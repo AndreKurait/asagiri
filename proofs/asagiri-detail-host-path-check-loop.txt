@@ -1,0 +1,23 @@
+    let ghost first = start as int;
+    proof {
+        assert(lead_end(path@, start as int) == start as int);
+        lemma_lead_end(path@, 0);
+        if first > 0 {
+            assert(path@[first - 1] == 47u8);
+        }
+    }
+    while start < path.len()
+        invariant_except_break
+            no_parent(path@, first) == no_parent(path@, start as int),
+        invariant
+            0 <= first <= start <= path@.len(),
+            lead_end(path@, 0) == first,
+            plain_name(name@),
+            !(first < path@.len() && path@[first] == 46u8 && (first + 1 == path@.len() || path@[first + 1] == 47u8)),
+        ensures
+            no_parent(path@, first),
+        decreases path@.len() - start,
+    {
+        proof {
+            lemma_seg_end(path@, start as int);
+        }

@@ -1,0 +1,63 @@
+{
+  "summary": "A build's route is BuildKit with its line when it chose BuildKit, Forge when it chose Forge and an engine is alive (else BuildKit without a line), and otherwise what the engine answers; the engine is asked only when the build chose nothing and liveness only when it chose Forge.",
+  "source": "crates/asagiri/src/asagiribuild/route.rs",
+  "signature": "pub(super) fn route(choice: Option<crate::builderswitch::Builder>, engine: impl FnOnce() -> Option<crate::builderswitch::Builder>, alive: impl FnOnce() -> bool) -> Route {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "buildkit-silent",
+      "before": "Some(crate::builderswitch::Builder::Buildkit) => Route::Buildkit { say: true },\n        Some(crate::builderswitch::Builder::Forge) if",
+      "after": "Some(crate::builderswitch::Builder::Buildkit) => Route::Buildkit { say: false },\n        Some(crate::builderswitch::Builder::Forge) if"
+    },
+    {
+      "name": "forge-without-engine",
+      "before": "Some(crate::builderswitch::Builder::Forge) => Route::Buildkit { say: false },",
+      "after": "Some(crate::builderswitch::Builder::Forge) => Route::Native { asked: true },"
+    },
+    {
+      "name": "alive-ignored",
+      "before": "if alive() =>",
+      "after": "if true =>"
+    },
+    {
+      "name": "engine-forge-reported-asked",
+      "before": "Route::Native { asked: false }",
+      "after": "Route::Native { asked: true }"
+    },
+    {
+      "name": "engine-buildkit-silent",
+      "before": "Some(crate::builderswitch::Builder::Buildkit) => Route::Buildkit { say: true },\n            None",
+      "after": "Some(crate::builderswitch::Builder::Buildkit) => Route::Buildkit { say: false },\n            None"
+    },
+    {
+      "name": "no-answer-goes-native",
+      "before": "None => Route::Buildkit { say: false },",
+      "after": "None => Route::Native { asked: false },"
+    },
+    {
+      "name": "review-engine-forge-gives-buildkit",
+      "before": "Some(crate::builderswitch::Builder::Forge) => Route::Native { asked: false },",
+      "after": "Some(crate::builderswitch::Builder::Forge) => Route::Buildkit { say: true },"
+    },
+    {
+      "name": "review-alive-inverted",
+      "before": "if alive() =>",
+      "after": "if !alive() =>"
+    },
+    {
+      "name": "review-forge-chosen-not-asked",
+      "before": "if alive() => Route::Native { asked: true },",
+      "after": "if alive() => Route::Native { asked: false },"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::asagiribuild::tests::the_builder_is_decided_first",
+      "covered_by": "the three ensures case clauses give each of the six results (BuildKit chosen; Forge chosen with alive true/false; no choice with engine Forge/BuildKit/None); the never-called closures follow from the requires discipline: the verified body calls engine only when choice is None and alive only when choice is Some(Forge)"
+    }
+  ]
+}

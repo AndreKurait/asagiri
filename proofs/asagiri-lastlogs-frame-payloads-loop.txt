@@ -1,0 +1,8 @@
+    while rest.len() >= 8
+        invariant
+            payloads(body@) == text@ + payloads(rest@),
+            text@.len() + rest@.len() <= body@.len(),
+        decreases rest@.len(),
+    {
+        let ghost whole = rest@;
+        let ghost before = text@;

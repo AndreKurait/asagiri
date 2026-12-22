@@ -28,6 +28,12 @@ use super::api::{self, Next};
 use super::engine::{Engine, Error, ExecConfig, Status};
 use super::http::{self, Request};
 
+mod clean_path_bytes;
+mod extra_host_name_end;
+
+use clean_path_bytes::clean_path_bytes;
+use extra_host_name_end::extra_host_name_end;
+
 /// The image buildx's docker-container driver runs, by the tag it uses.
 pub const IMAGE: &str = "moby/buildkit:buildx-stable-1";
 /// What a fresh pull fetches: that tag's index on 2026-10-30 (BuildKit
@@ -1105,23 +1111,19 @@ fn json_query(req: &Request, key: &str) -> Result<Value, Error> {
 
 /// `a/b/Dockerfile` stays; a leading `./` or `/` goes; `..` is refused.
 fn clean_path(p: &str) -> Result<String, Error> {
-    let parts: Vec<&str> = p.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").collect();
-    if parts.contains(&"..") {
-        return Err(Error::BadRequest(format!("the Dockerfile ({p}) must be within the build context")));
+    match clean_path_bytes(p.as_bytes()) {
+        Some(clean) => Ok(String::from_utf8(clean).expect("whole parts of UTF-8 text joined by '/' are UTF-8")),
+        None => Err(Error::BadRequest(format!("the Dockerfile ({p}) must be within the build context"))),
     }
-    Ok(parts.join("/"))
 }
 
 fn parse_extra_host(h: &str) -> Result<String, Error> {
-    let sep = match (h.find(':'), h.find('=')) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => return Err(Error::BadRequest(format!("invalid extra host {h}"))),
+    // `sep` is at a `:` or `=`: a char boundary.
+    let Some(sep) = extra_host_name_end(h.as_bytes()) else {
+        return Err(Error::BadRequest(format!("invalid extra host {h}")));
     };
     let (name, ip) = (&h[..sep], &h[sep + 1..]);
-    let valid_name = !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control() || matches!(b, b'=' | b',' | b' ' | b'\t'));
-    let valid_ip = ip == "host-gateway" || ip.parse::<std::net::IpAddr>().is_ok();
-    if !valid_name || !valid_ip {
+    if ip != "host-gateway" && ip.parse::<std::net::IpAddr>().is_err() {
         return Err(Error::BadRequest(format!("invalid extra host {h}")));
     }
     let ip = if ip == "host-gateway" { super::ports::HOST_ADDR } else { ip };

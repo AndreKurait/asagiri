@@ -1,0 +1,14 @@
+    proof {
+        let t = s@.subrange(from as int, to as int);
+        if len == 64 {
+            assert forall|i: int| 0 <= i < 64 implies is_hex(#[trigger] t[i]) by {
+                assert(t[i] == s@[hex_from + i]);
+            }
+        } else {
+            let h = t.subrange(8, 72);
+            assert forall|i: int| 0 <= i < 64 implies is_hex(#[trigger] h[i]) by {
+                assert(h[i] == s@[hex_from + i]);
+            }
+        }
+    }
+    true

@@ -1,0 +1,16 @@
+    proof {
+        if colon < spec@.len() {
+            assert(first_colon(spec@, drive as int, colon as int));
+            assert forall|c: int| #[trigger] first_colon(spec@, drive as int, c) implies c == colon by {
+                first_colon_unique(spec@, drive as int, c, colon as int);
+            }
+        } else {
+            assert forall|c: int| !#[trigger] first_colon(spec@, drive as int, c) by {
+                if drive <= c < spec@.len() && c < colon {
+                    assert(spec@[c] != b':');
+                }
+            }
+        }
+        assert(skip == skip_of(spec@, drive as int));
+    }
+    let mut source_end = skip;

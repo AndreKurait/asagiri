@@ -1,0 +1,7 @@
+        while end < path.len() && path[end] != b'/'
+            invariant
+                start <= end <= path@.len(),
+                start < path@.len(),
+                seg_end(path@, start as int) == seg_end(path@, end as int),
+            decreases path@.len() - end,
+        {

@@ -1,0 +1,12 @@
+    while i.is_some() || j.is_some()
+        invariant
+            i matches Some(p) ==> piece_start(a@, n) == Some(p as int) && p <= a@.len(),
+            i is None ==> piece_start(a@, n) is None,
+            j matches Some(p) ==> piece_start(b@, n) == Some(p as int) && p <= b@.len(),
+            j is None ==> piece_start(b@, n) is None,
+            order_from(a@, b@, n) == order_from(a@, b@, 0),
+        decreases (match i { Some(p) => a@.len() + 1 - p, None => 0int }) + (match j { Some(p) => b@.len() + 1 - p, None => 0int }),
+    {
+        proof {
+            n = n + 1;
+        }

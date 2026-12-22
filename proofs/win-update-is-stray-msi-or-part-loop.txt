@@ -1,0 +1,11 @@
+    while index < len
+        invariant
+            len == name@.len(),
+            keep@.len() == len,
+            keep_given == Some(keep),
+            !ends_ci(name@, dot_part()),
+            starts_ci(name@, asagiri_dash()) && ends_ci(name@, dot_msi()),
+            0 <= index <= len,
+            forall|i: int| 0 <= i < index ==> lower(#[trigger] name@[i]) == lower(keep@[i]),
+        decreases len - index,
+    {

@@ -1,0 +1,40 @@
+                loop
+                    invariant
+                        dir@.len() <= isize::MAX,
+                        root@.len() <= isize::MAX,
+                        dir@.len() > 0 && dir@[0] == 47u8,
+                        root@.len() == 0 || root@[0] == 47u8,
+                        no_dotdot(comps(dir@)),
+                        rs < r <= root@.len(),
+                        d <= ds <= de <= dir@.len() + 1,
+                        de == dir@.len() + 1 ==> ds == de,
+                        is_prefix(comps(root@), comps(dir@))
+                            == is_prefix(comps_acc(root@, rs as int, r as int), comps_acc(dir@, d as int, d as int)),
+                        comps_acc(root@, rs as int, r as int)
+                            == seq![root@.subrange(rs as int, r as int)] + comps_acc(root@, r + 1, r + 1),
+                        comps_acc(dir@, d as int, d as int) == comps_acc(dir@, ds as int, de as int),
+                    ensures
+                        dir@.len() <= isize::MAX,
+                        root@.len() <= isize::MAX,
+                        dir@.len() > 0 && dir@[0] == 47u8,
+                        root@.len() == 0 || root@[0] == 47u8,
+                        no_dotdot(comps(dir@)),
+                        rs < r <= root@.len(),
+                        d <= ds < de <= dir@.len(),
+                        de == dir@.len() || dir@[de as int] == 47u8,
+                        de - ds > 1 || (de - ds == 1 && dir@[ds as int] != 46u8),
+                        is_prefix(comps(root@), comps(dir@))
+                            == is_prefix(comps_acc(root@, rs as int, r as int), comps_acc(dir@, d as int, d as int)),
+                        comps_acc(root@, rs as int, r as int)
+                            == seq![root@.subrange(rs as int, r as int)] + comps_acc(root@, r + 1, r + 1),
+                        comps_acc(dir@, d as int, d as int) == comps_acc(dir@, ds as int, de as int),
+                    decreases dir@.len() + 1 - de,
+                {
+                    proof {
+                        lemma_prefix_cons(
+                            root@.subrange(rs as int, r as int),
+                            root@.subrange(rs as int, r as int),
+                            comps_acc(root@, r + 1, r + 1),
+                            Seq::empty(),
+                        );
+                    }

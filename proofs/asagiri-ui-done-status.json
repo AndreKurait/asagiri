@@ -1,0 +1,19 @@
+{
+  "summary": "A container action is done exactly when its HTTP status is 200 through 299 or 304, or, for Stop only, 404; every other status (1xx, 3xx but 304, 4xx, 5xx, 404 for any other action) is an error.",
+  "source": "crates/asagiri/src/ui/done_status.rs",
+  "signature": "pub(super) fn done_status(is_stop: bool, status: u16) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "last-success-refused", "before": "200..=299", "after": "200..=298"},
+    {"name": "redirect-is-done", "before": "200..=299", "after": "200..=300"},
+    {"name": "first-success-refused", "before": "200..=299", "after": "201..=299"},
+    {"name": "not-modified-refused", "before": "status == 304 ||", "after": "status == 305 ||"},
+    {"name": "any-action-404", "before": "(is_stop && status == 404)", "after": "(true && status == 404)"},
+    {"name": "stop-410", "before": "status == 404)", "after": "status == 410)"},
+    {"name": "stop-never-404", "before": "(is_stop && status == 404)", "after": "(!is_stop && status == 404)"},
+    {"name": "review-stop-or-404", "before": "(is_stop && status == 404)", "after": "(is_stop || status == 404)"},
+    {"name": "review-success-and-not-modified", "before": "matches!(status, 200..=299) || status == 304", "after": "matches!(status, 200..=299) && status == 304"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,16 @@
+    proof {
+        lemma_pow2_128();
+        vstd::arithmetic::power2::lemma2_to64();
+        let s = (128 - width6(prefix)) as nat;
+        vstd::arithmetic::power2::lemma_pow2_pos(s);
+        lemma_range(address as int, network as int, block6(prefix));
+        if s < 128 {
+            lemma_round(address, s as u128);
+            assert(mask == u128::MAX << (s as u128));
+        } else {
+            assert(mask == 0);
+            assert(address & 0u128 == 0u128) by (bit_vector);
+            vstd::arithmetic::div_mod::lemma_basic_div(address as int, block6(prefix));
+        }
+    }
+    address & mask == network

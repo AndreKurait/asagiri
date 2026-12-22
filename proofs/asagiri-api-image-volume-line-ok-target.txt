@@ -1,0 +1,15 @@
+    while k + 1 < second
+        invariant
+            first + 1 <= k < second,
+            second < n,
+            image_volume_line(line@) == after_layers(line@, first as int, second as int),
+            line@[first + 1] == 0x2fu8,
+            forall|j: int| first + 1 <= j < k ==> !#[trigger] dotdot_at(line@, first + 1, second as int, j),
+        decreases second - k,
+    {
+        proof {
+            if dotdot_at(line@, first + 1, second as int, k as int) {
+                assert(!no_dotdot(line@, first + 1, second as int));
+                assert(!target(line@, first + 1, second as int));
+            }
+        }

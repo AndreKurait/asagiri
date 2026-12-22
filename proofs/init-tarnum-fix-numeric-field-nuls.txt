@@ -1,0 +1,11 @@
+        while i < a + lead
+            invariant
+                a < b <= 512,
+                lead < b - a,
+                lead == blank_run(old(h)@, a as int, b as int),
+                has_nul(old(h)@, a as int, a + lead),
+                a <= i <= a + lead,
+                forall|j: int| a <= j < i ==> h@[j] == 48u8,
+                forall|j: int| 0 <= j < 512 && !(a <= j < i) ==> h@[j] == old(h)@[j],
+            decreases a + lead - i,
+        {

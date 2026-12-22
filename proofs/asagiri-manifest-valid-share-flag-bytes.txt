@@ -1,0 +1,6 @@
+    while index < bytes.len()
+        invariant
+            0 <= index <= bytes@.len(),
+            forall|i: int| 0 <= i < index ==> flag_byte(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

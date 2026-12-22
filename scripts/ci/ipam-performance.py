@@ -16,6 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 NETWORK = "crates/asagiri/src/daemon/network.rs"
 GAP = "crates/asagiri/src/daemon/address_gap.rs"
+CHILDREN = "crates/asagiri/src/daemon/network/"
 
 
 def git(*args):
@@ -57,15 +58,37 @@ def source_at(revision, path, working=False):
     return found.stdout
 
 
+def helper(network, revision, working, name, opening="("):
+    """A free function the measured methods call: in network.rs, or alone in
+    its child module file network/<name>.rs once a proof binds it there.
+    None when this revision has neither."""
+    signature = "fn " + name + opening
+    if signature in network:
+        return function(network, signature)
+    if not re.search(r"^mod " + name + ";", network, re.MULTILINE):
+        return None
+    child = source_at(revision, CHILDREN + name + ".rs", working)
+    if child is None:
+        raise ValueError("Cannot read " + CHILDREN + name + ".rs")
+    return function(child, signature)
+
+
 def module(name, revision, fixture, working=False):
     network = source_at(revision, NETWORK, working)
     gap = source_at(revision, GAP, working)
     v6 = network[network.index("impl V6 {"):network.index("impl Network {")]
     v4 = network[network.index("impl Network {"):network.index("pub struct Networks {")]
-    methods = function(network, "fn mask6(") + "\n"
-    if "fn merged_hosts<" in network:
-        methods += function(network, "fn merged_hosts<") + "\n"
-    selected = {"mask6": digest(function(network, "fn mask6("))}
+    mask6 = helper(network, revision, working, "mask6")
+    if mask6 is None:
+        raise ValueError("Expected exactly one production function: fn mask6(")
+    methods = mask6 + "\n"
+    selected = {"mask6": digest(mask6)}
+    for free, opening in (("merged_hosts", "<"), ("host_bounds", "(")):
+        exact = helper(network, revision, working, free, opening)
+        if exact is not None:
+            methods += exact + "\n"
+            if free != "merged_hosts":
+                selected[free] = digest(exact)
     for kind, text, names in (("Network", v4, ("reserved", "allocate_avoiding", "release")),
                                ("V6", v6, ("reserved", "host", "last", "allocate_avoiding", "release"))):
         methods += "impl " + kind + " {\n"

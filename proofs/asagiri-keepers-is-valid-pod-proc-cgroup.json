@@ -1,0 +1,323 @@
+{
+  "summary": "A procs/ entry's cgroup is taken exactly when it is nonempty with no control byte or DEL, the parent without trailing slashes is absolute and holds no '..', and the path below /sys/fs/cgroup (trailing slashes trimmed) has no '.' or '..' segment and is that parent, one slash and one name with no slash that is 64 hex digits or asagiri-<64 hex digits>.scope; so a sibling pod, the parent itself, a nested cgroup or an escape is never taken.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs",
+      "signature": "pub(super) fn cgroup_rel(path: &[u8]) -> (usize, usize) {",
+      "marker": "rel"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "signature": "pub(super) fn pod_cgroup_leaf(s: &[u8], from: usize, to: usize) -> bool {",
+      "marker": "leaf"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "signature": "pub(super) fn pod_proc_cgroup(cg: &[u8], parent: &[u8], rel: impl Fn(&[u8]) -> (usize, usize), leaf: impl Fn(&[u8], usize, usize) -> bool) -> bool {",
+      "marker": "check"
+    }
+  ],
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "path[index] == CGROUP_MOUNT[index] {",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-mount-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "    let mut end = path.len();",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-trim-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "path[end - 1] == b'/' {",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-trim-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "        end -= 1;",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-trim-step.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "    (start, end)",
+      "file": "proofs/asagiri-keepers-cgroup-equal-or-below-trim-end.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/cgroup_rel.rs"
+    },
+    {
+      "anchor": "    while index < cg.len() {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-ctl-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "            // A control byte or DEL.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-ctl-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    // The parent without its trailing `/` must be absolute and hold no `..`",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-ctl-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    let mut p_len = parent.len();",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-trim-start.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    while p_len > 0 && parent[p_len - 1] == b'/' {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-trim-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "        p_len -= 1;",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-trim-step.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "        // Empty or relative.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-relative-parent.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    let mut dot = 1usize;",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-trim-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    while dot < p_len {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-dot-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "            // A `..` in the parent.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-dot-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    // Below the cgroup2 mount, no segment is `.` or `..`. Pure cgroup v2",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-dot-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    while seg < end {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-seg-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "            // A `.` or `..` segment.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-seg-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "        seg += 1;",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-seg-step.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    // Then the parent, one `/` and one nonempty name with no `/` in it.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-seg-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "        // Too short for the parent, a `/` and a name.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-short.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    while k < p_len {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-cmp-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "            // Not below the parent.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-cmp-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "        // The parent's name goes on.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-slash-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    let mut tail = start + p_len + 1;",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-cmp-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    while tail < end {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-tail-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "            // A nested cgroup.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-tail-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "    leaf(cg, start + p_len + 1, end)",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-leaf-call.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs"
+    },
+    {
+      "anchor": "        while k < 8 {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-prefix-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs"
+    },
+    {
+      "anchor": "                // Not `asagiri-`.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-prefix-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs"
+    },
+    {
+      "anchor": "        while j < 6 {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-suffix-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs"
+    },
+    {
+      "anchor": "                // Not `.scope`.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-suffix-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs"
+    },
+    {
+      "anchor": "        from + 8",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-scope-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs"
+    },
+    {
+      "anchor": "    while index < 64 {",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-hex-loop.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs"
+    },
+    {
+      "anchor": "            // Not a hex digit.",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-hex-bad.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs"
+    },
+    {
+      "anchor": "    true",
+      "file": "proofs/asagiri-keepers-is-valid-pod-proc-cgroup-hex-done.txt",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "control-byte-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "cg[index] < 0x20 ||",
+      "after": "cg[index] < 0x1f ||"
+    },
+    {
+      "name": "del-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "|| cg[index] == 0x7f {",
+      "after": "|| cg[index] == 0x7e {"
+    },
+    {
+      "name": "relative-parent-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "if p_len == 0 || parent[0] != b'/' {",
+      "after": "if p_len == 0 {"
+    },
+    {
+      "name": "dotdot-parent-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "parent[dot - 1] == b'.' && parent[dot] == b'.'",
+      "after": "parent[dot - 1] == b'.' && parent[dot] == b'/'"
+    },
+    {
+      "name": "dotdot-segment-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "(cg[seg + 1] == b'.' && (seg + 2 == end || cg[seg + 2] == b'/'))",
+      "after": "false"
+    },
+    {
+      "name": "dot-segment-at-the-end-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "(seg + 1 == end || cg[seg + 1] == b'/' ||",
+      "after": "(cg[seg + 1 - 1] == b'/' ||"
+    },
+    {
+      "name": "empty-name-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "end - start - p_len < 2",
+      "after": "end - start - p_len < 1"
+    },
+    {
+      "name": "sibling-parent-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "if cg[start + k] != parent[k] {",
+      "after": "if k > 0 && cg[start + k] != parent[k] {"
+    },
+    {
+      "name": "longer-parent-name-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "if cg[start + p_len] != b'/' {",
+      "after": "if cg[start + p_len] == 0 {"
+    },
+    {
+      "name": "nested-cgroup-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "if cg[tail] == b'/' {",
+      "after": "if cg[tail] == 0 {"
+    },
+    {
+      "name": "hex-upper-f-dropped",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "before": "b'A'..=b'F'",
+      "after": "b'A'..=b'E'"
+    },
+    {
+      "name": "hex-g-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "hex-digit-skipped",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "before": "        index += 1;\n    }\n    true",
+      "after": "        index += 2;\n    }\n    true"
+    },
+    {
+      "name": "scope-prefix-unchecked",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "before": "if s[from + k] != SCOPE_PREFIX[k] {",
+      "after": "if false {"
+    },
+    {
+      "name": "scope-suffix-typo",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "before": "b'o', b'p', b'e'];",
+      "after": "b'o', b'p', b'x'];"
+    },
+    {
+      "name": "short-id-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "before": "let hex_from = if len == 64 {",
+      "after": "let hex_from = if len == 63 {"
+    },
+    {
+      "name": "review-only-first-segment-checked",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_proc_cgroup.rs",
+      "before": "if (seg == start || cg[seg - 1] == b'/')",
+      "after": "if (seg == start)"
+    },
+    {
+      "name": "review-longer-scope-name-taken",
+      "source": "crates/asagiri/src/daemon/keepers/imp/pod_cgroup_leaf.rs",
+      "before": "} else if len == 78 {",
+      "after": "} else if len >= 78 {"
+    }
+  ],
+  "retired_tests": []
+}

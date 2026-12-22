@@ -46,6 +46,15 @@ mod imp {
     use crate::daemon::keeperlink::{KeeperEvent, KeeperLink};
     use crate::daemon::vmlink::LinkId;
 
+    mod cgroup_below;
+    mod cgroup_rel;
+    mod pod_cgroup_leaf;
+    mod pod_proc_cgroup;
+    use cgroup_below::cgroup_below;
+    use cgroup_rel::cgroup_rel;
+    use pod_cgroup_leaf::pod_cgroup_leaf;
+    use pod_proc_cgroup::pod_proc_cgroup;
+
     const LOCK_FILE: &str = "lock";
     const RECORD_FILE: &str = "keeper";
     const CTL_SOCK_FILE: &str = "ctl.sock";
@@ -1149,31 +1158,9 @@ mod imp {
     /// whose leaf name is either a 64-hex container/holder ID or `asagiri-<64-hex>.scope`
     /// (design.md K6, p6). Prevents a stale or forged `procs/` entry from ever
     /// naming another pod's cgroup or a parent slice.
+    /// Proved for every input by proofs/asagiri-keepers-is-valid-pod-proc-cgroup.rs.
     pub fn is_valid_pod_proc_cgroup(cg_path: &str, effective_cg_parent: &str) -> bool {
-        if cg_path.is_empty() || cg_path.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return false;
-        }
-        let norm_parent = effective_cg_parent.trim_end_matches('/');
-        if !norm_parent.starts_with('/') || norm_parent == "/" || norm_parent.contains("..") {
-            return false;
-        }
-        // Pure cgroup v2 only: a hybrid tree's `/sys/fs/cgroup/unified` is
-        // not a pod cgroup (hybrid trees are refused).
-        let rel = cg_path.strip_prefix("/sys/fs/cgroup").unwrap_or(cg_path).trim_end_matches('/');
-        if rel.split('/').any(|s| s == "." || s == "..") {
-            return false;
-        }
-        let Some(rest) = rel.strip_prefix(norm_parent).and_then(|r| r.strip_prefix('/')) else {
-            return false;
-        };
-        if rest.is_empty() || rest.contains('/') {
-            return false;
-        }
-        is_valid_pod_id(rest)
-            || rest
-                .strip_prefix("asagiri-")
-                .and_then(|s| s.strip_suffix(".scope"))
-                .is_some_and(is_valid_pod_id)
+        pod_proc_cgroup(cg_path.as_bytes(), effective_cg_parent.as_bytes(), cgroup_rel, pod_cgroup_leaf)
     }
 
     /// Linux's `CGROUP2_SUPER_MAGIC`.
@@ -1351,16 +1338,9 @@ mod imp {
 
     /// Whether `actual` cgroup path equals `expected` or lies beneath it
     /// (design.md K5: containers may create sub-cgroups like systemd/KinD).
+    /// Proved for every input by proofs/asagiri-keepers-cgroup-equal-or-below.rs.
     pub fn cgroup_equal_or_below(actual: &str, expected: &str) -> bool {
-        fn norm(s: &str) -> &str {
-            s.strip_prefix("/sys/fs/cgroup").unwrap_or(s).trim_end_matches('/')
-        }
-        let a = norm(actual);
-        let e = norm(expected);
-        if e.is_empty() {
-            return false;
-        }
-        a == e || a.strip_prefix(e).is_some_and(|rest| rest.starts_with('/'))
+        cgroup_below(actual.as_bytes(), expected.as_bytes(), cgroup_rel)
     }
 
     /// Reads `Pss:` (in KiB) from `/proc/<pid>/smaps_rollup` (Piece 3m).

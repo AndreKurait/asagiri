@@ -10,8 +10,21 @@ use super::firewall;
 use super::netlink::{self, Netlink};
 use super::sys;
 
+mod bridge_plan;
+mod egress_skip;
+mod full_tunnel_egress;
+mod masq4_subnets;
+mod preferred_way_out;
+mod rps_mask_words;
 mod valid_uplink;
 mod way_out_gateways;
+use bridge_plan::{BridgePlan, bridge_plan};
+use egress_skip::egress_skip;
+use full_tunnel_egress::full_tunnel_egress;
+use masq4_subnets::{BridgeRecord, masq4_subnets};
+pub use preferred_way_out::WayOut;
+use preferred_way_out::preferred_way_out;
+use rps_mask_words::rps_mask_words;
 use valid_uplink::valid_uplink;
 use way_out_gateways::way_out_gateways;
 
@@ -457,15 +470,6 @@ struct Nat {
     gateway: [u8; 4],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct BridgeRecord {
-    name: String,
-    subnet4: Option<([u8; 4], u8)>,
-    gw4: Option<[u8; 4]>,
-    gw6: Option<[u8; 16]>,
-    internal: bool,
-}
-
 static NAT: std::sync::Mutex<Option<Nat>> = std::sync::Mutex::new(None);
 /// Egress IPv4 CIDR rules (`redirect` and narrower `!cidr` `accept` bypasses).
 static EGRESS_ROUTES: std::sync::Mutex<Vec<netlink::EgressRule>> = std::sync::Mutex::new(Vec::new());
@@ -498,10 +502,6 @@ fn has_internal_bridges() -> bool {
     BRIDGE_SUBNETS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r.internal)
 }
 
-fn masq4_subnets(records: &[BridgeRecord]) -> Vec<([u8; 4], u8)> {
-    records.iter().filter(|r| !r.internal).filter_map(|r| r.subnet4).collect()
-}
-
 fn internal_bridges_of(records: &[BridgeRecord]) -> Vec<netlink::InternalBridge> {
     records
         .iter()
@@ -511,18 +511,8 @@ fn internal_bridges_of(records: &[BridgeRecord]) -> Vec<netlink::InternalBridge>
 }
 
 fn egress_skip_from(uplink: Option<([u8; 4], u8)>, records: &[BridgeRecord]) -> Vec<([u8; 4], u8)> {
-    let mut skip = vec![([127, 0, 0, 0], 8), ([169, 254, 0, 0], 16), ([224, 0, 0, 0], 3)];
-    if let Some(up) = uplink
-        && !skip.contains(&up)
-    {
-        skip.push(up);
-    }
-    for sub in records.iter().filter_map(|r| r.subnet4) {
-        if !skip.contains(&sub) {
-            skip.push(sub);
-        }
-    }
-    skip
+    let candidates: Vec<Option<([u8; 4], u8)>> = std::iter::once(uplink).chain(records.iter().map(|r| r.subnet4)).collect();
+    egress_skip(&candidates)
 }
 
 pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
@@ -578,9 +568,8 @@ pub fn has_active_egress(routes: &[netlink::EgressRule]) -> bool {
 /// case guest upstream DNS lookups should go straight through the host DNS relay
 /// instead of waiting `FALLBACK_AFTER` on the unreachable VM gateway (#1137).
 pub fn egress_prefers_dns_relay(routes: &[netlink::EgressRule]) -> bool {
-    routes.iter().any(|r| !r.bypass && r.prefix == 0)
-        || (routes.iter().any(|r| !r.bypass && r.prefix == 1 && r.net == [0, 0, 0, 0])
-            && routes.iter().any(|r| !r.bypass && r.prefix == 1 && r.net == [128, 0, 0, 0]))
+    let rules: Vec<([u8; 4], u8, bool)> = routes.iter().map(|r| (r.net, r.prefix, r.bypass)).collect();
+    full_tunnel_egress(&rules)
 }
 
 /// Updates the IPv4 CIDR rules redirected to (or exempted from) the host
@@ -899,16 +888,7 @@ pub(crate) fn rx_queue_count(iface: &str) -> usize {
 /// softirq work; with 2-3 CPUs, includes all online CPUs so steering still fans
 /// out across multiple cores.
 fn format_rps_cpu_mask(online_cpus: &[usize]) -> Option<String> {
-    if online_cpus.len() <= 1 {
-        return None;
-    }
-    let selected = if online_cpus.len() >= 4 { &online_cpus[1..] } else { online_cpus };
-    let max_cpu = *selected.iter().max()?;
-    let words = max_cpu / 32 + 1;
-    let mut chunks = vec![0u32; words];
-    for &cpu in selected {
-        chunks[cpu / 32] |= 1u32 << (cpu % 32);
-    }
+    let chunks = rps_mask_words(online_cpus)?;
     let mut out = String::new();
     for &bits in chunks.iter().rev() {
         if out.is_empty() {
@@ -1262,20 +1242,6 @@ pub struct Bridges {
     route: Option<Netlink>,
 }
 
-/// What `Bridges::ensure` needs to do for a bridge given its cached state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BridgePlan {
-    /// Already up with everything asked for.
-    Reuse(i32),
-    /// Already up with the same IPv4 gateway/prefix; add IPv6 in place so
-    /// existing sockets and containers on the bridge are not disrupted.
-    AddV6(i32),
-    /// A different subnet or internal flag took the bridge name: tear down and recreate.
-    Recreate,
-    /// Not created yet.
-    Create,
-}
-
 #[allow(clippy::type_complexity)]
 fn nat6_inputs(made: &HashMap<String, (i32, Option<[u8; 4]>, u8, Bridge6, bool)>) -> (Vec<([u8; 16], u8)>, Vec<String>) {
     let mut subnets: Vec<([u8; 16], u8)> = Vec::new();
@@ -1306,19 +1272,7 @@ impl Bridges {
     }
 
     fn plan(&self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, want6: Bridge6, internal: bool) -> BridgePlan {
-        match self.made.get(name) {
-            Some(&(i, g, p, b6, int)) if (g, p, int) == (gateway, prefix, internal) => match (b6, want6) {
-                (None, None) => BridgePlan::Reuse(i),
-                (None, Some(_)) => BridgePlan::AddV6(i),
-                // Already has IPv6 (e.g. a later container with IPv6 disabled,
-                // or a host-network caller that only needs IPv4): keep it.
-                (Some(_), None) => BridgePlan::Reuse(i),
-                (Some(a), Some(b)) if a == b => BridgePlan::Reuse(i),
-                (Some(_), Some(_)) => BridgePlan::Recreate,
-            },
-            Some(_) => BridgePlan::Recreate,
-            None => BridgePlan::Create,
-        }
+        bridge_plan(self.made.get(name).copied(), gateway, prefix, want6, internal)
     }
 
     pub fn ensure(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>) -> io::Result<i32> {
@@ -1852,16 +1806,6 @@ pub fn extra_veth(id: &str, n: u32) -> String {
     format!("kx{}{n}", &id[..id.len().min(9)])
 }
 
-/// An extra network of a container that has a way out: its interface in
-/// the container and its gateways.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WayOut {
-    pub priority: i64,
-    pub ifname: String,
-    pub gateway: Option<[u8; 4]>,
-    pub gateway6: Option<[u8; 16]>,
-}
-
 impl WayOut {
     /// None for a network that gives no default route (see `attach`).
     pub fn of(ifname: &str, gateway: [u8; 4], v6: Option<Ip6>, plug: Plug) -> Option<WayOut> {
@@ -1873,13 +1817,8 @@ impl WayOut {
 /// During setup the first available gateway is already installed for each family.
 /// Replace it only when a later endpoint has strictly higher priority.
 pub fn prioritize_startup_routes(pid: libc::pid_t, ways: &[WayOut]) -> io::Result<()> {
-    fn preferred<'a>(mut eligible: impl Iterator<Item = &'a WayOut>) -> Option<&'a WayOut> {
-        let first = eligible.next()?;
-        let best = eligible.fold(first, |best, next| if next.priority > best.priority { next } else { best });
-        (best.priority > first.priority).then_some(best)
-    }
-    let ipv4 = preferred(ways.iter().filter(|way| way.gateway.is_some()));
-    let ipv6 = preferred(ways.iter().filter(|way| way.gateway6.is_some()));
+    let ipv4 = preferred_way_out(ways, false).map(|i| &ways[i]);
+    let ipv6 = preferred_way_out(ways, true).map(|i| &ways[i]);
     replace_preferred_routes(pid, ipv4, ipv6)
 }
 
@@ -2232,7 +2171,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_bridges_are_recorded_and_excluded_from_ipv4_and_ipv6_masquerade() {
+    fn internal_bridges_are_recorded_and_excluded_from_ipv6_masquerade() {
         let gw6_ext = [0xfd, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
         let gw6_int = [0xfd, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
         let records = vec![
@@ -2241,7 +2180,7 @@ mod tests {
             BridgeRecord { name: "asagiri2".into(), subnet4: None, gw4: None, gw6: None, internal: true },
             BridgeRecord { name: "asagiri3".into(), subnet4: None, gw4: None, gw6: Some(gw6_int), internal: true },
         ];
-        assert_eq!(masq4_subnets(&records), vec![([172, 17, 0, 0], 16)], "internal subnets are never masqueraded in IPv4");
+        // IPv4 masquerade (masq4_subnets) is the init-net-masq4-subnets contract.
         assert_eq!(
             internal_bridges_of(&records),
             vec![

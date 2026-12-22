@@ -36,13 +36,16 @@ const TCP_RST: u8 = 0x04;
 const TCP_PSH: u8 = 0x08;
 const TCP_ACK: u8 = 0x10;
 
-// Both are proof-bound (proofs/vmm-net-remote-for.rs,
+// All three are proof-bound (proofs/vmm-net-ack-progress.rs, proofs/vmm-net-remote-for.rs,
 // proofs/vmm-net-remote-refused.rs) and stay where the proofs read them.
+#[path = "hvf/net/ack_progress.rs"]
+mod ack_progress;
 #[path = "hvf/net/remote_for.rs"]
 mod remote_for;
 #[path = "hvf/net/remote_refused.rs"]
 mod remote_refused;
 pub use remote_refused::GW_IP;
+use ack_progress::ack_progress;
 use remote_refused::remote_refused;
 
 pub const GUEST_IP: [u8; 4] = [192, 168, 64, 2];
@@ -713,24 +716,17 @@ impl NetState {
 
         if flags & TCP_ACK != 0 {
             flow.guest_win = (win as usize) << flow.guest_wscale;
-            let acked = ack.wrapping_sub(flow.host_ack_from_guest) as i32;
-            if acked > 0 {
-                let mut rem = acked as usize;
-                let drain = rem.min(flow.unacked.len());
-                flow.unacked.drain(..drain);
-                rem -= drain;
-                flow.host_ack_from_guest = flow.host_ack_from_guest.wrapping_add(drain as u32);
-                // Consume FIN sequence number if guest ACKed our FIN.
-                if let Some(fin_seq) = flow.host_fin_seq
-                    && rem > 0
-                    && flow.host_ack_from_guest == fin_seq
-                {
-                    flow.host_ack_from_guest = flow.host_ack_from_guest.wrapping_add(1);
-                    flow.host_fin_acked = true;
-                    if flow.guest_fin && flow.to_host.is_empty() {
-                        flow.state = TcpState::Closed;
-                    }
-                }
+            // proofs/vmm-net-ack-progress.rs: the released bytes, the new base, and the close.
+            // The base moves one past the released bytes exactly when the ACK covers our FIN.
+            let (drain, base, closed) =
+                ack_progress(ack, flow.host_ack_from_guest, flow.unacked.len(), flow.host_fin_seq, flow.guest_fin);
+            flow.unacked.drain(..drain);
+            if base != flow.host_ack_from_guest.wrapping_add(drain as u32) {
+                flow.host_fin_acked = true;
+            }
+            flow.host_ack_from_guest = base;
+            if closed && flow.to_host.is_empty() {
+                flow.state = TcpState::Closed;
             }
         }
 

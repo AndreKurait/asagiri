@@ -765,9 +765,6 @@ fn host_ip_cache_decision(
     explicit_bind: bool,
     now: Instant,
 ) -> Option<bool> {
-    if addr.is_loopback() {
-        return Some(true);
-    }
     let listed = ips.addresses.contains(&addr);
     let ttl = if explicit_bind {
         EXPLICIT_BIND_FRESH_TTL
@@ -777,31 +774,11 @@ fn host_ip_cache_decision(
     let is_fresh = ips
         .updated_at
         .is_some_and(|t| now.saturating_duration_since(t) < ttl);
-    if explicit_bind {
-        // Explicit `-p <IP>:port:cport` after Linux `bind()` returned EADDRNOTAVAIL:
-        // - Trust a hit without probing only when refreshed moments ago (e.g.
-        //   pushed by `asagiri-win`'s `before_container_op` or probed earlier in
-        //   the same `ports::start`).
-        // - On a miss, always run one fresh probe unless `ipconfig.exe` itself
-        //   just ran moments ago (`!ips.from_windows && is_fresh`), so a DHCP
-        //   or Wi-Fi change within `asagiri-win`'s background sync window never
-        //   fails `-p <new_ip>:port:cport` with EADDRNOTAVAIL.
-        if listed && is_fresh {
-            return Some(true);
-        }
-        if !listed && !ips.from_windows && is_fresh {
-            return Some(false);
-        }
-        None
-    } else if is_fresh {
-        // Internal `wsl_ipv4` mirrored-mode check (runs on `-p 8080:80` / `0.0.0.0`):
-        // while `asagiri-win` or a recent probe is within `LIVE_HOST_IPS_TTL`,
-        // answer both hits and NAT-mode misses immediately with zero spawns.
-        Some(listed)
-    } else {
-        None
-    }
+    cached_host_ip_answer(addr.is_loopback(), listed, ips.from_windows, is_fresh, explicit_bind)
 }
+
+mod cached_host_ip_answer;
+use cached_host_ip_answer::cached_host_ip_answer;
 
 fn lookup_host_ip(
     known: &Mutex<Option<KnownHostIps>>,
@@ -3983,31 +3960,13 @@ enum BplistObj<'a> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn read_be_uint(b: &[u8]) -> Option<usize> {
-    if b.is_empty() || b.len() > 8 {
-        return None;
-    }
-    let mut v = 0usize;
-    for &byte in b {
-        v = (v << 8) | (byte as usize);
-    }
-    Some(v)
-}
-
+mod read_be_uint;
 #[cfg(any(target_os = "macos", test))]
-fn bplist_len(buf: &[u8], pos: usize, low: u8) -> Option<(usize, usize)> {
-    if low != 0x0f {
-        return Some((low as usize, pos));
-    }
-    let marker = *buf.get(pos)?;
-    if (marker >> 4) != 0x1 {
-        return None;
-    }
-    let nbytes = 1usize << (marker & 0x0f);
-    let end = pos.checked_add(1)?.checked_add(nbytes)?;
-    let len = read_be_uint(buf.get(pos + 1..end)?)?;
-    Some((len, end))
-}
+use read_be_uint::read_be_uint;
+#[cfg(any(target_os = "macos", test))]
+mod bplist_len;
+#[cfg(any(target_os = "macos", test))]
+use bplist_len::bplist_len;
 
 #[cfg(any(target_os = "macos", test))]
 fn parse_bplist(buf: &[u8]) -> Option<(usize, Vec<BplistObj<'_>>)> {
@@ -4039,17 +3998,17 @@ fn parse_bplist(buf: &[u8]) -> Option<(usize, Vec<BplistObj<'_>>)> {
         let low = marker & 0x0f;
         let obj = match kind {
             0x4 => {
-                let (len, start) = bplist_len(buf, obj_off + 1, low)?;
+                let (len, start) = bplist_len(buf, obj_off + 1, low, read_be_uint)?;
                 let _ = buf.get(start..start.checked_add(len)?)?;
                 BplistObj::Other
             }
             0x5 => {
-                let (len, start) = bplist_len(buf, obj_off + 1, low)?;
+                let (len, start) = bplist_len(buf, obj_off + 1, low, read_be_uint)?;
                 let s = std::str::from_utf8(buf.get(start..start.checked_add(len)?)?).ok()?;
                 BplistObj::Str(s)
             }
             0xa => {
-                let (count, start) = bplist_len(buf, obj_off + 1, low)?;
+                let (count, start) = bplist_len(buf, obj_off + 1, low, read_be_uint)?;
                 if count > 65_536 {
                     return None;
                 }
@@ -4061,7 +4020,7 @@ fn parse_bplist(buf: &[u8]) -> Option<(usize, Vec<BplistObj<'_>>)> {
                 BplistObj::Array(items)
             }
             0xd => {
-                let (count, start) = bplist_len(buf, obj_off + 1, low)?;
+                let (count, start) = bplist_len(buf, obj_off + 1, low, read_be_uint)?;
                 if count > 65_536 {
                     return None;
                 }

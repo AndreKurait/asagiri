@@ -26,9 +26,11 @@ use crate::forge_rpc::{Cancel, Digest, Error, Ulimit, b64, error_to_json, recv_f
 
 use super::engine::{Engine, StepNetwork, StepSpec};
 
+mod hex_digits;
 mod mount_number;
 mod mount_target_ok;
 
+use hex_digits::hex_digits;
 use mount_number::mount_number;
 use mount_target_ok::mount_target_ok;
 
@@ -430,7 +432,7 @@ fn hold_locks<'l>(locks: &'l [Arc<Mutex<()>>], cancel: &Cancel) -> Option<Vec<Mu
 }
 
 fn hexs(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    String::from_utf8(hex_digits(b)).expect("hex digits are ASCII")
 }
 
 /// Calls `f` with whether a step uses a cache folder (by name) now; no step

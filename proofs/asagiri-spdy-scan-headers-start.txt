@@ -1,0 +1,4 @@
+    proof {
+        lemma_no_pairs(b@);
+    }
+    let mut out = Vec::with_capacity(n);

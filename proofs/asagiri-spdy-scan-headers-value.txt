@@ -1,0 +1,7 @@
+        let value = value_at + 4;
+        assert(value_len as int == be32(b@, value_at as int));
+        proof {
+            if b@.len() - value < value_len {
+                lemma_value_fails(b@, i as nat, n as nat, out@, at as int, key as int, key_len as int, Fault::Malformed);
+            }
+        }

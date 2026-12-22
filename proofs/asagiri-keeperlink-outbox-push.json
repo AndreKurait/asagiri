@@ -1,0 +1,21 @@
+{
+  "summary": "A keeper frame is refused as closed whenever the link is closed, otherwise refused whole exactly when the queued bytes plus the frame exceed the outbox budget (the sum saturating at usize::MAX, so below a budget of usize::MAX no length wraps into acceptance), and appended only when it fits.",
+  "source": "crates/asagiri/src/daemon/keeperlink/outbox_push.rs",
+  "signature": "pub(super) fn outbox_push(closed: bool, queued: usize, frame: usize, budget: usize) -> OutboxPush {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "refuse-an-exact-fit", "before": "queued.saturating_add(frame) > budget", "after": "queued.saturating_add(frame) >= budget"},
+    {"name": "wrapping-sum", "before": "queued.saturating_add(frame)", "after": "queued.wrapping_add(frame)"},
+    {"name": "ignore-the-queue", "before": "queued.saturating_add(frame)", "after": "frame"},
+    {"name": "push-into-a-closed-link", "before": "if closed {", "after": "if false {"},
+    {"name": "full-reported-as-closed", "before": "return OutboxPush::Full;", "after": "return OutboxPush::Closed;"},
+    {"name": "review-closed-takes-into-empty-outbox", "before": "if closed {", "after": "if closed && queued > 0 {"},
+    {"name": "review-one-byte-over-taken", "before": "queued.saturating_add(frame) > budget", "after": "queued.saturating_add(frame).saturating_sub(1) > budget"}
+  ],
+  "retired_tests": []
+}

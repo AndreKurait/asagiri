@@ -1,0 +1,98 @@
+{
+  "summary": "The IPv6 netmask of every prefix byte has exactly its top prefix bits set (none for 0 and past 128), and an address is in a subnet exactly when rounding it down to the subnet's size 2^(128 - prefix) gives the subnet, without a shift out of range.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/network/mask6.rs",
+      "signature": "pub(super) fn mask6(prefix: u8) -> u128 {",
+      "marker": "mask"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs",
+      "signature": "pub(super) fn in_subnet6_with(ip: [u8; 16], subnet: [u8; 16], prefix: u8, mask6: impl Fn(u8) -> u128) -> bool {",
+      "marker": "subnet"
+    }
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    } else {",
+      "file": "proofs/asagiri-network-in-subnet6-mask.txt",
+      "source": "crates/asagiri/src/daemon/network/mask6.rs"
+    },
+    {
+      "anchor": "    while index < 16 {",
+      "file": "proofs/asagiri-network-in-subnet6-loop.txt",
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
+    },
+    {
+      "anchor": "        address = (address << 8) | ip[index] as u128;",
+      "file": "proofs/asagiri-network-in-subnet6-step.txt",
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
+    },
+    {
+      "anchor": "    address & mask == network",
+      "file": "proofs/asagiri-network-in-subnet6-mask-bits.txt",
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "slash-128-is-no-mask",
+      "before": "prefix > 128",
+      "after": "prefix > 127",
+      "source": "crates/asagiri/src/daemon/network/mask6.rs"
+    },
+    {
+      "name": "mask-one-bit-short",
+      "before": "(128 - prefix as u32)",
+      "after": "(127 - prefix as u32)",
+      "source": "crates/asagiri/src/daemon/network/mask6.rs"
+    },
+    {
+      "name": "bad-byte-low-bit",
+      "before": "        0\n    } else {",
+      "after": "        1\n    } else {",
+      "source": "crates/asagiri/src/daemon/network/mask6.rs"
+    },
+    {
+      "name": "subnet-read-from-address",
+      "before": "network = (network << 8) | subnet[index] as u128;",
+      "after": "network = (network << 8) | ip[index] as u128;",
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
+    },
+    {
+      "name": "host-bits-of-subnet-ignored",
+      "before": "address & mask == network",
+      "after": "address & mask == network & mask",
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
+    },
+    {
+      "name": "last-byte-skipped",
+      "before": "index += 1;",
+      "after": "index += 2;",
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
+    },
+    {
+      "name": "reviewer-low-bits-mask",
+      "before": "u128::MAX << (128 - prefix as u32)",
+      "after": "u128::MAX >> (prefix as u32 - 1)",
+      "source": "crates/asagiri/src/daemon/network/mask6.rs"
+    },
+    {
+      "name": "reviewer-half-prefix",
+      "before": "let mask = mask6(prefix);",
+      "after": "let mask = mask6(prefix / 2);",
+      "source": "crates/asagiri/src/daemon/network/in_subnet6_with.rs"
+    }
+  ],
+  "retired_tests": []
+}

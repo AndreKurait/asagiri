@@ -1,0 +1,7 @@
+    while start < bytes.len() && bytes[start] == b'/'
+        invariant
+            bytes@ == utf8(name),
+            0 <= start <= bytes@.len(),
+            forall|i: int| 0 <= i < start ==> bytes@[i] == 47u8,
+        decreases bytes@.len() - start,
+    {

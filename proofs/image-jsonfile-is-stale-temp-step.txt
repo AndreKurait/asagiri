@@ -1,0 +1,5 @@
+        proof {
+            assert(file@.subrange(start as int, start + 9)[k as int] != corrupt()[k as int]);
+            assert(!occurs_at(file@, start as int, corrupt()));
+        }
+        start += 1;

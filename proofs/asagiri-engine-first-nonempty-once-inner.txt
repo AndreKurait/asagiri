@@ -1,0 +1,9 @@
+        while earlier < index
+            invariant
+                0 <= index < names@.len(),
+                0 <= earlier <= index,
+                name == names@[index as int],
+                kept@ == kept_upto(names@, index as int),
+                seen == exists|j: int| 0 <= j < earlier && (#[trigger] names@[j])@ == name@,
+            decreases index - earlier,
+        {

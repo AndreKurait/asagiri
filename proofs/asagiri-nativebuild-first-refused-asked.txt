@@ -1,0 +1,6 @@
+    while index < asked.len()
+        invariant
+            0 <= index <= asked@.len(),
+            forall|k: int| 0 <= k < index ==> grantable((#[trigger] asked@[k])@, allowed@),
+        decreases asked@.len() - index,
+    {

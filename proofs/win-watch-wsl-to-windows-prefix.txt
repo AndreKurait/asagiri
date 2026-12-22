@@ -1,0 +1,15 @@
+    while index < root_len
+        invariant
+            len == wsl_path@.len(),
+            root_len == automount_root@.len(),
+            root_len > 0 && automount_root@[0] == 47 && automount_root@.last() == 47,
+            no_ctrl(wsl_path@),
+            root_len < len,
+            0 <= index <= root_len,
+            forall|j: int| 0 <= j < index ==> #[trigger] wsl_path@[j] == automount_root@[j],
+        decreases root_len - index,
+    {
+        if wsl_path[index] != automount_root[index] {
+            proof {
+                assert(wsl_path@.subrange(0, root_len as int)[index as int] != automount_root@[index as int]);
+            }

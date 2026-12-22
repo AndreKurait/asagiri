@@ -1,0 +1,8 @@
+        let ghost before = start;
+        while start < len && status[start] != b'\n'
+            invariant
+                len == status@.len(),
+                0 <= before <= start <= len,
+                forall|q: int| 0 <= q <= start ==> !(#[trigger] line_start(status@, q) && uid_at(status@, q)),
+            decreases len - start,
+        {

@@ -1,0 +1,5 @@
+        {
+            proof {
+                assert(dotdot_at(bytes@, index as int));
+            }
+            return

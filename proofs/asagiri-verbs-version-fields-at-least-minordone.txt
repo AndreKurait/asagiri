@@ -1,0 +1,9 @@
+            minor = 0;
+        }
+        proof {
+            assert(j as int == dot_end(ver@, start as int));
+            if j == start + 1 && ver@[start as int] == b'+' {
+                assert(prefix(ver@, start as int, start + 1) is None);
+            }
+            assert(minor as int == minor_of(ver@));
+        }

@@ -1,0 +1,2 @@
+    let ghost mut seen: usize = 0usize;
+    if nano != 0 {

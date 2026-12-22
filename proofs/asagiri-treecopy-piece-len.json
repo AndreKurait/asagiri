@@ -1,0 +1,55 @@
+{
+  "summary": "Each piece of a read that a sparse copy checks for zeros runs, for every file offset and remaining length, to the next 64 KiB boundary of the file or to the end of the read if that comes first: never empty while bytes remain, never longer than 64 KiB, never across a boundary.",
+  "source": "crates/asagiri/src/daemon/treecopy/piece_len.rs",
+  "signature": "pub(super) fn piece_len(file_off: u64, left: usize) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    (BLOCK - ",
+      "file": "proofs/asagiri-treecopy-piece-len-block.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "boundary-one-early",
+      "before": "(BLOCK - (file_off",
+      "after": "(BLOCK - 1 - (file_off"
+    },
+    {
+      "name": "crosses-boundary",
+      "before": "(BLOCK - (file_off % BLOCK as u64) as usize)",
+      "after": "(BLOCK - 0)"
+    },
+    {
+      "name": "past-the-read",
+      "before": ".min(left)",
+      "after": ".max(left)"
+    },
+    {
+      "name": "one-short",
+      "before": "(file_off % BLOCK as u64) as usize)",
+      "after": "(file_off % BLOCK as u64) as usize - 1)"
+    },
+    {
+      "name": "whole-read",
+      "before": "(BLOCK - (file_off % BLOCK as u64) as usize).min(left)",
+      "after": "(BLOCK - (file_off % BLOCK as u64) as usize).min(left).max(left)"
+    },
+    {
+      "name": "review2-block-4k",
+      "before": "(file_off % BLOCK as u64)",
+      "after": "(file_off % 4096)"
+    },
+    {
+      "name": "review2-half-the-room",
+      "before": "(file_off % BLOCK as u64) as usize)",
+      "after": "(file_off % BLOCK as u64) as usize / 2)"
+    }
+  ],
+  "retired_tests": []
+}

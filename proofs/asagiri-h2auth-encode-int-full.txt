@@ -1,0 +1,4 @@
+    proof {
+        lemma_or(high_bits, mask as u8, prefix_bits);
+    }
+    out.push(high_bits | (mask as u8));

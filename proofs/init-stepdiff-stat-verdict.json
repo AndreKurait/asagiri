@@ -1,0 +1,63 @@
+{
+  "summary": "Once mode, owner, device and capabilities agree, the stat verdict on a changed entry follows BuildKit's sameDirent order for every input: a directory is the same, a different size or mtime second is a change, a nonzero nanosecond field on either side decides by nanosecond equality, then a symlink compares its target, an empty or non-regular file is the same, and a regular file compares content (a change when only metadata is written).",
+  "source": "crates/asagiri-init/src/linux/stepdiff/stat_verdict.rs",
+  "signature": "pub(super) fn stat_verdict(below: (u64, i64, i64), upper: (u64, i64, i64), is_dir: bool, is_link: bool, is_reg: bool, metadata_only: bool) -> Verdict {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "directory-mtime-decides",
+      "before": "    if is_dir {\n        return Verdict::Same;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "mtime-ignored",
+      "before": "below.0 != upper.0 || below.1 != upper.1",
+      "after": "below.0 != upper.0"
+    },
+    {
+      "name": "only-below-nanoseconds",
+      "before": "below.2 != 0 || upper.2 != 0",
+      "after": "below.2 != 0"
+    },
+    {
+      "name": "nanoseconds-and",
+      "before": "below.2 != 0 || upper.2 != 0",
+      "after": "below.2 != 0 && upper.2 != 0"
+    },
+    {
+      "name": "link-target-skipped",
+      "before": "return Verdict::CompareLink;",
+      "after": "return Verdict::Same;"
+    },
+    {
+      "name": "empty-file-compared",
+      "before": "upper.0 == 0 || !is_reg",
+      "after": "!is_reg"
+    },
+    {
+      "name": "metadata-only-compares",
+      "before": "    if metadata_only {\n        return Verdict::Changed;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "nanosecond-verdict-swapped",
+      "before": "{ Verdict::Same } else { Verdict::Changed }",
+      "after": "{ Verdict::Changed } else { Verdict::Same }"
+    },
+    {
+      "name": "empty-link-same",
+      "before": "    if is_link {",
+      "after": "    if is_link && upper.0 != 0 {"
+    },
+    {
+      "name": "equal-nanoseconds-fall-through",
+      "before": "below.2 != 0 || upper.2 != 0",
+      "after": "below.2 != upper.2"
+    }
+  ],
+  "retired_tests": []
+}

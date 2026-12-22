@@ -1,0 +1,6 @@
+        proof {
+            all_fields(packet@);
+            assert(is_block == block_before(packet@, end + 1));
+            assert(is_loop == loop_before(packet@, end + 1));
+        }
+        if end == packet.len() {

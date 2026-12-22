@@ -1,0 +1,4 @@
+    proof {
+        lemma_elem_bounds(after_validity@);
+    }
+    let (subject_tag, _, after_subject) = element(after_validity)?;

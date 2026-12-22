@@ -1,0 +1,67 @@
+{
+  "summary": "A link name is taken as an Asagiri bridge exactly when its UTF-8 bytes are asagiri followed by one or more ASCII digits and number at most 15, for every string, so only plain ASCII bridge names reach a suggested command.",
+  "source": "crates/asagiri/src/diag/firewall/asagiri_bridge.rs",
+  "signature": "pub(super) fn asagiri_bridge(name: &str) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut i = 0;\n    while i < bytes.len() {",
+      "file": "proofs/asagiri-firewall-asagiri-bridge-loop.txt"
+    },
+    {
+      "anchor": "    true",
+      "file": "proofs/asagiri-firewall-asagiri-bridge-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "bare-prefix-accepted",
+      "before": "if bytes.len() <= PREFIX.len() ||",
+      "after": "if bytes.len() < PREFIX.len() ||"
+    },
+    {
+      "name": "sixteen-bytes-accepted",
+      "before": "bytes.len() >= 16 {",
+      "after": "bytes.len() > 16 {"
+    },
+    {
+      "name": "nine-not-a-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b'8'"
+    },
+    {
+      "name": "prefix-letter-typo",
+      "before": "b'g', b'i', b'r', b'i'];",
+      "after": "b'g', b'i', b'r', b'y'];"
+    },
+    {
+      "name": "prefix-not-compared",
+      "before": "{ bytes[i] == PREFIX[i] }",
+      "after": "{ true }"
+    },
+    {
+      "name": "suffix-not-checked",
+      "before": "if !ok {",
+      "after": "if !ok && i < PREFIX.len() {"
+    },
+    {
+      "name": "review-last-prefix-letter-must-be-digit",
+      "before": "if i < PREFIX.len() {",
+      "after": "if i + 1 < PREFIX.len() {"
+    },
+    {
+      "name": "review-prefix-reversed",
+      "before": "bytes[i] == PREFIX[i]",
+      "after": "bytes[i] == PREFIX[6 - i]"
+    }
+  ],
+  "retired_tests": []
+}

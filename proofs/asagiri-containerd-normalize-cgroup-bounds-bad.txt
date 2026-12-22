@@ -1,0 +1,5 @@
+            let len = i - seg;
+            proof {
+                assert(seg_start(raw@, start + 1, end as int, seg as int));
+                assert(bad_seg(raw@, end as int, seg as int) == (len == 0 || (len == 1 && raw@[seg as int] == b'.') || (len == 2 && raw@[seg as int] == b'.' && raw@[seg + 1] == b'.')));
+            }

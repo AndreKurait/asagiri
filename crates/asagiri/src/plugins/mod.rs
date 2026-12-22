@@ -11,6 +11,14 @@ pub mod share_cli;
 pub mod runtime;
 pub mod wasm;
 
+mod b64_bytes;
+mod job_timeout;
+mod share_is_stale;
+
+use b64_bytes::b64_bytes;
+use job_timeout::job_timeout_ms;
+use share_is_stale::share_is_stale;
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io;
@@ -862,20 +870,7 @@ impl Plugins {
             obj.insert("lang".into(), Value::String(lang));
         }
 
-        let kind_ceiling = if kind.starts_with("sandbox.") {
-            Duration::from_secs(300)
-        } else {
-            match kind.as_str() {
-                "check" => Duration::from_secs(2),
-                "action" | "command" => Duration::from_secs(60),
-                _ => Duration::from_secs(10),
-            }
-        };
-        let timeout = if let Some(ms) = req.get("timeout_ms").and_then(Value::as_u64) {
-            Duration::from_millis(ms.clamp(500, kind_ceiling.as_millis() as u64))
-        } else {
-            kind_ceiling
-        };
+        let timeout = Duration::from_millis(job_timeout_ms(kind.as_bytes(), req.get("timeout_ms").and_then(Value::as_u64)));
 
         let lock_deadline = Instant::now() + timeout;
         let _guard = loop {
@@ -943,10 +938,7 @@ impl Plugins {
                     let before = inst.shares.len();
                     inst.shares.retain(|k, _| {
                         let key = k.trim().trim_start_matches('/');
-                        let hex_prefix = key.len() >= 12 && key.bytes().all(|b| b.is_ascii_hexdigit());
-                        let match_id = !cid.is_empty() && (key == cid || (hex_prefix && cid.starts_with(key)));
-                        let match_name = !cname.is_empty() && key == cname;
-                        !(match_id || match_name)
+                        !share_is_stale(key.as_bytes(), cid.as_bytes(), cname.as_bytes())
                     });
                     if inst.shares.len() != before {
                         changed = true;
@@ -1956,20 +1948,10 @@ fn load_screenshots(dir: &Path, names: &[String]) -> Vec<String> {
     out
 }
 
+/// `input` in standard base64 with padding (proved in b64_bytes.rs, whose
+/// every output byte is ASCII, so the conversion never falls back).
 pub(crate) fn b64_encode(input: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(T[((n >> 18) & 63) as usize] as char);
-        out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
-    }
-    out
+    String::from_utf8(b64_bytes(input)).unwrap_or_default()
 }
 
 #[cfg(test)]

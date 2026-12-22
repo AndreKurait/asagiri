@@ -1,0 +1,7 @@
+        let field = &packet[start..end];
+        proof {
+            assert(field_at(packet@, start as int, end as int));
+            assert(field@ == packet@.subrange(start as int, end as int));
+            block_is_not_loop();
+            step(packet@, start as int, end as int);
+        }

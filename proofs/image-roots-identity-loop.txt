@@ -1,0 +1,15 @@
+        while index < n
+            invariant
+                0 <= index <= n,
+                n <= 4,
+                n <= rest@.len(),
+                n as int == first as int - 128,
+                rest@ == b@.subrange(2, b@.len() as int),
+                len as int == be(rest@, index as int),
+            decreases n - index,
+        {
+            proof {
+                lemma_be_bound(rest@, index as int);
+                assert(pow256(index as int) <= 16777216);
+                assert(usize::MAX >= 4294967295);
+            }

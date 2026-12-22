@@ -1,0 +1,8 @@
+    while start > 0 && path[start - 1] != b'/'
+        invariant
+            0 <= start <= end <= path@.len(),
+            forall|i: int| end <= i < path@.len() ==> #[trigger] path@[i] == b'/',
+            end > 0 ==> path@[end - 1] != b'/',
+            forall|i: int| start <= i < end ==> #[trigger] path@[i] != b'/',
+        decreases start,
+    {

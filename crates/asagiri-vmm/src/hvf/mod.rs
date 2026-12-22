@@ -8,6 +8,7 @@
 
 #![allow(missing_debug_implementations)]
 
+mod balloon_pages;
 pub mod blk;
 pub mod fdt;
 pub mod ffi;
@@ -31,6 +32,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use balloon_pages::balloon_pages;
 use blk::VirtioBlk;
 use fdt::{FdtConfig, VirtioSlot, build_fdt};
 use ffi::{
@@ -507,9 +509,8 @@ impl HvfVm {
         let clamped = bytes.min(self.ram_bytes);
         let prev = self.memory_target.swap(clamped, Ordering::AcqRel);
         if let Some(s) = &self.shared {
-            let balloon_bytes = self.ram_bytes.saturating_sub(clamped);
             let mut b = s.balloon.lock().unwrap_or_else(|e| e.into_inner());
-            b.dev.num_pages = (balloon_bytes >> 12).min(u32::MAX as u64) as u32;
+            b.dev.num_pages = balloon_pages(self.ram_bytes, clamped);
             b.signal_config_change();
         }
         Some(prev)
@@ -719,7 +720,7 @@ impl Phase0Vm {
 
     pub fn set_balloon_bytes(&self, balloon_bytes: u64) {
         let mut b = self.shared.balloon.lock().unwrap_or_else(|e| e.into_inner());
-        b.dev.num_pages = (balloon_bytes >> 12).min(u32::MAX as u64) as u32;
+        b.dev.num_pages = balloon_pages(balloon_bytes, 0);
         b.signal_config_change();
     }
 

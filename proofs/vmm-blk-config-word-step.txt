@@ -1,0 +1,8 @@
+        proof {
+            let b = config@[off as int + i as int] as u64;
+            assert(val == old_val | (b << ((i * 8) as u64)));
+            assert forall|j: u64| j < 8 implies #[trigger] byte_of(val, j) == (if j < (i + 1) as u64 { config@[off as int + j as int] as u64 } else { 0u64 }) by {
+                lemma_set_byte(old_val, b, i as u64, j);
+            }
+        }
+        i += 1;

@@ -1,0 +1,6 @@
+    while m > 0 && mp[m - 1] == b'/'
+        invariant
+            m <= mp@.len(),
+            forall|j: int| m <= j < mp@.len() ==> mp@[j] == 47u8,
+        decreases m,
+    {

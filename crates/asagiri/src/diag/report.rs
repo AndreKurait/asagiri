@@ -36,6 +36,13 @@ use super::redact::Redactor;
 use super::Part;
 use crate::daemon::time;
 
+// Proved by Verus (proofs/asagiri-report-first-cut.json).
+mod first_cut;
+// Proved by Verus (proofs/asagiri-report-last-start.json).
+mod last_start;
+use first_cut::first_cut;
+use last_start::last_start;
+
 const USAGE: &str = "\
 usage: asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [--op ID] [-n N]
        asagiri diag report [--out PATH] [--send]
@@ -401,27 +408,15 @@ fn container_lines() -> String {
 
 /// At most `max` bytes of `text`, from its end, starting at a whole line.
 fn last_bytes(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut from = text.len() - max;
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-    let cut = &text[from..];
-    cut.find('\n').map_or(cut, |i| &cut[i + 1..])
+    &text[last_start(text.as_bytes(), max)..]
 }
 
 /// At most `max` bytes of `text`, from its start, marked when cut.
 fn first_bytes(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
+    match first_cut(text.as_bytes(), max) {
+        None => text.to_owned(),
+        Some(to) => format!("{}\n[… {} more bytes]\n", &text[..to], text.len() - to),
     }
-    let mut to = max;
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    format!("{}\n[… {} more bytes]\n", &text[..to], text.len() - to)
 }
 
 /// Files in `dir` whose names pass `want`, newest first by modification time.

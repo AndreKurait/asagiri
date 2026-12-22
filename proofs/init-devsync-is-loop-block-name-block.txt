@@ -1,0 +1,4 @@
+            proof {
+                assert(field@ == SUBSYSTEM_BLOCK@);
+            }
+            is_block = true;

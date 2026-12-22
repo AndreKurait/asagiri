@@ -1,0 +1,72 @@
+{
+  "summary": "The IPv4 destinations host egress never redirects, for every list of candidate subnets: loopback 127/8, link-local 169.254/16 and 224/3 first, then each candidate that is there and not yet listed, in order, so no entry repeats and every candidate is skipped.",
+  "source": "crates/asagiri-init/src/linux/net/egress_skip.rs",
+  "signature": "pub(super) fn egress_skip(candidates: &[Option<([u8; 4], u8)>]) -> Vec<([u8; 4], u8)> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < candidates.len() {",
+      "file": "proofs/init-net-egress-skip-loop.txt"
+    },
+    {
+      "anchor": "            while listed < skip.len() && skip[listed] != sub {",
+      "file": "proofs/init-net-egress-skip-search.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }\n",
+      "file": "proofs/init-net-egress-skip-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "link-local-too-wide",
+      "before": "([169, 254, 0, 0], 16)",
+      "after": "([169, 254, 0, 0], 8)"
+    },
+    {
+      "name": "loopback-dropped",
+      "before": "vec![([127, 0, 0, 0], 8), ",
+      "after": "vec![([0, 0, 0, 0], 32), "
+    },
+    {
+      "name": "duplicates-kept",
+      "before": "if listed == skip.len() {",
+      "after": "if listed <= skip.len() {"
+    },
+    {
+      "name": "skip-first-candidate",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "candidate-dropped",
+      "before": "skip.push(sub);",
+      "after": "skip.push(([224, 0, 0, 0], 3));"
+    },
+    {
+      "name": "search-skips-entries",
+      "before": "listed += 1;",
+      "after": "listed += 2;"
+    },
+    {
+      "name": "review-fixed-order-swapped",
+      "before": "vec![([127, 0, 0, 0], 8), ([169, 254, 0, 0], 16)",
+      "after": "vec![([169, 254, 0, 0], 16), ([127, 0, 0, 0], 8)"
+    },
+    {
+      "name": "review-host-routes-dropped",
+      "before": "if listed == skip.len() {",
+      "after": "if listed == skip.len() && sub.1 != 32 {"
+    }
+  ],
+  "retired_tests": []
+}

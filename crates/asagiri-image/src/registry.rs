@@ -20,10 +20,12 @@ use crate::store::{Image, Layer, Pin, RunConfig, Store, sha256_digest};
 mod hub_repo_shape;
 mod read_cap;
 mod same_origin;
+mod token_lifetime_nanos;
 
 use hub_repo_shape::hub_repo_shape;
 use read_cap::read_cap;
 use same_origin::same_origin;
+use token_lifetime_nanos::token_lifetime_nanos;
 
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
     application/vnd.docker.distribution.manifest.list.v2+json, \
@@ -822,16 +824,11 @@ impl ManifestCache {
     }
 }
 
-/// The longest a token is used, whatever the registry says: its
-/// `expires_in` is untrusted, and `u64::MAX` seconds overflowed the
-/// deadline (a panic, so the daemon went down).
-const MAX_TOKEN_TTL: Duration = Duration::from_secs(3600);
-
 /// How long to use a token the registry says lasts `ttl`: a little less,
-/// so one is not sent just as it runs out, and never over an hour.
+/// so one is not sent just as it runs out, and never over an hour
+/// (proofs/image-registry-token-lifetime).
 fn token_lifetime(ttl: Duration) -> Duration {
-    let ttl = ttl.min(MAX_TOKEN_TTL);
-    ttl - ttl / 10
+    Duration::from_nanos(token_lifetime_nanos(ttl.as_nanos()))
 }
 
 /// A bearer challenge reduced to its realm and service: the scope it named
@@ -2985,6 +2982,9 @@ mod tests {
         assert_eq!(without_scope(r#"Basic realm="registry""#), None);
         assert_eq!(without_scope(r#"Bearer service="x""#), None);
     }
+
+    /// The longest a token is used (token_lifetime_nanos::MAX_TOKEN_TTL_NANOS).
+    const MAX_TOKEN_TTL: Duration = Duration::from_secs(3600);
 
     #[test]
     fn tokens_are_used_a_little_less_long_than_they_last() {

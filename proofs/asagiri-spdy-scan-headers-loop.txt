@@ -1,0 +1,13 @@
+    while i < n
+        invariant
+            4 <= at <= b@.len(),
+            n as int == be32(b@, 0),
+            n <= MAX_HEADER_COUNT,
+            0 <= i <= n,
+            out@.len() == i,
+            pairs(b@, i as nat) == Ok::<(Seq<(usize, usize, usize, usize)>, int), Fault>((out@, at as int)),
+            forall|j: int| 0 <= j < i ==> #[trigger] placed(b@, out@, j, at as int),
+            i > 0 ==> at as int == out@[i - 1].2 + out@[i - 1].3,
+            i == 0 ==> at == 4,
+        decreases n - i,
+    {

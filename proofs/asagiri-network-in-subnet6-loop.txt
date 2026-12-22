@@ -1,0 +1,7 @@
+    while index < 16
+        invariant
+            0 <= index <= 16,
+            address as int == be(ip@, index as int),
+            network as int == be(subnet@, index as int),
+        decreases 16 - index,
+    {

@@ -1,0 +1,9 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            1 <= s@.len() <= 128,
+            letter(s@[0]),
+            alnum(s@[s@.len() - 1]),
+            forall|j: int| 0 <= j < index ==> kind_byte(#[trigger] s@[j]),
+        decreases s@.len() - index,
+    {

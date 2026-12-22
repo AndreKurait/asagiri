@@ -1,0 +1,73 @@
+{
+  "summary": "An unquoted service command line's program ends just after the first .exe, in any ASCII case, that ends the text or is followed by ASCII whitespace, and there is none when no such .exe exists.",
+  "source": "crates/asagiri-win/src/serve/exe_path_end.rs",
+  "signature": "pub(super) fn exe_path_end(s: &[u8]) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while s.len() - i >= 4 {",
+      "file": "proofs/win-serve-exe-path-end-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "case-sensitive",
+      "before": "matches!(s[i + 1], b'e' | b'E')",
+      "after": "matches!(s[i + 1], b'e')"
+    },
+    {
+      "name": "any-byte-after",
+      "before": "(s.len() - i == 4 || matches!",
+      "after": "(true || matches!"
+    },
+    {
+      "name": "no-tab",
+      "before": "b' ' | b'\\t' | b'\\n'",
+      "after": "b' ' | b'\\n'"
+    },
+    {
+      "name": "vertical-tab-too",
+      "before": "b'\\x0C' | b'\\r'",
+      "after": "b'\\x0C' | b'\\x0B' | b'\\r'"
+    },
+    {
+      "name": "cut-the-e",
+      "before": "return Some(i + 4);",
+      "after": "return Some(i + 3);"
+    },
+    {
+      "name": "any-dot",
+      "before": "if s[i] == b'.'",
+      "after": "if s[i] != b'/'"
+    },
+    {
+      "name": "skip-a-start",
+      "before": "        i += 1;",
+      "after": "        i += 2;"
+    },
+    {
+      "name": "start-past-the-first-byte",
+      "before": "let mut i = 0usize;",
+      "after": "let mut i = 1usize;"
+    },
+    {
+      "name": "one-trailing-byte",
+      "before": "(s.len() - i == 4 ||",
+      "after": "(s.len() - i <= 5 ||"
+    },
+    {
+      "name": "dot-eee",
+      "before": "matches!(s[i + 2], b'x' | b'X')",
+      "after": "matches!(s[i + 2], b'x' | b'X' | b'e')"
+    }
+  ],
+  "retired_tests": []
+}

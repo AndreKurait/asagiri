@@ -1,0 +1,10 @@
+    loop
+        invariant
+            len == status@.len(),
+            0 <= start <= len,
+            line_start(status@, start as int),
+            forall|q: int| 0 <= q < start ==> !(#[trigger] line_start(status@, q) && uid_at(status@, q)),
+        ensures
+            first_uid(status@, start as int),
+        decreases len - start,
+    {
