@@ -10,15 +10,26 @@
 # mode, the exclusions and archive-scanning setting, the control result, and
 # each file's SHA-256, Authenticode status and scan result.
 #
-# A signature update can leave the Defender service briefly unreachable: on
-# the hosted runner Update-MpSignature has failed with "The remote procedure
-# call failed" and the next Get-MpComputerStatus with "Provider load
-# failure". So after the update the script waits, up to -StatusWaitSeconds
-# (120 s), until the WinDefend service is Running and Get-MpComputerStatus
-# answers, asking every -StatusPollSeconds (5 s); after a failed update that
-# Defender recovered from, it updates and waits once more. The record keeps
-# each wait's attempts, seconds, service state and last error. If Defender
-# does not answer by the deadline, the build fails naming the last error.
+# A signature update can leave Defender briefly down: on the hosted runner
+# Update-MpSignature has failed with "The remote procedure call failed", the
+# next Get-MpComputerStatus has thrown "Provider load failure" or answered
+# with the engine not running (AMRunningMode "Not running", engine 0.0.0.0),
+# and the engine has stopped in the middle of the scans (MpCmdRun "hr =
+# 0x800106ba", the RPC server is unavailable). So the script waits until the
+# WinDefend service is Running and Get-MpComputerStatus reports the service,
+# the antivirus and an engine running, asking every -StatusPollSeconds (5 s).
+# All waits together get at most -StatusWaitSeconds (600 s for a release,
+# 180 s for the probe, inside its 5-minute step). After -StatusRecoverSeconds
+# (60 s) of a wait it tries once to bring Defender back: it starts a stopped
+# WinDefend service, or else runs MpCmdRun -SignatureUpdate. After a failed
+# update that Defender recovered from, it updates and waits once more. When
+# a scan fails because the engine went away, it waits, runs the EICAR control
+# again, and scans that file once more; this happens once per run. A restart
+# fails the scan in flight and takes longer than the gap between two scans,
+# so every clean result comes from an engine run that detected the control
+# (a restart after the last scan changes nothing). The record keeps each wait's
+# attempts, seconds, service state, last error and recovery step. If Defender
+# does not come back in time, the build fails naming what it last saw.
 #
 # -Probe -ProbePath DIR runs the same checks on DIR for pull requests. It is
 # evidence, not a gate: it prints the record, adds a table to the job summary,
@@ -31,14 +42,16 @@ param(
   [Parameter(ParameterSetName = 'Probe')] [string] $Output,
   [Parameter(ParameterSetName = 'Probe')] [switch] $Probe,
   [Parameter(Mandatory, ParameterSetName = 'Probe')] [string] $ProbePath,
-  # The tests shorten the wait; the workflows use these defaults.
-  [ValidateRange(0, 600)] [double] $StatusWaitSeconds = 120,
-  [ValidateRange(0.01, 60)] [double] $StatusPollSeconds = 5
+  # The tests shorten the waits; the workflows use the defaults.
+  [ValidateRange(0, 1800)] [double] $StatusWaitSeconds,
+  [ValidateRange(0.01, 60)] [double] $StatusPollSeconds = 5,
+  [ValidateRange(0, 600)] [double] $StatusRecoverSeconds = 60
 )
 $ErrorActionPreference = 'Stop'
 # Exit codes are checked explicitly below.
 $PSNativeCommandUseErrorActionPreference = $false
 $probing = $PSCmdlet.ParameterSetName -eq 'Probe'
+if (-not $PSBoundParameters.ContainsKey('StatusWaitSeconds')) { $StatusWaitSeconds = if ($probing) { 180 } else { 600 } }
 $scanner = Join-Path $env:ProgramFiles 'Windows Defender/MpCmdRun.exe'
 # The EICAR antivirus test file. It is assembled at run time so that no file
 # in the repository holds the string that scanners detect.
@@ -55,6 +68,7 @@ $record = [ordered]@{
   signature_update_retry_error = $null
   signature_update_retry_seconds = $null
   status_waits = @()
+  scan_recovery = $null
   service_enabled = $null
   antivirus_enabled = $null
   running_mode = $null
@@ -112,7 +126,40 @@ function Invoke-FileScan([string] $Path) {
   $names = @(if ($found) {
     $lines | ForEach-Object { if ($_ -match '^\s*Threat\s*:\s*(\S.*?)\s*$') { $Matches[1] } }
   })
-  @{ Code = $code; Threats = $names }
+  # "hr = 0x800106ba" (or 0x800706ba): the RPC server, the engine, is gone.
+  $gone = @(if ($code -ne 0 -and -not $names.Count) { $lines | Where-Object { $_ -match 'hr\s*=\s*0x800[17]06ba' } })
+  @{ Code = $code; Threats = $names; EngineGone = $(if ($gone.Count) { $gone[0].Trim() } else { $null }) }
+}
+
+# Writes the EICAR file into a fresh $Root, scans it and removes it. MpCmdRun
+# exits 2 and names the EICAR threat; exit 2 without that name is a scan
+# error, which shows nothing was examined.
+function Invoke-Control([string] $Root) {
+  $control = [ordered]@{ file = $null; defender_exit = $null; threats = @(); detected = $false; error = $null }
+  try {
+    New-Item -ItemType Directory -Force $Root | Out-Null
+    $controlFile = Join-Path $Root 'eicar-control.txt'
+    $control.file = $controlFile
+    [IO.File]::WriteAllText($controlFile, $eicar, [Text.Encoding]::ASCII)
+    Write-Host "Scanning the EICAR control file $controlFile"
+    $scan = Invoke-FileScan $controlFile
+    $control.defender_exit = $scan.Code
+    $control.threats = $scan.Threats
+    $control.detected = $scan.Code -eq 2 -and @($scan.Threats | Where-Object { $_ -match 'EICAR' }).Count -gt 0
+  } catch {
+    $control.error = "$_"
+  } finally {
+    Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path -LiteralPath $Root) { Write-Warning "Could not remove the control directory $Root" }
+  $control
+}
+
+function Get-ControlProblem($Control, [string] $When) {
+  $reason = if ($Control.error) { $Control.error }
+    elseif ($Control.defender_exit -eq 2) { "MpCmdRun exit 2 without an EICAR detection in its output" }
+    else { "MpCmdRun exit $($Control.defender_exit)" }
+  "Microsoft Defender did not detect the EICAR control file$When ($reason; exclusions: $(Join-Values $record.exclusions_after)); a clean scan would not show that the files were examined"
 }
 
 function Save-Record {
@@ -121,15 +168,36 @@ function Save-Record {
   ConvertTo-Json -InputObject $record -Depth 5 | Set-Content -Encoding utf8 $Output
 }
 
-# Asks until the WinDefend service is Running and Get-MpComputerStatus
-# answers, or the deadline passes, and returns the status or $null. The
-# record keeps the attempts, the seconds, the last service state and the
-# last error seen, also when a later attempt answered.
+# Whether a status shows Defender able to scan: the service and the
+# antivirus enabled and an engine loaded and running.
+function Test-DefenderRunning($Status) {
+  $Status -and $Status.AMServiceEnabled -and $Status.AntivirusEnabled -and "$($Status.AMRunningMode)" -ne 'Not running' -and
+    $Status.AMEngineVersion -and "$($Status.AMEngineVersion)" -ne '0.0.0.0'
+}
+
+function Get-StatusText($Status) {
+  "AMServiceEnabled=$($Status.AMServiceEnabled), AntivirusEnabled=$($Status.AntivirusEnabled), " +
+    "AMRunningMode=$($Status.AMRunningMode), AMEngineVersion=$($Status.AMEngineVersion)"
+}
+
+# Asks until the WinDefend service is Running and Get-MpComputerStatus shows
+# Defender running, or this run's waiting time is used up. Returns the
+# running status; at the deadline, the last status that answered (not
+# running), or $null if none did. After -StatusRecoverSeconds of waiting it
+# tries once to bring Defender back, without touching any setting: it starts
+# a stopped WinDefend service, or else asks MpCmdRun for a signature update,
+# which reloads the engine. The record keeps the attempts, the seconds, the
+# last service state, the last error seen (also when a later attempt
+# succeeded) and the recovery step.
 function Wait-DefenderStatus([string] $After) {
-  $wait = [ordered]@{ after = $After; attempts = 0; seconds = $null; service = $null; error = $null; answered = $false }
+  $wait = [ordered]@{ after = $After; attempts = 0; seconds = $null; service = $null; error = $null; answered = $false
+    running = $false; recovery = $null }
+  $used = 0
+  foreach ($earlier in $record.status_waits) { $used += $earlier.seconds }
   $record.status_waits += $wait
   $started = Get-Date
-  $deadline = $started.AddSeconds($StatusWaitSeconds)
+  $deadline = $started.AddSeconds([math]::Max(0, $StatusWaitSeconds - $used))
+  $answer = $null
   while ($true) {
     $wait.attempts += 1
     $status = $null
@@ -138,20 +206,39 @@ function Wait-DefenderStatus([string] $After) {
       $status = Get-MpComputerStatus
       if (-not $status) { $wait.error = 'Get-MpComputerStatus returned nothing' }
     } catch { $wait.error = "$_" }
-    if ($status -and $wait.service -ne 'Running') {
-      $wait.error = "the WinDefend service is $($wait.service)"
-      $status = $null
+    if ($status) {
+      $answer = $status
+      $wait.answered = $true
+      if ($wait.service -ne 'Running') { $wait.error = "the WinDefend service is $($wait.service)" }
+      elseif (-not (Test-DefenderRunning $status)) { $wait.error = "Defender is not running ($(Get-StatusText $status))" }
+      else { $wait.running = $true }
     }
-    if ($status -or (Get-Date) -ge $deadline) { break }
-    Write-Host "Microsoft Defender is not answering yet (attempt $($wait.attempts), WinDefend $($wait.service)): $($wait.error)"
+    if ($wait.running -or (Get-Date) -ge $deadline) { break }
+    Write-Host "Microsoft Defender is not ready yet (attempt $($wait.attempts), WinDefend $($wait.service)): $($wait.error)"
+    if (-not $wait.recovery -and ((Get-Date) - $started).TotalSeconds -ge $StatusRecoverSeconds) {
+      if ($wait.service -eq 'Stopped') {
+        Write-Host 'Starting the stopped WinDefend service'
+        try { Start-Service -Name WinDefend; $wait.recovery = 'Start-Service WinDefend: started' } catch {
+          $wait.recovery = "Start-Service WinDefend: $_"
+        }
+      } else {
+        Write-Host 'Asking MpCmdRun for a signature update, which reloads the engine'
+        & $scanner -SignatureUpdate 2>&1 | ForEach-Object { "$_" } | Out-Host
+        $wait.recovery = "MpCmdRun -SignatureUpdate: exit $LASTEXITCODE"
+      }
+    }
     Start-Sleep -Milliseconds ([int]($StatusPollSeconds * 1000))
   }
   $wait.seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
-  $wait.answered = [bool]$status
-  if ($status -and $wait.attempts -gt 1) {
-    Write-Host "Microsoft Defender answered after $($wait.attempts) attempts in $($wait.seconds) s"
+  if ($wait.running -and $wait.attempts -gt 1) {
+    Write-Host "Microsoft Defender is running after $($wait.attempts) attempts in $($wait.seconds) s"
   }
-  $status
+  if ($wait.running) { $status } else { $answer }
+}
+
+function Get-WaitText($Wait) {
+  "$($Wait.attempts) attempt(s) in $($Wait.seconds) s after the $($Wait.after), WinDefend service: $($Wait.service), " +
+    "recovery: $(if ($Wait.recovery) { $Wait.recovery } else { 'none' }), last error: $($Wait.error)"
 }
 
 function Invoke-DefenderScan {
@@ -164,7 +251,7 @@ function Invoke-DefenderScan {
   $status = Wait-DefenderStatus 'signature update'
   # A restart during the update cuts the call off; now that Defender answers,
   # try once more, then wait for it again.
-  if ($status -and $record.signature_update_error) {
+  if ((Test-DefenderRunning $status) -and $record.signature_update_error) {
     $record.signature_update_retried = $true
     $retryStarted = Get-Date
     try { Update-MpSignature } catch {
@@ -174,10 +261,9 @@ function Invoke-DefenderScan {
     $record.signature_update_retry_seconds = [math]::Round(((Get-Date) - $retryStarted).TotalSeconds, 1)
     $status = Wait-DefenderStatus 'signature update retry'
   }
+  $wait = $record.status_waits[-1]
   if (-not $status) {
-    $wait = $record.status_waits[-1]
-    Stop-Scan ("Microsoft Defender did not answer within $StatusWaitSeconds s after the $($wait.after) " +
-      "($($wait.attempts) attempt(s), WinDefend service: $($wait.service), last error: $($wait.error)); the packages were not scanned")
+    Stop-Scan "Microsoft Defender did not answer ($(Get-WaitText $wait)); the packages were not scanned"
     # The probe stops here too: nothing can be scanned without Defender.
     throw $wait.error
   }
@@ -190,8 +276,9 @@ function Invoke-DefenderScan {
   $record.antivirus_enabled = $status.AntivirusEnabled
   $record.running_mode = $status.AMRunningMode
   $record.real_time_protection = $status.RealTimeProtectionEnabled
-  if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) {
-    Stop-Scan "Microsoft Defender is unavailable (AMServiceEnabled=$($status.AMServiceEnabled), AntivirusEnabled=$($status.AntivirusEnabled)); the packages were not scanned"
+  if (-not $wait.running) {
+    Stop-Scan ("Microsoft Defender is unavailable (AMServiceEnabled=$($status.AMServiceEnabled), AntivirusEnabled=$($status.AntivirusEnabled)); " +
+      "AMRunningMode=$($status.AMRunningMode), AMEngineVersion=$($status.AMEngineVersion), $(Get-WaitText $wait); the packages were not scanned")
   }
 
   if ($probing) {
@@ -257,47 +344,54 @@ function Invoke-DefenderScan {
     try { $record.exclusions_after = @((Get-MpPreference).ExclusionPath | Where-Object { $_ }) } catch { $record.exclusions_after = $null }
   }
 
-  # Positive control: MpCmdRun exits 2 and names the EICAR threat. Exit 2
-  # without that name is a scan error, which shows nothing was examined.
-  $control = [ordered]@{ file = $null; defender_exit = $null; threats = @(); detected = $false; error = $null }
+  # Positive control, before any clean result counts.
+  $control = Invoke-Control $controlRoot
   $record.control = $control
-  try {
-    New-Item -ItemType Directory -Force $controlRoot | Out-Null
-    $controlFile = Join-Path $controlRoot 'eicar-control.txt'
-    $control.file = $controlFile
-    [IO.File]::WriteAllText($controlFile, $eicar, [Text.Encoding]::ASCII)
-    Write-Host "Scanning the EICAR control file $controlFile"
-    $scan = Invoke-FileScan $controlFile
-    $control.defender_exit = $scan.Code
-    $control.threats = $scan.Threats
-    $control.detected = $scan.Code -eq 2 -and @($scan.Threats | Where-Object { $_ -match 'EICAR' }).Count -gt 0
-  } catch {
-    $control.error = "$_"
-  } finally {
-    Remove-Item -LiteralPath $controlRoot -Recurse -Force -ErrorAction SilentlyContinue
-  }
-  if (Test-Path -LiteralPath $controlRoot) { Write-Warning "Could not remove the control directory $controlRoot" }
   if (-not $control.detected) {
-    $reason = if ($control.error) { $control.error }
-      elseif ($control.defender_exit -eq 2) { "MpCmdRun exit 2 without an EICAR detection in its output" }
-      else { "MpCmdRun exit $($control.defender_exit)" }
-    $message = "Microsoft Defender did not detect the EICAR control file ($reason; exclusions: $(Join-Values $record.exclusions_after)); a clean scan would not show that the files were examined"
     if (-not $probing) { Save-Record }
-    Stop-Scan $message
+    Stop-Scan (Get-ControlProblem $control '')
   }
 
-  $results = foreach ($file in $files) {
+  $results = [System.Collections.Generic.List[object]]::new()
+  foreach ($file in $files) {
     Write-Host "Scanning $($file.Name)"
     $scan = Invoke-FileScan $file.Path
+    # The engine went away during this scan, so it restarted. Once per run:
+    # wait for it, run the control again (the files after this one are
+    # scanned by the new engine run, which must detect it too), then scan
+    # this file again. A file that still fails is a failed scan.
+    if ($scan.EngineGone -and -not $record.scan_recovery) {
+      $recovery = [ordered]@{ file = $file.Name; defender_exit = $scan.Code; error = $scan.EngineGone; engine = $null
+        signatures = $null; control = $null; retry_exit = $null }
+      $record.scan_recovery = $recovery
+      Write-Host "Microsoft Defender stopped while scanning $($file.Name) ($($scan.EngineGone)); waiting for it to run again"
+      $again = Wait-DefenderStatus "scan failure of $($file.Name)"
+      if (Test-DefenderRunning $again) {
+        $recovery.engine = $again.AMEngineVersion
+        $recovery.signatures = $again.AntivirusSignatureVersion
+        $recovery.control = Invoke-Control $controlRoot
+        if (-not $recovery.control.detected) {
+          $record.files = @($results)
+          if (-not $probing) { Save-Record }
+          Stop-Scan (Get-ControlProblem $recovery.control ' after Defender restarted')
+        } else {
+          Write-Host "Scanning $($file.Name) again"
+          $scan = Invoke-FileScan $file.Path
+          $recovery.retry_exit = $scan.Code
+        }
+      } else {
+        Write-Problem "Microsoft Defender did not run again after stopping while scanning $($file.Name) ($(Get-WaitText $record.status_waits[-1]))"
+      }
+    }
     # Not every bundled file is a signable format; record why, without failing.
     try { $signature = "$((Get-AuthenticodeSignature $file.Path).Status)" } catch { $signature = "unavailable: $_" }
-    [ordered]@{
+    $results.Add([ordered]@{
       file = $file.Name
       sha256 = (Get-FileHash $file.Path -Algorithm SHA256).Hash.ToLower()
       authenticode = $signature
       defender_exit = $scan.Code
       threats = $scan.Threats
-    }
+    })
   }
   $record.files = @($results)
   Save-Record
@@ -338,10 +432,16 @@ function Get-ProbeSummary {
     } else { "; retry $($record.signature_update_retry_seconds) s" }
   }
   $waitText = Join-Values @($record.status_waits | ForEach-Object {
-    $state = if ($_.answered) { 'answered' } else { 'no answer' }
+    $state = if ($_.running) { 'running' } elseif ($_.answered) { 'not running' } else { 'no answer' }
     $last = if ($_.error) { ", last error: $($_.error)" } else { '' }
-    "after the $($_.after): $state, $($_.attempts) attempt(s) in $($_.seconds) s$last"
+    $tried = if ($_.recovery) { ", recovery: $($_.recovery)" } else { '' }
+    "after the $($_.after): $state, $($_.attempts) attempt(s) in $($_.seconds) s$tried$last"
   })
+  $recovery = $record.scan_recovery
+  $recoveryText = if (-not $recovery) { 'none' }
+    elseif (-not $recovery.control) { "$($recovery.file): $($recovery.error); Defender did not run again" }
+    elseif (-not $recovery.control.detected) { "$($recovery.file): $($recovery.error); EICAR control not detected afterwards" }
+    else { "$($recovery.file): $($recovery.error); EICAR control detected again, rescan MpCmdRun exit $($recovery.retry_exit)" }
   $rows = [ordered]@{
     'Defender service, antivirus' = "$($record.service_enabled), $($record.antivirus_enabled)"
     'Running mode' = "$($record.running_mode)"
@@ -354,6 +454,7 @@ function Get-ProbeSummary {
     'Exclusions left' = Join-Values $record.exclusions_after
     'Archive scanning disabled' = "$($record.archive_scanning_disabled)"
     'EICAR control' = $controlText
+    'Engine stopped during the scans' = $recoveryText
     'Probe scan' = $scanText
     'Warnings' = Join-Values $warnings
   }
