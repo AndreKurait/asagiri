@@ -7291,7 +7291,7 @@ mod tests {
         std::fs::create_dir_all(base.join("root/data")).unwrap();
         std::fs::create_dir_all(base.join("src")).unwrap();
         let root = std::fs::File::open(base.join("root")).unwrap();
-        let m = super::Mount { source: Some(std::ffi::CString::new(base.join("src").to_str().unwrap()).unwrap()), within: None, subpath: None, target: std::ffi::CString::new("data").unwrap(), ro: false, ro_nonrecursive: false, ro_recursive_strict: false, idmap: true, dir: true, copy_up: false, relabel: None, tmpfs_opts: None, tmpfs_flags: 0, loop_mount: None, image: None, propagation: None };
+        let m = super::Mount { source: Some(std::ffi::CString::new(base.join("src").to_str().unwrap()).unwrap()), within: None, subpath: None, target: std::ffi::CString::new("data").unwrap(), ro: false, ro_nonrecursive: false, ro_recursive_strict: false, idmap: true, gpu_bridge: false, nosuid: false, nodev: false, noexec: false, dir: true, copy_up: false, relabel: None, tmpfs_opts: None, tmpfs_flags: 0, loop_mount: None, image: None, propagation: None };
         let e = super::apply_mount_labeled(root.as_fd(), None, &m, false, None, None, None, false, None).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(e.to_string(), "mount data: idmap needs a user namespace, and this container has none");
