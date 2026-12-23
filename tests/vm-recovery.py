@@ -167,6 +167,16 @@ def check(path, image):
 
         for cid in eligible:
             cli("stop", "-t", "0", cid)
+        # A stop returns once the exit is known, just before it is saved: wait
+        # for the records, so the crash comes after the stops on disk too.
+        deadline = time.monotonic() + 45
+        while True:
+            saved = state()
+            if all(saved[cid]["status"] == "exited" and saved[cid]["restart_count"] == 2
+                   and saved[cid]["stopped_by_user"] for cid in eligible):
+                break
+            assert time.monotonic() < deadline, ("manual stops were not saved", {cid: saved[cid] for cid in eligible})
+            time.sleep(0.05)
         crash_agent()
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
