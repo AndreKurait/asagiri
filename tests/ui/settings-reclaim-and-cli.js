@@ -115,6 +115,17 @@ t("Network: Outbound VM traffic toggles macOS NAT and Host relay", () => {
   if (document.querySelector("[data-restartvm]")) throw new Error("Restart VM button should not show when userspace NAT is already running");
   if (!document.querySelector(".settings .pane").textContent.includes("--userspace-nat off")) throw new Error("Missing userspace NAT note");
 
+  // HVF backend enabled via vm.json vs ASAGIRI_VMM=hvf env, and switching HVF -> VZ while awake.
+  asagiri.on({ type: "vmnet", supported: true, shared_nat: true, env: false, userspace_nat: true, userspace_env: false, hvf: true, hvf_env: false, awake: true, running_shared_nat: false, running_userspace_nat: true });
+  if (!document.querySelector(".settings .pane").textContent.includes("asagiri vm set --vmm vz")) throw new Error("Missing HVF config note");
+  if (document.querySelector("[data-restartvm]")) throw new Error("Restart VM button should not show when HVF is aligned");
+
+  asagiri.on({ type: "vmnet", supported: true, shared_nat: true, env: false, userspace_nat: true, userspace_env: false, hvf: true, hvf_env: true, awake: true, running_shared_nat: false, running_userspace_nat: true });
+  if (!document.querySelector(".settings .pane").textContent.includes("ASAGIRI_VMM=hvf")) throw new Error("Missing HVF env note");
+
+  asagiri.on({ type: "vmnet", supported: true, shared_nat: true, env: false, userspace_nat: false, userspace_env: false, hvf: false, hvf_env: false, awake: true, running_shared_nat: false, running_userspace_nat: true });
+  if (!document.querySelector("[data-restartvm]")) throw new Error("Restart VM button should show when switching HVF -> VZ while awake");
+
   asagiri.on({ type: "vmnet", supported: false });
   if (document.querySelector('[data-vmnat="0"]')) throw new Error("Outbound VM traffic should hide when unsupported");
 });
