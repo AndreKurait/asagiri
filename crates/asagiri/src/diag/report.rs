@@ -322,6 +322,15 @@ pub fn vm_memory_summary(info: Option<&Value>) -> Option<String> {
     Some(line)
 }
 
+fn format_vm_state(info: &Value) -> String {
+    match (info["AsagiriVmAwake"] == true, info["AsagiriVmBackend"].as_str()) {
+        (true, Some(b)) if !b.is_empty() => format!("awake ({b})"),
+        (false, Some(b)) if !b.is_empty() => format!("asleep ({b})"),
+        (true, _) => "awake".into(),
+        (false, _) => "asleep".into(),
+    }
+}
+
 /// The engine as the report describes it (plus its `/info` payload), asked
 /// without waking the VM.
 fn engine_facts() -> (String, Option<Value>) {
@@ -330,10 +339,11 @@ fn engine_facts() -> (String, Option<Value>) {
     }
     let version = crate::client::get_background("/version").unwrap_or_default();
     let info = crate::client::get_background("/info").unwrap_or_default();
+    let vm_state = format_vm_state(&info);
     let line = format!(
         "running (engine {}, VM {}, {} of {} containers running, {} images)",
         crate::client::asagiri_version(&version).unwrap_or("?"),
-        if info["AsagiriVmAwake"] == true { "awake" } else { "asleep" },
+        vm_state,
         info["ContainersRunning"].as_u64().unwrap_or(0),
         info["Containers"].as_u64().unwrap_or(0),
         info["Images"].as_u64().unwrap_or(0),
@@ -1239,6 +1249,14 @@ mod tests {
         assert!(text.contains("Memory:   ceiling 6144 MiB, target 4630 MiB, balloon 1514 MiB"), "{text}");
         assert!(text.contains("(reason: live_usage)"), "{text}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn format_vm_state_includes_backend_when_present() {
+        assert_eq!(format_vm_state(&json!({"AsagiriVmAwake": true, "AsagiriVmBackend": "hvf"})), "awake (hvf)");
+        assert_eq!(format_vm_state(&json!({"AsagiriVmAwake": false, "AsagiriVmBackend": "vz"})), "asleep (vz)");
+        assert_eq!(format_vm_state(&json!({"AsagiriVmAwake": true})), "awake");
+        assert_eq!(format_vm_state(&json!({"AsagiriVmAwake": false, "AsagiriVmBackend": ""})), "asleep");
     }
 }
 
