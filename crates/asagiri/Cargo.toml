@@ -75,6 +75,8 @@ prost-types = { version = "0.14.4", default-features = false, features = ["std"]
 # which flate2's Rust backend does not offer. Already in the tree through flate2.
 miniz_oxide = "0.9"
 asagiri-zstd = { path = "../asagiri-zstd" }
+# Read the checkpoint network inventory while seeking past process images.
+tar = { version = "0.4", default-features = false }
 # Docker's BuildKit driver uses HTTP/2 over the existing local engine socket.
 h2 = "0.4"
 bytes = "1"

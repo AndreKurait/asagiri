@@ -55,6 +55,22 @@ pub struct Paths {
     pub record_extra_cgroups: bool,
 }
 
+/// What a live checkpoint reads of a running container. Kept for every
+/// container, as it is known only at its start; empty for an exec.
+#[derive(Debug, Default)]
+pub struct CheckpointState {
+    /// Immutable image layer digests, in overlay lookup order.
+    pub image_layers: Vec<String>,
+    /// The folder its hosts, resolv.conf and hostname are bound from,
+    /// another container's when it shares that one's network.
+    pub network_files_dir: PathBuf,
+    /// Volumes this container can write.
+    pub writable_volumes: Vec<String>,
+    /// A receiver whose checkpointed process is not in place yet: only a
+    /// waiting init runs.
+    pub awaiting_restore: bool,
+}
+
 /// A process the agent started: a container's initial process, or an exec.
 #[derive(Debug)]
 #[cfg_attr(test, derive(Default))]
@@ -72,6 +88,8 @@ pub struct Process {
     /// Atomic pidfd obtained from `CLONE_PIDFD` (or `pidfd_open`), used for
     /// race-free signaling via `pidfd_send_signal` (Piece 3b-1b).
     pub pidfd: Option<OwnedFd>,
+    /// What a live checkpoint of this container needs (checkpoint.rs).
+    pub checkpoint: CheckpointState,
     /// Pipe read end, or the pty master for a TTY.
     pub stdout: Option<OwnedFd>,
     /// None for a TTY: the terminal merges both streams.
@@ -233,6 +251,8 @@ struct Prepared {
     report: Option<RawFd>,
     /// Generated /etc files to bind over the image's: (source, target relative to the root).
     etc_files: Vec<(CString, CString)>,
+    /// `etc_files` came with a checkpoint, on the data disk.
+    restored_etc: bool,
     mounts: Vec<Mount>,
     /// Unmounted network volumes (`nfs`, `nfs4`, `cifs`, `smb3`) mounted by the
     /// child in the agent's mount and network namespaces before `unshare(CLONE_NEWNS)`
@@ -272,6 +292,8 @@ struct Prepared {
     /// Remount the container's mount tree recursively shared after `pivot_root`
     /// (`rootfs_prop\trshared`), used for the privileged K3s node container (#1420).
     rootfs_rshared: bool,
+    /// Waits for a checkpointed process instead of running a command.
+    checkpoint_wait: bool,
     /// Ulimits, groups and device nodes from the `opts` lines.
     host: HostApplied,
     /// An exec's (not a build step's): the child's end of a pipe that
@@ -508,7 +530,11 @@ pub fn spawn_with_rootfs(
     donor_pid: impl Fn(&str) -> Option<libc::pid_t>,
     pre_mounted_rootfs: Option<PathBuf>,
 ) -> io::Result<Process> {
-    if spec.argv.is_empty() {
+    let checkpoint_wait = spec.flags & run_flags::CHECKPOINT_WAIT != 0;
+    if checkpoint_wait && !super::checkpoint::enabled() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "live checkpoints are off"));
+    }
+    if spec.argv.is_empty() && !checkpoint_wait {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "no command to run"));
     }
     let mut host = super::hostopts::parse(spec.opts)?;
@@ -715,7 +741,17 @@ pub fn spawn_with_rootfs(
     let etc_dir = paths.run_dir.join(spec.id);
     let embedded_dns = embedded_dns(spec, net.upstream_dns, net.dns.relay);
     let nameserver = embedded_dns.then(|| embedded_address(spec)).or_else(|| host_network_resolver(spec, net.bridges, net.dns));
-    prepared.etc_files = write_etc_files(spec, &etc_dir, net.upstream_dns, nameserver).map_err(cleanup)?;
+    let network_owner = net_opts::values(spec.net.opts, net_opts::NETNS).next().unwrap_or(spec.id);
+    let mut network_files_dir = paths.run_dir.join(network_owner);
+    match restored_etc_files(&paths.containers, network_owner).map_err(cleanup)? {
+        Some((dir, files)) => {
+            private_dir(&etc_dir).map_err(cleanup)?;
+            network_files_dir = dir;
+            prepared.restored_etc = true;
+            prepared.etc_files = files;
+        }
+        None => prepared.etc_files = write_etc_files(spec, &etc_dir, net.upstream_dns, nameserver).map_err(cleanup)?,
+    }
     prepared.ipc_host = matches!(host.ipc, super::hostopts::IpcMode::Host);
     if let Some(shared) = host.selinux_shared.as_deref().or(host.selinux_mount.as_deref()) {
         for (src, _) in &prepared.etc_files {
@@ -1137,12 +1173,18 @@ pub fn spawn_with_rootfs(
             pid,
             pid_shared: shared_pid || pid_host,
             pidfd,
+            checkpoint: CheckpointState {
+                image_layers: spec.layers.iter().map(str::to_owned).collect(),
+                network_files_dir: network_files_dir.clone(),
+                writable_volumes: spec.mounts.iter().filter_map(writable_volume).map(str::to_owned).collect(),
+                awaiting_restore: prepared.checkpoint_wait,
+            },
             stdout,
             stderr,
             stdin,
             tty: prepared.tty,
             dns_entries: std::mem::take(&mut dns_entries),
-            late_dns: bridged.then(|| late_dns(spec, &etc_dir, net.upstream_dns, resolver)).flatten(),
+            late_dns: bridged.then(|| late_dns(spec, &network_files_dir, net.upstream_dns, resolver)).flatten(),
             veths: std::mem::take(&mut veths),
             ways_out,
             macvlans: std::mem::take(&mut macvlans.0),
@@ -1634,6 +1676,7 @@ pub fn exec(spec: &ExecSpec<'_>, target_pid: libc::pid_t, paths: &Paths, cgroup:
         pid,
         pid_shared: false,
         pidfd: exec_pidfd,
+        checkpoint: CheckpointState::default(),
         stdout,
         stderr,
         stdin,
@@ -1894,6 +1937,18 @@ fn release_loops(t: &Teardown) {
 /// Deletes a named volume's data.
 /// Where volumes live: `<name>/_data` under it.
 pub const VOLUMES: &str = "/var/lib/asagiri/volumes";
+
+/// Names from resolved guest mount lines. A bind of an entire volume or a
+/// directory inside it also gives the container access to that volume.
+pub(super) fn writable_volume(line: &str) -> Option<&str> {
+    let mut fields = line.split('\t');
+    let source = fields.next()?;
+    fields.next()?;
+    if fields.next().unwrap_or_default().split(',').any(|flag| flag == "ro") { return None; }
+    let mut parts = Path::new(source).strip_prefix(VOLUMES).ok()?.iter();
+    let name = parts.next()?.to_str()?;
+    (parts.next()? == "_data").then_some(name)
+}
 
 
 pub fn remove(paths: &Paths, id: &str) -> io::Result<()> {
@@ -2193,6 +2248,7 @@ fn prepare(argv: StrList<'_>, env: StrList<'_>, cwd: &str, user: &str, hostname:
         hold: None,
         report: None,
         etc_files: Vec::new(),
+        restored_etc: false,
         mounts: Vec::new(),
         net_volumes: Vec::new(),
         agent_net_ns: None,
@@ -2215,6 +2271,7 @@ fn prepare(argv: StrList<'_>, env: StrList<'_>, cwd: &str, user: &str, hostname:
         ipc_host: false,
         timer_slack_ns: None,
         rootfs_rshared: false,
+        checkpoint_wait: flags & run_flags::CHECKPOINT_WAIT != 0,
         step: flags & run_flags::STEP != 0,
         host: HostApplied::default(),
         exec_status: None,
@@ -2318,6 +2375,27 @@ fn write_etc_files(spec: &RunSpec<'_>, base: &std::path::Path, upstream: &[[u8; 
         out.push((sys::cstr(&src)?, CString::new(format!("etc/{name}")).expect("no NUL")));
     }
     Ok(out)
+}
+
+/// The network files a checkpoint restored for container `owner`, bound as
+/// they are instead of generated ones. None unless one did, which takes the
+/// feature turned on.
+#[allow(clippy::type_complexity)]
+fn restored_etc_files(containers: &Path, owner: &str) -> io::Result<Option<(PathBuf, Vec<(CString, CString)>)>> {
+    valid_id(owner)?;
+    let dir = containers.join(owner).join(super::checkpoint::RESTORED_NETWORK_FILES);
+    if !super::checkpoint::enabled() || !dir.try_exists()? {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    for name in ["hosts", "resolv.conf", "hostname"] {
+        let src = dir.join(name);
+        if !fs::symlink_metadata(&src)?.is_file() {
+            return Err(io::Error::other(format!("invalid network file {name} for {owner}")));
+        }
+        files.push((sys::cstr(&src)?, CString::new(format!("etc/{name}")).expect("no NUL")));
+    }
+    Ok(Some((dir, files)))
 }
 
 /// Target IP replacing `net::HOST_ADDR` in container `/etc/hosts` lines.
@@ -3921,7 +3999,9 @@ pub(super) fn apply_mount_labeled(
                     }
                 }
                 let empty = fs::read_dir(src_path).map(|mut d| d.next().is_none()).unwrap_or(false);
-                if empty && !is_generated_mountpoint(&from)? {
+                // An explicitly empty restored volume must stay empty even
+                // when the destination image has files at its mount target.
+                if empty && !super::checkpoint::installed_volume(src_path)? && !is_generated_mountpoint(&from)? {
                     copy_tree(image_path, src_path)?;
                 }
             }
@@ -4573,7 +4653,7 @@ fn keep_owner_mode(fd: RawFd, st: &libc::stat) -> io::Result<()> {
 /// Binds `src` over `target` (relative to the container root, looked up
 /// inside it), creating the target (and /etc) first if the image does not
 /// have it.
-fn bind_file(root: BorrowedFd<'_>, src: &CStr, target: &CStr, read_only: bool) -> io::Result<()> {
+fn bind_file(root: BorrowedFd<'_>, src: &CStr, target: &CStr, remount: Option<libc::c_ulong>) -> io::Result<()> {
     // Only create the target when the image lacks it: opening an existing
     // lower-layer file for writing would copy it up into the writable layer,
     // three times per container, for nothing. A bind mount sits over a
@@ -4581,12 +4661,13 @@ fn bind_file(root: BorrowedFd<'_>, src: &CStr, target: &CStr, read_only: bool) -
     let rel = Path::new(std::ffi::OsStr::from_bytes(target.to_bytes()));
     let at = inroot::open(root, rel, Last::File)?;
     sys::mount(src, &at.proc_path(), c"none", libc::MS_BIND, None)?;
-    if read_only {
-        // A build step's are read-only, as BuildKit binds them. The
+    if let Some(flags) = remount {
+        // A build step's are read-only, as BuildKit binds them; restored
+        // ones are plain data, whatever modes they came with. The
         // descriptor above is of the file under the mount, so the mount is
         // looked up again (inside the root) and remounted through that.
         let on = inroot::open(root, rel, Last::File)?;
-        sys::remount(&on.proc_path(), libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC)?;
+        sys::remount(&on.proc_path(), libc::MS_BIND | libc::MS_REMOUNT | flags)?;
     }
     Ok(())
 }
@@ -4659,6 +4740,7 @@ fn child_fds(p: &Prepared, io: &ChildStdio, root_ready: RawFd) -> Vec<RawFd> {
         net_join,
         ipc_join,
         etc_files: _,
+        restored_etc: _,
         mounts: _,
         net_volumes: _,
         agent_net_ns,
@@ -4682,6 +4764,7 @@ fn child_fds(p: &Prepared, io: &ChildStdio, root_ready: RawFd) -> Vec<RawFd> {
         ipc_host: _,
         timer_slack_ns: _,
         rootfs_rshared: _,
+        checkpoint_wait: _,
         // Paths, numbers and names only.
         host: HostApplied {
             rlimits: _,
@@ -4817,8 +4900,11 @@ fn container_child(p: &mut Prepared, rootfs: &CStr, io: &ChildStdio, root_ready:
     // both default `mask_proc` (shared PID ns) and API `MaskedPaths` (M3).
     let null = (!p.privileged).then(|| dev_null().unwrap_or_else(|e| fail("masked paths", e)));
     super::hostopts::make_nodes(root, &p.host.nodes).unwrap_or_else(|e| fail("devices", e));
+    // A build step's network files are read-only; restored ones are data.
+    let data = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    let etc_flags = if p.step { Some(data | libc::MS_RDONLY) } else { p.restored_etc.then_some(data) };
     for (src, target) in &p.etc_files {
-        bind_file(root, src, target, p.step).unwrap_or_else(|e| fail(&target.to_string_lossy(), e));
+        bind_file(root, src, target, etc_flags).unwrap_or_else(|e| fail(&target.to_string_lossy(), e));
     }
     // SDKs use Docker's marker to detect container execution when cgroup
     // namespaces hide the host's cgroup path. Made before changing user or
@@ -5276,9 +5362,11 @@ fn finish_child(p: &Prepared, io: &ChildStdio, console: bool, startup: &super::s
     // --init supervises without exec, so CLOEXEC cannot release the agent's
     // inherited sockets, pipes and namespace handles. Stdio is now in place;
     // close everything except its private setup reply before the limits/filter.
-    if console && p.init {
+    if console && (p.init || p.checkpoint_wait) {
         super::pid1::close_inherited(startup.fd()).unwrap_or_else(|e| fail("init descriptors", e));
-        super::pid1::adopt_orphans().unwrap_or_else(|e| fail("init subreaper", e));
+        if p.init && !p.checkpoint_wait {
+            super::pid1::adopt_orphans().unwrap_or_else(|e| fail("init subreaper", e));
+        }
     }
 
     // While still root with every capability: raising a hard limit needs
@@ -5418,6 +5506,26 @@ fn finish_child(p: &Prepared, io: &ChildStdio, console: bool, startup: &super::s
         fail("working directory", io::Error::new(io::ErrorKind::PermissionDenied, "outside the container's root"));
     }
 
+    if console && p.checkpoint_wait {
+        // This child still has a copy of the agent's address space because it
+        // does not exec. Keep it inaccessible to other container processes.
+        // SAFETY: PR_SET_DUMPABLE with zero takes no pointer arguments.
+        if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+            fail("protect receiver memory", io::Error::last_os_error());
+        }
+        if p.no_new_privs { profile(); }
+        startup.ready().unwrap_or_else(|e| fail("receiver readiness", e));
+        // The receiver owns its stdio and namespaces until restore replaces it.
+        // Never read the input pipe, launch image code, or hold agent descriptors.
+        loop {
+            // SAFETY: a null descriptor array of length zero and a fixed sleep interval.
+            let timeout = libc::timespec { tv_sec: 3600, tv_nsec: 0 };
+            if unsafe { libc::ppoll(std::ptr::null_mut(), 0, &timeout, std::ptr::null()) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted { child_fail(2, "wait for restore", error); }
+            }
+        }
+    }
     if console && p.init {
         if p.no_new_privs { profile(); }
         // Docker has started tini at this point. Its program can still fail
@@ -5823,6 +5931,16 @@ fn copy_host_devices(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const READONLY_PROC_PATHS: &[&CStr] = &[c"proc/sysrq-trigger", c"proc/irq", c"proc/bus", c"proc/fs"];
+const MASKED_PROC_FILES: &[&CStr] = &[c"proc/kcore", c"proc/keys", c"proc/latency_stats", c"proc/timer_list", c"proc/timer_stats", c"proc/sched_debug", c"proc/interrupts"];
+const MASKED_SYSTEM_DIRS: &[&CStr] = &[c"proc/scsi", c"proc/acpi", c"proc/asound", c"sys/firmware", c"sys/devices/virtual/powercap"];
+
+/// Everything the default protections of /proc and /sys mount over: these
+/// can be mountpoints in a checkpointed container.
+pub(super) fn protected_system_paths() -> impl Iterator<Item = &'static CStr> {
+    std::iter::once(c"proc/sys").chain(READONLY_PROC_PATHS.iter().chain(MASKED_PROC_FILES).chain(MASKED_SYSTEM_DIRS).copied())
+}
+
 /// Makes the dangerous parts of /proc read-only, as Docker's default
 /// `readonlyPaths` does. The container is real root
 /// (no user namespace), and these sysctls and files are not namespaced, so
@@ -5837,7 +5955,7 @@ fn harden_proc() -> io::Result<()> {
     sys::remount(c"proc/sys", ro as libc::c_ulong)?;
     // The rest are best-effort: a path the guest kernel lacks is already
     // absent, so failing to cover it is not a hole.
-    for p in [c"proc/sysrq-trigger", c"proc/irq", c"proc/bus", c"proc/fs"] {
+    for &p in READONLY_PROC_PATHS {
         if sys::mount(p, p, c"none", libc::MS_BIND, None).is_ok() {
             let _ = sys::remount(p, ro as libc::c_ulong);
         }
@@ -5851,7 +5969,7 @@ fn mask_proc(null: &OwnedFd, mount_label: Option<&str>) -> io::Result<()> {
     let null_src = CString::new(format!("/proc/self/fd/{}", null.as_raw_fd()))?;
     // Hide files that leak host memory or kernel addresses, by covering them
     // with the verified /dev/null descriptor.
-    for p in [c"proc/kcore", c"proc/keys", c"proc/latency_stats", c"proc/timer_list", c"proc/timer_stats", c"proc/sched_debug", c"proc/interrupts"] {
+    for &p in MASKED_PROC_FILES {
         match sys::mount(&null_src, p, c"none", libc::MS_BIND, None) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -5860,7 +5978,7 @@ fn mask_proc(null: &OwnedFd, mount_label: Option<&str>) -> io::Result<()> {
     }
     // Directories to hide, covered with an empty read-only tmpfs.
     let mask_opts = CString::new(super::selinux::append_context("size=0k", mount_label)).expect("no NUL");
-    for p in [c"proc/scsi", c"proc/acpi", c"proc/asound", c"sys/firmware", c"sys/devices/virtual/powercap"] {
+    for &p in MASKED_SYSTEM_DIRS {
         match sys::mount(c"tmpfs", p, c"tmpfs", (libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC) as libc::c_ulong, Some(&mask_opts)) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

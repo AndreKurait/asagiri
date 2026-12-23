@@ -21,6 +21,8 @@ use super::network::Networks;
 use super::vmlink::{Event, LinkId, VmLink};
 
 mod asks_no_new_privileges;
+mod checkpoint;
+mod checkpoint_fence;
 mod container_exec_caps;
 mod copy_op_flags;
 mod cpu_wire;
@@ -50,6 +52,8 @@ mod valid_container_name;
 mod vm_end;
 
 use asks_no_new_privileges::asks_no_new_privileges;
+pub use checkpoint::CheckpointHold;
+pub(super) use checkpoint_fence::SourceAction;
 use container_exec_caps::container_exec_caps;
 use copy_op_flags::copy_op_flags;
 use cpu_wire::cpu_wire;
@@ -600,6 +604,10 @@ pub struct Spec {
     /// set this; Docker request labels and fields never grant this status.
     #[serde(default)]
     pub engine_service: bool,
+    /// Starts without a process of its own, for one restored from a live
+    /// checkpoint. Set only by the checkpoint receiver route.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checkpoint_wait: bool,
     pub image: String,
     pub image_id: String,
     pub entrypoint: Vec<String>,
@@ -1362,6 +1370,8 @@ pub struct Container {
     pub forwards: Option<super::ports::Forwards>,
     /// Actual host ports to restore when a live primary endpoint changes.
     detached_ports: Vec<super::ports::Binding>,
+    /// Held by a live checkpoint handoff.
+    pub checkpoint: CheckpointHold,
     /// Frozen by `docker pause`.
     pub paused: bool,
     /// Addresses on `spec.extra_networks` while running, as (network, ip).
@@ -1533,6 +1543,10 @@ struct Saved {
     vm_stopped: bool,
     stopped_by_user: bool,
     restart_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint_fence: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    checkpoint_retired: bool,
     #[serde(default)]
     health: Option<super::health::Health>,
 }
@@ -1574,6 +1588,8 @@ impl Saved {
             vm_stopped: c.vm_stopped,
             stopped_by_user: c.stopped_by_user,
             restart_count: c.restart_count,
+            checkpoint_fence: c.checkpoint.fence.clone(),
+            checkpoint_retired: c.checkpoint.retired,
             health: health.cloned(),
         }
     }
@@ -1606,6 +1622,10 @@ struct SavedRef<'a> {
     vm_stopped: bool,
     stopped_by_user: bool,
     restart_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint_fence: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    checkpoint_retired: bool,
     #[serde(default)]
     health: Option<&'a super::health::Health>,
 }
@@ -1628,9 +1648,24 @@ impl<'a> SavedRef<'a> {
             vm_stopped: c.vm_stopped,
             stopped_by_user: c.stopped_by_user,
             restart_count: c.restart_count,
+            checkpoint_fence: c.checkpoint.fence.as_deref(),
+            checkpoint_retired: c.checkpoint.retired,
             health,
         }
     }
+}
+
+/// `containers.json`, and whether a container in it is fenced for a live
+/// checkpoint: then every later save stays as durable as the fence.
+fn encode_records(st: &State) -> std::io::Result<(Vec<u8>, bool)> {
+    let saved: Vec<SavedRef<'_>> = st
+        .containers
+        .values()
+        .filter(|c| !c.spec.auto_remove && c.spec.owner.is_none())
+        .map(|c| SavedRef::from_container(c, st.health.get(&c.id).map(|h| &h.health)))
+        .collect();
+    let fenced = saved.iter().any(|c| c.checkpoint_fence.is_some());
+    Ok((serde_json::to_vec(&saved).map_err(std::io::Error::other)?, fenced))
 }
 
 impl<'a> From<&'a Container> for SavedRef<'a> {
@@ -3499,7 +3534,7 @@ impl Engine {
         self.disk_gb.store(crate::guest::disk::current_gb(), std::sync::atomic::Ordering::Relaxed);
         let (vm, conn, hello) = guest.into_parts();
         let me = self.me.get().cloned().unwrap_or_default();
-        let vm = Arc::new(VmLink::new(vm, conn, hello.store_id, move |link, ev| {
+        let vm = Arc::new(VmLink::new(vm, conn, hello.store_id, hello.live_checkpoint, move |link, ev| {
             if let Some(engine) = me.upgrade() {
                 engine.on_event(link, ev);
             }
@@ -4953,6 +4988,7 @@ impl Engine {
                 pid: 0,
                 forwards: None,
                 detached_ports: Vec::new(),
+                checkpoint: CheckpointHold { fence: s.checkpoint_fence, retired: s.checkpoint_retired, captured: None },
                 in_guest: false,
                 live: false,
                 early_input: Vec::new(),
@@ -5035,6 +5071,15 @@ impl Engine {
         // snapshots were taken: two saves racing could otherwise write an
         // older snapshot last and undo a newer one.
         let _one_writer = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let watching = self.records_replaceable()?;
+        let (json, fenced) = encode_records(&self.lock())?;
+        self.write_records(&json, watching, fenced)
+    }
+
+    /// Keeps aside what a save must not lose, and says whether the list on
+    /// disk is watched for changes from outside. Called with the save lock
+    /// held, before the snapshot is taken.
+    fn records_replaceable(&self) -> std::io::Result<bool> {
         if !self.keep_damaged_copy() {
             return Err(std::io::Error::other("the damaged container list could not be kept aside, so it was not replaced"));
         }
@@ -5042,20 +5087,21 @@ impl Engine {
         if watching && !self.keep_foreign_copy() {
             return Err(std::io::Error::other("the container list was changed outside Asagiri and no copy of it could be kept, so it was not replaced"));
         }
-        let json = {
-            let st = self.lock();
-            let saved: Vec<SavedRef<'_>> = st
-                .containers
-                .values()
-                .filter(|c| !c.spec.auto_remove && c.spec.owner.is_none())
-                .map(|c| SavedRef::from_container(c, st.health.get(&c.id).map(|h| &h.health)))
-                .collect();
-            serde_json::to_vec(&saved)
-        };
-        let json = json.map_err(std::io::Error::other)?;
-        asagiri_image::jsonfile::replace(&self.records, &json, asagiri_image::jsonfile::Durable::Later)?;
+        Ok(watching)
+    }
+
+    /// Replaces `containers.json`. Called with the save lock held since
+    /// before the snapshot in `json` was taken. `durable`, for a checkpoint
+    /// fence, syncs it here and reports a failure to.
+    fn write_records(&self, json: &[u8], watching: bool, durable: bool) -> std::io::Result<()> {
+        use asagiri_image::jsonfile::{Durable, replace};
+        replace(&self.records, json, if durable { Durable::Now } else { Durable::Later })?;
         if watching {
-            *self.on_disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint(&json));
+            *self.on_disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint(json));
+        }
+        if durable {
+            // `replace` only logs a folder it could not sync.
+            return std::fs::File::open(self.records.parent().unwrap_or(Path::new(".")))?.sync_all();
         }
         // The file is complete and current now; making it durable (an fsync,
         // about 5 ms on a Mac's disk) is left to the syncer, so container
@@ -5160,6 +5206,18 @@ impl Engine {
 
     fn on_event(&self, link: LinkId, ev: Event<'_>) {
         match ev {
+            Event::CheckpointRestored { id, previous_pid, pid } => {
+                if pid > 1
+                    && previous_pid > 1
+                    && let Some(c) = self.lock().containers.get_mut(id)
+                    && c.link == link
+                    && c.status == Status::Running
+                    && c.in_guest
+                    && c.pid == previous_pid
+                {
+                    c.pid = pid;
+                }
+            }
             Event::Output { id, stream, data } => {
                 let mut st = self.lock();
                 if st.containers.get(id).is_some_and(|c| c.spec.owner.is_some()) {
@@ -5275,7 +5333,9 @@ impl Engine {
                             // request): Start brings those back.
                             let engine_stop = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.parking.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped();
                             let p = &c.spec.restart;
-                            if let Some(next) = restart_next_count(&p.name, p.max_retries, c.restart_count, code, c.stopped_by_user, c.spec.auto_remove, engine_stop) {
+                            if c.checkpoint.fence.is_none()
+                                && let Some(next) = restart_next_count(&p.name, p.max_retries, c.restart_count, code, c.stopped_by_user, c.spec.auto_remove, engine_stop)
+                            {
                                 let backoff = restart_backoff(c.restart_count);
                                 c.restart_count = next;
                                 c.restart_pending = true;
@@ -6819,6 +6879,7 @@ impl Engine {
                 pid: 0,
                 forwards: None,
                 detached_ports: Vec::new(),
+                checkpoint: Default::default(),
                 in_guest: false,
                 live: false,
                 early_input: Vec::new(),
@@ -6941,6 +7002,7 @@ impl Engine {
                 pid: 0,
                 forwards: None,
                 detached_ports: Vec::new(),
+                checkpoint: Default::default(),
                 in_guest: false,
                 live: false,
                 early_input: Vec::new(),
@@ -7014,6 +7076,7 @@ impl Engine {
                 pid,
                 forwards: None,
                 detached_ports: Vec::new(),
+                checkpoint: Default::default(),
                 in_guest: running,
                 live: running,
                 early_input: Vec::new(),
@@ -7135,6 +7198,7 @@ impl Engine {
             let st = self.lock();
             let id = resolve(&st, key)?;
             let c = &st.containers[&id];
+            c.ensure_unfenced()?;
             // A start by the restart policy only while it is still pending:
             // nothing to boot a VM for otherwise.
             if c.status == Status::Running || (reason == Start::VmRecovery && !recover_after_vm_loss(c))
@@ -7143,7 +7207,7 @@ impl Engine {
             {
                 return Ok(());
             }
-            if c.spec.entrypoint.is_empty() && c.spec.cmd.is_empty() {
+            if !c.spec.checkpoint_wait && c.spec.entrypoint.is_empty() && c.spec.cmd.is_empty() {
                 return Err(Error::BadRequest("no command specified".into()));
             }
             // Checked again in start_on_vm, under the lock Stop's holds take.
@@ -7219,7 +7283,7 @@ impl Engine {
                 return Ok(());
             }
             let argv = c.argv();
-            if argv.is_empty() {
+            if argv.is_empty() && !c.spec.checkpoint_wait {
                 return Err(Error::BadRequest("no command specified".into()));
             }
             #[cfg(target_os = "macos")]
@@ -7497,6 +7561,9 @@ impl Engine {
             flags |= run_flags::PAUSE;
         } else if spec.owner.is_some() {
             flags |= run_flags::HOLD;
+        }
+        if spec.checkpoint_wait {
+            flags |= run_flags::CHECKPOINT_WAIT;
         }
         flags |= spec.security_flags();
         let hosts = hosts_lines(&spec.extra_hosts, links);
@@ -8438,6 +8505,11 @@ impl Engine {
         // start/remove; an already-open copy stream keeps its existing lifetime.
         let lifecycle = self.lifecycle(key)?;
         let _copying = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        self.open_copy(key, op, path, flags)
+    }
+
+    /// The session itself. The caller holds the container's lifecycle lock.
+    fn open_copy(&self, key: &str, op: u8, path: &str, flags: u32) -> Result<CopyStream<'_>, Error> {
         let (id, layers, spec) = {
             let st = self.lock();
             let id = resolve(&st, key)?;
@@ -9630,9 +9702,20 @@ impl Engine {
         // forever, and stop, kill and rm behind it. So pause and unpause
         // wait for the start, as exec and copy do.
         let id = self.resolve_after_start(key)?;
+        // A live capture relies on its pause: nothing unpauses the source
+        // half way through. Without that feature no lock is taken here.
+        let lifecycle = super::live_checkpoint_enabled().then(|| self.lock().containers.get(&id).map(|c| c.lifecycle.clone())).flatten();
+        let _transition = lifecycle.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
+        self.pause_locked(&id, paused)
+    }
+
+    fn pause_locked(&self, id: &str, paused: bool) -> Result<(), Error> {
         let link = {
             let st = self.lock();
-            let c = st.containers.get(&id).ok_or_else(|| gone(&id))?;
+            let c = st.containers.get(id).ok_or_else(|| gone(id))?;
+            if !paused {
+                c.ensure_unfenced()?;
+            }
             if c.status != Status::Running {
                 return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
             }
@@ -9641,20 +9724,21 @@ impl Engine {
             }
             c.link
         };
-        self.link_of(link)?.freeze(&id, paused)?;
-        if let Some(c) = self.lock().containers.get_mut(&id) {
+        self.link_of(link)?.freeze(id, paused)?;
+        if let Some(c) = self.lock().containers.get_mut(id) {
             c.paused = paused;
+            c.checkpoint.captured = None;
         }
         // Docker probes only running, unpaused containers.
         if paused {
-            if let Some(h) = self.lock().health.get_mut(&id) {
+            if let Some(h) = self.lock().health.get_mut(id) {
                 close_monitor(h);
             }
         } else {
-            self.health_resume(&id);
+            self.health_resume(id);
         }
         self.changed.notify_all();
-        self.emit_container(if paused { "pause" } else { "unpause" }, &id, &[]);
+        self.emit_container(if paused { "pause" } else { "unpause" }, id, &[]);
         Ok(())
     }
 
@@ -9948,6 +10032,7 @@ impl Engine {
         let lifecycle = self.lifecycle(key)?;
         let mut stopping = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
+        self.refuse_fenced(&id)?;
         *stopping = super::lifecycle_advance::advance(*stopping);
         self.thaw_for_signal(&id);
         let cancelled = self.mark_stopped(&id);
@@ -10095,6 +10180,7 @@ impl Engine {
         let lifecycle = self.lifecycle(key)?;
         let mut killing = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
+        self.refuse_fenced(&id)?;
         self.thaw_for_signal(&id);
         if !self.wait_started(&id) {
             if (signal == libc::SIGKILL as u32 || signal == libc::SIGTERM as u32)
@@ -10150,6 +10236,7 @@ impl Engine {
         let lifecycle = self.lifecycle(key)?;
         let mut removing = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
+        self.refuse_fenced(&id)?;
         if self.is_running(&id) {
             if !force {
                 return Err(Error::Conflict(format!(
@@ -10323,7 +10410,16 @@ impl Engine {
         if !force && let Some(why) = self.refusal(&format!("Volume {name} was not removed, because the container list may be missing a container that uses it; `docker volume rm --force` removes it anyway")) {
             return Err(Error::Conflict(why));
         }
+        // Not while a checkpoint is being restored into the name, nor the
+        // other way round.
+        let reserved = super::live_checkpoint_enabled();
+        if reserved {
+            self.lock_volumes().reserve(name).map_err(Error::Conflict)?;
+        }
         self.delete_volume_data(name);
+        if reserved {
+            self.lock_volumes().release(name);
+        }
         Ok(())
     }
 
@@ -10733,6 +10829,7 @@ impl Engine {
         crate::diag::info!("VM stopping for shutdown");
         self.plugins.shutdown();
         SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _power = self.after_checkpoints();
         // A boot under way finishes first, so its VM is stopped below too;
         // none starts after this (vm_inner checks SHUTTING_DOWN under it).
         drop(self.waking.lock().unwrap_or_else(|e| e.into_inner()));
@@ -10763,6 +10860,7 @@ impl Engine {
     pub fn detach(&self) {
         crate::diag::info!("node-mode daemon detaching from pod keepers");
         SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _power = self.after_checkpoints();
         drop(self.waking.lock().unwrap_or_else(|e| e.into_inner()));
         // Clear closed-link handler so closing keeper links during detach never
         // triggers reconnect or dead-keeper cleanup.
@@ -11020,9 +11118,10 @@ fn now_secs() -> u64 {
 /// Whether the container's restart policy starts it when the daemon comes
 /// up, or on Start after Stop: `always`, and `unless-stopped` unless the
 /// user stopped it (`docker stop`), as Docker's daemon does
-/// (`policy_comes_back`, proved for every input).
+/// (`policy_comes_back`, proved for every input). Never a source held for a
+/// live checkpoint handoff.
 fn comes_back(c: &Container) -> bool {
-    policy_comes_back(&c.spec.restart.name, c.stopped_by_user, c.spec.auto_remove)
+    c.checkpoint.fence.is_none() && policy_comes_back(&c.spec.restart.name, c.stopped_by_user, c.spec.auto_remove)
 }
 
 /// Containers that join another's network or PID namespace, or link to
@@ -11838,11 +11937,18 @@ impl Engine {
         // (id, when to SIGKILL it, when it was SIGKILLed)
         let mut pending: Vec<(String, std::time::Instant, Option<std::time::Instant>)> = Vec::new();
         for id in ids {
-            let Some((sig, secs)) = self.lock().containers.get(id).map(|c| (c.spec.stop_signal.unwrap_or(libc::SIGTERM as u32), c.spec.stop_timeout.unwrap_or(DEFAULT_STOP_TIMEOUT)))
+            let Some((mut sig, secs, fenced)) =
+                self.lock().containers.get(id).map(|c| (c.spec.stop_signal.unwrap_or(libc::SIGTERM as u32), c.spec.stop_timeout.unwrap_or(DEFAULT_STOP_TIMEOUT), c.checkpoint.fence.is_some()))
             else {
                 continue;
             };
-            self.thaw_for_signal(id);
+            if fenced {
+                // Its state may run elsewhere by now: SIGKILL ends it
+                // frozen, so none of its signal handlers runs here.
+                sig = libc::SIGKILL as u32;
+            } else {
+                self.thaw_for_signal(id);
+            }
             if engine {
                 self.emit_container("kill", id, &[("signal", sig.to_string())]);
             }
@@ -16133,6 +16239,7 @@ mod layer_gc_tests {
                 pid: 0,
                 forwards: None,
                 detached_ports: Vec::new(),
+                checkpoint: Default::default(),
                 live: false,
                 early_input: Vec::new(),
                 early_close: false,
@@ -16150,6 +16257,51 @@ mod layer_gc_tests {
                 attached: Vec::new(),
             },
         );
+    }
+
+    /// A captured source stays put, across a daemon restart too, until it is
+    /// released. A list with no such container is written as ever.
+    #[test]
+    fn a_fenced_source_runs_again_only_after_its_release() {
+        let root = std::env::temp_dir().join(format!("asagiri-fence-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        let id = "f".repeat(64);
+        insert_container(&engine, &id, &format!("sha256:{}", "1".repeat(64)), Vec::new(), Status::Running);
+        engine.save();
+        let saved = || std::fs::read_to_string(root.join("containers.json")).unwrap();
+        assert!(!saved().contains("checkpoint"), "{}", saved());
+
+        let keys = [id.clone()];
+        let fence = |engine: &Engine, name| engine.checkpoint_group(name, &keys, SourceAction::Fence);
+        assert!(fence(&engine, "one").is_err(), "it still runs");
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        assert!(fence(&engine, "one").is_err(), "no capture was made during this pause");
+        engine.lock().containers.get_mut(&id).unwrap().checkpoint.captured = Some("one".into());
+        fence(&engine, "one").unwrap();
+        assert!(saved().contains(r#""checkpoint_fence":"one""#), "{}", saved());
+        assert!(fence(&engine, "two").is_err(), "one checkpoint holds it");
+
+        let held = |engine: &Engine| {
+            let refused = |r: Result<(), Error>| assert!(matches!(&r, Err(Error::Conflict(m)) if m.contains("fenced for checkpoint one")), "{r:?}");
+            refused(engine.start(&id));
+            refused(engine.stop(&id, Duration::ZERO).map(drop));
+            refused(engine.kill(&id, libc::SIGKILL as u32));
+            refused(engine.remove(&id, true, false));
+        };
+        held(&engine);
+        assert!(matches!(engine.pause_locked(&id, false), Err(Error::Conflict(_))));
+        drop(engine);
+
+        let engine = boot_without_vm(&root);
+        held(&engine);
+        let release = |name| engine.checkpoint_group(name, &keys, SourceAction::Release);
+        assert!(release("two").is_err());
+        release("one").unwrap();
+        assert!(!saved().contains("checkpoint"), "{}", saved());
+        engine.remove(&id, false, false).unwrap();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Live layer GC keeps layers referenced by remaining images, running
@@ -17068,6 +17220,7 @@ mod volume_remove_tests {
             env: vec!["RUST_LOG=info".into(), "APP_ENV=production".into()],
             cwd: "/srv/service".into(),
             user: "1000:1000".into(),
+            checkpoint_wait: false,
             auto_remove: false,
             network_mode: "frontend".into(),
             labels: serde_json::json!({
@@ -17229,6 +17382,7 @@ mod volume_remove_tests {
             pid: 4321,
             forwards: None,
             detached_ports: Vec::new(),
+            checkpoint: Default::default(),
             in_guest: false,
             paused: true,
             extra_ips: vec![("backplane".into(), [172, 28, 0, 10])],
@@ -17736,6 +17890,7 @@ mod exit_forwards_tests {
                 pid: 42,
                 forwards: None,
                 detached_ports: Vec::new(),
+                checkpoint: Default::default(),
                 in_guest: false,
                 paused: false,
                 extra_ips: Vec::new(),

@@ -226,7 +226,7 @@ fn connect_to(sock: &Path, timeout: Option<Duration>) -> io::Result<UnixStream> 
 }
 
 #[cfg(unix)]
-fn connect(timeout: Option<Duration>) -> io::Result<UnixStream> {
+pub(crate) fn connect(timeout: Option<Duration>) -> io::Result<UnixStream> {
     connect_to(&socket()?, timeout)
 }
 
@@ -308,7 +308,7 @@ impl Write for WinPipe {
     }
 }
 
-fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
+pub(crate) fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
     let mut line = String::new();
     r.read_line(&mut line)?;
     // Exactly three digits: `parse` alone would also take a sign, as in `+200`.
@@ -398,6 +398,12 @@ fn send(method: &str, path: &str, body: Option<&Value>, extra: &str) -> io::Resu
     send_to(&socket()?, method, path, body, extra)
 }
 
+/// The daemon holds the source group until all captures and the durable fence finish.
+#[cfg(unix)]
+pub(crate) fn checkpoint_group_request(path: &str, body: &Value) -> io::Result<Response> {
+    send_within(&socket()?, "POST", path, Some(body), "", None)
+}
+
 #[cfg(unix)]
 pub(crate) fn request_to(sock: &Path, method: &str, path: &str, body: Option<&Value>) -> io::Result<Response> {
     send_to(sock, method, path, body, "")
@@ -405,7 +411,12 @@ pub(crate) fn request_to(sock: &Path, method: &str, path: &str, body: Option<&Va
 
 #[cfg(unix)]
 fn send_to(sock: &Path, method: &str, path: &str, body: Option<&Value>, extra: &str) -> io::Result<Response> {
-    let mut s = connect_to(sock, Some(Duration::from_secs(120)))?;
+    send_within(sock, method, path, body, extra, Some(Duration::from_secs(120)))
+}
+
+#[cfg(unix)]
+fn send_within(sock: &Path, method: &str, path: &str, body: Option<&Value>, extra: &str, timeout: Option<Duration>) -> io::Result<Response> {
+    let mut s = connect_to(sock, timeout)?;
     let payload = body.map(Value::to_string).unwrap_or_default();
     // The window's action this is part of, for the engine's log lines.
     let op = op_header();
@@ -440,13 +451,17 @@ fn send_to_pipe(name: &str, method: &str, path: &str, body: Option<&Value>, extr
 fn answer(s: impl Read) -> io::Result<Response> {
     let mut r = BufReader::new(s);
     let (status, len, chunked) = head(&mut r)?;
+    response_body(&mut r, status, len, chunked)
+}
+
+pub(crate) fn response_body(r: &mut impl BufRead, status: u16, len: Option<usize>, chunked: bool) -> io::Result<Response> {
     let mut body = Vec::new();
     // These never have a body, and the daemon keeps the connection open.
     if status == 204 || status == 304 {
         return Ok(Response { status, body });
     }
     if chunked {
-        while let Some(c) = chunk(&mut r)? {
+        while let Some(c) = chunk(r)? {
             body.extend_from_slice(&c);
         }
     } else if let Some(n) = len {
@@ -682,7 +697,7 @@ pub fn stream_json_lines(path: &str, mut on_event: impl FnMut(Value) -> bool) ->
 /// chunk. `closer` ends it from another thread.
 #[cfg(unix)]
 pub struct Stream {
-    reader: BufReader<UnixStream>,
+    pub(crate) reader: BufReader<UnixStream>,
 }
 
 #[cfg(unix)]

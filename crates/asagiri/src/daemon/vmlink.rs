@@ -39,6 +39,9 @@ pub enum Reply {
     Ack,
     ContainerStats(asagiri_proto::ContainerStats),
     Top(Vec<String>),
+    CheckpointMounts(Vec<String>),
+    Checkpoints(Vec<String>),
+    GuestPlatform(crate::checkpoint::GuestPlatform),
     Listening(Vec<String>),
     UsbNodes(Vec<String>),
     Uplink([u8; 4], [u8; 4]),
@@ -93,6 +96,7 @@ impl LinkId {
 /// Something a container did, routed to the engine.
 #[derive(Debug)]
 pub enum Event<'a> {
+    CheckpointRestored { id: &'a str, previous_pid: u32, pid: u32 },
     Output { id: &'a str, stream: Stream, data: &'a [u8] },
     /// `oom` when the kernel killed a process in it for memory.
     Exited { id: &'a str, code: i32, oom: bool },
@@ -110,6 +114,9 @@ const LONG_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60
 pub struct VmLink {
     id: LinkId,
     rpc: Channel,
+    /// What the guest said in its `Hello`: live checkpoints are asked for and
+    /// its CRIU runtime works. False unless `ASAGIRI_LIVE_CHECKPOINT=1`.
+    pub live_checkpoint: bool,
     /// Persistent 32-hex store identifier received from the guest's `Hello`.
     store_id: String,
     /// Layer `digest -> diff_id` confirmed unpacked in this guest instance,
@@ -184,6 +191,7 @@ struct Channel {
     windows: Arc<Windows>,
     /// The guest's latest `Usage` lines, for `usage`.
     usage: Arc<UsageSlot>,
+    checkpoint: Arc<CheckpointSlot>,
     pending: Arc<Mutex<VecDeque<SyncSender<Reply>>>>,
     cleanup: Arc<CleanupBarrier>,
     fast_timeout: std::time::Duration,
@@ -502,6 +510,32 @@ impl UsageSlot {
     }
 }
 
+/// A checkpoint holds one completion slot, separate from ordinary FIFO replies.
+#[derive(Default)]
+struct CheckpointSlot(Mutex<Option<SyncSender<io::Result<()>>>>);
+
+impl CheckpointSlot {
+    fn reserve(&self) -> io::Result<mpsc::Receiver<io::Result<()>>> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "a checkpoint capture is already in progress"));
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        *slot = Some(tx);
+        Ok(rx)
+    }
+
+    fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn complete(&self, result: io::Result<()>) {
+        if let Some(tx) = &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            let _ = tx.try_send(result);
+        }
+    }
+}
+
 impl Channel {
     fn new(
         conn: File,
@@ -516,6 +550,7 @@ impl Channel {
         let windows = Arc::new(Windows::default());
         let usage = Arc::new(UsageSlot::default());
         let cleanup = Arc::new(CleanupBarrier::default());
+        let checkpoint = Arc::new(CheckpointSlot::default());
         let started = std::time::Instant::now();
         let progress_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let last_progress_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -525,6 +560,7 @@ impl Channel {
             pending.clone(),
             windows.clone(),
             usage.clone(),
+            checkpoint.clone(),
             cleanup.clone(),
             started,
             progress_seq.clone(),
@@ -536,6 +572,7 @@ impl Channel {
             abort_conn,
             windows,
             usage,
+            checkpoint,
             pending,
             cleanup,
             fast_timeout,
@@ -554,6 +591,7 @@ impl Channel {
         queue: Arc<Mutex<VecDeque<SyncSender<Reply>>>>,
         wins: Arc<Windows>,
         slot: Arc<UsageSlot>,
+        checkpoint: Arc<CheckpointSlot>,
         cleaning: Arc<CleanupBarrier>,
         started: std::time::Instant,
         pseq: Arc<std::sync::atomic::AtomicU64>,
@@ -583,8 +621,17 @@ impl Channel {
                         slot.publish(None);
                         continue;
                     }
+                    Ok(Msg::CheckpointResult { error }) => {
+                        let result = if error.is_empty() { Ok(()) } else { Err(io::Error::other(error)) };
+                        checkpoint.complete(result);
+                        continue;
+                    }
                     Ok(Msg::CleanupPending(id)) => { cleaning.pending(id); continue; }
                     Ok(Msg::CleanupDone(id)) => { cleaning.done(id); continue; }
+                    Ok(Msg::CheckpointRestored { id, previous_pid, pid }) => {
+                        on_event(Event::CheckpointRestored { id, previous_pid, pid });
+                        continue;
+                    }
                     Ok(Msg::Exited(e)) => {
                         progress.store(started.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Release);
                         pseq.fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -617,6 +664,14 @@ impl Channel {
                     Ok(Msg::Ack) => Reply::Ack,
                     Ok(Msg::ContainerStats(s)) => Reply::ContainerStats(s),
                     Ok(Msg::Top(lines)) => Reply::Top(lines.iter().map(str::to_owned).collect()),
+                    Ok(Msg::CheckpointMounts(paths)) => Reply::CheckpointMounts(paths.iter().map(str::to_owned).collect()),
+                    Ok(Msg::Checkpoints(names)) => Reply::Checkpoints(names.iter().map(str::to_owned).collect()),
+                    Ok(Msg::GuestPlatform { architecture, kernel, cpu_features, criu_package_version, system_mount_targets }) => Reply::GuestPlatform(crate::checkpoint::GuestPlatform {
+                        guest_architecture: architecture.to_owned(), guest_kernel: kernel.to_owned(),
+                        cpu_features: cpu_features.map(|features| features.split_ascii_whitespace().map(str::to_owned).collect()),
+                        system_mount_targets: system_mount_targets.map(|paths| paths.split_ascii_whitespace().map(str::to_owned).collect()),
+                        criu_package_version: (!criu_package_version.is_empty()).then(|| criu_package_version.to_owned()),
+                    }),
                     Ok(Msg::Listening(lines)) => Reply::Listening(lines.iter().map(str::to_owned).collect()),
                     Ok(Msg::UsbNodes(lines)) => Reply::UsbNodes(lines.iter().map(str::to_owned).collect()),
                     Ok(Msg::Uplink { ip, gateway }) => Reply::Uplink(ip, gateway),
@@ -638,6 +693,7 @@ impl Channel {
             wins.lose();
             cleaning.lost();
             slot.publish(None);
+            checkpoint.complete(Err(io::Error::new(io::ErrorKind::BrokenPipe, "the VM stopped during checkpoint capture")));
             for slot in queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
                 let _ = slot.send(Reply::Error("the VM stopped".into()));
             }
@@ -917,8 +973,10 @@ impl VmLink {
     /// Starts the reader thread for the VM / node agent link ([`LinkId::AGENT`]).
     /// `on_event` runs on that thread, so it must not block for long: it holds
     /// up every reply behind it.
-    pub fn new(vm: Vm, conn: File, store_id: String, on_event: impl Fn(LinkId, Event<'_>) + Send + 'static) -> io::Result<VmLink> {
-        Self::with_id(LinkId::AGENT, vm, conn, store_id, on_event)
+    pub fn new(vm: Vm, conn: File, store_id: String, live_checkpoint: bool, on_event: impl Fn(LinkId, Event<'_>) + Send + 'static) -> io::Result<VmLink> {
+        let mut link = Self::with_id(LinkId::AGENT, vm, conn, store_id, on_event)?;
+        link.live_checkpoint = live_checkpoint;
+        Ok(link)
     }
 
     /// Starts the reader thread for a link tagged with `id`.
@@ -950,6 +1008,7 @@ impl VmLink {
             #[cfg(target_os = "linux")]
             agent_dir,
             rpc,
+            live_checkpoint: false,
             store_id,
             layers: Mutex::new(HashMap::new()),
             connector: vm.connector(),
@@ -1123,6 +1182,15 @@ impl VmLink {
         }
     }
 
+    /// [`ack`](Self::ack) for work the agent does before it answers and that
+    /// can outlast a fast call: a checkpoint's receiver steps.
+    fn ack_long(&self, op: &'static str, encode: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
+        match self.call_long(op, encode, None)? {
+            Reply::Ack => Ok(()),
+            other => Err(io::Error::other(format!("expected Ack, got {other:?}"))),
+        }
+    }
+
     /// Lets a container started with `run_flags::HOLD` exec its program.
     pub fn go(&self, id: &str) -> io::Result<()> {
         self.ack("Go", |o| Msg::Go { id }.encode(o))
@@ -1141,6 +1209,72 @@ impl VmLink {
 
     pub fn update(&self, id: &str, limits: asagiri_proto::Limits) -> io::Result<()> {
         self.ack("Update", |o| Msg::Update { id, limits }.encode(o))
+    }
+
+    pub fn guest_platform(&self) -> io::Result<crate::checkpoint::GuestPlatform> {
+        match self.call_long("GuestPlatformQuery", |o| Msg::GuestPlatformQuery.encode(o), None)? {
+            Reply::GuestPlatform(platform) => Ok(platform),
+            other => Err(io::Error::other(format!("expected guest platform, got {other:?}"))),
+        }
+    }
+
+    pub fn restore_checkpoint_input(&self, id: &str, name: &str) -> io::Result<()> {
+        self.ack_long("CheckpointRestoreInput", |out| Msg::CheckpointRestoreInput { id, name }.encode(out))
+    }
+
+    pub fn verify_checkpoint_receiver(&self, id: &str, name: &str, volumes: &[String]) -> io::Result<()> {
+        match self.call_long("CheckpointVerifyReceiver", |out| asagiri_proto::encode_checkpoint_verify_receiver(out, id, name, volumes), None)? {
+            Reply::Ack => Ok(()),
+            Reply::Error(message) => Err(io::Error::other(message)),
+            other => Err(io::Error::other(format!("expected receiver verification result, got {other:?}"))),
+        }
+    }
+
+    pub fn fence_checkpoint_receiver(&self, id: &str, fenced: bool) -> io::Result<()> {
+        self.ack_long("CheckpointFenceReceiver", |out| Msg::CheckpointFenceReceiver { id, fenced }.encode(out))
+    }
+
+    pub fn activate_checkpoint_receivers(&self, ids: &[String]) -> io::Result<()> {
+        self.ack_long("CheckpointActivateGroup", |out| asagiri_proto::encode_checkpoint_activate_group(out, ids))
+    }
+
+    pub fn retire_checkpoint_source(&self, id: &str) -> io::Result<()> {
+        self.ack_long("CheckpointRetireSource", |out| Msg::CheckpointRetireSource { id }.encode(out))
+    }
+
+    pub fn checkpoint_mounts(&self, id: &str) -> io::Result<Vec<String>> {
+        match self.call_long("CheckpointMountQuery", |o| Msg::CheckpointMountQuery { id }.encode(o), None)? {
+            Reply::CheckpointMounts(paths) => Ok(paths),
+            Reply::Error(message) => Err(io::Error::other(message)),
+            other => Err(io::Error::other(format!("expected checkpoint mounts, got {other:?}"))),
+        }
+    }
+
+    pub fn checkpoints(&self, id: &str) -> io::Result<Vec<String>> {
+        match self.call_long("CheckpointList", |o| Msg::CheckpointList { id }.encode(o), None)? {
+            Reply::Checkpoints(names) => Ok(names),
+            other => Err(io::Error::other(format!("expected Checkpoints, got {other:?}"))),
+        }
+    }
+
+    pub fn checkpoint_live(&self, spec: asagiri_proto::CheckpointSpec<'_>) -> io::Result<()> {
+        self.checkpoint_operation(|o| Msg::CheckpointCreate(spec).encode(o))
+    }
+
+    pub fn install_checkpoint_process(&self, id: &str, name: &str, volumes: &[String]) -> io::Result<()> {
+        self.checkpoint_operation(|out| asagiri_proto::encode_checkpoint_install_process(out, id, name, volumes))
+    }
+
+    fn checkpoint_operation(&self, request: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
+        let completion = self.rpc.checkpoint.reserve()?;
+        let result = self.ack("CheckpointOperation", request)
+            .map_err(|error| match error.to_string().strip_prefix("checkpoint conflict: ") {
+                Some(message) => io::Error::new(io::ErrorKind::WouldBlock, message.to_owned()),
+                None => error,
+            })
+            .and_then(|()| completion.recv().unwrap_or_else(|_| Err(io::Error::other("the VM stopped during the checkpoint operation"))));
+        self.rpc.checkpoint.clear();
+        result
     }
 
     pub fn freeze(&self, id: &str, frozen: bool) -> io::Result<()> {
@@ -1798,7 +1932,7 @@ mod tests {
         let windows = Arc::new(Windows::default());
         let reader = Channel::spawn_reader(
             std::os::fd::OwnedFd::from(socket).into(), pending.clone(), windows.clone(),
-            usage.clone(), Arc::new(CleanupBarrier::default()), std::time::Instant::now(),
+            usage.clone(), Arc::new(CheckpointSlot::default()), Arc::new(CleanupBarrier::default()), std::time::Instant::now(),
             Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicU64::new(0)), |_| {},
         ).unwrap();
 
@@ -1815,6 +1949,56 @@ mod tests {
         assert!(pending.lock().unwrap().is_empty());
         assert!(!windows.lock().lost);
         drop(guest);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn checkpoint_completion_does_not_consume_ordered_guest_replies() {
+        use std::time::Duration;
+
+        let wait = Duration::from_secs(5);
+        let (socket, mut guest) = UnixStream::pair().unwrap();
+        guest.set_write_timeout(Some(wait)).unwrap();
+        let (admit, admission) = mpsc::sync_channel(1);
+        let (stats, stats_reply) = mpsc::sync_channel(1);
+        let pending = Arc::new(Mutex::new(VecDeque::from([admit, stats])));
+        let checkpoint = Arc::new(CheckpointSlot::default());
+        let completion = checkpoint.reserve().unwrap();
+        let (restored, restored_event) = mpsc::sync_channel(1);
+        assert_eq!(checkpoint.reserve().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let reader = Channel::spawn_reader(
+            std::os::fd::OwnedFd::from(socket).into(), pending.clone(), Arc::new(Windows::default()),
+            Arc::new(UsageSlot::default()), checkpoint.clone(), Arc::new(CleanupBarrier::default()), std::time::Instant::now(),
+            Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicU64::new(0)), move |event| {
+                if let Event::CheckpointRestored { id, previous_pid, pid } = event {
+                    restored.send((id.to_owned(), previous_pid, pid)).unwrap();
+                }
+            },
+        ).unwrap();
+
+        let mut out = Vec::new();
+        Msg::Ack.encode(&mut out);
+        Msg::ContainerStats(asagiri_proto::ContainerStats { online_cpus: 2, ..Default::default() }).encode(&mut out);
+        guest.write_all(&out).unwrap();
+        assert!(matches!(admission.recv_timeout(wait).unwrap(), Reply::Ack));
+        assert!(matches!(stats_reply.recv_timeout(wait).unwrap(), Reply::ContainerStats(s) if s.online_cpus == 2));
+        assert!(matches!(completion.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        let (ping, ping_reply) = mpsc::sync_channel(1);
+        pending.lock().unwrap().push_back(ping);
+        out.clear();
+        Msg::CheckpointRestored { id: "receiver", previous_pid: 42, pid: 43 }.encode(&mut out);
+        Msg::CheckpointResult { error: "" }.encode(&mut out);
+        Msg::Pong(7).encode(&mut out);
+        guest.write_all(&out).unwrap();
+        completion.recv_timeout(wait).unwrap().unwrap();
+        assert!(matches!(ping_reply.recv_timeout(wait).unwrap(), Reply::Pong));
+        assert_eq!(restored_event.recv_timeout(wait).unwrap(), ("receiver".to_owned(), 42, 43));
+        checkpoint.clear();
+
+        let cancelled = checkpoint.reserve().unwrap();
+        drop(guest);
+        assert_eq!(cancelled.recv_timeout(wait).unwrap().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         reader.join().unwrap();
     }
 
@@ -2520,6 +2704,7 @@ mod tests {
             mem_available_kib: 512,
             bundled_criu_present: false,
             store_id,
+            live_checkpoint: false,
         })
         .encode(&mut buf);
         assert_eq!(parse_hello_store_id(&buf).unwrap(), store_id.to_ascii_lowercase());
@@ -2534,6 +2719,7 @@ mod tests {
             mem_available_kib: 512,
             bundled_criu_present: false,
             store_id,
+            live_checkpoint: false,
         })
         .encode(&mut buf);
         assert!(parse_hello_store_id(&buf).is_err());
@@ -2549,6 +2735,7 @@ mod tests {
                 mem_available_kib: 512,
                 bundled_criu_present: false,
                 store_id: bad,
+                live_checkpoint: false,
             })
             .encode(&mut buf);
             assert!(parse_hello_store_id(&buf).is_err(), "{bad:?}");

@@ -47,6 +47,8 @@ mod fontconfig;
 mod hostrelay;
 #[cfg(unix)]
 mod cli_pins;
+#[cfg(unix)]
+mod checkpoint;
 #[cfg(any(unix, windows))]
 mod client;
 #[cfg(any(target_os = "macos", test))]
@@ -228,6 +230,8 @@ const USAGE_LINES: &[&str] = &[
     "       asagiri k8s start [--use] | stop | status | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
     "       asagiri usb [list] | attach DEVICE | detach DEVICE   USB devices for containers, beta (Mac: pass through to the VM)",
     "       asagiri gpu [status | enable | disable | setup | inference | test]   GPU passthrough, Metal bridge, and Linux CDI setup",
+    #[cfg(unix)]
+    "       asagiri checkpoint ACTION...   live container checkpoints, experimental and off by default: asagiri checkpoint --help",
     "       asagiri machine create NAME [--distro D] | list | shell NAME | stop | delete NAME",
     #[cfg(target_os = "linux")]
     "       asagiri node enable [--yes] | disable [--yes]   Asagiri as a Kubernetes node's runtime (systemd hosts)",
@@ -352,6 +356,8 @@ enum Command<'a> {
     #[cfg(unix)]
     K8s(&'a [String]),
     #[cfg(unix)]
+    Checkpoint(&'a [String]),
+    #[cfg(unix)]
     Machine(&'a [String]),
     #[cfg(any(unix, windows))]
     Node(&'a [String]),
@@ -452,6 +458,8 @@ impl<'a> Command<'a> {
             Some("plugin") => Some(Command::Plugin(&args[1..])),
             #[cfg(unix)]
             Some("k8s") => Some(Command::K8s(&args[1..])),
+            #[cfg(unix)]
+            Some("checkpoint") => Some(Command::Checkpoint(&args[1..])),
             #[cfg(unix)]
             Some("machine") => Some(Command::Machine(&args[1..])),
             #[cfg(any(unix, windows))]
@@ -727,6 +735,8 @@ fn main() -> ExitCode {
         Some(Command::Config(rest)) => daemon_config::run(rest),
         #[cfg(unix)]
         Some(Command::K8s(rest)) => k8s::run(rest),
+        #[cfg(unix)]
+        Some(Command::Checkpoint(rest)) => checkpoint::run(rest),
         #[cfg(unix)]
         Some(Command::Machine(rest)) => machine::run(rest),
         #[cfg(any(unix, windows))]

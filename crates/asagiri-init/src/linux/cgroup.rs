@@ -122,6 +122,25 @@ pub fn freeze(dir: &Path, frozen: bool) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::TimedOut, "the container did not freeze in time"))
 }
 
+/// As [`freeze`], but a request that timed out is taken back: a capture's
+/// caller must not have it take effect after it was told of the failure.
+pub fn freeze_or_undo(dir: &Path, frozen: bool) -> io::Result<()> {
+    let previous = match fs::read_to_string(dir.join("cgroup.freeze"))?.trim() {
+        "0" => false,
+        "1" => true,
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid cgroup freezer state")),
+    };
+    freeze(dir, frozen).map_err(|error| {
+        if previous == frozen {
+            return error;
+        }
+        match freeze(dir, previous) {
+            Ok(()) => error,
+            Err(undo) => io::Error::other(format!("{error}; could not restore the previous freezer state: {undo}")),
+        }
+    })
+}
+
 /// Whether everything in the cgroup is frozen, by its own freeze or one above it.
 pub fn is_frozen(dir: &Path) -> bool {
     fs::read_to_string(dir.join("cgroup.events")).is_ok_and(|s| s.lines().any(|l| l == "frozen 1"))
@@ -383,6 +402,19 @@ pub fn top(dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timed_out_freezer_transition_restores_its_previous_request() {
+        let dir = std::env::temp_dir().join(format!("asagiri-freezer-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for (previous, events, requested) in [("0", "frozen 0", true), ("1", "frozen 1", false)] {
+            fs::write(dir.join("cgroup.freeze"), previous).unwrap();
+            fs::write(dir.join("cgroup.events"), events).unwrap();
+            assert_eq!(freeze_or_undo(&dir, requested).unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(fs::read_to_string(dir.join("cgroup.freeze")).unwrap(), previous);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_memory_limit_does_not_need_swap_accounting() {

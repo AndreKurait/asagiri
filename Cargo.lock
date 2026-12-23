@@ -173,6 +173,7 @@ dependencies = [
  "flate2",
  "libc",
  "ruzstd",
+ "serde",
  "serde_json",
  "sha2",
  "tar",
@@ -4008,6 +4009,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "gzp",
+ "tar",
  "tempfile",
 ]
 

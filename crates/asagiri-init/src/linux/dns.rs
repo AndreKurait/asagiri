@@ -370,6 +370,15 @@ impl Dns {
         }
     }
 
+    /// A restored init takes ownership of the waiting init's resolver.
+    pub(super) fn replace_container_pid(&mut self, previous: i32, replacement: i32) {
+        for server in &mut self.servers {
+            if server.container == Some(previous) { server.container = Some(replacement); }
+        }
+        if let Some(bridges) = self.container_bridges.remove(&previous) { self.container_bridges.insert(replacement, bridges); }
+        if let Some(upstreams) = self.container_upstreams.remove(&previous) { self.container_upstreams.insert(replacement, upstreams); }
+    }
+
     /// Whether the agent answers DNS at `ip` on a bridge (its gateway).
     /// Asagiri's agent hands a late network's DNS to `LateDns`, so only the
     /// tests ask this.

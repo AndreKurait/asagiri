@@ -86,7 +86,7 @@ pub fn serve_as(stream: UnixStream, engine: Arc<Engine>, caller: Caller) -> io::
     // uploads clear the timeout before the route reads their bodies.
     let _ = r.get_ref().set_read_timeout(Some(HEADER_TIMEOUT));
     loop {
-        let req = match http::read_request(&mut r, streams_body) {
+        let req = match http::read_request(&mut r, |method, path| streams_body(method, path) || super::checkpoint_api::streams_body(method, path)) {
             Ok(Some(req)) => req,
             Ok(None) => return Ok(()),
             Err(e) => {
@@ -255,7 +255,7 @@ fn targets_protected_plugin_container(req: &Request, engine: &Engine, m: &str, p
     false
 }
 
-fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
+pub(super) fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
     if let Some(message) = req.version_error() {
         // The body of a refused request was never read: the connection can
         // only carry on when there is none. HEAD gets the headers alone.
@@ -293,6 +293,9 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
     if !matches!(caller, Caller::Host) && targets_protected_plugin_container(req, engine, m, p) {
         http::error(w, 403, "plugin containers cannot be accessed from containers or WSL")?;
         return Ok(Next::KeepAlive);
+    }
+    if let Some(done) = super::checkpoint_api::route(req, engine, caller, w, r) {
+        return done;
     }
     if let Some(done) = super::ops::route(req, engine, caller, w) {
         return done;
@@ -4958,6 +4961,10 @@ fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_serv
             .unwrap_or_else(|| "bridge".to_owned()),
         m => m.to_owned(),
     };
+    // A checkpoint receiver (checkpoint_api.rs, off by default) takes its
+    // source's bridge addresses and may wait for its restored process.
+    let receiver = req.path == super::checkpoint_api::RECEIVERS;
+    let checkpoint_wait = receiver && req.flag("wait-for-restore");
     let network = match network_mode.strip_prefix("container:") {
         Some(target) => Some(container_network_mode(&body, engine, target)?),
         None => engine.lock_net().find(&network_mode).map(|n| n.name.clone()),
@@ -4998,10 +5005,10 @@ fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_serv
             }
             let (ip, ip6, mac) = endpoint_address(ep)?;
             if let Some(a) = super::network::parse_ip(&ip) {
-                found.check_static(a).map_err(Error::BadRequest)?;
+                if receiver && found.driver == "bridge" { found.check_endpoint_ip(a) } else { found.check_static(a) }.map_err(Error::BadRequest)?;
             }
             if let Some(a) = super::network::parse_ip6(&ip6) {
-                found.check_static6(a).map_err(Error::BadRequest)?;
+                if receiver && found.driver == "bridge" { found.check_endpoint_ip6(a) } else { found.check_static6(a) }.map_err(Error::BadRequest)?;
             }
             if canonical == network_mode {
                 gw_priority = endpoint_priority(ep)?;
@@ -5037,6 +5044,10 @@ fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_serv
     // CRI log paths, pod user namespaces, unified cgroup keys and the groups
     // policy come only through the gated containerd/CRI surface.
     super::hostopts::strip_cri_only(&mut host_opts);
+    // As asked for (`host-gateway` unresolved), for a checkpoint's receiver.
+    if super::live_checkpoint_enabled() && host["ExtraHosts"].is_array() {
+        host_opts["ExtraHosts"] = host["ExtraHosts"].clone();
+    }
     if let Some(target) = host_opts["PidMode"].as_str().and_then(super::hostopts::pid_donor) {
         let id = engine.resolve(target)?;
         host_opts["PidMode"] = json!(format!("container:{id}"));
@@ -5119,12 +5130,12 @@ fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_serv
     let (entrypoint, cmd) = command(strings(&body["Entrypoint"]), strings(&body["Cmd"]), &image.config.entrypoint, &image.config.cmd)?;
     // As in Docker: a create with nothing to run is refused here, not at start,
     // where `docker run --rm` would wait for a removal that never comes.
-    if entrypoint.is_empty() && cmd.is_empty() {
+    if !checkpoint_wait && entrypoint.is_empty() && cmd.is_empty() {
         return Err(Error::BadRequest("No command specified".into()));
     }
     // Checked before mounts, which may create volumes.
     let labels = labels_from(&body, &image_cfg, caller)?;
-    let healthcheck = healthcheck_from(&body, &image_cfg)?;
+    let healthcheck = if checkpoint_wait { None } else { healthcheck_from(&body, &image_cfg)? };
     let ports = port_bindings(&body, &image_cfg)?;
     if super::ports::check_host_addresses(&ports, super::binds::wsl().is_some()).map_err(|e| Error::BadRequest(e.to_string()))? {
         warnings.push(super::ports::WSL_PUBLISH_WARNING.to_owned());
@@ -5152,6 +5163,7 @@ fn create_with_kind(req: &Request, engine: &Engine, caller: &Caller, engine_serv
     let spec = Spec {
         wsl_distro: record_distro,
         engine_service,
+        checkpoint_wait,
         image: image_name.to_owned(),
         image_id: image.config_digest.clone(),
         volume_layers: Vec::new(),
@@ -5529,6 +5541,24 @@ fn ipam_config(want4: &str, want6: &str) -> Value {
     if m.is_empty() { Value::Null } else { Value::Object(m) }
 }
 
+/// Called with the container lifecycle held, so endpoint and port changes cannot
+/// race publication of the guest checkpoint.
+pub(super) fn checkpoint_network(c: &Container, networks: &[super::network::Network], overlays: &[String]) -> Value {
+    let endpoints = endpoints(c, networks);
+    let definitions: Vec<_> = networks.iter()
+        .filter(|net| endpoints.get(&net.name).or_else(|| endpoints.get(&net.id)).is_some_and(|ep| ep["NetworkID"] == net.id))
+        .map(|net| network_definition(net, overlays.contains(&net.name)))
+        .collect();
+    json!({
+        "version": 1, "containerId": c.id, "containerName": c.name, "mode": c.spec.network_mode,
+        "openStdin": c.spec.open_stdin, "stdinOnce": c.spec.stdin_once,
+        "hostname": if c.spec.hostname.is_empty() { c.short_id() } else { c.spec.hostname.as_str() }, "domainname": c.spec.domainname,
+        "endpoints": endpoints, "networks": definitions, "ports": ports_map(c), "requestedPorts": requested_ports_map(&c.spec.ports),
+        "exposedPorts": inspect_exposed_ports(&c.spec), "dns": c.spec.dns, "dnsSearch": c.spec.dns_search, "dnsOptions": c.spec.dns_options,
+        "extraHosts": super::hostopts::extra_hosts(&c.spec.host_opts, &c.spec.extra_hosts), "links": c.spec.links,
+    })
+}
+
 /// `GET /containers/{id}/json`: [`inspect`] plus what needs the engine's
 /// networks and healthcheck state.
 fn container_inspect(engine: &Engine, key: &str) -> Result<Value, Error> {
@@ -5560,6 +5590,14 @@ fn container_inspect(engine: &Engine, key: &str) -> Result<Value, Error> {
         }
         if let Some(hc) = &c.spec.healthcheck {
             v["Config"]["Healthcheck"] = hc.to_json();
+        }
+        // A checkpoint's source held for its handoff, and what its receiver
+        // must be created with (checkpoint_api.rs, off by default).
+        if let Some(name) = &c.checkpoint.fence {
+            v["State"]["AsagiriCheckpointFence"] = json!(name);
+        }
+        if super::live_checkpoint_enabled() {
+            v["HostConfig"]["ExtraHosts"] = super::hostopts::extra_hosts(&c.spec.host_opts, &c.spec.extra_hosts);
         }
         if let Some(t) = c.spec.stop_timeout {
             v["Config"]["StopTimeout"] = t.into();
@@ -6056,6 +6094,13 @@ fn network_json(engine: &Engine, n: &super::network::Network, with_members: bool
             );
         }
     }
+    let mut value = network_definition(n, engine.swarm.is_overlay(&n.name));
+    value["Containers"] = Value::Object(containers);
+    value
+}
+
+/// A network as inspect shows it, without its containers.
+pub(super) fn network_definition(n: &super::network::Network, overlay: bool) -> Value {
     let ipam = if n.bridge.is_empty() {
         json!([])
     } else {
@@ -6091,8 +6136,8 @@ fn network_json(engine: &Engine, n: &super::network::Network, with_members: bool
         "Name": n.name,
         "Id": n.id,
         "Created": time::rfc3339(std::time::UNIX_EPOCH + Duration::from_nanos(n.created_ns)),
-        "Scope": if engine.swarm.is_overlay(&n.name) { "swarm" } else { "local" },
-        "Driver": if engine.swarm.is_overlay(&n.name) { "overlay" } else { n.driver.as_str() },
+        "Scope": if overlay { "swarm" } else { "local" },
+        "Driver": if overlay { "overlay" } else { n.driver.as_str() },
         "EnableIPv4": !n.no_ipv4,
         "EnableIPv6": n.v6.is_some(),
         "IPAM": {"Driver": "default", "Options": if n.ipam_options.is_object() { n.ipam_options.clone() } else { Value::Null }, "Config": ipam},
@@ -6100,7 +6145,6 @@ fn network_json(engine: &Engine, n: &super::network::Network, with_members: bool
         "Attachable": n.attachable,
         "Ingress": false,
         "ConfigOnly": false,
-        "Containers": containers,
         "Options": super::network::shown_options(n),
         "Labels": if n.labels.is_object() { n.labels.clone() } else { json!({}) },
     })
@@ -6146,13 +6190,19 @@ fn network_inspect(engine: &Engine, key: &str) -> Result<Value, Error> {
 pub(super) fn network_create(req: &Request, engine: &Engine) -> Result<Value, Error> {
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
     let name = body["Name"].as_str().unwrap_or_default();
+    let n = engine.network_create(name, network_create_settings(&body)?).map_err(net_error)?;
+    Ok(json!({"Id": n.id, "Warning": ""}))
+}
+
+/// What a network create asks for, or why Asagiri refuses it.
+pub(super) fn network_create_settings(body: &Value) -> Result<super::network::Settings, Error> {
     let driver = match body["Driver"].as_str().unwrap_or("bridge") {
         "" => "bridge",
         d @ ("bridge" | "macvlan" | "ipvlan") => d,
         d => return Err(Error::BadRequest(format!("Asagiri supports only bridge, macvlan and ipvlan networks, not {d}"))),
     };
     let (ipam, ipam6) = super::network::parse_ipam_both(&body["IPAM"]).map_err(Error::BadRequest)?;
-    let settings = super::network::Settings {
+    Ok(super::network::Settings {
         labels: body["Labels"].clone(),
         macvlan: driver == "macvlan",
         ipvlan: driver == "ipvlan",
@@ -6164,9 +6214,7 @@ pub(super) fn network_create(req: &Request, engine: &Engine) -> Result<Value, Er
         ipv6: body["EnableIPv6"].as_bool() == Some(true),
         no_ipv4: body["EnableIPv4"].as_bool() == Some(false),
         ipam6,
-    };
-    let n = engine.network_create(name, settings).map_err(net_error)?;
-    Ok(json!({"Id": n.id, "Warning": ""}))
+    })
 }
 
 fn network_prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
@@ -9642,7 +9690,7 @@ mod tests {
             let body = &src[src.find(start).unwrap()..];
             &body[..body.find("\n}\n").unwrap()]
         };
-        let mut routes = asagiri_routes(body_of(include_str!("api.rs"), "\nfn route("));
+        let mut routes = asagiri_routes(body_of(include_str!("api.rs"), "\npub(super) fn route("));
         routes.extend(asagiri_routes(body_of(include_str!("ops.rs"), "\npub fn route(")));
         for known in [("POST", "/asagiri/stop"), ("POST", "/asagiri/sleep"), ("POST", "/asagiri/registry-mirrors"), ("PUT", "/asagiri/proxy/system"), ("PUT", "/asagiri/roots/host"), ("POST", "/asagiri/builder"), ("POST", "/asagiri/containers/1/ports"), ("POST", "/asagiri/containers/1/upper"), ("DELETE", "/asagiri/k8s/forward/1"), ("GET", "/asagiri/watch-roots"), ("POST", "/asagiri/fs-events")] {
             assert!(routes.iter().any(|(m, p)| (m.as_str(), p.as_str()) == known), "{known:?} not found in route(): {routes:?}");

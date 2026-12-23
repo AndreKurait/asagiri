@@ -745,8 +745,10 @@ fn head_and(w: &mut impl Write, status: u16, extra: &str, body: &[u8]) -> io::Re
     // it; an interim one (101) is not the response that ends the request.
     let closing = CLOSE_RESPONSE.with(|close| close.get()) || PENDING_CONTINUE.with(|pending| pending.get());
     let close = if adds_connection_close(status, closing, extra.as_bytes()) { CLOSE } else { "" };
+    // `/_ping` says otherwise while live checkpoints are on.
+    let experimental = if extra.contains("Docker-Experimental: ") { "" } else { "Docker-Experimental: false\r\n" };
     let mut out = format!(
-        "HTTP/1.1 {status} {}\r\nApi-Version: {API_VERSION}\r\nDocker-Experimental: false\r\nOstype: linux\r\nServer: Asagiri/{} (linux)\r\n{extra}{close}\r\n",
+        "HTTP/1.1 {status} {}\r\nApi-Version: {API_VERSION}\r\n{experimental}Ostype: linux\r\nServer: Asagiri/{} (linux)\r\n{extra}{close}\r\n",
         reason(status),
         env!("CARGO_PKG_VERSION")
     )

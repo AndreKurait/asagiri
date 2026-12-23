@@ -27,6 +27,7 @@ mod builder;
 mod buildkit;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod cgroups;
+mod checkpoint_api;
 pub(crate) mod cni;
 pub(crate) mod containerd;
 pub(crate) mod cri;
@@ -213,6 +214,19 @@ pub(crate) fn containerd_api_enabled() -> bool {
 /// Only the exact value `1` turns it on, as asagiri-win and the guest's
 /// `asagiri.containerd_api=1` read it, so the three never disagree.
 fn containerd_api_setting(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
+
+/// Whether this engine offers live container checkpoints (experimental): off
+/// unless `ASAGIRI_LIVE_CHECKPOINT=1`. While off, the daemon and the guest
+/// each refuse every checkpoint operation (docs/checkpoint-handoff.md).
+pub(crate) fn live_checkpoint_enabled() -> bool {
+    live_checkpoint_setting(std::env::var_os("ASAGIRI_LIVE_CHECKPOINT").as_deref())
+}
+
+/// Only the exact value `1`, as the guest's `asagiri.live_checkpoint=1` and
+/// the Linux agent's own read of the variable.
+fn live_checkpoint_setting(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|v| v == "1")
 }
 
@@ -1851,6 +1865,18 @@ mod connection_limit_tests {
         for value in ["", "0", "4097", "+1"] {
             assert_eq!(connection_limit(Some(value)).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
         }
+    }
+}
+
+#[cfg(test)]
+mod live_checkpoint_tests {
+    #[test]
+    fn live_checkpoints_are_off_unless_switched_on() {
+        assert!(!super::live_checkpoint_setting(None));
+        for value in ["", "0", "false", "no", "off", "2", "true", "yes", "on", " 1", "1 "] {
+            assert!(!super::live_checkpoint_setting(Some(std::ffi::OsStr::new(value))), "{value:?}");
+        }
+        assert!(super::live_checkpoint_setting(Some(std::ffi::OsStr::new("1"))));
     }
 }
 

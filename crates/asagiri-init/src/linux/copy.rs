@@ -62,6 +62,31 @@ fn archive_job(conn: &mut fs::File, spec: &CopySpec<'_>) -> io::Result<Vec<u8>> 
         }
         copy_op::OUT => copy_out(conn, spec)?,
         copy_op::EXPORT => export(conn, spec)?,
+        copy_op::CHECKPOINT_IMPORT => {
+            super::checkpoint::receive(spec.path, spec.layers, || {
+                done(conn)?;
+                Ok(Chunks::new(conn))
+            })?;
+            Msg::CopyDone.encode(&mut reply);
+        }
+        copy_op::CHECKPOINT_ROOTFS => {
+            super::checkpoint::restore_rootfs(spec.path, spec.layers)?;
+            Msg::CopyDone.encode(&mut reply);
+        }
+        copy_op::CHECKPOINT_NETWORK_FILES => {
+            super::checkpoint::restore_network_files(spec.path)?;
+            Msg::CopyDone.encode(&mut reply);
+        }
+        copy_op::CHECKPOINT_DISCARD => {
+            container::valid_id(spec.path)?;
+            fs::remove_dir_all(spec.path)?;
+            Msg::CopyDone.encode(&mut reply);
+        }
+        copy_op::CHECKPOINT_EXPORT => {
+            done(conn)?;
+            export_checkpoint(CheckpointWriter { conn, frame: Vec::new() })?;
+            Msg::CopyDone.encode(&mut reply);
+        }
         op => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown copy op {op}"))),
     }
     Ok(reply)
@@ -794,6 +819,50 @@ fn done(conn: &mut fs::File) -> io::Result<()> {
     conn.write_all(&out)
 }
 
+/// Frames checkpoint bytes so an error after the first chunk cannot be
+/// mistaken for a successful archive ending at EOF.
+struct CheckpointWriter<'a> {
+    conn: &'a mut fs::File,
+    frame: Vec<u8>,
+}
+
+impl Write for CheckpointWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = bytes.len().min(256 * 1024);
+        self.frame.clear();
+        Msg::FsData(&bytes[..n]).encode(&mut self.frame);
+        self.conn.write_all(&self.frame)?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> { self.conn.flush() }
+}
+
+/// A saved checkpoint: the plain files and folders its capture made, all
+/// under `/` (the chroot). Unlike `docker export` it ends at anything it
+/// cannot list or read: an archive with a part missing restores nothing.
+fn export_checkpoint(conn: CheckpointWriter<'_>) -> io::Result<()> {
+    let mut w = BufWriter::with_capacity(256 * 1024, conn);
+    {
+        let mut tar = tar::Builder::new(&mut w);
+        tar.follow_symlinks(false);
+        let mut pending = vec![std::path::PathBuf::new()];
+        while let Some(dir) = pending.pop() {
+            let mut children = fs::read_dir(std::path::Path::new("/").join(&dir))?.collect::<io::Result<Vec<_>>>()?;
+            children.sort_by_key(|e| e.file_name());
+            for e in children {
+                let name = dir.join(e.file_name());
+                append_one(&mut tar, &e.path(), &name, &e.metadata()?)?;
+                if e.file_type()?.is_dir() {
+                    pending.push(name);
+                }
+            }
+        }
+        tar.finish()?;
+    }
+    w.flush()
+}
+
 /// `docker export`: everything under `/` (the chroot), entries named
 /// without a leading slash, as Docker writes them.
 fn export(conn: &mut fs::File, spec: &CopySpec<'_>) -> io::Result<()> {
@@ -810,7 +879,7 @@ fn export(conn: &mut fs::File, spec: &CopySpec<'_>) -> io::Result<()> {
 }
 
 /// An overlay whiteout: a 0:0 character device.
-fn is_whiteout(m: &fs::Metadata) -> bool {
+pub(super) fn is_whiteout(m: &fs::Metadata) -> bool {
     m.file_type().is_char_device() && m.rdev() == 0
 }
 
@@ -825,7 +894,7 @@ fn is_opaque(path: &std::path::Path) -> bool {
 /// An older kernel-default mount may already have left entries whose data
 /// exists only in the merged filesystem. Never publish their raw upper bytes
 /// as a successful diff/commit: a redirect looks empty and metacopy looks zeroed.
-fn require_complete_upper(path: &std::path::Path) -> io::Result<()> {
+pub(super) fn require_complete_upper(path: &std::path::Path) -> io::Result<()> {
     let c = sys::cstr(path)?;
     for (name, kind) in [(c"trusted.overlay.metacopy", "metadata-only file"), (c"trusted.overlay.redirect", "directory redirect")] {
         // SAFETY: valid paths/names; a null buffer with zero length queries

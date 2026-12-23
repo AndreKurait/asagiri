@@ -262,7 +262,7 @@ fn number(text: &str, hex: bool) -> Option<usize> {
     parse_number(text.as_bytes(), hex).and_then(|n| usize::try_from(n).ok())
 }
 
-fn line(reader: &mut impl BufRead, remaining: &mut usize) -> io::Result<String> {
+pub(crate) fn line(reader: &mut impl BufRead, remaining: &mut usize) -> io::Result<String> {
     let mut bytes = Vec::new();
     reader.take(*remaining as u64 + 1).read_until(b'\n', &mut bytes)?;
     if bytes.len() > *remaining || !bytes.ends_with(b"\r\n") {

@@ -123,6 +123,15 @@ pub fn inspect(opts: &Value, key: &str) -> Value {
     }
 }
 
+/// `--add-host` as it was asked for (`name:address`), or, from a record that
+/// kept only the effective `address<TAB>name` lines, as those give it.
+pub fn extra_hosts(opts: &Value, effective: &[String]) -> Value {
+    if opts["ExtraHosts"].is_array() {
+        return opts["ExtraHosts"].clone();
+    }
+    json!(effective.iter().filter_map(|line| line.split_once('\t')).map(|(address, name)| format!("{name}:{address}")).collect::<Vec<_>>())
+}
+
 /// `MaskedPaths` or `ReadonlyPaths` for a containerd or CRI container:
 /// Docker's defaults with `given` added, never fewer (a client's list adds
 /// to them; only a privileged container goes without).
@@ -777,6 +786,15 @@ fn sysctl_for(key: &str, net_host: bool, ipc_host: bool, uts_host: bool) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_hosts_preserves_gateway_names_and_reads_older_stores() {
+        let requested = json!({"ExtraHosts": ["api:host-gateway", "service:2001:db8::1"]});
+        let effective = vec!["198.19.248.254\tapi".to_owned(), "2001:db8::1\tservice".to_owned()];
+        assert_eq!(extra_hosts(&requested, &effective), requested["ExtraHosts"]);
+        assert_eq!(extra_hosts(&json!({}), &effective), json!(["api:198.19.248.254", "service:2001:db8::1"]));
+        assert_eq!(extra_hosts(&json!({}), &[]), json!([]));
+    }
 
     #[test]
     fn tmpfs_inspection_options_survive_persistence_without_duplicate_guest_options() {

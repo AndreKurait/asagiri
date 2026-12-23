@@ -4,6 +4,7 @@ mod arg_mode;
 mod cgroup;
 mod cgroup2_path;
 mod cgroup_kill;
+mod checkpoint;
 mod container;
 mod devices;
 mod devsync;
@@ -76,6 +77,14 @@ use vmstat_balloon::vmstat_balloon;
 const DATA: &str = "/var/lib/asagiri";
 
 pub fn main() {
+    if std::env::args_os().next().as_deref().and_then(|arg| std::path::Path::new(arg).file_name()) == Some(checkpoint::FILESYSTEM_HOOK.as_ref()) {
+        if let Err(error) = checkpoint::run_filesystem_hook() {
+            // The missing completion marker prevents publication even when
+            // the hook could not record its error (for example, on ENOSPC).
+            eprintln!("checkpoint filesystem archive: {error}");
+        }
+        return;
+    }
     install_panic_hook();
     let init_start_ns = boottime_ns();
     let result = run(init_start_ns);
@@ -218,7 +227,13 @@ fn run(init_start_ns: u64) -> io::Result<()> {
         // VM: a Linux host's limits are its owner's.
         sys::raise_sysctl_min(std::path::Path::new("/proc/sys/fs/inotify/max_user_instances"), 8192);
         sys::raise_sysctl_min(std::path::Path::new("/proc/sys/fs/inotify/max_user_watches"), 1_048_576);
-        (data_dirs()?, None)
+        let paths = data_dirs()?;
+        if checkpoint::enabled()
+            && let Err(e) = checkpoint::link_helpers()
+        {
+            eprintln!("asagiri-init: checkpoint tools: {e}");
+        }
+        (paths, None)
     };
 
     // Only processes under this exact cgroup are taken as Asagiri's containers.
@@ -357,10 +372,12 @@ fn serve(paths: &container::Paths, init_start_ns: u64, node_daemon: Option<keepe
     let (mem_total_kib, mem_available_kib) = meminfo();
     let mut out = Vec::with_capacity(256);
     let bundled_criu_present = !transport::is_host_process() && std::path::Path::new("/bundle/usr/sbin/criu").is_file();
-    Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns, ready_ns: boottime_ns(), mem_total_kib, mem_available_kib, bundled_criu_present, store_id: &store_id })
+    let runtime = if checkpoint::enabled() { checkpoint::Runtime::detect(bundled_criu_present) } else { None };
+    let live_checkpoint = runtime.is_some();
+    Msg::Hello(Hello { protocol: PROTOCOL, init_start_ns, ready_ns: boottime_ns(), mem_total_kib, mem_available_kib, bundled_criu_present, store_id: &store_id, live_checkpoint })
         .encode(&mut out);
     conn.write_all(&out)?;
-    agent::serve(conn, paths, node_daemon)
+    agent::serve(conn, paths, node_daemon, runtime.as_ref())
 }
 
 /// Temporary ext4 repair and offline resize tools unpacked from `initramfs.cpio`
@@ -1629,6 +1646,7 @@ mod store_id_tests {
             mem_available_kib: 4,
             bundled_criu_present: false,
             store_id: &id4,
+            live_checkpoint: false,
         })
         .encode(&mut buf);
         let Ok(asagiri_proto::Msg::Hello(decoded)) = asagiri_proto::decode(&buf) else { panic!() };

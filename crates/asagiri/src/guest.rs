@@ -239,6 +239,8 @@ pub struct GuestHello {
     pub mem_available_kib: u64,
     pub bundled_criu_present: bool,
     pub store_id: String,
+    /// The guest was asked for live checkpoints and has a runtime for them.
+    pub live_checkpoint: bool,
 }
 
 #[derive(Debug)]
@@ -303,11 +305,11 @@ impl Guest {
     /// The guest kernel's command line.
     #[cfg(target_os = "macos")]
     fn kernel_cmdline(opts: &BootOptions) -> String {
-        Self::kernel_cmdline_for(opts, cfg!(target_arch = "x86_64"), crate::daemon::containerd_api_enabled())
+        Self::kernel_cmdline_for(opts, cfg!(target_arch = "x86_64"), crate::daemon::containerd_api_enabled(), crate::daemon::live_checkpoint_enabled())
     }
 
     #[cfg(any(target_os = "macos", test))]
-    fn kernel_cmdline_for(opts: &BootOptions, x86_64: bool, containerd_api: bool) -> String {
+    fn kernel_cmdline_for(opts: &BootOptions, x86_64: bool, containerd_api: bool, live_checkpoint: bool) -> String {
         // swiotlb=noforce: the VM's virtio devices address all of memory, so
         // the kernel's 64 MB bounce buffer would sit there unused.
         let mut cmdline = String::from("console=hvc0 rdinit=/init panic=-1 rcupdate.rcu_expedited=1 swiotlb=noforce");
@@ -334,6 +336,11 @@ impl Guest {
         // off by default). Without the word the guest opens no such socket.
         if containerd_api {
             cmdline.push_str(" asagiri.containerd_api=1");
+        }
+        // Live checkpoints (`ASAGIRI_LIVE_CHECKPOINT=1`, off by default):
+        // without the word the guest refuses every checkpoint message.
+        if live_checkpoint {
+            cmdline.push_str(" asagiri.live_checkpoint=1");
         }
         cmdline
     }
@@ -417,6 +424,7 @@ impl Guest {
                 mem_available_kib: h.mem_available_kib,
                 bundled_criu_present: h.bundled_criu_present,
                 store_id: h.store_id.to_owned(),
+                live_checkpoint: h.live_checkpoint,
             },
             other => return Err(io::Error::other(format!("expected Hello, got {other:?}"))),
         };
@@ -920,11 +928,11 @@ mod tests {
     /// the word and would hand it to init.
     #[test]
     fn an_intel_guest_trusts_the_tsc() {
-        let intel = Guest::kernel_cmdline_for(&BootOptions::default(), true, false);
+        let intel = Guest::kernel_cmdline_for(&BootOptions::default(), true, false, false);
         assert!(intel.split(' ').any(|word| word == "tsc=reliable"), "{intel}");
         assert!(intel.starts_with("console=hvc0 rdinit=/init "), "{intel}");
 
-        let arm64 = Guest::kernel_cmdline_for(&BootOptions::default(), false, false);
+        let arm64 = Guest::kernel_cmdline_for(&BootOptions::default(), false, false, false);
         assert!(!arm64.split(' ').any(|word| word == "tsc=reliable"), "{arm64}");
         assert!(arm64.starts_with("console=hvc0 rdinit=/init "), "{arm64}");
 
@@ -940,10 +948,22 @@ mod tests {
     #[test]
     fn the_containerd_api_word_follows_the_host_setting() {
         for x86_64 in [false, true] {
-            let off = Guest::kernel_cmdline_for(&BootOptions::default(), x86_64, false);
+            let off = Guest::kernel_cmdline_for(&BootOptions::default(), x86_64, false, false);
             assert!(!off.split(' ').any(|word| word.starts_with("asagiri.containerd_api")), "{off}");
-            let on = Guest::kernel_cmdline_for(&BootOptions::default(), x86_64, true);
+            let on = Guest::kernel_cmdline_for(&BootOptions::default(), x86_64, true, false);
             assert!(on.split(' ').any(|word| word == "asagiri.containerd_api=1"), "{on}");
+        }
+    }
+
+    /// Live checkpoints: absent by default, and independent of containerd's.
+    #[test]
+    fn the_live_checkpoint_word_follows_the_host_setting() {
+        for x86_64 in [false, true] {
+            let off = Guest::kernel_cmdline_for(&BootOptions::default(), x86_64, true, false);
+            assert!(!off.contains("live_checkpoint"), "{off}");
+            let on = Guest::kernel_cmdline_for(&BootOptions::default(), x86_64, false, true);
+            assert_eq!(on.split(' ').filter(|word| *word == "asagiri.live_checkpoint=1").count(), 1, "{on}");
+            assert!(!on.contains("containerd_api"), "{on}");
         }
     }
 

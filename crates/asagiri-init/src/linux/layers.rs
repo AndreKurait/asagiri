@@ -824,7 +824,7 @@ fn sync_promoted_layers(root: &Path, promote: &[&str]) -> io::Result<()> {
 /// workloads; syncfs would wait for all of their dirty files too. Symlinks and
 /// special nodes have no regular file data to flush; their directory persists
 /// their creation. Never open a device/FIFO or follow an image's symlink.
-fn sync_tree(path: &Path) -> io::Result<()> {
+pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let directory = fs::OpenOptions::new().read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?;
@@ -1372,7 +1372,15 @@ fn hardlink_metadata<R: Read>(entry: &mut tar::Entry<'_, R>, dest: &Path, path: 
         let pinned = std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
         // SAFETY: procfs names our pinned non-symlink inode. chmod performs no
         // device/FIFO I/O, and follows no archive-supplied path components.
-        sys::check(unsafe { libc::chmod(pinned.as_ptr(), mode) } as _, "chmod hard-link inode")?;
+        let mut chmod = sys::check(unsafe { libc::chmod(pinned.as_ptr(), mode) } as _, "chmod hard-link inode");
+        // A checkpoint's layer is unpacked by a worker chrooted into it, which
+        // has no /proc.
+        if chmod.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            // SAFETY: the parent is pinned, name is one component, and the final
+            // inode was checked above. Only this worker can change the private layer.
+            chmod = sys::check(unsafe { libc::fchmodat(parent.as_raw_fd(), name.as_ptr(), mode, 0) } as _, "chmod hard-link inode");
+        }
+        chmod?;
     }
     let times = [mtime; 2];
     // SAFETY: an owned in-layer parent and its just-created directory entry.
@@ -1388,7 +1396,7 @@ fn hardlink_metadata<R: Read>(entry: &mut tar::Entry<'_, R>, dest: &Path, path: 
 /// Like whiteouts, parents must be real directories in this private layer.
 /// In a user namespace (`userns`) a device is left out and a fifo the kernel
 /// refuses too, as Docker leaves them out.
-fn unpack_special<R: Read>(entry: &mut tar::Entry<'_, R>, dest: &Path, path: &Path, userns: bool, raw_pax: Option<&[u8]>) -> io::Result<()> {
+pub(super) fn unpack_special<R: Read>(entry: &mut tar::Entry<'_, R>, dest: &Path, path: &Path, userns: bool, raw_pax: Option<&[u8]>) -> io::Result<()> {
     if entry.size() != 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "special layer entry has a payload"));
     }
@@ -1492,7 +1500,7 @@ fn unpack_special<R: Read>(entry: &mut tar::Entry<'_, R>, dest: &Path, path: &Pa
 /// PAX decimals may precede the epoch or exceed nanosecond precision. Avoid
 /// floating-point rounding; truncate excess fractional digits toward zero,
 /// then normalize a negative fraction into a nonnegative timespec nanosecond.
-fn pax_node_time(value: &[u8]) -> io::Result<libc::timespec> {
+pub(super) fn pax_node_time(value: &[u8]) -> io::Result<libc::timespec> {
     let (seconds, nanos) = pax_time_parts(value)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid PAX layer timestamp"))?;
     Ok(libc::timespec { tv_sec: seconds, tv_nsec: libc::c_long::from(nanos) })
