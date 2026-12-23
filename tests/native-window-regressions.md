@@ -38,6 +38,44 @@ WebView2 version on Windows, observations, and any failure.
 The pure `window_buttons_stay_centered_in_the_strip_in_both_directions`
 test checks the geometry. It does not verify AppKit's layout timing.
 
+`tests/mac-theme-position.swift` drives steps 2 to 4 through the
+Accessibility API and fails when a control is more than one point from its
+place. Open the window on Settings, then:
+
+```sh
+swift tests/mac-theme-position.swift <ui pid> ~/.asagiri/ui.json <language tag>
+```
+
+It presses the theme buttons, resizes, enters and leaves full screen, moves
+focus to Finder and back, and switches the Mac's own dark mode through
+System Events, restoring it at the end. Run it on a test Mac only. Pass `ar`
+as the language tag for the right-to-left layout. The terminal needs
+Accessibility and Automation permission.
+
+## macOS: moving the window by its strip (Kiri #337, Asagiri #156)
+
+`tests/mac-native-drag.swift <ui pid>` posts real pointer events at the
+window's title strip. It confirms that a fast click followed by pointer
+motion leaves the window where it was, and that a press and drag moves the
+window by the pointer's displacement. Options:
+
+- `--reverse` drags up and to the left.
+- `--top-border` presses one point below the window's top edge.
+- `--foreign-press` puts another process's small window over the strip and
+  confirms the press reaches that window and Asagiri does not move.
+
+The `mac.rs` unit test covers only which press is kept for the drag. This
+driver needs a logged-in desktop and Accessibility permission.
+
+## macOS: Dock icon follows the window (Kiri #25, Asagiri #92)
+
+`tests/mac-dock.swift <ui pid> <daemon pid>` confirms that the window
+process has a Dock entry and the daemon does not, closes the last window with
+its close button, confirms the Dock entry goes and the menu bar item stays,
+then chooses Open Asagiri from that item and confirms the window and Dock
+entry return. It needs Accessibility permission. Containers must keep
+running throughout; check one with `docker exec` afterwards.
+
 ## macOS: editing settings fields (#340)
 
 1. Focus a settings text field. Use temporary text and restore the original
