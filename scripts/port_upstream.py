@@ -5,9 +5,11 @@ Usage: scripts/port-upstream.sh [--no-commit] COMMIT
 
 Fetch the source commit first. A clean index and working tree are required.
 Files this fork no longer has are left out and named, and the rest is staged
-for review instead of committed. Conflicts are left for review; no reset, checkout or push is performed.
+for review instead of committed. Conflicts are left for review; no reset,
+checkout or push is performed.
 """
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -47,6 +49,10 @@ def main():
     parser.add_argument("commit", help="one reviewed, non-merge upstream commit")
     args = parser.parse_args()
     root = Path(text(Path.cwd(), "rev-parse", "--show-toplevel"))
+    # A git alias or hook exports these. They win over -C, so the scratch
+    # repository below would write to this one's index and config.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"):
+        os.environ.pop(name, None)
     for flags in [("diff", "--quiet"), ("diff", "--cached", "--quiet")]:
         if git(root, *flags, check=False).returncode:
             parser.error("commit or stash tracked changes before porting")
