@@ -20,6 +20,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+/// Ends what the child writes: without it, the child died before it was done.
+/// No line has it, since no file name does.
+const END: u8 = 0;
+
 /// A measurement running in a child process. The agent polls `fd` and calls
 /// `read` when it is readable; the child is reaped like any other child.
 pub struct Job {
@@ -42,16 +46,29 @@ impl Job {
         }
         // SAFETY: pipe2 succeeded, so both descriptors are fresh and ours.
         let (r, w) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        // SAFETY: getpid has no preconditions.
+        let parent = unsafe { libc::getpid() };
         // SAFETY: the agent is single-threaded, so the child is a consistent
         // copy. It only measures, writes and exits.
         match unsafe { libc::fork() } {
             0 => {
                 drop(r);
+                // Gone with the agent: a walk nobody waits for would keep
+                // directories of the data disk open.
+                // SAFETY: prctl and getppid take no pointers; _exit leaves
+                // without running the parent's destructors.
+                unsafe {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                    if libc::getppid() != parent {
+                        libc::_exit(1);
+                    }
+                }
                 // Nothing of the agent's but stdio and the pipe: a child left
                 // behind must not hold its lock or its sockets.
                 super::sys::close_now(&super::sys::close_ranges(&[w.as_raw_fd()]));
                 let mut text = measure(layers, containers, volumes).join("\n");
                 text.push('\n');
+                text.push(char::from(END));
                 let mut left = text.as_bytes();
                 while !left.is_empty() {
                     // SAFETY: writing from a buffer we own to a descriptor we own.
@@ -87,8 +104,9 @@ impl Job {
     }
 
     /// Takes what the child has written so far. Once it has closed its end
-    /// (done, or gone), the lines it gave; until then None.
-    pub fn read(&mut self) -> Option<Vec<String>> {
+    /// the lines it gave, or an error if it was gone before it was done: the
+    /// entries it had not reached would count as empty. Until then None.
+    pub fn read(&mut self) -> Option<io::Result<Vec<String>>> {
         let mut chunk = [0u8; 16 << 10];
         loop {
             // SAFETY: reading into a buffer we own from a descriptor we own.
@@ -103,10 +121,10 @@ impl Job {
                 },
             }
         }
-        // Only whole lines: a child that died mid-line gave no number for it.
-        let text = String::from_utf8_lossy(&self.buf);
-        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-        Some(whole.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect())
+        let Some((&END, text)) = self.buf.split_last() else {
+            return Some(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the measurement ended before it was done")));
+        };
+        Some(Ok(String::from_utf8_lossy(text).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()))
     }
 }
 
@@ -226,7 +244,7 @@ mod tests {
             // SAFETY: one valid pollfd.
             unsafe { libc::poll(&mut pfd, 1, 100) };
             if let Some(lines) = job.read() {
-                break lines;
+                break lines.unwrap();
             }
             assert!(std::time::Instant::now() < deadline, "the measurement did not finish");
         };
@@ -241,5 +259,60 @@ mod tests {
         assert_eq!(got.len(), 3001);
         assert_eq!(got, want);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A child killed part way (by the memory killer, say) is a failure, not
+    /// a measurement of the entries it got to.
+    #[test]
+    fn a_killed_job_is_a_failure_not_a_short_measurement() {
+        let root = std::env::temp_dir().join(format!("asagiri-usage-killed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let layers = root.join("layers");
+        // More lines than a pipe holds, so the child is still writing when
+        // it is killed.
+        for i in 0..3000 {
+            fs::create_dir_all(layers.join(format!("{i:064x}"))).unwrap();
+        }
+        let mut job = Job::start(&layers, &root.join("containers"), &root.join("volumes")).unwrap();
+        let mut pfd = libc::pollfd { fd: job.fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd.
+        assert_eq!(unsafe { libc::poll(&mut pfd, 1, 20_000) }, 1, "the child wrote nothing");
+        let mut status = 0;
+        // SAFETY: killing and reaping the child the job forked.
+        unsafe {
+            assert_eq!(libc::kill(job.pid(), libc::SIGKILL), 0);
+            assert_eq!(libc::waitpid(job.pid(), &mut status, 0), job.pid());
+        }
+        assert!(libc::WIFSIGNALED(status), "the child finished first: status {status:#x}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let result = loop {
+            // Another test's fork can hold the pipe's end open for a moment.
+            if let Some(result) = job.read() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline, "the killed child's pipe did not close");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(!job.buf.is_empty(), "nothing had been measured");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Nothing to measure is an answer: no lines, and not a failure.
+    #[test]
+    fn a_job_with_nothing_to_measure_succeeds() {
+        let none = Path::new("/nonexistent/asagiri-usage");
+        let mut job = Job::start(none, none, none).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let result = loop {
+            if let Some(result) = job.read() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline, "the measurement did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        // SAFETY: reaping the child the job forked.
+        unsafe { libc::waitpid(job.pid(), std::ptr::null_mut(), 0) };
+        assert_eq!(result.unwrap(), Vec::<String>::new());
     }
 }

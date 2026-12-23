@@ -132,8 +132,11 @@ pub const ROOT_CLEANUP_PENDING: &str = "container root cleanup is pending";
 /// listens there with [`EGRESS_ICMP_TOKEN`] in `SetEgressRoutes`, and only
 /// then does the agent queue ICMP echo to it; an older agent skips the token
 /// as an entry that is not a CIDR.
+/// 24 adds `UsageFailed`: an older agent answers a failed disk measurement
+/// with the entries it has, and an older host would take `UsageFailed` as the
+/// reply to the next request.
 /// Upgrade host and guest together.
-pub const PROTOCOL: u16 = 23;
+pub const PROTOCOL: u16 = 24;
 
 /// Wire/record version for per-pod keepers (`/run/asagiri-keeper/<pod-id>/keeper`).
 pub const KEEPER_PROTOCOL: u16 = 1;
@@ -556,6 +559,9 @@ pub enum Msg<'a> {
     /// id) or `v` (a volume, by name). BYTES is what it takes on disk.
     Usage(StrList<'a>),
     UsageTooLarge,
+    /// The measurement did not finish, so there are no sizes. Sent in place
+    /// of `Usage`: not a reply to any other request.
+    UsageFailed,
     /// Host → guest: metadata of a path inside a running container's root
     /// (symlinks are not followed). Answered by `FsStat` or `Error`.
     FsStatRequest { id: &'a str, path: &'a str },
@@ -1615,6 +1621,7 @@ pub mod kind {
     pub const NETNS_UNPIN: u16 = 105;
     pub const REOPEN_LOG: u16 = 106;
     pub const RESUME: u16 = 107;
+    pub const USAGE_FAILED: u16 = 108;
 }
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
@@ -2127,6 +2134,7 @@ impl Msg<'_> {
                 o.extend_from_slice(ids.raw);
             }),
             Msg::UsageTooLarge => frame(out, kind::USAGE_TOO_LARGE, |_| {}),
+            Msg::UsageFailed => frame(out, kind::USAGE_FAILED, |_| {}),
             Msg::UsageQuery => frame(out, kind::USAGE_QUERY, |_| {}),
             Msg::Usage(lines) => encode_raw_reply(out, kind::USAGE, lines.count, lines.raw),
             Msg::RetainLayers(ids) => frame(out, kind::RETAIN_LAYERS, |o| {
@@ -2517,6 +2525,7 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
         kind::RETAIN => Msg::Retain(r.list()?),
         kind::RETAIN_LAYERS => Msg::RetainLayers(r.list()?),
         kind::USAGE_TOO_LARGE => Msg::UsageTooLarge,
+        kind::USAGE_FAILED => Msg::UsageFailed,
         kind::USAGE_QUERY => Msg::UsageQuery,
         kind::USAGE => Msg::Usage(r.list()?),
         kind::FS_STAT_REQUEST => Msg::FsStatRequest { id: r.str()?, path: r.str()? },
@@ -3190,6 +3199,7 @@ mod tests {
             kind::CLEANUP_DONE,
             kind::START_REJECTED,
             kind::USAGE_TOO_LARGE,
+            kind::USAGE_FAILED,
             kind::KEEPER_STARTED,
             kind::KEEPER_HELLO,
             kind::INVENTORY,
@@ -3210,7 +3220,7 @@ mod tests {
             cut[4..6].copy_from_slice(&k.to_le_bytes());
             assert!(!takes_no_reply(&cut), "kind {k} gets a reply");
         }
-        assert_eq!(seen.len(), 87, "every defined protocol kind must be classified");
+        assert_eq!(seen.len(), 88, "every defined protocol kind must be classified");
         assert!(!takes_no_reply(&[]), "a frame shorter than its header has no kind");
         assert!(!takes_no_reply(&[0u8; HEADER - 1]), "a partial header has no kind");
     }
@@ -3272,6 +3282,7 @@ mod tests {
         round(Msg::ContainerStats(ContainerStats { read_ns: 1, mem_current: 2, online_cpus: 4, rx_bytes: 9, io_write_bytes: 11, ..Default::default() }));
         round(Msg::TopQuery { id: "c1" });
         round(Msg::UsageQuery);
+        round(Msg::UsageFailed);
         let mut buf = Vec::new();
         encode_usage(&mut buf, &["l 0a1b 4096", "c c1 0", "v data 12288"]);
         let Msg::Usage(lines) = decode(&buf).unwrap() else { panic!() };

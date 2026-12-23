@@ -484,11 +484,22 @@ impl Windows {
 }
 
 /// Where the reader thread leaves `Usage` for whoever asked: a count of
-/// answers so far, and the latest one.
+/// answers so far, and the latest one (None: the measurement failed, or the
+/// VM stopped).
 #[derive(Default)]
 struct UsageSlot {
     lines: Mutex<(u64, Option<Result<Vec<String>, &'static str>>)>,
     arrived: Condvar,
+}
+
+impl UsageSlot {
+    fn publish(&self, answer: Option<Result<Vec<String>, &'static str>>) {
+        let mut g = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 += 1;
+        g.1 = answer;
+        drop(g);
+        self.arrived.notify_all();
+    }
 }
 
 impl Channel {
@@ -558,17 +569,18 @@ impl Channel {
                         on_event(Event::Output { id, stream, data });
                         continue;
                     }
-                    // Not a reply: the guest measures on a thread and sends
-                    // this when done, between other replies.
-                    msg @ (Ok(Msg::Usage(_)) | Ok(Msg::UsageTooLarge)) => {
-                        let mut g = slot.lines.lock().unwrap_or_else(|e| e.into_inner());
-                        g.0 += 1;
-                        g.1 = Some(match msg {
-                            Ok(Msg::Usage(lines)) => Ok(lines.iter().map(str::to_owned).collect()),
-                            _ => Err(asagiri_proto::OVERSIZED_REPLY),
-                        });
-                        drop(g);
-                        slot.arrived.notify_all();
+                    // Not replies: the guest measures in a child process and
+                    // sends one of these when done, between other replies.
+                    Ok(Msg::Usage(lines)) => {
+                        slot.publish(Some(Ok(lines.iter().map(str::to_owned).collect())));
+                        continue;
+                    }
+                    Ok(Msg::UsageTooLarge) => {
+                        slot.publish(Some(Err(asagiri_proto::OVERSIZED_REPLY)));
+                        continue;
+                    }
+                    Ok(Msg::UsageFailed) => {
+                        slot.publish(None);
                         continue;
                     }
                     Ok(Msg::CleanupPending(id)) => { cleaning.pending(id); continue; }
@@ -625,6 +637,7 @@ impl Channel {
             // this dead link while the engine is still accounting exits.
             wins.lose();
             cleaning.lost();
+            slot.publish(None);
             for slot in queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
                 let _ = slot.send(Reply::Error("the VM stopped".into()));
             }
@@ -735,6 +748,20 @@ impl Channel {
         w.out.clear();
         encode(&mut w.out);
         w.write(op, &self.windows, &self.disconnect_reason, None)
+    }
+
+    /// See [`VmLink::usage`].
+    fn usage(&self, wait: std::time::Duration) -> io::Result<Option<Vec<String>>> {
+        let asked = self.usage.lines.lock().unwrap_or_else(|e| e.into_inner()).0;
+        if self.send("UsageQuery", |o| Msg::UsageQuery.encode(o)).is_err() {
+            return Ok(None);
+        }
+        let g = self.usage.lines.lock().unwrap_or_else(|e| e.into_inner());
+        let (g, _) = self.usage.arrived.wait_timeout_while(g, wait, |g| g.0 == asked).unwrap_or_else(|e| e.into_inner());
+        if g.0 == asked {
+            return Ok(None);
+        }
+        g.1.clone().transpose().map_err(io::Error::other)
     }
 
     fn layer_inventory(&self) -> io::Result<Vec<(String, String, u64)>> {
@@ -989,18 +1016,9 @@ impl VmLink {
 
     /// What the guest's layers, containers and volumes take on disk: the
     /// `KIND NAME BYTES` lines of `Msg::Usage`, or None if they don't come
-    /// within `wait` or the VM stops. Oversized measurements return an error.
+    /// within `wait`, the measurement fails or the VM stops. Oversized measurements return an error.
     pub fn usage(&self, wait: std::time::Duration) -> io::Result<Option<Vec<String>>> {
-        let asked = self.rpc.usage.lines.lock().unwrap_or_else(|e| e.into_inner()).0;
-        if self.send("UsageQuery", |o| Msg::UsageQuery.encode(o)).is_err() {
-            return Ok(None);
-        }
-        let g = self.rpc.usage.lines.lock().unwrap_or_else(|e| e.into_inner());
-        let (g, _) = self.rpc.usage.arrived.wait_timeout_while(g, wait, |g| g.0 == asked).unwrap_or_else(|e| e.into_inner());
-        if g.0 == asked {
-            return Ok(None);
-        }
-        g.1.clone().transpose().map_err(io::Error::other)
+        self.rpc.usage(wait)
     }
 
     /// Checks whether `digest` is unpacked in the guest with verified `expected_diff_id`
@@ -1723,6 +1741,48 @@ mod tests {
         // The count comes from the encoder, which never drops silently.
         let many: Vec<String> = (0..100_000u32).map(|i| format!("{}.{}.{}.0/24", 10 + (i >> 16), (i >> 8) & 255, i & 255)).collect();
         assert!(asagiri_proto::encode_set_egress_routes(&mut Vec::new(), &many) > 0);
+    }
+
+    /// A failed measurement and a lost VM each end the wait at once, with no
+    /// sizes, and a measurement after a failed one still answers.
+    #[test]
+    fn a_failed_measurement_or_a_lost_vm_ends_the_wait_for_disk_usage() {
+        use std::time::Duration;
+
+        let (socket, mut guest) = UnixStream::pair().unwrap();
+        guest.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let wait = Duration::from_secs(60);
+        let channel = Channel::new(std::os::fd::OwnedFd::from(socket).into(), wait, wait, wait, |_| {}).unwrap();
+        let mut requests: File = std::os::fd::OwnedFd::from(guest.try_clone().unwrap()).into();
+        let mut asked = || {
+            let mut frame = Vec::new();
+            read_frame(&mut requests, &mut frame).unwrap();
+            assert_eq!(asagiri_proto::decode(&frame).unwrap(), Msg::UsageQuery);
+        };
+        let began = std::time::Instant::now();
+        std::thread::scope(|s| {
+            let mut out = Vec::new();
+            let failed = s.spawn(|| channel.usage(wait));
+            asked();
+            Msg::UsageFailed.encode(&mut out);
+            guest.write_all(&out).unwrap();
+            assert_eq!(failed.join().unwrap().unwrap(), None);
+            assert!(!channel.windows.lock().lost, "a failed measurement must not cost the connection");
+
+            let measured = s.spawn(|| channel.usage(wait));
+            asked();
+            out.clear();
+            asagiri_proto::encode_usage(&mut out, &["v data 4096"]);
+            guest.write_all(&out).unwrap();
+            assert_eq!(measured.join().unwrap().unwrap(), Some(vec!["v data 4096".to_owned()]));
+
+            let lost = s.spawn(|| channel.usage(wait));
+            asked();
+            guest.shutdown(std::net::Shutdown::Both).unwrap();
+            assert_eq!(lost.join().unwrap().unwrap(), None);
+        });
+        assert!(began.elapsed() < wait, "a wait ran to its end: {:?}", began.elapsed());
+        assert_eq!(channel.usage(wait).unwrap(), None, "asking a lost VM returns at once");
     }
 
     #[test]

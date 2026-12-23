@@ -351,10 +351,16 @@ fn serve_loop(mut conn: File, paths: &Paths, node_daemon: Option<super::keeper::
             }
             if measuring.as_ref().is_some_and(|j| j.fd() == pfd.fd) {
                 // The child is reaped like any other (`reap`).
-                if let Some(lines) = measuring.as_mut().and_then(super::usage::Job::read) {
+                if let Some(result) = measuring.as_mut().and_then(super::usage::Job::read) {
                     measuring = None;
                     out.clear();
-                    asagiri_proto::encode_usage(&mut out, &lines);
+                    match result {
+                        Ok(lines) => asagiri_proto::encode_usage(&mut out, &lines),
+                        Err(e) => {
+                            eprintln!("asagiri-init: system df: {e}");
+                            Msg::UsageFailed.encode(&mut out);
+                        }
+                    }
                     outbox.send_urgent(conn_fd, &out)?;
                 }
                 continue;
@@ -802,7 +808,7 @@ fn serve_loop(mut conn: File, paths: &Paths, node_daemon: Option<super::keeper::
                                 // Answered at once, unmeasured, rather than
                                 // left to the daemon's wait.
                                 eprintln!("asagiri-init: system df: {e}");
-                                asagiri_proto::encode_usage(&mut out, &[] as &[String]);
+                                Msg::UsageFailed.encode(&mut out);
                                 outbox.send_urgent(conn_fd, &out)?;
                             }
                         }
