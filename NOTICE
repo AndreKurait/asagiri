@@ -3800,7 +3800,7 @@ Used by:
 - socket2 0.6.5 (https://github.com/rust-lang/socket2)
 - syn 1.0.109 (https://github.com/dtolnay/syn)
 - system-deps 6.2.2 (https://github.com/gdesmott/system-deps)
-- tar 0.4.47 (https://github.com/composefs/tar-rs)
+- tar 0.4.46 (https://github.com/composefs/tar-rs)
 - tempfile 3.27.0 (https://github.com/Stebalien/tempfile)
 - toml_datetime 0.6.3 (https://github.com/toml-rs/toml)
 - tungstenite 0.30.0 (https://github.com/snapview/tungstenite-rs)
