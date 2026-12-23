@@ -1,5 +1,5 @@
 // parity: macos windows linux
-// Settings → Appearance → Close the window to the tray: a Linux-only
+// Settings → General → Close the window to the tray: a Linux-only
 // setting (Windows and macOS always close to the tray, so it has nothing
 // to do there). The native icon, menu and close cannot be tested headless:
 // this covers the toggle rendering and the pref round-trip only.

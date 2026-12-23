@@ -167,6 +167,11 @@ pub struct BootOptions {
     /// M3+ / macOS 15+ (`None` defaults to `false`; callers resolve
     /// `ASAGIRI_NESTED_VIRTUALIZATION` / `vm.json` before constructing `BootOptions`).
     pub nested_virtualization: Option<bool>,
+    /// Optional macOS VMM backend chosen by the caller (`"hvf"` or `"vz"`).
+    /// When `None` (`asagiri boot`, `asagiri bench`, `asagiri run`), `Guest::boot` loads
+    /// `"vmm"` from `vm.json`; the daemon passes its locked-in choice so a
+    /// concurrent `asagiri vm set --vmm` mid-boot cannot flip the backend.
+    pub vmm: Option<&'static str>,
 }
 
 fn console_output(opts: &BootOptions) -> io::Result<Option<OwnedFd>> {
@@ -257,6 +262,12 @@ impl Guest {
         if translated() {
             return Err(io::Error::other("this is Asagiri for Intel Macs, and this Mac has Apple silicon: install Asagiri for Apple silicon from andrekurait.github.io/asagiri"));
         }
+        #[cfg(target_os = "macos")]
+        if let Some(vmm) = opts.vmm {
+            asagiri_vmm::set_vmm_config(Some(vmm));
+        } else {
+            asagiri_vmm::set_vmm_config(crate::daemon::engine::vm_vmm_config());
+        }
         if !Vm::is_supported() {
             return Err(io::Error::other(if cfg!(target_os = "linux") {
                 "on Linux, Asagiri runs containers on this machine's kernel and needs root: sudo asagiri daemon"
@@ -339,8 +350,11 @@ impl Guest {
         } else { None };
         let dir = guest_dir();
         let cmdline = Self::kernel_cmdline(opts);
-        let userspace_nat = opts.userspace_nat.unwrap_or_else(crate::daemon::engine::userspace_nat);
-        let shared_nat = !userspace_nat && opts.shared_nat.unwrap_or_else(crate::daemon::engine::shared_nat);
+        let (shared_nat, userspace_nat) = crate::daemon::engine::effective_nat_modes(
+            opts.shared_nat.unwrap_or_else(crate::daemon::engine::shared_nat),
+            opts.userspace_nat.unwrap_or_else(crate::daemon::engine::userspace_nat),
+            asagiri_vmm::hvf_active(),
+        );
         let nested_virtualization = opts.nested_virtualization.unwrap_or(false);
         let cfg = Config {
             cpus: opts.cpus.unwrap_or(2),
@@ -359,7 +373,7 @@ impl Guest {
             share: opts.data_disk.then(mac_share),
             // arm64 images on an Intel Mac: qemu-user, shared in as Rosetta is.
             emulator: emulator_dir().map(|d| (d, EMULATOR_TAG.to_owned())),
-            rosetta_tag: opts.data_disk.then(|| "rosetta".to_owned()),
+            rosetta_tag: (opts.data_disk && !asagiri_vmm::hvf_active()).then(|| "rosetta".to_owned()),
             nested_virtualization,
         };
         if !cfg.kernel.is_file() {

@@ -439,7 +439,10 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         ("DELETE", p) if p.strip_prefix("/asagiri/usb/").is_some_and(|l| !l.is_empty()) => {
             return reply(w, super::usb::detach(p.strip_prefix("/asagiri/usb/").unwrap_or_default()), 200);
         }
-        ("POST", "/asagiri/resources") => return reply(w, set_resources(req).map(|()| resources(engine)), 200),
+        ("POST", "/asagiri/resources") => {
+            engine.sync_vmm_if_asleep();
+            return reply(w, set_resources(req).map(|()| resources(engine)), 200);
+        }
         ("POST", p) if p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/ports")).is_some_and(|id| !id.is_empty()) => {
             let id = p.strip_prefix("/asagiri/containers/").and_then(|r| r.strip_suffix("/ports")).unwrap_or_default();
             return reply(w, set_ports(req, engine, id), 204);
@@ -899,6 +902,8 @@ fn info(engine: &Engine) -> Value {
         "AsagiriAgentMemory": engine.agent_rss().unwrap_or(0),
         "AsagiriVmUplink": uplink,
         "AsagiriVmAwake": engine.is_awake(),
+        "AsagiriVmBackend": engine.vmm_backend(),
+        "AsagiriVmBackendSource": super::engine::vmm_backend_source(),
         "AsagiriStopped": engine.is_stopped(),
         "AsagiriMemoryCeiling": memory_ceiling,
         "AsagiriMemoryTarget": memory_target,
@@ -917,6 +922,9 @@ fn info(engine: &Engine) -> Value {
     v["AsagiriMemoryReason"] = json!(mem_status.reason.map(|r| r.as_str()));
     #[cfg(target_os = "macos")]
     {
+        if let Some(env_vmm) = super::engine::vmm_env() {
+            v["AsagiriVmBackendEnv"] = json!(env_vmm);
+        }
         v["AsagiriNestedVirtualization"] = json!(engine.nested_virtualization());
         v["AsagiriNestedVirtualizationConfigured"] = json!(super::engine::nested_virtualization());
         v["AsagiriNestedVirtualizationSupported"] = json!(super::engine::nested_virtualization_supported());
@@ -1835,6 +1843,7 @@ fn resources(engine: &Engine) -> Value {
     // macOS and reported read-only from host /dev/kvm on Linux and WSL2 (#1437).
     #[cfg(target_os = "macos")]
     {
+        engine.sync_vmm_if_asleep();
         swap_payload(&mut v, e::vm_swap_mib(), engine.swap_mib());
         nested_virtualization_payload(
             &mut v,
@@ -2423,6 +2432,7 @@ fn run_pull(req: &Request, engine: &Engine, reference: &Reference, wanted: &Plat
     let mut result = client.fetch_tee(&engine.store, reference, wanted, &on_progress, &job.cancel, None);
     // An image built only for amd64 runs through Rosetta, as on Docker Desktop.
     if let Err(asagiri_image::registry::Error::NoPlatform { available, .. }) = &result {
+        engine.sync_vmm_if_asleep();
         let amd64 = Platform { os: "linux".into(), architecture: "amd64".into(), variant: None };
         if req.query("platform").is_none_or(str::is_empty) && *wanted != amd64 && available.iter().any(|a| a == "linux/amd64") && amd64_runs() {
             line(json!({"status": format!("{} has no {wanted} image; using linux/amd64 through Rosetta", reference.short())}));

@@ -181,6 +181,24 @@ pub struct VsockStream {
 /// What `Vm::listen` calls for each connection the agent makes.
 pub type Handler = Box<dyn Fn(VsockStream) + Send + Sync>;
 
+/// Records the macOS `"vmm"` setting from `vm.json` (no-op on Linux).
+pub fn set_vmm_config(_vmm: Option<&str>) {}
+
+/// True when this host can run Asagiri's native macOS Hypervisor.framework backend.
+pub fn hvf_supported() -> bool {
+    false
+}
+
+/// True when Asagiri's native macOS Hypervisor.framework backend is active.
+pub fn hvf_active() -> bool {
+    false
+}
+
+/// Active backend name surfaced in `/info` and `asagiri diag`.
+pub fn vmm_backend() -> &'static str {
+    "linux"
+}
+
 /// Rosetta is a macOS feature.
 pub fn rosetta_installed() -> bool {
     false

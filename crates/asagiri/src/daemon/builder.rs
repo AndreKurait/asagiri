@@ -50,6 +50,27 @@ fn is_pinned(store: &asagiri_image::Store, i: &asagiri_image::Image) -> bool {
     PINNED_CONFIGS.contains(&i.config_digest.as_str()) && store.check_image(i).is_ok()
 }
 
+/// True when an existing builder container had `/usr/bin/buildkit-qemu-x86_64`
+/// replaced with a 0-byte file by `hide_amd64_qemu` under an earlier Rosetta
+/// session, so switching to a non-Rosetta backend (such as HVF) recreates the
+/// container (keeping its cache volume) and restores QEMU emulation for amd64.
+fn amd64_qemu_is_hidden(engine: &Engine, id: &str) -> bool {
+    let Ok(stream) = engine.copy(id, asagiri_proto::copy_op::STAT, &format!("/usr/bin/{AMD64_QEMU}"), 0) else {
+        return false;
+    };
+    let Ok(mut f) = stream.try_clone_file() else {
+        return false;
+    };
+    let Ok(frame) = api::guest_frame(&mut f) else {
+        return false;
+    };
+    matches!(asagiri_proto::decode(&frame), Ok(asagiri_proto::Msg::CopyStat { entry, .. }) if entry.size == 0)
+}
+
+fn builder_usable(engine: &Engine, id: &str) -> bool {
+    container_is_pinned(engine, id) && (asagiri_vmm::rosetta_installed() || !amd64_qemu_is_hidden(engine, id))
+}
+
 fn container_is_pinned(engine: &Engine, id: &str) -> bool {
     engine.with(id, |c| PINNED_CONFIGS.contains(&c.spec.image_id.as_str())).unwrap_or(false)
 }
@@ -383,6 +404,49 @@ fn create_body_from(requested: Option<&Value>) -> Value {
     body
 }
 
+fn create_request_from_spec(spec: &super::engine::Spec) -> Value {
+    let mut host = serde_json::Map::new();
+    if !spec.network_mode.is_empty() && spec.network_mode != "default" {
+        host.insert("NetworkMode".into(), json!(spec.network_mode));
+    }
+    if !spec.dns.is_empty() {
+        host.insert("Dns".into(), json!(spec.dns));
+    }
+    if !spec.dns_search.is_empty() {
+        host.insert("DnsSearch".into(), json!(spec.dns_search));
+    }
+    if !spec.dns_options.is_empty() {
+        host.insert("DnsOptions".into(), json!(spec.dns_options));
+    }
+    if !spec.extra_hosts.is_empty() {
+        let extra: Vec<String> = spec
+            .extra_hosts
+            .iter()
+            .filter_map(|line| line.split_once('\t').map(|(ip, name)| format!("{name}:{ip}")))
+            .collect();
+        if !extra.is_empty() {
+            host.insert("ExtraHosts".into(), json!(extra));
+        }
+    }
+    let mut req = json!({ "HostConfig": host });
+    if !spec.env.is_empty() {
+        req["Env"] = json!(spec.env);
+    }
+    req
+}
+
+/// Replaces an unusable builder container. When the old container was Asagiri's
+/// genuine pinned builder (e.g. migrating from VZ/Rosetta to HVF after hiding
+/// `buildkit-qemu-x86_64`), preserves its buildx network/env/DNS options (Kiri-209);
+/// an unpinned container is replaced cleanly with defaults.
+fn replace_builder(engine: &Engine, old_id: &str, say: &mut dyn FnMut(&str)) -> Result<String, Error> {
+    let saved = container_is_pinned(engine, old_id)
+        .then(|| engine.with(old_id, |c| create_request_from_spec(&c.spec)).ok())
+        .flatten();
+    let _ = engine.remove(old_id, true, false);
+    create_with(engine, saved.as_ref(), say)
+}
+
 fn create(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<String, Error> {
     create_with(engine, None, say)
 }
@@ -452,12 +516,11 @@ pub(super) fn start_with_trust(engine: &Engine, key: &str, pending: &std::sync::
         }
         return Ok(());
     }
-    let id = if container_is_pinned(engine, &id) {
+    let id = if builder_usable(engine, &id) {
         id
     } else {
-        crate::diag::warn!("replacing unpinned builder container before start", id = &id[..id.len().min(12)]);
-        let _ = engine.remove(&id, true, false);
-        create(engine, &mut |_| {})?
+        crate::diag::warn!("replacing builder container before start", id = &id[..id.len().min(12)]);
+        replace_builder(engine, &id, &mut |_| {})?
     };
     write_config(engine, &id)?;
     engine.start(&id)?;
@@ -808,16 +871,15 @@ fn ensure_running(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<String, 
 /// Under [`ENSURE`]. `held` is how many of [`BUILDS`] are the caller's own.
 fn ensure_running_locked(engine: &Engine, say: &mut dyn FnMut(&str), held: usize) -> Result<String, Error> {
     let (id, status) = match find(engine) {
-        Some((id, status)) if container_is_pinned(engine, &id) => (id, status),
+        Some((id, status)) if builder_usable(engine, &id) => (id, status),
         // Replaced only between builds, as a stale config is: removing it
         // now would cut off a build or a buildx session using it.
         Some((old_id, _)) if BUILDS.load(Ordering::Relaxed) > held || engine.running_execs(&old_id) > 0 => {
-            return Err(Error::Conflict("Asagiri's builder runs an unpinned image and is in use; it is replaced when its builds finish".into()));
+            return Err(Error::Conflict("Asagiri's builder has to be replaced and is in use; it is replaced when its builds finish".into()));
         }
         Some((old_id, _)) => {
-            crate::diag::warn!("replacing unpinned builder container", id = &old_id[..old_id.len().min(12)]);
-            let _ = engine.remove(&old_id, true, false);
-            (create(engine, say)?, Status::Created)
+            crate::diag::warn!("replacing builder container", id = &old_id[..old_id.len().min(12)]);
+            (replace_builder(engine, &old_id, say)?, Status::Created)
         }
         None => (create(engine, say)?, Status::Created),
     };
@@ -2733,5 +2795,44 @@ mod tests {
 
         drop(engine);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_request_from_spec_preserves_buildx_options() {
+        let mut spec: super::super::engine::Spec = serde_json::from_value(json!({
+            "image": IMAGE,
+            "image_id": "sha256:test",
+            "entrypoint": [],
+            "cmd": [],
+            "env": ["HTTP_PROXY=http://proxy.internal:3128", "NO_PROXY=localhost"],
+            "cwd": "",
+            "user": "",
+            "auto_remove": false,
+            "network_mode": "host",
+            "labels": {},
+            "dns": ["1.1.1.1"],
+            "dns_search": ["corp.local"],
+            "dns_options": ["ndots:2"],
+            "extra_hosts": ["10.0.0.5\treg.internal"]
+        }))
+        .unwrap();
+        let saved = create_request_from_spec(&spec);
+        let body = create_body_from(Some(&saved));
+        assert_eq!(body["Env"], json!(["HTTP_PROXY=http://proxy.internal:3128", "NO_PROXY=localhost"]));
+        assert_eq!(body["HostConfig"]["NetworkMode"], "host");
+        assert_eq!(body["HostConfig"]["Dns"], json!(["1.1.1.1"]));
+        assert_eq!(body["HostConfig"]["DnsSearch"], json!(["corp.local"]));
+        assert_eq!(body["HostConfig"]["DnsOptions"], json!(["ndots:2"]));
+        assert_eq!(body["HostConfig"]["ExtraHosts"], json!(["reg.internal:10.0.0.5"]));
+
+        // Default network mode and empty fields are omitted cleanly.
+        spec.network_mode = "default".into();
+        spec.env.clear();
+        spec.extra_hosts.clear();
+        let saved_default = create_request_from_spec(&spec);
+        let body_default = create_body_from(Some(&saved_default));
+        assert!(body_default.get("Env").is_none());
+        assert!(body_default["HostConfig"].get("NetworkMode").is_none());
+        assert!(body_default["HostConfig"].get("ExtraHosts").is_none());
     }
 }

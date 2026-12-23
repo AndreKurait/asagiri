@@ -37,8 +37,10 @@ component evidence remain in `docs/verification/` and the audit JSON records.
 
 ## Full synchronization through 2026-12-19
 
-The tree contains upstream `main` through libracoder/kiri@e4f744ee
-(2026-12-19), except for the parts listed under [Not taken](#not-taken).
+The tree contains upstream `main` through libracoder/kiri@f9c62f27
+(2026-12-23), except for the parts listed under [Not taken](#not-taken). The
+full synchronization ended at e4f744ee (2026-12-19); the later merges in the
+table below follow the same method.
 
 ### Method
 
@@ -66,6 +68,7 @@ These merges are in the first-parent history, oldest first:
 | Merge the daemon and engine ports of open Kiri pull requests | | group b |
 | Merge the setup, Windows and window ports of open Kiri pull requests | | group c |
 | Merge main and the follow-ups to pull request 545 | | Asagiri `main` |
+| Merge Kiri upstream through 2026-12-23 | `f9c62f27` | the HVF backend series (Kiri-1547, 1548, 1582, 1583, 1585 to 1587), Settings, General (Kiri-1571) |
 
 ### Deliberate differences
 
@@ -85,6 +88,7 @@ These merges are in the first-parent history, oldest first:
 | Forge | off by default, not bundled, no download address, no `kfg` alias | bundled, on by default |
 | GPU (Kiri-1546) | off by default (`asagiri gpu enable`, Settings, GPU): until then the Docker API refuses every `--gpus`, DeviceRequest and CDI `--device` name, and the CRI runtime (itself off unless `ASAGIRI_CONTAINERD_API=1`) refuses GPU CDI names (`gpu.asagiri.dev/*` and kinds ending in `/gpu`), and on Apple silicon no Metal bridge socket is served and nothing is relayed on vsock 1046; the inference proxy and the bridge's `/v1/info` probe take the host-loopback rules (`ASAGIRI_HOST_LOOPBACK`, router ports), and the bridge reads a request body only on the routes that take one (compute 16 MiB, inference 4 MiB); the built-in CDI vendor is `gpu.asagiri.dev`; the DRA plugin's API client trusts the platform when the kubeconfig names no CA | on by default; `gpu.runkiri.com` |
 | Outbound relay | the host egress relay refuses loopback, link-local, multicast, `host.docker.internal` and the VM's subnet (`egress_allowed`) | |
+| Userspace NAT and HVF networking | the VM's DNS queries go only to a nameserver the Mac is configured with, and are dropped when it has none; a loopback nameserver is used only while `ASAGIRI_HOST_LOOPBACK` is on and the daemon does not refuse port 53; destinations and gateway ports pass the proved `remote_for` and `remote_refused` checks | falls back to 1.1.1.1 |
 | BuildKit | Asagiri's HTTP/2 bridge for `/grpc` and `/session` | a gRPC relay |
 | Registries | settings in Asagiri's own files; no `asagiri registry` command | `daemon.json` mirrors and insecure registries, `registry` command |
 | Windows launch | opening the window revives the daemon and never wakes a stopped engine | launch wakes the engine |
