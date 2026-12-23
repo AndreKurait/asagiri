@@ -1523,7 +1523,7 @@ fn start_vm_relays_inner(
 /// is far below what a busy VM's published ports, egress and UDP sessions
 /// need. This buys headroom; HALF_CLOSED_IDLE is what keeps the sessions
 /// from piling up in the first place.
-fn raise_nofile() {
+pub(super) fn raise_nofile() {
     // SAFETY: getrlimit/setrlimit on a zeroed rlimit of this process.
     unsafe {
         let mut rl: libc::rlimit = std::mem::zeroed();
