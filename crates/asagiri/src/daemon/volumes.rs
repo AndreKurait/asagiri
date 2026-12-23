@@ -62,8 +62,9 @@ impl Volumes {
 
     fn save_catalog(&self, durable: bool) -> io::Result<()> {
         let tmp = self.path.with_extension("json.tmp");
-        let file = std::fs::File::create(&tmp)?;
-        serde_json::to_writer(&file, &self.list)?;
+        let json = serde_json::to_vec(&self.list)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        io::Write::write_all(&mut file, &json)?;
         if durable { file.sync_all()?; }
         std::fs::rename(tmp, &self.path)?;
         if durable { std::fs::File::open(self.path.parent().ok_or_else(|| io::Error::other("missing volume catalog directory"))?)?.sync_all()?; }

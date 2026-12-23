@@ -101,18 +101,20 @@ fn source_group(args: &[String]) -> io::Result<()> {
     let mut rest = rest;
     let mut external_network = false;
     let mut destination = None;
-    while action == "capture-group" {
-        match rest {
-            [flag, tail @ ..] if flag == "--external-network" && !external_network => {
-                external_network = true;
-                rest = tail;
+    if action == "capture-group" {
+        loop {
+            match rest {
+                [flag, tail @ ..] if flag == "--external-network" && !external_network => {
+                    external_network = true;
+                    rest = tail;
+                }
+                [flag, file, tail @ ..] if flag == "--destination" && destination.is_none() => {
+                    destination = Some(file);
+                    rest = tail;
+                }
+                [flag, ..] if flag.starts_with("--") => return Err(io::Error::other(format!("invalid or incomplete capture option {flag}"))),
+                _ => break,
             }
-            [flag, file, tail @ ..] if flag == "--destination" && destination.is_none() => {
-                destination = Some(file);
-                rest = tail;
-            }
-            [flag, ..] if flag.starts_with("--") => return Err(io::Error::other(format!("invalid or incomplete capture option {flag}"))),
-            _ => break,
         }
     }
     let Some((name, containers)) = rest.split_first() else { return Err(io::Error::other("missing checkpoint name")); };

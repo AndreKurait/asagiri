@@ -1016,11 +1016,10 @@ impl Networks {
 
     fn write_networks(&self, durable: bool) -> io::Result<()> {
         let user: Vec<_> = self.list.iter().filter(|n| !n.builtin()).collect();
+        let json = serde_json::to_vec(&user)?;
         let tmp = self.path.with_extension("json.tmp");
-        let file = std::fs::File::create(&tmp)?;
-        let mut writer = std::io::BufWriter::new(&file);
-        serde_json::to_writer(&mut writer, &user)?;
-        std::io::Write::flush(&mut writer)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        io::Write::write_all(&mut file, &json)?;
         if durable { file.sync_all()?; }
         std::fs::rename(tmp, &self.path)
     }
