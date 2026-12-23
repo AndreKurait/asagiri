@@ -1,6 +1,23 @@
 Asagiri is an independent Docker-compatible engine derived from Kiri.
 
-## Changes since stable 0.1.18
+## Changes since stable 0.1.19
+
+- Asagiri is up to date with upstream Kiri through 2026-12-23: 16 more upstream commits, each kept with its original author (#561, #575). Four of them were taken ahead of the merge as ports (#567, #568).
+- GPU support from upstream is included and is off until `asagiri gpu enable` (Kiri-1546): `--gpus`, device requests and CDI `--device`, WSL2's `/dev/dxg` on Windows, a Metal bridge and an inference proxy on Apple silicon, the `asagiri gpu` command and Settings > GPU. While it is off, every device request and CDI `--device` name is refused and no Metal bridge socket is served. The inference proxy follows Asagiri's host-loopback rules (#561).
+- On a Mac, `asagiri vm set --vmm auto|hvf|vz` chooses the VM backend, and `/info`, `asagiri vm status` and `asagiri diag` name it. Virtualization.framework stays the default. The Hypervisor.framework backend takes upstream's disk, VirtioFS, vsock, balloon and userspace NAT fixes (Kiri-1547, 1548, 1582, 1583, 1585 to 1587) (#575).
+- With the userspace NAT or the Hypervisor.framework backend on, the VM's DNS can also use the Mac's IPv6 nameserver. A loopback nameserver is used only while `ASAGIRI_HOST_LOOPBACK` is on, no container publishes port 53 and the engine does not refuse port 53. Unlike upstream, there is no fallback to a public resolver: with no usable nameserver the query is dropped (#575).
+- On a Mac, a container that runs a DNS resolver no longer uses up the VM's UDP flows. A DNS flow ends after 10 seconds idle, the table holds 2,048 flows instead of 256, and a full table gives up the flow closest to its end (Kiri-1573) (#567).
+- A classic build (`DOCKER_BUILDKIT=0 docker build`, or any client that sends `POST /build`) keeps the images its `FROM` and `COPY --from` lines used, as Docker does, so they can be inspected afterwards. A name already in the store stays on its image unless the build asked for `--pull`. The first classic build from a base downloads it twice (#572).
+- `docker system df` stops waiting at once when the VM is lost, instead of hanging for two minutes. A disk measurement that did not finish leaves sizes unmeasured instead of recording volumes as 0 bytes (#573).
+- A container's `NetworkID` is the ID of the network it joined, as in Docker: empty until the first start, and unchanged when a network of the same name is removed and made again while the container is stopped. `docker ps --filter network=` follows it, so a container that never started matches by the network's name and not by its ID (#574).
+- Connecting a stopped container to a network it is already on succeeds, as in Docker; Testcontainers' `exposeHostPorts` makes that call (Kiri-1570). The stale-install check ignores what a login shell prints (Kiri-1572) (#568).
+- Settings has a General tab, first in the list, with language, closing the window, sign-in, shell PATH and Plugins (Kiri-1571). The Settings page no longer cuts off shadows and focus rings at its start edge (Kiri-1560) (#568, #575).
+- The TLS, HTTP and archive crates are updated, among them rustls 0.23.49, hyper 1.13.1, h2 0.4.21 and flate2 1.1.11 (#565).
+- Not taken from upstream: the Forge pin and download (Kiri-1574) (#575).
+
+## Earlier releases
+
+The 0.1.19 changes include:
 
 - Asagiri is up to date with upstream Kiri through 2026-12-22, past the Kiri 0.3.4 release: 33 more upstream commits, each kept with its original author (#555, #558, #559).
 - `docker buildx` on the docker driver works on its first run, while BuildKit is still being pulled and started, and its builds accept `--add-host name:host-gateway` (Kiri-1307). `docker history` honours `--platform` (Kiri-1503). Removing a network that is in use or pre-defined answers 403, as Docker does (Kiri-1520) (#555).
@@ -19,8 +36,6 @@ Asagiri is an independent Docker-compatible engine derived from Kiri.
 - `docker events` filters for `container`, `network`, `volume` and `daemon` match a prefix of the ID or name, as Docker does; `image` is not prefix-matched: it matches an image ID or reference exactly, or the familiar name without a tag, so `image=alpine` matches `alpine:latest` (Kiri-1540) (#559).
 - Not taken from upstream: digest references in `RepoTags` for images pulled only by digest (Kiri-1521), kept empty as Docker 28 answers, so a Docker 29 `docker images` does not list such images; and env_file through `docker compose config --no-env-resolution` (Kiri-1526). Asagiri still reports Docker 27.5.1 compatibility with API 1.48 (#555).
 - The Windows release's Defender scan waits until the Defender engine is running, tries once to bring it back (starting the service or updating signatures), and after an engine restart detects the EICAR control again and rescans the interrupted file once. A release still fails if Defender does not come back (#556).
-
-## Earlier releases
 
 The 0.1.18 changes include:
 
