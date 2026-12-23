@@ -3528,6 +3528,9 @@ mod tests {
             eprintln!("skipped: needs root to keep owners");
             return;
         }
+        // It holds a descriptor per folder, past a soft limit of 1024. The
+        // agent starts with a higher one; here another test may not have.
+        super::super::relay::raise_nofile();
         let root = scratch("deepdelta");
         let names: Vec<String> = (1..=1000).map(|n| "d/".repeat(n)).collect();
         let file = format!("{}f", "d/".repeat(1000));
