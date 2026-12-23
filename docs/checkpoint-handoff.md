@@ -1,15 +1,54 @@
 # Move a checkpoint group between hosts
 
-This experimental workflow moves a group of containers with non-TTY streams
-and private engine-managed bridge networks. Install matching builds on both
-hosts. The destination needs compatible guest CPU features, kernel, CRIU and
-image layers. `checkpoint preflight` reports the source mounts and other
-dependencies. Arrange any host bind mounts separately. The checkpoint can
-carry the container writable layer and data in engine-managed volumes.
+Live checkpoints are experimental and off by default. This workflow moves a
+group of containers with non-TTY streams and private engine-managed bridge
+networks. It has been tried between two engines on one physical Mac. Moving a
+group between two physical machines, and x86_64 handoffs, have not been
+tried.
+
+Install matching builds on both hosts. The destination needs compatible guest
+CPU features, kernel, CRIU and image layers. `checkpoint preflight` reports
+the source mounts and other dependencies. Arrange any host bind mounts
+separately. The checkpoint can carry the container writable layer and data in
+engine-managed volumes.
+
+## Turn the feature on
+
+Set `ASAGIRI_LIVE_CHECKPOINT=1` in the environment of the Asagiri engine
+(`asagiri daemon`) on both hosts, and restart it. Any other value, or none,
+leaves the feature off. On native Linux with systemd, add it to the engine's
+service with `systemctl edit`. On Windows the engine runs in the WSL
+distribution, so set it there. The Windows app does not pass it on.
+
+The engine also needs CRIU:
+
+- On native Linux, install the host packages listed in
+  [Linux package assembly](../packaging/README.md#linux-package-assembly).
+- On a Mac, build the guest from source with `ASAGIRI_CRIU_RUNTIME`, as
+  [Guest checkpoint runtime](../packaging/README.md#guest-checkpoint-runtime)
+  describes. The official packages do not contain CRIU, so the setting alone
+  does not enable capture with them.
+
+`asagiri checkpoint platform` shows `"liveCapture": true` when both parts are
+in place. `docker version` then reports the engine as experimental, which the
+Docker CLI requires for `docker checkpoint`.
+
+Without the setting, the engine answers every checkpoint request with "does
+not support", the guest does not look for CRIU, and containers run as they do
+in an engine without the feature. One thing outlives it: a container fenced
+by a capture stays fenced. Turn the setting back on to release or retire it
+before you start or remove it.
+
+## Protect the archives
 
 Checkpoint archives contain process memory, files and potentially credentials.
 Create them with restrictive permissions and transfer them over an authenticated
 encrypted channel. Keep the archives until you finish verifying the cutover.
+
+The engine keeps each capture in `containers/<id>/checkpoints/<name>` under its
+data directory (`/var/lib/asagiri` on the guest's data disk on a Mac). The
+directories are readable by root only (mode 0700). The files Asagiri writes
+there, and the archives `asagiri checkpoint export` creates, have mode 0600.
 
 ## Capture and stage the destination
 
