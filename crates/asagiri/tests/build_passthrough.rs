@@ -125,7 +125,6 @@ struct Ran {
     stdin: Vec<u8>,
     requests: Vec<String>,
     stderr: String,
-    pid: u32,
 }
 
 /// `asagiri build ARGS` with these bytes on its stdin and `ASAGIRI_NATIVE_BUILD`
@@ -143,7 +142,6 @@ fn asagiri_forge(env: &Env, args: &[&str], native_env: Option<&str>, stdin: &[u8
         cmd.env("ASAGIRI_NATIVE_BUILD", v);
     }
     let mut child = cmd.current_dir(&env.dir).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-    let pid = child.id();
     let mut input = child.stdin.take().unwrap();
     let bytes = stdin.to_vec();
     std::thread::spawn(move || {
@@ -170,7 +168,7 @@ fn asagiri_forge(env: &Env, args: &[&str], native_env: Option<&str>, stdin: &[u8
         .unwrap_or_default();
     let stdin = std::fs::read(env.out.join("stdin")).unwrap_or_default();
     let requests = env.requests.lock().unwrap().clone();
-    Ran { argv, stdin, requests, stderr, pid }
+    Ran { argv, stdin, requests, stderr }
 }
 
 fn build_argv(args: &[&str]) -> Vec<String> {
@@ -279,10 +277,12 @@ fn a_fallback_hands_docker_the_stdin_dockerfile_and_keeps_its_id_file_private() 
     assert_eq!(&ran.argv[2..], &["-f", "-", ctx.as_str()]);
     let iid = PathBuf::from(std::fs::read_to_string(env.out.join("iidpath")).unwrap().trim());
     assert_eq!(ran.argv[1], format!("--iidfile={}", iid.display()));
-    assert!(!iid.display().to_string().contains(&ran.pid.to_string()), "the name is not the process id: {}", iid.display());
     let dir = iid.parent().unwrap();
     assert_ne!(dir, std::env::temp_dir().as_path(), "a folder of its own, not the shared one");
-    assert!(dir.file_name().unwrap().to_str().unwrap().len() >= 32, "a random name: {}", dir.display());
+    // All of it is random hex. Whether it holds the process id's digits says
+    // nothing: 32 random digits hold any four now and then.
+    let random = dir.file_name().unwrap().to_str().unwrap().strip_prefix("asagiri-build-").unwrap_or_default();
+    assert!(random.len() == 32 && random.bytes().all(|b| b.is_ascii_hexdigit()), "a random name: {}", dir.display());
     let listing = std::fs::read_to_string(env.out.join("iiddir")).unwrap();
     assert!(listing.starts_with("drwx------"), "only the user enters it: {listing}");
     assert!(!iid.exists() && !dir.exists(), "removed after the build");
