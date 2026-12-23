@@ -232,7 +232,7 @@ const USAGE_LINES: &[&str] = &[
     #[cfg(target_os = "linux")]
     "       asagiri node enable [--yes] | disable [--yes]   Asagiri as a Kubernetes node's runtime (systemd hosts)",
     #[cfg(target_os = "macos")]
-    "       asagiri vm [status | set --shared-nat on|off]   VM networking (off avoids macOS InternetSharing)",
+    "       asagiri vm [status | set [--vmm auto|hvf|vz] [--shared-nat on|off] [--userspace-nat on|off] [--nested-virtualization on|off]]   macOS VM settings",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     "       asagiri import [orbstack | desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]",
     #[cfg(windows)]

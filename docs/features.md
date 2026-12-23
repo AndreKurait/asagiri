@@ -225,7 +225,7 @@ On macOS, Linux, and Windows with the Asagiri WSL distro, `asagiri scan IMAGE` s
   when its window closes, with the VM's state, running containers (click one
   to open it) and Start/Stop (`asagiri engine start | stop | restart | status [--json]`
   controls and inspects the engine from the terminal without waking a sleeping VM);
-  Settings → Appearance → Closing the window can
+  Settings → General → Closing the window can
   either keep the window hidden or free its page's memory until opened again
 - **Kubernetes**: `asagiri k8s start` — a single-node k3s cluster in one
   container, ready in ~20 s, as the `asagiri` kubectl context

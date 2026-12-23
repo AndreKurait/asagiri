@@ -11,7 +11,7 @@ use std::io;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, RwLock, TryLockError, Weak, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, RwLock, TryLockError, Weak, atomic::{AtomicBool, AtomicU8, Ordering}};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -207,6 +207,8 @@ impl ConnectionOwner {
 
 impl Vm {
     pub fn is_supported() -> bool {
+        // Explicit ASAGIRI_VMM=hvf requires HVF support; a saved `vm.json` `"vmm": "hvf"`
+        // on an unsupported Mac falls back to Virtualization.framework cleanly.
         #[cfg(target_arch = "aarch64")]
         if crate::hvf::enabled_by_env() {
             return crate::hvf::is_supported();
@@ -222,8 +224,12 @@ impl Vm {
         // directory up; it moves into the VM that starts.
         let disk_lock = cfg.disk_lock.take();
         #[cfg(target_arch = "aarch64")]
-        if crate::hvf::enabled_by_env() {
+        if crate::hvf::enabled_by_env() || hvf_active() {
             return crate::hvf::HvfVm::start(cfg).map(|h| Vm(VmBackend::Hvf(h), disk_lock));
+        }
+        #[cfg(target_arch = "aarch64")]
+        if hvf_requested() && !crate::hvf::is_supported() {
+            eprintln!("[asagiri-vmm] warning: vm.json requests vmm=hvf, which requires Apple Silicon and macOS 15+; falling back to Virtualization.framework");
         }
         VzVm::start(cfg).map(|v| Vm(VmBackend::Vz(v), disk_lock))
     }
@@ -671,10 +677,86 @@ fn is_transient_storage_lock_error(err: &io::Error) -> bool {
     lower.contains("storage device")
 }
 
+/// Configured VMM backend from `vm.json` (`0 = auto/unset`, `1 = vz`, `2 = hvf`).
+/// `ASAGIRI_VMM` in the environment always takes precedence over `vm.json`.
+static VMM_CONFIG: AtomicU8 = AtomicU8::new(0);
+
+/// Records the `"vmm"` setting read from `vm.json` (`"auto"`, `"vz"`, or `"hvf"`).
+pub fn set_vmm_config(vmm: Option<&str>) {
+    let v = match vmm.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("vz") => 1,
+        Some("hvf") => 2,
+        _ => 0,
+    };
+    VMM_CONFIG.store(v, Ordering::Relaxed);
+}
+
+#[cfg(any(target_arch = "aarch64", test))]
+fn hvf_requested_for(env: Option<&str>, cfg: u8) -> bool {
+    if let Some(raw) = env {
+        let t = raw.trim();
+        if t.eq_ignore_ascii_case("hvf") {
+            return true;
+        }
+        if t.eq_ignore_ascii_case("vz") || t.eq_ignore_ascii_case("auto") {
+            return false;
+        }
+    }
+    cfg == 2
+}
+
+#[cfg(target_arch = "aarch64")]
+fn hvf_requested() -> bool {
+    let env = std::env::var("ASAGIRI_VMM").ok();
+    hvf_requested_for(env.as_deref(), VMM_CONFIG.load(Ordering::Relaxed))
+}
+
+/// True when this Mac can run Asagiri's native Hypervisor.framework backend
+/// (Apple Silicon and macOS 15+ hardware GICv3).
+pub fn hvf_supported() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::hvf::is_supported()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        false
+    }
+}
+
+/// True when Asagiri's native Apple Silicon Hypervisor.framework backend is active.
+pub fn hvf_active() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        hvf_requested() && crate::hvf::is_supported()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        false
+    }
+}
+
+fn vmm_backend_for(hvf: bool) -> &'static str {
+    if hvf { "hvf" } else { "vz" }
+}
+
+/// Active macOS VMM backend name (`"hvf"` or `"vz"`), surfaced in `/info` and `asagiri diag`.
+pub fn vmm_backend() -> &'static str {
+    vmm_backend_for(hvf_active())
+}
+
+#[cfg(any(target_arch = "aarch64", test))]
+fn rosetta_allowed(hvf: bool, vz_installed: bool) -> bool {
+    !hvf && vz_installed
+}
+
 /// Whether macOS has Rosetta for Linux installed
 /// (`softwareupdate --install-rosetta` adds it).
 #[cfg(target_arch = "aarch64")]
 pub fn rosetta_installed() -> bool {
+    if hvf_active() {
+        return false;
+    }
     // VZLinuxRosettaDirectoryShare arrived in macOS 13; on macOS 12 the
     // class does not exist, so check for it before touching it.
     if objc2::runtime::AnyClass::get(c"VZLinuxRosettaDirectoryShare").is_none() {
@@ -682,7 +764,7 @@ pub fn rosetta_installed() -> bool {
     }
     // SAFETY: a class method with no arguments.
     let availability = unsafe { VZLinuxRosettaDirectoryShare::availability() };
-    availability == VZLinuxRosettaAvailability::Installed
+    rosetta_allowed(false, availability == VZLinuxRosettaAvailability::Installed)
 }
 
 /// An Intel Mac has no Rosetta for Linux (the framework only has it on
@@ -718,7 +800,7 @@ fn directory_share(
 pub fn nested_virtualization_supported() -> bool {
     #[cfg(target_arch = "aarch64")]
     {
-        if crate::hvf::enabled_by_env() {
+        if hvf_active() {
             return false;
         }
         use objc2::ClassType;
@@ -736,15 +818,27 @@ pub fn nested_virtualization_supported() -> bool {
     }
 }
 
+#[cfg(any(target_arch = "aarch64", test))]
+fn nested_virtualization_reason_for(hvf: bool) -> &'static str {
+    if hvf {
+        #[cfg(target_arch = "aarch64")]
+        {
+            return crate::hvf::NO_NESTED_VIRTUALIZATION;
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            return "not available with the Hypervisor.framework backend";
+        }
+    }
+    "requires Apple M3 or newer and macOS 15 or newer"
+}
+
 /// Human-readable explanation when nested virtualization cannot be enabled on
 /// this Mac (#1437).
 pub fn nested_virtualization_unsupported_reason() -> &'static str {
     #[cfg(target_arch = "aarch64")]
     {
-        if crate::hvf::enabled_by_env() {
-            return crate::hvf::NO_NESTED_VIRTUALIZATION;
-        }
-        "requires Apple M3 or newer and macOS 15 or newer"
+        nested_virtualization_reason_for(hvf_active())
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
@@ -1069,5 +1163,36 @@ mod tests {
 
         let other_err = io::Error::other("VM failed to start: Invalid kernel image");
         assert!(!is_transient_storage_lock_error(&other_err));
+    }
+
+    #[test]
+    fn hvf_backend_helpers_report_consistent_capabilities() {
+        assert_eq!(vmm_backend_for(true), "hvf");
+        assert_eq!(vmm_backend_for(false), "vz");
+        // Under HVF, Apple's VZ Rosetta directory share is unavailable so
+        // rosetta_installed() must report false (preserving BuildKit qemu-x86_64).
+        assert!(!rosetta_allowed(true, true));
+        assert!(!rosetta_allowed(true, false));
+        assert!(rosetta_allowed(false, true));
+        assert!(!rosetta_allowed(false, false));
+    }
+
+    #[test]
+    fn hvf_preference_honors_env_over_config() {
+        // Default / auto stays on VZ unless configured or overridden.
+        assert!(!hvf_requested_for(None, 0));
+        assert!(!hvf_requested_for(None, 1));
+        assert!(hvf_requested_for(None, 2));
+        // Explicit ASAGIRI_VMM env overrides vm.json in both directions.
+        assert!(hvf_requested_for(Some("hvf"), 0));
+        assert!(hvf_requested_for(Some("HVF"), 1));
+        assert!(!hvf_requested_for(Some("vz"), 2));
+        assert!(!hvf_requested_for(Some("auto"), 2));
+        // Unrecognized env falls back to vm.json config.
+        assert!(hvf_requested_for(Some("bogus"), 2));
+        assert!(!hvf_requested_for(Some("bogus"), 1));
+        // Nested virtualization reason follows active HVF state regardless of source.
+        assert!(nested_virtualization_reason_for(true).contains("Hypervisor.framework"));
+        assert!(nested_virtualization_reason_for(false).contains("Apple M3"));
     }
 }

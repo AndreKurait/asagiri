@@ -1,7 +1,7 @@
 //! Asagiri's native ARM64 `Hypervisor.framework` VMM backend.
 //!
 //! Phase 1 provides hardware GICv3 (macOS 15+ via `dlsym`), guest RAM with
-//! live `UnmapReusable` (`hv_vm_unmap` + `madvise(MADV_FREE_REUSABLE)` +
+//! live `UnmapFree` (`hv_vm_unmap` + per-page `madvise(MADV_FREE)` +
 //! `hv_vm_map`) host reclaim, pure-Rust FDT generation, PSCI 1.0 SMP boot,
 //! `virtio-console`, `virtio-rng`, `virtio-blk` (with APFS `F_PUNCHHOLE`),
 //! `virtio-vsock`, and `virtio-balloon` (`VIRTIO_BALLOON_F_REPORTING`).
@@ -27,8 +27,8 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -42,11 +42,11 @@ use ffi::{
 use fs::VirtioFs;
 use gic_layout::{VIRTIO_MMIO_STRIDE, gic_layout};
 use initrd_start::initrd_start;
-use mem::{AllocKind, GuestMemory, RAM_BASE, ReclaimMode};
+use mem::{AllocKind, DEFAULT_RECLAIM_MODE, GuestMemory, RAM_BASE, ReclaimMode};
 use net::{NetHost, VirtioLink, VirtioNet, parse_mac, spawn_net_worker};
 use rng::VirtioRng;
-use vcpu::{CpuStart, CpuWakeSlot, VmShared, run_vcpu};
-use virtio::{VirtioBalloon, VirtioConsole, VirtioMmio};
+use vcpu::{CpuStart, CpuWakeSlot, MmioRange, MmioTarget, StartRendezvous, StopCallback, VmShared, run_vcpu};
+use virtio::{AsyncVirtioMmio, VirtioBalloon, VirtioConsole, VirtioMmio};
 use vsock::{ListenerCallback, VirtioVsock, VsockHost, spawn_vsock_worker};
 
 const SPI_CONSOLE_OFFSET: u32 = 16;
@@ -80,7 +80,7 @@ pub fn enabled_by_env() -> bool {
 }
 
 /// Why containers get no `/dev/kvm` with this backend, whatever the Mac.
-pub const NO_NESTED_VIRTUALIZATION: &str = "not available with ASAGIRI_VMM=hvf";
+pub const NO_NESTED_VIRTUALIZATION: &str = "not available with the Hypervisor.framework backend";
 
 /// What the daemon logs for a stop. `None` for one Asagiri asked for itself, as
 /// Virtualization.framework reports none then either.
@@ -90,6 +90,24 @@ fn why_stopped(err: Option<&str>, closing: bool) -> Option<String> {
         None if closing => None,
         None => Some("guest powered off".to_owned()),
     }
+}
+
+/// Runs once, when the VM stops, whoever stopped it.
+fn on_stop(
+    reason: Arc<Mutex<Option<String>>>,
+    closing: Arc<AtomicBool>,
+    vsock: Arc<VsockHost>,
+    events: Sender<crate::Event>,
+) -> StopCallback {
+    Box::new(move |err| {
+        // Before the close and the event, so whoever they wake finds the reason.
+        *reason.lock().unwrap_or_else(|e| e.into_inner()) =
+            why_stopped(err.as_deref(), closing.load(Ordering::Acquire));
+        // The daemon takes the VM for lost when the agent's connection closes,
+        // which Virtualization.framework does by itself.
+        vsock.set_guest_stopped();
+        let _ = events.send(crate::Event::Stopped(err));
+    })
 }
 
 struct GicLayout {
@@ -250,7 +268,7 @@ impl HvfVm {
         let res = (|| -> io::Result<Self> {
             let layout = setup_hardware_gic()?;
             let ram_bytes = cfg.memory_mib << 20;
-            let mem = Arc::new(GuestMemory::new(ram_bytes as usize, AllocKind::Mmap, ReclaimMode::UnmapReusable)?);
+            let mem = Arc::new(GuestMemory::new(ram_bytes as usize, AllocKind::Mmap, DEFAULT_RECLAIM_MODE)?);
             let (kernel_gpa, initrd_start, initrd_end) = load_kernel_and_initrd(&mem, &cfg.kernel, &cfg.initrd)?;
 
             let spi_start = layout.spi_base.max(32);
@@ -284,28 +302,71 @@ impl HvfVm {
                 },
             ];
 
+            let mut mmio_ranges = vec![
+                MmioRange { base: layout.virtio_base, size: VIRTIO_MMIO_STRIDE, target: MmioTarget::Console },
+                MmioRange {
+                    base: layout.virtio_base + VIRTIO_MMIO_STRIDE,
+                    size: VIRTIO_MMIO_STRIDE,
+                    target: MmioTarget::Rng,
+                },
+                MmioRange {
+                    base: layout.virtio_base + VIRTIO_MMIO_STRIDE * 3,
+                    size: VIRTIO_MMIO_STRIDE,
+                    target: MmioTarget::Vsock,
+                },
+                MmioRange {
+                    base: layout.virtio_base + VIRTIO_MMIO_STRIDE * 4,
+                    size: VIRTIO_MMIO_STRIDE,
+                    target: MmioTarget::Balloon,
+                },
+            ];
+
             let blk = match &cfg.disk {
                 Some(path) => {
                     let dev = VirtioBlk::open(path)?;
                     let blk_base = layout.virtio_base + VIRTIO_MMIO_STRIDE * 2;
                     slots.push(VirtioSlot { base: blk_base, size: VIRTIO_MMIO_STRIDE, spi: blk_intid - 32 });
-                    Some(Mutex::new(VirtioMmio::new(
+                    mmio_ranges.push(MmioRange { base: blk_base, size: VIRTIO_MMIO_STRIDE, target: MmioTarget::Blk });
+                    Some(AsyncVirtioMmio::spawn(
+                        "asagiri-blk-io",
                         blk_base,
                         VIRTIO_MMIO_STRIDE,
                         blk_intid,
                         layout.gic,
                         Arc::clone(&mem),
                         dev,
-                    )))
+                    )?)
                 }
                 None => None,
             };
 
-            let (net_host, net_mmio, net_thread) = match &cfg.nat_mac {
+            // Spawn `fs` before `net_thread` so `AsyncVirtioMmio::Drop` cleans
+            // up both `blk` and `fs` automatically on any later error without
+            // leaking `net_thread` or its `Arc<GuestMemory>` across `hv_vm_destroy()`.
+            let fs = match cfg.share {
+                Some(share) => {
+                    let fs_base = layout.virtio_base + VIRTIO_MMIO_STRIDE * 6;
+                    slots.push(VirtioSlot { base: fs_base, size: VIRTIO_MMIO_STRIDE, spi: fs_intid - 32 });
+                    mmio_ranges.push(MmioRange { base: fs_base, size: VIRTIO_MMIO_STRIDE, target: MmioTarget::Fs });
+                    Some(AsyncVirtioMmio::spawn(
+                        "asagiri-fs-io",
+                        fs_base,
+                        VIRTIO_MMIO_STRIDE,
+                        fs_intid,
+                        layout.gic,
+                        Arc::clone(&mem),
+                        VirtioFs::new(share),
+                    )?)
+                }
+                None => None,
+            };
+
+            let (net_host, net_mmio, mut net_thread) = match &cfg.nat_mac {
                 Some(mac_str) => {
                     let mac = parse_mac(mac_str)?;
                     let net_base = layout.virtio_base + VIRTIO_MMIO_STRIDE * 5;
                     slots.push(VirtioSlot { base: net_base, size: VIRTIO_MMIO_STRIDE, spi: net_intid - 32 });
+                    mmio_ranges.push(MmioRange { base: net_base, size: VIRTIO_MMIO_STRIDE, target: MmioTarget::Net });
                     let (nh, nwake_r) = NetHost::new(mac, cfg.host_loopback)?;
                     let nm = Arc::new(Mutex::new(VirtioMmio::new(
                         net_base,
@@ -319,22 +380,6 @@ impl HvfVm {
                     (Some(nh), Some(nm), Some(nt))
                 }
                 None => (None, None, None),
-            };
-
-            let fs = match cfg.share {
-                Some(share) => {
-                    let fs_base = layout.virtio_base + VIRTIO_MMIO_STRIDE * 6;
-                    slots.push(VirtioSlot { base: fs_base, size: VIRTIO_MMIO_STRIDE, spi: fs_intid - 32 });
-                    Some(Mutex::new(VirtioMmio::new(
-                        fs_base,
-                        VIRTIO_MMIO_STRIDE,
-                        fs_intid,
-                        layout.gic,
-                        Arc::clone(&mem),
-                        VirtioFs::new(share),
-                    )))
-                }
-                None => None,
             };
 
             let dtb = build_fdt(&FdtConfig {
@@ -352,7 +397,15 @@ impl HvfVm {
                 virtio_slots: &slots,
             });
             let fdt_gpa = align_up(initrd_end + (2 << 20), 2 << 20);
-            mem.write_bytes(fdt_gpa, &dtb)?;
+            if let Err(e) = mem.write_bytes(fdt_gpa, &dtb) {
+                if let Some(nh) = &net_host {
+                    nh.shutdown();
+                }
+                if let Some(h) = net_thread.take() {
+                    let _ = h.join();
+                }
+                return Err(e);
+            }
 
             let rx_queue = Arc::new(Mutex::new(VecDeque::new()));
             let console = VirtioMmio::new(
@@ -371,7 +424,18 @@ impl HvfVm {
                 Arc::clone(&mem),
                 VirtioRng::new(),
             );
-            let (vsock_host, wake_r) = VsockHost::new()?;
+            let (vsock_host, wake_r) = match VsockHost::new() {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if let Some(nh) = &net_host {
+                        nh.shutdown();
+                    }
+                    if let Some(h) = net_thread.take() {
+                        let _ = h.join();
+                    }
+                    return Err(e);
+                }
+            };
             let agent_connected = Arc::new(AtomicBool::new(false));
             let agent_tx = events_tx.clone();
             vsock_host.listen(
@@ -391,7 +455,20 @@ impl HvfVm {
                 Arc::clone(&mem),
                 VirtioVsock::new(Arc::clone(&vsock_host)),
             )));
-            let vsock_thread = spawn_vsock_worker(Arc::clone(&vsock_host), wake_r, Arc::clone(&vsock_mmio))?;
+            let vsock_dev = Arc::clone(&vsock_mmio);
+            let serve = move |queue| vsock_dev.lock().unwrap_or_else(|e| e.into_inner()).serve_queue(queue);
+            let mut vsock_thread = match spawn_vsock_worker(Arc::clone(&vsock_host), wake_r, serve) {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    if let Some(nh) = &net_host {
+                        nh.shutdown();
+                    }
+                    if let Some(h) = net_thread.take() {
+                        let _ = h.join();
+                    }
+                    return Err(e);
+                }
+            };
 
             let balloon = VirtioMmio::new(
                 layout.virtio_base + VIRTIO_MMIO_STRIDE * 4,
@@ -408,13 +485,13 @@ impl HvfVm {
                 wake_slots.push(CpuWakeSlot::new(None));
             }
 
-            let stop_tx = events_tx;
-            let (stop_why, stop_closing) = (Arc::clone(&stop_reason), Arc::clone(&closing));
             let shared = Arc::new(VmShared {
                 stop: AtomicBool::new(false),
-                vcpus_ready: Barrier::new(cpus),
+                mem: Arc::clone(&mem),
+                vcpus_ready: StartRendezvous::new(cpus),
                 vcpu_ids: Mutex::new(Vec::with_capacity(cpus)),
                 wake_slots,
+                mmio_ranges,
                 console: Mutex::new(console),
                 balloon: Mutex::new(balloon),
                 rng: Some(Mutex::new(rng)),
@@ -422,21 +499,40 @@ impl HvfVm {
                 vsock: Some(vsock_mmio),
                 net: net_mmio,
                 fs,
-                on_stop: Mutex::new(Some(Box::new(move |err| {
-                    // Before the event, so whoever it wakes finds the reason.
-                    *stop_why.lock().unwrap_or_else(|e| e.into_inner()) = why_stopped(err.as_deref(), stop_closing.load(Ordering::Acquire));
-                    let _ = stop_tx.send(crate::Event::Stopped(err));
-                }))),
+                on_stop: Mutex::new(Some(on_stop(
+                    Arc::clone(&stop_reason),
+                    Arc::clone(&closing),
+                    Arc::clone(&vsock_host),
+                    events_tx,
+                ))),
             });
 
             let mut vcpu_threads = Vec::with_capacity(cpus);
             for cpu_idx in 0..cpus {
                 let s = Arc::clone(&shared);
-                vcpu_threads.push(
-                    thread::Builder::new()
-                        .name(format!("asagiri-vcpu-{cpu_idx}"))
-                        .spawn(move || run_vcpu(cpu_idx, s))?,
-                );
+                match thread::Builder::new()
+                    .name(format!("asagiri-vcpu-{cpu_idx}"))
+                    .spawn(move || run_vcpu(cpu_idx, s))
+                {
+                    Ok(h) => vcpu_threads.push(h),
+                    Err(e) => {
+                        vsock_host.shutdown();
+                        if let Some(nh) = &net_host {
+                            nh.shutdown();
+                        }
+                        shared.request_stop_with(Some(format!("failed to spawn vCPU {cpu_idx}: {e}")));
+                        for h in vcpu_threads.drain(..) {
+                            let _ = h.join();
+                        }
+                        if let Some(h) = vsock_thread.take() {
+                            let _ = h.join();
+                        }
+                        if let Some(h) = net_thread.take() {
+                            let _ = h.join();
+                        }
+                        return Err(e);
+                    }
+                }
             }
 
             Ok(Self {
@@ -444,7 +540,7 @@ impl HvfVm {
                 mem: Some(mem),
                 shared: Some(shared),
                 vsock_host,
-                vsock_thread: Some(vsock_thread),
+                vsock_thread,
                 net_host,
                 net_thread,
                 vcpu_threads,
@@ -509,9 +605,13 @@ impl HvfVm {
         let clamped = bytes.min(self.ram_bytes);
         let prev = self.memory_target.swap(clamped, Ordering::AcqRel);
         if let Some(s) = &self.shared {
+            let want_pages = balloon_pages(self.ram_bytes, clamped);
             let mut b = s.balloon.lock().unwrap_or_else(|e| e.into_inner());
-            b.dev.num_pages = balloon_pages(self.ram_bytes, clamped);
-            b.signal_config_change();
+            let changed = b.dev.num_pages != want_pages;
+            b.dev.num_pages = want_pages;
+            if changed && b.is_driver_ok() {
+                b.signal_config_change();
+            }
         }
         Some(prev)
     }
@@ -533,7 +633,9 @@ impl HvfVm {
             return;
         }
         self.destroyed = true;
-        let _lock = HV_VM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Signal all threads to exit immediately, then serialize teardown and
+        // `hv_vm_destroy` against any concurrent `HvfVm::start` (`HV_VM_LOCK`)
+        // so `hv_vm_create` waits for teardown instead of failing with HV_BUSY.
         self.closing.store(true, Ordering::Release);
         self.vsock_host.shutdown();
         if let Some(nh) = &self.net_host {
@@ -542,6 +644,7 @@ impl HvfVm {
         if let Some(s) = &self.shared {
             s.request_stop();
         }
+        let _lock = HV_VM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for h in self.vcpu_threads.drain(..) {
             let _ = h.join();
         }
@@ -550,6 +653,14 @@ impl HvfVm {
         }
         if let Some(h) = self.net_thread.take() {
             let _ = h.join();
+        }
+        if let Some(s) = &self.shared {
+            if let Some(blk) = &s.blk {
+                blk.join();
+            }
+            if let Some(fs) = &s.fs {
+                fs.join();
+            }
         }
         // Drop all `Arc<GuestMemory>` owners before `hv_vm_destroy()`.
         self.shared.take();
@@ -675,9 +786,14 @@ impl Phase0Vm {
 
             let shared = Arc::new(VmShared {
                 stop: AtomicBool::new(false),
-                vcpus_ready: Barrier::new(cpus),
+                mem: Arc::clone(&mem),
+                vcpus_ready: StartRendezvous::new(cpus),
                 vcpu_ids: Mutex::new(Vec::with_capacity(cpus)),
                 wake_slots,
+                mmio_ranges: vec![
+                    MmioRange { base: slots[0].base, size: slots[0].size, target: MmioTarget::Console },
+                    MmioRange { base: slots[1].base, size: slots[1].size, target: MmioTarget::Balloon },
+                ],
                 console: Mutex::new(console),
                 balloon: Mutex::new(balloon),
                 rng: None,
@@ -691,11 +807,19 @@ impl Phase0Vm {
             let mut threads = Vec::with_capacity(cpus);
             for cpu_idx in 0..cpus {
                 let s = Arc::clone(&shared);
-                threads.push(
-                    thread::Builder::new()
-                        .name(format!("asagiri-vcpu-{cpu_idx}"))
-                        .spawn(move || run_vcpu(cpu_idx, s))?,
-                );
+                match thread::Builder::new()
+                    .name(format!("asagiri-vcpu-{cpu_idx}"))
+                    .spawn(move || run_vcpu(cpu_idx, s))
+                {
+                    Ok(h) => threads.push(h),
+                    Err(e) => {
+                        shared.request_stop_with(Some(format!("failed to spawn vCPU {cpu_idx}: {e}")));
+                        for h in threads.drain(..) {
+                            let _ = h.join();
+                        }
+                        return Err(e);
+                    }
+                }
             }
 
             Ok(Self { boot_started, mem, shared, rx_queue, threads })

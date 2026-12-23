@@ -2092,7 +2092,24 @@ fn builder_settings(save: Option<serde_json::Value>) {
 
 #[cfg(target_os = "macos")]
 fn vm_net(save: Option<serde_json::Value>) {
-    let userspace_nat = crate::daemon::engine::userspace_nat();
+    let info = client::get_background("/info").ok();
+    let awake = info.as_ref().is_some_and(|i| i["AsagiriVmAwake"] == true);
+    let running = info.as_ref().is_some_and(|i| awake || i["AsagiriStopped"] != true);
+    let daemon_vmm_env = info
+        .as_ref()
+        .and_then(|i| i["AsagiriVmBackendEnv"].as_str())
+        .and_then(crate::daemon::engine::parse_vmm_setting);
+    let effective_vmm_env = if info.is_some() {
+        daemon_vmm_env
+    } else {
+        crate::daemon::engine::vmm_env()
+    };
+    let hvf_env = effective_vmm_env == Some("hvf");
+    let configured_hvf = effective_vmm_env
+        .or_else(crate::daemon::engine::vm_vmm_config)
+        == Some("hvf")
+        && asagiri_vmm::hvf_supported();
+    let userspace_nat = crate::daemon::engine::userspace_nat() || configured_hvf;
     let userspace_env = crate::daemon::engine::userspace_nat_env().is_some();
     let saved = if userspace_nat {
         None
@@ -2102,9 +2119,6 @@ fn vm_net(save: Option<serde_json::Value>) {
     let configured = crate::daemon::engine::vm_shared_nat_config();
     let env_override = crate::daemon::engine::shared_nat_env();
     let effective = env_override.or(configured).unwrap_or(true);
-    let info = client::get_background("/info").ok();
-    let awake = info.as_ref().is_some_and(|i| i["AsagiriVmAwake"] == true);
-    let running = info.as_ref().is_some_and(|i| awake || i["AsagiriStopped"] != true);
     let running_userspace_nat = awake && info.as_ref().and_then(|i| i["AsagiriVmUplink"]["nat"].as_str()) == Some("userspace");
     let running_shared_nat = awake.then(|| !running_userspace_nat && info.as_ref().and_then(|i| i["AsagiriVmUplink"]["mode"].as_str()).is_none_or(|m| m != "host-egress"));
     match saved {
@@ -2121,6 +2135,8 @@ fn vm_net(save: Option<serde_json::Value>) {
             "env": env_override.is_some(),
             "userspace_nat": userspace_nat,
             "userspace_env": userspace_env,
+            "hvf": configured_hvf,
+            "hvf_env": hvf_env,
             "awake": awake,
             "running_shared_nat": running_shared_nat,
             "running_userspace_nat": running_userspace_nat,

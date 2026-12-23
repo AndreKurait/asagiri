@@ -10,7 +10,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 use super::mem::GuestMemory;
-use super::virtio::{VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
+use super::virtio::{Desc, VIRTIO_F_VERSION_1, VRING_DESC_F_WRITE, VirtQueue, VirtioDevice};
 
 mod config_word;
 mod hole_range;
@@ -33,10 +33,54 @@ const VIRTIO_BLK_S_OK: u8 = 0;
 const VIRTIO_BLK_S_IOERR: u8 = 1;
 const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 
-/// Discard segments per request advertised in `max_discard_seg`.
-const MAX_DISCARD_SEG: u32 = 128;
-/// Bytes of one `virtio_blk_discard_write_zeroes` segment.
-const DISCARD_SEG_BYTES: u64 = 16;
+/// Discard segments per request, advertised in `max_discard_seg`.
+const MAX_DISCARD_SEGMENTS: usize = 128;
+
+/// Decodes `VIRTIO_BLK_T_DISCARD` 16-byte segments across descriptor boundaries
+/// and validates flags and disk capacity bounds.
+fn parse_discard_segments(
+    data_descs: &[Desc],
+    capacity_sectors: u64,
+    mut read: impl FnMut(u64, &mut [u8]) -> bool,
+) -> Result<Vec<(u64, u64)>, ()> {
+    let max_bytes = MAX_DISCARD_SEGMENTS * 16;
+    let mut bytes = Vec::new();
+    for d in data_descs {
+        if d.flags & VRING_DESC_F_WRITE != 0 {
+            return Err(());
+        }
+        let len = d.len as usize;
+        if len == 0 {
+            continue;
+        }
+        if bytes.len().saturating_add(len) > max_bytes {
+            return Err(());
+        }
+        let start = bytes.len();
+        bytes.resize(start + len, 0);
+        if !read(d.addr, &mut bytes[start..]) {
+            return Err(());
+        }
+    }
+    if bytes.is_empty() || !bytes.len().is_multiple_of(16) {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 16);
+    for seg in bytes.as_chunks::<16>().0 {
+        let seg_sector = u64::from_le_bytes(seg[0..8].try_into().unwrap());
+        let num_sectors = u32::from_le_bytes(seg[8..12].try_into().unwrap()) as u64;
+        let flags = u32::from_le_bytes(seg[12..16].try_into().unwrap());
+        if flags != 0 {
+            return Err(());
+        }
+        let end_sector = seg_sector.checked_add(num_sectors).ok_or(())?;
+        if end_sector > capacity_sectors {
+            return Err(());
+        }
+        out.push((seg_sector, num_sectors));
+    }
+    Ok(out)
+}
 
 #[repr(C)]
 struct Fpunchhole {
@@ -55,6 +99,13 @@ pub struct VirtioBlk {
 impl VirtioBlk {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
+        // Take a non-blocking exclusive advisory lock matching Virtualization.framework's
+        // O_EXLOCK so two daemons or disk resize (`wait_unlocked_and_grow`) cannot
+        // touch `data.img` concurrently.
+        let fd = file.as_raw_fd();
+        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
         let len = file.metadata()?.len();
         let capacity_sectors = len / SECTOR_SIZE;
         let mut config = [0u8; 64];
@@ -65,7 +116,7 @@ impl VirtioBlk {
         // 0x24: max_discard_sectors (u32 LE) = 1 GiB
         config[0x24..0x28].copy_from_slice(&(0x0020_0000u32).to_le_bytes());
         // 0x28: max_discard_seg (u32 LE) = 128
-        config[0x28..0x2c].copy_from_slice(&MAX_DISCARD_SEG.to_le_bytes());
+        config[0x28..0x2c].copy_from_slice(&(MAX_DISCARD_SEGMENTS as u32).to_le_bytes());
         // 0x2c: discard_sector_alignment (u32 LE) = 8 sectors (4096 bytes)
         config[0x2c..0x30].copy_from_slice(&((APFS_BLOCK_SIZE / SECTOR_SIZE) as u32).to_le_bytes());
         Ok(Self { file, capacity_sectors, config })
@@ -202,6 +253,10 @@ impl VirtioDevice for VirtioBlk {
                         let mut off = sector.saturating_mul(SECTOR_SIZE);
                         let mut ok = true;
                         for d in data_descs {
+                            if d.flags & VRING_DESC_F_WRITE != 0 {
+                                ok = false;
+                                break;
+                            }
                             let len = d.len as usize;
                             if past_capacity(off, len as u64, self.capacity_sectors) {
                                 ok = false;
@@ -224,39 +279,34 @@ impl VirtioDevice for VirtioBlk {
                     VIRTIO_BLK_T_GET_ID => {
                         let id = b"asagiri-data\0";
                         if let Some(d) = data_descs.first() {
-                            let n = (d.len as usize).min(id.len());
-                            if mem.write_bytes(d.addr, &id[..n]).is_ok() {
-                                written_bytes = written_bytes.saturating_add(n as u32);
-                                status = VIRTIO_BLK_S_OK;
+                            if d.flags & VRING_DESC_F_WRITE != 0 {
+                                let n = (d.len as usize).min(id.len());
+                                if mem.write_bytes(d.addr, &id[..n]).is_ok() {
+                                    written_bytes = written_bytes.saturating_add(n as u32);
+                                    status = VIRTIO_BLK_S_OK;
+                                }
                             }
                         } else {
                             status = VIRTIO_BLK_S_OK;
                         }
                     }
                     VIRTIO_BLK_T_DISCARD => {
-                        let mut ok = true;
-                        // The payload is at most `max_discard_seg` segments; refuse a
-                        // longer guest descriptor before allocating its length.
-                        let mut payload = 0u64;
-                        for d in data_descs {
-                            let len = d.len as usize;
-                            payload = payload.saturating_add(len as u64);
-                            if payload > MAX_DISCARD_SEG as u64 * DISCARD_SEG_BYTES {
-                                ok = false;
-                                break;
+                        match parse_discard_segments(data_descs, self.capacity_sectors, |addr, buf| {
+                            mem.read_bytes(addr, buf).is_ok()
+                        }) {
+                            Ok(segs) => {
+                                for (seg_sector, num_sectors) in segs {
+                                    self.punch_hole(
+                                        seg_sector.saturating_mul(SECTOR_SIZE),
+                                        num_sectors.saturating_mul(SECTOR_SIZE),
+                                    );
+                                }
+                                status = VIRTIO_BLK_S_OK;
                             }
-                            let mut buf = vec![0u8; len];
-                            if mem.read_bytes(d.addr, &mut buf).is_err() {
-                                ok = false;
-                                break;
-                            }
-                            for seg in buf.as_chunks::<16>().0 {
-                                let seg_sector = u64::from_le_bytes(seg[0..8].try_into().unwrap());
-                                let num_sectors = u32::from_le_bytes(seg[8..12].try_into().unwrap()) as u64;
-                                self.punch_hole(seg_sector.saturating_mul(SECTOR_SIZE), num_sectors.saturating_mul(SECTOR_SIZE));
+                            Err(()) => {
+                                status = VIRTIO_BLK_S_IOERR;
                             }
                         }
-                        status = if ok { VIRTIO_BLK_S_OK } else { VIRTIO_BLK_S_IOERR };
                     }
                     _ => {
                         status = VIRTIO_BLK_S_UNSUPP;
@@ -290,5 +340,69 @@ mod tests {
         assert_ne!(blk.device_features() & VIRTIO_BLK_F_DISCARD, 0);
         assert_ne!(blk.device_features() & VIRTIO_BLK_F_FLUSH, 0);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn virtio_blk_takes_exclusive_flock_and_sets_cloexec() {
+        let path = std::env::temp_dir().join(format!("asagiri-hvf-blk-lock-{}.img", std::process::id()));
+        let f = File::create(&path).unwrap();
+        f.set_len(4 << 20).unwrap();
+        drop(f);
+
+        let blk = VirtioBlk::open(&path).unwrap();
+        let flags = unsafe { libc::fcntl(blk.file.as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0, "VirtioBlk fd must have FD_CLOEXEC");
+
+        let err = VirtioBlk::open(&path).err().expect("second open must fail while first holds flock");
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock, "expected WouldBlock, got {err:?}");
+
+        drop(blk);
+        let _blk2 = VirtioBlk::open(&path).expect("open must succeed after previous VirtioBlk drops");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn virtio_blk_discard_validates_bounds_and_handles_split_descriptors() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&8u64.to_le_bytes()); // sector 8
+        raw.extend_from_slice(&16u32.to_le_bytes()); // 16 sectors
+        raw.extend_from_slice(&0u32.to_le_bytes()); // flags = 0
+
+        // Split 16-byte discard entry across two 8-byte descriptors.
+        let split = [
+            Desc { addr: 0, len: 8, flags: 0, next: 0 },
+            Desc { addr: 8, len: 8, flags: 0, next: 0 },
+        ];
+        let segs = parse_discard_segments(&split, 64, |addr, buf| {
+            buf.copy_from_slice(&raw[addr as usize..addr as usize + buf.len()]);
+            true
+        })
+        .unwrap();
+        assert_eq!(segs, [(8, 16)]);
+
+        // Out-of-bounds discard (sector 8 + 16 > capacity 20) must be rejected.
+        assert!(
+            parse_discard_segments(&split, 20, |addr, buf| {
+                buf.copy_from_slice(&raw[addr as usize..addr as usize + buf.len()]);
+                true
+            })
+            .is_err()
+        );
+
+        // Device-writable descriptor on discard must be rejected.
+        let writable = [Desc { addr: 0, len: 16, flags: VRING_DESC_F_WRITE, next: 0 }];
+        assert!(parse_discard_segments(&writable, 64, |_, _| true).is_err());
+
+        // Non-zero discard flags must be rejected.
+        let mut bad_flags = raw.clone();
+        bad_flags[12..16].copy_from_slice(&1u32.to_le_bytes());
+        let one = [Desc { addr: 0, len: 16, flags: 0, next: 0 }];
+        assert!(
+            parse_discard_segments(&one, 64, |addr, buf| {
+                buf.copy_from_slice(&bad_flags[addr as usize..addr as usize + buf.len()]);
+                true
+            })
+            .is_err()
+        );
     }
 }

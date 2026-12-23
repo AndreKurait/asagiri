@@ -2238,5 +2238,6 @@
   "{cmd} shows the same report in a terminal. Changes apply at once; running containers keep the GPU they started with.": "{cmd} prikazuje isti izveštaj u terminalu. Izmene važe odmah; pokrenuti kontejneri zadržavaju GPU sa kojim su pokrenuti.",
   "GPU: {devices}": "GPU: {devices}",
   "Filter GPU containers ({devices})": "Filtriraj GPU kontejnere ({devices})",
-  "Show only containers with a GPU": "Prikaži samo kontejnere sa GPU-om"
+  "Show only containers with a GPU": "Prikaži samo kontejnere sa GPU-om",
+  "General": "Opšte"
 }

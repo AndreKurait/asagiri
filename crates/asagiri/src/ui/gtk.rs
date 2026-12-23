@@ -4,9 +4,9 @@
 //! through `asagiri.on(...)`.
 //!
 //! The window keeps the desktop's own title bar, as on Windows. Closing it
-//! quits the window only, unless Settings → Appearance → Close the window to
+//! quits the window only, unless Settings → General → Close the window to
 //! the tray is on and the tray is up (issue #405): then it hides behind the
-//! tray instead (and, with Settings → Appearance → Closing the window →
+//! tray instead (and, with Settings → General → Closing the window →
 //! Close, lets go of its WebKit view too so WebKit's helper processes end).
 //! Either way the engine is a system service and keeps running.
 
@@ -56,7 +56,7 @@ thread_local! {
 }
 
 /// The engine thread's channel, kept so the tray setting can start or stop
-/// the tray after the window opens (Settings → Appearance → Close the window
+/// the tray after the window opens (Settings → General → Close the window
 /// to the tray). Set in `run`, before the window opens.
 static TRAY_TX: std::sync::Mutex<Option<mpsc::Sender<Cmd>>> = std::sync::Mutex::new(None);
 
@@ -607,7 +607,7 @@ pub(super) fn quit_now(tx: &mpsc::Sender<Cmd>) {
     glib::MainContext::default().invoke(gtk::main_quit);
 }
 
-/// Settings → Appearance → Close the window to the tray, changed while the
+/// Settings → General → Close the window to the tray, changed while the
 /// window runs: start the tray, or stop it. Called from `set_pref`, on the
 /// engine thread; the channel is the one `run` kept.
 pub(super) fn set_close_to_tray(on: bool) {
